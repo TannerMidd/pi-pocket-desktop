@@ -1,0 +1,91 @@
+//! Background Tokio worker: the command and event registries, the worker loop, and one
+//! handler file per area.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use pp_protocol::ConversationId;
+use serde_json::Value;
+
+mod actions;
+mod cmd_agy;
+mod cmd_composer;
+mod cmd_conversation;
+mod cmd_design;
+mod cmd_extensions;
+mod cmd_panels;
+mod cmd_sessions;
+mod cmd_settings;
+mod cmd_tools;
+mod commands;
+mod dispatch;
+mod events_loop;
+mod spawn;
+#[cfg(test)]
+mod tests;
+
+pub use commands::{BackendCommand, BackendEvent};
+pub use spawn::{LaunchConfig, spawn_backend_worker};
+
+fn user_facing_error(err: &pp_protocol::ProtocolError) -> String {
+    match err {
+        pp_protocol::ProtocolError::Api { message, .. } if !message.trim().is_empty() => {
+            message.clone()
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Infers a MIME type from a file path's extension.
+pub fn infer_mime_from_path(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("svg") => "image/svg+xml",
+        Some("bmp") => "image/bmp",
+        Some("ico") => "image/x-icon",
+        Some("avif") => "image/avif",
+        Some("pdf") => "application/pdf",
+        Some("txt" | "log") => "text/plain",
+        Some("md" | "markdown") => "text/markdown",
+        Some("json") => "application/json",
+        Some("rs") => "text/x-rust",
+        Some("ts" | "tsx") => "text/typescript",
+        Some("js" | "jsx" | "mjs" | "cjs") => "text/javascript",
+        Some("html" | "htm") => "text/html",
+        Some("css") => "text/css",
+        Some("toml") => "application/toml",
+        Some("yaml" | "yml") => "application/yaml",
+        Some("xml") => "application/xml",
+        Some("csv") => "text/csv",
+        Some("py") => "text/x-python",
+        Some("sh" | "bash" | "zsh") => "text/x-shellscript",
+        Some("c" | "h") => "text/x-c",
+        Some("cpp" | "cc" | "cxx" | "hpp") => "text/x-c++",
+        Some("go") => "text/x-go",
+        Some("java") => "text/x-java",
+        Some("sql") => "application/sql",
+        Some("zip") => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
+fn parse_session_tags_map(
+    raw: HashMap<String, Vec<String>>,
+) -> HashMap<ConversationId, Vec<String>> {
+    raw.into_iter()
+        .filter_map(|(k, v)| k.parse::<ConversationId>().ok().map(|id| (id, v)))
+        .collect()
+}
+
+fn parse_conv_id_from_value(v: Option<&Value>) -> Option<ConversationId> {
+    let val = v?;
+    val.as_u64()
+        .or_else(|| val.as_str().and_then(|s| s.parse::<u64>().ok()))
+}
