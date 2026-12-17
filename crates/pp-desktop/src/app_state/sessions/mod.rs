@@ -6,7 +6,10 @@ use rune_kit::diff::{DiffMode, DiffState, parse as parse_unified_diff};
 
 use crate::worker::BackendCommand;
 
-use super::{DesktopState, Overlay, WorkspaceBoard, has_extension_named};
+use super::{DesktopState, WorkspaceBoard, has_extension_named};
+
+mod find;
+mod split_pane;
 
 impl DesktopState {
     /// Alias for [`Self::select_session`].
@@ -225,30 +228,6 @@ impl DesktopState {
         self.workspace_board = None;
     }
 
-    /// Opens in-transcript Find and fires `LoadEarlierContext` if earlier entries can be loaded.
-    pub fn open_find(&mut self, initial_query: &str) {
-        let Some(id) = self.app.active_session else {
-            return;
-        };
-        if !initial_query.is_empty() {
-            self.find_query = initial_query.to_string();
-        }
-        self.find_selected_idx = 0;
-        self.open_overlay(Overlay::Find);
-        if let Some(room) = self.app.rooms.get(&id)
-            && let Some(&first_id) = room.order.first()
-            && first_id > 1
-            && !self.find_loading_history
-        {
-            self.find_loading_history = true;
-            self.send_command(BackendCommand::LoadEarlierContext {
-                id,
-                before: first_id,
-                from: Some(200),
-            });
-        }
-    }
-
     pub fn open_inspector(&mut self, tab: InspectorTab) {
         let was_browser = self.app.inspector == InspectorTab::Browser;
         let was_subagents = self.app.inspector == InspectorTab::Subagents;
@@ -313,26 +292,6 @@ impl DesktopState {
                 self.open_design_studio(self.design.selected_artifact.clone());
             }
             InspectorTab::None => {}
-        }
-    }
-
-    pub fn toggle_split_pane(&mut self) {
-        if self.app.split_session.is_some() {
-            self.app.split_session = None;
-            return;
-        }
-        // Pick the best secondary session (first non-active, non-archived session)
-        let candidate = self
-            .app
-            .ordered_sessions_for_shortcuts()
-            .into_iter()
-            .find(|s| Some(s.id) != self.app.active_session)
-            .map(|s| s.id);
-        if let Some(cid) = candidate {
-            self.app.split_session = Some(cid);
-        } else {
-            self.app
-                .push_notice("info", "Open another session to use split view");
         }
     }
 
