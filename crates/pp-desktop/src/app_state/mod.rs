@@ -1,0 +1,1156 @@
+#![allow(dead_code)]
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::mpsc;
+
+use pp_protocol::types::{
+    CleanupPlanResponse, ClientBlock, ClientEntry, ConversationId, UploadedAttachment,
+};
+use pp_state::{
+    ActiveModal, AppAction, AppState, ConnectionStatus, LocalPrefs, PaletteDef, RoomState,
+    ThemeLook, ThinkingMode, apply_demo_scene, palette_at, palette_by_id,
+};
+use rune::{Image, ImageCache, Pixels, TextEdit};
+use rune_kit::diff::DiffState;
+use rune_kit::shell::PaneState;
+
+use crate::theme_kit::{PocketPaletteSpec, PocketTheme, palette_spec_from_def};
+use crate::worker::{BackendCommand, BackendEvent};
+
+mod agy;
+mod composer;
+mod design;
+mod events;
+mod images;
+mod invite;
+mod launcher;
+mod notices;
+mod sessions;
+mod slash;
+#[cfg(test)]
+mod tests;
+
+pub use agy::{AgyRunViewerState, merge_agy_steps_response};
+use agy::format_agy_diff_value;
+pub use design::{DesignBackdrop, DesignStudioState, DesignTab, DesignViewport};
+
+/// Matches a server extension name against `base` (e.g. `"antigravity"` matches
+/// `"antigravity"`, `"pocket-antigravity"`, `"antigravity.ts"`, or `"*-antigravity"`).
+pub fn has_extension_named(extensions: &[String], base: &str) -> bool {
+    let base_lower = base.to_ascii_lowercase();
+    let pocket_prefixed = format!("pocket-{base_lower}");
+    let dash_suffix = format!("-{base_lower}");
+    extensions.iter().any(|raw| {
+        let name = raw
+            .strip_suffix(".ts")
+            .unwrap_or(raw)
+            .to_ascii_lowercase();
+        name == base_lower || name == pocket_prefixed || name.ends_with(&dash_suffix)
+    })
+}
+
+/// Converts a `pp_state::PaletteDef` + `ThemeLook` into `theme_kit::PocketPaletteSpec`.
+pub fn palette_to_spec(p: &PaletteDef, look: ThemeLook) -> PocketPaletteSpec {
+    palette_spec_from_def(p, look)
+}
+
+/// Extracts the full (untruncated) markdown/text content from a [`ClientEntry`].
+pub fn full_entry_markdown(entry: &ClientEntry) -> String {
+    match entry {
+        ClientEntry::User { text, .. } => text.clone(),
+        ClientEntry::Assistant { blocks, error, .. } => {
+            let parts: Vec<&str> = blocks
+                .iter()
+                .filter_map(|b| match b {
+                    ClientBlock::Text { text } if !text.is_empty() => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if !parts.is_empty() {
+                parts.join("\n\n")
+            } else {
+                error.clone().unwrap_or_default()
+            }
+        }
+        ClientEntry::ToolResult { text, .. } => text.clone(),
+        ClientEntry::Compaction { summary, .. } => summary.clone(),
+        ClientEntry::Reset { text, .. } => text.clone().unwrap_or_default(),
+        ClientEntry::Shell {
+            command, output, ..
+        } => {
+            if output.is_empty() {
+                format!("$ {command}")
+            } else {
+                format!("$ {command}\n{output}")
+            }
+        }
+        ClientEntry::Command {
+            command, output, ..
+        } => {
+            if output.is_empty() {
+                format!("/{command}")
+            } else {
+                format!("/{command}\n{output}")
+            }
+        }
+        ClientEntry::Note { text, .. } | ClientEntry::TurnNote { text, .. } => text.clone(),
+        ClientEntry::FromPi { title, file, .. } => {
+            if title.is_empty() {
+                file.clone()
+            } else if file.is_empty() {
+                title.clone()
+            } else {
+                format!("{title} ({file})")
+            }
+        }
+        ClientEntry::Other { .. } => String::new(),
+    }
+}
+
+/// Full-pane workspace board displayed in place of the session transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkspaceBoard {
+    Subagents,
+    Running,
+    Family {
+        root_id: ConversationId,
+        filter: String,
+        page: usize,
+    },
+}
+
+/// Client-side state for an attachment currently uploading or queued on the composer.
+#[derive(Debug, Clone)]
+pub struct PendingAttachment {
+    pub local_id: u64,
+    pub filename: String,
+    pub mime: String,
+    pub size: u64,
+    pub uploading: bool,
+    pub error: Option<String>,
+    pub uploaded: Option<UploadedAttachment>,
+    pub preview_key: Option<String>,
+}
+
+/// Viewer state for inspecting and sharing a session artifact.
+#[derive(Debug, Clone)]
+pub struct ArtifactViewerState {
+    pub conv_id: ConversationId,
+    pub artifact_id: String,
+    pub title: String,
+    pub artifact_type: String,
+    pub version: u32,
+    pub versions: u32,
+    pub content: Option<String>,
+    pub loading: bool,
+    pub share_open: bool,
+    pub share_hours: Option<u32>,
+    pub share_follow_newest: bool,
+}
+
+/// Desktop overlays extending `pp_state::ActiveModal` for full web parity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Overlay {
+    ModelPicker,
+    Shortcuts,
+    Find,
+    MessageActions { entry_id: u64 },
+    SessionActions { session_id: ConversationId },
+    ImageLightbox,
+    ArtifactViewer,
+    Invite,
+    People,
+    EditTags,
+    FilterTags,
+    AgyRuns,
+    AgyRunView,
+    AskSomeone,
+    Updates,
+    SessionCleanup,
+    Worktree,
+    HistorySearch,
+    Trust,
+
+    // Area sections: a package appends only at the end of its own section.
+    // ── area: sessions ──
+    // ── area: conversation ──
+    // ── area: composer ──
+    // ── area: transcript ──
+    // ── area: settings ──
+    // ── area: tools ──
+    // ── area: boards ──
+    // ── area: panels ──
+    // ── area: people ──
+    // ── area: appearance ──
+    // ── area: extensions ──
+    // ── area: design ──
+    // ── area: agy ──
+    // ── area: pip_voice ──
+    // ── area: notify ──
+    // ── area: protocol ──
+}
+
+/// Complete UI-thread state for the Rune desktop application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeKind {
+    Sidebar,
+    Inspector,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ActiveResizeGuide {
+    pub kind: ResizeKind,
+    pub start_width: f32,
+    pub target_width: f32,
+    pub min_width: f32,
+    pub max_width: f32,
+}
+
+pub struct DesktopState {
+    pub app: AppState,
+
+    // Active theme identifier (including `"desktop"` for Omarchy live theme sync)
+    pub theme_id: String,
+    pub presentation_mode: HashMap<String, String>,
+    last_synced_palette_index: usize,
+
+    // Rich parity overlays
+    pub overlay: Option<Overlay>,
+
+    // Off-thread image decoding & live browser frame state
+    pub image_cache: Option<ImageCache>,
+    pub decoded_images: HashMap<String, Image>,
+    pub image_requests_inflight: HashSet<String>,
+    pub browser_frame_meta: HashMap<ConversationId, (u64, u32, u32)>,
+    pub browser_frame_rev: u64,
+
+    // Workspace boards, team bar, and subagent/running board state
+    pub workspace_board: Option<WorkspaceBoard>,
+    pub team_bar_open: HashMap<ConversationId, bool>,
+    pub team_bar_show_finished: HashMap<ConversationId, bool>,
+    pub team_bar_stop_confirm: Option<ConversationId>,
+    pub team_bar_stop_jobs: bool,
+    pub subagents_board_filter: String,
+    pub subagents_board_search: String,
+    pub subagents_board_selected: Option<ConversationId>,
+    pub running_board_window_hours: u32,
+    pub recent_filter_pinned: bool,
+
+    // AskCard form drafts & composer attachments
+    pub ask_drafts: HashMap<String, HashMap<String, String>>,
+    pub ask_other_drafts: HashMap<String, HashMap<String, String>>,
+    pub pending_attachments: Vec<PendingAttachment>,
+    pub next_attachment_id: u64,
+    pub composer_inline_files: bool,
+
+    // History search, in-transcript Find, and Message Actions sheet
+    pub history_search_query: String,
+    pub find_query: String,
+    pub find_selected_idx: usize,
+    pub find_loading_history: bool,
+    pub highlighted_entry_id: Option<u64>,
+    pub scroll_to_entry_id: Option<u64>,
+    pub message_sheet_edit_mode: bool,
+    pub message_sheet_edit_text: String,
+    pub message_sheet_worktree: bool,
+    pub message_sheet_model_picker: bool,
+    pub message_sheet_model_query: String,
+
+    // Lightbox, Artifact Viewer, Antigravity Run Viewer, Cleanup, Invites, Tags, Diff, Export
+    pub lightbox_image_key: Option<String>,
+    pub lightbox_title: String,
+    pub artifact_viewer: Option<ArtifactViewerState>,
+    pub artifact_contents: HashMap<String, String>,
+    pub agy_run_viewer: Option<AgyRunViewerState>,
+    pub agy_expanded_steps: HashSet<String>,
+    pub agy_step_diffs: HashMap<String, String>,
+    pub agy_stop_armed: bool,
+    pub agy_expand_all: bool,
+    agy_runs_requested: HashSet<ConversationId>,
+    ask_someone_requested: HashSet<ConversationId>,
+    pub cleanup_plan: Option<CleanupPlanResponse>,
+    pub cleanup_age_days: u32,
+    pub cleanup_job: Option<serde_json::Value>,
+    pub invite_role: String,
+    pub invite_scope_session: bool,
+    pub invite_minutes: u32,
+    pub invite_as_owner: bool,
+    pub invite_qr_pixels: Option<(String, Pixels)>,
+    pub access_mode: String,
+    pub access_switching: bool,
+    pub access_switch_error: Option<(String, Option<String>)>,
+    pub regenerate_invite_on_hello: bool,
+    pub tag_edit_ids: Vec<ConversationId>,
+    pub tag_edit_input: String,
+    pub diff_selected_idx: usize,
+    pub diff_wrap: bool,
+    pub undo_archive_ids: Vec<ConversationId>,
+    pub notice_hovered_id: Option<u64>,
+    pub notice_active_id: Option<u64>,
+    pub notice_active_deadline: Option<f64>,
+    pub exported_markdown_preview: Option<String>,
+    pub last_seen_sent: HashMap<ConversationId, u64>,
+
+    // Interactive Rune text editors
+    pub composer_edit: TextEdit,
+    pub sidebar_search_edit: TextEdit,
+    pub launcher_edit: TextEdit,
+    pub chat_edit: TextEdit,
+    pub notes_edit: TextEdit,
+    pub connect_url_edit: TextEdit,
+    pub connect_token_edit: TextEdit,
+    pub new_session_title_edit: TextEdit,
+    pub new_session_cwd_edit: TextEdit,
+    pub model_filter_edit: TextEdit,
+    pub file_filter_edit: TextEdit,
+
+    // Full Feature Parity editors & sheet state
+    pub auto_compact_edit: TextEdit,
+    pub instructions_edit: TextEdit,
+    pub compact_instructions_edit: TextEdit,
+    pub reset_handoff_edit: TextEdit,
+    pub auth_prompt_edit: TextEdit,
+    pub custom_prov_name_edit: TextEdit,
+    pub custom_prov_url_edit: TextEdit,
+    pub custom_prov_key_edit: TextEdit,
+    pub budget_edit: TextEdit,
+    pub ext_search_edit: TextEdit,
+    pub ext_tab: u8,
+    pub ext_state_filter: u8,
+    pub ext_setting_edits: HashMap<String, TextEdit>,
+    pub ext_setting_drafts: HashMap<String, HashMap<String, serde_json::Value>>,
+    pub ext_confirm_toggle: Option<(String, bool, String)>,
+    pub memory_new_edit: TextEdit,
+    pub memory_scope: String,
+    pub schedule_when_edit: TextEdit,
+    pub schedule_compact_before: bool,
+    pub hook_name_edit: TextEdit,
+    pub hook_instructions_edit: TextEdit,
+    pub pi_sessions_search_edit: TextEdit,
+    pub browser_url_edit: TextEdit,
+    pub pip_edit: TextEdit,
+    pub surface_pending: HashMap<String, HashMap<String, serde_json::Value>>,
+    pub surface_text_edits: HashMap<String, TextEdit>,
+    pub surface_confirm: Option<(String, String, u64, String)>,
+
+    // Native Design Studio state (`InspectorTab::Design`)
+    pub design: DesignStudioState,
+
+    // Resizable shell panes
+    pub sidebar_pane: PaneState,
+    pub inspector_pane: PaneState,
+    pub active_resize: Option<ActiveResizeGuide>,
+
+    // Cached diff viewer state (kept in sync with active room's selected_diff_patch)
+    pub diff_state: DiffState,
+    pub diff_cache_key: Option<(ConversationId, String, usize, bool)>,
+
+    // Composer autocomplete popup selection
+    pub autocomplete_idx: usize,
+
+    // Performance windowing & progressive disclosure for large workspaces (200+ sessions)
+    pub quiet_expanded: bool,
+    pub sidebar_limit: usize,
+    pub transcript_limit: usize,
+
+    // Async bridge to background Tokio network worker
+    pub cmd_tx: Option<tokio::sync::mpsc::UnboundedSender<BackendCommand>>,
+    pub event_rx: Option<mpsc::Receiver<BackendEvent>>,
+
+    // Monotonic app clock in seconds (updated in poll)
+    pub now_secs: f64,
+
+    // Area sections: a package appends only at the end of its own section.
+    // ── area: sessions ──
+    // ── area: conversation ──
+    // ── area: composer ──
+    // ── area: transcript ──
+    // ── area: settings ──
+    // ── area: tools ──
+    // ── area: boards ──
+    // ── area: panels ──
+    // ── area: people ──
+    // ── area: appearance ──
+    // ── area: extensions ──
+    // ── area: design ──
+    // ── area: agy ──
+    // ── area: pip_voice ──
+    // ── area: notify ──
+    // ── area: protocol ──
+}
+
+impl Default for DesktopState {
+    fn default() -> Self {
+        Self::new_with_demo(None, None, true)
+    }
+}
+
+impl DesktopState {
+    pub fn new(
+        cmd_tx: Option<tokio::sync::mpsc::UnboundedSender<BackendCommand>>,
+        event_rx: Option<mpsc::Receiver<BackendEvent>>,
+    ) -> Self {
+        Self::new_with_demo(cmd_tx, event_rx, false)
+    }
+
+    pub fn new_with_demo(
+        cmd_tx: Option<tokio::sync::mpsc::UnboundedSender<BackendCommand>>,
+        event_rx: Option<mpsc::Receiver<BackendEvent>>,
+        demo_mode: bool,
+    ) -> Self {
+        let mut app = AppState::new();
+        app.server_url = "http://127.0.0.1:8787".to_string();
+        app.demo_mode = demo_mode;
+
+        let mut st = Self {
+            theme_id: palette_at(app.palette_index).id.to_string(),
+            presentation_mode: HashMap::new(),
+            last_synced_palette_index: app.palette_index,
+            overlay: None,
+            image_cache: None,
+            decoded_images: HashMap::new(),
+            image_requests_inflight: HashSet::new(),
+            browser_frame_meta: HashMap::new(),
+            browser_frame_rev: 0,
+            workspace_board: None,
+            team_bar_open: HashMap::new(),
+            team_bar_show_finished: HashMap::new(),
+            team_bar_stop_confirm: None,
+            team_bar_stop_jobs: false,
+            subagents_board_filter: String::new(),
+            subagents_board_search: String::new(),
+            subagents_board_selected: None,
+            running_board_window_hours: 24,
+            recent_filter_pinned: false,
+            ask_drafts: HashMap::new(),
+            ask_other_drafts: HashMap::new(),
+            pending_attachments: Vec::new(),
+            next_attachment_id: 1,
+            composer_inline_files: false,
+            history_search_query: String::new(),
+            find_query: String::new(),
+            find_selected_idx: 0,
+            find_loading_history: false,
+            highlighted_entry_id: None,
+            scroll_to_entry_id: None,
+            message_sheet_edit_mode: false,
+            message_sheet_edit_text: String::new(),
+            message_sheet_worktree: false,
+            message_sheet_model_picker: false,
+            message_sheet_model_query: String::new(),
+            lightbox_image_key: None,
+            lightbox_title: String::new(),
+            artifact_viewer: None,
+            artifact_contents: HashMap::new(),
+            agy_run_viewer: None,
+            agy_expanded_steps: HashSet::new(),
+            agy_step_diffs: HashMap::new(),
+            agy_stop_armed: false,
+            agy_expand_all: false,
+            agy_runs_requested: HashSet::new(),
+            ask_someone_requested: HashSet::new(),
+            cleanup_plan: None,
+            cleanup_age_days: 30,
+            cleanup_job: None,
+            invite_role: "guest".to_string(),
+            invite_scope_session: false,
+            invite_minutes: 60,
+            invite_as_owner: false,
+            invite_qr_pixels: None,
+            access_mode: "local".to_string(),
+            access_switching: false,
+            access_switch_error: None,
+            regenerate_invite_on_hello: false,
+            tag_edit_ids: Vec::new(),
+            tag_edit_input: String::new(),
+            diff_selected_idx: 0,
+            diff_wrap: false,
+            undo_archive_ids: Vec::new(),
+            notice_hovered_id: None,
+            notice_active_id: None,
+            notice_active_deadline: None,
+            exported_markdown_preview: None,
+            last_seen_sent: HashMap::new(),
+            connect_url_edit: TextEdit::new(&app.server_url),
+            connect_token_edit: TextEdit::default(),
+            new_session_title_edit: TextEdit::default(),
+            new_session_cwd_edit: TextEdit::default(),
+            composer_edit: TextEdit::default(),
+            sidebar_search_edit: TextEdit::default(),
+            launcher_edit: TextEdit::default(),
+            chat_edit: TextEdit::default(),
+            notes_edit: TextEdit::default(),
+            model_filter_edit: TextEdit::default(),
+            file_filter_edit: TextEdit::default(),
+            auto_compact_edit: TextEdit::default(),
+            instructions_edit: TextEdit::default(),
+            compact_instructions_edit: TextEdit::default(),
+            reset_handoff_edit: TextEdit::default(),
+            auth_prompt_edit: TextEdit::default(),
+            custom_prov_name_edit: TextEdit::default(),
+            custom_prov_url_edit: TextEdit::default(),
+            custom_prov_key_edit: TextEdit::default(),
+            budget_edit: TextEdit::default(),
+            ext_search_edit: TextEdit::default(),
+            ext_tab: 0,
+            ext_state_filter: 0,
+            ext_setting_edits: HashMap::new(),
+            ext_setting_drafts: HashMap::new(),
+            ext_confirm_toggle: None,
+            memory_new_edit: TextEdit::default(),
+            memory_scope: "project".to_string(),
+            schedule_when_edit: TextEdit::default(),
+            schedule_compact_before: false,
+            hook_name_edit: TextEdit::default(),
+            hook_instructions_edit: TextEdit::default(),
+            pi_sessions_search_edit: TextEdit::default(),
+            browser_url_edit: TextEdit::default(),
+            pip_edit: TextEdit::default(),
+            surface_pending: HashMap::new(),
+            surface_text_edits: HashMap::new(),
+            surface_confirm: None,
+            design: DesignStudioState::default(),
+            sidebar_pane: PaneState::new(300.0).range(220.0, 480.0),
+            inspector_pane: PaneState::new(460.0).range(280.0, 960.0),
+            active_resize: None,
+            diff_state: DiffState::new(Vec::new()),
+            diff_cache_key: None,
+            autocomplete_idx: 0,
+            quiet_expanded: false,
+            sidebar_limit: 24,
+            transcript_limit: 36,
+            cmd_tx,
+            event_rx,
+            now_secs: 0.0,
+            app,
+            // Area sections: a package appends only at the end of its own section.
+            // ── area: sessions ──
+            // ── area: conversation ──
+            // ── area: composer ──
+            // ── area: transcript ──
+            // ── area: settings ──
+            // ── area: tools ──
+            // ── area: boards ──
+            // ── area: panels ──
+            // ── area: people ──
+            // ── area: appearance ──
+            // ── area: extensions ──
+            // ── area: design ──
+            // ── area: agy ──
+            // ── area: pip_voice ──
+            // ── area: notify ──
+            // ── area: protocol ──
+        };
+
+        if !demo_mode && !cfg!(test) {
+            st.hydrate_from_prefs(LocalPrefs::load());
+        }
+        st
+    }
+
+    /// Hydrates desktop state from a loaded [`LocalPrefs`] snapshot.
+    pub fn hydrate_from_prefs(&mut self, prefs: LocalPrefs) {
+        self.app.look = prefs.look;
+        self.theme_id = prefs.theme_id;
+        if self.theme_id != "desktop"
+            && let Some((idx, _)) = palette_by_id(&self.theme_id)
+        {
+            self.app.palette_index = idx;
+        }
+        self.last_synced_palette_index = self.app.palette_index;
+        self.app.density = prefs.density;
+        self.app.column_width = prefs.column_width;
+        self.app.thinking_mode = prefs.thinking_mode;
+        if prefs.font_size.is_finite() && prefs.font_size > 0.0 {
+            self.app.font_size = prefs.font_size.clamp(10.0, 28.0);
+        }
+        self.app.pinned_sessions = prefs.pinned_sessions.into_iter().collect();
+        self.app.favorite_models = prefs.favorite_models.into_iter().collect();
+        self.app.viewed_diffs = prefs
+            .viewed_diff_files
+            .into_iter()
+            .filter_map(|(k, viewed)| viewed.then_some(k))
+            .collect();
+        self.app.work_cleared_at = prefs.work_cleared_at;
+        self.app.drafts = prefs.drafts;
+        self.app.sent_history = prefs.sent_history;
+        self.app.tag_filter = prefs.tag_filter;
+        if let Some(w) = prefs.sidebar_width
+            && w.is_finite()
+        {
+            self.sidebar_pane.set_width(w.clamp(220.0, 480.0));
+        }
+        if let Some(w) = prefs.inspector_width
+            && w.is_finite()
+        {
+            self.inspector_pane.set_width(w.clamp(280.0, 960.0));
+        }
+        self.presentation_mode = prefs.presentation_mode;
+        if let Some(mode) = prefs
+            .access_mode
+            .filter(|m| pp_protocol::types::is_valid_access_mode(m))
+        {
+            self.access_mode = mode;
+        }
+        // Area sections: a package appends only at the end of its own section.
+        // ── area: sessions ──
+        // ── area: conversation ──
+        // ── area: composer ──
+        // ── area: transcript ──
+        // ── area: settings ──
+        // ── area: tools ──
+        // ── area: boards ──
+        // ── area: panels ──
+        // ── area: people ──
+        // ── area: appearance ──
+        // ── area: extensions ──
+        // ── area: design ──
+        // ── area: agy ──
+        // ── area: pip_voice ──
+        // ── area: notify ──
+        // ── area: protocol ──
+    }
+
+    /// Snapshots current desktop state into a [`LocalPrefs`] value.
+    pub fn to_local_prefs(&self) -> LocalPrefs {
+        let mut pinned_sessions: Vec<ConversationId> =
+            self.app.pinned_sessions.iter().copied().collect();
+        pinned_sessions.sort_unstable();
+        let mut favorite_models: Vec<String> = self.app.favorite_models.iter().cloned().collect();
+        favorite_models.sort();
+        let viewed_diff_files: HashMap<String, bool> = self
+            .app
+            .viewed_diffs
+            .iter()
+            .map(|p| (p.clone(), true))
+            .collect();
+        LocalPrefs {
+            look: self.app.look,
+            theme_id: self.theme_id.clone(),
+            density: self.app.density,
+            column_width: self.app.column_width,
+            thinking_mode: self.app.thinking_mode,
+            font_size: self.app.font_size,
+            pinned_sessions,
+            favorite_models,
+            viewed_diff_files,
+            work_cleared_at: self.app.work_cleared_at.clone(),
+            drafts: self.app.drafts.clone(),
+            sent_history: self.app.sent_history.clone(),
+            tag_filter: self.app.tag_filter.clone(),
+            sidebar_width: Some(self.sidebar_pane.width()),
+            inspector_width: Some(self.inspector_pane.width()),
+            presentation_mode: self.presentation_mode.clone(),
+            access_mode: Some(self.access_mode.clone()),
+            // Area sections: a package appends only at the end of its own section.
+            // ── area: sessions ──
+            // ── area: conversation ──
+            // ── area: composer ──
+            // ── area: transcript ──
+            // ── area: settings ──
+            // ── area: tools ──
+            // ── area: boards ──
+            // ── area: panels ──
+            // ── area: people ──
+            // ── area: appearance ──
+            // ── area: extensions ──
+            // ── area: design ──
+            // ── area: agy ──
+            // ── area: pip_voice ──
+            // ── area: notify ──
+            // ── area: protocol ──
+        }
+    }
+
+    /// Persists current local preferences to disk (no-op in demo/headless scene mode).
+    pub fn save_prefs(&self) {
+        if self.app.demo_mode || cfg!(test) {
+            return;
+        }
+        if let Err(err) = self.to_local_prefs().save() {
+            tracing::warn!("Failed to save local preferences: {err}");
+        }
+    }
+
+    /// Selects a theme by ID (including `"desktop"` for Omarchy live theme sync),
+    /// updates desktop theme polling, and persists preferences.
+    pub fn select_theme_id(&mut self, theme_id: impl Into<String>) {
+        let id = theme_id.into();
+        let is_desktop = id == "desktop";
+        if !is_desktop
+            && let Some((idx, def)) = palette_by_id(&id)
+        {
+            self.app.palette_index = idx;
+            self.app.look = def.look_hint;
+        }
+        self.theme_id = id;
+        self.app.preview_palette_index = None;
+        self.last_synced_palette_index = self.app.palette_index;
+        self.send_command(BackendCommand::SetDesktopThemePolling {
+            enabled: is_desktop,
+        });
+        if is_desktop {
+            self.send_command(BackendCommand::LoadDesktopTheme);
+        }
+        self.save_prefs();
+    }
+
+    pub fn palette_spec(&self) -> PocketPaletteSpec {
+        PocketTheme::from_state(self).spec
+    }
+
+    /// Compact hashable version tuple covering all visual/theme/reading settings for `rune::memo`.
+    pub fn theme_memo_key(&self) -> (PocketPaletteSpec, u32, u8, u8, u8, bool, u64) {
+        let theme = PocketTheme::from_state(self);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        theme.stamp.hash(&mut hasher);
+        let stamp_hash = hasher.finish();
+        let density = match self.app.density {
+            pp_state::Density::Comfortable => 0,
+            pp_state::Density::Compact => 1,
+            pp_state::Density::Tight => 2,
+        };
+        let width = match self.app.column_width {
+            pp_state::ColumnWidth::Comfortable => 0,
+            pp_state::ColumnWidth::Wide => 1,
+            pp_state::ColumnWidth::Full => 2,
+        };
+        let thinking = match self.app.thinking_mode {
+            ThinkingMode::Off => 0,
+            ThinkingMode::Folded => 1,
+            ThinkingMode::Open => 2,
+        };
+        (
+            theme.spec,
+            self.app.font_size.to_bits(),
+            density,
+            width,
+            thinking,
+            self.app.fold_activity,
+            stamp_hash,
+        )
+    }
+
+    /// Sends a [`BackendCommand`] to the background worker (no-op in demo/offline mode except local fallbacks).
+    pub fn send_command(&mut self, cmd: BackendCommand) {
+        if let BackendCommand::App(action) = cmd {
+            self.dispatch(action);
+            return;
+        }
+        if self.app.demo_mode || self.cmd_tx.is_none() {
+            return;
+        }
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(cmd);
+        }
+    }
+
+    /// Drains all pending [`BackendEvent`]s from the background Tokio worker in one frame.
+    pub fn drain_events(&mut self) -> bool {
+        let mut changed = false;
+
+        // Keep `theme_id` & persisted prefs in sync if legacy UI directly mutated `app.palette_index`.
+        if self.app.palette_index != self.last_synced_palette_index {
+            let was_desktop = self.theme_id == "desktop";
+            self.last_synced_palette_index = self.app.palette_index;
+            self.theme_id = palette_at(self.app.palette_index).id.to_string();
+            if was_desktop {
+                self.send_command(BackendCommand::SetDesktopThemePolling { enabled: false });
+            }
+            self.save_prefs();
+            changed = true;
+        }
+
+        let mut drained = Vec::new();
+        if let Some(rx) = &self.event_rx {
+            while let Ok(ev) = rx.try_recv() {
+                drained.push(ev);
+            }
+        }
+        for ev in drained {
+            self.apply_backend_event(ev);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Sends an `AppAction` to the background worker and applies responsive optimistic updates.
+    pub fn dispatch(&mut self, action: AppAction) {
+        if self.app.demo_mode || self.cmd_tx.is_none() {
+            self.apply_local_fallback(&action);
+            return;
+        }
+
+        // Optimistic UI feedback where appropriate
+        match &action {
+            AppAction::Connect { url, token } => {
+                self.app.server_url = url.clone();
+                self.app.server_token = token.clone();
+                self.app.connection = ConnectionStatus::Connecting { url: url.clone() };
+            }
+            AppAction::SpawnLocalServer => {
+                self.app.connection = ConnectionStatus::Discovering;
+                self.app.push_notice("info", "Starting local Pi Pocket server…");
+            }
+            AppAction::SwitchSession(id) => {
+                self.save_current_draft();
+                self.app.active_session = *id;
+                if let Some(cid) = *id {
+                    self.app.mark_session_seen(cid);
+                    // Seed an instant placeholder room from session metadata so switching
+                    // between sessions never flashes Home while SSE `view` is in flight.
+                    if !self.app.rooms.contains_key(&cid)
+                        && let Some(meta) = self.app.session_by_id(cid).cloned()
+                    {
+                        let mut placeholder = RoomState::default();
+                        placeholder.header.id = cid;
+                        placeholder.header.title = meta.display_title().to_string();
+                        placeholder.header.cwd = meta.cwd.clone();
+                        placeholder.header.worktree = meta.worktree.clone();
+                        placeholder.agent.cwd = meta.cwd;
+                        placeholder.agent.model_name = meta.model;
+                        self.app.rooms.insert(cid, placeholder);
+                    }
+                }
+                self.load_current_draft();
+                self.sync_notes_editor();
+                self.sync_diff_state();
+            }
+            AppAction::RespondApproval { approval_id, allow } => {
+                for room in self.app.rooms.values_mut() {
+                    room.approvals.retain(|a| a.id != *approval_id);
+                }
+                for sess in &mut self.app.sessions {
+                    if sess.approval.as_ref().is_some_and(|a| a.id == *approval_id) {
+                        sess.approval = None;
+                        sess.waiting = false;
+                    }
+                }
+                self.app.push_notice(
+                    "info",
+                    if *allow { "Approval allowed" } else { "Approval denied" },
+                );
+            }
+            _ => {}
+        }
+
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(BackendCommand::App(action));
+        }
+    }
+
+    fn apply_local_fallback(&mut self, action: &AppAction) {
+        match action {
+            AppAction::SwitchSession(id) => {
+                self.save_current_draft();
+                self.app.active_session = *id;
+                if let Some(cid) = *id {
+                    self.app.mark_session_seen(cid);
+                    // Seed an instant placeholder room from session metadata so switching
+                    // between sessions never flashes Home while SSE `view` is in flight.
+                    if !self.app.rooms.contains_key(&cid)
+                        && let Some(meta) = self.app.session_by_id(cid).cloned()
+                    {
+                        let mut placeholder = RoomState::default();
+                        placeholder.header.id = cid;
+                        placeholder.header.title = meta.display_title().to_string();
+                        placeholder.header.cwd = meta.cwd.clone();
+                        placeholder.header.worktree = meta.worktree.clone();
+                        placeholder.agent.cwd = meta.cwd;
+                        placeholder.agent.model_name = meta.model;
+                        self.app.rooms.insert(cid, placeholder);
+                    }
+                }
+                self.load_current_draft();
+                self.sync_notes_editor();
+                self.sync_diff_state();
+            }
+            AppAction::Submit { id, text, .. } => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    let next_id = room.order.iter().copied().max().unwrap_or(100) + 1;
+                    room.entries.insert(
+                        next_id,
+                        ClientEntry::User {
+                            id: next_id,
+                            text: text.clone(),
+                            images: 0,
+                            from: Some(self.app.user.name.clone()),
+                            files: None,
+                            at: Some(1_765_970_000_000),
+                        },
+                    );
+                    room.order.push(next_id);
+                    room.live.busy = true;
+                    room.live_blocks = vec![ClientBlock::Text {
+                        text: format!(
+                            "*(Demo mode)* Received your prompt: **{}**\n\nConnect to a running Pi Pocket server via **Server** in the rail to stream live Pi Durable responses.",
+                            text.lines().next().unwrap_or(text)
+                        ),
+                    }];
+                }
+            }
+            AppAction::Abort(id) => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    room.live.busy = false;
+                    room.live.generation = None;
+                    room.live_blocks.clear();
+                }
+                self.app.push_notice("info", "Stopped active run");
+            }
+            AppAction::RespondApproval { approval_id, allow } => {
+                for room in self.app.rooms.values_mut() {
+                    room.approvals.retain(|a| a.id != *approval_id);
+                }
+                for sess in &mut self.app.sessions {
+                    if sess.approval.as_ref().is_some_and(|a| a.id == *approval_id) {
+                        sess.approval = None;
+                        sess.waiting = false;
+                    }
+                }
+                self.app.push_notice(
+                    "info",
+                    if *allow { "Approved command" } else { "Denied command" },
+                );
+            }
+            AppAction::SetPlan { id, on } => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    room.plan = Some(pp_protocol::types::PlanState {
+                        on: *on,
+                        by: Some(self.app.user.name.clone()),
+                        at: None,
+                    });
+                }
+            }
+            AppAction::ApprovePlan(id) => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    room.plan = None;
+                }
+                self.app.push_notice("info", "Plan approved");
+            }
+            AppAction::Configure {
+                id,
+                model,
+                thinking_level,
+                cwd,
+            } => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    if let Some(m) = model {
+                        room.agent.model = Some(m.clone());
+                        if let Some(ms) = self
+                            .app
+                            .models
+                            .iter()
+                            .find(|x| x.provider == m.provider && x.id == m.model_id)
+                        {
+                            room.agent.model_name = Some(ms.name.clone());
+                            room.agent.context_window = Some(ms.context_window);
+                        }
+                    }
+                    if let Some(tl) = thinking_level {
+                        room.agent.thinking_level = tl.clone();
+                    }
+                    if let Some(dir) = cwd {
+                        room.agent.cwd = dir.clone();
+                        room.header.cwd = dir.clone();
+                    }
+                }
+            }
+            AppAction::SendChat { id, text, .. } => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    room.chat.push(pp_protocol::types::ChatMessage {
+                        id: format!("local-{}", room.chat.len() + 1),
+                        user_id: self.app.user.id.clone(),
+                        name: if self.app.user.name.is_empty() {
+                            "You".into()
+                        } else {
+                            self.app.user.name.clone()
+                        },
+                        text: text.clone(),
+                        at: 1_765_970_000_000,
+                        kind: None,
+                        mentions: None,
+                        quote: None,
+                    });
+                }
+            }
+            AppAction::TogglePin { id, entry_id } => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    if let Some(pos) = room.pins.iter().position(|p| p.entry_id == Some(*entry_id)) {
+                        room.pins.remove(pos);
+                    } else {
+                        room.pins.push(pp_protocol::types::PinItem {
+                            entry_id: Some(*entry_id),
+                            chat_id: None,
+                            by: Some(self.app.user.name.clone()),
+                            at: None,
+                        });
+                    }
+                }
+            }
+            AppAction::ToggleReaction { id, entry_id, emoji } => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    let key = entry_id.to_string();
+                    let by_emoji = room.reactions.entry(key).or_default();
+                    let users = by_emoji.entry(emoji.clone()).or_default();
+                    let uid = self.app.user.id.clone();
+                    if let Some(p) = users.iter().position(|u| u == &uid) {
+                        users.remove(p);
+                    } else {
+                        users.push(uid);
+                    }
+                }
+            }
+            AppAction::SaveNotes { id, text, rev } => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    room.notes = Some(pp_protocol::types::NotesEvent {
+                        conversation_id: *id,
+                        text: text.clone(),
+                        rev: rev + 1,
+                        by: Some(self.app.user.name.clone()),
+                        at: None,
+                    });
+                }
+                self.app.push_notice("info", "Notes saved");
+            }
+            AppAction::CreateSession { cwd, title, .. } => {
+                let next_id = self.app.sessions.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+                let item = pp_protocol::types::SessionListItem {
+                    id: next_id,
+                    title: title.clone().or_else(|| Some("New session".into())),
+                    cwd: cwd.clone(),
+                    updated_at: 1_765_970_000_000,
+                    ..Default::default()
+                };
+                let mut room = RoomState::default();
+                room.header.id = next_id;
+                room.header.title = item.display_title().to_string();
+                room.header.cwd = cwd.clone();
+                room.agent.cwd = cwd.clone();
+                self.app.sessions.insert(0, item);
+                self.app.rooms.insert(next_id, room);
+                self.app.active_session = Some(next_id);
+                self.app.active_modal = None;
+            }
+            AppAction::Connect { url, token } => {
+                self.app.server_url = url.clone();
+                self.app.server_token = token.clone();
+                self.app.push_notice("warning", "Network worker inactive in demo mode");
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens a rich desktop overlay (mapping `ModelPicker`/`Shortcuts` cleanly onto existing modals).
+    pub fn open_overlay(&mut self, ov: Overlay) {
+        let was_agy = matches!(self.overlay, Some(Overlay::AgyRunView));
+        let now_agy = matches!(ov, Overlay::AgyRunView);
+        if was_agy && !now_agy {
+            self.agy_stop_armed = false;
+            self.send_command(BackendCommand::StopAgyPolling);
+        }
+        match ov {
+            Overlay::ModelPicker => {
+                self.overlay = None;
+                self.app.active_modal = Some(ActiveModal::ModelPicker);
+            }
+            Overlay::Shortcuts => {
+                self.overlay = None;
+                self.app.active_modal = Some(ActiveModal::Shortcuts);
+            }
+            other => {
+                self.app.active_modal = None;
+                self.overlay = Some(other);
+            }
+        }
+        if now_agy {
+            self.agy_stop_armed = false;
+            self.agy_expand_all = false;
+            self.agy_expanded_steps.clear();
+            self.agy_step_diffs.clear();
+            if let Some(viewer) = self.agy_run_viewer.as_ref() {
+                let conv_id = viewer.conv_id;
+                let run_id = viewer.run_id.clone();
+                self.send_command(BackendCommand::StartAgyPolling { conv_id, run_id });
+            }
+        }
+    }
+
+    pub fn sync_extension_setting_edits(&mut self, slug: &str) {
+        if let Some(schema) = self.app.extension_settings.get(slug).cloned() {
+            for field in &schema.fields {
+                let edit_key = format!("{slug}:{}", field.name);
+                let val_str = if field.secret.unwrap_or(false) {
+                    String::new()
+                } else {
+                    match schema.values.get(&field.name) {
+                        Some(serde_json::Value::String(s)) => s.clone(),
+                        Some(serde_json::Value::Number(n)) => n.to_string(),
+                        _ => String::new(),
+                    }
+                };
+                self.ext_setting_edits
+                    .insert(edit_key, TextEdit::new(&val_str));
+            }
+            self.ext_setting_drafts.remove(slug);
+        }
+    }
+
+    pub fn sync_auto_compact_edit(&mut self) {
+        let model_key = self
+            .app
+            .active_room()
+            .and_then(|r| r.agent.model.as_ref())
+            .map(|m| format!("{}/{}", m.provider, m.model_id));
+        let existing = model_key
+            .as_deref()
+            .and_then(|k| self.app.server_meta.model_auto_compact_at.get(k))
+            .copied();
+        let text = existing.map(pp_state::format_token_count).unwrap_or_default();
+        self.auto_compact_edit.replace_text(&text);
+    }
+
+    pub fn apply_scene(&mut self, scene: &str) {
+        self.workspace_board = None;
+        self.overlay = None;
+        self.surface_pending.clear();
+        self.surface_confirm = None;
+        self.team_bar_open.clear();
+        self.team_bar_show_finished.clear();
+        let scene_lower = scene.trim().to_ascii_lowercase();
+        if scene_lower == "stress" {
+            apply_demo_scene(&mut self.app, "chat");
+            // Simulate a heavy real-world server with 226 sessions!
+            let base_len = self.app.sessions.len();
+            for i in base_len..226 {
+                let id = 1000 + i as u64;
+                self.app.sessions.push(pp_protocol::types::SessionListItem {
+                    id,
+                    title: Some(format!("Session #{id} · Refactor worker module {}", i % 17)),
+                    cwd: format!("/mnt/games/Development/project-{}", i % 9),
+                    updated_at: 1_760_000_000_000 - (i as u64 * 60_000),
+                    model: Some("claude-sonnet-4-6".into()),
+                    ..Default::default()
+                });
+            }
+            self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
+        } else {
+            apply_demo_scene(&mut self.app, &scene_lower);
+        }
+        if scene_lower == "boards" {
+            self.workspace_board = Some(WorkspaceBoard::Subagents);
+        } else if scene_lower == "ask"
+            && let Some(active_id) = self.app.active_session
+        {
+            self.team_bar_open.insert(active_id, true);
+            self.team_bar_show_finished.insert(active_id, true);
+        }
+        self.theme_id = palette_at(self.app.palette_index).id.to_string();
+        self.last_synced_palette_index = self.app.palette_index;
+        self.connect_url_edit.replace_text(&self.app.server_url);
+        self.launcher_edit.replace_text(&self.app.launcher_query);
+        self.sync_notes_editor();
+        self.sync_diff_state();
+        self.load_current_draft();
+    }
+}
