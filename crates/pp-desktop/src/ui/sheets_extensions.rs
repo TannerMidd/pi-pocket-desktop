@@ -8,6 +8,7 @@ use rune_kit::{Kit, ScrollBar, TextInput};
 use serde_json::{Map, Number, Value, json};
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
@@ -806,7 +807,7 @@ fn render_module_inspector(
                         .gap(6.0)
                         .items_center()
                         .child(icons::svg(&icons::ALERT, 14.0, t.warn))
-                        .child(text(heading).font(k.ty.small_medium).color(t.warn)),
+                        .child(text(heading).font(k.ty.small_medium).color(t.warn).flow()),
                 )
                 .child(wrapped_text(reason, k.ty.small, t.text))
                 .child(
@@ -1398,7 +1399,8 @@ fn render_setting_field(
         .child(
             text(&field.label)
                 .font(k.ty.small_medium)
-                .color(t.text),
+                .color(t.text)
+                .flow(),
         )
         .child(
             text(&field.name)
@@ -1569,6 +1571,7 @@ fn render_setting_field(
                             },
                         )
                         .hover_fill(if active { t.brand_soft } else { k.c.hover })
+                        .fluid()
                         .cursor(Cursor::Pointer)
                         .hit()
                         .on_press(move |st: &mut DesktopState| {
@@ -1580,7 +1583,8 @@ fn render_setting_field(
                         .child(
                             text(pill_label)
                                 .font(k.ty.small_medium)
-                                .color(if active { t.brand } else { t.text }),
+                                .color(if active { t.brand } else { t.text })
+                                .truncate(),
                         ),
                 );
             }
@@ -1958,7 +1962,8 @@ fn render_cap_group(
                 .radius(t.r_row)
                 .fill(t.well)
                 .border(1.0, t.hair)
-                .child(text(item).font(k.ty.mono).color(pill_fg)),
+                .fluid()
+                .child(text(item).font(k.ty.mono).color(pill_fg).truncate()),
         );
     }
 
@@ -2578,7 +2583,7 @@ fn render_update_item_card(
                             row()
                                 .gap(6.0)
                                 .items_center()
-                                .child(text(&item.name).font(k.ty.mono).color(t.faint))
+                                .child(text(&item.name).font(k.ty.mono).color(t.faint).truncate())
                                 .child(badge_pill(
                                     if update_enabled { "On" } else { "Off" },
                                     if update_enabled { t.ok } else { t.muted },
@@ -2830,7 +2835,8 @@ fn badge_pill(label: &str, fg: Color, bg: Color, k: &Kit, t: &PocketTokens) -> E
         .py(2.0)
         .radius(t.r_pill)
         .fill(bg)
-        .child(text(label).font(k.ty.small_medium).color(fg))
+        .fluid()
+        .child(text(label).font(k.ty.small_medium).color(fg).truncate())
 }
 
 fn badge_pill_icon(
@@ -2849,8 +2855,9 @@ fn badge_pill_icon(
         .items_center()
         .radius(t.r_pill)
         .fill(bg)
+        .fluid()
         .child(icons::svg(icon, icon_size, fg))
-        .child(text(label).font(k.ty.small_medium).color(fg))
+        .child(text(label).font(k.ty.small_medium).color(fg).truncate())
 }
 
 fn icon_badge_pill(

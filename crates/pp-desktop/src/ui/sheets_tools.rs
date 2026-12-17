@@ -11,6 +11,7 @@ use rune_kit::{AnsiLog, AnsiLogView, Kit, Markdown, ScrollBar, TextArea, TextInp
 use serde_json::json;
 
 use crate::app_state::{AgyRunViewerState, ArtifactViewerState, DesktopState, Overlay};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -245,7 +246,7 @@ fn render_memory_lesson_card(
     ));
 
     if let Some((auth_txt, auth_col)) = author_label {
-        top = top.child(text(auth_txt).font(k.ty.small).color(auth_col));
+        top = top.child(text(auth_txt).font(k.ty.small).color(auth_col).truncate());
     }
 
     if lesson.pending {
@@ -1386,7 +1387,7 @@ fn render_hook_row(
             row()
                 .gap(4.0)
                 .items_center()
-                .min_w(0.0)
+                .fluid()
                 .child(icons::svg(&icons::ARROW_RIGHT, 12.0, t.muted))
                 .child(
                     text(&hook.target_title)
@@ -2074,6 +2075,7 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
             srv_chips = srv_chips.child(
                 row()
                     .key(format!("browser-srv-{idx}-{}", srv.port))
+                    .fluid()
                     .px(8.0)
                     .py(3.0)
                     .radius(t.r_pill)
@@ -2090,7 +2092,7 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
                             body: json!({ "url": url_go.clone() }),
                         });
                     })
-                    .child(text(chip_label).font(k.ty.small_medium).color(t.ok)),
+                    .child(text(chip_label).font(k.ty.small_medium).color(t.ok).truncate()),
             );
         }
         controls = controls.child(srv_chips);
@@ -3089,7 +3091,8 @@ fn badge_pill(label: &str, fg: Color, bg: Color, k: &Kit, t: &PocketTokens) -> E
         .py(2.0)
         .radius(t.r_pill)
         .fill(bg)
-        .child(text(label).font(k.ty.small_medium).color(fg))
+        .fluid()
+        .child(text(label).font(k.ty.small_medium).color(fg).truncate())
 }
 
 fn badge_pill_icon(
@@ -3108,8 +3111,9 @@ fn badge_pill_icon(
         .items_center()
         .radius(t.r_pill)
         .fill(bg)
+        .fluid()
         .child(icons::svg(icon, icon_size, fg))
-        .child(text(label).font(k.ty.small_medium).color(fg))
+        .child(text(label).font(k.ty.small_medium).color(fg).truncate())
 }
 
 fn primary_icon_button(

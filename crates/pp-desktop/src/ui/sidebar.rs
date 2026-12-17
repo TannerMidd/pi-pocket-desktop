@@ -10,6 +10,7 @@ use rune::{Color, Cursor, El, Icon, Mods, ScrollSpec, TextStyle, Tx, col, el, ro
 use rune_kit::{Kit, ScrollBar, TextInput};
 
 use crate::app_state::{DesktopState, Overlay, WorkspaceBoard};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -435,6 +436,7 @@ fn render_session_row(
             .any(|f| f.eq_ignore_ascii_case(tag));
         sub_row = sub_row.child(
             el().key(format!("sess-tag-{section_tag}-{sess_id}-{t_idx}"))
+                .fluid()
                 .px(5.0)
                 .py(0.5)
                 .radius(t.r_pill)
@@ -1187,6 +1189,7 @@ fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> El {
                     .fill(t.brand_soft)
                     .border(1.0, t.brand.alpha(0.45))
                     .hover_fill(t.brand.alpha(0.22))
+                    .fluid()
                     .cursor(Cursor::Pointer)
                     .hit()
                     .on_press(move |st: &mut DesktopState| {
@@ -1196,7 +1199,7 @@ fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> El {
                         st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
                         st.save_prefs();
                     })
-                    .child(text(format!("#{tag}")).font(k.ty.small_medium).color(t.brand))
+                    .child(text(format!("#{tag}")).font(k.ty.small_medium).color(t.brand).truncate())
                     .child(icons::svg(&icons::CLOSE, 10.0, t.brand)),
             );
         }
@@ -2563,7 +2566,8 @@ fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> El {
                         .py(1.5)
                         .radius(t.r_pill)
                         .fill(t.brand_soft)
-                        .child(text(user_role).font(k.ty.small_medium).color(t.brand)),
+                        .fluid()
+                        .child(text(user_role).font(k.ty.small_medium).color(t.brand).truncate()),
                 ),
         )
         .child(

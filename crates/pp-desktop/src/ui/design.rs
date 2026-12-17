@@ -9,6 +9,7 @@ use rune::{
 use rune_kit::{Kit, ScrollBar, TextArea, TextInput};
 
 use crate::app_state::{DesignBackdrop, DesignTab, DesignViewport, DesktopState};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -203,10 +204,12 @@ fn pill_badge(label: impl Into<String>, fg: Color, bg: Color, border: Color, k: 
         .radius(t.r_pill)
         .fill(bg)
         .border(1.0, border)
+        .fluid()
         .child(
             text(label.into())
                 .font(TextStyle::new(10.0, 600.0).lh(12.0))
-                .color(fg),
+                .color(fg)
+                .truncate(),
         )
         .font(k.ty.small)
 }
@@ -1656,7 +1659,7 @@ fn render_comment_card(
         .gap(6.0)
         .items_center()
         .flex_wrap()
-        .child(text(author).font(k.ty.small_medium).color(t.text))
+        .child(text(author).font(k.ty.small_medium).color(t.text).truncate())
         .child(pill_badge(
             format!("v{}", comment.version.max(1)),
             t.muted,
@@ -1909,7 +1912,8 @@ fn render_populated_design_system(
                         &sys.name
                     })
                     .font(TextStyle::new(14.0, 650.0).lh(18.0))
-                    .color(t.text),
+                    .color(t.text)
+                    .truncate(),
                 )
                 .child(pill_badge(
                     format!("{} tokens", sys.tokens.len()),
@@ -2130,11 +2134,12 @@ fn render_populated_design_system(
                             .w_full()
                             .gap(6.0)
                             .items_center()
-                            .child(text(&comp.name).font(k.ty.small_medium).color(t.text))
+                            .child(text(&comp.name).font(k.ty.small_medium).color(t.text).truncate())
                             .child(
                                 text(&comp.slug)
                                     .font(k.ty.mono)
-                                    .color(t.faint),
+                                    .color(t.faint)
+                                    .truncate(),
                             ),
                     )
                     .child(
@@ -2372,7 +2377,7 @@ fn render_check_tab(
                 .fill(t.err_soft)
                 .border(1.0, t.err.alpha(0.38))
                 .child(icons::svg(&icons::ALERT, 14.0, t.err))
-                .child(text(err).font(k.ty.small).color(t.text).wrap()),
+                .child(text(err).font(k.ty.small).color(t.text).flow()),
         );
     }
 

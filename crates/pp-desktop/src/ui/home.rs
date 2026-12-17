@@ -4,6 +4,7 @@ use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::icons;
 
@@ -732,10 +733,12 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             row()
                 .gap(0.0)
                 .items_center()
+                .fluid()
                 .child(
                     text(user_handle)
                         .font(TextStyle::new(13.5, 640.0).mono().lh(18.0))
-                        .color(t.brand),
+                        .color(t.brand)
+                        .truncate(),
                 )
                 .child(
                     text("@")

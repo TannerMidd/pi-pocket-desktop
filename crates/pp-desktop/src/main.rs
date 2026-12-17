@@ -1,8 +1,11 @@
 mod app_state;
 mod qr;
+mod text_flow;
 mod theme_kit;
 mod ui;
 mod worker;
+#[cfg(test)]
+mod wrap_tests;
 
 use std::sync::{Arc, mpsc};
 

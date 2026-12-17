@@ -11,6 +11,7 @@ use rune_kit::syntax::{Highlighter, SyntaxTheme, lang_for_path};
 use rune_kit::{Kit, ScrollBar, TextArea, TextInput};
 
 use crate::app_state::{ArtifactViewerState, DesktopState, Overlay, WorkspaceBoard};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -1243,8 +1244,9 @@ fn render_changes_tab(
         .items_center()
         .radius(t.r_pill)
         .fill(t.card_raised)
+        .fluid()
         .child(icons::svg(&icons::BRANCH, 11.5, t.link))
-        .child(text(branch_label).font(k.ty.small_medium).color(t.link));
+        .child(text(branch_label).font(k.ty.small_medium).color(t.link).truncate());
 
     let mut top_meta = row()
         .w_full()
@@ -1655,8 +1657,9 @@ fn render_presence_strip(room: &RoomState, k: &Kit, t: &PocketTokens) -> El {
                     .radius(t.r_pill)
                     .fill(t.card)
                     .border(1.0, t.hair)
+                    .fluid()
                     .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.ok))
-                    .child(text(viewer).font(k.ty.small_medium).color(t.text)),
+                    .child(text(viewer).font(k.ty.small_medium).color(t.text).truncate()),
             );
         }
     } else {
@@ -1689,7 +1692,7 @@ fn render_presence_strip(room: &RoomState, k: &Kit, t: &PocketTokens) -> El {
         } else {
             format!("{} are typing…", typing_names.join(", "))
         };
-        strip = strip.child(text(label).font(k.ty.small).color(t.link));
+        strip = strip.child(text(label).font(k.ty.small).color(t.link).flow());
     }
 
     strip
@@ -1707,11 +1710,13 @@ fn presence_pill(p: &PresencePerson, k: &Kit, t: &PocketTokens) -> El {
         .radius(t.r_pill)
         .fill(t.card)
         .border(1.0, t.hair)
+        .fluid()
         .child(el().size(7.0, 7.0).radius(t.r_pill).fill(dot_color))
         .child(
             text(&p.name)
                 .font(k.ty.small_medium)
-                .color(if away { t.muted } else { t.text }),
+                .color(if away { t.muted } else { t.text })
+                .truncate(),
         );
 
     if away {
@@ -1853,7 +1858,8 @@ fn render_people_chat(
                                 &msg.name
                             })
                             .font(k.ty.small_medium)
-                            .color(author_color),
+                            .color(author_color)
+                            .truncate(),
                         ),
                 );
 
@@ -2135,8 +2141,9 @@ fn render_pin_card(
         .items_center()
         .radius(t.r_pill)
         .fill(t.brand_soft)
+        .fluid()
         .child(icons::svg(&icons::PIN, 11.0, t.brand))
-        .child(text(&label).font(k.ty.small_medium).color(t.brand));
+        .child(text(&label).font(k.ty.small_medium).color(t.brand).truncate());
 
     let mut header = row()
         .w_full()
@@ -3160,7 +3167,8 @@ fn badge_pill(label: &str, fg: Color, bg: Color, k: &Kit, t: &PocketTokens) -> E
         .py(2.0)
         .radius(t.r_pill)
         .fill(bg)
-        .child(text(label).font(k.ty.small_medium).color(fg))
+        .fluid()
+        .child(text(label).font(k.ty.small_medium).color(fg).truncate())
 }
 
 fn icon_small_button(

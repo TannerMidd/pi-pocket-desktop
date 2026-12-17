@@ -14,6 +14,7 @@ use rune_kit::{AnsiLog, AnsiLogView, Kit, Markdown, ScrollBar, TextArea, TextInp
 use serde_json::{Value, json};
 
 use crate::app_state::{AgyRunViewerState, DesktopState, Overlay, full_entry_markdown};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -1540,7 +1541,9 @@ fn push_session_actions(
                     .child(
                         text(if cwd.is_empty() { "—" } else { path_basename(&cwd) })
                             .font(k.ty.mono)
-                            .color(t.muted),
+                            .color(t.muted)
+                            .truncate()
+                            .max_w(220.0),
                     )
                     .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint)),
             )
@@ -3329,6 +3332,7 @@ fn push_edit_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketT
             cur_row = cur_row.child(
                 row()
                     .key(format!("cur-tag-{tag}"))
+                    .fluid()
                     .px(9.0)
                     .py(4.0)
                     .gap(5.0)
@@ -3337,7 +3341,7 @@ fn push_edit_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketT
                     .fill(t.brand_soft)
                     .border(1.0, t.brand.alpha(0.45))
                     .child(icons::svg(&icons::TAG, 11.0, t.brand))
-                    .child(text(tag).font(k.ty.small_medium).color(t.brand))
+                    .child(text(tag).font(k.ty.small_medium).color(t.brand).truncate())
                     .child(
                         row()
                             .key(format!("rm-tag-{tag}"))
@@ -3376,6 +3380,7 @@ fn push_edit_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketT
             vocab_row = vocab_row.child(
                 row()
                     .key(format!("vocab-tag-{tag}"))
+                    .fluid()
                     .px(9.0)
                     .py(4.0)
                     .gap(4.5)
@@ -3394,7 +3399,7 @@ fn push_edit_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketT
                         });
                     })
                     .child(icons::svg(&icons::PLUS, 11.0, t.muted))
-                    .child(text(tag).font(k.ty.small_medium).color(t.text)),
+                    .child(text(tag).font(k.ty.small_medium).color(t.text).truncate()),
             );
         }
         body = body.child(
@@ -3922,7 +3927,8 @@ fn agy_tui_chip(label: &str, fg: Color, bg: Color, k: &Kit, t: &PocketTokens) ->
         .radius(t.r_pill)
         .fill(bg)
         .border(1.0, fg.alpha(0.28))
-        .child(text(label).font(k.ty.mono).color(fg))
+        .fluid()
+        .child(text(label).font(k.ty.mono).color(fg).truncate())
 }
 
 fn agy_tui_toolbar_btn(
@@ -4574,7 +4580,8 @@ fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &Pock
         .child(
             text(format!("{status_dot} {status_text}"))
                 .font(TextStyle::new(12.0, 600.0).lh(16.0).mono())
-                .color(status_fg),
+                .color(status_fg)
+                .truncate(),
         )
         .child(
             text(status_bits.join(" · "))
@@ -4798,7 +4805,7 @@ fn render_agy_steer_line(idx: usize, steer: &Value, k: &Kit, t: &PocketTokens) -
                     row()
                         .gap(6.0)
                         .items_center()
-                        .child(text(format!("steer · {from}")).font(k.ty.mono).color(t.link))
+                        .child(text(format!("steer · {from}")).font(k.ty.mono).color(t.link).truncate())
                         .child(agy_tui_chip(badge_lbl, badge_fg, badge_bg, k, t)),
                 )
                 .child(text(msg).font(k.ty.mono).color(t.text).wrap()),
@@ -4868,7 +4875,7 @@ fn render_agy_tui_step(
                     .fill(t.card)
                     .border(1.0, t.link.alpha(0.3))
                     .child(text("›").font(k.ty.mono).color(t.link))
-                    .child(text(msg).font(k.ty.mono).color(t.link).wrap()),
+                    .child(text(msg).font(k.ty.mono).color(t.link).flow()),
             )
         }
         "checkpoint" => {
@@ -4906,7 +4913,7 @@ fn render_agy_tui_step(
                     .fill(t.warn_soft)
                     .border(1.0, t.warn.alpha(0.35))
                     .child(text("!").font(k.ty.mono).color(t.warn))
-                    .child(text(msg).font(k.ty.mono).color(t.warn).wrap()),
+                    .child(text(msg).font(k.ty.mono).color(t.warn).flow()),
             )
         }
         "system" => None,
@@ -4929,7 +4936,7 @@ fn render_agy_tui_step(
                     .fill(t.card)
                     .border(1.0, t.hair)
                     .child(agy_tui_chip(kind, t.muted, t.well, k, t))
-                    .child(text(body).font(k.ty.mono).color(t.body).wrap()),
+                    .child(text(body).font(k.ty.mono).color(t.body).flow()),
             )
         }
     }
@@ -5077,7 +5084,8 @@ fn render_agy_tool_step(
         .child(
             text(display_name)
                 .font(TextStyle::new(12.0, 620.0).lh(16.0).mono())
-                .color(t.text),
+                .color(t.text)
+                .truncate(),
         )
         .child(
             text(detail)
@@ -5131,7 +5139,7 @@ fn render_agy_tool_step(
                     text(format!("⎿ {}", truncate_chars(err, 180)))
                         .font(k.ty.mono)
                         .color(t.err)
-                        .wrap(),
+                        .flow(),
                 ),
         );
     }
@@ -5163,7 +5171,7 @@ fn render_agy_tool_step(
                     .radius(t.r_control)
                     .fill(t.well)
                     .child(text("$").font(k.ty.mono).color(t.ok))
-                    .child(text(cmd).font(k.ty.mono).color(t.text).wrap()),
+                    .child(text(cmd).font(k.ty.mono).color(t.text).flow()),
             );
         } else if let Some(args_obj) = step.get("args").and_then(Value::as_object) {
             let mut arg_lines = col().w_full().min_w(0.0).gap(2.0);
@@ -5308,7 +5316,7 @@ fn render_agy_inline_diff(
                     .px(4.0)
                     .py(1.0)
                     .fill(bg)
-                    .child(text(*line).font(k.ty.mono).color(fg).wrap()),
+                    .child(text(*line).font(k.ty.mono).color(fg).flow()),
             );
         }
         if slice.len() > max_lines {
@@ -5455,7 +5463,7 @@ fn render_agy_plan_step(
                     .gap(7.0)
                     .items_start()
                     .child(text(glyph).font(k.ty.mono).color(g_color))
-                    .child(text(title).font(k.ty.mono).color(t_color).wrap()),
+                    .child(text(title).font(k.ty.mono).color(t_color).flow()),
             );
         }
         card = card.child(checklist);
@@ -6338,7 +6346,7 @@ fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketTok
                     .radius(t.r_card)
                     .fill(t.brand_soft)
                     .border(1.0, t.brand.alpha(0.45))
-                    .child(text(step_msg).font(k.ty.small_medium).color(t.brand)),
+                    .child(text(step_msg).font(k.ty.small_medium).color(t.brand).flow()),
             );
         }
 
@@ -7522,7 +7530,7 @@ fn sheet_action_row(
                 .min_w(0.0)
                 .truncate(),
         )
-        .child(text(hint).font(k.ty.small).color(t.muted))
+        .child(text(hint).font(k.ty.small).color(t.muted).truncate().max_w(220.0))
         .child(icons::svg(
             &icons::CHEVRON_RIGHT,
             13.0,

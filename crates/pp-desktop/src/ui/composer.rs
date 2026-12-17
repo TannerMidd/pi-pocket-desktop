@@ -14,6 +14,7 @@ use rune_kit::{
 };
 
 use crate::app_state::{DesktopState, Overlay, PendingAttachment};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
@@ -241,6 +242,7 @@ fn render_goal_watch_bar(
         strip = strip.child(
             row()
                 .key("composer-goal-pill")
+                .fluid()
                 .items_center()
                 .gap(6.0)
                 .px(9.0)
@@ -272,6 +274,7 @@ fn render_goal_watch_bar(
         strip = strip.child(
             row()
                 .key("composer-watch-pill")
+                .fluid()
                 .items_center()
                 .gap(6.0)
                 .px(9.0)
@@ -898,14 +901,16 @@ fn render_autocomplete_popup(
                     .child(
                         text(format!("/{}", item.name))
                             .font(k.ty.ui_medium.mono())
-                            .color(if selected { t.brand } else { t.text }),
+                            .color(if selected { t.brand } else { t.text })
+                            .truncate(),
                     );
 
                 if !item.args_hint.is_empty() {
                     row_el = row_el.child(
                         text(item.args_hint)
                             .font(k.ty.small.mono())
-                            .color(t.faint),
+                            .color(t.faint)
+                            .truncate(),
                     );
                 }
 
@@ -967,7 +972,8 @@ fn render_autocomplete_popup(
                     .child(
                         text(file_name)
                             .font(k.ty.ui_medium.mono())
-                            .color(if selected { t.text } else { t.body }),
+                            .color(if selected { t.text } else { t.body })
+                            .truncate(),
                     );
 
                 if let Some(dir) = dir_part {

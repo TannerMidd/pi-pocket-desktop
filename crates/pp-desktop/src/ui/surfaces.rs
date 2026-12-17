@@ -10,6 +10,7 @@ use rune_kit::{Kit, TextInput};
 use serde_json::Value;
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, mix};
 use crate::ui::icons;
 
@@ -245,7 +246,8 @@ fn render_surface_header(surface: &SurfaceView, pane_key: &str, k: &Kit, t: &Poc
         header = header.child(
             text(format!("by {}", surface.by.trim()))
                 .font(k.ty.small)
-                .color(t.muted),
+                .color(t.muted)
+                .truncate(),
         );
     }
 
@@ -508,6 +510,7 @@ fn render_image(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
         let href_notice = href.clone();
         return row()
             .key(ctx.key(comp_id, "img-link"))
+            .fluid()
             .px(10.0)
             .py(5.0)
             .gap(6.0)
@@ -572,6 +575,7 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
             let href_click = href.clone();
             return row()
                 .key(ctx.key(comp_id, "open-btn"))
+                .fluid()
                 .px(11.0)
                 .py(6.0)
                 .gap(5.0)
@@ -589,7 +593,8 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
                 .child(
                     text(format!("Open {host}"))
                         .font(ctx.k.ty.small_medium)
-                        .color(ctx.t.link),
+                        .color(ctx.t.link)
+                        .truncate(),
                 );
         }
 
@@ -1045,7 +1050,8 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
                 .child(
                     text(&opt.label)
                         .font(TextStyle::new(12.5, if enabled { 520.0 } else { 440.0 }).lh(16.5))
-                        .color(fg),
+                        .color(fg)
+                        .flow(),
                 );
 
             if enabled {
@@ -1673,5 +1679,6 @@ fn status_pill(label: &str, fg: Color, bg: Color, k: &Kit, t: &PocketTokens) -> 
         .radius(t.r_pill)
         .fill(bg)
         .border(1.0, t.hair_strong)
-        .child(text(label).font(k.ty.small_medium).color(fg))
+        .fluid()
+        .child(text(label).font(k.ty.small_medium).color(fg).truncate())
 }
