@@ -130,6 +130,26 @@ impl DesktopState {
                     self.surface_pending.clear();
                 }
             }
+            // Lanes: a package appends new items only at the end of its own lane.
+            // ── lane: sessions.list ───────────────────────────────────────────
+            //    sessions.list: add new items at the end of this lane.
+            // ── end of sessions.list lane header ──
+            // ── lane: sessions.actions ────────────────────────────────────────
+            //    sessions.actions: add new items at the end of this lane.
+            // ── end of sessions.actions lane header ──
+            BackendEvent::CleanupPlanLoaded(plan) => {
+                self.cleanup_job = plan.job.clone();
+                self.cleanup_plan = Some(plan);
+            }
+            BackendEvent::CleanupJobLoaded(job) => {
+                self.cleanup_job = job.job;
+            }
+            // ── lane: sessions.find ───────────────────────────────────────────
+            //    sessions.find: add new items at the end of this lane.
+            // ── end of sessions.find lane header ──
+            // ── lane: conversation ────────────────────────────────────────────
+            //    conversation: add new items at the end of this lane.
+            // ── end of conversation lane header ──
             BackendEvent::ContextPageLoaded { conv_id, entries } => {
                 self.find_loading_history = false;
                 if !entries.is_empty() {
@@ -173,6 +193,18 @@ impl DesktopState {
                 self.app
                     .push_notice("info", "Exported transcript as Markdown");
             }
+            // ── lane: composer.send ───────────────────────────────────────────
+            //    composer.send: add new items at the end of this lane.
+            // ── end of composer.send lane header ──
+            BackendEvent::SwitchedToNewSession(new_id) => {
+                self.select_session(new_id);
+            }
+            // ── lane: composer.queue ──────────────────────────────────────────
+            //    composer.queue: add new items at the end of this lane.
+            // ── end of composer.queue lane header ──
+            // ── lane: composer.input ──────────────────────────────────────────
+            //    composer.input: add new items at the end of this lane.
+            // ── end of composer.input lane header ──
             BackendEvent::AttachmentUploaded {
                 conv_id: _,
                 local_id,
@@ -215,29 +247,24 @@ impl DesktopState {
                         .push_notice("error", format!("Attachment upload failed: {err}"));
                 }
             }
+            // ── lane: composer.slash ──────────────────────────────────────────
+            //    composer.slash: add new items at the end of this lane.
+            // ── end of composer.slash lane header ──
+            // ── lane: transcript.view ─────────────────────────────────────────
+            //    transcript.view: add new items at the end of this lane.
+            // ── end of transcript.view lane header ──
             BackendEvent::ImageBytesReady { key, bytes } => {
                 self.cache_image_bytes(key, bytes);
             }
             BackendEvent::ImageFetchFailed { key } => {
                 self.image_requests_inflight.remove(&key);
             }
-            BackendEvent::BrowserFrame {
-                conv_id,
-                seq,
-                width,
-                height,
-                jpeg,
-            } => {
-                let key = format!("browser:{conv_id}");
-                self.cache_image_bytes(key, jpeg);
-                self.browser_frame_meta.insert(conv_id, (seq, width, height));
-                self.browser_frame_rev = self.browser_frame_rev.wrapping_add(1);
-            }
-            BackendEvent::BrowserLoadFailed { conv_id, error } => {
-                let room = self.app.rooms.entry(conv_id).or_default();
-                room.browser = None;
-                room.browser_error = Some(error);
-            }
+            // ── lane: transcript.tools ────────────────────────────────────────
+            //    transcript.tools: add new items at the end of this lane.
+            // ── end of transcript.tools lane header ──
+            // ── lane: transcript.cards ────────────────────────────────────────
+            //    transcript.cards: add new items at the end of this lane.
+            // ── end of transcript.cards lane header ──
             BackendEvent::ArtifactContentLoaded { key, content } => {
                 self.artifact_contents.insert(key.clone(), content.clone());
                 if let Some(viewer) = &mut self.artifact_viewer {
@@ -266,75 +293,60 @@ impl DesktopState {
                     }
                 }
             }
-            BackendEvent::AgyRunsStatus {
-                conv_id,
-                eligible,
-                runs,
-                error,
-            } => {
-                let room = self.app.rooms.entry(conv_id).or_default();
-                room.agy_eligible = Some(eligible);
-                room.agy_error = error;
-                if eligible {
-                    if room.agy_error.is_none() {
-                        room.agy_runs = runs;
-                    }
-                } else {
-                    room.agy_runs.clear();
-                }
-            }
             BackendEvent::AskSomeoneFailed { conv_id, error } => {
                 let room = self.app.rooms.entry(conv_id).or_default();
                 room.ask_someone_error = Some(error);
             }
-            BackendEvent::AgyStepsLoaded {
+            // ── lane: transcript.live ─────────────────────────────────────────
+            //    transcript.live: add new items at the end of this lane.
+            // ── end of transcript.live lane header ──
+            // ── lane: settings.providers ──────────────────────────────────────
+            //    settings.providers: add new items at the end of this lane.
+            // ── end of settings.providers lane header ──
+            // ── lane: settings.server ─────────────────────────────────────────
+            //    settings.server: add new items at the end of this lane.
+            // ── end of settings.server lane header ──
+            // ── lane: settings.usage ──────────────────────────────────────────
+            //    settings.usage: add new items at the end of this lane.
+            // ── end of settings.usage lane header ──
+            // ── lane: tools.memory_schedules ──────────────────────────────────
+            //    tools.memory_schedules: add new items at the end of this lane.
+            // ── end of tools.memory_schedules lane header ──
+            // ── lane: tools.hooks_background ──────────────────────────────────
+            //    tools.hooks_background: add new items at the end of this lane.
+            // ── end of tools.hooks_background lane header ──
+            // ── lane: boards.running ──────────────────────────────────────────
+            //    boards.running: add new items at the end of this lane.
+            // ── end of boards.running lane header ──
+            // ── lane: boards.team ─────────────────────────────────────────────
+            //    boards.team: add new items at the end of this lane.
+            // ── end of boards.team lane header ──
+            // ── lane: panels.changes ──────────────────────────────────────────
+            //    panels.changes: add new items at the end of this lane.
+            // ── end of panels.changes lane header ──
+            // ── lane: panels.files_browser ────────────────────────────────────
+            //    panels.files_browser: add new items at the end of this lane.
+            // ── end of panels.files_browser lane header ──
+            BackendEvent::BrowserFrame {
                 conv_id,
-                run_id,
-                steps,
+                seq,
+                width,
+                height,
+                jpeg,
             } => {
-                if let Some(viewer) = &mut self.agy_run_viewer
-                    && viewer.conv_id == conv_id
-                    && viewer.run_id == run_id
-                {
-                    merge_agy_steps_response(&mut viewer.steps, steps);
-                }
+                let key = format!("browser:{conv_id}");
+                self.cache_image_bytes(key, jpeg);
+                self.browser_frame_meta.insert(conv_id, (seq, width, height));
+                self.browser_frame_rev = self.browser_frame_rev.wrapping_add(1);
             }
-            BackendEvent::AgyDiffLoaded {
-                conv_id,
-                run_id,
-                path,
-                diff,
-            } => {
-                if let Some(viewer) = &self.agy_run_viewer
-                    && viewer.conv_id == conv_id
-                    && viewer.run_id == run_id
-                {
-                    let formatted = format_agy_diff_value(&diff);
-                    self.agy_step_diffs.insert(path, formatted);
-                }
+            BackendEvent::BrowserLoadFailed { conv_id, error } => {
+                let room = self.app.rooms.entry(conv_id).or_default();
+                room.browser = None;
+                room.browser_error = Some(error);
             }
-            BackendEvent::AgyRawOutputLoaded {
-                conv_id,
-                run_id,
-                output,
-            } => {
-                if let Some(viewer) = &mut self.agy_run_viewer
-                    && viewer.conv_id == conv_id
-                    && viewer.run_id == run_id
-                {
-                    viewer.raw_output = Some(output);
-                }
-            }
-            BackendEvent::CleanupPlanLoaded(plan) => {
-                self.cleanup_job = plan.job.clone();
-                self.cleanup_plan = Some(plan);
-            }
-            BackendEvent::CleanupJobLoaded(job) => {
-                self.cleanup_job = job.job;
-            }
-            BackendEvent::SwitchedToNewSession(new_id) => {
-                self.select_session(new_id);
-            }
+            // ── lane: people ──────────────────────────────────────────────────
+            //    people: add new items at the end of this lane.
+            // ── end of people lane header ──
             BackendEvent::DetectedServerAccess { mode, url } => {
                 if pp_protocol::types::is_valid_access_mode(&mode) {
                     if !self.access_switching {
@@ -369,6 +381,24 @@ impl DesktopState {
                 self.access_switch_error = Some((message.clone(), external_command));
                 self.app.push_notice("warning", message);
             }
+            // ── lane: appearance ──────────────────────────────────────────────
+            //    appearance: add new items at the end of this lane.
+            // ── end of appearance lane header ──
+            // ── lane: extensions.ui ───────────────────────────────────────────
+            //    extensions.ui: add new items at the end of this lane.
+            // ── end of extensions.ui lane header ──
+            // ── lane: extensions.gallery ──────────────────────────────────────
+            //    extensions.gallery: add new items at the end of this lane.
+            // ── end of extensions.gallery lane header ──
+            // ── lane: extensions.relay ────────────────────────────────────────
+            //    extensions.relay: add new items at the end of this lane.
+            // ── end of extensions.relay lane header ──
+            // ── lane: extensions.sandbox ──────────────────────────────────────
+            //    extensions.sandbox: add new items at the end of this lane.
+            // ── end of extensions.sandbox lane header ──
+            // ── lane: design ──────────────────────────────────────────────────
+            //    design: add new items at the end of this lane.
+            // ── end of design lane header ──
             BackendEvent::DesignArtifactsLoaded { conv_id, artifacts } => {
                 self.design.artifacts_loading = false;
                 self.design.artifacts_error = None;
@@ -536,6 +566,73 @@ impl DesktopState {
                     self.design.check_error = Some(error);
                 }
             }
+            // ── lane: agy ─────────────────────────────────────────────────────
+            //    agy: add new items at the end of this lane.
+            // ── end of agy lane header ──
+            BackendEvent::AgyRunsStatus {
+                conv_id,
+                eligible,
+                runs,
+                error,
+            } => {
+                let room = self.app.rooms.entry(conv_id).or_default();
+                room.agy_eligible = Some(eligible);
+                room.agy_error = error;
+                if eligible {
+                    if room.agy_error.is_none() {
+                        room.agy_runs = runs;
+                    }
+                } else {
+                    room.agy_runs.clear();
+                }
+            }
+            BackendEvent::AgyStepsLoaded {
+                conv_id,
+                run_id,
+                steps,
+            } => {
+                if let Some(viewer) = &mut self.agy_run_viewer
+                    && viewer.conv_id == conv_id
+                    && viewer.run_id == run_id
+                {
+                    merge_agy_steps_response(&mut viewer.steps, steps);
+                }
+            }
+            BackendEvent::AgyDiffLoaded {
+                conv_id,
+                run_id,
+                path,
+                diff,
+            } => {
+                if let Some(viewer) = &self.agy_run_viewer
+                    && viewer.conv_id == conv_id
+                    && viewer.run_id == run_id
+                {
+                    let formatted = format_agy_diff_value(&diff);
+                    self.agy_step_diffs.insert(path, formatted);
+                }
+            }
+            BackendEvent::AgyRawOutputLoaded {
+                conv_id,
+                run_id,
+                output,
+            } => {
+                if let Some(viewer) = &mut self.agy_run_viewer
+                    && viewer.conv_id == conv_id
+                    && viewer.run_id == run_id
+                {
+                    viewer.raw_output = Some(output);
+                }
+            }
+            // ── lane: pip_voice ───────────────────────────────────────────────
+            //    pip_voice: add new items at the end of this lane.
+            // ── end of pip_voice lane header ──
+            // ── lane: notify ──────────────────────────────────────────────────
+            //    notify: add new items at the end of this lane.
+            // ── end of notify lane header ──
+            // ── lane: protocol ────────────────────────────────────────────────
+            //    protocol: add new items at the end of this lane.
+            // ── end of protocol lane header ──
         }
     }
 }

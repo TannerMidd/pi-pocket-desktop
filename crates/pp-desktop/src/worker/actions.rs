@@ -14,6 +14,10 @@ pub(super) async fn handle_action(
     emit: &Arc<dyn Fn(ServerEvent) + Send + Sync>,
 ) -> Result<(), pp_protocol::ProtocolError> {
     match action {
+        // Lanes: a package appends new items only at the end of its own lane.
+        // ── lane: sessions.list ───────────────────────────────────────────
+        //    sessions.list: add new items at the end of this lane.
+        // ── end of sessions.list lane header ──
         AppAction::SwitchSession(id) => {
             if let Some(cid) = conn_id {
                 client.switch_conversation(&cid, id, seq).await?;
@@ -31,6 +35,13 @@ pub(super) async fn handle_action(
                 client.switch_conversation(&cid, Some(new_id), seq + 1).await?;
             }
         }
+        AppAction::BrowseFs { path, hidden } => {
+            let fs = client.browse_fs(path.as_deref(), hidden).await?;
+            emit(ServerEvent::FsLoaded(fs));
+        }
+        // ── lane: sessions.actions ────────────────────────────────────────
+        //    sessions.actions: add new items at the end of this lane.
+        // ── end of sessions.actions lane header ──
         AppAction::UpdateSession {
             id,
             title,
@@ -40,36 +51,22 @@ pub(super) async fn handle_action(
                 .update_session(id, title.as_deref(), archived)
                 .await?;
         }
-        AppAction::Submit { id, text, mode } => {
-            let req_id = PocketClient::new_request_id();
-            client
-                .submit(id, &text, &req_id, Some(mode.as_api_str()), &[])
-                .await?;
-        }
-        AppAction::Abort(id) => {
-            client.abort(id).await?;
-        }
-        AppAction::Withdraw { id, submission_id } => {
-            client.withdraw(id, submission_id).await?;
-        }
-        AppAction::MoveQueued {
+        AppAction::Fork {
             id,
-            submission_id,
-            mode,
+            entry_id,
+            worktree,
         } => {
-            client
-                .move_queued(id, submission_id, mode.as_api_str())
-                .await?;
+            let forked = client.fork(id, entry_id, worktree).await?;
+            if let Some(cid) = conn_id {
+                client.switch_conversation(&cid, Some(forked), seq + 1).await?;
+            }
         }
-        AppAction::HeldSend(id) => {
-            let _ = client.held_action(id, "send", None).await?;
-        }
-        AppAction::HeldDrop { id, key } => {
-            let _ = client.held_action(id, "drop", Some(&key)).await?;
-        }
-        AppAction::RespondApproval { approval_id, allow } => {
-            client.respond_approval(&approval_id, allow).await?;
-        }
+        // ── lane: sessions.find ───────────────────────────────────────────
+        //    sessions.find: add new items at the end of this lane.
+        // ── end of sessions.find lane header ──
+        // ── lane: conversation ────────────────────────────────────────────
+        //    conversation: add new items at the end of this lane.
+        // ── end of conversation lane header ──
         AppAction::Configure {
             id,
             model,
@@ -91,75 +88,11 @@ pub(super) async fn handle_action(
         AppAction::ApprovePlan(id) => {
             client.approve_plan(id).await?;
         }
-        AppAction::RunShell {
-            id,
-            command,
-            context,
-        } => {
-            let _ = client.run_shell(id, &command, context).await?;
-        }
-        AppAction::Fork {
-            id,
-            entry_id,
-            worktree,
-        } => {
-            let forked = client.fork(id, entry_id, worktree).await?;
-            if let Some(cid) = conn_id {
-                client.switch_conversation(&cid, Some(forked), seq + 1).await?;
-            }
-        }
         AppAction::Compact(id) => {
             client.compact(id, None).await?;
         }
         AppAction::Reset(id) => {
             client.reset(id, None).await?;
-        }
-        AppAction::LoadFiles(id) => {
-            let resp = client.list_files(id).await?;
-            emit(ServerEvent::FilesLoaded {
-                conversation_id: id,
-                files: resp.files,
-            });
-        }
-        AppAction::ViewFile { id, path } => {
-            let view = client.view_file(id, &path).await?;
-            emit(ServerEvent::FileViewed {
-                conversation_id: id,
-                view,
-            });
-        }
-        AppAction::LoadChanges(id) => {
-            let changes = client.get_changes(id).await?;
-            let first_path = changes.files.first().map(|f| f.path.clone());
-            emit(ServerEvent::ChangesLoaded {
-                conversation_id: id,
-                changes,
-            });
-            if let Some(p) = first_path
-                && let Ok(patch) = client.get_diff(id, &p).await
-            {
-                emit(ServerEvent::DiffLoaded {
-                    conversation_id: id,
-                    path: p,
-                    patch,
-                });
-            }
-        }
-        AppAction::LoadDiff { id, path } => {
-            let patch = client.get_diff(id, &path).await?;
-            emit(ServerEvent::DiffLoaded {
-                conversation_id: id,
-                path,
-                patch,
-            });
-        }
-        AppAction::RevertChange { id, path } => {
-            client.revert_change(id, &path).await?;
-            let changes = client.get_changes(id).await?;
-            emit(ServerEvent::ChangesLoaded {
-                conversation_id: id,
-                changes,
-            });
         }
         AppAction::LoadBranches(id) => {
             let branches = client.get_branches(id).await?;
@@ -183,55 +116,6 @@ pub(super) async fn handle_action(
                 branches,
             });
         }
-        AppAction::SendChat {
-            id,
-            text,
-            quote_entry_id,
-        } => {
-            let req_id = PocketClient::new_request_id();
-            let _ = client.send_chat(id, &text, &req_id, quote_entry_id).await?;
-        }
-        AppAction::ToggleReaction {
-            id,
-            entry_id,
-            emoji,
-        } => {
-            client.toggle_reaction(id, entry_id, &emoji).await?;
-        }
-        AppAction::TogglePin { id, entry_id } => {
-            let _ = client.toggle_pin(id, entry_id).await?;
-        }
-        AppAction::SaveNotes { id, text, rev } => {
-            let notes = client.save_notes(id, &text, rev).await?;
-            emit(ServerEvent::Notes(notes));
-        }
-        AppAction::TurnsAction { id, action } => {
-            client.turns_action(id, &action, None).await?;
-        }
-        AppAction::BrowseFs { path, hidden } => {
-            let fs = client.browse_fs(path.as_deref(), hidden).await?;
-            emit(ServerEvent::FsLoaded(fs));
-        }
-        AppAction::SubscribePeeks(ids) => {
-            if let Some(cid) = conn_id {
-                client.subscribe_peeks(&cid, &ids).await?;
-            }
-        }
-        AppAction::RestartServer => {
-            client.restart_server().await?;
-        }
-        // --- Full Feature Parity Actions ---
-        AppAction::SetModelAutoCompact { model, tokens } => {
-            let map = client.set_model_auto_compact(&model, tokens).await?;
-            emit(ServerEvent::ModelAutoCompactUpdated(map));
-        }
-        AppAction::UpdateServerSetting { key, value } => {
-            client.update_setting(&key, value).await?;
-        }
-        AppAction::SetSubagentModel { model, allowed } => {
-            let list = client.set_subagent_model(&model, allowed).await?;
-            emit(ServerEvent::SubagentModelsUpdated(list));
-        }
         AppAction::SetInstructions { id, text } => {
             client.set_instructions(id, &text).await?;
         }
@@ -241,6 +125,93 @@ pub(super) async fn handle_action(
         AppAction::ResetWithNote { id, note } => {
             client.reset(id, note.as_deref()).await?;
         }
+        // ── lane: composer.send ───────────────────────────────────────────
+        //    composer.send: add new items at the end of this lane.
+        // ── end of composer.send lane header ──
+        AppAction::Submit { id, text, mode } => {
+            let req_id = PocketClient::new_request_id();
+            client
+                .submit(id, &text, &req_id, Some(mode.as_api_str()), &[])
+                .await?;
+        }
+        AppAction::RunShell {
+            id,
+            command,
+            context,
+        } => {
+            let _ = client.run_shell(id, &command, context).await?;
+        }
+        // ── lane: composer.queue ──────────────────────────────────────────
+        //    composer.queue: add new items at the end of this lane.
+        // ── end of composer.queue lane header ──
+        AppAction::Withdraw { id, submission_id } => {
+            client.withdraw(id, submission_id).await?;
+        }
+        AppAction::MoveQueued {
+            id,
+            submission_id,
+            mode,
+        } => {
+            client
+                .move_queued(id, submission_id, mode.as_api_str())
+                .await?;
+        }
+        AppAction::HeldSend(id) => {
+            let _ = client.held_action(id, "send", None).await?;
+        }
+        AppAction::HeldDrop { id, key } => {
+            let _ = client.held_action(id, "drop", Some(&key)).await?;
+        }
+        // ── lane: composer.input ──────────────────────────────────────────
+        //    composer.input: add new items at the end of this lane.
+        // ── end of composer.input lane header ──
+        // ── lane: composer.slash ──────────────────────────────────────────
+        //    composer.slash: add new items at the end of this lane.
+        // ── end of composer.slash lane header ──
+        // ── lane: transcript.view ─────────────────────────────────────────
+        //    transcript.view: add new items at the end of this lane.
+        // ── end of transcript.view lane header ──
+        // ── lane: transcript.tools ────────────────────────────────────────
+        //    transcript.tools: add new items at the end of this lane.
+        // ── end of transcript.tools lane header ──
+        // ── lane: transcript.cards ────────────────────────────────────────
+        //    transcript.cards: add new items at the end of this lane.
+        // ── end of transcript.cards lane header ──
+        AppAction::RespondApproval { approval_id, allow } => {
+            client.respond_approval(&approval_id, allow).await?;
+        }
+        AppAction::LoadArtifacts => {
+            let items = client.get_artifacts().await?;
+            emit(ServerEvent::ArtifactsLoaded(items));
+        }
+        AppAction::DeleteArtifact { id, artifact_id } => {
+            client.delete_artifact(id, &artifact_id).await?;
+            let items = client.get_artifacts().await?;
+            emit(ServerEvent::ArtifactsLoaded(items));
+        }
+        AppAction::ActSurface {
+            id,
+            surface_id,
+            pv,
+            set,
+            event,
+        } => {
+            let _ = client
+                .act_surface(id, &surface_id, pv, set, event.as_deref())
+                .await?;
+        }
+        // ── lane: transcript.live ─────────────────────────────────────────
+        //    transcript.live: add new items at the end of this lane.
+        // ── end of transcript.live lane header ──
+        AppAction::Abort(id) => {
+            client.abort(id).await?;
+        }
+        AppAction::TurnsAction { id, action } => {
+            client.turns_action(id, &action, None).await?;
+        }
+        // ── lane: settings.providers ──────────────────────────────────────
+        //    settings.providers: add new items at the end of this lane.
+        // ── end of settings.providers lane header ──
         AppAction::LoadProviders => {
             let rows = client.get_providers().await?;
             emit(ServerEvent::ProvidersLoaded(rows));
@@ -275,9 +246,6 @@ pub(super) async fn handle_action(
         AppAction::CancelAuthFlow(flow_id) => {
             client.cancel_auth_flow(&flow_id).await?;
         }
-        AppAction::RefreshModels => {
-            client.refresh_models().await?;
-        }
         AppAction::CreateCustomProvider {
             name,
             base_url,
@@ -295,6 +263,33 @@ pub(super) async fn handle_action(
             let custom = client.get_custom_providers().await?;
             emit(ServerEvent::CustomProvidersLoaded(custom));
         }
+        // ── lane: settings.server ─────────────────────────────────────────
+        //    settings.server: add new items at the end of this lane.
+        // ── end of settings.server lane header ──
+        AppAction::RestartServer => {
+            client.restart_server().await?;
+        }
+        AppAction::SetModelAutoCompact { model, tokens } => {
+            let map = client.set_model_auto_compact(&model, tokens).await?;
+            emit(ServerEvent::ModelAutoCompactUpdated(map));
+        }
+        AppAction::UpdateServerSetting { key, value } => {
+            client.update_setting(&key, value).await?;
+        }
+        AppAction::SetSubagentModel { model, allowed } => {
+            let list = client.set_subagent_model(&model, allowed).await?;
+            emit(ServerEvent::SubagentModelsUpdated(list));
+        }
+        AppAction::RefreshModels => {
+            client.refresh_models().await?;
+        }
+        AppAction::InstallGuardModel => {
+            let resp = client.install_guard_model().await?;
+            emit(ServerEvent::ExtensionsLoaded(resp));
+        }
+        // ── lane: settings.usage ──────────────────────────────────────────
+        //    settings.usage: add new items at the end of this lane.
+        // ── end of settings.usage lane header ──
         AppAction::LoadUsage => {
             let snap = client.get_usage().await?;
             emit(ServerEvent::UsageSnapshotLoaded(snap));
@@ -311,6 +306,9 @@ pub(super) async fn handle_action(
             let summary = client.set_session_budget(session, budget).await?;
             emit(ServerEvent::SpendLoaded(summary));
         }
+        // ── lane: tools.memory_schedules ──────────────────────────────────
+        //    tools.memory_schedules: add new items at the end of this lane.
+        // ── end of tools.memory_schedules lane header ──
         AppAction::LoadMemory { id, pending_all } => {
             let view = client.get_memory(id, pending_all).await?;
             emit(ServerEvent::MemoryLoaded {
@@ -379,6 +377,9 @@ pub(super) async fn handle_action(
         AppAction::CancelSchedule { id, schedule_id } => {
             client.cancel_schedule(id, &schedule_id).await?;
         }
+        // ── lane: tools.hooks_background ──────────────────────────────────
+        //    tools.hooks_background: add new items at the end of this lane.
+        // ── end of tools.hooks_background lane header ──
         AppAction::LoadBackground(id) => {
             let resp = client.get_background(id).await?;
             if let Ok(mut map) = bg_attempt_ids.lock() {
@@ -439,15 +440,6 @@ pub(super) async fn handle_action(
                 tasks: resp.tasks,
             });
         }
-        AppAction::LoadArtifacts => {
-            let items = client.get_artifacts().await?;
-            emit(ServerEvent::ArtifactsLoaded(items));
-        }
-        AppAction::DeleteArtifact { id, artifact_id } => {
-            client.delete_artifact(id, &artifact_id).await?;
-            let items = client.get_artifacts().await?;
-            emit(ServerEvent::ArtifactsLoaded(items));
-        }
         AppAction::LoadHooks => {
             let hooks = client.get_hooks().await?;
             emit(ServerEvent::HooksLoaded(hooks));
@@ -471,23 +463,6 @@ pub(super) async fn handle_action(
             let hooks = client.get_hooks().await?;
             emit(ServerEvent::HooksLoaded(hooks));
         }
-        AppAction::LoadRunningBoard => {
-            let board = client.get_running_board().await?;
-            emit(ServerEvent::RunningBoardLoaded(board));
-        }
-        AppAction::LoadSubagentsBoard => {
-            let entries = client.get_subagents_board().await?;
-            emit(ServerEvent::SubagentsBoardLoaded(entries));
-            if let Some(cid) = conn_id {
-                let _ = client.subscribe_subagents(&cid, true).await;
-            }
-        }
-        AppAction::TogglePip(on) => {
-            if let Some(cid) = conn_id {
-                let pip = client.toggle_pip(&cid, on).await?;
-                emit(ServerEvent::PipUpdated(pip));
-            }
-        }
         AppAction::LoadPiSessions(q) => {
             let resp = client.get_pi_sessions(q.as_deref()).await?;
             emit(ServerEvent::PiSessionsLoaded(resp.sessions));
@@ -497,6 +472,81 @@ pub(super) async fn handle_action(
             if let Some(cid) = conn_id {
                 client.switch_conversation(&cid, Some(new_id), seq + 1).await?;
             }
+        }
+        // ── lane: boards.running ──────────────────────────────────────────
+        //    boards.running: add new items at the end of this lane.
+        // ── end of boards.running lane header ──
+        AppAction::LoadRunningBoard => {
+            let board = client.get_running_board().await?;
+            emit(ServerEvent::RunningBoardLoaded(board));
+        }
+        // ── lane: boards.team ─────────────────────────────────────────────
+        //    boards.team: add new items at the end of this lane.
+        // ── end of boards.team lane header ──
+        AppAction::SubscribePeeks(ids) => {
+            if let Some(cid) = conn_id {
+                client.subscribe_peeks(&cid, &ids).await?;
+            }
+        }
+        AppAction::LoadSubagentsBoard => {
+            let entries = client.get_subagents_board().await?;
+            emit(ServerEvent::SubagentsBoardLoaded(entries));
+            if let Some(cid) = conn_id {
+                let _ = client.subscribe_subagents(&cid, true).await;
+            }
+        }
+        // ── lane: panels.changes ──────────────────────────────────────────
+        //    panels.changes: add new items at the end of this lane.
+        // ── end of panels.changes lane header ──
+        AppAction::LoadChanges(id) => {
+            let changes = client.get_changes(id).await?;
+            let first_path = changes.files.first().map(|f| f.path.clone());
+            emit(ServerEvent::ChangesLoaded {
+                conversation_id: id,
+                changes,
+            });
+            if let Some(p) = first_path
+                && let Ok(patch) = client.get_diff(id, &p).await
+            {
+                emit(ServerEvent::DiffLoaded {
+                    conversation_id: id,
+                    path: p,
+                    patch,
+                });
+            }
+        }
+        AppAction::LoadDiff { id, path } => {
+            let patch = client.get_diff(id, &path).await?;
+            emit(ServerEvent::DiffLoaded {
+                conversation_id: id,
+                path,
+                patch,
+            });
+        }
+        AppAction::RevertChange { id, path } => {
+            client.revert_change(id, &path).await?;
+            let changes = client.get_changes(id).await?;
+            emit(ServerEvent::ChangesLoaded {
+                conversation_id: id,
+                changes,
+            });
+        }
+        // ── lane: panels.files_browser ────────────────────────────────────
+        //    panels.files_browser: add new items at the end of this lane.
+        // ── end of panels.files_browser lane header ──
+        AppAction::LoadFiles(id) => {
+            let resp = client.list_files(id).await?;
+            emit(ServerEvent::FilesLoaded {
+                conversation_id: id,
+                files: resp.files,
+            });
+        }
+        AppAction::ViewFile { id, path } => {
+            let view = client.view_file(id, &path).await?;
+            emit(ServerEvent::FileViewed {
+                conversation_id: id,
+                view,
+            });
         }
         AppAction::LoadBrowser(id) => {
             let state = client.get_browser_state(id).await?;
@@ -524,6 +574,37 @@ pub(super) async fn handle_action(
                 state,
             });
         }
+        // ── lane: people ──────────────────────────────────────────────────
+        //    people: add new items at the end of this lane.
+        // ── end of people lane header ──
+        AppAction::SendChat {
+            id,
+            text,
+            quote_entry_id,
+        } => {
+            let req_id = PocketClient::new_request_id();
+            let _ = client.send_chat(id, &text, &req_id, quote_entry_id).await?;
+        }
+        AppAction::ToggleReaction {
+            id,
+            entry_id,
+            emoji,
+        } => {
+            client.toggle_reaction(id, entry_id, &emoji).await?;
+        }
+        AppAction::TogglePin { id, entry_id } => {
+            let _ = client.toggle_pin(id, entry_id).await?;
+        }
+        AppAction::SaveNotes { id, text, rev } => {
+            let notes = client.save_notes(id, &text, rev).await?;
+            emit(ServerEvent::Notes(notes));
+        }
+        // ── lane: appearance ──────────────────────────────────────────────
+        //    appearance: add new items at the end of this lane.
+        // ── end of appearance lane header ──
+        // ── lane: extensions.ui ───────────────────────────────────────────
+        //    extensions.ui: add new items at the end of this lane.
+        // ── end of extensions.ui lane header ──
         AppAction::LoadExtensions => {
             let resp = client.get_extensions().await?;
             emit(ServerEvent::ExtensionsLoaded(resp));
@@ -534,10 +615,6 @@ pub(super) async fn handle_action(
         }
         AppAction::ReloadExtension(file) => {
             let resp = client.reload_extension(&file).await?;
-            emit(ServerEvent::ExtensionsLoaded(resp));
-        }
-        AppAction::InstallGuardModel => {
-            let resp = client.install_guard_model().await?;
             emit(ServerEvent::ExtensionsLoaded(resp));
         }
         AppAction::LoadExtensionSettings(slug) => {
@@ -573,6 +650,9 @@ pub(super) async fn handle_action(
         AppAction::StopExtensionCommand { id, task_id } => {
             client.stop_extension_command(id, task_id).await?;
         }
+        // ── lane: extensions.gallery ──────────────────────────────────────
+        //    extensions.gallery: add new items at the end of this lane.
+        // ── end of extensions.gallery lane header ──
         AppAction::LoadGallery { refresh } => {
             let index = client.gallery_index(refresh).await?;
             emit(ServerEvent::GalleryIndexLoaded(index));
@@ -618,17 +698,33 @@ pub(super) async fn handle_action(
                 emit(ServerEvent::GalleryIndexLoaded(index));
             }
         }
-        AppAction::ActSurface {
-            id,
-            surface_id,
-            pv,
-            set,
-            event,
-        } => {
-            let _ = client
-                .act_surface(id, &surface_id, pv, set, event.as_deref())
-                .await?;
+        // ── lane: extensions.relay ────────────────────────────────────────
+        //    extensions.relay: add new items at the end of this lane.
+        // ── end of extensions.relay lane header ──
+        // ── lane: extensions.sandbox ──────────────────────────────────────
+        //    extensions.sandbox: add new items at the end of this lane.
+        // ── end of extensions.sandbox lane header ──
+        // ── lane: design ──────────────────────────────────────────────────
+        //    design: add new items at the end of this lane.
+        // ── end of design lane header ──
+        // ── lane: agy ─────────────────────────────────────────────────────
+        //    agy: add new items at the end of this lane.
+        // ── end of agy lane header ──
+        // ── lane: pip_voice ───────────────────────────────────────────────
+        //    pip_voice: add new items at the end of this lane.
+        // ── end of pip_voice lane header ──
+        AppAction::TogglePip(on) => {
+            if let Some(cid) = conn_id {
+                let pip = client.toggle_pip(&cid, on).await?;
+                emit(ServerEvent::PipUpdated(pip));
+            }
         }
+        // ── lane: notify ──────────────────────────────────────────────────
+        //    notify: add new items at the end of this lane.
+        // ── end of notify lane header ──
+        // ── lane: protocol ────────────────────────────────────────────────
+        //    protocol: add new items at the end of this lane.
+        // ── end of protocol lane header ──
         AppAction::Connect { .. } | AppAction::SpawnLocalServer => {}
     }
     Ok(())

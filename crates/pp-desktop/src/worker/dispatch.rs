@@ -49,7 +49,7 @@ pub(crate) async fn execute_command(
     }
 }
 
-/// Sends each [`BackendCommand`] to the handler of its area (one `cmd_*.rs` file per area group).
+/// Sends each [`BackendCommand`] to the handler of its area (`cmd_*.rs`), grouped in lanes.
 ///
 /// This `match` is exhaustive: a new command does not compile until it is routed here.
 #[allow(clippy::too_many_arguments)]
@@ -65,79 +65,181 @@ async fn handle_command(
     emit_srv: &Arc<dyn Fn(ServerEvent) + Send + Sync>,
 ) -> Result<(), pp_protocol::ProtocolError> {
     match cmd {
-        // ── area: panels (browser state load) ──
         cmd @ BackendCommand::App(AppAction::LoadBrowser(_)) => {
             cmd_panels::handle(client, emit, emit_srv, cmd).await?;
         }
         BackendCommand::App(action) => {
             actions::handle_action(client, conn_id, seq, bg_attempt_ids, action, emit_srv).await?;
         }
-        // ── area: sessions ──
-        cmd @ (BackendCommand::MarkSeen { .. }
-        | BackendCommand::SetFolderFavorite { .. }
-        | BackendCommand::CreateFolder { .. }) => {
+        // Lanes: a package appends new items only at the end of its own lane.
+        // ── lane: sessions.list ───────────────────────────────────────────
+        //    sessions.list: add new items at the end of this lane.
+        // ── end of sessions.list lane header ──
+        cmd @ BackendCommand::MarkSeen { .. } => {
             cmd_sessions::handle(client, emit_srv, cmd).await?;
         }
-        // ── area: conversation, transcript ──
-        cmd @ (BackendCommand::LoadWorktreePreview { .. }
-        | BackendCommand::LoadEarlierContext { .. }
-        | BackendCommand::LoadEarlierHistory { .. }
-        | BackendCommand::LoadFullEntry { .. }
-        | BackendCommand::ExportMarkdown { .. }
-        | BackendCommand::RespondApprovalWithValues { .. }
-        | BackendCommand::FetchEntryImage { .. }) => {
-            cmd_conversation::handle(client, emit, emit_srv, cmd).await?;
+        // ── lane: sessions.actions ────────────────────────────────────────
+        //    sessions.actions: add new items at the end of this lane.
+        // ── end of sessions.actions lane header ──
+        cmd @ (BackendCommand::SetFolderFavorite { .. } | BackendCommand::CreateFolder { .. }) => {
+            cmd_sessions::handle(client, emit_srv, cmd).await?;
         }
-        // ── area: composer ──
-        cmd @ (BackendCommand::ForkSession { .. }
-        | BackendCommand::ResendEntry { .. }
-        | BackendCommand::SubmitWithAttachments { .. }
-        | BackendCommand::UploadAttachment { .. }) => {
-            cmd_composer::handle(client, conn_id, seq, emit, emit_srv, cmd).await?;
-        }
-        // ── area: settings, people, appearance ──
-        cmd @ (BackendCommand::CreateInvite { .. }
-        | BackendCommand::CancelInvite { .. }
-        | BackendCommand::ListUsers
-        | BackendCommand::UpdateUser { .. }
-        | BackendCommand::RemoveUser { .. }
-        | BackendCommand::LoadDesktopTheme) => {
-            cmd_settings::handle(client, emit_srv, cmd).await?;
-        }
-        // ── area: tools, boards ──
-        cmd @ (BackendCommand::LoadArtifactContent { .. }
-        | BackendCommand::LoadShares { .. }
-        | BackendCommand::CreateShare { .. }
-        | BackendCommand::RevokeShare { .. }
-        | BackendCommand::DismissSubagent { .. }
-        | BackendCommand::SetSubagentHidden { .. }
-        | BackendCommand::SubscribeSubagents { .. }
-        | BackendCommand::LoadRunningBoard
-        | BackendCommand::LoadSubagentsBoard) => {
-            cmd_tools::handle(client, conn_id, tab_id, subagents_seq, emit, emit_srv, cmd).await?;
-        }
-        // ── area: panels ──
-        cmd @ (BackendCommand::SendBrowserInput { .. } | BackendCommand::FetchFileImage { .. }) => {
-            cmd_panels::handle(client, emit, emit_srv, cmd).await?;
-        }
-        // ── area: extensions ──
         cmd @ (BackendCommand::LoadSessionTags
         | BackendCommand::UpdateSessionTags { .. }
-        | BackendCommand::LoadAskSomeone { .. }
-        | BackendCommand::CreateAskSomeoneLink { .. }
-        | BackendCommand::DeleteAskSomeoneLink { .. }
-        | BackendCommand::DeleteAskSomeone { .. }
-        | BackendCommand::MarkAskSomeoneUsed { .. }
-        | BackendCommand::LoadUpdatesStatus
-        | BackendCommand::CheckUpdates
-        | BackendCommand::ApplyUpdates { .. }
         | BackendCommand::CleanupPlan { .. }
         | BackendCommand::CleanupWorktrees { .. }
         | BackendCommand::CleanupRemove { .. }
         | BackendCommand::CleanupJob) => {
             cmd_extensions::handle(client, emit, emit_srv, cmd).await?;
         }
-        // ── area: design ──
+        // ── lane: sessions.find ───────────────────────────────────────────
+        //    sessions.find: add new items at the end of this lane.
+        // ── end of sessions.find lane header ──
+        cmd @ BackendCommand::LoadEarlierHistory { .. } => {
+            cmd_conversation::handle(client, emit, emit_srv, cmd).await?;
+        }
+        // ── lane: conversation ────────────────────────────────────────────
+        //    conversation: add new items at the end of this lane.
+        // ── end of conversation lane header ──
+        cmd @ (BackendCommand::LoadWorktreePreview { .. }
+        | BackendCommand::LoadEarlierContext { .. }
+        | BackendCommand::LoadFullEntry { .. }
+        | BackendCommand::ExportMarkdown { .. }) => {
+            cmd_conversation::handle(client, emit, emit_srv, cmd).await?;
+        }
+        // ── lane: composer.send ───────────────────────────────────────────
+        //    composer.send: add new items at the end of this lane.
+        // ── end of composer.send lane header ──
+        cmd @ (BackendCommand::ForkSession { .. }
+        | BackendCommand::ResendEntry { .. }
+        | BackendCommand::SubmitWithAttachments { .. }) => {
+            cmd_composer::handle(client, conn_id, seq, emit, emit_srv, cmd).await?;
+        }
+        // ── lane: composer.queue ──────────────────────────────────────────
+        //    composer.queue: add new items at the end of this lane.
+        // ── end of composer.queue lane header ──
+        // ── lane: composer.input ──────────────────────────────────────────
+        //    composer.input: add new items at the end of this lane.
+        // ── end of composer.input lane header ──
+        cmd @ BackendCommand::UploadAttachment { .. } => {
+            cmd_composer::handle(client, conn_id, seq, emit, emit_srv, cmd).await?;
+        }
+        // ── lane: composer.slash ──────────────────────────────────────────
+        //    composer.slash: add new items at the end of this lane.
+        // ── end of composer.slash lane header ──
+        // ── lane: transcript.view ─────────────────────────────────────────
+        //    transcript.view: add new items at the end of this lane.
+        // ── end of transcript.view lane header ──
+        cmd @ BackendCommand::FetchEntryImage { .. } => {
+            cmd_conversation::handle(client, emit, emit_srv, cmd).await?;
+        }
+        // ── lane: transcript.tools ────────────────────────────────────────
+        //    transcript.tools: add new items at the end of this lane.
+        // ── end of transcript.tools lane header ──
+        // ── lane: transcript.cards ────────────────────────────────────────
+        //    transcript.cards: add new items at the end of this lane.
+        // ── end of transcript.cards lane header ──
+        cmd @ BackendCommand::RespondApprovalWithValues { .. } => {
+            cmd_conversation::handle(client, emit, emit_srv, cmd).await?;
+        }
+        cmd @ (BackendCommand::LoadArtifactContent { .. }
+        | BackendCommand::LoadShares { .. }
+        | BackendCommand::CreateShare { .. }
+        | BackendCommand::RevokeShare { .. }) => {
+            cmd_tools::handle(client, conn_id, tab_id, subagents_seq, emit, emit_srv, cmd).await?;
+        }
+        cmd @ (BackendCommand::LoadAskSomeone { .. }
+        | BackendCommand::CreateAskSomeoneLink { .. }
+        | BackendCommand::DeleteAskSomeoneLink { .. }
+        | BackendCommand::DeleteAskSomeone { .. }
+        | BackendCommand::MarkAskSomeoneUsed { .. }) => {
+            cmd_extensions::handle(client, emit, emit_srv, cmd).await?;
+        }
+        // ── lane: transcript.live ─────────────────────────────────────────
+        //    transcript.live: add new items at the end of this lane.
+        // ── end of transcript.live lane header ──
+        // ── lane: settings.providers ──────────────────────────────────────
+        //    settings.providers: add new items at the end of this lane.
+        // ── end of settings.providers lane header ──
+        // ── lane: settings.server ─────────────────────────────────────────
+        //    settings.server: add new items at the end of this lane.
+        // ── end of settings.server lane header ──
+        cmd @ (BackendCommand::LoadUpdatesStatus
+        | BackendCommand::CheckUpdates
+        | BackendCommand::ApplyUpdates { .. }) => {
+            cmd_extensions::handle(client, emit, emit_srv, cmd).await?;
+        }
+        // ── lane: settings.usage ──────────────────────────────────────────
+        //    settings.usage: add new items at the end of this lane.
+        // ── end of settings.usage lane header ──
+        // ── lane: tools.memory_schedules ──────────────────────────────────
+        //    tools.memory_schedules: add new items at the end of this lane.
+        // ── end of tools.memory_schedules lane header ──
+        // ── lane: tools.hooks_background ──────────────────────────────────
+        //    tools.hooks_background: add new items at the end of this lane.
+        // ── end of tools.hooks_background lane header ──
+        // ── lane: boards.running ──────────────────────────────────────────
+        //    boards.running: add new items at the end of this lane.
+        // ── end of boards.running lane header ──
+        cmd @ BackendCommand::LoadRunningBoard => {
+            cmd_tools::handle(client, conn_id, tab_id, subagents_seq, emit, emit_srv, cmd).await?;
+        }
+        // ── lane: boards.team ─────────────────────────────────────────────
+        //    boards.team: add new items at the end of this lane.
+        // ── end of boards.team lane header ──
+        cmd @ (BackendCommand::DismissSubagent { .. }
+        | BackendCommand::SetSubagentHidden { .. }
+        | BackendCommand::SubscribeSubagents { .. }
+        | BackendCommand::LoadSubagentsBoard) => {
+            cmd_tools::handle(client, conn_id, tab_id, subagents_seq, emit, emit_srv, cmd).await?;
+        }
+        // ── lane: panels.changes ──────────────────────────────────────────
+        //    panels.changes: add new items at the end of this lane.
+        // ── end of panels.changes lane header ──
+        // ── lane: panels.files_browser ────────────────────────────────────
+        //    panels.files_browser: add new items at the end of this lane.
+        // ── end of panels.files_browser lane header ──
+        // Handled in the worker loop (`spawn.rs`); it never reaches this dispatcher.
+        BackendCommand::StartBrowserFrames { .. }
+        | BackendCommand::StopBrowserFrames => {}
+        cmd @ (BackendCommand::SendBrowserInput { .. } | BackendCommand::FetchFileImage { .. }) => {
+            cmd_panels::handle(client, emit, emit_srv, cmd).await?;
+        }
+        // ── lane: people ──────────────────────────────────────────────────
+        //    people: add new items at the end of this lane.
+        // ── end of people lane header ──
+        cmd @ (BackendCommand::CreateInvite { .. }
+        | BackendCommand::CancelInvite { .. }
+        | BackendCommand::ListUsers
+        | BackendCommand::UpdateUser { .. }
+        | BackendCommand::RemoveUser { .. }) => {
+            cmd_settings::handle(client, emit_srv, cmd).await?;
+        }
+        // Handled in the worker loop (`spawn.rs`); it never reaches this dispatcher.
+        BackendCommand::SwitchAccessMode { .. } => {}
+        // ── lane: appearance ──────────────────────────────────────────────
+        //    appearance: add new items at the end of this lane.
+        // ── end of appearance lane header ──
+        cmd @ BackendCommand::LoadDesktopTheme => {
+            cmd_settings::handle(client, emit_srv, cmd).await?;
+        }
+        // Handled in the worker loop (`spawn.rs`); it never reaches this dispatcher.
+        BackendCommand::SetDesktopThemePolling { .. } => {}
+        // ── lane: extensions.ui ───────────────────────────────────────────
+        //    extensions.ui: add new items at the end of this lane.
+        // ── end of extensions.ui lane header ──
+        // ── lane: extensions.gallery ──────────────────────────────────────
+        //    extensions.gallery: add new items at the end of this lane.
+        // ── end of extensions.gallery lane header ──
+        // ── lane: extensions.relay ────────────────────────────────────────
+        //    extensions.relay: add new items at the end of this lane.
+        // ── end of extensions.relay lane header ──
+        // ── lane: extensions.sandbox ──────────────────────────────────────
+        //    extensions.sandbox: add new items at the end of this lane.
+        // ── end of extensions.sandbox lane header ──
+        // ── lane: design ──────────────────────────────────────────────────
+        //    design: add new items at the end of this lane.
+        // ── end of design lane header ──
         cmd @ (BackendCommand::LoadDesignArtifacts { .. }
         | BackendCommand::LoadDesignDetail { .. }
         | BackendCommand::RenderDesignPreview { .. }
@@ -153,7 +255,9 @@ async fn handle_command(
         | BackendCommand::FixDesignExact { .. }) => {
             cmd_design::handle(client, emit, emit_srv, cmd).await?;
         }
-        // ── area: agy ──
+        // ── lane: agy ─────────────────────────────────────────────────────
+        //    agy: add new items at the end of this lane.
+        // ── end of agy lane header ──
         cmd @ (BackendCommand::LoadAgyRuns { .. }
         | BackendCommand::LoadAgySteps { .. }
         | BackendCommand::LoadAgyDiff { .. }
@@ -162,13 +266,18 @@ async fn handle_command(
         | BackendCommand::SteerAgyRun { .. }) => {
             cmd_agy::handle(client, emit, emit_srv, cmd).await?;
         }
-        // Handled in the worker loop (`spawn.rs`); they never reach this dispatcher.
-        BackendCommand::StartBrowserFrames { .. }
-        | BackendCommand::StopBrowserFrames
-        | BackendCommand::SetDesktopThemePolling { .. }
-        | BackendCommand::StartAgyPolling { .. }
-        | BackendCommand::StopAgyPolling
-        | BackendCommand::SwitchAccessMode { .. } => {}
+        // Handled in the worker loop (`spawn.rs`); it never reaches this dispatcher.
+        BackendCommand::StartAgyPolling { .. }
+        | BackendCommand::StopAgyPolling => {}
+        // ── lane: pip_voice ───────────────────────────────────────────────
+        //    pip_voice: add new items at the end of this lane.
+        // ── end of pip_voice lane header ──
+        // ── lane: notify ──────────────────────────────────────────────────
+        //    notify: add new items at the end of this lane.
+        // ── end of notify lane header ──
+        // ── lane: protocol ────────────────────────────────────────────────
+        //    protocol: add new items at the end of this lane.
+        // ── end of protocol lane header ──
     }
     Ok(())
 }
