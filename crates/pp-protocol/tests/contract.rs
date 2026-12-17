@@ -1133,6 +1133,7 @@ impl Live {
                     .push(format!("{key}: the response does not decode: {e}"));
                 self.unknown
                     .insert((key.replacen(' ', "_", 1), "(decode)".into()));
+                return self.cover(key, "no decode");
             }
             other => self.errors.push(format!("{key}: {other}")),
         }
