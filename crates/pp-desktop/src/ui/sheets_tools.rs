@@ -2097,10 +2097,11 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
     }
 
     // Status banner
-    let status_banner = render_browser_status_banner(cid, bstate, k, &t);
+    let browser_error = room.browser_error.as_deref();
+    let status_banner = render_browser_status_banner(cid, bstate, browser_error, k, &t);
 
     // Live interactive JPEG Frame Viewport Stage
-    let live_stage = render_browser_live_stage(s, cid, bstate, k, &t);
+    let live_stage = render_browser_live_stage(s, cid, bstate, browser_error, k, &t);
 
     // Console log entries (bounded scroll)
     let console_header = row()
@@ -2203,6 +2204,7 @@ fn render_browser_live_stage(
     s: &DesktopState,
     cid: ConversationId,
     bstate: Option<&pp_protocol::types::BrowserState>,
+    browser_error: Option<&str>,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
@@ -2357,13 +2359,17 @@ fn render_browser_live_stage(
             .border(1.0, t.hair_strong)
             .child(icons::svg(&icons::GLOBE, 22.0, t.faint))
             .child(
-                text(if is_open {
+                text(if let Some(err) = browser_error {
+                    err
+                } else if is_open {
                     "Waiting for live JPEG frame…"
                 } else {
                     "Start the server browser to view and click live frames"
                 })
                 .font(k.ty.small)
-                .color(t.muted),
+                .color(t.muted)
+                .wrap()
+                .wrap_anywhere(),
             )
             .child(if is_open {
                 secondary_icon_button(
@@ -2509,10 +2515,26 @@ fn submit_browser_url(st: &mut DesktopState, cid: ConversationId) {
 fn render_browser_status_banner(
     cid: ConversationId,
     bstate: Option<&pp_protocol::types::BrowserState>,
+    browser_error: Option<&str>,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
     let Some(b) = bstate else {
+        if let Some(err) = browser_error {
+            return col()
+                .key("browser-status-error")
+                .w_full()
+                .padding(10.0)
+                .gap(4.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
+                .child(
+                    text(err)
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .wrap()
+                        .wrap_anywhere(),
+                );
+        }
         return row()
             .key("browser-status-unloaded")
             .w_full()

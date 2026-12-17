@@ -281,7 +281,10 @@ pub struct RoomState {
     pub history_next_before: Option<u64>,
     pub worktree_preview: Option<WorktreePreview>,
     pub agy_runs: Vec<AgyRunSummary>,
+    pub agy_eligible: Option<bool>,
+    pub agy_error: Option<String>,
     pub ask_someone_questions: Vec<AskSomeoneQuestion>,
+    pub ask_someone_error: Option<String>,
     pub authors: HashMap<String, String>,
     pub reactions: HashMap<String, HashMap<String, Vec<String>>>,
     pub pins: Vec<PinItem>,
@@ -309,6 +312,7 @@ pub struct RoomState {
     pub selected_bg_task: Option<u64>,
     pub selected_bg_output: Option<String>,
     pub browser: Option<BrowserState>,
+    pub browser_error: Option<String>,
     pub browser_console: Vec<BrowserConsoleEntry>,
     pub browser_servers: Vec<BrowserServerItem>,
 }

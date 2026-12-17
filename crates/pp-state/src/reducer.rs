@@ -615,7 +615,9 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             conversation_id,
             state: browser_state,
         } => {
-            state.rooms.entry(conversation_id).or_default().browser = Some(browser_state);
+            let room = state.rooms.entry(conversation_id).or_default();
+            room.browser = Some(browser_state);
+            room.browser_error = None;
         }
         ServerEvent::BrowserConsoleLoaded {
             conversation_id,
@@ -747,17 +749,18 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             conversation_id,
             runs,
         } => {
-            state.rooms.entry(conversation_id).or_default().agy_runs = runs;
+            let room = state.rooms.entry(conversation_id).or_default();
+            room.agy_runs = runs;
+            room.agy_eligible = Some(true);
+            room.agy_error = None;
         }
         ServerEvent::AskSomeoneLoaded {
             conversation_id,
             questions,
         } => {
-            state
-                .rooms
-                .entry(conversation_id)
-                .or_default()
-                .ask_someone_questions = questions;
+            let room = state.rooms.entry(conversation_id).or_default();
+            room.ask_someone_questions = questions;
+            room.ask_someone_error = None;
         }
         ServerEvent::ActionError(err) => {
             state.push_notice("error", err);

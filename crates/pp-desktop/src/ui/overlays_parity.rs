@@ -3619,6 +3619,22 @@ fn push_agy_runs(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketTo
             k,
             t,
         ));
+    } else if room.is_some_and(|r| r.agy_eligible == Some(false)) {
+        list_inner = list_inner.child(empty_state_box(
+            "Antigravity unavailable here",
+            "Subagent and board conversations are not ordinary sessions.",
+            k,
+            t,
+        ));
+    } else if let Some(err) = room.and_then(|r| r.agy_error.as_deref())
+        && runs.is_empty()
+    {
+        list_inner = list_inner.child(empty_state_box(
+            "Could not load Antigravity runs",
+            err,
+            k,
+            t,
+        ));
     } else if runs.is_empty() {
         list_inner = list_inner.child(empty_state_box(
             "No Antigravity runs",
@@ -5928,6 +5944,15 @@ fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &Pocke
         body = body.child(empty_state_box(
             "No active session",
             "Open a session to view external questions.",
+            k,
+            t,
+        ));
+    } else if let Some(err) = room.and_then(|r| r.ask_someone_error.as_deref())
+        && questions.is_empty()
+    {
+        body = body.child(empty_state_box(
+            "Could not load questions",
+            err,
             k,
             t,
         ));

@@ -1175,6 +1175,9 @@ impl DesktopState {
                     room.entries_rev = room.entries_rev.wrapping_add(1);
                 }
             }
+            BackendEvent::ContextPageFailed { conv_id: _ } => {
+                self.find_loading_history = false;
+            }
             BackendEvent::FullEntryLoaded { conv_id, entry } => {
                 let room = self.app.rooms.entry(conv_id).or_default();
                 let eid = entry.id();
@@ -1236,6 +1239,9 @@ impl DesktopState {
             BackendEvent::ImageBytesReady { key, bytes } => {
                 self.cache_image_bytes(key, bytes);
             }
+            BackendEvent::ImageFetchFailed { key } => {
+                self.image_requests_inflight.remove(&key);
+            }
             BackendEvent::BrowserFrame {
                 conv_id,
                 seq,
@@ -1247,6 +1253,11 @@ impl DesktopState {
                 self.cache_image_bytes(key, jpeg);
                 self.browser_frame_meta.insert(conv_id, (seq, width, height));
                 self.browser_frame_rev = self.browser_frame_rev.wrapping_add(1);
+            }
+            BackendEvent::BrowserLoadFailed { conv_id, error } => {
+                let room = self.app.rooms.entry(conv_id).or_default();
+                room.browser = None;
+                room.browser_error = Some(error);
             }
             BackendEvent::ArtifactContentLoaded { key, content } => {
                 self.artifact_contents.insert(key.clone(), content.clone());
@@ -1262,6 +1273,40 @@ impl DesktopState {
                         viewer.loading = false;
                     }
                 }
+            }
+            BackendEvent::ArtifactContentFailed { key } => {
+                if let Some(viewer) = &mut self.artifact_viewer {
+                    let expected_ver = format!(
+                        "{}:{}:{}",
+                        viewer.conv_id, viewer.artifact_id, viewer.version
+                    );
+                    let expected_latest =
+                        format!("{}:{}:latest", viewer.conv_id, viewer.artifact_id);
+                    if key == expected_ver || key == expected_latest {
+                        viewer.loading = false;
+                    }
+                }
+            }
+            BackendEvent::AgyRunsStatus {
+                conv_id,
+                eligible,
+                runs,
+                error,
+            } => {
+                let room = self.app.rooms.entry(conv_id).or_default();
+                room.agy_eligible = Some(eligible);
+                room.agy_error = error;
+                if eligible {
+                    if room.agy_error.is_none() {
+                        room.agy_runs = runs;
+                    }
+                } else {
+                    room.agy_runs.clear();
+                }
+            }
+            BackendEvent::AskSomeoneFailed { conv_id, error } => {
+                let room = self.app.rooms.entry(conv_id).or_default();
+                room.ask_someone_error = Some(error);
             }
             BackendEvent::AgyStepsLoaded {
                 conv_id,
@@ -1407,6 +1452,11 @@ impl DesktopState {
                     .detail_by_key
                     .insert((conv_id, artifact_id), detail);
             }
+            BackendEvent::DesignDetailFailed {
+                conv_id: _,
+                artifact_id: _,
+                error: _,
+            } => {}
             BackendEvent::DesignPreviewReady {
                 conv_id,
                 artifact_id,
@@ -1858,9 +1908,48 @@ impl DesktopState {
         }
     }
 
+    /// Returns `true` when `conv_id` is an ordinary session eligible for session-only
+    /// extension routes (`ask-someone`, `antigravity`).
+    ///
+    /// Subagents, PiP boards, and bare conversations are excluded from the server's
+    /// session catalogue and return HTTP 404 on those routes.
+    pub fn is_ordinary_session(&self, conv_id: ConversationId) -> bool {
+        if let Some(room) = self.app.rooms.get(&conv_id)
+            && (room.header.kind == "subagent"
+                || room.header.kind == "conversation"
+                || room.header.parent.is_some()
+                || room.header.pip == Some(true))
+        {
+            return false;
+        }
+        if self
+            .app
+            .subagents_board
+            .iter()
+            .any(|e| e.conversation_id == conv_id || e.id == conv_id)
+        {
+            return false;
+        }
+        if self
+            .app
+            .rooms
+            .values()
+            .any(|r| r.subagents.iter().any(|sub| sub.conversation_id == conv_id))
+        {
+            return false;
+        }
+        if !self.app.sessions.is_empty() {
+            return self.app.sessions.iter().any(|s| s.id == conv_id);
+        }
+        true
+    }
+
     /// Loads Antigravity runs and Ask-Someone questions for `conv_id` when those extensions are active.
     pub fn maybe_load_room_extensions(&mut self, conv_id: ConversationId, force: bool) {
         if self.cmd_tx.is_none() || self.app.demo_mode {
+            return;
+        }
+        if !self.is_ordinary_session(conv_id) {
             return;
         }
         let has_agy = has_extension_named(&self.app.server_meta.extensions, "antigravity");
@@ -3804,5 +3893,124 @@ mod tests {
         // `run_named_action("design")` toggles Design Studio closed when already open
         st.run_named_action("design");
         assert_eq!(st.app.inspector, InspectorTab::None);
+    }
+
+    #[test]
+    fn select_session_skips_room_extensions_for_subagents_and_pip_and_loads_ordinary() {
+        let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.server_meta.extensions = vec![
+            "pocket-antigravity".into(),
+            "pocket-ask-someone".into(),
+        ];
+        // Catalogue contains only ordinary session 10.
+        st.app.sessions.push(pp_protocol::SessionListItem {
+            id: 10,
+            title: Some("Main work".into()),
+            ..Default::default()
+        });
+        // Subagent known from board (header not yet loaded).
+        st.app.subagents_board.push(pp_protocol::SubagentBoardEntry {
+            id: 99,
+            conversation_id: 99,
+            name: "review-agent".into(),
+            ..Default::default()
+        });
+        // Subagent with loaded header.
+        let mut sub_room = RoomState::default();
+        sub_room.header.id = 98;
+        sub_room.header.kind = "subagent".into();
+        sub_room.header.parent = Some(pp_protocol::types::ParentRef {
+            id: 10,
+            title: "Main work".into(),
+        });
+        st.app.rooms.insert(98, sub_room);
+        // PiP board room.
+        let mut pip_room = RoomState::default();
+        pip_room.header.id = 97;
+        pip_room.header.kind = "session".into();
+        pip_room.header.pip = Some(true);
+        st.app.rooms.insert(97, pip_room);
+
+        for non_session in [99u64, 98, 97, 96] {
+            st.select_session(non_session);
+            let mut cmds = Vec::new();
+            while let Ok(cmd) = rx.try_recv() {
+                cmds.push(cmd);
+            }
+            assert!(
+                !cmds.iter().any(|c| matches!(
+                    c,
+                    BackendCommand::LoadAgyRuns { .. } | BackendCommand::LoadAskSomeone { .. }
+                )),
+                "non-ordinary conversation {non_session} must not trigger LoadAgyRuns/LoadAskSomeone"
+            );
+        }
+
+        // Ordinary session 10 must load both room extensions.
+        st.select_session(10);
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            cmds.push(cmd);
+        }
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, BackendCommand::LoadAgyRuns { conv_id: 10 }))
+        );
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, BackendCommand::LoadAskSomeone { conv_id: 10 }))
+        );
+    }
+
+    #[test]
+    fn quiet_failure_events_update_feature_state_without_pushing_notices() {
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        st.image_requests_inflight.insert("entry:42:1:0".into());
+        st.find_loading_history = true;
+
+        st.apply_backend_event(BackendEvent::BrowserLoadFailed {
+            conv_id: 42,
+            error: "The browser is off.".into(),
+        });
+        st.apply_backend_event(BackendEvent::AskSomeoneFailed {
+            conv_id: 42,
+            error: "No such source conversation.".into(),
+        });
+        st.apply_backend_event(BackendEvent::AgyRunsStatus {
+            conv_id: 42,
+            eligible: false,
+            runs: Vec::new(),
+            error: None,
+        });
+        st.apply_backend_event(BackendEvent::ImageFetchFailed {
+            key: "entry:42:1:0".into(),
+        });
+        st.apply_backend_event(BackendEvent::ContextPageFailed { conv_id: 42 });
+
+        assert!(
+            st.app.notices.is_empty(),
+            "quiet per-feature failure events must never push global notices"
+        );
+        let room = st.app.rooms.get(&42).expect("room 42 created");
+        assert_eq!(room.browser_error.as_deref(), Some("The browser is off."));
+        assert_eq!(
+            room.ask_someone_error.as_deref(),
+            Some("No such source conversation.")
+        );
+        assert_eq!(room.agy_eligible, Some(false));
+        assert!(!st.image_requests_inflight.contains("entry:42:1:0"));
+        assert!(!st.find_loading_history);
+
+        // Subsequent successful browser load clears inline browser_error
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::BrowserStateLoaded {
+            conversation_id: 42,
+            state: pp_protocol::types::BrowserState {
+                available: true,
+                open: true,
+                ..Default::default()
+            },
+        }));
+        assert_eq!(st.app.rooms.get(&42).unwrap().browser_error, None);
     }
 }

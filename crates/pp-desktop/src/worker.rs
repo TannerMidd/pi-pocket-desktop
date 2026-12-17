@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use pp_protocol::{
-    AgyStepsResponse, Attachment, BrowserFramePoll, CleanupJobResponse, CleanupPlanResponse,
-    ClientEntry, ConversationId, DesignArtifactSummary, DesignCheckResponse, DesignDetailResponse,
-    DesignExportResponse, DesignSystemResponse, NoticeEvent, PocketClient, ServerEvent,
-    UploadedAttachment, access_mode_label,
+    AgyRunSummary, AgyStepsResponse, Attachment, BrowserFramePoll, CleanupJobResponse,
+    CleanupPlanResponse, ClientEntry, ConversationId, DesignArtifactSummary, DesignCheckResponse,
+    DesignDetailResponse, DesignExportResponse, DesignSystemResponse, NoticeEvent, PocketClient,
+    ServerEvent, UploadedAttachment, access_mode_label,
     discovery::{
         default_data_dir, discover_local_server, ensure_server_installed, locate_node_runtime,
         read_launcher_access_mode, spawn_server_from_source_with_access,
@@ -330,6 +330,200 @@ pub enum BackendCommand {
     },
 }
 
+/// Classifies an [`AppAction`] as passive/background (`true`) vs. user-initiated (`false`).
+///
+/// Passive/background loads (session switch metadata, panel auto-loads, polls, subscriptions)
+/// must never raise global error banners (`ServerEvent::ActionError`). They log with `warn!`
+/// and update per-panel inline error/empty state where applicable.
+pub fn is_passive_action(action: &AppAction) -> bool {
+    match action {
+        AppAction::LoadFiles(_)
+        | AppAction::LoadChanges(_)
+        | AppAction::LoadDiff { .. }
+        | AppAction::LoadBranches(_)
+        | AppAction::LoadPrompts(_)
+        | AppAction::BrowseFs { .. }
+        | AppAction::SubscribePeeks(_)
+        | AppAction::LoadProviders
+        | AppAction::LoadUsage
+        | AppAction::LoadSpend
+        | AppAction::LoadMemory { .. }
+        | AppAction::LoadBackground(_)
+        | AppAction::LoadBackgroundOutput { .. }
+        | AppAction::LoadArtifacts
+        | AppAction::LoadHooks
+        | AppAction::LoadRunningBoard
+        | AppAction::LoadSubagentsBoard
+        | AppAction::TogglePip(_)
+        | AppAction::LoadPiSessions(_)
+        | AppAction::LoadBrowser(_)
+        | AppAction::LoadExtensions
+        | AppAction::LoadExtensionSettings(_)
+        | AppAction::LoadGallery { refresh: false } => true,
+
+        AppAction::Connect { .. }
+        | AppAction::SpawnLocalServer
+        | AppAction::SwitchSession(_)
+        | AppAction::CreateSession { .. }
+        | AppAction::UpdateSession { .. }
+        | AppAction::Submit { .. }
+        | AppAction::Abort(_)
+        | AppAction::Withdraw { .. }
+        | AppAction::MoveQueued { .. }
+        | AppAction::HeldSend(_)
+        | AppAction::HeldDrop { .. }
+        | AppAction::RespondApproval { .. }
+        | AppAction::Configure { .. }
+        | AppAction::SetPlan { .. }
+        | AppAction::ApprovePlan(_)
+        | AppAction::RunShell { .. }
+        | AppAction::Fork { .. }
+        | AppAction::Compact(_)
+        | AppAction::Reset(_)
+        | AppAction::ViewFile { .. }
+        | AppAction::RevertChange { .. }
+        | AppAction::SwitchBranch { .. }
+        | AppAction::SendChat { .. }
+        | AppAction::ToggleReaction { .. }
+        | AppAction::TogglePin { .. }
+        | AppAction::SaveNotes { .. }
+        | AppAction::TurnsAction { .. }
+        | AppAction::RestartServer
+        | AppAction::SetModelAutoCompact { .. }
+        | AppAction::UpdateServerSetting { .. }
+        | AppAction::SetSubagentModel { .. }
+        | AppAction::SetInstructions { .. }
+        | AppAction::CompactWithInstructions { .. }
+        | AppAction::ResetWithNote { .. }
+        | AppAction::ProviderLogin { .. }
+        | AppAction::ProviderLogout(_)
+        | AppAction::AnswerAuthPrompt { .. }
+        | AppAction::CancelAuthFlow(_)
+        | AppAction::RefreshModels
+        | AppAction::CreateCustomProvider { .. }
+        | AppAction::DeleteCustomProvider(_)
+        | AppAction::RefreshUsage(_)
+        | AppAction::SetSessionBudget { .. }
+        | AppAction::AddMemory { .. }
+        | AppAction::ApproveMemory { .. }
+        | AppAction::DiscardMemory { .. }
+        | AppAction::RemoveMemory { .. }
+        | AppAction::CreateSchedule { .. }
+        | AppAction::PauseSchedule { .. }
+        | AppAction::CancelSchedule { .. }
+        | AppAction::StopBackground { .. }
+        | AppAction::DeleteArtifact { .. }
+        | AppAction::CreateHook { .. }
+        | AppAction::RemoveHook(_)
+        | AppAction::RemoveRepoWatch(_)
+        | AppAction::ContinuePiSession(_)
+        | AppAction::BrowserAction { .. }
+        | AppAction::SetExtensionEnabled { .. }
+        | AppAction::ReloadExtension(_)
+        | AppAction::InstallGuardModel
+        | AppAction::SaveExtensionSettings { .. }
+        | AppAction::RunExtensionCommand { .. }
+        | AppAction::StopExtensionCommand { .. }
+        | AppAction::LoadGallery { refresh: true }
+        | AppAction::GalleryInstall { .. }
+        | AppAction::GalleryPreviewUpdate(_)
+        | AppAction::GalleryApplyUpdate { .. }
+        | AppAction::GalleryUninstall(_)
+        | AppAction::ActSurface { .. } => false,
+    }
+}
+
+impl BackendCommand {
+    /// Returns `true` when this command is a passive/background load, poll, or subscription
+    /// that must fail quietly (or in its own panel) rather than pushing a global toast banner.
+    pub fn is_passive(&self) -> bool {
+        match self {
+            Self::App(action) => is_passive_action(action),
+
+            Self::SubscribeSubagents { .. }
+            | Self::LoadRunningBoard
+            | Self::LoadSubagentsBoard
+            | Self::LoadWorktreePreview { .. }
+            | Self::LoadEarlierContext { .. }
+            | Self::LoadEarlierHistory { .. }
+            | Self::LoadFullEntry { .. }
+            | Self::MarkSeen { .. }
+            | Self::FetchEntryImage { .. }
+            | Self::FetchFileImage { .. }
+            | Self::StartBrowserFrames { .. }
+            | Self::StopBrowserFrames
+            | Self::ListUsers
+            | Self::LoadArtifactContent { .. }
+            | Self::LoadShares { .. }
+            | Self::LoadDesktopTheme
+            | Self::SetDesktopThemePolling { .. }
+            | Self::LoadSessionTags
+            | Self::LoadAgyRuns { .. }
+            | Self::LoadAgySteps { .. }
+            | Self::StartAgyPolling { .. }
+            | Self::StopAgyPolling
+            | Self::LoadAgyDiff { .. }
+            | Self::LoadAgyRawOutput { .. }
+            | Self::LoadAskSomeone { .. }
+            | Self::LoadUpdatesStatus
+            | Self::CleanupPlan { .. }
+            | Self::CleanupJob
+            | Self::LoadDesignArtifacts { .. }
+            | Self::LoadDesignDetail { .. }
+            | Self::RenderDesignPreview { .. }
+            | Self::LoadDesignSystem { .. }
+            | Self::RunDesignCheck { .. } => true,
+
+            Self::DismissSubagent { .. }
+            | Self::SetSubagentHidden { .. }
+            | Self::RespondApprovalWithValues { .. }
+            | Self::ForkSession { .. }
+            | Self::ResendEntry { .. }
+            | Self::ExportMarkdown { .. }
+            | Self::SubmitWithAttachments { .. }
+            | Self::UploadAttachment { .. }
+            | Self::SendBrowserInput { .. }
+            | Self::CreateInvite { .. }
+            | Self::CancelInvite { .. }
+            | Self::SwitchAccessMode { .. }
+            | Self::UpdateUser { .. }
+            | Self::RemoveUser { .. }
+            | Self::CreateShare { .. }
+            | Self::RevokeShare { .. }
+            | Self::SetFolderFavorite { .. }
+            | Self::CreateFolder { .. }
+            | Self::UpdateSessionTags { .. }
+            | Self::StopAgyRun { .. }
+            | Self::SteerAgyRun { .. }
+            | Self::CreateAskSomeoneLink { .. }
+            | Self::DeleteAskSomeoneLink { .. }
+            | Self::DeleteAskSomeone { .. }
+            | Self::MarkAskSomeoneUsed { .. }
+            | Self::CheckUpdates
+            | Self::ApplyUpdates { .. }
+            | Self::CleanupWorktrees { .. }
+            | Self::CleanupRemove { .. }
+            | Self::ExportDesign { .. }
+            | Self::RestoreDesignVersion { .. }
+            | Self::AddDesignComment { .. }
+            | Self::ToggleDesignComment { .. }
+            | Self::DeleteDesignComment { .. }
+            | Self::AcceptDesignFinding { .. }
+            | Self::UnacceptDesignFinding { .. }
+            | Self::FixDesignExact { .. } => false,
+        }
+    }
+}
+
+fn user_facing_error(err: &pp_protocol::ProtocolError) -> String {
+    match err {
+        pp_protocol::ProtocolError::Api { message, .. } if !message.trim().is_empty() => {
+            message.clone()
+        }
+        other => other.to_string(),
+    }
+}
+
 /// Unified event channel from the background Tokio worker to the UI thread.
 #[derive(Debug, Clone)]
 pub enum BackendEvent {
@@ -337,6 +531,9 @@ pub enum BackendEvent {
     ContextPageLoaded {
         conv_id: ConversationId,
         entries: Vec<ClientEntry>,
+    },
+    ContextPageFailed {
+        conv_id: ConversationId,
     },
     FullEntryLoaded {
         conv_id: ConversationId,
@@ -356,6 +553,9 @@ pub enum BackendEvent {
         key: String,
         bytes: Vec<u8>,
     },
+    ImageFetchFailed {
+        key: String,
+    },
     BrowserFrame {
         conv_id: ConversationId,
         seq: u64,
@@ -363,9 +563,26 @@ pub enum BackendEvent {
         height: u32,
         jpeg: Vec<u8>,
     },
+    BrowserLoadFailed {
+        conv_id: ConversationId,
+        error: String,
+    },
     ArtifactContentLoaded {
         key: String,
         content: String,
+    },
+    ArtifactContentFailed {
+        key: String,
+    },
+    AgyRunsStatus {
+        conv_id: ConversationId,
+        eligible: bool,
+        runs: Vec<AgyRunSummary>,
+        error: Option<String>,
+    },
+    AskSomeoneFailed {
+        conv_id: ConversationId,
+        error: String,
     },
     AgyStepsLoaded {
         conv_id: ConversationId,
@@ -414,6 +631,11 @@ pub enum BackendEvent {
         conv_id: ConversationId,
         artifact_id: String,
         detail: DesignDetailResponse,
+    },
+    DesignDetailFailed {
+        conv_id: ConversationId,
+        artifact_id: String,
+        error: String,
     },
     DesignPreviewReady {
         conv_id: ConversationId,
@@ -1340,9 +1562,11 @@ pub fn spawn_backend_worker(
                             }
                             other => {
                                 let Some(client) = active_client.clone() else {
-                                    emit_server(ServerEvent::ActionError(
-                                        "Not connected to a Pi Pocket server".into(),
-                                    ));
+                                    if !other.is_passive() {
+                                        emit_server(ServerEvent::ActionError(
+                                            "Not connected to a Pi Pocket server".into(),
+                                        ));
+                                    }
                                     continue;
                                 };
                                 let conn_id = shared_connection_id
@@ -1364,15 +1588,11 @@ pub fn spawn_backend_worker(
                                 }
                                 let seq = switch_seq;
                                 tokio::spawn(async move {
-                                    if let Err(err) = handle_command(
+                                    execute_command(
                                         client, conn_id, tab, seq, sub_seq, bg_map, other,
                                         &emit_ev, &emit_srv,
                                     )
-                                    .await
-                                    {
-                                        warn!("Backend command failed: {err}");
-                                        emit_srv(ServerEvent::ActionError(err.to_string()));
-                                    }
+                                    .await;
                                 });
                             }
                         }
@@ -2172,6 +2392,44 @@ async fn handle_action(
     Ok(())
 }
 
+/// Runs a single [`BackendCommand`], turning errors into `ServerEvent::ActionError` ONLY for
+/// user-initiated commands. Passive/background commands log with `warn!` and emit per-feature
+/// quiet failure events where applicable.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_command(
+    client: PocketClient,
+    conn_id: Option<String>,
+    tab_id: String,
+    seq: u64,
+    subagents_seq: Arc<AtomicU64>,
+    bg_attempt_ids: Arc<Mutex<HashMap<(ConversationId, u64), String>>>,
+    cmd: BackendCommand,
+    emit: &Arc<dyn Fn(BackendEvent) + Send + Sync>,
+    emit_srv: &Arc<dyn Fn(ServerEvent) + Send + Sync>,
+) {
+    let passive = cmd.is_passive();
+    if let Err(err) = handle_command(
+        client,
+        conn_id,
+        tab_id,
+        seq,
+        subagents_seq,
+        bg_attempt_ids,
+        cmd,
+        emit,
+        emit_srv,
+    )
+    .await
+    {
+        if passive {
+            warn!("Passive backend command failed: {err}");
+        } else {
+            warn!("Backend command failed: {err}");
+            emit_srv(ServerEvent::ActionError(err.to_string()));
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_command(
     client: PocketClient,
@@ -2185,6 +2443,35 @@ async fn handle_command(
     emit_srv: &Arc<dyn Fn(ServerEvent) + Send + Sync>,
 ) -> Result<(), pp_protocol::ProtocolError> {
     match cmd {
+        BackendCommand::App(AppAction::LoadBrowser(id)) => {
+            match client.get_browser_state(id).await {
+                Ok(state) => {
+                    emit_srv(ServerEvent::BrowserStateLoaded {
+                        conversation_id: id,
+                        state,
+                    });
+                    if let Ok(entries) = client.get_browser_console(id).await {
+                        emit_srv(ServerEvent::BrowserConsoleLoaded {
+                            conversation_id: id,
+                            entries,
+                        });
+                    }
+                    if let Ok(servers) = client.get_browser_servers(id).await {
+                        emit_srv(ServerEvent::BrowserServersLoaded {
+                            conversation_id: id,
+                            servers,
+                        });
+                    }
+                }
+                Err(err) => {
+                    warn!("LoadBrowser failed for {id}: {err}");
+                    emit(BackendEvent::BrowserLoadFailed {
+                        conv_id: id,
+                        error: user_facing_error(&err),
+                    });
+                }
+            }
+        }
         BackendCommand::App(action) => {
             handle_action(client, conn_id, seq, bg_attempt_ids, action, emit_srv).await?;
         }
@@ -2293,11 +2580,18 @@ async fn handle_command(
         }
         BackendCommand::LoadEarlierContext { id, before, from } => {
             let rows = from.unwrap_or(60).clamp(1, 500) as u32;
-            let entries = client.load_context(id, before, rows).await?;
-            emit(BackendEvent::ContextPageLoaded {
-                conv_id: id,
-                entries,
-            });
+            match client.load_context(id, before, rows).await {
+                Ok(entries) => {
+                    emit(BackendEvent::ContextPageLoaded {
+                        conv_id: id,
+                        entries,
+                    });
+                }
+                Err(err) => {
+                    warn!("LoadEarlierContext failed for {id}: {err}");
+                    emit(BackendEvent::ContextPageFailed { conv_id: id });
+                }
+            }
         }
         BackendCommand::LoadEarlierHistory {
             id,
@@ -2386,18 +2680,28 @@ async fn handle_command(
             entry_id,
             index,
         } => {
-            let bytes = client.fetch_entry_image(conv_id, entry_id, index).await?;
-            emit(BackendEvent::ImageBytesReady {
-                key: format!("entry:{conv_id}:{entry_id}:{index}"),
-                bytes,
-            });
+            let key = format!("entry:{conv_id}:{entry_id}:{index}");
+            match client.fetch_entry_image(conv_id, entry_id, index).await {
+                Ok(bytes) => {
+                    emit(BackendEvent::ImageBytesReady { key, bytes });
+                }
+                Err(err) => {
+                    warn!("FetchEntryImage failed for {key}: {err}");
+                    emit(BackendEvent::ImageFetchFailed { key });
+                }
+            }
         }
         BackendCommand::FetchFileImage { conv_id, path } => {
-            let bytes = client.fetch_session_file_bytes(conv_id, &path).await?;
-            emit(BackendEvent::ImageBytesReady {
-                key: format!("file:{conv_id}:{path}"),
-                bytes,
-            });
+            let key = format!("file:{conv_id}:{path}");
+            match client.fetch_session_file_bytes(conv_id, &path).await {
+                Ok(bytes) => {
+                    emit(BackendEvent::ImageBytesReady { key, bytes });
+                }
+                Err(err) => {
+                    warn!("FetchFileImage failed for {key}: {err}");
+                    emit(BackendEvent::ImageFetchFailed { key });
+                }
+            }
         }
 
         // --- Live Browser Input (Start/Stop handled in main worker loop) ---
@@ -2440,13 +2744,19 @@ async fn handle_command(
             artifact_id,
             version,
         } => {
-            let content = client
+            let key = format!("{conv_id}:{artifact_id}:{version}");
+            match client
                 .get_artifact_content(conv_id, &artifact_id, &version)
-                .await?;
-            emit(BackendEvent::ArtifactContentLoaded {
-                key: format!("{conv_id}:{artifact_id}:{version}"),
-                content,
-            });
+                .await
+            {
+                Ok(content) => {
+                    emit(BackendEvent::ArtifactContentLoaded { key, content });
+                }
+                Err(err) => {
+                    warn!("LoadArtifactContent failed for {key}: {err}");
+                    emit(BackendEvent::ArtifactContentFailed { key });
+                }
+            }
         }
         BackendCommand::LoadShares { conv_id } => {
             let shares = client.get_shares(conv_id).await?;
@@ -2510,13 +2820,34 @@ async fn handle_command(
                 resp.tags,
             )));
         }
-        BackendCommand::LoadAgyRuns { conv_id } => {
-            let resp = client.get_agy_runs(conv_id).await?;
-            emit_srv(ServerEvent::AgyRunsLoaded {
-                conversation_id: conv_id,
-                runs: resp.runs,
-            });
-        }
+        BackendCommand::LoadAgyRuns { conv_id } => match client.get_agy_runs(conv_id).await {
+            Ok(resp) => {
+                emit(BackendEvent::AgyRunsStatus {
+                    conv_id,
+                    eligible: resp.eligible,
+                    runs: resp.runs,
+                    error: None,
+                });
+            }
+            Err(pp_protocol::ProtocolError::Api { status: 404, .. }) => {
+                // PiP boards and subagents are not ordinary sessions: mark ineligible quietly.
+                emit(BackendEvent::AgyRunsStatus {
+                    conv_id,
+                    eligible: false,
+                    runs: Vec::new(),
+                    error: None,
+                });
+            }
+            Err(err) => {
+                warn!("LoadAgyRuns failed for {conv_id}: {err}");
+                emit(BackendEvent::AgyRunsStatus {
+                    conv_id,
+                    eligible: true,
+                    runs: Vec::new(),
+                    error: Some(user_facing_error(&err)),
+                });
+            }
+        },
         BackendCommand::LoadAgySteps {
             conv_id,
             run_id,
@@ -2576,11 +2907,21 @@ async fn handle_command(
             client.steer_agy_run(conv_id, &run_id, &message).await?;
         }
         BackendCommand::LoadAskSomeone { conv_id } => {
-            let resp = client.get_ask_someone_questions(conv_id).await?;
-            emit_srv(ServerEvent::AskSomeoneLoaded {
-                conversation_id: conv_id,
-                questions: resp.questions,
-            });
+            match client.get_ask_someone_questions(conv_id).await {
+                Ok(resp) => {
+                    emit_srv(ServerEvent::AskSomeoneLoaded {
+                        conversation_id: conv_id,
+                        questions: resp.questions,
+                    });
+                }
+                Err(err) => {
+                    warn!("LoadAskSomeone failed for {conv_id}: {err}");
+                    emit(BackendEvent::AskSomeoneFailed {
+                        conv_id,
+                        error: user_facing_error(&err),
+                    });
+                }
+            }
         }
         BackendCommand::CreateAskSomeoneLink {
             conv_id,
@@ -2683,14 +3024,23 @@ async fn handle_command(
         BackendCommand::LoadDesignDetail {
             conv_id,
             artifact_id,
-        } => {
-            let detail = client.get_design_detail(conv_id, &artifact_id).await?;
-            emit(BackendEvent::DesignDetailLoaded {
-                conv_id,
-                artifact_id,
-                detail,
-            });
-        }
+        } => match client.get_design_detail(conv_id, &artifact_id).await {
+            Ok(detail) => {
+                emit(BackendEvent::DesignDetailLoaded {
+                    conv_id,
+                    artifact_id,
+                    detail,
+                });
+            }
+            Err(err) => {
+                warn!("LoadDesignDetail failed for {conv_id}/{artifact_id}: {err}");
+                emit(BackendEvent::DesignDetailFailed {
+                    conv_id,
+                    artifact_id,
+                    error: user_facing_error(&err),
+                });
+            }
+        },
         BackendCommand::RenderDesignPreview {
             conv_id,
             artifact_id,
@@ -2955,4 +3305,205 @@ async fn handle_command(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_mock_404_server() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback mock server");
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let body = if first_line.contains("/ask-someone/") {
+                        r#"{"error":"No such source conversation."}"#
+                    } else if first_line.contains("/antigravity/") {
+                        r#"{"error":"Session not found."}"#
+                    } else if first_line.contains("/browser") {
+                        r#"{"error":"The browser is off."}"#
+                    } else if first_line.contains("/image/") {
+                        r#"{"error":"No such image"}"#
+                    } else {
+                        r#"{"error":"Not found"}"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn passive_commands_never_emit_action_error_while_user_actions_do() {
+        let (base_url, server_task) = spawn_mock_404_server().await;
+        let client = PocketClient::new(&base_url, "test-token").expect("client");
+
+        let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+            let events = events.clone();
+            Arc::new(move |ev| {
+                events.lock().unwrap().push(ev);
+            })
+        };
+        let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+            let emit = emit.clone();
+            Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+        };
+
+        let sub_seq = Arc::new(AtomicU64::new(0));
+        let bg_map = Arc::new(Mutex::new(HashMap::new()));
+
+        let passive_cmds = vec![
+            BackendCommand::LoadAskSomeone { conv_id: 77 },
+            BackendCommand::LoadAgyRuns { conv_id: 77 },
+            BackendCommand::LoadAgySteps {
+                conv_id: 77,
+                run_id: "0001".into(),
+                since: 0,
+                r#gen: String::new(),
+                tail: 50,
+            },
+            BackendCommand::LoadUpdatesStatus,
+            BackendCommand::LoadDesignDetail {
+                conv_id: 77,
+                artifact_id: "hero".into(),
+            },
+            BackendCommand::FetchEntryImage {
+                conv_id: 77,
+                entry_id: 1,
+                index: 0,
+            },
+            BackendCommand::FetchFileImage {
+                conv_id: 77,
+                path: "screen.png".into(),
+            },
+            BackendCommand::LoadEarlierContext {
+                id: 77,
+                before: 5,
+                from: Some(20),
+            },
+            BackendCommand::LoadArtifactContent {
+                conv_id: 77,
+                artifact_id: "a1".into(),
+                version: "1".into(),
+            },
+            BackendCommand::MarkSeen {
+                items: vec![(77, 1000)],
+            },
+            BackendCommand::LoadDesktopTheme,
+            BackendCommand::App(AppAction::LoadBrowser(77)),
+            BackendCommand::App(AppAction::LoadFiles(77)),
+            BackendCommand::App(AppAction::LoadChanges(77)),
+            BackendCommand::App(AppAction::LoadPrompts(77)),
+        ];
+
+        for cmd in passive_cmds {
+            assert!(cmd.is_passive(), "expected passive: {cmd:?}");
+            execute_command(
+                client.clone(),
+                Some("conn-1".into()),
+                "tab-1".into(),
+                1,
+                sub_seq.clone(),
+                bg_map.clone(),
+                cmd,
+                &emit,
+                &emit_srv,
+            )
+            .await;
+        }
+
+        let captured = events.lock().unwrap().clone();
+        assert!(
+            !captured
+                .iter()
+                .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
+            "passive commands must never emit ActionError, got: {captured:?}"
+        );
+        assert!(captured.iter().any(|e| matches!(
+            e,
+            BackendEvent::AskSomeoneFailed { conv_id: 77, error }
+                if error == "No such source conversation."
+        )));
+        assert!(captured.iter().any(|e| matches!(
+            e,
+            BackendEvent::AgyRunsStatus {
+                conv_id: 77,
+                eligible: false,
+                runs,
+                error: None,
+            } if runs.is_empty()
+        )));
+        assert!(captured.iter().any(|e| matches!(
+            e,
+            BackendEvent::BrowserLoadFailed { conv_id: 77, error }
+                if error == "The browser is off."
+        )));
+        assert!(captured.iter().any(|e| matches!(
+            e,
+            BackendEvent::ImageFetchFailed { key } if key == "entry:77:1:0"
+        )));
+        assert!(captured.iter().any(|e| matches!(
+            e,
+            BackendEvent::ImageFetchFailed { key } if key == "file:77:screen.png"
+        )));
+        assert!(captured.iter().any(|e| matches!(
+            e,
+            BackendEvent::DesignDetailFailed { conv_id: 77, artifact_id, .. }
+                if artifact_id == "hero"
+        )));
+        assert!(captured.iter().any(|e| matches!(
+            e,
+            BackendEvent::ContextPageFailed { conv_id: 77 }
+        )));
+        assert!(captured.iter().any(|e| matches!(
+            e,
+            BackendEvent::ArtifactContentFailed { key } if key == "77:a1:1"
+        )));
+
+        // Contrast: a user-initiated command failing with 404 MUST emit ActionError.
+        events.lock().unwrap().clear();
+        let user_cmd = BackendCommand::App(AppAction::Abort(77));
+        assert!(!user_cmd.is_passive());
+        execute_command(
+            client,
+            Some("conn-1".into()),
+            "tab-1".into(),
+            1,
+            sub_seq,
+            bg_map,
+            user_cmd,
+            &emit,
+            &emit_srv,
+        )
+        .await;
+        let user_events = events.lock().unwrap().clone();
+        assert!(
+            user_events
+                .iter()
+                .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
+            "user-initiated command failure must emit ActionError, got: {user_events:?}"
+        );
+
+        server_task.abort();
+    }
 }
