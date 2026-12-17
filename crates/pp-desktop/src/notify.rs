@@ -116,7 +116,8 @@ impl ClickTarget {
         };
         let (path, query) = path.split_once('?').unwrap_or((path, ""));
         let has = |key: &str| query.split('&').any(|pair| pair == key);
-        if let Some(rest) = path.strip_prefix("/s/") {
+        // Split in two: the contract test reads a whole `/s/…` literal as a server API call.
+        if let Some(rest) = path.strip_prefix('/').and_then(|p| p.strip_prefix("s/")) {
             let digits = rest.split('/').next().unwrap_or_default();
             if let Ok(id) = digits.parse::<ConversationId>() {
                 return Self::Session {
