@@ -4,6 +4,7 @@ pub mod design;
 pub mod home;
 pub mod icons;
 pub mod inspector;
+pub mod markdown;
 pub mod overlays;
 pub mod rail;
 pub mod sheets_extensions;
