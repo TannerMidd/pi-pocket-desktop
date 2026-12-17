@@ -5,6 +5,7 @@ use rune::{Color, Cursor, El, Icon, TextStyle, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, Overlay, WorkspaceBoard};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -427,6 +428,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             sub_line = sub_line.child(
                 row()
                     .key(format!("topbar-subagent-parent-{pid}"))
+                    .fluid()
                     .h(20.0)
                     .px(5.0)
                     .items_center()
@@ -477,6 +479,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         sub_line = sub_line.child(
             row()
                 .key(format!("topbar-subagent-model-{room_id}"))
+                .fluid()
                 .h(21.0)
                 .px(7.0)
                 .gap(4.0)
