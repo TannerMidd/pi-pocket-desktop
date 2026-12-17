@@ -1,0 +1,233 @@
+mod summary;
+mod thinking;
+
+
+use pp_protocol::types::ClientEntry;
+use pp_state::{
+    ActivityItem, RoomState,
+};
+use rune::{Cursor, El, col, el, row, text};
+use rune_kit::Kit;
+
+use crate::app_state::DesktopState;
+use crate::theme_kit::{PocketTokens, mix};
+use crate::ui::icons;
+
+use super::TranscriptMetrics;
+use super::tools::{is_clipped_value, render_standalone_tool_result, render_tool_card};
+use self::summary::format_activity_summary;
+pub(crate) use self::thinking::render_thinking_item;
+
+// ---------------------------------------------------------------------------
+// Activity Groups & Rich Tool Cards
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_activity_group(
+    s: &DesktopState,
+    room: &RoomState,
+    group_id: &str,
+    seg_idx: usize,
+    items: &[ActivityItem<'_>],
+    total_tools: usize,
+    has_error: bool,
+    has_running: bool,
+    pane_key: &str,
+    metrics: TranscriptMetrics,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let toggle_key = format!("{}:{group_id}", room.header.id);
+    let default_open = !s.app.fold_activity || has_running || has_error;
+    let is_expanded = default_open ^ s.app.expanded_groups.contains(&toggle_key);
+
+    let status_icon = if has_running {
+        el().size(7.0, 7.0).radius(3.5).fill(t.brand)
+    } else if has_error {
+        icons::svg(&icons::ALERT, 12.5, t.err)
+    } else {
+        icons::svg(&icons::CHECK, 12.5, t.ok)
+    };
+
+    let summary_text = format_activity_summary(items, total_tools, s.app.thinking_mode);
+    let chevron_icon = if is_expanded {
+        &icons::CHEVRON_DOWN
+    } else {
+        &icons::CHEVRON_RIGHT
+    };
+
+    let toggle_key_press = toggle_key.clone();
+    let header_pill = row()
+        .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-hdr"))
+        .w_fit()
+        .items_center()
+        .gap(7.0)
+        .px(11.0)
+        .py(5.0)
+        .radius(t.r_pill)
+        .fill(if is_expanded { t.card } else { t.well })
+        .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
+        .border(
+            1.0,
+            if has_error {
+                mix(t.hair, t.err, 0.45)
+            } else if has_running {
+                mix(t.hair, t.brand, 0.45)
+            } else {
+                t.hair
+            },
+        )
+        .cursor(Cursor::Pointer)
+        .on_press(move |state: &mut DesktopState| {
+            if !state.app.expanded_groups.remove(&toggle_key_press) {
+                state.app.expanded_groups.insert(toggle_key_press.clone());
+            }
+        })
+        .child(status_icon)
+        .child(text(summary_text).font(k.ty.small_medium).color(t.muted))
+        .child(icons::svg(chevron_icon, 12.0, t.faint));
+
+    // Render inline `ui` Pocket Surfaces directly at their tool-call anchor (matching Web `InlineRow`),
+    // even when surrounding tool activity is folded.
+    let mut inline_surfaces: Vec<&pp_protocol::types::SurfaceView> = Vec::new();
+    for item in items {
+        if let ActivityItem::Tool {
+            call_id,
+            name,
+            is_error,
+            ..
+        } = item
+            && *name == "ui"
+            && !*is_error
+            && let Some(surface) = room
+                .surfaces
+                .values()
+                .find(|sv| !sv.call_id.is_empty() && sv.call_id == *call_id)
+        {
+            inline_surfaces.push(surface);
+        }
+    }
+
+    let mut group_col = col()
+        .key(format!("{pane_key}-seg-grp-{group_id}"))
+        .w_full()
+        .min_w(0.0)
+        .gap(metrics.block_gap)
+        .child(header_pill);
+
+    for surface in &inline_surfaces {
+        group_col = group_col.child(crate::ui::surfaces::render_surface_card(
+            s,
+            room.header.id,
+            surface,
+            pane_key,
+            k,
+        ));
+    }
+
+    if is_expanded {
+        let mut rail = col()
+            .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-rail"))
+            .min_w(0.0)
+            .ml(10.0)
+            .pl(14.0)
+            .py(2.0)
+            .gap(metrics.block_gap)
+            .border_sides([0.0, 0.0, 0.0, 2.0], t.hair_strong);
+
+        let mut rendered_any = false;
+        for (item_idx, item) in items.iter().enumerate() {
+            match item {
+                ActivityItem::Thinking {
+                    entry_id,
+                    block_index,
+                    text: thought,
+                    redacted,
+                    partial,
+                } => {
+                    if let Some(node) = render_thinking_item(
+                        s,
+                        room.header.id,
+                        format!("thought-{entry_id}-{block_index}"),
+                        thought,
+                        *redacted,
+                        *partial,
+                        pane_key,
+                        k,
+                        t,
+                    ) {
+                        rail = rail.child(node);
+                        rendered_any = true;
+                    }
+                }
+                ActivityItem::Tool {
+                    entry_id,
+                    call_id,
+                    name,
+                    args,
+                    result,
+                    live_slot,
+                    is_error,
+                    is_running,
+                } => {
+                    rail = rail.child(render_tool_card(
+                        s,
+                        room,
+                        *entry_id,
+                        item_idx,
+                        call_id,
+                        name,
+                        args,
+                        *result,
+                        *live_slot,
+                        *is_error,
+                        *is_running,
+                        pane_key,
+                        k,
+                        t,
+                    ));
+                    rendered_any = true;
+                }
+                ActivityItem::OrphanToolResult { entry } => {
+                    if let ClientEntry::ToolResult {
+                        id,
+                        call_id,
+                        name,
+                        text: body,
+                        is_error,
+                        details,
+                        clipped,
+                        images,
+                        ..
+                    } = entry
+                    {
+                        rail = rail.child(render_standalone_tool_result(
+                            s,
+                            room,
+                            *id,
+                            call_id,
+                            name,
+                            body,
+                            *is_error,
+                            details.as_ref(),
+                            clipped.as_ref().is_some_and(is_clipped_value),
+                            images.unwrap_or(0),
+                            pane_key,
+                            k,
+                            t,
+                        ));
+                        rendered_any = true;
+                    }
+                }
+            }
+        }
+
+        if rendered_any {
+            group_col = group_col.child(rail);
+        }
+    }
+
+    group_col
+}
+
