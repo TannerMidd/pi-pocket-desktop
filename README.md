@@ -29,6 +29,7 @@ scripts/
 
 ### Install from a Self-Contained Release Bundle (Linux)
 ```sh
+sha256sum --ignore-missing -c SHA256SUMS   # SHA256SUMS is a release asset
 tar -xzf pi-pocket-desktop-linux-x86_64.tar.gz
 cd pi-pocket-desktop-linux-x86_64
 ./install.sh

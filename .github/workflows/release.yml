@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -18,9 +18,12 @@ jobs:
     name: Linux x86_64 Bundle
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-10
+        with:
+          toolchain: stable
 
       - name: Install Linux desktop dev libraries
         run: |
@@ -32,7 +35,7 @@ jobs:
       - name: Build self-contained Linux bundle (binary + Node v26.13.1 + Pi Pocket server)
         run: ./scripts/bundle.sh --npm --out dist/pi-pocket-desktop-linux-x86_64.tar.gz
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pi-pocket-desktop-linux-x86_64
           path: dist/pi-pocket-desktop-linux-x86_64.tar.gz
@@ -51,31 +54,39 @@ jobs:
             node_sha: 82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-10
+        with:
+          toolchain: stable
 
       - name: Build release binary
-        run: cargo build --release -p pp-desktop --bin pi-pocket-desktop
+        run: cargo build --locked --release -p pp-desktop --bin pi-pocket-desktop
 
       - name: Bundle macOS package (binary + pinned Node v26.13.1 + Pi Pocket server)
+        env:
+          ARCH: ${{ matrix.arch }}
+          NODE_SHA: ${{ matrix.node_sha }}
         run: |
           set -euo pipefail
-          STAGE="dist/pi-pocket-desktop-macos-${{ matrix.arch }}"
+          STAGE="dist/pi-pocket-desktop-macos-${ARCH}"
+          SERVER_VERSION="$(sed -n 's/^PI_POCKET_SERVER_VERSION="\([0-9][0-9.]*\)"$/\1/p' scripts/bundle.sh)"
+          if [[ -z "$SERVER_VERSION" ]]; then echo "PI_POCKET_SERVER_VERSION not found in scripts/bundle.sh" >&2; exit 1; fi
           mkdir -p "$STAGE/node" "$STAGE/server" "$STAGE/assets"
           cp target/release/pi-pocket-desktop "$STAGE/"
           cp assets/pi-pocket-desktop.svg "$STAGE/assets/"
-          NODE_TGZ="node-v${NODE_VERSION}-darwin-${{ matrix.arch }}.tar.gz"
-          curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_TGZ}" -o "$NODE_TGZ"
-          echo "${{ matrix.node_sha }}  ${NODE_TGZ}" | shasum -a 256 -c -
+          NODE_TGZ="node-v${NODE_VERSION}-darwin-${ARCH}.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_TGZ}" -o "$NODE_TGZ"
+          echo "${NODE_SHA}  ${NODE_TGZ}" | shasum -a 256 -c -
           tar -xzf "$NODE_TGZ" --strip-components=1 -C "$STAGE/node"
           rm -rf "$STAGE/node/include" "$STAGE/node/share/doc" "$NODE_TGZ"
           PATH="$PWD/$STAGE/node/bin:$PATH" "$PWD/$STAGE/node/bin/node" \
             "$PWD/$STAGE/node/lib/node_modules/npm/bin/npm-cli.js" \
-            install --global --prefix "$PWD/$STAGE/server" --omit=dev --no-audit --no-fund pi-pocket@latest
-          tar -czf "dist/pi-pocket-desktop-macos-${{ matrix.arch }}.tar.gz" -C dist "pi-pocket-desktop-macos-${{ matrix.arch }}"
+            install --global --prefix "$PWD/$STAGE/server" --omit=dev --ignore-scripts --no-audit --no-fund "pi-pocket@${SERVER_VERSION}"
+          tar -czf "dist/pi-pocket-desktop-macos-${ARCH}.tar.gz" -C dist "pi-pocket-desktop-macos-${ARCH}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pi-pocket-desktop-macos-${{ matrix.arch }}
           path: dist/pi-pocket-desktop-macos-${{ matrix.arch }}.tar.gz
@@ -84,18 +95,23 @@ jobs:
     name: Windows x64 Bundle
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-10
+        with:
+          toolchain: stable
 
       - name: Build release binary
-        run: cargo build --release -p pp-desktop --bin pi-pocket-desktop
+        run: cargo build --locked --release -p pp-desktop --bin pi-pocket-desktop
 
       - name: Bundle Windows package (binary + pinned Node v26.13.1 + Pi Pocket server)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $stage = "dist\pi-pocket-desktop-windows-x64"
+          $serverVersion = (Select-String -Path "scripts/bundle.sh" -Pattern '^PI_POCKET_SERVER_VERSION="([0-9][0-9.]*)"$').Matches[0].Groups[1].Value
+          if (-not $serverVersion) { throw "PI_POCKET_SERVER_VERSION not found in scripts/bundle.sh" }
           New-Item -ItemType Directory -Force -Path "$stage\server", "$stage\assets" | Out-Null
           Copy-Item "target\release\pi-pocket-desktop.exe" "$stage\"
           Copy-Item "assets\pi-pocket-desktop.svg" "$stage\assets\"
@@ -114,11 +130,11 @@ jobs:
           $serverDir = (Resolve-Path "$stage\server").Path
           $env:PATH = "$nodeDir;$env:PATH"
           & "$nodeDir\node.exe" "$nodeDir\node_modules\npm\bin\npm-cli.js" `
-            install --global --prefix $serverDir --omit=dev --no-audit --no-fund pi-pocket@latest
+            install --global --prefix $serverDir --omit=dev --ignore-scripts --no-audit --no-fund "pi-pocket@$serverVersion"
 
           Compress-Archive -Path $stage -DestinationPath "dist\pi-pocket-desktop-windows-x64.zip" -Force
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pi-pocket-desktop-windows-x64
           path: dist/pi-pocket-desktop-windows-x64.zip
@@ -127,13 +143,22 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build-linux, build-macos, build-windows]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: release-artifacts
           merge-multiple: true
 
-      - uses: softprops/action-gh-release@v2
+      - name: Write SHA256SUMS
+        working-directory: release-artifacts
+        run: |
+          set -euo pipefail
+          sha256sum -- *.tar.gz *.zip > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: release-artifacts/*
           generate_release_notes: true
