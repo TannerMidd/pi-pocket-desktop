@@ -1,4 +1,5 @@
 use crate::client::ProtocolError;
+use crate::compat;
 use crate::types::LauncherRunning;
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -1159,9 +1160,11 @@ where
 ///
 /// Ensures a usable Node.js runtime is available first via [`ensure_node_installed`] (downloading
 /// pinned Node.js `v26.13.1` automatically on Linux if needed). If an existing server runtime is
-/// already found via [`locate_server_runtime`], it is returned immediately. Otherwise installs
-/// `pi-pocket@latest` into [`managed_server_dir`] using upstream's global npm prefix layout
-/// (`--global --prefix`), falling back to cloning from GitHub if `npm` fails.
+/// already found via [`locate_server_runtime`], it is returned immediately, except a managed
+/// install whose version is outside [`compat::SUPPORTED_SERVER_RANGE`]: that one is replaced.
+/// Otherwise installs the tested release (`pi-pocket@<TESTED_SERVER_VERSION>`, never `@latest`)
+/// into [`managed_server_dir`] using upstream's global npm prefix layout (`--global --prefix`),
+/// falling back to cloning the matching `v<TESTED_SERVER_VERSION>` tag from GitHub if `npm` fails.
 pub async fn ensure_server_installed<F>(
     dev_repo_hint: Option<&Path>,
     on_status: F,
@@ -1170,15 +1173,30 @@ where
     F: Fn(&str),
 {
     let node_bin = ensure_node_installed(&on_status).await?;
+    let managed_dir = managed_server_dir();
 
+    let mut stale_managed: Option<ServerInstallSource> = None;
     if let Some(src) = locate_server_runtime(dev_repo_hint) {
-        return Ok(src);
+        match &src {
+            ServerInstallSource::Managed(entry)
+                if managed_install_is_stale(&managed_dir, entry) =>
+            {
+                let found = read_server_package_version(&src)
+                    .unwrap_or_else(|| "of unknown version".to_string());
+                on_status(&format!(
+                    "Replacing Pi Pocket server {found} with tested version {}…",
+                    compat::TESTED_SERVER_VERSION
+                ));
+                stale_managed = Some(src);
+            }
+            _ => return Ok(src),
+        }
     }
 
-    let managed_dir = managed_server_dir();
     std::fs::create_dir_all(&managed_dir)?;
 
-    on_status("Downloading Pi Pocket server (pi-pocket@latest)…");
+    let install_spec = compat::server_install_spec();
+    on_status(&format!("Downloading Pi Pocket server ({install_spec})…"));
 
     let global_npm_entry = managed_dir
         .join("lib")
@@ -1194,14 +1212,7 @@ where
 
     let mut errors: Vec<String> = Vec::new();
     let npm_res = npm_command_for_node(&node_bin)
-        .arg("install")
-        .arg("--global")
-        .arg("--prefix")
-        .arg(&managed_dir)
-        .arg("--no-audit")
-        .arg("--no-fund")
-        .arg("--omit=dev")
-        .arg("pi-pocket@latest")
+        .args(managed_npm_install_args(&managed_dir))
         .stdin(Stdio::null())
         .output()
         .await;
@@ -1221,7 +1232,7 @@ where
                 ));
             } else {
                 errors.push(format_cmd_failure(
-                    "npm install --global pi-pocket@latest",
+                    &format!("npm install --global {install_spec}"),
                     &out,
                 ));
             }
@@ -1236,7 +1247,10 @@ where
     if !npm_ok {
         on_status("Cloning Pi Pocket server from GitHub…");
         let repo_dir = managed_dir.join("repo");
-        if repo_dir.exists() && !repo_dir.join("bin").join("pi-pocket.js").is_file() {
+        if repo_dir.exists()
+            && (!repo_dir.join("bin").join("pi-pocket.js").is_file()
+                || !package_version_in_range(&repo_dir))
+        {
             let _ = std::fs::remove_dir_all(&repo_dir);
         }
 
@@ -1244,11 +1258,7 @@ where
             true
         } else {
             match tokio::process::Command::new("git")
-                .arg("clone")
-                .arg("--depth")
-                .arg("1")
-                .arg(GITHUB_REPO_URL)
-                .arg(&repo_dir)
+                .args(pinned_git_clone_args(&repo_dir))
                 .stdin(Stdio::null())
                 .output()
                 .await
@@ -1315,6 +1325,25 @@ where
     }
 
     if let Some(src) = locate_server_runtime(dev_repo_hint) {
+        if stale_managed.is_some() && managed_install_is_stale(&managed_dir, src.entry_path()) {
+            let repo_dir = managed_dir.join("repo");
+            let repo_entry = repo_dir.join("bin").join("pi-pocket.js");
+            if repo_entry.is_file() && package_version_in_range(&repo_dir) {
+                return Ok(ServerInstallSource::Managed(repo_entry));
+            }
+            let found = read_server_package_version(&src)
+                .unwrap_or_else(|| "of unknown version".to_string());
+            tracing::warn!(
+                found = %found,
+                tested = compat::TESTED_SERVER_VERSION,
+                errors = %errors.join("; "),
+                "could not replace the managed Pi Pocket server; using the installed one"
+            );
+            on_status(&format!(
+                "Could not install Pi Pocket server {}; using installed server {found}",
+                compat::TESTED_SERVER_VERSION
+            ));
+        }
         return Ok(src);
     }
 
@@ -1330,6 +1359,106 @@ where
     Err(ProtocolError::Io(io::Error::other(format!(
         "Failed to install Pi Pocket server: {detail}"
     ))))
+}
+
+/// The npm arguments that install the tested server release into `managed_dir`.
+fn managed_npm_install_args(managed_dir: &Path) -> Vec<OsString> {
+    vec![
+        OsString::from("install"),
+        OsString::from("--global"),
+        OsString::from("--prefix"),
+        managed_dir.as_os_str().to_os_string(),
+        OsString::from("--no-audit"),
+        OsString::from("--no-fund"),
+        OsString::from("--omit=dev"),
+        OsString::from(compat::server_install_spec()),
+    ]
+}
+
+/// The git arguments that clone the tag of the tested server release into `repo_dir`.
+fn pinned_git_clone_args(repo_dir: &Path) -> Vec<OsString> {
+    vec![
+        OsString::from("clone"),
+        OsString::from("--depth"),
+        OsString::from("1"),
+        OsString::from("--branch"),
+        OsString::from(compat::server_git_tag()),
+        OsString::from(GITHUB_REPO_URL),
+        repo_dir.as_os_str().to_os_string(),
+    ]
+}
+
+#[derive(Deserialize)]
+struct ServerPackageJson {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+/// Reads the `version` of a `pi-pocket` package folder (`<dir>/package.json`).
+fn read_package_dir_version(dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    let parsed: ServerPackageJson = serde_json::from_str(&raw).ok()?;
+    if parsed.name.as_deref() != Some(compat::SERVER_NPM_PACKAGE) {
+        return None;
+    }
+    parsed
+        .version
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn package_version_in_range(dir: &Path) -> bool {
+    read_package_dir_version(dir).is_some_and(|v| compat::is_server_version_supported(&v))
+}
+
+/// Reads the version of the `pi-pocket` package that a server runtime runs, from its
+/// `package.json`. Follows a global bin symlink and the Windows `.cmd` shim layout.
+pub fn read_server_package_version(source: &ServerInstallSource) -> Option<String> {
+    let entry = source.entry_path();
+    if entry.is_dir() {
+        return read_package_dir_version(entry);
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for path in [std::fs::canonicalize(entry).ok(), Some(entry.to_path_buf())]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(bin_dir) = path.parent() {
+            if let Some(pkg_dir) = bin_dir.parent() {
+                candidates.push(pkg_dir.to_path_buf());
+                candidates.push(
+                    pkg_dir
+                        .join("lib")
+                        .join("node_modules")
+                        .join(compat::SERVER_NPM_PACKAGE),
+                );
+            }
+            candidates.push(
+                bin_dir
+                    .join("node_modules")
+                    .join(compat::SERVER_NPM_PACKAGE),
+            );
+        }
+    }
+    candidates
+        .iter()
+        .find_map(|dir| read_package_dir_version(dir))
+}
+
+/// `true` when the app-managed server install at `entry` runs a version outside the supported
+/// range (or one that cannot be read), so [`ensure_server_installed`] must replace it. A managed
+/// folder that links a local checkout (`install.sh --use-local-server`) is never replaced.
+fn managed_install_is_stale(managed_dir: &Path, entry: &Path) -> bool {
+    let linked = std::fs::symlink_metadata(managed_dir)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    if linked || entry == managed_dir.join("bin").join("pi-pocket.js") {
+        return false;
+    }
+    !read_server_package_version(&ServerInstallSource::Managed(entry.to_path_buf()))
+        .is_some_and(|v| compat::is_server_version_supported(&v))
 }
 
 fn infer_global_npm_prefix(entry_script: &Path) -> Option<PathBuf> {
@@ -2179,5 +2308,173 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn write_package_json(dir: &Path, name: &str, version: &str) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(
+            dir.join("package.json"),
+            format!(r#"{{"name":"{name}","version":"{version}"}}"#),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn managed_install_command_pins_the_tested_version() {
+        let dir = PathBuf::from("/managed/server");
+        let args: Vec<String> = managed_npm_install_args(&dir)
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "install",
+                "--global",
+                "--prefix",
+                "/managed/server",
+                "--no-audit",
+                "--no-fund",
+                "--omit=dev",
+                &format!("pi-pocket@{}", compat::TESTED_SERVER_VERSION),
+            ]
+        );
+        assert!(!args.iter().any(|a| a.contains("latest")));
+
+        let clone: Vec<String> = pinned_git_clone_args(Path::new("/managed/server/repo"))
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let tag = format!("v{}", compat::TESTED_SERVER_VERSION);
+        assert_eq!(
+            clone,
+            [
+                "clone",
+                "--depth",
+                "1",
+                "--branch",
+                tag.as_str(),
+                GITHUB_REPO_URL,
+                "/managed/server/repo",
+            ]
+        );
+    }
+
+    #[test]
+    fn read_server_package_version_for_each_layout() {
+        let dir = TempDir::new();
+        let tested = compat::TESTED_SERVER_VERSION;
+
+        // npm global prefix layout: <prefix>/lib/node_modules/pi-pocket/bin/pi-pocket.js
+        let pkg = dir
+            .0
+            .join("g")
+            .join("lib")
+            .join("node_modules")
+            .join("pi-pocket");
+        let entry = pkg.join("bin").join("pi-pocket.js");
+        write_stub_file(&entry);
+        write_package_json(&pkg, "pi-pocket", tested);
+        assert_eq!(
+            read_server_package_version(&ServerInstallSource::Managed(entry.clone())).as_deref(),
+            Some(tested)
+        );
+
+        // Checkout folder given as a directory.
+        let repo = dir.0.join("repo");
+        write_stub_file(&repo.join("bin").join("pi-pocket.js"));
+        write_package_json(&repo, "pi-pocket", "0.35.0");
+        assert_eq!(
+            read_server_package_version(&ServerInstallSource::DevCheckout(repo.clone())).as_deref(),
+            Some("0.35.0")
+        );
+
+        // A package.json of another package does not count.
+        let other = dir.0.join("other");
+        write_stub_file(&other.join("bin").join("pi-pocket.js"));
+        write_package_json(&other, "not-pi-pocket", tested);
+        assert_eq!(
+            read_server_package_version(&ServerInstallSource::DevCheckout(
+                other.join("bin").join("pi-pocket.js")
+            )),
+            None
+        );
+
+        // Windows shim layout: <prefix>/pi-pocket.cmd + <prefix>/node_modules/pi-pocket
+        let win = dir.0.join("win");
+        write_stub_file(&win.join("pi-pocket.cmd"));
+        write_package_json(
+            &win.join("node_modules").join("pi-pocket"),
+            "pi-pocket",
+            "0.36.2",
+        );
+        assert_eq!(
+            read_server_package_version(&ServerInstallSource::GlobalBin(win.join("pi-pocket.cmd")))
+                .as_deref(),
+            Some("0.36.2")
+        );
+
+        // Unix global bin symlink: <prefix>/bin/pi-pocket -> ../lib/node_modules/pi-pocket/bin/pi-pocket.js
+        #[cfg(unix)]
+        {
+            let bin = dir.0.join("g").join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            std::os::unix::fs::symlink(&entry, bin.join("pi-pocket")).unwrap();
+            assert_eq!(
+                read_server_package_version(&ServerInstallSource::GlobalBin(bin.join("pi-pocket")))
+                    .as_deref(),
+                Some(tested)
+            );
+        }
+    }
+
+    #[test]
+    fn managed_install_is_stale_only_outside_the_supported_range() {
+        let dir = TempDir::new();
+        let managed = dir.0.join("server");
+        let pkg = managed.join("lib").join("node_modules").join("pi-pocket");
+        let entry = pkg.join("bin").join("pi-pocket.js");
+        write_stub_file(&entry);
+
+        // No readable package.json: replace it.
+        assert!(managed_install_is_stale(&managed, &entry));
+
+        write_package_json(&pkg, "pi-pocket", compat::TESTED_SERVER_VERSION);
+        assert!(!managed_install_is_stale(&managed, &entry));
+
+        write_package_json(&pkg, "pi-pocket", "0.30.0");
+        assert!(managed_install_is_stale(&managed, &entry));
+
+        write_package_json(&pkg, "pi-pocket", "99.0.0");
+        assert!(managed_install_is_stale(&managed, &entry));
+
+        // A cloned repo of a supported version is kept.
+        let repo = managed.join("repo");
+        let repo_entry = repo.join("bin").join("pi-pocket.js");
+        write_stub_file(&repo_entry);
+        write_package_json(&repo, "pi-pocket", compat::TESTED_SERVER_VERSION);
+        assert!(!managed_install_is_stale(&managed, &repo_entry));
+        assert!(package_version_in_range(&repo));
+
+        // A linked local checkout (`install.sh --use-local-server`) is never replaced.
+        let linked_layout = managed.join("bin").join("pi-pocket.js");
+        write_stub_file(&linked_layout);
+        assert!(!managed_install_is_stale(&managed, &linked_layout));
+        #[cfg(unix)]
+        {
+            let checkout = dir.0.join("checkout");
+            let checkout_pkg = checkout.join("lib").join("node_modules").join("pi-pocket");
+            write_stub_file(&checkout_pkg.join("bin").join("pi-pocket.js"));
+            write_package_json(&checkout_pkg, "pi-pocket", "0.1.0");
+            let link = dir.0.join("linked-server");
+            std::os::unix::fs::symlink(&checkout, &link).unwrap();
+            let link_entry = link
+                .join("lib")
+                .join("node_modules")
+                .join("pi-pocket")
+                .join("bin")
+                .join("pi-pocket.js");
+            assert!(!managed_install_is_stale(&link, &link_entry));
+        }
     }
 }

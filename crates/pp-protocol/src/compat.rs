@@ -1,0 +1,692 @@
+//! Server compatibility.
+//!
+//! The desktop app speaks the wire protocol of one Pi Pocket server release. This module holds the
+//! one place that says which server versions the app supports ([`SUPPORTED_SERVER_RANGE`]), the
+//! version it installs ([`TESTED_SERVER_VERSION`]), and the check that classifies the version a
+//! running server reports.
+//!
+//! This file uses only `std`, so it compiles for every target without extra crates.
+
+use std::cmp::Ordering;
+use std::fmt;
+use std::str::FromStr;
+use std::sync::OnceLock;
+
+// ── Server version ──────────────────────────────────────────────────────────────────────────────
+
+/// The server release that this app was tested with. Managed installs and release bundles install
+/// exactly this version (never `@latest`). `scripts/bundle.sh` and `scripts/install.sh` carry the
+/// same value; a unit test keeps them in sync.
+pub const TESTED_SERVER_VERSION: &str = "0.36.1";
+
+/// The server versions this app accepts without a warning.
+///
+/// Policy switch: this is the ONLY value to change. An exact pin is `"=0.36.1"`; the default is
+/// the minor range of the tested release (patch releases of the same minor keep the wire format).
+/// Syntax: comparators (`=`, `>=`, `>`, `<=`, `<`, or a bare version for `=`) separated by commas
+/// or spaces; all of them must match.
+pub const SUPPORTED_SERVER_RANGE: &str = ">=0.36.1, <0.37.0";
+
+/// The npm package name of the Pi Pocket server.
+pub const SERVER_NPM_PACKAGE: &str = "pi-pocket";
+
+/// The npm spec that installs the tested server release, for example `pi-pocket@0.36.1`.
+pub fn server_install_spec() -> String {
+    format!("{SERVER_NPM_PACKAGE}@{TESTED_SERVER_VERSION}")
+}
+
+/// The npm spec that updates the server to the newest release inside the supported range, for
+/// example `pi-pocket@>=0.36.1 <0.37.0`. Pass it to npm as one argument.
+pub fn server_update_spec() -> String {
+    format!("{SERVER_NPM_PACKAGE}@{}", supported_range().npm_range())
+}
+
+/// The git tag of the tested server release in the Pi Pocket repository, for example `v0.36.1`.
+pub fn server_git_tag() -> String {
+    format!("v{TESTED_SERVER_VERSION}")
+}
+
+/// The parsed [`SUPPORTED_SERVER_RANGE`].
+pub fn supported_range() -> &'static VersionRange {
+    static RANGE: OnceLock<VersionRange> = OnceLock::new();
+    RANGE.get_or_init(|| {
+        SUPPORTED_SERVER_RANGE
+            .parse()
+            .expect("SUPPORTED_SERVER_RANGE must be a valid version range")
+    })
+}
+
+/// A short human label of the supported versions, for example `0.36.x` or `0.36.1`.
+pub fn supported_label() -> String {
+    supported_range().label()
+}
+
+/// Returns `true` when `version` (as a server reports it) is inside the supported range.
+pub fn is_server_version_supported(version: &str) -> bool {
+    matches!(
+        check_server_version(Some(version)),
+        ServerCompat::Supported { .. }
+    )
+}
+
+/// Classifies the version that a server reports (`server.pocketVersion` of `GET /api/me`).
+pub fn check_server_version(reported: Option<&str>) -> ServerCompat {
+    check_server_version_in(supported_range(), reported)
+}
+
+/// As [`check_server_version`], against any range.
+pub fn check_server_version_in(range: &VersionRange, reported: Option<&str>) -> ServerCompat {
+    let raw = reported.map(str::trim).filter(|s| !s.is_empty());
+    let Some(raw) = raw else {
+        return ServerCompat::Unknown { reported: None };
+    };
+    let Ok(version) = raw.parse::<Version>() else {
+        return ServerCompat::Unknown {
+            reported: Some(raw.to_string()),
+        };
+    };
+    match range.classify(&version) {
+        RangeFit::Inside => ServerCompat::Supported { version },
+        RangeFit::Below => ServerCompat::Older { version },
+        RangeFit::Above => ServerCompat::Newer { version },
+    }
+}
+
+/// How a server version relates to the supported range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerCompat {
+    /// Inside the supported range: no warning.
+    Supported { version: Version },
+    /// Newer than the range (or an untested pre-release above its lower bound).
+    Newer { version: Version },
+    /// Older than the range: features that need newer routes must be hidden.
+    Older { version: Version },
+    /// The server reported no version, or one that does not parse.
+    Unknown { reported: Option<String> },
+}
+
+impl ServerCompat {
+    pub fn is_supported(&self) -> bool {
+        matches!(self, Self::Supported { .. })
+    }
+
+    /// The parsed server version, when there is one.
+    pub fn version(&self) -> Option<&Version> {
+        match self {
+            Self::Supported { version } | Self::Newer { version } | Self::Older { version } => {
+                Some(version)
+            }
+            Self::Unknown { .. } => None,
+        }
+    }
+
+    /// A persistent warning for the user, or `None` when the server is supported.
+    pub fn warning(&self) -> Option<String> {
+        let label = supported_label();
+        match self {
+            Self::Supported { .. } => None,
+            Self::Newer { version } => Some(format!(
+                "Pi Pocket server {version} is newer than this app supports ({label}). \
+                 Some features may not work. Update Pi Pocket Desktop."
+            )),
+            Self::Older { version } => Some(format!(
+                "Pi Pocket server {version} is older than this app supports ({label}). \
+                 Features that need a newer server are hidden. Update the server."
+            )),
+            Self::Unknown {
+                reported: Some(raw),
+            } => Some(format!(
+                "Pi Pocket server reports an unknown version \"{raw}\". \
+                 This app supports {label}."
+            )),
+            Self::Unknown { reported: None } => Some(format!(
+                "Pi Pocket server did not report its version. This app supports {label}."
+            )),
+        }
+    }
+}
+
+/// A semantic version (`MAJOR.MINOR.PATCH[-PRE][+BUILD]`). Build metadata is dropped. Ordering
+/// follows SemVer 2.0: a pre-release is lower than its release.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Version {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    pub pre: Vec<PreId>,
+}
+
+/// One dot-separated pre-release identifier.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PreId {
+    Numeric(u64),
+    Alpha(String),
+}
+
+/// Why a version or range does not parse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionError(String);
+
+impl fmt::Display for VersionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for VersionError {}
+
+impl Version {
+    pub const fn new(major: u64, minor: u64, patch: u64) -> Self {
+        Self {
+            major,
+            minor,
+            patch,
+            pre: Vec::new(),
+        }
+    }
+
+    pub fn is_prerelease(&self) -> bool {
+        !self.pre.is_empty()
+    }
+
+    fn core(&self) -> (u64, u64, u64) {
+        (self.major, self.minor, self.patch)
+    }
+}
+
+fn parse_number(part: &str, what: &str, input: &str) -> Result<u64, VersionError> {
+    if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(VersionError(format!(
+            "invalid {what} in version \"{input}\""
+        )));
+    }
+    if part.len() > 1 && part.starts_with('0') {
+        return Err(VersionError(format!(
+            "leading zero in {what} of version \"{input}\""
+        )));
+    }
+    part.parse()
+        .map_err(|_| VersionError(format!("{what} too large in version \"{input}\"")))
+}
+
+impl FromStr for Version {
+    type Err = VersionError;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let trimmed = input.trim();
+        let s = trimmed.strip_prefix(['v', 'V']).unwrap_or(trimmed);
+        let s = s.split_once('+').map_or(s, |(head, _build)| head);
+        let (core, pre) = match s.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (s, None),
+        };
+        let mut parts = core.split('.');
+        let major = parse_number(parts.next().unwrap_or(""), "major", input)?;
+        let minor = parse_number(parts.next().unwrap_or(""), "minor", input)?;
+        let patch = parse_number(parts.next().unwrap_or(""), "patch", input)?;
+        if parts.next().is_some() {
+            return Err(VersionError(format!(
+                "too many parts in version \"{input}\""
+            )));
+        }
+        let mut ids = Vec::new();
+        if let Some(pre) = pre {
+            for id in pre.split('.') {
+                if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                    return Err(VersionError(format!(
+                        "invalid pre-release \"{pre}\" in version \"{input}\""
+                    )));
+                }
+                if id.bytes().all(|b| b.is_ascii_digit()) {
+                    ids.push(PreId::Numeric(parse_number(id, "pre-release", input)?));
+                } else {
+                    ids.push(PreId::Alpha(id.to_string()));
+                }
+            }
+        }
+        Ok(Self {
+            major,
+            minor,
+            patch,
+            pre: ids,
+        })
+    }
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)?;
+        for (i, id) in self.pre.iter().enumerate() {
+            f.write_str(if i == 0 { "-" } else { "." })?;
+            match id {
+                PreId::Numeric(n) => write!(f, "{n}")?,
+                PreId::Alpha(s) => f.write_str(s)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Ord for PreId {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::Alpha(_)) => Ordering::Less,
+            (Self::Alpha(_), Self::Numeric(_)) => Ordering::Greater,
+            (Self::Alpha(a), Self::Alpha(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreId {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.core().cmp(&other.core()).then_with(|| {
+            match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => self.pre.cmp(&other.pre),
+            }
+        })
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// A comparison operator of a range comparator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    Eq,
+    Gt,
+    Ge,
+    Lt,
+    Le,
+}
+
+impl Op {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Eq => "=",
+            Self::Gt => ">",
+            Self::Ge => ">=",
+            Self::Lt => "<",
+            Self::Le => "<=",
+        }
+    }
+}
+
+/// One `op version` part of a range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comparator {
+    pub op: Op,
+    pub version: Version,
+}
+
+impl Comparator {
+    fn matches(&self, v: &Version) -> bool {
+        let ord = v.cmp(&self.version);
+        match self.op {
+            Op::Eq => ord == Ordering::Equal,
+            Op::Gt => ord == Ordering::Greater,
+            Op::Ge => ord != Ordering::Less,
+            Op::Lt => ord == Ordering::Less,
+            Op::Le => ord != Ordering::Greater,
+        }
+    }
+
+    /// `true` when `v` fails this comparator because it is too low.
+    fn is_too_low(&self, v: &Version) -> bool {
+        matches!(self.op, Op::Eq | Op::Gt | Op::Ge) && !self.matches(v) && *v <= self.version
+    }
+}
+
+/// Where a version falls relative to a range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeFit {
+    Below,
+    Inside,
+    Above,
+}
+
+/// A set of comparators that must all match (an npm-style AND range).
+///
+/// A pre-release version matches only when a comparator names a pre-release of the same
+/// `MAJOR.MINOR.PATCH` (the npm rule), so `0.37.0-beta.1` is not inside `>=0.36.1, <0.37.0`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionRange {
+    pub comparators: Vec<Comparator>,
+}
+
+impl VersionRange {
+    pub fn matches(&self, v: &Version) -> bool {
+        self.comparators.iter().all(|c| c.matches(v))
+            && (!v.is_prerelease()
+                || self
+                    .comparators
+                    .iter()
+                    .any(|c| c.version.is_prerelease() && c.version.core() == v.core()))
+    }
+
+    pub fn classify(&self, v: &Version) -> RangeFit {
+        if self.matches(v) {
+            RangeFit::Inside
+        } else if self.comparators.iter().any(|c| c.is_too_low(v)) {
+            RangeFit::Below
+        } else {
+            RangeFit::Above
+        }
+    }
+
+    /// The range in npm syntax (comparators separated by one space).
+    pub fn npm_range(&self) -> String {
+        self.comparators
+            .iter()
+            .map(|c| match c.op {
+                Op::Eq => c.version.to_string(),
+                op => format!("{}{}", op.as_str(), c.version),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// A short human label: `0.36.1` for an exact pin, `0.36.x` for a whole minor line,
+    /// `0.36.1 to 0.36.x` for a minor line from a patch, else the npm range.
+    pub fn label(&self) -> String {
+        match self.comparators.as_slice() {
+            [only] if only.op == Op::Eq => only.version.to_string(),
+            [low, high]
+                if low.op == Op::Ge
+                    && high.op == Op::Lt
+                    && !low.version.is_prerelease()
+                    && high.version
+                        == Version::new(low.version.major, low.version.minor + 1, 0) =>
+            {
+                let line = format!("{}.{}.x", low.version.major, low.version.minor);
+                if low.version.patch == 0 {
+                    line
+                } else {
+                    format!("{} to {line}", low.version)
+                }
+            }
+            _ => self.npm_range(),
+        }
+    }
+}
+
+impl FromStr for VersionRange {
+    type Err = VersionError;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let mut comparators = Vec::new();
+        let mut pending_op: Option<&str> = None;
+        for token in input
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|t| !t.is_empty())
+        {
+            let token_owned;
+            let token = match pending_op.take() {
+                Some(op) => {
+                    token_owned = format!("{op}{token}");
+                    token_owned.as_str()
+                }
+                None => token,
+            };
+            let (op, rest) = if let Some(rest) = token.strip_prefix(">=") {
+                (Op::Ge, rest)
+            } else if let Some(rest) = token.strip_prefix("<=") {
+                (Op::Le, rest)
+            } else if let Some(rest) = token.strip_prefix('>') {
+                (Op::Gt, rest)
+            } else if let Some(rest) = token.strip_prefix('<') {
+                (Op::Lt, rest)
+            } else if let Some(rest) = token.strip_prefix('=') {
+                (Op::Eq, rest)
+            } else {
+                (Op::Eq, token)
+            };
+            if rest.is_empty() {
+                pending_op = Some(op.as_str());
+                continue;
+            }
+            comparators.push(Comparator {
+                op,
+                version: rest.parse()?,
+            });
+        }
+        if pending_op.is_some() {
+            return Err(VersionError(format!(
+                "range \"{input}\" ends with an operator"
+            )));
+        }
+        if comparators.is_empty() {
+            return Err(VersionError(format!("range \"{input}\" is empty")));
+        }
+        Ok(Self { comparators })
+    }
+}
+
+impl fmt::Display for VersionRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.npm_range())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(s: &str) -> Version {
+        s.parse().unwrap()
+    }
+
+    fn r(s: &str) -> VersionRange {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn version_parse_accepts_semver_forms() {
+        assert_eq!(v("0.36.1"), Version::new(0, 36, 1));
+        assert_eq!(v(" v0.36.1\n"), Version::new(0, 36, 1));
+        assert_eq!(v("0.36.1+build.7"), Version::new(0, 36, 1));
+        let beta = v("0.36.0-beta.3");
+        assert_eq!(beta.core(), (0, 36, 0));
+        assert_eq!(
+            beta.pre,
+            vec![PreId::Alpha("beta".into()), PreId::Numeric(3)]
+        );
+        assert_eq!(beta.to_string(), "0.36.0-beta.3");
+        assert_eq!(v("1.2.3-x-y.0").to_string(), "1.2.3-x-y.0");
+    }
+
+    #[test]
+    fn version_parse_rejects_bad_input() {
+        for bad in [
+            "",
+            "0.36",
+            "0.36.1.2",
+            "a.b.c",
+            "0.36.x",
+            "00.36.1",
+            "0.36.1-",
+            "0.36.1-beta..1",
+            "0.36.1-be ta",
+            "-1.0.0",
+            "0.36.01-beta",
+        ] {
+            assert!(bad.parse::<Version>().is_err(), "{bad:?} should not parse");
+        }
+    }
+
+    #[test]
+    fn version_order_follows_semver() {
+        let ordered = [
+            "0.35.9",
+            "0.36.0-beta.1",
+            "0.36.0-beta.2",
+            "0.36.0-beta.11",
+            "0.36.0-rc.1",
+            "0.36.0",
+            "0.36.1",
+            "0.36.10",
+            "0.37.0-beta.1",
+            "0.37.0",
+            "1.0.0",
+        ];
+        for pair in ordered.windows(2) {
+            assert!(v(pair[0]) < v(pair[1]), "{} < {}", pair[0], pair[1]);
+        }
+        assert!(v("1.0.0-alpha") < v("1.0.0-alpha.1"));
+        assert!(v("1.0.0-1") < v("1.0.0-alpha"));
+        assert_eq!(v("1.0.0+a").cmp(&v("1.0.0+b")), Ordering::Equal);
+    }
+
+    #[test]
+    fn range_parse_forms() {
+        let expected = vec![
+            Comparator {
+                op: Op::Ge,
+                version: Version::new(0, 36, 1),
+            },
+            Comparator {
+                op: Op::Lt,
+                version: Version::new(0, 37, 0),
+            },
+        ];
+        assert_eq!(r(">=0.36.1, <0.37.0").comparators, expected);
+        assert_eq!(r(">=0.36.1 <0.37.0").comparators, expected);
+        assert_eq!(r(">= 0.36.1 , < 0.37.0").comparators, expected);
+        assert_eq!(r("0.36.1"), r("=0.36.1"));
+        assert!("".parse::<VersionRange>().is_err());
+        assert!(">=".parse::<VersionRange>().is_err());
+        assert!(">=0.36".parse::<VersionRange>().is_err());
+        assert!("~0.36.1".parse::<VersionRange>().is_err());
+    }
+
+    #[test]
+    fn minor_range_classifies_in_below_above_and_prerelease() {
+        let range = r(">=0.36.1, <0.37.0");
+        let fit = |s: &str| range.classify(&v(s));
+        // Inside.
+        assert_eq!(fit("0.36.1"), RangeFit::Inside);
+        assert_eq!(fit("0.36.2"), RangeFit::Inside);
+        assert_eq!(fit("0.36.99"), RangeFit::Inside);
+        // Below.
+        assert_eq!(fit("0.36.0"), RangeFit::Below);
+        assert_eq!(fit("0.35.9"), RangeFit::Below);
+        assert_eq!(fit("0.1.0"), RangeFit::Below);
+        // Above.
+        assert_eq!(fit("0.37.0"), RangeFit::Above);
+        assert_eq!(fit("1.0.0"), RangeFit::Above);
+        // Pre-releases: never inside unless the range names one of the same core.
+        assert_eq!(fit("0.36.1-beta.1"), RangeFit::Below);
+        assert_eq!(fit("0.36.0-beta.3"), RangeFit::Below);
+        assert_eq!(fit("0.36.2-beta.1"), RangeFit::Above);
+        assert_eq!(fit("0.37.0-beta.1"), RangeFit::Above);
+        let pre_range = r(">=0.37.0-beta.1, <0.38.0");
+        assert!(pre_range.matches(&v("0.37.0-beta.2")));
+        assert!(!pre_range.matches(&v("0.37.1-beta.1")));
+        assert!(pre_range.matches(&v("0.37.1")));
+    }
+
+    #[test]
+    fn exact_pin_classifies_in_below_above() {
+        let range = r("=0.36.1");
+        assert_eq!(range.classify(&v("0.36.1")), RangeFit::Inside);
+        assert_eq!(range.classify(&v("0.36.0")), RangeFit::Below);
+        assert_eq!(range.classify(&v("0.36.1-rc.1")), RangeFit::Below);
+        assert_eq!(range.classify(&v("0.36.2")), RangeFit::Above);
+        assert_eq!(range.label(), "0.36.1");
+        assert_eq!(range.npm_range(), "0.36.1");
+    }
+
+    #[test]
+    fn range_labels_and_npm_syntax() {
+        assert_eq!(r(">=0.36.0, <0.37.0").label(), "0.36.x");
+        assert_eq!(r(">=0.36.1, <0.37.0").label(), "0.36.1 to 0.36.x");
+        assert_eq!(r(">=0.36.1, <1.0.0").label(), ">=0.36.1 <1.0.0");
+        assert_eq!(r(">=0.36.1, <0.37.0").npm_range(), ">=0.36.1 <0.37.0");
+    }
+
+    #[test]
+    fn supported_constants_are_consistent() {
+        let tested = v(TESTED_SERVER_VERSION);
+        assert!(
+            !tested.is_prerelease(),
+            "the tested server must be a release"
+        );
+        assert!(
+            supported_range().matches(&tested),
+            "TESTED_SERVER_VERSION must be inside SUPPORTED_SERVER_RANGE"
+        );
+        assert!(is_server_version_supported(TESTED_SERVER_VERSION));
+        assert_eq!(
+            server_install_spec(),
+            format!("pi-pocket@{TESTED_SERVER_VERSION}")
+        );
+        assert_eq!(server_git_tag(), format!("v{TESTED_SERVER_VERSION}"));
+        assert!(server_update_spec().starts_with("pi-pocket@"));
+        assert!(!server_install_spec().contains("latest"));
+    }
+
+    #[test]
+    fn check_server_version_reports_each_case() {
+        let range = r(">=0.36.1, <0.37.0");
+        let check = |s: Option<&str>| check_server_version_in(&range, s);
+        assert!(check(Some("0.36.1")).is_supported());
+        assert_eq!(check(Some("0.36.1")).warning(), None);
+        assert!(matches!(check(Some("0.37.0")), ServerCompat::Newer { .. }));
+        assert!(matches!(check(Some("0.35.0")), ServerCompat::Older { .. }));
+        assert_eq!(check(None), ServerCompat::Unknown { reported: None });
+        assert_eq!(check(Some("  ")), ServerCompat::Unknown { reported: None });
+        assert_eq!(
+            check(Some("dev")),
+            ServerCompat::Unknown {
+                reported: Some("dev".into())
+            }
+        );
+        assert_eq!(
+            check(Some("0.37.2")).version(),
+            Some(&Version::new(0, 37, 2))
+        );
+
+        let newer = check_server_version(Some("9.0.0")).warning().unwrap();
+        assert!(
+            newer.contains("9.0.0") && newer.contains("newer"),
+            "{newer}"
+        );
+        assert!(newer.contains(&supported_label()), "{newer}");
+        let older = check_server_version(Some("0.1.0")).warning().unwrap();
+        assert!(
+            older.contains("0.1.0") && older.contains("older"),
+            "{older}"
+        );
+        assert!(check_server_version(None).warning().is_some());
+    }
+
+    #[test]
+    fn scripts_pin_the_tested_server_version() {
+        let scripts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+        let pin = format!("PI_POCKET_SERVER_VERSION=\"{TESTED_SERVER_VERSION}\"");
+        for name in ["bundle.sh", "install.sh"] {
+            let text = std::fs::read_to_string(scripts.join(name)).unwrap();
+            assert!(
+                text.lines().any(|l| l.trim() == pin),
+                "scripts/{name} must contain the line {pin}"
+            );
+            assert!(
+                !text.contains("pi-pocket@latest"),
+                "scripts/{name} must not install pi-pocket@latest"
+            );
+        }
+    }
+}

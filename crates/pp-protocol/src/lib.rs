@@ -1,4 +1,5 @@
 pub mod client;
+pub mod compat;
 pub mod discovery;
 pub mod sse;
 pub mod types;
