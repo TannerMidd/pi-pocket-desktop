@@ -57,6 +57,104 @@ pub struct LocalPrefs {
     pub presentation_mode: HashMap<String, String>,
     #[serde(default)]
     pub access_mode: Option<String>,
+
+    // Lanes: a package appends new items only at the end of its own lane.
+    // ── lane: sessions.list ───────────────────────────────────────────
+    //    sessions.list: add new items at the end of this lane.
+    // ── end of sessions.list lane header ──
+    // ── lane: sessions.actions ────────────────────────────────────────
+    //    sessions.actions: add new items at the end of this lane.
+    // ── end of sessions.actions lane header ──
+    // ── lane: sessions.find ───────────────────────────────────────────
+    //    sessions.find: add new items at the end of this lane.
+    // ── end of sessions.find lane header ──
+    // ── lane: conversation ────────────────────────────────────────────
+    //    conversation: add new items at the end of this lane.
+    // ── end of conversation lane header ──
+    // ── lane: composer.send ───────────────────────────────────────────
+    //    composer.send: add new items at the end of this lane.
+    // ── end of composer.send lane header ──
+    // ── lane: composer.queue ──────────────────────────────────────────
+    //    composer.queue: add new items at the end of this lane.
+    // ── end of composer.queue lane header ──
+    // ── lane: composer.input ──────────────────────────────────────────
+    //    composer.input: add new items at the end of this lane.
+    // ── end of composer.input lane header ──
+    // ── lane: composer.slash ──────────────────────────────────────────
+    //    composer.slash: add new items at the end of this lane.
+    // ── end of composer.slash lane header ──
+    // ── lane: transcript.view ─────────────────────────────────────────
+    //    transcript.view: add new items at the end of this lane.
+    // ── end of transcript.view lane header ──
+    // ── lane: transcript.tools ────────────────────────────────────────
+    //    transcript.tools: add new items at the end of this lane.
+    // ── end of transcript.tools lane header ──
+    // ── lane: transcript.cards ────────────────────────────────────────
+    //    transcript.cards: add new items at the end of this lane.
+    // ── end of transcript.cards lane header ──
+    // ── lane: transcript.live ─────────────────────────────────────────
+    //    transcript.live: add new items at the end of this lane.
+    // ── end of transcript.live lane header ──
+    // ── lane: settings.providers ──────────────────────────────────────
+    //    settings.providers: add new items at the end of this lane.
+    // ── end of settings.providers lane header ──
+    // ── lane: settings.server ─────────────────────────────────────────
+    //    settings.server: add new items at the end of this lane.
+    // ── end of settings.server lane header ──
+    // ── lane: settings.usage ──────────────────────────────────────────
+    //    settings.usage: add new items at the end of this lane.
+    // ── end of settings.usage lane header ──
+    // ── lane: tools.memory_schedules ──────────────────────────────────
+    //    tools.memory_schedules: add new items at the end of this lane.
+    // ── end of tools.memory_schedules lane header ──
+    // ── lane: tools.hooks_background ──────────────────────────────────
+    //    tools.hooks_background: add new items at the end of this lane.
+    // ── end of tools.hooks_background lane header ──
+    // ── lane: boards.running ──────────────────────────────────────────
+    //    boards.running: add new items at the end of this lane.
+    // ── end of boards.running lane header ──
+    // ── lane: boards.team ─────────────────────────────────────────────
+    //    boards.team: add new items at the end of this lane.
+    // ── end of boards.team lane header ──
+    // ── lane: panels.changes ──────────────────────────────────────────
+    //    panels.changes: add new items at the end of this lane.
+    // ── end of panels.changes lane header ──
+    // ── lane: panels.files_browser ────────────────────────────────────
+    //    panels.files_browser: add new items at the end of this lane.
+    // ── end of panels.files_browser lane header ──
+    // ── lane: people ──────────────────────────────────────────────────
+    //    people: add new items at the end of this lane.
+    // ── end of people lane header ──
+    // ── lane: appearance ──────────────────────────────────────────────
+    //    appearance: add new items at the end of this lane.
+    // ── end of appearance lane header ──
+    // ── lane: extensions.ui ───────────────────────────────────────────
+    //    extensions.ui: add new items at the end of this lane.
+    // ── end of extensions.ui lane header ──
+    // ── lane: extensions.gallery ──────────────────────────────────────
+    //    extensions.gallery: add new items at the end of this lane.
+    // ── end of extensions.gallery lane header ──
+    // ── lane: extensions.relay ────────────────────────────────────────
+    //    extensions.relay: add new items at the end of this lane.
+    // ── end of extensions.relay lane header ──
+    // ── lane: extensions.sandbox ──────────────────────────────────────
+    //    extensions.sandbox: add new items at the end of this lane.
+    // ── end of extensions.sandbox lane header ──
+    // ── lane: design ──────────────────────────────────────────────────
+    //    design: add new items at the end of this lane.
+    // ── end of design lane header ──
+    // ── lane: agy ─────────────────────────────────────────────────────
+    //    agy: add new items at the end of this lane.
+    // ── end of agy lane header ──
+    // ── lane: pip_voice ───────────────────────────────────────────────
+    //    pip_voice: add new items at the end of this lane.
+    // ── end of pip_voice lane header ──
+    // ── lane: notify ──────────────────────────────────────────────────
+    //    notify: add new items at the end of this lane.
+    // ── end of notify lane header ──
+    // ── lane: protocol ────────────────────────────────────────────────
+    //    protocol: add new items at the end of this lane.
+    // ── end of protocol lane header ──
 }
 
 impl Default for LocalPrefs {
@@ -79,6 +177,103 @@ impl Default for LocalPrefs {
             inspector_width: None,
             presentation_mode: HashMap::new(),
             access_mode: None,
+            // Lanes: a package appends new items only at the end of its own lane.
+            // ── lane: sessions.list ───────────────────────────────────────────
+            //    sessions.list: add new items at the end of this lane.
+            // ── end of sessions.list lane header ──
+            // ── lane: sessions.actions ────────────────────────────────────────
+            //    sessions.actions: add new items at the end of this lane.
+            // ── end of sessions.actions lane header ──
+            // ── lane: sessions.find ───────────────────────────────────────────
+            //    sessions.find: add new items at the end of this lane.
+            // ── end of sessions.find lane header ──
+            // ── lane: conversation ────────────────────────────────────────────
+            //    conversation: add new items at the end of this lane.
+            // ── end of conversation lane header ──
+            // ── lane: composer.send ───────────────────────────────────────────
+            //    composer.send: add new items at the end of this lane.
+            // ── end of composer.send lane header ──
+            // ── lane: composer.queue ──────────────────────────────────────────
+            //    composer.queue: add new items at the end of this lane.
+            // ── end of composer.queue lane header ──
+            // ── lane: composer.input ──────────────────────────────────────────
+            //    composer.input: add new items at the end of this lane.
+            // ── end of composer.input lane header ──
+            // ── lane: composer.slash ──────────────────────────────────────────
+            //    composer.slash: add new items at the end of this lane.
+            // ── end of composer.slash lane header ──
+            // ── lane: transcript.view ─────────────────────────────────────────
+            //    transcript.view: add new items at the end of this lane.
+            // ── end of transcript.view lane header ──
+            // ── lane: transcript.tools ────────────────────────────────────────
+            //    transcript.tools: add new items at the end of this lane.
+            // ── end of transcript.tools lane header ──
+            // ── lane: transcript.cards ────────────────────────────────────────
+            //    transcript.cards: add new items at the end of this lane.
+            // ── end of transcript.cards lane header ──
+            // ── lane: transcript.live ─────────────────────────────────────────
+            //    transcript.live: add new items at the end of this lane.
+            // ── end of transcript.live lane header ──
+            // ── lane: settings.providers ──────────────────────────────────────
+            //    settings.providers: add new items at the end of this lane.
+            // ── end of settings.providers lane header ──
+            // ── lane: settings.server ─────────────────────────────────────────
+            //    settings.server: add new items at the end of this lane.
+            // ── end of settings.server lane header ──
+            // ── lane: settings.usage ──────────────────────────────────────────
+            //    settings.usage: add new items at the end of this lane.
+            // ── end of settings.usage lane header ──
+            // ── lane: tools.memory_schedules ──────────────────────────────────
+            //    tools.memory_schedules: add new items at the end of this lane.
+            // ── end of tools.memory_schedules lane header ──
+            // ── lane: tools.hooks_background ──────────────────────────────────
+            //    tools.hooks_background: add new items at the end of this lane.
+            // ── end of tools.hooks_background lane header ──
+            // ── lane: boards.running ──────────────────────────────────────────
+            //    boards.running: add new items at the end of this lane.
+            // ── end of boards.running lane header ──
+            // ── lane: boards.team ─────────────────────────────────────────────
+            //    boards.team: add new items at the end of this lane.
+            // ── end of boards.team lane header ──
+            // ── lane: panels.changes ──────────────────────────────────────────
+            //    panels.changes: add new items at the end of this lane.
+            // ── end of panels.changes lane header ──
+            // ── lane: panels.files_browser ────────────────────────────────────
+            //    panels.files_browser: add new items at the end of this lane.
+            // ── end of panels.files_browser lane header ──
+            // ── lane: people ──────────────────────────────────────────────────
+            //    people: add new items at the end of this lane.
+            // ── end of people lane header ──
+            // ── lane: appearance ──────────────────────────────────────────────
+            //    appearance: add new items at the end of this lane.
+            // ── end of appearance lane header ──
+            // ── lane: extensions.ui ───────────────────────────────────────────
+            //    extensions.ui: add new items at the end of this lane.
+            // ── end of extensions.ui lane header ──
+            // ── lane: extensions.gallery ──────────────────────────────────────
+            //    extensions.gallery: add new items at the end of this lane.
+            // ── end of extensions.gallery lane header ──
+            // ── lane: extensions.relay ────────────────────────────────────────
+            //    extensions.relay: add new items at the end of this lane.
+            // ── end of extensions.relay lane header ──
+            // ── lane: extensions.sandbox ──────────────────────────────────────
+            //    extensions.sandbox: add new items at the end of this lane.
+            // ── end of extensions.sandbox lane header ──
+            // ── lane: design ──────────────────────────────────────────────────
+            //    design: add new items at the end of this lane.
+            // ── end of design lane header ──
+            // ── lane: agy ─────────────────────────────────────────────────────
+            //    agy: add new items at the end of this lane.
+            // ── end of agy lane header ──
+            // ── lane: pip_voice ───────────────────────────────────────────────
+            //    pip_voice: add new items at the end of this lane.
+            // ── end of pip_voice lane header ──
+            // ── lane: notify ──────────────────────────────────────────────────
+            //    notify: add new items at the end of this lane.
+            // ── end of notify lane header ──
+            // ── lane: protocol ────────────────────────────────────────────────
+            //    protocol: add new items at the end of this lane.
+            // ── end of protocol lane header ──
         }
     }
 }

@@ -374,6 +374,104 @@ pub struct RoomState {
     pub browser_error: Option<String>,
     pub browser_console: Vec<BrowserConsoleEntry>,
     pub browser_servers: Vec<BrowserServerItem>,
+
+    // Lanes: a package appends new items only at the end of its own lane.
+    // ── lane: sessions.list ───────────────────────────────────────────
+    //    sessions.list: add new items at the end of this lane.
+    // ── end of sessions.list lane header ──
+    // ── lane: sessions.actions ────────────────────────────────────────
+    //    sessions.actions: add new items at the end of this lane.
+    // ── end of sessions.actions lane header ──
+    // ── lane: sessions.find ───────────────────────────────────────────
+    //    sessions.find: add new items at the end of this lane.
+    // ── end of sessions.find lane header ──
+    // ── lane: conversation ────────────────────────────────────────────
+    //    conversation: add new items at the end of this lane.
+    // ── end of conversation lane header ──
+    // ── lane: composer.send ───────────────────────────────────────────
+    //    composer.send: add new items at the end of this lane.
+    // ── end of composer.send lane header ──
+    // ── lane: composer.queue ──────────────────────────────────────────
+    //    composer.queue: add new items at the end of this lane.
+    // ── end of composer.queue lane header ──
+    // ── lane: composer.input ──────────────────────────────────────────
+    //    composer.input: add new items at the end of this lane.
+    // ── end of composer.input lane header ──
+    // ── lane: composer.slash ──────────────────────────────────────────
+    //    composer.slash: add new items at the end of this lane.
+    // ── end of composer.slash lane header ──
+    // ── lane: transcript.view ─────────────────────────────────────────
+    //    transcript.view: add new items at the end of this lane.
+    // ── end of transcript.view lane header ──
+    // ── lane: transcript.tools ────────────────────────────────────────
+    //    transcript.tools: add new items at the end of this lane.
+    // ── end of transcript.tools lane header ──
+    // ── lane: transcript.cards ────────────────────────────────────────
+    //    transcript.cards: add new items at the end of this lane.
+    // ── end of transcript.cards lane header ──
+    // ── lane: transcript.live ─────────────────────────────────────────
+    //    transcript.live: add new items at the end of this lane.
+    // ── end of transcript.live lane header ──
+    // ── lane: settings.providers ──────────────────────────────────────
+    //    settings.providers: add new items at the end of this lane.
+    // ── end of settings.providers lane header ──
+    // ── lane: settings.server ─────────────────────────────────────────
+    //    settings.server: add new items at the end of this lane.
+    // ── end of settings.server lane header ──
+    // ── lane: settings.usage ──────────────────────────────────────────
+    //    settings.usage: add new items at the end of this lane.
+    // ── end of settings.usage lane header ──
+    // ── lane: tools.memory_schedules ──────────────────────────────────
+    //    tools.memory_schedules: add new items at the end of this lane.
+    // ── end of tools.memory_schedules lane header ──
+    // ── lane: tools.hooks_background ──────────────────────────────────
+    //    tools.hooks_background: add new items at the end of this lane.
+    // ── end of tools.hooks_background lane header ──
+    // ── lane: boards.running ──────────────────────────────────────────
+    //    boards.running: add new items at the end of this lane.
+    // ── end of boards.running lane header ──
+    // ── lane: boards.team ─────────────────────────────────────────────
+    //    boards.team: add new items at the end of this lane.
+    // ── end of boards.team lane header ──
+    // ── lane: panels.changes ──────────────────────────────────────────
+    //    panels.changes: add new items at the end of this lane.
+    // ── end of panels.changes lane header ──
+    // ── lane: panels.files_browser ────────────────────────────────────
+    //    panels.files_browser: add new items at the end of this lane.
+    // ── end of panels.files_browser lane header ──
+    // ── lane: people ──────────────────────────────────────────────────
+    //    people: add new items at the end of this lane.
+    // ── end of people lane header ──
+    // ── lane: appearance ──────────────────────────────────────────────
+    //    appearance: add new items at the end of this lane.
+    // ── end of appearance lane header ──
+    // ── lane: extensions.ui ───────────────────────────────────────────
+    //    extensions.ui: add new items at the end of this lane.
+    // ── end of extensions.ui lane header ──
+    // ── lane: extensions.gallery ──────────────────────────────────────
+    //    extensions.gallery: add new items at the end of this lane.
+    // ── end of extensions.gallery lane header ──
+    // ── lane: extensions.relay ────────────────────────────────────────
+    //    extensions.relay: add new items at the end of this lane.
+    // ── end of extensions.relay lane header ──
+    // ── lane: extensions.sandbox ──────────────────────────────────────
+    //    extensions.sandbox: add new items at the end of this lane.
+    // ── end of extensions.sandbox lane header ──
+    // ── lane: design ──────────────────────────────────────────────────
+    //    design: add new items at the end of this lane.
+    // ── end of design lane header ──
+    // ── lane: agy ─────────────────────────────────────────────────────
+    //    agy: add new items at the end of this lane.
+    // ── end of agy lane header ──
+    // ── lane: pip_voice ───────────────────────────────────────────────
+    //    pip_voice: add new items at the end of this lane.
+    // ── end of pip_voice lane header ──
+    // ── lane: notify ──────────────────────────────────────────────────
+    //    notify: add new items at the end of this lane.
+    // ── end of notify lane header ──
+    // ── lane: protocol ────────────────────────────────────────────────
+    //    protocol: add new items at the end of this lane.
+    // ── end of protocol lane header ──
 }
 
 impl RoomState {
@@ -525,6 +623,104 @@ pub struct AppState {
     pub tag_filter: Vec<String>,
     pub multi_selected: HashSet<ConversationId>,
     pub expanded_families: HashSet<ConversationId>,
+
+    // Lanes: a package appends new items only at the end of its own lane.
+    // ── lane: sessions.list ───────────────────────────────────────────
+    //    sessions.list: add new items at the end of this lane.
+    // ── end of sessions.list lane header ──
+    // ── lane: sessions.actions ────────────────────────────────────────
+    //    sessions.actions: add new items at the end of this lane.
+    // ── end of sessions.actions lane header ──
+    // ── lane: sessions.find ───────────────────────────────────────────
+    //    sessions.find: add new items at the end of this lane.
+    // ── end of sessions.find lane header ──
+    // ── lane: conversation ────────────────────────────────────────────
+    //    conversation: add new items at the end of this lane.
+    // ── end of conversation lane header ──
+    // ── lane: composer.send ───────────────────────────────────────────
+    //    composer.send: add new items at the end of this lane.
+    // ── end of composer.send lane header ──
+    // ── lane: composer.queue ──────────────────────────────────────────
+    //    composer.queue: add new items at the end of this lane.
+    // ── end of composer.queue lane header ──
+    // ── lane: composer.input ──────────────────────────────────────────
+    //    composer.input: add new items at the end of this lane.
+    // ── end of composer.input lane header ──
+    // ── lane: composer.slash ──────────────────────────────────────────
+    //    composer.slash: add new items at the end of this lane.
+    // ── end of composer.slash lane header ──
+    // ── lane: transcript.view ─────────────────────────────────────────
+    //    transcript.view: add new items at the end of this lane.
+    // ── end of transcript.view lane header ──
+    // ── lane: transcript.tools ────────────────────────────────────────
+    //    transcript.tools: add new items at the end of this lane.
+    // ── end of transcript.tools lane header ──
+    // ── lane: transcript.cards ────────────────────────────────────────
+    //    transcript.cards: add new items at the end of this lane.
+    // ── end of transcript.cards lane header ──
+    // ── lane: transcript.live ─────────────────────────────────────────
+    //    transcript.live: add new items at the end of this lane.
+    // ── end of transcript.live lane header ──
+    // ── lane: settings.providers ──────────────────────────────────────
+    //    settings.providers: add new items at the end of this lane.
+    // ── end of settings.providers lane header ──
+    // ── lane: settings.server ─────────────────────────────────────────
+    //    settings.server: add new items at the end of this lane.
+    // ── end of settings.server lane header ──
+    // ── lane: settings.usage ──────────────────────────────────────────
+    //    settings.usage: add new items at the end of this lane.
+    // ── end of settings.usage lane header ──
+    // ── lane: tools.memory_schedules ──────────────────────────────────
+    //    tools.memory_schedules: add new items at the end of this lane.
+    // ── end of tools.memory_schedules lane header ──
+    // ── lane: tools.hooks_background ──────────────────────────────────
+    //    tools.hooks_background: add new items at the end of this lane.
+    // ── end of tools.hooks_background lane header ──
+    // ── lane: boards.running ──────────────────────────────────────────
+    //    boards.running: add new items at the end of this lane.
+    // ── end of boards.running lane header ──
+    // ── lane: boards.team ─────────────────────────────────────────────
+    //    boards.team: add new items at the end of this lane.
+    // ── end of boards.team lane header ──
+    // ── lane: panels.changes ──────────────────────────────────────────
+    //    panels.changes: add new items at the end of this lane.
+    // ── end of panels.changes lane header ──
+    // ── lane: panels.files_browser ────────────────────────────────────
+    //    panels.files_browser: add new items at the end of this lane.
+    // ── end of panels.files_browser lane header ──
+    // ── lane: people ──────────────────────────────────────────────────
+    //    people: add new items at the end of this lane.
+    // ── end of people lane header ──
+    // ── lane: appearance ──────────────────────────────────────────────
+    //    appearance: add new items at the end of this lane.
+    // ── end of appearance lane header ──
+    // ── lane: extensions.ui ───────────────────────────────────────────
+    //    extensions.ui: add new items at the end of this lane.
+    // ── end of extensions.ui lane header ──
+    // ── lane: extensions.gallery ──────────────────────────────────────
+    //    extensions.gallery: add new items at the end of this lane.
+    // ── end of extensions.gallery lane header ──
+    // ── lane: extensions.relay ────────────────────────────────────────
+    //    extensions.relay: add new items at the end of this lane.
+    // ── end of extensions.relay lane header ──
+    // ── lane: extensions.sandbox ──────────────────────────────────────
+    //    extensions.sandbox: add new items at the end of this lane.
+    // ── end of extensions.sandbox lane header ──
+    // ── lane: design ──────────────────────────────────────────────────
+    //    design: add new items at the end of this lane.
+    // ── end of design lane header ──
+    // ── lane: agy ─────────────────────────────────────────────────────
+    //    agy: add new items at the end of this lane.
+    // ── end of agy lane header ──
+    // ── lane: pip_voice ───────────────────────────────────────────────
+    //    pip_voice: add new items at the end of this lane.
+    // ── end of pip_voice lane header ──
+    // ── lane: notify ──────────────────────────────────────────────────
+    //    notify: add new items at the end of this lane.
+    // ── end of notify lane header ──
+    // ── lane: protocol ────────────────────────────────────────────────
+    //    protocol: add new items at the end of this lane.
+    // ── end of protocol lane header ──
 }
 
 impl Default for AppState {
@@ -628,6 +824,103 @@ impl Default for AppState {
             tag_filter: Vec::new(),
             multi_selected: HashSet::new(),
             expanded_families: HashSet::new(),
+            // Lanes: a package appends new items only at the end of its own lane.
+            // ── lane: sessions.list ───────────────────────────────────────────
+            //    sessions.list: add new items at the end of this lane.
+            // ── end of sessions.list lane header ──
+            // ── lane: sessions.actions ────────────────────────────────────────
+            //    sessions.actions: add new items at the end of this lane.
+            // ── end of sessions.actions lane header ──
+            // ── lane: sessions.find ───────────────────────────────────────────
+            //    sessions.find: add new items at the end of this lane.
+            // ── end of sessions.find lane header ──
+            // ── lane: conversation ────────────────────────────────────────────
+            //    conversation: add new items at the end of this lane.
+            // ── end of conversation lane header ──
+            // ── lane: composer.send ───────────────────────────────────────────
+            //    composer.send: add new items at the end of this lane.
+            // ── end of composer.send lane header ──
+            // ── lane: composer.queue ──────────────────────────────────────────
+            //    composer.queue: add new items at the end of this lane.
+            // ── end of composer.queue lane header ──
+            // ── lane: composer.input ──────────────────────────────────────────
+            //    composer.input: add new items at the end of this lane.
+            // ── end of composer.input lane header ──
+            // ── lane: composer.slash ──────────────────────────────────────────
+            //    composer.slash: add new items at the end of this lane.
+            // ── end of composer.slash lane header ──
+            // ── lane: transcript.view ─────────────────────────────────────────
+            //    transcript.view: add new items at the end of this lane.
+            // ── end of transcript.view lane header ──
+            // ── lane: transcript.tools ────────────────────────────────────────
+            //    transcript.tools: add new items at the end of this lane.
+            // ── end of transcript.tools lane header ──
+            // ── lane: transcript.cards ────────────────────────────────────────
+            //    transcript.cards: add new items at the end of this lane.
+            // ── end of transcript.cards lane header ──
+            // ── lane: transcript.live ─────────────────────────────────────────
+            //    transcript.live: add new items at the end of this lane.
+            // ── end of transcript.live lane header ──
+            // ── lane: settings.providers ──────────────────────────────────────
+            //    settings.providers: add new items at the end of this lane.
+            // ── end of settings.providers lane header ──
+            // ── lane: settings.server ─────────────────────────────────────────
+            //    settings.server: add new items at the end of this lane.
+            // ── end of settings.server lane header ──
+            // ── lane: settings.usage ──────────────────────────────────────────
+            //    settings.usage: add new items at the end of this lane.
+            // ── end of settings.usage lane header ──
+            // ── lane: tools.memory_schedules ──────────────────────────────────
+            //    tools.memory_schedules: add new items at the end of this lane.
+            // ── end of tools.memory_schedules lane header ──
+            // ── lane: tools.hooks_background ──────────────────────────────────
+            //    tools.hooks_background: add new items at the end of this lane.
+            // ── end of tools.hooks_background lane header ──
+            // ── lane: boards.running ──────────────────────────────────────────
+            //    boards.running: add new items at the end of this lane.
+            // ── end of boards.running lane header ──
+            // ── lane: boards.team ─────────────────────────────────────────────
+            //    boards.team: add new items at the end of this lane.
+            // ── end of boards.team lane header ──
+            // ── lane: panels.changes ──────────────────────────────────────────
+            //    panels.changes: add new items at the end of this lane.
+            // ── end of panels.changes lane header ──
+            // ── lane: panels.files_browser ────────────────────────────────────
+            //    panels.files_browser: add new items at the end of this lane.
+            // ── end of panels.files_browser lane header ──
+            // ── lane: people ──────────────────────────────────────────────────
+            //    people: add new items at the end of this lane.
+            // ── end of people lane header ──
+            // ── lane: appearance ──────────────────────────────────────────────
+            //    appearance: add new items at the end of this lane.
+            // ── end of appearance lane header ──
+            // ── lane: extensions.ui ───────────────────────────────────────────
+            //    extensions.ui: add new items at the end of this lane.
+            // ── end of extensions.ui lane header ──
+            // ── lane: extensions.gallery ──────────────────────────────────────
+            //    extensions.gallery: add new items at the end of this lane.
+            // ── end of extensions.gallery lane header ──
+            // ── lane: extensions.relay ────────────────────────────────────────
+            //    extensions.relay: add new items at the end of this lane.
+            // ── end of extensions.relay lane header ──
+            // ── lane: extensions.sandbox ──────────────────────────────────────
+            //    extensions.sandbox: add new items at the end of this lane.
+            // ── end of extensions.sandbox lane header ──
+            // ── lane: design ──────────────────────────────────────────────────
+            //    design: add new items at the end of this lane.
+            // ── end of design lane header ──
+            // ── lane: agy ─────────────────────────────────────────────────────
+            //    agy: add new items at the end of this lane.
+            // ── end of agy lane header ──
+            // ── lane: pip_voice ───────────────────────────────────────────────
+            //    pip_voice: add new items at the end of this lane.
+            // ── end of pip_voice lane header ──
+            // ── lane: notify ──────────────────────────────────────────────────
+            //    notify: add new items at the end of this lane.
+            // ── end of notify lane header ──
+            // ── lane: protocol ────────────────────────────────────────────────
+            //    protocol: add new items at the end of this lane.
+            // ── end of protocol lane header ──
         }
     }
 }
@@ -906,28 +1199,88 @@ impl AppState {
 /// Commands dispatched from the Rune UI thread to the background Tokio client worker.
 #[derive(Debug, Clone)]
 pub enum AppAction {
-    Connect {
-        url: String,
-        token: String,
-    },
-    SpawnLocalServer,
+
+    // Lanes: a package appends new items only at the end of its own lane.
+    // ── lane: sessions.list ───────────────────────────────────────────
+    //    sessions.list: add new items at the end of this lane.
+    // ── end of sessions.list lane header ──
     SwitchSession(Option<ConversationId>),
     CreateSession {
         cwd: String,
         title: Option<String>,
         worktree: bool,
     },
+    BrowseFs {
+        path: Option<String>,
+        hidden: bool,
+    },
+    // ── lane: sessions.actions ────────────────────────────────────────
+    //    sessions.actions: add new items at the end of this lane.
+    // ── end of sessions.actions lane header ──
     UpdateSession {
         id: ConversationId,
         title: Option<String>,
         archived: Option<bool>,
     },
+    Fork {
+        id: ConversationId,
+        entry_id: Option<u64>,
+        worktree: bool,
+    },
+    // ── lane: sessions.find ───────────────────────────────────────────
+    //    sessions.find: add new items at the end of this lane.
+    // ── end of sessions.find lane header ──
+    // ── lane: conversation ────────────────────────────────────────────
+    //    conversation: add new items at the end of this lane.
+    // ── end of conversation lane header ──
+    Configure {
+        id: ConversationId,
+        model: Option<ModelRef>,
+        thinking_level: Option<String>,
+        cwd: Option<String>,
+    },
+    SetPlan {
+        id: ConversationId,
+        on: bool,
+    },
+    ApprovePlan(ConversationId),
+    Compact(ConversationId),
+    Reset(ConversationId),
+    LoadBranches(ConversationId),
+    LoadPrompts(ConversationId),
+    SwitchBranch {
+        id: ConversationId,
+        name: String,
+        create: bool,
+    },
+    SetInstructions {
+        id: ConversationId,
+        text: String,
+    },
+    CompactWithInstructions {
+        id: ConversationId,
+        instructions: Option<String>,
+    },
+    ResetWithNote {
+        id: ConversationId,
+        note: Option<String>,
+    },
+    // ── lane: composer.send ───────────────────────────────────────────
+    //    composer.send: add new items at the end of this lane.
+    // ── end of composer.send lane header ──
     Submit {
         id: ConversationId,
         text: String,
         mode: SendMode,
     },
-    Abort(ConversationId),
+    RunShell {
+        id: ConversationId,
+        command: String,
+        context: bool,
+    },
+    // ── lane: composer.queue ──────────────────────────────────────────
+    //    composer.queue: add new items at the end of this lane.
+    // ── end of composer.queue lane header ──
     Withdraw {
         id: ConversationId,
         submission_id: u64,
@@ -942,108 +1295,48 @@ pub enum AppAction {
         id: ConversationId,
         key: String,
     },
+    // ── lane: composer.input ──────────────────────────────────────────
+    //    composer.input: add new items at the end of this lane.
+    // ── end of composer.input lane header ──
+    // ── lane: composer.slash ──────────────────────────────────────────
+    //    composer.slash: add new items at the end of this lane.
+    // ── end of composer.slash lane header ──
+    // ── lane: transcript.view ─────────────────────────────────────────
+    //    transcript.view: add new items at the end of this lane.
+    // ── end of transcript.view lane header ──
+    // ── lane: transcript.tools ────────────────────────────────────────
+    //    transcript.tools: add new items at the end of this lane.
+    // ── end of transcript.tools lane header ──
+    // ── lane: transcript.cards ────────────────────────────────────────
+    //    transcript.cards: add new items at the end of this lane.
+    // ── end of transcript.cards lane header ──
     RespondApproval {
         approval_id: String,
         allow: bool,
     },
-    Configure {
+    LoadArtifacts,
+    DeleteArtifact {
         id: ConversationId,
-        model: Option<ModelRef>,
-        thinking_level: Option<String>,
-        cwd: Option<String>,
+        artifact_id: String,
     },
-    SetPlan {
+    ActSurface {
         id: ConversationId,
-        on: bool,
+        surface_id: String,
+        pv: u64,
+        set: Option<HashMap<String, Value>>,
+        event: Option<String>,
     },
-    ApprovePlan(ConversationId),
-    RunShell {
-        id: ConversationId,
-        command: String,
-        context: bool,
-    },
-    Fork {
-        id: ConversationId,
-        entry_id: Option<u64>,
-        worktree: bool,
-    },
-    Compact(ConversationId),
-    Reset(ConversationId),
-    LoadFiles(ConversationId),
-    ViewFile {
-        id: ConversationId,
-        path: String,
-    },
-    LoadChanges(ConversationId),
-    LoadDiff {
-        id: ConversationId,
-        path: String,
-    },
-    RevertChange {
-        id: ConversationId,
-        path: String,
-    },
-    LoadBranches(ConversationId),
-    LoadPrompts(ConversationId),
-    SwitchBranch {
-        id: ConversationId,
-        name: String,
-        create: bool,
-    },
-    SendChat {
-        id: ConversationId,
-        text: String,
-        quote_entry_id: Option<u64>,
-    },
-    ToggleReaction {
-        id: ConversationId,
-        entry_id: u64,
-        emoji: String,
-    },
-    TogglePin {
-        id: ConversationId,
-        entry_id: u64,
-    },
-    SaveNotes {
-        id: ConversationId,
-        text: String,
-        rev: u64,
-    },
+    // ── lane: transcript.live ─────────────────────────────────────────
+    //    transcript.live: add new items at the end of this lane.
+    // ── end of transcript.live lane header ──
+    Abort(ConversationId),
     TurnsAction {
         id: ConversationId,
         action: String,
     },
-    BrowseFs {
-        path: Option<String>,
-        hidden: bool,
-    },
-    SubscribePeeks(Vec<ConversationId>),
-    RestartServer,
-    // Full Pi Pocket parity actions:
-    SetModelAutoCompact {
-        model: String,
-        tokens: Option<u64>,
-    },
-    UpdateServerSetting {
-        key: String,
-        value: Value,
-    },
-    SetSubagentModel {
-        model: String,
-        allowed: bool,
-    },
-    SetInstructions {
-        id: ConversationId,
-        text: String,
-    },
-    CompactWithInstructions {
-        id: ConversationId,
-        instructions: Option<String>,
-    },
-    ResetWithNote {
-        id: ConversationId,
-        note: Option<String>,
-    },
+    // ── lane: settings.providers ──────────────────────────────────────
+    //    settings.providers: add new items at the end of this lane.
+    // ── end of settings.providers lane header ──
     LoadProviders,
     ProviderLogin {
         provider_id: String,
@@ -1057,7 +1350,6 @@ pub enum AppAction {
         cancel: bool,
     },
     CancelAuthFlow(String),
-    RefreshModels,
     CreateCustomProvider {
         name: String,
         base_url: String,
@@ -1065,6 +1357,27 @@ pub enum AppAction {
         no_key: bool,
     },
     DeleteCustomProvider(String),
+    // ── lane: settings.server ─────────────────────────────────────────
+    //    settings.server: add new items at the end of this lane.
+    // ── end of settings.server lane header ──
+    RestartServer,
+    SetModelAutoCompact {
+        model: String,
+        tokens: Option<u64>,
+    },
+    UpdateServerSetting {
+        key: String,
+        value: Value,
+    },
+    SetSubagentModel {
+        model: String,
+        allowed: bool,
+    },
+    RefreshModels,
+    InstallGuardModel,
+    // ── lane: settings.usage ──────────────────────────────────────────
+    //    settings.usage: add new items at the end of this lane.
+    // ── end of settings.usage lane header ──
     LoadUsage,
     RefreshUsage(Option<String>),
     LoadSpend,
@@ -1072,6 +1385,9 @@ pub enum AppAction {
         session: ConversationId,
         budget: Option<f64>,
     },
+    // ── lane: tools.memory_schedules ──────────────────────────────────
+    //    tools.memory_schedules: add new items at the end of this lane.
+    // ── end of tools.memory_schedules lane header ──
     LoadMemory {
         id: ConversationId,
         pending_all: bool,
@@ -1111,6 +1427,9 @@ pub enum AppAction {
         id: ConversationId,
         schedule_id: String,
     },
+    // ── lane: tools.hooks_background ──────────────────────────────────
+    //    tools.hooks_background: add new items at the end of this lane.
+    // ── end of tools.hooks_background lane header ──
     LoadBackground(ConversationId),
     LoadBackgroundOutput {
         id: ConversationId,
@@ -1120,11 +1439,6 @@ pub enum AppAction {
         id: ConversationId,
         task_id: u64,
     },
-    LoadArtifacts,
-    DeleteArtifact {
-        id: ConversationId,
-        artifact_id: String,
-    },
     LoadHooks,
     CreateHook {
         target: ConversationId,
@@ -1133,24 +1447,77 @@ pub enum AppAction {
     },
     RemoveHook(String),
     RemoveRepoWatch(String),
-    LoadRunningBoard,
-    LoadSubagentsBoard,
-    TogglePip(bool),
     LoadPiSessions(Option<String>),
     ContinuePiSession(String),
+    // ── lane: boards.running ──────────────────────────────────────────
+    //    boards.running: add new items at the end of this lane.
+    // ── end of boards.running lane header ──
+    LoadRunningBoard,
+    // ── lane: boards.team ─────────────────────────────────────────────
+    //    boards.team: add new items at the end of this lane.
+    // ── end of boards.team lane header ──
+    SubscribePeeks(Vec<ConversationId>),
+    LoadSubagentsBoard,
+    // ── lane: panels.changes ──────────────────────────────────────────
+    //    panels.changes: add new items at the end of this lane.
+    // ── end of panels.changes lane header ──
+    LoadChanges(ConversationId),
+    LoadDiff {
+        id: ConversationId,
+        path: String,
+    },
+    RevertChange {
+        id: ConversationId,
+        path: String,
+    },
+    // ── lane: panels.files_browser ────────────────────────────────────
+    //    panels.files_browser: add new items at the end of this lane.
+    // ── end of panels.files_browser lane header ──
+    LoadFiles(ConversationId),
+    ViewFile {
+        id: ConversationId,
+        path: String,
+    },
     LoadBrowser(ConversationId),
     BrowserAction {
         id: ConversationId,
         action: String,
         body: Value,
     },
+    // ── lane: people ──────────────────────────────────────────────────
+    //    people: add new items at the end of this lane.
+    // ── end of people lane header ──
+    SendChat {
+        id: ConversationId,
+        text: String,
+        quote_entry_id: Option<u64>,
+    },
+    ToggleReaction {
+        id: ConversationId,
+        entry_id: u64,
+        emoji: String,
+    },
+    TogglePin {
+        id: ConversationId,
+        entry_id: u64,
+    },
+    SaveNotes {
+        id: ConversationId,
+        text: String,
+        rev: u64,
+    },
+    // ── lane: appearance ──────────────────────────────────────────────
+    //    appearance: add new items at the end of this lane.
+    // ── end of appearance lane header ──
+    // ── lane: extensions.ui ───────────────────────────────────────────
+    //    extensions.ui: add new items at the end of this lane.
+    // ── end of extensions.ui lane header ──
     LoadExtensions,
     SetExtensionEnabled {
         file: String,
         enabled: bool,
     },
     ReloadExtension(String),
-    InstallGuardModel,
     LoadExtensionSettings(String),
     SaveExtensionSettings {
         slug: String,
@@ -1165,6 +1532,9 @@ pub enum AppAction {
         id: ConversationId,
         task_id: u64,
     },
+    // ── lane: extensions.gallery ──────────────────────────────────────
+    //    extensions.gallery: add new items at the end of this lane.
+    // ── end of extensions.gallery lane header ──
     LoadGallery {
         refresh: bool,
     },
@@ -1180,11 +1550,31 @@ pub enum AppAction {
         enabled: bool,
     },
     GalleryUninstall(String),
-    ActSurface {
-        id: ConversationId,
-        surface_id: String,
-        pv: u64,
-        set: Option<HashMap<String, Value>>,
-        event: Option<String>,
+    // ── lane: extensions.relay ────────────────────────────────────────
+    //    extensions.relay: add new items at the end of this lane.
+    // ── end of extensions.relay lane header ──
+    // ── lane: extensions.sandbox ──────────────────────────────────────
+    //    extensions.sandbox: add new items at the end of this lane.
+    // ── end of extensions.sandbox lane header ──
+    // ── lane: design ──────────────────────────────────────────────────
+    //    design: add new items at the end of this lane.
+    // ── end of design lane header ──
+    // ── lane: agy ─────────────────────────────────────────────────────
+    //    agy: add new items at the end of this lane.
+    // ── end of agy lane header ──
+    // ── lane: pip_voice ───────────────────────────────────────────────
+    //    pip_voice: add new items at the end of this lane.
+    // ── end of pip_voice lane header ──
+    TogglePip(bool),
+    // ── lane: notify ──────────────────────────────────────────────────
+    //    notify: add new items at the end of this lane.
+    // ── end of notify lane header ──
+    // ── lane: protocol ────────────────────────────────────────────────
+    //    protocol: add new items at the end of this lane.
+    // ── end of protocol lane header ──
+    Connect {
+        url: String,
+        token: String,
     },
+    SpawnLocalServer,
 }

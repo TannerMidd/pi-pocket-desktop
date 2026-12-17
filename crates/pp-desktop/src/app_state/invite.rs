@@ -1,0 +1,112 @@
+//! Server access mode, invite QR code, and invites.
+
+use crate::worker::BackendCommand;
+
+use super::DesktopState;
+
+impl DesktopState {
+    /// Returns the effective server access mode (`"local"`, `"lan"`, `"cloudflare"`,
+    /// `"tailscale"`, or `"tailscale-serve"`), preferring server-reported access metadata.
+    pub fn effective_access_mode(&self) -> &str {
+        if let Some(mode) = self
+            .app
+            .active_invite
+            .as_ref()
+            .and_then(|inv| inv.access.as_ref())
+            .map(|a| a.mode.as_str())
+            .filter(|m| !m.is_empty())
+        {
+            return mode;
+        }
+        if let Some(mode) = self
+            .app
+            .server_meta
+            .access
+            .as_ref()
+            .map(|a| a.mode.as_str())
+            .filter(|m| !m.is_empty())
+        {
+            return mode;
+        }
+        self.access_mode.as_str()
+    }
+
+    /// Returns the active public/tunnel/tailnet URL reported by the server, if any.
+    pub fn effective_access_url(&self) -> Option<&str> {
+        self.app
+            .active_invite
+            .as_ref()
+            .and_then(|inv| inv.access.as_ref())
+            .and_then(|a| a.url.as_deref())
+            .filter(|u| !u.is_empty())
+            .or_else(|| {
+                self.app
+                    .server_meta
+                    .access
+                    .as_ref()
+                    .and_then(|a| a.url.as_deref())
+                    .filter(|u| !u.is_empty())
+            })
+    }
+
+    /// Rasterizes and caches the QR code [`Pixels`] for `self.app.active_invite`.
+    pub fn sync_invite_qr(&mut self) {
+        let Some(inv) = self.app.active_invite.as_ref() else {
+            self.invite_qr_pixels = None;
+            return;
+        };
+        if self
+            .invite_qr_pixels
+            .as_ref()
+            .is_some_and(|(code, _)| code == &inv.code)
+        {
+            return;
+        }
+        self.invite_qr_pixels = inv
+            .svg
+            .as_deref()
+            .and_then(crate::qr::qr_svg_to_pixels)
+            .map(|px| (inv.code.clone(), px));
+    }
+
+    /// Sends a `CreateInvite` request matching the current Invite dialog settings.
+    pub fn create_current_invite(&mut self) {
+        let role = if self.invite_as_owner {
+            Some("owner".to_string())
+        } else {
+            Some(self.invite_role.clone())
+        };
+        let session = if !self.invite_as_owner && self.invite_scope_session {
+            self.app.active_session
+        } else {
+            None
+        };
+        let mins = Some(self.invite_minutes);
+        self.send_command(BackendCommand::CreateInvite {
+            role,
+            session,
+            minutes: mins,
+        });
+    }
+
+    /// Persists the preferred server access mode and asks the worker to restart the managed
+    /// local server with `--access <mode>`.
+    pub fn request_access_mode_switch(
+        &mut self,
+        mode: impl Into<String>,
+        regenerate_invite: bool,
+    ) {
+        let mode = mode.into();
+        if !pp_protocol::types::is_valid_access_mode(&mode) {
+            self.app
+                .push_notice("error", format!("Unsupported access mode: {mode}"));
+            return;
+        }
+        self.access_mode = mode.clone();
+        self.access_switching = true;
+        self.access_switch_error = None;
+        self.regenerate_invite_on_hello = regenerate_invite;
+        self.save_prefs();
+        self.send_command(BackendCommand::SwitchAccessMode { mode });
+    }
+}
