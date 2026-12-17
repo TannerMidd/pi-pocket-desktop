@@ -744,8 +744,9 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     }
 
     // Subtitle line: Subagent parent jump + model pill, OR folder + git branch + worktree.
-    // The parent link and the folder keep a minimum; the model pill and the branch give up
-    // room first, with an ellipsis.
+    // As on the web, the parent link gives up most of the room (both shrink by their width,
+    // and the model pill is at most 160 pt), down to a minimum, with an ellipsis; the branch
+    // gives up room before the folder.
     let mut sub_line = row()
         .key(format!("topbar-sub-line-{room_id}"))
         .w_full()
@@ -840,9 +841,9 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         sub_line = sub_line.child(
             row()
                 .key(format!("topbar-subagent-model-{room_id}"))
-                .shrink_by(4.0)
+                .shrink()
                 .min_w(44.0)
-                .max_w(200.0)
+                .max_w(160.0)
                 .h(21.0)
                 .px(7.0)
                 .gap(4.0)
@@ -2234,6 +2235,9 @@ mod tests {
                     let link = rect_of(&rt, "topbar-subagent-parent-7");
                     assert!(inside(link, bar), "{width}: parent link {link:?}");
                     assert!(link[2] >= 70.0, "{width}: parent link keeps room: {link:?}");
+                    let model = rect_of(&rt, "topbar-subagent-model-101");
+                    assert!(inside(model, bar), "{width}: model pill {model:?}");
+                    assert!(model[2] >= 44.0, "{width}: model pill keeps room: {model:?}");
                 } else {
                     let branch_or_folder = ["topbar-branch-101", "topbar-folder-101"]
                         .into_iter()
@@ -2343,13 +2347,13 @@ mod tests {
             let item = rt
                 .elements()
                 .into_iter()
-                .filter(|e| {
+                .rev()
+                .find(|e| {
                     !e.exiting
                         && e.key
                             .as_deref()
                             .is_some_and(|k| k.starts_with("topbar-more-item-"))
                 })
-                .last()
                 .unwrap_or_else(|| panic!("{label}: the More menu must open"));
             let r = item.rect;
             assert!(r[1] > 52.0, "{label}: the item sits below the bar, over the transcript");
