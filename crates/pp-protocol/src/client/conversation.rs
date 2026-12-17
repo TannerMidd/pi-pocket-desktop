@@ -500,12 +500,14 @@ impl PocketClient {
     ) -> Result<Vec<ClientEntry>, ProtocolError> {
         let before_str = before.to_string();
         let rows_str = rows.to_string();
-        self.get_json_with_query(
-            &format!("/api/c/{id}/context"),
-            &[("before", &before_str), ("rows", &rows_str)],
-            true,
-        )
-        .await
+        let items: Vec<Value> = self
+            .get_json_with_query(
+                &format!("/api/c/{id}/context"),
+                &[("before", &before_str), ("rows", &rows_str)],
+                true,
+            )
+            .await?;
+        Ok(decode_entries_tolerant(items))
     }
 
     /// GET `/api/c/:id/entry/:entryId`
@@ -567,7 +569,8 @@ impl PocketClient {
             .get_json_with_query(&format!("/api/c/{conv_id}/history"), &query, true)
             .await?;
         if val.is_array() {
-            let entries: Vec<ClientEntry> = serde_json::from_value(val)?;
+            let items: Vec<Value> = serde_json::from_value(val)?;
+            let entries = decode_entries_tolerant(items);
             let next_before = entries.first().map(ClientEntry::id);
             let has_more = entries.len() >= 400;
             Ok(HistoryPageResponse {

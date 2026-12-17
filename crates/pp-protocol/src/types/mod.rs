@@ -139,6 +139,68 @@ where
     Ok(de_opt_flag_lenient(deserializer)?.unwrap_or(false))
 }
 
+/// Deserializes a field that the server sends only when it changes and clears with `null`: absent is
+/// `None` (keep the old value, with `#[serde(default)]`), `null` is `Some(None)`, a value is `Some(Some(v))`.
+pub fn de_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// Deserializes a list and leaves out each item that does not decode (with a warning), so one item in an
+/// unknown shape cannot drop the whole event. The web client takes any shape.
+pub fn de_vec_tolerant<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let items = Option::<Vec<Value>>::deserialize(deserializer)?.unwrap_or_default();
+    Ok(items
+        .into_iter()
+        .filter_map(|item| match serde_json::from_value(item) {
+            Ok(value) => Some(value),
+            Err(err) => {
+                tracing::warn!("left out a list item that does not decode: {err}");
+                None
+            }
+        })
+        .collect())
+}
+
+/// Deserializes transcript entries one by one: an entry that does not decode becomes `ClientEntry::Other`
+/// with its id and kind (it keeps its place in the order), so one bad entry cannot drop a whole view.
+pub fn de_entries_tolerant<'de, D>(deserializer: D) -> Result<Vec<ClientEntry>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let items = Option::<Vec<Value>>::deserialize(deserializer)?.unwrap_or_default();
+    Ok(decode_entries_tolerant(items))
+}
+
+/// Decodes transcript entries one by one, as `de_entries_tolerant` does. An item without a numeric `id`
+/// is left out.
+pub fn decode_entries_tolerant(items: Vec<Value>) -> Vec<ClientEntry> {
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let id = item.get("id").and_then(Value::as_u64);
+            let kind = item.get("kind").and_then(Value::as_str).map(str::to_string);
+            match serde_json::from_value::<ClientEntry>(item) {
+                Ok(entry) => Some(entry),
+                Err(err) => {
+                    tracing::warn!("entry {id:?} ({kind:?}) does not decode: {err}");
+                    id.map(|id| ClientEntry::Other {
+                        id,
+                        entry_kind: kind,
+                    })
+                }
+            }
+        })
+        .collect()
+}
+
 /// Typed events emitted from the background SSE / HTTP client to the Rune UI thread.
 #[derive(Debug, Clone)]
 pub enum ServerEvent {
@@ -588,5 +650,86 @@ mod tests {
             Some("Fira Code")
         );
         assert!(theme.extra.contains_key("extraField"));
+    }
+
+    #[test]
+    fn hello_and_users_decode_an_avatar_version_number() {
+        let hello: HelloPayload = serde_json::from_str(
+            r#"{"connection":"c1","user":{"id":"u1","name":"Ada","role":"owner"},
+                "users":[{"id":"u1","name":"Ada","role":"owner","avatar":1765970000000,"online":true},
+                         {"id":"u2","name":"Bo","role":"guest"}],
+                "models":[],"server":{}}"#,
+        )
+        .unwrap();
+        assert_eq!(hello.connection, "c1");
+        assert_eq!(hello.users[0].avatar, Some(1_765_970_000_000));
+        assert_eq!(hello.users[1].avatar, None);
+
+        let users: Vec<PersonSummary> =
+            serde_json::from_str(r#"[{"id":"u1","name":"Ada","role":"owner","avatar":1765970000000}]"#)
+                .unwrap();
+        assert_eq!(users[0].avatar, Some(1_765_970_000_000));
+    }
+
+    #[test]
+    fn hello_leaves_out_a_person_in_an_unknown_shape() {
+        let hello: HelloPayload = serde_json::from_str(
+            r#"{"connection":"c1","user":{"id":"u1","name":"Ada","role":"owner"},
+                "users":[{"id":"u1","name":"Ada","role":"owner"},{"name":42}]}"#,
+        )
+        .unwrap();
+        assert_eq!(hello.users.len(), 1);
+    }
+
+    #[test]
+    fn view_with_clipped_shell_and_one_bad_entry_still_decodes() {
+        let view: ViewPayload = serde_json::from_str(
+            r#"{"conversation":{"id":1,"title":"T","cwd":"/w"},
+                "entries":[
+                  {"id":1,"kind":"user","text":"hi","images":0},
+                  {"id":2,"kind":"shell","command":"cat big","by":"u1","name":"Ada","context":true,"output":"…","status":"done","taskId":3,"truncated":5000},
+                  {"id":3,"kind":"command","command":"/x","by":"u1","name":"Ada","output":"…","taskId":4,"truncated":12},
+                  {"id":4,"kind":"assistant","blocks":"not a list"},
+                  {"kind":"user","text":"no id"}
+                ],
+                "order":[1,2,3,4],
+                "live":{"busy":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(view.entries.len(), 4);
+        assert!(matches!(&view.entries[1], ClientEntry::Shell { truncated: Some(true), .. }));
+        assert!(matches!(&view.entries[2], ClientEntry::Command { truncated: Some(true), .. }));
+        match &view.entries[3] {
+            ClientEntry::Other { id, entry_kind } => {
+                assert_eq!((*id, entry_kind.as_deref()), (4, Some("assistant")));
+            }
+            other => panic!("expected a placeholder, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn view_null_clears_goal_watch_branch_and_workspace_warning() {
+        let cleared: ViewPayload = serde_json::from_str(
+            r#"{"conversation":{"id":1,"title":"T","cwd":"/w"},"goal":null,"watch":null,"branch":null,"workspaceUnavailable":null}"#,
+        )
+        .unwrap();
+        assert!(matches!(cleared.goal, Some(None)));
+        assert!(matches!(cleared.watch, Some(None)));
+        assert!(matches!(cleared.branch, Some(None)));
+        assert_eq!(cleared.workspace_unavailable, Some(None));
+
+        let untouched: ViewPayload =
+            serde_json::from_str(r#"{"conversation":{"id":1,"title":"T","cwd":"/w"}}"#).unwrap();
+        assert!(untouched.goal.is_none() && untouched.watch.is_none());
+        assert!(untouched.branch.is_none() && untouched.workspace_unavailable.is_none());
+
+        let set: ViewPayload = serde_json::from_str(
+            r#"{"conversation":{"id":1,"title":"T","cwd":"/w"},"workspaceUnavailable":"The folder is gone"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            set.workspace_unavailable,
+            Some(Some("The folder is gone".to_string()))
+        );
     }
 }

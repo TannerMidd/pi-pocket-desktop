@@ -475,7 +475,7 @@ pub struct ViewPayload {
     #[serde(default)]
     pub full: bool,
     pub conversation: ConversationHeader,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_entries_tolerant")]
     pub entries: Vec<ClientEntry>,
     #[serde(default)]
     pub order: Option<Vec<u64>>,
@@ -518,13 +518,17 @@ pub struct ViewPayload {
     pub turns: Option<TurnsState>,
     #[serde(default)]
     pub plan: Option<PlanState>,
-    #[serde(default)]
+    /// Absent: unchanged. `null`: cleared (`Some(None)`).
+    #[serde(default, deserialize_with = "de_double_option")]
     pub branch: Option<Option<BranchStatus>>,
-    #[serde(default)]
+    /// Absent: unchanged. `null`: cleared (`Some(None)`).
+    #[serde(default, deserialize_with = "de_double_option")]
     pub workspace_unavailable: Option<Option<String>>,
-    #[serde(default)]
+    /// Absent: unchanged. `null`: cleared (`Some(None)`).
+    #[serde(default, deserialize_with = "de_double_option")]
     pub goal: Option<Option<GoalState>>,
-    #[serde(default)]
+    /// Absent: unchanged. `null`: cleared (`Some(None)`).
+    #[serde(default, deserialize_with = "de_double_option")]
     pub watch: Option<Option<WatchState>>,
     #[serde(default)]
     pub schedules: Option<Vec<ScheduleItem>>,
@@ -656,7 +660,7 @@ pub struct EmbedderNotifyEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryPageResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_entries_tolerant")]
     pub entries: Vec<ClientEntry>,
     #[serde(default)]
     pub has_more: bool,

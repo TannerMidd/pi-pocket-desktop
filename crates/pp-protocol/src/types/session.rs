@@ -33,8 +33,10 @@ pub struct PersonSummary {
     pub id: String,
     pub name: String,
     pub role: String,
-    #[serde(default)]
-    pub avatar: Option<String>,
+    /// When the person set their picture (milliseconds): the picture's version, for
+    /// `GET /api/avatar/:id?v=<avatar>`. None: no picture.
+    #[serde(default, deserialize_with = "de_opt_u64_lenient")]
+    pub avatar: Option<u64>,
     #[serde(default)]
     pub online: bool,
     #[serde(default, deserialize_with = "de_opt_u64_lenient")]
@@ -250,9 +252,9 @@ pub struct HelloPayload {
     #[serde(default)]
     pub connection: String,
     pub user: UserInfo,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_vec_tolerant")]
     pub users: Vec<PersonSummary>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_vec_tolerant")]
     pub models: Vec<ModelSummary>,
     #[serde(default)]
     pub guard: GuardStatus,
@@ -260,7 +262,7 @@ pub struct HelloPayload {
     pub server: ServerMeta,
     #[serde(default)]
     pub folder_favorites: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_vec_tolerant")]
     pub themes: Vec<ThemeInfo>,
 }
 
