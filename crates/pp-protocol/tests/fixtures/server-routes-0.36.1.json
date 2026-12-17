@@ -1,0 +1,1926 @@
+{
+  "server": "pi-pocket",
+  "version": "0.36.1",
+  "commit": "397d627eb18d",
+  "generator": "scripts/contract/extract-routes.mjs",
+  "routes": [
+    {
+      "key": "ANY /",
+      "method": "ANY",
+      "path": "/",
+      "open": false,
+      "source": "src/server/http.ts:208"
+    },
+    {
+      "key": "ANY /a/**",
+      "method": "ANY",
+      "path": "/a",
+      "open": true,
+      "source": "src/server/http.ts:112"
+    },
+    {
+      "key": "PUT /api/app-icon",
+      "method": "PUT",
+      "path": "/api/app-icon",
+      "open": false,
+      "source": "src/server/http/api.ts:765"
+    },
+    {
+      "key": "POST /api/approvals/:param/**",
+      "method": "POST",
+      "path": "/api/approvals/:param",
+      "open": true,
+      "source": "src/server/http/api.ts:988"
+    },
+    {
+      "key": "GET /api/artifacts",
+      "method": "GET",
+      "path": "/api/artifacts",
+      "open": false,
+      "source": "src/server/http/api.ts:904"
+    },
+    {
+      "key": "POST /api/auth/:param/:param/**",
+      "method": "POST",
+      "path": "/api/auth/:param/:param",
+      "open": true,
+      "source": "src/server/http/api.ts:1361"
+    },
+    {
+      "key": "POST /api/auth/:param/cancel/**",
+      "method": "POST",
+      "path": "/api/auth/:param/cancel",
+      "open": true,
+      "source": "src/server/http/api.ts:1355"
+    },
+    {
+      "key": "GET /api/avatar/:param/**",
+      "method": "GET",
+      "path": "/api/avatar/:param",
+      "open": true,
+      "source": "src/server/http/api.ts:447"
+    },
+    {
+      "key": "POST /api/c/:id/abort/**",
+      "method": "POST",
+      "path": "/api/c/:id/abort",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:162"
+    },
+    {
+      "key": "GET /api/c/:id/artifact-state/:param",
+      "method": "GET",
+      "path": "/api/c/:id/artifact-state/:param",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:594"
+    },
+    {
+      "key": "POST /api/c/:id/artifact-state/:param",
+      "method": "POST",
+      "path": "/api/c/:id/artifact-state/:param",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:602"
+    },
+    {
+      "key": "DELETE /api/c/:id/artifacts/:param",
+      "method": "DELETE",
+      "path": "/api/c/:id/artifacts/:param",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:654"
+    },
+    {
+      "key": "GET /api/c/:id/artifacts/:param/download",
+      "method": "GET",
+      "path": "/api/c/:id/artifacts/:param/download",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:627"
+    },
+    {
+      "key": "HEAD /api/c/:id/artifacts/:param/download",
+      "method": "HEAD",
+      "path": "/api/c/:id/artifacts/:param/download",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:627"
+    },
+    {
+      "key": "GET /api/c/:id/background",
+      "method": "GET",
+      "path": "/api/c/:id/background",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:764"
+    },
+    {
+      "key": "GET /api/c/:id/background/:param/output/**",
+      "method": "GET",
+      "path": "/api/c/:id/background/:param/output",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:796"
+    },
+    {
+      "key": "POST /api/c/:id/background/:param/stop/**",
+      "method": "POST",
+      "path": "/api/c/:id/background/:param/stop",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:831"
+    },
+    {
+      "key": "GET /api/c/:id/background/jobs",
+      "method": "GET",
+      "path": "/api/c/:id/background/jobs",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:787"
+    },
+    {
+      "key": "POST /api/c/:id/branch",
+      "method": "POST",
+      "path": "/api/c/:id/branch",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:744"
+    },
+    {
+      "key": "GET /api/c/:id/branches",
+      "method": "GET",
+      "path": "/api/c/:id/branches",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:740"
+    },
+    {
+      "key": "GET /api/c/:id/browser",
+      "method": "GET",
+      "path": "/api/c/:id/browser",
+      "open": false,
+      "source": "src/server/http/browser-routes.ts:56"
+    },
+    {
+      "key": "POST /api/c/:id/browser/back/**",
+      "method": "POST",
+      "path": "/api/c/:id/browser/back",
+      "open": true,
+      "source": "src/server/http/browser-routes.ts:143"
+    },
+    {
+      "key": "POST /api/c/:id/browser/clear/**",
+      "method": "POST",
+      "path": "/api/c/:id/browser/clear",
+      "open": true,
+      "source": "src/server/http/browser-routes.ts:143"
+    },
+    {
+      "key": "GET /api/c/:id/browser/console/**",
+      "method": "GET",
+      "path": "/api/c/:id/browser/console",
+      "open": true,
+      "source": "src/server/http/browser-routes.ts:67"
+    },
+    {
+      "key": "POST /api/c/:id/browser/forward/**",
+      "method": "POST",
+      "path": "/api/c/:id/browser/forward",
+      "open": true,
+      "source": "src/server/http/browser-routes.ts:143"
+    },
+    {
+      "key": "GET /api/c/:id/browser/frame/**",
+      "method": "GET",
+      "path": "/api/c/:id/browser/frame",
+      "open": true,
+      "source": "src/server/http/browser-routes.ts:60"
+    },
+    {
+      "key": "POST /api/c/:id/browser/input/**",
+      "method": "POST",
+      "path": "/api/c/:id/browser/input",
+      "open": true,
+      "source": "src/server/http/browser-routes.ts:143"
+    },
+    {
+      "key": "POST /api/c/:id/browser/navigate/**",
+      "method": "POST",
+      "path": "/api/c/:id/browser/navigate",
+      "open": true,
+      "source": "src/server/http/browser-routes.ts:143"
+    },
+    {
+      "key": "POST /api/c/:id/browser/open/**",
+      "method": "POST",
+      "path": "/api/c/:id/browser/open",
+      "open": true,
+      "source": "src/server/http/browser-routes.ts:143"
+    },
+    {
+      "key": "POST /api/c/:id/browser/reload/**",
+      "method": "POST",
+      "path": "/api/c/:id/browser/reload",
+      "open": true,
+      "source": "src/server/http/browser-routes.ts:143"
+    },
+    {
+      "key": "GET /api/c/:id/browser/servers/**",
+      "method": "GET",
+      "path": "/api/c/:id/browser/servers",
+      "open": true,
+      "source": "src/server/http/browser-routes.ts:71"
+    },
+    {
+      "key": "POST /api/c/:id/browser/stop/**",
+      "method": "POST",
+      "path": "/api/c/:id/browser/stop",
+      "open": true,
+      "source": "src/server/http/browser-routes.ts:143"
+    },
+    {
+      "key": "POST /api/c/:id/browser/viewport/**",
+      "method": "POST",
+      "path": "/api/c/:id/browser/viewport",
+      "open": true,
+      "source": "src/server/http/browser-routes.ts:143"
+    },
+    {
+      "key": "GET /api/c/:id/changes",
+      "method": "GET",
+      "path": "/api/c/:id/changes",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:579"
+    },
+    {
+      "key": "GET /api/c/:id/changes/diff/**",
+      "method": "GET",
+      "path": "/api/c/:id/changes/diff",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:583"
+    },
+    {
+      "key": "POST /api/c/:id/changes/revert/**",
+      "method": "POST",
+      "path": "/api/c/:id/changes/revert",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:728"
+    },
+    {
+      "key": "POST /api/c/:id/chat/**",
+      "method": "POST",
+      "path": "/api/c/:id/chat",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:99"
+    },
+    {
+      "key": "POST /api/c/:id/compact/**",
+      "method": "POST",
+      "path": "/api/c/:id/compact",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:445"
+    },
+    {
+      "key": "POST /api/c/:id/configure/**",
+      "method": "POST",
+      "path": "/api/c/:id/configure",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:235"
+    },
+    {
+      "key": "GET /api/c/:id/context/**",
+      "method": "GET",
+      "path": "/api/c/:id/context",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:884"
+    },
+    {
+      "key": "POST /api/c/:id/dismiss/**",
+      "method": "POST",
+      "path": "/api/c/:id/dismiss",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:174"
+    },
+    {
+      "key": "GET /api/c/:id/download/**",
+      "method": "GET",
+      "path": "/api/c/:id/download",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:508"
+    },
+    {
+      "key": "POST /api/c/:id/edit-queued/**",
+      "method": "POST",
+      "path": "/api/c/:id/edit-queued",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:195"
+    },
+    {
+      "key": "GET /api/c/:id/entry/:param/**",
+      "method": "GET",
+      "path": "/api/c/:id/entry/:param",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:561"
+    },
+    {
+      "key": "GET /api/c/:id/export/**",
+      "method": "GET",
+      "path": "/api/c/:id/export",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:571"
+    },
+    {
+      "key": "POST /api/c/:id/extension-commands",
+      "method": "POST",
+      "path": "/api/c/:id/extension-commands",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:83"
+    },
+    {
+      "key": "POST /api/c/:id/extension-commands/:param/stop/**",
+      "method": "POST",
+      "path": "/api/c/:id/extension-commands/:param/stop",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:93"
+    },
+    {
+      "key": "GET /api/c/:id/file/**",
+      "method": "GET",
+      "path": "/api/c/:id/file",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:497"
+    },
+    {
+      "key": "GET /api/c/:id/files/**",
+      "method": "GET",
+      "path": "/api/c/:id/files",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:684"
+    },
+    {
+      "key": "POST /api/c/:id/fork/**",
+      "method": "POST",
+      "path": "/api/c/:id/fork",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:437"
+    },
+    {
+      "key": "POST /api/c/:id/goal/**",
+      "method": "POST",
+      "path": "/api/c/:id/goal",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:382"
+    },
+    {
+      "key": "POST /api/c/:id/held/**",
+      "method": "POST",
+      "path": "/api/c/:id/held",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:206"
+    },
+    {
+      "key": "POST /api/c/:id/hidden/**",
+      "method": "POST",
+      "path": "/api/c/:id/hidden",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:181"
+    },
+    {
+      "key": "GET /api/c/:id/history/**",
+      "method": "GET",
+      "path": "/api/c/:id/history",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:850"
+    },
+    {
+      "key": "GET /api/c/:id/image/:param/**",
+      "method": "GET",
+      "path": "/api/c/:id/image/:param",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:465"
+    },
+    {
+      "key": "POST /api/c/:id/instructions/**",
+      "method": "POST",
+      "path": "/api/c/:id/instructions",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:249"
+    },
+    {
+      "key": "POST /api/c/:id/limit/retry/**",
+      "method": "POST",
+      "path": "/api/c/:id/limit/retry",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:169"
+    },
+    {
+      "key": "GET /api/c/:id/memory",
+      "method": "GET",
+      "path": "/api/c/:id/memory",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:325"
+    },
+    {
+      "key": "POST /api/c/:id/memory",
+      "method": "POST",
+      "path": "/api/c/:id/memory",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:329"
+    },
+    {
+      "key": "POST /api/c/:id/memory/:param/**",
+      "method": "POST",
+      "path": "/api/c/:id/memory/:param",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:343"
+    },
+    {
+      "key": "GET /api/c/:id/messages/**",
+      "method": "GET",
+      "path": "/api/c/:id/messages",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:917"
+    },
+    {
+      "key": "POST /api/c/:id/move/**",
+      "method": "POST",
+      "path": "/api/c/:id/move",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:227"
+    },
+    {
+      "key": "POST /api/c/:id/notes/**",
+      "method": "POST",
+      "path": "/api/c/:id/notes",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:138"
+    },
+    {
+      "key": "POST /api/c/:id/pin/**",
+      "method": "POST",
+      "path": "/api/c/:id/pin",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:134"
+    },
+    {
+      "key": "POST /api/c/:id/plan/**",
+      "method": "POST",
+      "path": "/api/c/:id/plan",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:257"
+    },
+    {
+      "key": "GET /api/c/:id/prompts/**",
+      "method": "GET",
+      "path": "/api/c/:id/prompts",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:702"
+    },
+    {
+      "key": "POST /api/c/:id/react/**",
+      "method": "POST",
+      "path": "/api/c/:id/react",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:126"
+    },
+    {
+      "key": "POST /api/c/:id/resend/**",
+      "method": "POST",
+      "path": "/api/c/:id/resend",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:441"
+    },
+    {
+      "key": "POST /api/c/:id/reset/**",
+      "method": "POST",
+      "path": "/api/c/:id/reset",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:241"
+    },
+    {
+      "key": "POST /api/c/:id/reveal/**",
+      "method": "POST",
+      "path": "/api/c/:id/reveal",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:479"
+    },
+    {
+      "key": "POST /api/c/:id/schedules",
+      "method": "POST",
+      "path": "/api/c/:id/schedules",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:269"
+    },
+    {
+      "key": "PUT /api/c/:id/schedules/:param",
+      "method": "PUT",
+      "path": "/api/c/:id/schedules/:param",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:273"
+    },
+    {
+      "key": "POST /api/c/:id/schedules/:param/cancel/**",
+      "method": "POST",
+      "path": "/api/c/:id/schedules/:param/cancel",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:297"
+    },
+    {
+      "key": "POST /api/c/:id/schedules/:param/pause/**",
+      "method": "POST",
+      "path": "/api/c/:id/schedules/:param/pause",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:286"
+    },
+    {
+      "key": "GET /api/c/:id/shares",
+      "method": "GET",
+      "path": "/api/c/:id/shares",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:664"
+    },
+    {
+      "key": "POST /api/c/:id/shares",
+      "method": "POST",
+      "path": "/api/c/:id/shares",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:672"
+    },
+    {
+      "key": "POST /api/c/:id/shares/:param/**",
+      "method": "POST",
+      "path": "/api/c/:id/shares/:param",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:676"
+    },
+    {
+      "key": "POST /api/c/:id/shell",
+      "method": "POST",
+      "path": "/api/c/:id/shell",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:752"
+    },
+    {
+      "key": "POST /api/c/:id/shell/:param/stop/**",
+      "method": "POST",
+      "path": "/api/c/:id/shell/:param/stop",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:756"
+    },
+    {
+      "key": "POST /api/c/:id/submit/**",
+      "method": "POST",
+      "path": "/api/c/:id/submit",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:69"
+    },
+    {
+      "key": "POST /api/c/:id/surfaces/:param/act",
+      "method": "POST",
+      "path": "/api/c/:id/surfaces/:param/act",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:612"
+    },
+    {
+      "key": "GET /api/c/:id/trust/**",
+      "method": "GET",
+      "path": "/api/c/:id/trust",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:419"
+    },
+    {
+      "key": "POST /api/c/:id/trust/**",
+      "method": "POST",
+      "path": "/api/c/:id/trust",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:423"
+    },
+    {
+      "key": "POST /api/c/:id/turns/**",
+      "method": "POST",
+      "path": "/api/c/:id/turns",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:148"
+    },
+    {
+      "key": "POST /api/c/:id/typing/**",
+      "method": "POST",
+      "path": "/api/c/:id/typing",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:154"
+    },
+    {
+      "key": "POST /api/c/:id/upload/**",
+      "method": "POST",
+      "path": "/api/c/:id/upload",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:946"
+    },
+    {
+      "key": "GET /api/c/:id/view/**",
+      "method": "GET",
+      "path": "/api/c/:id/view",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:718"
+    },
+    {
+      "key": "POST /api/c/:id/watch/**",
+      "method": "POST",
+      "path": "/api/c/:id/watch",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:308"
+    },
+    {
+      "key": "POST /api/c/:id/withdraw/**",
+      "method": "POST",
+      "path": "/api/c/:id/withdraw",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:187"
+    },
+    {
+      "key": "POST /api/c/:id/worktree/**",
+      "method": "POST",
+      "path": "/api/c/:id/worktree",
+      "open": true,
+      "source": "src/server/http/conversation-routes.ts:406"
+    },
+    {
+      "key": "GET /api/c/:id/worktree-preview",
+      "method": "GET",
+      "path": "/api/c/:id/worktree-preview",
+      "open": false,
+      "source": "src/server/http/conversation-routes.ts:394"
+    },
+    {
+      "key": "GET /api/classifier-models",
+      "method": "GET",
+      "path": "/api/classifier-models",
+      "open": false,
+      "source": "src/server/http/api.ts:1173"
+    },
+    {
+      "key": "DELETE /api/classifier/local",
+      "method": "DELETE",
+      "path": "/api/classifier/local",
+      "open": false,
+      "source": "src/server/http/api.ts:1187"
+    },
+    {
+      "key": "GET /api/classifier/local",
+      "method": "GET",
+      "path": "/api/classifier/local",
+      "open": false,
+      "source": "src/server/http/api.ts:1179"
+    },
+    {
+      "key": "POST /api/classifier/local/setup",
+      "method": "POST",
+      "path": "/api/classifier/local/setup",
+      "open": false,
+      "source": "src/server/http/api.ts:1183"
+    },
+    {
+      "key": "GET /api/custom-providers",
+      "method": "GET",
+      "path": "/api/custom-providers",
+      "open": false,
+      "source": "src/server/http/api.ts:1289"
+    },
+    {
+      "key": "POST /api/custom-providers",
+      "method": "POST",
+      "path": "/api/custom-providers",
+      "open": false,
+      "source": "src/server/http/api.ts:1293"
+    },
+    {
+      "key": "DELETE /api/custom-providers/:param",
+      "method": "DELETE",
+      "path": "/api/custom-providers/:param",
+      "open": false,
+      "source": "src/server/http/api.ts:1307"
+    },
+    {
+      "key": "PUT /api/custom-providers/:param",
+      "method": "PUT",
+      "path": "/api/custom-providers/:param",
+      "open": false,
+      "source": "src/server/http/api.ts:1303"
+    },
+    {
+      "key": "POST /api/custom-providers/discover",
+      "method": "POST",
+      "path": "/api/custom-providers/discover",
+      "open": false,
+      "source": "src/server/http/api.ts:1297"
+    },
+    {
+      "key": "GET /api/events/**",
+      "method": "GET",
+      "path": "/api/events",
+      "open": true,
+      "source": "src/server/http/api.ts:406"
+    },
+    {
+      "key": "GET /api/extension-settings/:param",
+      "method": "GET",
+      "path": "/api/extension-settings/:param",
+      "open": false,
+      "source": "src/server/http/api.ts:1224"
+    },
+    {
+      "key": "PUT /api/extension-settings/:param",
+      "method": "PUT",
+      "path": "/api/extension-settings/:param",
+      "open": false,
+      "source": "src/server/http/api.ts:1228"
+    },
+    {
+      "key": "GET /api/extensions",
+      "method": "GET",
+      "path": "/api/extensions",
+      "open": false,
+      "source": "src/server/http/api.ts:1239"
+    },
+    {
+      "key": "POST /api/extensions/:param",
+      "method": "POST",
+      "path": "/api/extensions/:param",
+      "open": false,
+      "source": "src/server/http/api.ts:1243"
+    },
+    {
+      "key": "POST /api/extensions/:param/reload/**",
+      "method": "POST",
+      "path": "/api/extensions/:param/reload",
+      "open": true,
+      "source": "src/server/http/api.ts:1261"
+    },
+    {
+      "key": "GET /api/folder-favorites",
+      "method": "GET",
+      "path": "/api/folder-favorites",
+      "open": false,
+      "source": "src/server/http/api.ts:468"
+    },
+    {
+      "key": "POST /api/folder-favorites",
+      "method": "POST",
+      "path": "/api/folder-favorites",
+      "open": false,
+      "source": "src/server/http/api.ts:472"
+    },
+    {
+      "key": "GET /api/fs/**",
+      "method": "GET",
+      "path": "/api/fs",
+      "open": true,
+      "source": "src/server/http/api.ts:1019"
+    },
+    {
+      "key": "POST /api/fs",
+      "method": "POST",
+      "path": "/api/fs",
+      "open": false,
+      "source": "src/server/http/api.ts:1078"
+    },
+    {
+      "key": "POST /api/guard/model",
+      "method": "POST",
+      "path": "/api/guard/model",
+      "open": false,
+      "source": "src/server/http/api.ts:1216"
+    },
+    {
+      "key": "GET /api/hooks",
+      "method": "GET",
+      "path": "/api/hooks",
+      "open": false,
+      "source": "src/server/http/api.ts:664"
+    },
+    {
+      "key": "POST /api/hooks",
+      "method": "POST",
+      "path": "/api/hooks",
+      "open": false,
+      "source": "src/server/http/api.ts:668"
+    },
+    {
+      "key": "POST /api/hooks/:param",
+      "method": "POST",
+      "path": "/api/hooks/:param",
+      "open": false,
+      "source": "src/server/http/api.ts:703"
+    },
+    {
+      "key": "POST /api/hooks/:param/remove/**",
+      "method": "POST",
+      "path": "/api/hooks/:param/remove",
+      "open": true,
+      "source": "src/server/http/api.ts:714"
+    },
+    {
+      "key": "POST /api/hooks/:param/rotate/**",
+      "method": "POST",
+      "path": "/api/hooks/:param/rotate",
+      "open": true,
+      "source": "src/server/http/api.ts:710"
+    },
+    {
+      "key": "POST /api/invite",
+      "method": "POST",
+      "path": "/api/invite",
+      "open": false,
+      "source": "src/server/http/api.ts:1387"
+    },
+    {
+      "key": "POST /api/invite/cancel/**",
+      "method": "POST",
+      "path": "/api/invite/cancel",
+      "open": true,
+      "source": "src/server/http/api.ts:1374"
+    },
+    {
+      "key": "POST /api/logout/**",
+      "method": "POST",
+      "path": "/api/logout",
+      "open": true,
+      "source": "src/server/http/api.ts:478"
+    },
+    {
+      "key": "GET /api/me/**",
+      "method": "GET",
+      "path": "/api/me",
+      "open": true,
+      "source": "src/server/http/api.ts:414"
+    },
+    {
+      "key": "POST /api/me",
+      "method": "POST",
+      "path": "/api/me",
+      "open": false,
+      "source": "src/server/http/api.ts:418"
+    },
+    {
+      "key": "DELETE /api/me/avatar/**",
+      "method": "DELETE",
+      "path": "/api/me/avatar",
+      "open": true,
+      "source": "src/server/http/api.ts:440"
+    },
+    {
+      "key": "POST /api/me/avatar/**",
+      "method": "POST",
+      "path": "/api/me/avatar",
+      "open": true,
+      "source": "src/server/http/api.ts:434"
+    },
+    {
+      "key": "POST /api/model-auto-compact",
+      "method": "POST",
+      "path": "/api/model-auto-compact",
+      "open": false,
+      "source": "src/server/http/api.ts:1202"
+    },
+    {
+      "key": "POST /api/models/refresh",
+      "method": "POST",
+      "path": "/api/models/refresh",
+      "open": false,
+      "source": "src/server/http/api.ts:1273"
+    },
+    {
+      "key": "POST /api/peeks/**",
+      "method": "POST",
+      "path": "/api/peeks",
+      "open": true,
+      "source": "src/server/http/api.ts:510"
+    },
+    {
+      "key": "GET /api/pi-sessions",
+      "method": "GET",
+      "path": "/api/pi-sessions",
+      "open": false,
+      "source": "src/server/http/api.ts:909"
+    },
+    {
+      "key": "POST /api/pi-sessions/continue/**",
+      "method": "POST",
+      "path": "/api/pi-sessions/continue",
+      "open": true,
+      "source": "src/server/http/api.ts:925"
+    },
+    {
+      "key": "GET /api/pi-sessions/preview/**",
+      "method": "GET",
+      "path": "/api/pi-sessions/preview",
+      "open": true,
+      "source": "src/server/http/api.ts:917"
+    },
+    {
+      "key": "POST /api/pip",
+      "method": "POST",
+      "path": "/api/pip",
+      "open": false,
+      "source": "src/server/http/api.ts:598"
+    },
+    {
+      "key": "POST /api/pip/ask",
+      "method": "POST",
+      "path": "/api/pip/ask",
+      "open": false,
+      "source": "src/server/http/api.ts:618"
+    },
+    {
+      "key": "GET /api/pip/turns/:param",
+      "method": "GET",
+      "path": "/api/pip/turns/:param",
+      "open": false,
+      "source": "src/server/http/api.ts:629"
+    },
+    {
+      "key": "GET /api/pocket/info",
+      "method": "GET",
+      "path": "/api/pocket/info",
+      "open": false,
+      "source": "src/server/http.ts:75"
+    },
+    {
+      "key": "GET /api/poll/**",
+      "method": "GET",
+      "path": "/api/poll",
+      "open": true,
+      "source": "src/server/http/api.ts:410"
+    },
+    {
+      "key": "GET /api/providers",
+      "method": "GET",
+      "path": "/api/providers",
+      "open": false,
+      "source": "src/server/http/api.ts:1317"
+    },
+    {
+      "key": "POST /api/providers/:param/login/**",
+      "method": "POST",
+      "path": "/api/providers/:param/login",
+      "open": true,
+      "source": "src/server/http/api.ts:1325"
+    },
+    {
+      "key": "POST /api/providers/:param/logout/**",
+      "method": "POST",
+      "path": "/api/providers/:param/logout",
+      "open": true,
+      "source": "src/server/http/api.ts:1343"
+    },
+    {
+      "key": "GET /api/push",
+      "method": "GET",
+      "path": "/api/push",
+      "open": false,
+      "source": "src/server/http/push-routes.ts:19"
+    },
+    {
+      "key": "GET /api/push/device/**",
+      "method": "GET",
+      "path": "/api/push/device",
+      "open": true,
+      "source": "src/server/http/push-routes.ts:23"
+    },
+    {
+      "key": "POST /api/push/prefs/**",
+      "method": "POST",
+      "path": "/api/push/prefs",
+      "open": true,
+      "source": "src/server/http/push-routes.ts:85"
+    },
+    {
+      "key": "POST /api/push/subscribe/**",
+      "method": "POST",
+      "path": "/api/push/subscribe",
+      "open": true,
+      "source": "src/server/http/push-routes.ts:39"
+    },
+    {
+      "key": "POST /api/push/test/**",
+      "method": "POST",
+      "path": "/api/push/test",
+      "open": true,
+      "source": "src/server/http/push-routes.ts:99"
+    },
+    {
+      "key": "POST /api/push/unsubscribe/**",
+      "method": "POST",
+      "path": "/api/push/unsubscribe",
+      "open": true,
+      "source": "src/server/http/push-routes.ts:77"
+    },
+    {
+      "key": "POST /api/repo-watches/:param/anyone/**",
+      "method": "POST",
+      "path": "/api/repo-watches/:param/anyone",
+      "open": true,
+      "source": "src/server/http/api.ts:686"
+    },
+    {
+      "key": "POST /api/repo-watches/:param/remove/**",
+      "method": "POST",
+      "path": "/api/repo-watches/:param/remove",
+      "open": true,
+      "source": "src/server/http/api.ts:673"
+    },
+    {
+      "key": "POST /api/restart/**",
+      "method": "POST",
+      "path": "/api/restart",
+      "open": true,
+      "source": "src/server/http/api.ts:1444"
+    },
+    {
+      "key": "GET /api/running/**",
+      "method": "GET",
+      "path": "/api/running",
+      "open": true,
+      "source": "src/server/http/api.ts:853"
+    },
+    {
+      "key": "GET /api/running/board/**",
+      "method": "GET",
+      "path": "/api/running/board",
+      "open": true,
+      "source": "src/server/http/api.ts:849"
+    },
+    {
+      "key": "POST /api/seen/**",
+      "method": "POST",
+      "path": "/api/seen",
+      "open": true,
+      "source": "src/server/http/api.ts:535"
+    },
+    {
+      "key": "GET /api/sessions",
+      "method": "GET",
+      "path": "/api/sessions",
+      "open": false,
+      "source": "src/server/http/api.ts:900"
+    },
+    {
+      "key": "POST /api/sessions",
+      "method": "POST",
+      "path": "/api/sessions",
+      "open": false,
+      "source": "src/server/http/api.ts:951"
+    },
+    {
+      "key": "POST /api/sessions/:param/**",
+      "method": "POST",
+      "path": "/api/sessions/:param",
+      "open": true,
+      "source": "src/server/http/api.ts:959"
+    },
+    {
+      "key": "POST /api/settings/**",
+      "method": "POST",
+      "path": "/api/settings",
+      "open": true,
+      "source": "src/server/http/api.ts:1099"
+    },
+    {
+      "key": "POST /api/sign-in-link",
+      "method": "POST",
+      "path": "/api/sign-in-link",
+      "open": false,
+      "source": "src/server/http/api.ts:1435"
+    },
+    {
+      "key": "GET /api/spend/**",
+      "method": "GET",
+      "path": "/api/spend",
+      "open": true,
+      "source": "src/server/http/api.ts:876"
+    },
+    {
+      "key": "POST /api/spend/**",
+      "method": "POST",
+      "path": "/api/spend",
+      "open": true,
+      "source": "src/server/http/api.ts:880"
+    },
+    {
+      "key": "POST /api/subagent-models",
+      "method": "POST",
+      "path": "/api/subagent-models",
+      "open": false,
+      "source": "src/server/http/api.ts:1193"
+    },
+    {
+      "key": "GET /api/subagents/**",
+      "method": "GET",
+      "path": "/api/subagents",
+      "open": true,
+      "source": "src/server/http/api.ts:592"
+    },
+    {
+      "key": "POST /api/subagents/**",
+      "method": "POST",
+      "path": "/api/subagents",
+      "open": true,
+      "source": "src/server/http/api.ts:726"
+    },
+    {
+      "key": "POST /api/switch/**",
+      "method": "POST",
+      "path": "/api/switch",
+      "open": true,
+      "source": "src/server/http/api.ts:562"
+    },
+    {
+      "key": "GET /api/theme",
+      "method": "GET",
+      "path": "/api/theme",
+      "open": false,
+      "source": "src/server/http/api.ts:751"
+    },
+    {
+      "key": "GET /api/theme/wallpaper/**",
+      "method": "GET",
+      "path": "/api/theme/wallpaper",
+      "open": true,
+      "source": "src/server/http/api.ts:835"
+    },
+    {
+      "key": "GET /api/themes",
+      "method": "GET",
+      "path": "/api/themes",
+      "open": false,
+      "source": "src/server/http/api.ts:779"
+    },
+    {
+      "key": "DELETE /api/themes/:param",
+      "method": "DELETE",
+      "path": "/api/themes/:param",
+      "open": false,
+      "source": "src/server/http/api.ts:823"
+    },
+    {
+      "key": "GET /api/themes/:param/edit/**",
+      "method": "GET",
+      "path": "/api/themes/:param/edit",
+      "open": true,
+      "source": "src/server/http/api.ts:817"
+    },
+    {
+      "key": "PUT /api/themes/:param/fonts/**",
+      "method": "PUT",
+      "path": "/api/themes/:param/fonts",
+      "open": true,
+      "source": "src/server/http/api.ts:807"
+    },
+    {
+      "key": "PUT /api/themes/default/**",
+      "method": "PUT",
+      "path": "/api/themes/default",
+      "open": true,
+      "source": "src/server/http/api.ts:783"
+    },
+    {
+      "key": "POST /api/themes/duplicate/**",
+      "method": "POST",
+      "path": "/api/themes/duplicate",
+      "open": true,
+      "source": "src/server/http/api.ts:792"
+    },
+    {
+      "key": "GET /api/usage",
+      "method": "GET",
+      "path": "/api/usage",
+      "open": false,
+      "source": "src/server/http/api.ts:858"
+    },
+    {
+      "key": "POST /api/usage/refresh/**",
+      "method": "POST",
+      "path": "/api/usage/refresh",
+      "open": true,
+      "source": "src/server/http/api.ts:864"
+    },
+    {
+      "key": "GET /api/users",
+      "method": "GET",
+      "path": "/api/users",
+      "open": false,
+      "source": "src/server/http/api.ts:485"
+    },
+    {
+      "key": "POST /api/users/:param",
+      "method": "POST",
+      "path": "/api/users/:param",
+      "open": false,
+      "source": "src/server/http/api.ts:495"
+    },
+    {
+      "key": "POST /api/users/:param/remove/**",
+      "method": "POST",
+      "path": "/api/users/:param/remove",
+      "open": true,
+      "source": "src/server/http/api.ts:489"
+    },
+    {
+      "key": "POST /api/visibility/**",
+      "method": "POST",
+      "path": "/api/visibility",
+      "open": true,
+      "source": "src/server/http/api.ts:501"
+    },
+    {
+      "key": "GET /api/worktree-preview",
+      "method": "GET",
+      "path": "/api/worktree-preview",
+      "open": false,
+      "source": "src/server/http/api.ts:935"
+    },
+    {
+      "key": "GET /api/x/antigravity/agents",
+      "method": "GET",
+      "path": "/api/x/antigravity/agents",
+      "open": false,
+      "source": "src/server/extensions/antigravity.ts:1818"
+    },
+    {
+      "key": "GET /api/x/antigravity/models",
+      "method": "GET",
+      "path": "/api/x/antigravity/models",
+      "open": false,
+      "source": "src/server/extensions/antigravity.ts:1818"
+    },
+    {
+      "key": "GET /api/x/antigravity/runs/:session",
+      "method": "GET",
+      "path": "/api/x/antigravity/runs/:session",
+      "open": false,
+      "source": "src/server/extensions/antigravity.ts:2110"
+    },
+    {
+      "key": "GET /api/x/antigravity/runs/:session/:id/diff",
+      "method": "GET",
+      "path": "/api/x/antigravity/runs/:session/:id/diff",
+      "open": false,
+      "source": "src/server/extensions/antigravity.ts:2461"
+    },
+    {
+      "key": "POST /api/x/antigravity/runs/:session/:id/steer",
+      "method": "POST",
+      "path": "/api/x/antigravity/runs/:session/:id/steer",
+      "open": false,
+      "source": "src/server/extensions/antigravity.ts:2397"
+    },
+    {
+      "key": "GET /api/x/antigravity/runs/:session/:id/steps",
+      "method": "GET",
+      "path": "/api/x/antigravity/runs/:session/:id/steps",
+      "open": false,
+      "source": "src/server/extensions/antigravity.ts:2316"
+    },
+    {
+      "key": "POST /api/x/antigravity/runs/:session/:id/stop",
+      "method": "POST",
+      "path": "/api/x/antigravity/runs/:session/:id/stop",
+      "open": false,
+      "source": "src/server/extensions/antigravity.ts:2137"
+    },
+    {
+      "key": "GET /api/x/ask-someone/questions/:source",
+      "method": "GET",
+      "path": "/api/x/ask-someone/questions/:source",
+      "open": false,
+      "source": "src/server/extensions/ask-someone.ts:239"
+    },
+    {
+      "key": "DELETE /api/x/ask-someone/questions/:source/:id",
+      "method": "DELETE",
+      "path": "/api/x/ask-someone/questions/:source/:id",
+      "open": false,
+      "source": "src/server/extensions/ask-someone.ts:375"
+    },
+    {
+      "key": "PUT /api/x/ask-someone/questions/:source/:id",
+      "method": "PUT",
+      "path": "/api/x/ask-someone/questions/:source/:id",
+      "open": false,
+      "source": "src/server/extensions/ask-someone.ts:251"
+    },
+    {
+      "key": "DELETE /api/x/ask-someone/questions/:source/:id/link",
+      "method": "DELETE",
+      "path": "/api/x/ask-someone/questions/:source/:id/link",
+      "open": false,
+      "source": "src/server/extensions/ask-someone.ts:342"
+    },
+    {
+      "key": "POST /api/x/ask-someone/questions/:source/:id/link",
+      "method": "POST",
+      "path": "/api/x/ask-someone/questions/:source/:id/link",
+      "open": false,
+      "source": "src/server/extensions/ask-someone.ts:284"
+    },
+    {
+      "key": "POST /api/x/ask-someone/questions/:source/:id/used",
+      "method": "POST",
+      "path": "/api/x/ask-someone/questions/:source/:id/used",
+      "open": false,
+      "source": "src/server/extensions/ask-someone.ts:400"
+    },
+    {
+      "key": "GET /api/x/classifier-hub/activity",
+      "method": "GET",
+      "path": "/api/x/classifier-hub/activity",
+      "open": false,
+      "source": "src/server/extensions/classifier-hub.ts:14"
+    },
+    {
+      "key": "GET /api/x/design/c/:conversation/artifacts",
+      "method": "GET",
+      "path": "/api/x/design/c/:conversation/artifacts",
+      "open": false,
+      "source": "src/server/extensions/design.ts:259"
+    },
+    {
+      "key": "GET /api/x/design/c/:conversation/designs/:artifact",
+      "method": "GET",
+      "path": "/api/x/design/c/:conversation/designs/:artifact",
+      "open": false,
+      "source": "src/server/extensions/design.ts:267"
+    },
+    {
+      "key": "POST /api/x/design/c/:conversation/designs/:artifact/accepted",
+      "method": "POST",
+      "path": "/api/x/design/c/:conversation/designs/:artifact/accepted",
+      "open": false,
+      "source": "src/server/extensions/design.ts:424"
+    },
+    {
+      "key": "DELETE /api/x/design/c/:conversation/designs/:artifact/accepted/:finding",
+      "method": "DELETE",
+      "path": "/api/x/design/c/:conversation/designs/:artifact/accepted/:finding",
+      "open": false,
+      "source": "src/server/extensions/design.ts:469"
+    },
+    {
+      "key": "POST /api/x/design/c/:conversation/designs/:artifact/comments",
+      "method": "POST",
+      "path": "/api/x/design/c/:conversation/designs/:artifact/comments",
+      "open": false,
+      "source": "src/server/extensions/design.ts:289"
+    },
+    {
+      "key": "DELETE /api/x/design/c/:conversation/designs/:artifact/comments/:comment",
+      "method": "DELETE",
+      "path": "/api/x/design/c/:conversation/designs/:artifact/comments/:comment",
+      "open": false,
+      "source": "src/server/extensions/design.ts:394"
+    },
+    {
+      "key": "POST /api/x/design/c/:conversation/designs/:artifact/comments/:comment",
+      "method": "POST",
+      "path": "/api/x/design/c/:conversation/designs/:artifact/comments/:comment",
+      "open": false,
+      "source": "src/server/extensions/design.ts:342"
+    },
+    {
+      "key": "POST /api/x/design/c/:conversation/designs/:artifact/resolve",
+      "method": "POST",
+      "path": "/api/x/design/c/:conversation/designs/:artifact/resolve",
+      "open": false,
+      "source": "src/server/extensions/design.ts:495"
+    },
+    {
+      "key": "POST /api/x/design/c/:conversation/designs/:artifact/restore",
+      "method": "POST",
+      "path": "/api/x/design/c/:conversation/designs/:artifact/restore",
+      "open": false,
+      "source": "src/server/extensions/design.ts:585"
+    },
+    {
+      "key": "POST /api/x/design/c/:conversation/designs/:artifact/tweaks",
+      "method": "POST",
+      "path": "/api/x/design/c/:conversation/designs/:artifact/tweaks",
+      "open": false,
+      "source": "src/server/extensions/design.ts:533"
+    },
+    {
+      "key": "POST /api/x/design/c/:conversation/export",
+      "method": "POST",
+      "path": "/api/x/design/c/:conversation/export",
+      "open": false,
+      "source": "src/server/design/index.ts:521"
+    },
+    {
+      "key": "GET /api/x/design/c/:conversation/system",
+      "method": "GET",
+      "path": "/api/x/design/c/:conversation/system",
+      "open": false,
+      "source": "src/server/extensions/design/system-routes.ts:633"
+    },
+    {
+      "key": "POST /api/x/design/c/:conversation/system",
+      "method": "POST",
+      "path": "/api/x/design/c/:conversation/system",
+      "open": false,
+      "source": "src/server/extensions/design/system-routes.ts:653"
+    },
+    {
+      "key": "POST /api/x/design/c/:conversation/system/check",
+      "method": "POST",
+      "path": "/api/x/design/c/:conversation/system/check",
+      "open": false,
+      "source": "src/server/extensions/design/system-routes.ts:757"
+    },
+    {
+      "key": "POST /api/x/design/c/:conversation/system/docs",
+      "method": "POST",
+      "path": "/api/x/design/c/:conversation/system/docs",
+      "open": false,
+      "source": "src/server/extensions/design/system-routes.ts:891"
+    },
+    {
+      "key": "POST /api/x/design/c/:conversation/system/export",
+      "method": "POST",
+      "path": "/api/x/design/c/:conversation/system/export",
+      "open": false,
+      "source": "src/server/extensions/design/system-routes.ts:975"
+    },
+    {
+      "key": "POST /api/x/design/c/:conversation/system/fix",
+      "method": "POST",
+      "path": "/api/x/design/c/:conversation/system/fix",
+      "open": false,
+      "source": "src/server/extensions/design/system-routes.ts:786"
+    },
+    {
+      "key": "GET /api/x/gallery/index",
+      "method": "GET",
+      "path": "/api/x/gallery/index",
+      "open": false,
+      "source": "src/server/extensions/gallery.ts:30"
+    },
+    {
+      "key": "POST /api/x/gallery/install/:name",
+      "method": "POST",
+      "path": "/api/x/gallery/install/:name",
+      "open": false,
+      "source": "src/server/extensions/gallery.ts:91"
+    },
+    {
+      "key": "GET /api/x/gallery/installed",
+      "method": "GET",
+      "path": "/api/x/gallery/installed",
+      "open": false,
+      "source": "src/server/extensions/gallery.ts:67"
+    },
+    {
+      "key": "GET /api/x/gallery/reach",
+      "method": "GET",
+      "path": "/api/x/gallery/reach",
+      "open": false,
+      "source": "src/server/extensions/gallery.ts:72"
+    },
+    {
+      "key": "GET /api/x/gallery/review/:name",
+      "method": "GET",
+      "path": "/api/x/gallery/review/:name",
+      "open": false,
+      "source": "src/server/extensions/gallery.ts:113"
+    },
+    {
+      "key": "GET /api/x/gallery/settings",
+      "method": "GET",
+      "path": "/api/x/gallery/settings",
+      "open": false,
+      "source": "src/server/extensions/gallery.ts:144"
+    },
+    {
+      "key": "POST /api/x/gallery/settings",
+      "method": "POST",
+      "path": "/api/x/gallery/settings",
+      "open": false,
+      "source": "src/server/extensions/gallery.ts:149"
+    },
+    {
+      "key": "GET /api/x/gallery/share-theme/:id",
+      "method": "GET",
+      "path": "/api/x/gallery/share-theme/:id",
+      "open": false,
+      "source": "src/server/extensions/gallery.ts:131"
+    },
+    {
+      "key": "GET /api/x/gallery/share/:file",
+      "method": "GET",
+      "path": "/api/x/gallery/share/:file",
+      "open": false,
+      "source": "src/server/extensions/gallery.ts:118"
+    },
+    {
+      "key": "GET /api/x/gallery/source/:name",
+      "method": "GET",
+      "path": "/api/x/gallery/source/:name",
+      "open": false,
+      "source": "src/server/extensions/gallery.ts:86"
+    },
+    {
+      "key": "POST /api/x/gallery/uninstall/:name",
+      "method": "POST",
+      "path": "/api/x/gallery/uninstall/:name",
+      "open": false,
+      "source": "src/server/extensions/gallery.ts:108"
+    },
+    {
+      "key": "GET /api/x/gallery/update/:name",
+      "method": "GET",
+      "path": "/api/x/gallery/update/:name",
+      "open": false,
+      "source": "src/server/extensions/gallery.ts:96"
+    },
+    {
+      "key": "POST /api/x/gallery/update/:name",
+      "method": "POST",
+      "path": "/api/x/gallery/update/:name",
+      "open": false,
+      "source": "src/server/extensions/gallery.ts:101"
+    },
+    {
+      "key": "GET /api/x/gondolin/sandboxes",
+      "method": "GET",
+      "path": "/api/x/gondolin/sandboxes",
+      "open": false,
+      "source": "src/server/extensions/gondolin.ts:369"
+    },
+    {
+      "key": "POST /api/x/gondolin/sandboxes",
+      "method": "POST",
+      "path": "/api/x/gondolin/sandboxes",
+      "open": false,
+      "source": "src/server/extensions/gondolin.ts:373"
+    },
+    {
+      "key": "DELETE /api/x/gondolin/sandboxes/:id",
+      "method": "DELETE",
+      "path": "/api/x/gondolin/sandboxes/:id",
+      "open": false,
+      "source": "src/server/extensions/gondolin.ts:498"
+    },
+    {
+      "key": "POST /api/x/gondolin/sandboxes/:id/apply",
+      "method": "POST",
+      "path": "/api/x/gondolin/sandboxes/:id/apply",
+      "open": false,
+      "source": "src/server/extensions/gondolin.ts:554"
+    },
+    {
+      "key": "GET /api/x/gondolin/sandboxes/:id/diff",
+      "method": "GET",
+      "path": "/api/x/gondolin/sandboxes/:id/diff",
+      "open": false,
+      "source": "src/server/extensions/gondolin.ts:528"
+    },
+    {
+      "key": "POST /api/x/gondolin/sandboxes/:id/reset",
+      "method": "POST",
+      "path": "/api/x/gondolin/sandboxes/:id/reset",
+      "open": false,
+      "source": "src/server/extensions/gondolin.ts:481"
+    },
+    {
+      "key": "POST /api/x/gondolin/sandboxes/:id/stop",
+      "method": "POST",
+      "path": "/api/x/gondolin/sandboxes/:id/stop",
+      "open": false,
+      "source": "src/server/extensions/gondolin.ts:457"
+    },
+    {
+      "key": "POST /api/x/gondolin/setup",
+      "method": "POST",
+      "path": "/api/x/gondolin/setup",
+      "open": false,
+      "source": "src/server/extensions/gondolin.ts:312"
+    },
+    {
+      "key": "GET /api/x/gondolin/status",
+      "method": "GET",
+      "path": "/api/x/gondolin/status",
+      "open": false,
+      "source": "src/server/extensions/gondolin.ts:200"
+    },
+    {
+      "key": "POST /api/x/hush/listen",
+      "method": "POST",
+      "path": "/api/x/hush/listen",
+      "open": false,
+      "source": "src/server/extensions/hush.ts:484"
+    },
+    {
+      "key": "DELETE /api/x/hush/setup",
+      "method": "DELETE",
+      "path": "/api/x/hush/setup",
+      "open": false,
+      "source": "src/server/extensions/hush.ts:470"
+    },
+    {
+      "key": "POST /api/x/hush/setup",
+      "method": "POST",
+      "path": "/api/x/hush/setup",
+      "open": false,
+      "source": "src/server/extensions/hush.ts:460"
+    },
+    {
+      "key": "GET /api/x/hush/status",
+      "method": "GET",
+      "path": "/api/x/hush/status",
+      "open": false,
+      "source": "src/server/extensions/hush.ts:458"
+    },
+    {
+      "key": "POST /api/x/pippen-voice/prepare",
+      "method": "POST",
+      "path": "/api/x/pippen-voice/prepare",
+      "open": false,
+      "source": "src/server/extensions/pippen-voice.ts:1000"
+    },
+    {
+      "key": "DELETE /api/x/pippen-voice/setup",
+      "method": "DELETE",
+      "path": "/api/x/pippen-voice/setup",
+      "open": false,
+      "source": "src/server/extensions/pippen-voice.ts:987"
+    },
+    {
+      "key": "POST /api/x/pippen-voice/setup",
+      "method": "POST",
+      "path": "/api/x/pippen-voice/setup",
+      "open": false,
+      "source": "src/server/extensions/pippen-voice.ts:977"
+    },
+    {
+      "key": "POST /api/x/pippen-voice/speak",
+      "method": "POST",
+      "path": "/api/x/pippen-voice/speak",
+      "open": false,
+      "source": "src/server/extensions/pippen-voice.ts:1027"
+    },
+    {
+      "key": "GET /api/x/pippen-voice/status",
+      "method": "GET",
+      "path": "/api/x/pippen-voice/status",
+      "open": false,
+      "source": "src/server/extensions/pippen-voice.ts:975"
+    },
+    {
+      "key": "GET /api/x/pocket-relay/connectors",
+      "method": "GET",
+      "path": "/api/x/pocket-relay/connectors",
+      "open": false,
+      "source": "src/server/extensions/pocket-relay.ts:388"
+    },
+    {
+      "key": "POST /api/x/pocket-relay/connectors",
+      "method": "POST",
+      "path": "/api/x/pocket-relay/connectors",
+      "open": false,
+      "source": "src/server/extensions/pocket-relay.ts:400"
+    },
+    {
+      "key": "DELETE /api/x/pocket-relay/connectors/:id",
+      "method": "DELETE",
+      "path": "/api/x/pocket-relay/connectors/:id",
+      "open": false,
+      "source": "src/server/extensions/pocket-relay.ts:429"
+    },
+    {
+      "key": "PUT /api/x/pocket-relay/connectors/:id",
+      "method": "PUT",
+      "path": "/api/x/pocket-relay/connectors/:id",
+      "open": false,
+      "source": "src/server/extensions/pocket-relay.ts:412"
+    },
+    {
+      "key": "GET /api/x/relay-triage/status",
+      "method": "GET",
+      "path": "/api/x/relay-triage/status",
+      "open": false,
+      "source": "src/server/extensions/relay-triage.ts:356"
+    },
+    {
+      "key": "GET /api/x/session-cleanup/auto-cleanup",
+      "method": "GET",
+      "path": "/api/x/session-cleanup/auto-cleanup",
+      "open": false,
+      "source": "src/server/extensions/session-cleanup.ts:87"
+    },
+    {
+      "key": "POST /api/x/session-cleanup/auto-cleanup-config",
+      "method": "POST",
+      "path": "/api/x/session-cleanup/auto-cleanup-config",
+      "open": false,
+      "source": "src/server/extensions/session-cleanup.ts:111"
+    },
+    {
+      "key": "POST /api/x/session-cleanup/auto-cleanup-preview",
+      "method": "POST",
+      "path": "/api/x/session-cleanup/auto-cleanup-preview",
+      "open": false,
+      "source": "src/server/extensions/session-cleanup.ts:97"
+    },
+    {
+      "key": "POST /api/x/session-cleanup/cancel-purge",
+      "method": "POST",
+      "path": "/api/x/session-cleanup/cancel-purge",
+      "open": false,
+      "source": "src/server/extensions/session-cleanup.ts:150"
+    },
+    {
+      "key": "POST /api/x/session-cleanup/clean-up",
+      "method": "POST",
+      "path": "/api/x/session-cleanup/clean-up",
+      "open": false,
+      "source": "src/server/extensions/session-cleanup.ts:124"
+    },
+    {
+      "key": "GET /api/x/session-cleanup/job",
+      "method": "GET",
+      "path": "/api/x/session-cleanup/job",
+      "open": false,
+      "source": "src/server/extensions/session-cleanup.ts:60"
+    },
+    {
+      "key": "POST /api/x/session-cleanup/plan",
+      "method": "POST",
+      "path": "/api/x/session-cleanup/plan",
+      "open": false,
+      "source": "src/server/extensions/session-cleanup.ts:64"
+    },
+    {
+      "key": "POST /api/x/session-cleanup/remove",
+      "method": "POST",
+      "path": "/api/x/session-cleanup/remove",
+      "open": false,
+      "source": "src/server/extensions/session-cleanup.ts:128"
+    },
+    {
+      "key": "POST /api/x/session-cleanup/schedule-purge",
+      "method": "POST",
+      "path": "/api/x/session-cleanup/schedule-purge",
+      "open": false,
+      "source": "src/server/extensions/session-cleanup.ts:140"
+    },
+    {
+      "key": "POST /api/x/session-cleanup/worktree-inventory",
+      "method": "POST",
+      "path": "/api/x/session-cleanup/worktree-inventory",
+      "open": false,
+      "source": "src/server/extensions/session-cleanup.ts:77"
+    },
+    {
+      "key": "GET /api/x/session-tags/tags",
+      "method": "GET",
+      "path": "/api/x/session-tags/tags",
+      "open": false,
+      "source": "src/server/extensions/session-tags.ts:75"
+    },
+    {
+      "key": "POST /api/x/session-tags/tags",
+      "method": "POST",
+      "path": "/api/x/session-tags/tags",
+      "open": false,
+      "source": "src/server/extensions/session-tags.ts:92"
+    },
+    {
+      "key": "POST /api/x/updates/apply",
+      "method": "POST",
+      "path": "/api/x/updates/apply",
+      "open": false,
+      "source": "src/server/extensions/updates.ts:107"
+    },
+    {
+      "key": "POST /api/x/updates/check",
+      "method": "POST",
+      "path": "/api/x/updates/check",
+      "open": false,
+      "source": "src/server/extensions/updates.ts:102"
+    },
+    {
+      "key": "GET /api/x/updates/status",
+      "method": "GET",
+      "path": "/api/x/updates/status",
+      "open": false,
+      "source": "src/server/extensions/updates.ts:42"
+    },
+    {
+      "key": "ANY /app-icon.png",
+      "method": "ANY",
+      "path": "/app-icon.png",
+      "open": false,
+      "source": "src/server/http.ts:142"
+    },
+    {
+      "key": "GET /apple-touch-icon.png",
+      "method": "GET",
+      "path": "/apple-touch-icon.png",
+      "open": false,
+      "source": "src/server/http.ts:147"
+    },
+    {
+      "key": "HEAD /apple-touch-icon.png",
+      "method": "HEAD",
+      "path": "/apple-touch-icon.png",
+      "open": false,
+      "source": "src/server/http.ts:147"
+    },
+    {
+      "key": "ANY /hook/:param/**",
+      "method": "ANY",
+      "path": "/hook/:param",
+      "open": true,
+      "source": "src/server/http.ts:84"
+    },
+    {
+      "key": "ANY /join/:param/**",
+      "method": "ANY",
+      "path": "/join/:param",
+      "open": true,
+      "source": "src/server/http.ts:196"
+    },
+    {
+      "key": "ANY /l/**",
+      "method": "ANY",
+      "path": "/l",
+      "open": true,
+      "source": "src/server/http.ts:106"
+    },
+    {
+      "key": "GET /login/**",
+      "method": "GET",
+      "path": "/login",
+      "open": true,
+      "source": "src/server/http.ts:192"
+    },
+    {
+      "key": "POST /login/**",
+      "method": "POST",
+      "path": "/login",
+      "open": true,
+      "source": "src/server/http.ts:192"
+    },
+    {
+      "key": "GET /manifest.webmanifest",
+      "method": "GET",
+      "path": "/manifest.webmanifest",
+      "open": false,
+      "source": "src/server/http.ts:157"
+    },
+    {
+      "key": "ANY /pub/**",
+      "method": "ANY",
+      "path": "/pub",
+      "open": true,
+      "source": "src/server/http.ts:90"
+    },
+    {
+      "key": "ANY /s/**",
+      "method": "ANY",
+      "path": "/s",
+      "open": true,
+      "source": "src/server/http.ts:208"
+    },
+    {
+      "key": "POST /share/**",
+      "method": "POST",
+      "path": "/share",
+      "open": true,
+      "source": "src/server/http.ts:202"
+    },
+    {
+      "key": "ANY /themes/**",
+      "method": "ANY",
+      "path": "/themes",
+      "open": true,
+      "source": "src/server/http.ts:128"
+    },
+    {
+      "key": "ANY /vendor/:param/**",
+      "method": "ANY",
+      "path": "/vendor/:param",
+      "open": true,
+      "source": "src/server/http.ts:132"
+    },
+    {
+      "key": "ANY /vendor/fonts/:param",
+      "method": "ANY",
+      "path": "/vendor/fonts/:param",
+      "open": false,
+      "source": "src/server/http.ts:183"
+    },
+    {
+      "key": "ANY /vendor/katex.css",
+      "method": "ANY",
+      "path": "/vendor/katex.css",
+      "open": false,
+      "source": "src/server/http.ts:178"
+    },
+    {
+      "key": "ANY /x/:param/**",
+      "method": "ANY",
+      "path": "/x/:param",
+      "open": true,
+      "source": "src/server/http.ts:123"
+    }
+  ]
+}
