@@ -287,3 +287,549 @@ impl PocketClient {
             .await
     }
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApplyUpdatesWithBusyBody {
+    confirm_warning: bool,
+    allow_busy: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoCleanupPreviewBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    idle_days: Option<u32>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoCleanupConfigBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    idle_days: Option<u32>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SchedulePurgeBody {
+    compact: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HushListenBody<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream: Option<&'a str>,
+    pcm: &'a str,
+    end: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PippenSpeakBody<'a> {
+    text: &'a str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    queue: bool,
+}
+
+fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+}
+
+impl PocketClient {
+    /// POST `/api/x/updates/apply` with `allowBusy`: the server updates while sessions work when it is true.
+    pub async fn apply_updates_with(
+        &self,
+        confirm_warning: bool,
+        allow_busy: bool,
+    ) -> Result<UpdatesApplyResponse, ProtocolError> {
+        self.post_json(
+            "/api/x/updates/apply",
+            &ApplyUpdatesWithBusyBody {
+                confirm_warning,
+                allow_busy,
+            },
+        )
+        .await
+    }
+
+    /// POST `/api/x/session-cleanup/worktree-inventory`
+    pub async fn cleanup_worktree_inventory(&self) -> Result<WorktreeInventory, ProtocolError> {
+        let resp: WorktreeInventoryResponse = self
+            .post_json("/api/x/session-cleanup/worktree-inventory", &EmptyBody {})
+            .await?;
+        Ok(resp.inventory)
+    }
+
+    /// GET `/api/x/session-cleanup/auto-cleanup`
+    pub async fn cleanup_auto_status(&self) -> Result<AutoCleanupStatus, ProtocolError> {
+        let resp: AutoCleanupStatusResponse = self
+            .get_json_with_pocket_header("/api/x/session-cleanup/auto-cleanup")
+            .await?;
+        Ok(resp.auto_cleanup)
+    }
+
+    /// POST `/api/x/session-cleanup/auto-cleanup-preview`: `None` uses the configured days.
+    pub async fn cleanup_auto_preview(
+        &self,
+        idle_days: Option<u32>,
+    ) -> Result<AutoCleanupPreview, ProtocolError> {
+        let resp: AutoCleanupPreviewResponse = self
+            .post_json(
+                "/api/x/session-cleanup/auto-cleanup-preview",
+                &AutoCleanupPreviewBody { idle_days },
+            )
+            .await?;
+        Ok(resp.preview)
+    }
+
+    /// POST `/api/x/session-cleanup/auto-cleanup-config`: changes only the parts that are `Some`.
+    pub async fn cleanup_auto_config(
+        &self,
+        enabled: Option<bool>,
+        idle_days: Option<u32>,
+    ) -> Result<AutoCleanupStatus, ProtocolError> {
+        let resp: AutoCleanupStatusResponse = self
+            .post_json(
+                "/api/x/session-cleanup/auto-cleanup-config",
+                &AutoCleanupConfigBody { enabled, idle_days },
+            )
+            .await?;
+        Ok(resp.auto_cleanup)
+    }
+
+    /// POST `/api/x/session-cleanup/schedule-purge`: the purge runs at the next server start.
+    pub async fn cleanup_schedule_purge(
+        &self,
+        compact: bool,
+    ) -> Result<ScheduledPurge, ProtocolError> {
+        let resp: SchedulePurgeResponse = self
+            .post_json(
+                "/api/x/session-cleanup/schedule-purge",
+                &SchedulePurgeBody { compact },
+            )
+            .await?;
+        Ok(resp.scheduled)
+    }
+
+    /// POST `/api/x/session-cleanup/cancel-purge`: true when a scheduled purge was cancelled.
+    pub async fn cleanup_cancel_purge(&self) -> Result<bool, ProtocolError> {
+        let resp: CancelPurgeResponse = self
+            .post_json("/api/x/session-cleanup/cancel-purge", &EmptyBody {})
+            .await?;
+        Ok(resp.cancelled)
+    }
+
+    /// GET `/api/x/antigravity/models` (`?refresh=1` skips the server's cache)
+    pub async fn get_agy_models(&self, refresh: bool) -> Result<AgyModelsResponse, ProtocolError> {
+        let query: &[(&str, &str)] = if refresh { &[("refresh", "1")] } else { &[] };
+        self.get_json_with_query_and_pocket_header("/api/x/antigravity/models", query)
+            .await
+    }
+
+    /// GET `/api/x/antigravity/agents` (`?refresh=1` skips the server's cache)
+    pub async fn get_agy_agents(&self, refresh: bool) -> Result<AgyAgentsResponse, ProtocolError> {
+        let query: &[(&str, &str)] = if refresh { &[("refresh", "1")] } else { &[] };
+        self.get_json_with_query_and_pocket_header("/api/x/antigravity/agents", query)
+            .await
+    }
+
+    /// GET `/api/x/hush/status`
+    pub async fn hush_status(&self) -> Result<HushStatus, ProtocolError> {
+        self.get_json_with_pocket_header("/api/x/hush/status").await
+    }
+
+    /// POST `/api/x/hush/setup`: starts the download of the chosen tier.
+    pub async fn hush_setup(&self) -> Result<HushStatus, ProtocolError> {
+        self.post_json("/api/x/hush/setup", &EmptyBody {}).await
+    }
+
+    /// DELETE `/api/x/hush/setup`: removes the models and the runtime.
+    pub async fn hush_remove(&self) -> Result<HushStatus, ProtocolError> {
+        self.delete_json("/api/x/hush/setup").await
+    }
+
+    /// POST `/api/x/hush/listen`: one piece of a dictation (base64 PCM). `stream` is `None` for the first piece.
+    pub async fn hush_listen(
+        &self,
+        stream: Option<&str>,
+        pcm_base64: &str,
+        end: bool,
+    ) -> Result<HushListenResponse, ProtocolError> {
+        self.post_json(
+            "/api/x/hush/listen",
+            &HushListenBody {
+                stream,
+                pcm: pcm_base64,
+                end,
+            },
+        )
+        .await
+    }
+
+    /// GET `/api/x/pippen-voice/status`
+    pub async fn pippen_voice_status(&self) -> Result<LocalModelStatus, ProtocolError> {
+        self.get_json_with_pocket_header("/api/x/pippen-voice/status")
+            .await
+    }
+
+    /// POST `/api/x/pippen-voice/setup`
+    pub async fn pippen_voice_setup(&self) -> Result<LocalModelStatus, ProtocolError> {
+        self.post_json("/api/x/pippen-voice/setup", &EmptyBody {})
+            .await
+    }
+
+    /// DELETE `/api/x/pippen-voice/setup`
+    pub async fn pippen_voice_remove(&self) -> Result<LocalModelStatus, ProtocolError> {
+        self.delete_json("/api/x/pippen-voice/setup").await
+    }
+
+    /// POST `/api/x/pippen-voice/prepare`: starts the voice engine before the first reply.
+    pub async fn pippen_voice_prepare(&self) -> Result<PippenPrepareResponse, ProtocolError> {
+        self.post_json("/api/x/pippen-voice/prepare", &EmptyBody {})
+            .await
+    }
+
+    /// POST `/api/x/pippen-voice/speak`: the whole PCM audio of `text`. `queue` keeps the person's part that plays.
+    pub async fn pippen_voice_speak(
+        &self,
+        text: &str,
+        queue: bool,
+    ) -> Result<PippenSpeech, ProtocolError> {
+        let url = self.build_url("/api/x/pippen-voice/speak", &[])?;
+        let payload = serde_json::to_string(&PippenSpeakBody { text, queue })?;
+        let resp = self
+            .send_request(Method::POST, url, true, true, Some(payload))
+            .await?;
+        let headers = resp.headers().clone();
+        let pcm = resp.bytes().await?.to_vec();
+        Ok(PippenSpeech {
+            sample_rate: header_text(&headers, "x-sample-rate").and_then(|v| v.parse().ok()),
+            channels: header_text(&headers, "x-channels").and_then(|v| v.parse().ok()),
+            sample_format: header_text(&headers, "x-sample-format"),
+            pcm,
+        })
+    }
+
+    /// GET `/api/x/classifier-hub/activity`
+    pub async fn classifier_activity(&self) -> Result<ClassifierActivity, ProtocolError> {
+        self.get_json_with_pocket_header("/api/x/classifier-hub/activity")
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::test_support::{mock, mock_with};
+    use serde_json::json;
+
+    const MODEL_STATUS: &str = r#"{
+        "state": "ready", "detail": "Set up (v1.2).", "model": "pocket-tts-18m-fp16", "sizeMb": 40,
+        "version": "1.2", "latestVersion": "1.3", "updateAvailable": true
+    }"#;
+
+    #[tokio::test]
+    async fn apply_updates_with_sends_allow_busy() {
+        let (client, handle) = mock(r#"{ "restarting": true, "version": "0.37.0" }"#).await;
+        let resp: UpdatesApplyResponse = client.apply_updates_with(true, true).await.unwrap();
+        handle.await.unwrap().assert_call(
+            "POST",
+            "/api/x/updates/apply",
+            Some(json!({ "confirmWarning": true, "allowBusy": true })),
+        );
+        assert!(resp.restarting);
+        assert_eq!(resp.version, "0.37.0");
+    }
+
+    #[tokio::test]
+    async fn cleanup_worktree_inventory_decodes_summary() {
+        let (client, handle) = mock(
+            r#"{ "inventory": {
+                "scannedAt": 1765000000000.2, "rootPath": "/wt",
+                "folders": [{ "name": "a", "path": "/wt/a", "kind": "orphan",
+                              "ownership": { "status": "unknown" }, "lastActivitySource": "folder-mtime",
+                              "gitState": "clean", "eligibleForRemoval": true, "bytes": 2048 }],
+                "staleRegistrations": [], "branches": [], "repos": [],
+                "summary": { "folderCount": 1, "eligibleCount": 1, "eligibleBytes": 2048 },
+                "limits": { "maxEntries": 200, "timedOut": false },
+                "errors": []
+            } }"#,
+        )
+        .await;
+        let inv = client.cleanup_worktree_inventory().await.unwrap();
+        handle.await.unwrap().assert_call(
+            "POST",
+            "/api/x/session-cleanup/worktree-inventory",
+            Some(json!({})),
+        );
+        assert_eq!(inv.scanned_at, 1_765_000_000_000);
+        assert_eq!(inv.folders[0].kind, "orphan");
+        assert!(inv.folders[0].eligible_for_removal);
+        assert_eq!(inv.summary.eligible_bytes, 2048);
+        assert_eq!(inv.limits.max_entries, 200);
+    }
+
+    #[tokio::test]
+    async fn cleanup_auto_status_gets_auto_cleanup() {
+        let (client, handle) = mock(
+            r#"{ "autoCleanup": { "config": { "enabled": true, "idleDays": 30 }, "running": false,
+                 "lastOutcome": null, "minIdleDays": 7, "maxIdleDays": 365,
+                 "maxRemovalsPerSweep": 20, "maxEvaluationsPerRun": 200 } }"#,
+        )
+        .await;
+        let status = client.cleanup_auto_status().await.unwrap();
+        handle
+            .await
+            .unwrap()
+            .assert_call("GET", "/api/x/session-cleanup/auto-cleanup", None);
+        assert!(status.config.enabled);
+        assert_eq!(status.config.idle_days, 30);
+        assert_eq!(status.min_idle_days, 7);
+        assert!(status.last_outcome.is_none());
+    }
+
+    #[tokio::test]
+    async fn cleanup_auto_preview_sends_idle_days() {
+        let (client, handle) = mock(
+            r#"{ "preview": { "idleDays": 14,
+                 "eligible": [{ "sessionId": 5, "title": "Old", "branch": "pi/old", "path": "/wt/old",
+                                "updatedAt": 1700000000000, "bytes": 100 }],
+                 "skipped": [{ "sessionId": 6, "title": "Busy", "reason": "changes" }],
+                 "skippedTotal": 1, "estimatedBytes": 100, "bytesTruncated": false,
+                 "maxRemovalsPerSweep": 20, "evaluatedCount": 2, "totalCandidates": 2,
+                 "truncated": false, "timedOut": false } }"#,
+        )
+        .await;
+        let preview = client.cleanup_auto_preview(Some(14)).await.unwrap();
+        handle.await.unwrap().assert_call(
+            "POST",
+            "/api/x/session-cleanup/auto-cleanup-preview",
+            Some(json!({ "idleDays": 14 })),
+        );
+        assert_eq!(preview.eligible[0].session_id, 5);
+        assert_eq!(preview.skipped[0].reason, "changes");
+        assert_eq!(preview.estimated_bytes, 100);
+    }
+
+    #[tokio::test]
+    async fn cleanup_auto_config_sends_only_given_parts() {
+        let (client, handle) = mock(
+            r#"{ "autoCleanup": { "config": { "enabled": false, "idleDays": 30 }, "running": false } }"#,
+        )
+        .await;
+        let status = client.cleanup_auto_config(Some(false), None).await.unwrap();
+        handle.await.unwrap().assert_call(
+            "POST",
+            "/api/x/session-cleanup/auto-cleanup-config",
+            Some(json!({ "enabled": false })),
+        );
+        assert!(!status.config.enabled);
+    }
+
+    #[tokio::test]
+    async fn cleanup_schedule_purge_sends_compact() {
+        let (client, handle) = mock(
+            r#"{ "scheduled": { "sessions": 3, "compact": true, "requestedAt": 1765000000000 } }"#,
+        )
+        .await;
+        let scheduled = client.cleanup_schedule_purge(true).await.unwrap();
+        handle.await.unwrap().assert_call(
+            "POST",
+            "/api/x/session-cleanup/schedule-purge",
+            Some(json!({ "compact": true })),
+        );
+        assert_eq!(scheduled.sessions, 3);
+        assert!(scheduled.compact);
+        assert_eq!(scheduled.requested_at, 1_765_000_000_000);
+    }
+
+    #[tokio::test]
+    async fn cleanup_cancel_purge_returns_cancelled() {
+        let (client, handle) = mock(r#"{ "cancelled": true }"#).await;
+        assert!(client.cleanup_cancel_purge().await.unwrap());
+        handle.await.unwrap().assert_call(
+            "POST",
+            "/api/x/session-cleanup/cancel-purge",
+            Some(json!({})),
+        );
+    }
+
+    #[tokio::test]
+    async fn get_agy_models_sends_refresh() {
+        let (client, handle) = mock(
+            r#"{ "binary": "/usr/bin/agy", "fetchedAt": 1765000000000.7, "backgroundEnabled": true,
+                 "models": [{ "id": "gemini-4", "label": "Gemini 4", "family": "gemini", "variant": "high",
+                              "orchestrator": true, "bakedEffort": false }] }"#,
+        )
+        .await;
+        let resp = client.get_agy_models(true).await.unwrap();
+        handle
+            .await
+            .unwrap()
+            .assert_call("GET", "/api/x/antigravity/models?refresh=1", None);
+        assert_eq!(resp.models[0].id, "gemini-4");
+        assert!(resp.models[0].orchestrator);
+        assert_eq!(resp.fetched_at, 1_765_000_000_001);
+        assert!(resp.background_enabled);
+    }
+
+    #[tokio::test]
+    async fn get_agy_agents_decodes_error() {
+        let (client, handle) = mock(
+            r#"{ "agents": [], "binary": "", "fetchedAt": 1765000000000, "backgroundEnabled": false,
+                 "error": "agy is not installed" }"#,
+        )
+        .await;
+        let resp = client.get_agy_agents(false).await.unwrap();
+        handle
+            .await
+            .unwrap()
+            .assert_call("GET", "/api/x/antigravity/agents", None);
+        assert!(resp.agents.is_empty());
+        assert_eq!(resp.error.as_deref(), Some("agy is not installed"));
+    }
+
+    #[tokio::test]
+    async fn hush_status_decodes_tiers() {
+        let (client, handle) = mock(
+            r#"{ "state": "missing", "detail": "Set up downloads…", "model": "hush-base", "sizeMb": 80,
+                 "latestVersion": "2.0", "tier": "base",
+                 "tiers": [{ "id": "base", "label": "Base", "engine": "whisper", "sizeMb": 80, "ramMb": 300,
+                             "installed": false }] }"#,
+        )
+        .await;
+        let status = client.hush_status().await.unwrap();
+        handle
+            .await
+            .unwrap()
+            .assert_call("GET", "/api/x/hush/status", None);
+        assert_eq!(status.model.state, "missing");
+        assert_eq!(status.tier, "base");
+        assert_eq!(status.tiers[0].ram_mb, 300);
+    }
+
+    #[tokio::test]
+    async fn hush_setup_posts() {
+        let (client, handle) =
+            mock(r#"{ "state": "installing", "detail": "Downloading…", "tier": "base" }"#).await;
+        let status = client.hush_setup().await.unwrap();
+        handle
+            .await
+            .unwrap()
+            .assert_call("POST", "/api/x/hush/setup", Some(json!({})));
+        assert_eq!(status.model.state, "installing");
+    }
+
+    #[tokio::test]
+    async fn hush_remove_deletes_setup() {
+        let (client, handle) = mock(r#"{ "state": "missing", "tier": "base" }"#).await;
+        let status = client.hush_remove().await.unwrap();
+        handle
+            .await
+            .unwrap()
+            .assert_call("DELETE", "/api/x/hush/setup", None);
+        assert_eq!(status.model.state, "missing");
+    }
+
+    #[tokio::test]
+    async fn hush_listen_sends_stream_pcm_and_end() {
+        let (client, handle) =
+            mock(r#"{ "stream": "s1", "final": ["hello"], "partial": "wor" }"#).await;
+        let resp = client.hush_listen(Some("s1"), "AAAA", true).await.unwrap();
+        handle.await.unwrap().assert_call(
+            "POST",
+            "/api/x/hush/listen",
+            Some(json!({ "stream": "s1", "pcm": "AAAA", "end": true })),
+        );
+        assert_eq!(resp.stream, "s1");
+        assert_eq!(resp.final_text, vec!["hello".to_string()]);
+        assert_eq!(resp.partial, "wor");
+    }
+
+    #[tokio::test]
+    async fn pippen_voice_status_decodes() {
+        let (client, handle) = mock(MODEL_STATUS).await;
+        let status = client.pippen_voice_status().await.unwrap();
+        handle
+            .await
+            .unwrap()
+            .assert_call("GET", "/api/x/pippen-voice/status", None);
+        assert_eq!(status.version.as_deref(), Some("1.2"));
+        assert!(status.update_available);
+        assert_eq!(status.size_mb, 40);
+    }
+
+    #[tokio::test]
+    async fn pippen_voice_setup_posts() {
+        let (client, handle) = mock(MODEL_STATUS).await;
+        let status = client.pippen_voice_setup().await.unwrap();
+        handle
+            .await
+            .unwrap()
+            .assert_call("POST", "/api/x/pippen-voice/setup", Some(json!({})));
+        assert_eq!(status.state, "ready");
+    }
+
+    #[tokio::test]
+    async fn pippen_voice_remove_deletes_setup() {
+        let (client, handle) = mock(r#"{ "state": "missing", "detail": "" }"#).await;
+        let status = client.pippen_voice_remove().await.unwrap();
+        handle
+            .await
+            .unwrap()
+            .assert_call("DELETE", "/api/x/pippen-voice/setup", None);
+        assert_eq!(status.state, "missing");
+    }
+
+    #[tokio::test]
+    async fn pippen_voice_prepare_decodes_sample_rate() {
+        let (client, handle) = mock(r#"{ "ready": true, "sampleRate": 24000 }"#).await;
+        let resp = client.pippen_voice_prepare().await.unwrap();
+        handle
+            .await
+            .unwrap()
+            .assert_call("POST", "/api/x/pippen-voice/prepare", Some(json!({})));
+        assert!(resp.ready);
+        assert_eq!(resp.sample_rate, 24000);
+    }
+
+    #[tokio::test]
+    async fn pippen_voice_speak_returns_pcm_bytes() {
+        let (client, handle) =
+            mock_with("200 OK", "application/octet-stream", vec![1, 0, 2, 0]).await;
+        let speech = client.pippen_voice_speak("Hello.", true).await.unwrap();
+        handle.await.unwrap().assert_call(
+            "POST",
+            "/api/x/pippen-voice/speak",
+            Some(json!({ "text": "Hello.", "queue": true })),
+        );
+        assert_eq!(speech.pcm, vec![1, 0, 2, 0]);
+        assert_eq!(speech.sample_rate, None);
+    }
+
+    #[tokio::test]
+    async fn classifier_activity_decodes_totals_and_recent() {
+        let (client, handle) = mock(
+            r#"{ "startedAt": 1765000000000, "classifierModel": null,
+                 "totals": [{ "source": "relay-inbound", "answered": 4, "failed": 1, "timedOut": 2 }],
+                 "recent": [{ "source": "relay-inbound", "at": 1765000000100, "elapsedMs": 812,
+                              "status": "answered", "verdicts": ["question"] }] }"#,
+        )
+        .await;
+        let activity = client.classifier_activity().await.unwrap();
+        handle
+            .await
+            .unwrap()
+            .assert_call("GET", "/api/x/classifier-hub/activity", None);
+        assert_eq!(activity.totals[0].timed_out, 2);
+        assert_eq!(activity.recent[0].elapsed_ms, 812);
+        assert_eq!(activity.recent[0].verdicts, vec!["question".to_string()]);
+        assert!(activity.classifier_model.is_none());
+    }
+}

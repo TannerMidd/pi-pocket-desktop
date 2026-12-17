@@ -10,6 +10,8 @@ mod settings;
 mod tools;
 mod extensions;
 mod design;
+mod x_relay;
+mod x_gondolin;
 
 pub use session::*;
 pub use view::*;
@@ -19,6 +21,8 @@ pub use settings::*;
 pub use tools::*;
 pub use extensions::*;
 pub use design::*;
+pub use x_relay::*;
+pub use x_gondolin::*;
 
 pub type ConversationId = u64;
 

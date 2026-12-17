@@ -480,3 +480,635 @@ pub struct CleanupJobResponse {
     #[serde(default)]
     pub job: Option<Value>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeFolderEntry {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    /// `session`, `incomplete-removal`, `pending-creation`, `orphan`, or `ambiguous`.
+    #[serde(default)]
+    pub kind: String,
+    /// Who owns the folder: an object with `status` and fields that depend on it.
+    #[serde(default)]
+    pub ownership: Value,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub repo_path: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_u64_lenient")]
+    pub last_activity_at: Option<u64>,
+    #[serde(default)]
+    pub last_activity_source: String,
+    #[serde(default)]
+    pub bytes: Option<u64>,
+    #[serde(default)]
+    pub bytes_truncated: bool,
+    #[serde(default)]
+    pub git_state: String,
+    #[serde(default)]
+    pub eligible_for_removal: bool,
+    #[serde(default)]
+    pub protected_reason: Option<String>,
+    #[serde(default)]
+    pub git_registered: Option<bool>,
+    #[serde(default)]
+    pub git_locked: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StaleGitWorktreeEntry {
+    #[serde(default)]
+    pub repo_path: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// `prunable`, `unowned`, or `locked-unowned`.
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub detail: String,
+    /// `"unknown"` or an object with `sessionId`.
+    #[serde(default)]
+    pub ownership: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RetainedBranchEntry {
+    #[serde(default)]
+    pub repo_path: String,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub commit: String,
+    #[serde(default, deserialize_with = "de_opt_u64_lenient")]
+    pub last_commit_at: Option<u64>,
+    #[serde(default)]
+    pub checked_out_in: Option<String>,
+    /// `active-worktree`, `retained`, or `unknown`.
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub ownership: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectedRepoSummary {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub common_dir: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeInventoryLimits {
+    #[serde(default)]
+    pub max_entries: u64,
+    #[serde(default)]
+    pub max_repos: u64,
+    #[serde(default)]
+    pub max_branches_per_repo: u64,
+    #[serde(default)]
+    pub max_files_per_entry: u64,
+    #[serde(default)]
+    pub max_total_files: u64,
+    #[serde(default)]
+    pub max_scan_ms: u64,
+    #[serde(default)]
+    pub truncated_entries: bool,
+    #[serde(default)]
+    pub truncated_repos: bool,
+    #[serde(default)]
+    pub truncated_branches: bool,
+    #[serde(default)]
+    pub truncated_sizes: bool,
+    #[serde(default)]
+    pub timed_out: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeInventorySummary {
+    #[serde(default)]
+    pub folder_count: u64,
+    #[serde(default)]
+    pub eligible_count: u64,
+    #[serde(default)]
+    pub eligible_bytes: u64,
+    #[serde(default)]
+    pub eligible_bytes_truncated: bool,
+    #[serde(default)]
+    pub protected_count: u64,
+    #[serde(default)]
+    pub orphan_count: u64,
+    #[serde(default)]
+    pub ambiguous_count: u64,
+    #[serde(default)]
+    pub total_disk_bytes: u64,
+    #[serde(default)]
+    pub total_disk_bytes_truncated: bool,
+    #[serde(default)]
+    pub stale_registration_count: u64,
+    #[serde(default)]
+    pub leftover_branch_count: u64,
+    #[serde(default)]
+    pub live_branch_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeInventory {
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub scanned_at: u64,
+    #[serde(default)]
+    pub root_path: String,
+    #[serde(default)]
+    pub root_error: Option<String>,
+    #[serde(default)]
+    pub roots: Vec<Value>,
+    #[serde(default)]
+    pub folders: Vec<WorktreeFolderEntry>,
+    #[serde(default)]
+    pub stale_registrations: Vec<StaleGitWorktreeEntry>,
+    #[serde(default)]
+    pub branches: Vec<RetainedBranchEntry>,
+    #[serde(default)]
+    pub repos: Vec<InspectedRepoSummary>,
+    #[serde(default)]
+    pub summary: WorktreeInventorySummary,
+    #[serde(default)]
+    pub limits: WorktreeInventoryLimits,
+    #[serde(default)]
+    pub errors: Vec<String>,
+}
+
+/// `POST /api/x/session-cleanup/worktree-inventory`
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeInventoryResponse {
+    #[serde(default)]
+    pub inventory: WorktreeInventory,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoCleanupConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub idle_days: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoCleanupStatus {
+    #[serde(default)]
+    pub config: AutoCleanupConfig,
+    #[serde(default)]
+    pub running: bool,
+    /// The last sweep's outcome (`removed`, `skipped`, `bytesFreed`, …), or `None`.
+    #[serde(default)]
+    pub last_outcome: Option<Value>,
+    #[serde(default)]
+    pub min_idle_days: u32,
+    #[serde(default)]
+    pub max_idle_days: u32,
+    #[serde(default)]
+    pub max_removals_per_sweep: u32,
+    #[serde(default)]
+    pub max_evaluations_per_run: u32,
+}
+
+/// `GET /api/x/session-cleanup/auto-cleanup` and `POST …/auto-cleanup-config`
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoCleanupStatusResponse {
+    #[serde(default)]
+    pub auto_cleanup: AutoCleanupStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoCleanupPreviewItem {
+    #[serde(default)]
+    pub session_id: ConversationId,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub updated_at: u64,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub bytes_truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoCleanupSkippedItem {
+    #[serde(default)]
+    pub session_id: ConversationId,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoCleanupPreview {
+    #[serde(default)]
+    pub idle_days: u32,
+    #[serde(default)]
+    pub eligible: Vec<AutoCleanupPreviewItem>,
+    #[serde(default)]
+    pub skipped: Vec<AutoCleanupSkippedItem>,
+    #[serde(default)]
+    pub skipped_total: u64,
+    #[serde(default)]
+    pub estimated_bytes: u64,
+    #[serde(default)]
+    pub bytes_truncated: bool,
+    #[serde(default)]
+    pub max_removals_per_sweep: u32,
+    #[serde(default)]
+    pub evaluated_count: u64,
+    #[serde(default)]
+    pub total_candidates: u64,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub timed_out: bool,
+}
+
+/// `POST /api/x/session-cleanup/auto-cleanup-preview`
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoCleanupPreviewResponse {
+    #[serde(default)]
+    pub preview: AutoCleanupPreview,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledPurge {
+    #[serde(default)]
+    pub sessions: u64,
+    #[serde(default)]
+    pub compact: bool,
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub requested_at: u64,
+}
+
+/// `POST /api/x/session-cleanup/schedule-purge`
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SchedulePurgeResponse {
+    #[serde(default)]
+    pub scheduled: ScheduledPurge,
+}
+
+/// `POST /api/x/session-cleanup/cancel-purge`
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelPurgeResponse {
+    #[serde(default)]
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyModel {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub family: String,
+    #[serde(default)]
+    pub variant: String,
+    #[serde(default)]
+    pub orchestrator: bool,
+    #[serde(default)]
+    pub baked_effort: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyAgent {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// `GET /api/x/antigravity/models`
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyModelsResponse {
+    #[serde(default)]
+    pub models: Vec<AgyModel>,
+    #[serde(default)]
+    pub binary: String,
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub fetched_at: u64,
+    #[serde(default)]
+    pub background_enabled: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// `GET /api/x/antigravity/agents`
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyAgentsResponse {
+    #[serde(default)]
+    pub agents: Vec<AgyAgent>,
+    #[serde(default)]
+    pub binary: String,
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub fetched_at: u64,
+    #[serde(default)]
+    pub background_enabled: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// The status of a local model (Hush, Pippen voice): `state` is `unavailable`, `installing`, `ready`, `failed`, or
+/// `missing`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalModelStatus {
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub size_mb: u32,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub latest_version: String,
+    #[serde(default)]
+    pub update_available: bool,
+    #[serde(default)]
+    pub update_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HushTier {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub size_mb: u32,
+    #[serde(default)]
+    pub ram_mb: u32,
+    #[serde(default)]
+    pub installed: bool,
+}
+
+/// `GET /api/x/hush/status` (and the answer of `POST`/`DELETE setup`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HushStatus {
+    #[serde(flatten)]
+    pub model: LocalModelStatus,
+    #[serde(default)]
+    pub tier: String,
+    #[serde(default)]
+    pub tiers: Vec<HushTier>,
+}
+
+/// `POST /api/x/hush/listen`
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HushListenResponse {
+    #[serde(default)]
+    pub stream: String,
+    #[serde(default, rename = "final")]
+    pub final_text: Vec<String>,
+    #[serde(default)]
+    pub partial: String,
+}
+
+/// `POST /api/x/pippen-voice/prepare`
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PippenPrepareResponse {
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub sample_rate: u32,
+}
+
+/// The audio of `POST /api/x/pippen-voice/speak`: raw PCM, as the response headers describe it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PippenSpeech {
+    /// From `x-sample-rate`.
+    pub sample_rate: Option<u32>,
+    /// From `x-channels`.
+    pub channels: Option<u32>,
+    /// From `x-sample-format`, such as `pcm-s16le`.
+    pub sample_format: Option<String>,
+    pub pcm: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassifierSourceTotals {
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub answered: u64,
+    #[serde(default)]
+    pub failed: u64,
+    #[serde(default)]
+    pub timed_out: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassifierActivityEvent {
+    #[serde(default)]
+    pub source: String,
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub at: u64,
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub elapsed_ms: u64,
+    /// `answered`, `failed`, or `timed-out`.
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub verdicts: Vec<String>,
+}
+
+/// `GET /api/x/classifier-hub/activity`
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassifierActivity {
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub started_at: u64,
+    #[serde(default)]
+    pub totals: Vec<ClassifierSourceTotals>,
+    #[serde(default)]
+    pub recent: Vec<ClassifierActivityEvent>,
+    #[serde(default)]
+    pub classifier_model: Option<String>,
+}
+
+/// An extension installed from the gallery, as `GET /api/x/gallery/installed` lists it.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GalleryInstalledExtension {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub file: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub commit: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub source_url: String,
+    #[serde(default)]
+    pub index: String,
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub installed_at: u64,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub update: Option<Value>,
+    #[serde(default)]
+    pub revoked: Option<String>,
+    #[serde(default)]
+    pub listed: bool,
+    #[serde(default)]
+    pub unlisted: Option<String>,
+    #[serde(default)]
+    pub changed: Vec<String>,
+    #[serde(default)]
+    pub declares: Value,
+}
+
+/// `GET /api/x/gallery/installed`
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GalleryInstalledResponse {
+    #[serde(default)]
+    pub items: Vec<GalleryInstalledExtension>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GallerySourceFile {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub missing: bool,
+    #[serde(default)]
+    pub binary: bool,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+/// `GET /api/x/gallery/source/:name`
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GallerySource {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub title: String,
+    /// `installed` or `index`.
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub files: Vec<GallerySourceFile>,
+}
+
+/// `GET /api/x/gallery/review/:name`: a folder and a prompt for a review session.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GalleryReview {
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    pub prompt: String,
+}
+
+/// `GET /api/x/gallery/share/:file` and `GET /api/x/gallery/share-theme/:id`: a draft index entry.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GalleryShareDraft {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub entry: Value,
+    #[serde(default)]
+    pub problems: Vec<String>,
+    #[serde(default)]
+    pub notes: Vec<String>,
+    #[serde(default)]
+    pub declares_known: bool,
+    #[serde(default)]
+    pub repo_url: Option<String>,
+    #[serde(default)]
+    pub contributing_url: Option<String>,
+    #[serde(default)]
+    pub new_entry_page: Option<String>,
+}
+
+/// `GET`/`POST /api/x/gallery/settings`
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GallerySettings {
+    #[serde(default)]
+    pub index: String,
+    #[serde(default)]
+    pub default: String,
+}
+
+/// `POST /api/x/updates/apply`
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdatesApplyResponse {
+    #[serde(default)]
+    pub restarting: bool,
+    #[serde(default)]
+    pub version: String,
+}

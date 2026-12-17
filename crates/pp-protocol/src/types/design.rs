@@ -364,3 +364,103 @@ pub struct DesignFixResponse {
     #[serde(default)]
     pub again: bool,
 }
+
+/// A token value to set in one mode of the design system.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignTokenSet {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub value: Value,
+}
+
+/// A token in one mode: its value goes back to the base value.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignTokenRef {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub token: String,
+}
+
+fn serialize_design_modes<S: serde::Serializer>(
+    modes: &Option<HashMap<String, bool>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+
+    let empty = HashMap::new();
+    let modes = modes.as_ref().unwrap_or(&empty);
+    let mut map = serializer.serialize_map(Some(modes.len()))?;
+    for (name, add) in modes {
+        if *add {
+            map.serialize_entry(name, &serde_json::Map::new())?;
+        } else {
+            map.serialize_entry(name, &Value::Null)?;
+        }
+    }
+    map.end()
+}
+
+/// The body of `POST /api/x/design/c/:id/system`. Empty parts are not sent.
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignSystemChange {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub set: Vec<DesignTokenSet>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remove: Option<Vec<DesignTokenRef>>,
+    /// Modes to add (`true`, sent as `{}`) or remove (`false`, sent as `null`).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_design_modes"
+    )]
+    pub modes: Option<HashMap<String, bool>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guidelines: Option<String>,
+    /// The `revision` the change is based on: the server refuses it (409) when the system changed since.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_revision: Option<String>,
+}
+
+/// The answer of `POST /api/x/design/c/:id/system`: the saved system, or why it was refused.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignSystemSaveResponse {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub system: Option<DesignSystemData>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub problems: Vec<DesignSystemProblem>,
+}
+
+/// `POST /api/x/design/c/:id/system/docs`: the artifact that shows the system's documentation.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignSystemDocsResponse {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub version: u32,
+}
+
+/// `POST /api/x/design/c/:id/system/export`: a zip of the compiled tokens in the session's folder.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignSystemExportResponse {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub relative: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size: u64,
+}
