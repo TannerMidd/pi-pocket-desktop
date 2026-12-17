@@ -14,6 +14,7 @@ use rune_kit::{AnsiLog, AnsiLogView, Kit, Markdown, ScrollBar, TextArea, TextInp
 use serde_json::{Value, json};
 
 use crate::app_state::{AgyRunViewerState, DesktopState, Overlay, full_entry_markdown};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -4852,7 +4853,7 @@ fn render_agy_tui_step(
                     .fill(t.card)
                     .border(1.0, t.link.alpha(0.3))
                     .child(text("›").font(k.ty.mono).color(t.link))
-                    .child(text(msg).font(k.ty.mono).color(t.link).wrap()),
+                    .child(text(msg).font(k.ty.mono).color(t.link).flow()),
             )
         }
         "checkpoint" => {
@@ -4890,7 +4891,7 @@ fn render_agy_tui_step(
                     .fill(t.warn_soft)
                     .border(1.0, t.warn.alpha(0.35))
                     .child(text("!").font(k.ty.mono).color(t.warn))
-                    .child(text(msg).font(k.ty.mono).color(t.warn).wrap()),
+                    .child(text(msg).font(k.ty.mono).color(t.warn).flow()),
             )
         }
         "system" => None,
@@ -4913,7 +4914,7 @@ fn render_agy_tui_step(
                     .fill(t.card)
                     .border(1.0, t.hair)
                     .child(agy_tui_chip(kind, t.muted, t.well, k, t))
-                    .child(text(body).font(k.ty.mono).color(t.body).wrap()),
+                    .child(text(body).font(k.ty.mono).color(t.body).flow()),
             )
         }
     }
@@ -5115,7 +5116,7 @@ fn render_agy_tool_step(
                     text(format!("⎿ {}", truncate_chars(err, 180)))
                         .font(k.ty.mono)
                         .color(t.err)
-                        .wrap(),
+                        .flow(),
                 ),
         );
     }
@@ -5147,7 +5148,7 @@ fn render_agy_tool_step(
                     .radius(t.r_control)
                     .fill(t.well)
                     .child(text("$").font(k.ty.mono).color(t.ok))
-                    .child(text(cmd).font(k.ty.mono).color(t.text).wrap()),
+                    .child(text(cmd).font(k.ty.mono).color(t.text).flow()),
             );
         } else if let Some(args_obj) = step.get("args").and_then(Value::as_object) {
             let mut arg_lines = col().w_full().min_w(0.0).gap(2.0);
@@ -5292,7 +5293,7 @@ fn render_agy_inline_diff(
                     .px(4.0)
                     .py(1.0)
                     .fill(bg)
-                    .child(text(*line).font(k.ty.mono).color(fg).wrap()),
+                    .child(text(*line).font(k.ty.mono).color(fg).flow()),
             );
         }
         if slice.len() > max_lines {
@@ -5439,7 +5440,7 @@ fn render_agy_plan_step(
                     .gap(7.0)
                     .items_start()
                     .child(text(glyph).font(k.ty.mono).color(g_color))
-                    .child(text(title).font(k.ty.mono).color(t_color).wrap()),
+                    .child(text(title).font(k.ty.mono).color(t_color).flow()),
             );
         }
         card = card.child(checklist);

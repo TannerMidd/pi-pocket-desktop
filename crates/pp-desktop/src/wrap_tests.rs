@@ -35,6 +35,12 @@ fn has_key(rt: &Runtime<DesktopState>, part: &str) -> bool {
         .any(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.contains(part)))
 }
 
+fn has_text(rt: &Runtime<DesktopState>, start: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.starts_with(start)))
+}
+
 /// Chat scene whose active room holds one turn with long content in every kind of block.
 fn long_content_state() -> DesktopState {
     let mut st = DesktopState::new_with_demo(None, None, true);
@@ -274,4 +280,85 @@ fn activity_rail_ends_at_the_group_edge() {
         (r[0] - group[0] - 10.0).abs() <= 0.5,
         "rail keeps its 10 pt indent: {r:?}"
     );
+}
+
+/// The Antigravity run viewer with one step of each kind that shows server text.
+fn agy_viewer_state() -> DesktopState {
+    use crate::app_state::{AgyRunViewerState, Overlay};
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    st.apply_scene("chat");
+    let msg = long_sentence("Message");
+    let steps = vec![
+        json!({ "kind": "user", "key": "u1", "seq": 1, "text": msg }),
+        json!({ "kind": "notice", "key": "n1", "seq": 2, "text": long_sentence("Notice") }),
+        json!({ "kind": "mystery", "key": "o1", "seq": 3, "text": long_sentence("Other") }),
+        json!({ "kind": "tool", "key": "t1", "seq": 4, "name": "run_command", "state": "DONE",
+                "args": { "CommandLine": format!("cargo build --release {LONG_PATH} {LONG_PATH}") } }),
+        json!({ "kind": "tool", "key": "t2", "seq": 5, "name": "run_command", "state": "ERROR",
+                "error": long_sentence("Error") }),
+        json!({ "kind": "tool", "key": "t3", "seq": 6, "name": "edit_file", "state": "DONE",
+                "path": LONG_PATH }),
+        json!({ "kind": "plan", "key": "p1", "seq": 7, "plan": [
+            { "status": "in_progress", "title": long_sentence("Plan item") },
+        ] }),
+    ];
+    st.agy_run_viewer = Some(AgyRunViewerState {
+        conv_id: 101,
+        run_id: "run-1".into(),
+        steps: Some(
+            serde_json::from_value(json!({ "steps": steps, "fresh": true }))
+                .expect("valid steps fixture"),
+        ),
+        raw_mode: false,
+        raw_output: None,
+        steer_draft: String::new(),
+    });
+    st.open_overlay(Overlay::AgyRunView);
+    st.agy_expanded_steps.insert("t1".into());
+    st.agy_expanded_steps.insert("t3".into());
+    st.agy_step_diffs.insert(
+        LONG_PATH.into(),
+        format!("@@ -1 +1 @@\n-old {LONG_PATH}\n+new {LONG_PATH}{LONG_PATH}"),
+    );
+    st
+}
+
+#[test]
+fn antigravity_run_viewer_wraps_long_steps() {
+    let rt = run(agy_viewer_state(), (1280.0, 3200.0));
+    for part in [
+        "agy-user-",
+        "agy-notice-",
+        "agy-other-",
+        "agy-tool-hdr-",
+        "agy-plan-hdr-",
+    ] {
+        assert!(has_key(&rt, part), "the viewer must render `{part}`");
+    }
+    for start in ["cargo build --release", "+new /mnt", "⎿ Error:"] {
+        assert!(has_text(&rt, start), "the viewer must show `{start}`");
+    }
+    assert_no_horizontal_overflow(&rt, "", "Q-08 Antigravity run viewer");
+}
+
+#[test]
+fn design_check_error_wraps_next_to_its_icon() {
+    use crate::app_state::DesignTab;
+    use pp_state::InspectorTab;
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    st.apply_scene("chat");
+    st.app.inspector = InspectorTab::Design;
+    st.design.tab = DesignTab::Check;
+    st.design.artifacts_by_room.insert(
+        101,
+        vec![
+            serde_json::from_value(json!({ "id": "a1", "title": "Landing page", "kind": "html",
+                "versions": [{ "version": 1 }] }))
+            .expect("valid design fixture"),
+        ],
+    );
+    st.design.check_error = Some(long_sentence("Check failed"));
+    let rt = run(st, (1440.0, 1200.0));
+    assert!(has_text(&rt, "Check failed"), "the check error must render");
+    assert_no_horizontal_overflow(&rt, "", "Q-08 design check error");
 }

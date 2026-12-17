@@ -9,6 +9,7 @@ use rune::{
 use rune_kit::{Kit, ScrollBar, TextArea, TextInput};
 
 use crate::app_state::{DesignBackdrop, DesignTab, DesignViewport, DesktopState};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -2372,7 +2373,7 @@ fn render_check_tab(
                 .fill(t.err_soft)
                 .border(1.0, t.err.alpha(0.38))
                 .child(icons::svg(&icons::ALERT, 14.0, t.err))
-                .child(text(err).font(k.ty.small).color(t.text).wrap()),
+                .child(text(err).font(k.ty.small).color(t.text).flow()),
         );
     }
 
