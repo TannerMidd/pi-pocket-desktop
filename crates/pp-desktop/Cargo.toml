@@ -15,6 +15,7 @@ rune-kit = { git = "https://github.com/anomalyco/rune.git", rev = "24865d7eb2e6c
     "syntax",
     "markdown",
     "mermaid",
+    "math",
     "ansi-log",
     "code-editor",
 ] }
