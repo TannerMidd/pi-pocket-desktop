@@ -19,7 +19,7 @@ use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
-use super::{
+use crate::ui::overlays::{
     badge_pill, checkbox_box, path_basename, push_modal, push_model_picker, push_shortcuts,
     secondary_button,
 };
@@ -67,7 +67,7 @@ pub fn render_parity_overlay(s: &DesktopState, k: &Kit) -> Vec<El> {
     overlays
 }
 
-pub(super) fn close_parity_overlay(st: &mut DesktopState) {
+pub(crate) fn close_parity_overlay(st: &mut DesktopState) {
     if matches!(st.overlay, Some(Overlay::AgyRunView)) {
         st.send_command(BackendCommand::StopAgyPolling);
     }
@@ -2392,7 +2392,7 @@ fn format_invite_code(code: &str) -> String {
     }
 }
 
-pub(super) fn render_access_mode_panel(
+pub(crate) fn render_access_mode_panel(
     key_prefix: &str,
     regenerate_invite_on_switch: bool,
     s: &DesktopState,

@@ -6,6 +6,7 @@ pub mod home;
 pub mod icons;
 pub mod inspector;
 pub mod overlays;
+pub mod overlays_parity;
 pub mod rail;
 pub mod sheets_extensions;
 pub mod sheets_settings;
