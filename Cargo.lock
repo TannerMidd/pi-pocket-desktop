@@ -651,6 +651,7 @@ dependencies = [
  "pp-state",
  "rune",
  "rune-kit",
+ "rune-notify",
  "rune-theme-opencode",
  "serde_json",
  "tokio",
@@ -1289,6 +1290,19 @@ dependencies = [
 name = "rune-motion"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune.git?rev=24865d7eb2e6c1168c1eeab3ee1dbe8d1cfbaa7a#24865d7eb2e6c1168c1eeab3ee1dbe8d1cfbaa7a"
+
+[[package]]
+name = "rune-notify"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune.git?rev=24865d7eb2e6c1168c1eeab3ee1dbe8d1cfbaa7a#24865d7eb2e6c1168c1eeab3ee1dbe8d1cfbaa7a"
+dependencies = [
+ "js-sys",
+ "rune-core",
+ "rune-dbus",
+ "rune-objc",
+ "rune-win32",
+ "wasm-bindgen",
+]
 
 [[package]]
 name = "rune-objc"

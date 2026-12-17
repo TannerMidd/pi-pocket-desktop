@@ -1,5 +1,6 @@
 mod app_state;
 mod keys;
+mod notify;
 mod qr;
 mod text_flow;
 mod theme_kit;
