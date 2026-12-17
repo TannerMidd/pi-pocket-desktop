@@ -57,6 +57,24 @@ pub struct LocalPrefs {
     pub presentation_mode: HashMap<String, String>,
     #[serde(default)]
     pub access_mode: Option<String>,
+
+    // Area sections: a package appends only at the end of its own section.
+    // ── area: sessions ──
+    // ── area: conversation ──
+    // ── area: composer ──
+    // ── area: transcript ──
+    // ── area: settings ──
+    // ── area: tools ──
+    // ── area: boards ──
+    // ── area: panels ──
+    // ── area: people ──
+    // ── area: appearance ──
+    // ── area: extensions ──
+    // ── area: design ──
+    // ── area: agy ──
+    // ── area: pip_voice ──
+    // ── area: notify ──
+    // ── area: protocol ──
 }
 
 impl Default for LocalPrefs {
@@ -79,6 +97,23 @@ impl Default for LocalPrefs {
             inspector_width: None,
             presentation_mode: HashMap::new(),
             access_mode: None,
+            // Area sections: a package appends only at the end of its own section.
+            // ── area: sessions ──
+            // ── area: conversation ──
+            // ── area: composer ──
+            // ── area: transcript ──
+            // ── area: settings ──
+            // ── area: tools ──
+            // ── area: boards ──
+            // ── area: panels ──
+            // ── area: people ──
+            // ── area: appearance ──
+            // ── area: extensions ──
+            // ── area: design ──
+            // ── area: agy ──
+            // ── area: pip_voice ──
+            // ── area: notify ──
+            // ── area: protocol ──
         }
     }
 }

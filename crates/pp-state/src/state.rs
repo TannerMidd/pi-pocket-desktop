@@ -374,6 +374,24 @@ pub struct RoomState {
     pub browser_error: Option<String>,
     pub browser_console: Vec<BrowserConsoleEntry>,
     pub browser_servers: Vec<BrowserServerItem>,
+
+    // Area sections: a package appends only at the end of its own section.
+    // ── area: sessions ──
+    // ── area: conversation ──
+    // ── area: composer ──
+    // ── area: transcript ──
+    // ── area: settings ──
+    // ── area: tools ──
+    // ── area: boards ──
+    // ── area: panels ──
+    // ── area: people ──
+    // ── area: appearance ──
+    // ── area: extensions ──
+    // ── area: design ──
+    // ── area: agy ──
+    // ── area: pip_voice ──
+    // ── area: notify ──
+    // ── area: protocol ──
 }
 
 impl RoomState {
@@ -525,6 +543,24 @@ pub struct AppState {
     pub tag_filter: Vec<String>,
     pub multi_selected: HashSet<ConversationId>,
     pub expanded_families: HashSet<ConversationId>,
+
+    // Area sections: a package appends only at the end of its own section.
+    // ── area: sessions ──
+    // ── area: conversation ──
+    // ── area: composer ──
+    // ── area: transcript ──
+    // ── area: settings ──
+    // ── area: tools ──
+    // ── area: boards ──
+    // ── area: panels ──
+    // ── area: people ──
+    // ── area: appearance ──
+    // ── area: extensions ──
+    // ── area: design ──
+    // ── area: agy ──
+    // ── area: pip_voice ──
+    // ── area: notify ──
+    // ── area: protocol ──
 }
 
 impl Default for AppState {
@@ -628,6 +664,23 @@ impl Default for AppState {
             tag_filter: Vec::new(),
             multi_selected: HashSet::new(),
             expanded_families: HashSet::new(),
+            // Area sections: a package appends only at the end of its own section.
+            // ── area: sessions ──
+            // ── area: conversation ──
+            // ── area: composer ──
+            // ── area: transcript ──
+            // ── area: settings ──
+            // ── area: tools ──
+            // ── area: boards ──
+            // ── area: panels ──
+            // ── area: people ──
+            // ── area: appearance ──
+            // ── area: extensions ──
+            // ── area: design ──
+            // ── area: agy ──
+            // ── area: pip_voice ──
+            // ── area: notify ──
+            // ── area: protocol ──
         }
     }
 }
@@ -1187,4 +1240,22 @@ pub enum AppAction {
         set: Option<HashMap<String, Value>>,
         event: Option<String>,
     },
+
+    // Area sections: a package appends only at the end of its own section.
+    // ── area: sessions ──
+    // ── area: conversation ──
+    // ── area: composer ──
+    // ── area: transcript ──
+    // ── area: settings ──
+    // ── area: tools ──
+    // ── area: boards ──
+    // ── area: panels ──
+    // ── area: people ──
+    // ── area: appearance ──
+    // ── area: extensions ──
+    // ── area: design ──
+    // ── area: agy ──
+    // ── area: pip_voice ──
+    // ── area: notify ──
+    // ── area: protocol ──
 }
