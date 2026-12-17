@@ -1541,7 +1541,9 @@ fn push_session_actions(
                     .child(
                         text(if cwd.is_empty() { "—" } else { path_basename(&cwd) })
                             .font(k.ty.mono)
-                            .color(t.muted),
+                            .color(t.muted)
+                            .truncate()
+                            .max_w(220.0),
                     )
                     .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint)),
             )
@@ -3330,6 +3332,7 @@ fn push_edit_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketT
             cur_row = cur_row.child(
                 row()
                     .key(format!("cur-tag-{tag}"))
+                    .fluid()
                     .px(9.0)
                     .py(4.0)
                     .gap(5.0)
@@ -3338,7 +3341,7 @@ fn push_edit_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketT
                     .fill(t.brand_soft)
                     .border(1.0, t.brand.alpha(0.45))
                     .child(icons::svg(&icons::TAG, 11.0, t.brand))
-                    .child(text(tag).font(k.ty.small_medium).color(t.brand))
+                    .child(text(tag).font(k.ty.small_medium).color(t.brand).truncate())
                     .child(
                         row()
                             .key(format!("rm-tag-{tag}"))
@@ -3377,6 +3380,7 @@ fn push_edit_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketT
             vocab_row = vocab_row.child(
                 row()
                     .key(format!("vocab-tag-{tag}"))
+                    .fluid()
                     .px(9.0)
                     .py(4.0)
                     .gap(4.5)
@@ -3395,7 +3399,7 @@ fn push_edit_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketT
                         });
                     })
                     .child(icons::svg(&icons::PLUS, 11.0, t.muted))
-                    .child(text(tag).font(k.ty.small_medium).color(t.text)),
+                    .child(text(tag).font(k.ty.small_medium).color(t.text).truncate()),
             );
         }
         body = body.child(
@@ -3907,7 +3911,8 @@ fn agy_tui_chip(label: &str, fg: Color, bg: Color, k: &Kit, t: &PocketTokens) ->
         .radius(t.r_pill)
         .fill(bg)
         .border(1.0, fg.alpha(0.28))
-        .child(text(label).font(k.ty.mono).color(fg))
+        .fluid()
+        .child(text(label).font(k.ty.mono).color(fg).truncate())
 }
 
 fn agy_tui_toolbar_btn(
@@ -4559,7 +4564,8 @@ fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &Pock
         .child(
             text(format!("{status_dot} {status_text}"))
                 .font(TextStyle::new(12.0, 600.0).lh(16.0).mono())
-                .color(status_fg),
+                .color(status_fg)
+                .truncate(),
         )
         .child(
             text(status_bits.join(" · "))
@@ -4783,7 +4789,7 @@ fn render_agy_steer_line(idx: usize, steer: &Value, k: &Kit, t: &PocketTokens) -
                     row()
                         .gap(6.0)
                         .items_center()
-                        .child(text(format!("steer · {from}")).font(k.ty.mono).color(t.link))
+                        .child(text(format!("steer · {from}")).font(k.ty.mono).color(t.link).truncate())
                         .child(agy_tui_chip(badge_lbl, badge_fg, badge_bg, k, t)),
                 )
                 .child(text(msg).font(k.ty.mono).color(t.text).wrap()),
@@ -5062,7 +5068,8 @@ fn render_agy_tool_step(
         .child(
             text(display_name)
                 .font(TextStyle::new(12.0, 620.0).lh(16.0).mono())
-                .color(t.text),
+                .color(t.text)
+                .truncate(),
         )
         .child(
             text(detail)
@@ -6314,7 +6321,7 @@ fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketTok
                     .radius(t.r_card)
                     .fill(t.brand_soft)
                     .border(1.0, t.brand.alpha(0.45))
-                    .child(text(step_msg).font(k.ty.small_medium).color(t.brand)),
+                    .child(text(step_msg).font(k.ty.small_medium).color(t.brand).flow()),
             );
         }
 
@@ -7498,7 +7505,7 @@ fn sheet_action_row(
                 .min_w(0.0)
                 .truncate(),
         )
-        .child(text(hint).font(k.ty.small).color(t.muted))
+        .child(text(hint).font(k.ty.small).color(t.muted).truncate().max_w(220.0))
         .child(icons::svg(
             &icons::CHEVRON_RIGHT,
             13.0,

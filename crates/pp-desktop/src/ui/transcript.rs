@@ -675,6 +675,8 @@ fn render_secondary_header(
         left = left.child(
             row()
                 .key(format!("{pane_key}-sec-branch"))
+                .fluid()
+                .max_w(240.0)
                 .items_center()
                 .gap(4.0)
                 .px(7.0)
@@ -827,13 +829,15 @@ fn render_empty_state(room: &RoomState, pane_key: &str, k: &Kit, t: &PocketToken
                 room.header.cwd.as_str()
             })
             .font(k.ty.mono)
-            .color(t.muted),
+            .color(t.muted)
+            .flow(),
         );
 
     if let Some(branch) = branch_label.filter(|b| !b.trim().is_empty()) {
         path_row = path_row.child(
             row()
                 .key(format!("{pane_key}-empty-branch"))
+                .fluid()
                 .items_center()
                 .gap(4.0)
                 .px(7.0)
@@ -842,7 +846,7 @@ fn render_empty_state(room: &RoomState, pane_key: &str, k: &Kit, t: &PocketToken
                 .fill(t.well)
                 .border(1.0, t.hair)
                 .child(icons::svg(&icons::BRANCH, 11.5, t.muted))
-                .child(text(branch).font(k.ty.small).color(t.muted)),
+                .child(text(branch).font(k.ty.small).color(t.muted).truncate()),
         );
     }
 
@@ -865,6 +869,8 @@ fn render_empty_state(room: &RoomState, pane_key: &str, k: &Kit, t: &PocketToken
                 .child(
                     row()
                         .key(format!("{pane_key}-empty-hdr"))
+                        .w_full()
+                        .min_w(0.0)
                         .items_center()
                         .gap(10.0)
                         .child(
@@ -878,7 +884,8 @@ fn render_empty_state(room: &RoomState, pane_key: &str, k: &Kit, t: &PocketToken
                         .child(
                             text(format!("Ready in {folder}"))
                                 .font(k.ty.body_medium)
-                                .color(t.text),
+                                .color(t.text)
+                                .truncate(),
                         ),
                 )
                 .child(path_row)
@@ -1657,7 +1664,7 @@ fn render_agent_cards(
                     .color(accent),
             )
             .child(text("·").font(k.ty.small).color(t.faint))
-            .child(text(card.source.as_str()).font(k.ty.small).color(t.muted));
+            .child(text(card.source.as_str()).font(k.ty.small).color(t.muted).truncate());
 
         if let Some(ref ts) = time_str {
             meta_line = meta_line
@@ -1882,7 +1889,13 @@ fn render_agent_cards(
                     .py(2.0)
                     .radius(t.r_pill)
                     .fill(accent.alpha(0.14))
-                    .child(text(outcome.as_str()).font(k.ty.small_medium).color(accent)),
+                    .fluid()
+                    .child(
+                        text(outcome.as_str())
+                            .font(k.ty.small_medium)
+                            .color(accent)
+                            .truncate(),
+                    ),
             );
         }
         for (m_idx, item) in card.meta.iter().enumerate() {
@@ -1890,7 +1903,8 @@ fn render_agent_cards(
                 text(item.as_str())
                     .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-m-{m_idx}"))
                     .font(k.ty.small)
-                    .color(t.muted),
+                    .color(t.muted)
+                    .truncate(),
             );
         }
 
@@ -2401,6 +2415,7 @@ fn build_attachment_strip(
         strip = strip.child(
             row()
                 .key(format!("{pane_key}-user-{entry_id}-file-{idx}"))
+                .fluid()
                 .items_center()
                 .gap(4.0)
                 .px(7.0)
@@ -2409,7 +2424,7 @@ fn build_attachment_strip(
                 .fill(t.well)
                 .border(1.0, t.hair)
                 .child(icons::svg(&icons::FILE, 11.5, t.muted))
-                .child(text(fname.as_str()).font(k.ty.small).color(t.muted)),
+                .child(text(fname.as_str()).font(k.ty.small).color(t.muted).truncate()),
         );
     }
 
@@ -3043,7 +3058,7 @@ fn render_tool_card(
             }
         })
         .child(icons::svg(icon, 13.5, icon_color))
-        .child(text(display_name).font(k.ty.ui_medium).color(t.text));
+        .child(text(display_name).font(k.ty.ui_medium).color(t.text).truncate());
 
     if !subject.is_empty() {
         header = header.child(
@@ -3261,7 +3276,7 @@ fn render_tool_body(
                     .items_center()
                     .gap(7.0)
                     .child(st_icon)
-                    .child(text(cname).font(k.ty.mono).color(t.text));
+                    .child(text(cname).font(k.ty.mono).color(t.text).truncate());
 
                 if let Some(d) = dur {
                     item_row = item_row.child(text(d).font(k.ty.small).color(t.faint));
@@ -3727,7 +3742,7 @@ fn render_standalone_tool_result(
             }
         })
         .child(icons::svg(icon, 13.5, icon_color))
-        .child(text(title).font(k.ty.ui_medium).color(t.text))
+        .child(text(title).font(k.ty.ui_medium).color(t.text).truncate())
         .child(el().grow(1.0))
         .child(status_pill(
             format!("{pane_key}-tr-{stable_id}-st"),
@@ -4470,7 +4485,8 @@ fn render_answer_actions(
             text(m)
                 .key(format!("{pane_key}-act-{entry_id}-model"))
                 .font(k.ty.small)
-                .color(t.faint),
+                .color(t.faint)
+                .truncate(),
         );
     }
 
@@ -4666,8 +4682,9 @@ fn render_static_divider(
         .radius(t.r_pill)
         .fill(t.card)
         .border(1.0, t.hair)
+        .fluid()
         .child(icons::svg(icon, 12.5, accent))
-        .child(text(title).font(k.ty.small_medium).color(t.muted));
+        .child(text(title).font(k.ty.small_medium).color(t.muted).truncate());
 
     row()
         .key(key)
@@ -4706,8 +4723,9 @@ fn render_divider_card(
         .radius(t.r_pill)
         .fill(t.card)
         .border(1.0, t.hair)
+        .fluid()
         .child(icons::svg(icon, 12.5, accent))
-        .child(text(title).font(k.ty.small_medium).color(t.muted));
+        .child(text(title).font(k.ty.small_medium).color(t.muted).truncate());
 
     if single_line {
         pill = pill.child(text("·").font(k.ty.small).color(t.faint)).child(
@@ -4890,7 +4908,7 @@ fn render_live_section(
                             .fill(t.card)
                             .border(1.0, mix(t.hair, t.brand, 0.4))
                             .child(icons::svg(icon, 13.5, icon_color))
-                            .child(text(display_name).font(k.ty.ui_medium).color(t.text))
+                            .child(text(display_name).font(k.ty.ui_medium).color(t.text).truncate())
                             .child(
                                 text(subj)
                                     .font(k.ty.mono)
@@ -4961,7 +4979,7 @@ fn render_live_tool_slot(
         .px(10.0)
         .py(7.0)
         .child(icons::svg(icon, 13.5, icon_color))
-        .child(text(slot.name.as_str()).font(k.ty.ui_medium).color(t.text))
+        .child(text(slot.name.as_str()).font(k.ty.ui_medium).color(t.text).truncate())
         .child(el().grow(1.0))
         .child(status_pill(
             format!("{pane_key}-lt-{slot_id}-st"),
@@ -5076,7 +5094,7 @@ fn render_live_line(
                 .radius(t.r_pill)
                 .fill(dot_color),
         )
-        .child(text(status_text).font(k.ty.ui_medium).color(t.text));
+        .child(text(status_text).font(k.ty.ui_medium).color(t.text).truncate());
 
     if let Some(tps) = room.stats.tokens_per_sec.filter(|v| *v > 0.0) {
         pill = pill.child(
@@ -5151,7 +5169,8 @@ fn render_approval_card(
         .child(
             text(format!("Approval required · {tool_label}"))
                 .font(k.ty.ui_medium)
-                .color(t.warn),
+                .color(t.warn)
+                .truncate(),
         )
         .child(el().grow(1.0));
 
@@ -5167,7 +5186,8 @@ fn render_approval_card(
                 .radius(t.r_pill)
                 .fill(t.well)
                 .border(1.0, t.hair)
-                .child(text(by).font(k.ty.small).color(t.muted)),
+                .fluid()
+                .child(text(by).font(k.ty.small).color(t.muted).truncate()),
         );
     }
 
@@ -5588,7 +5608,8 @@ fn render_ask_field(
                 .py(2.0)
                 .radius(t.r_pill)
                 .fill(t.brand_soft)
-                .child(text(hdr.as_str()).font(k.ty.small_medium).color(t.brand)),
+                .fluid()
+                .child(text(hdr.as_str()).font(k.ty.small_medium).color(t.brand).truncate()),
         );
     }
 

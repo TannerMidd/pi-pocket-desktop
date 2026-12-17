@@ -6,7 +6,7 @@ use rune::{Env, Runtime};
 use serde_json::json;
 
 use crate::app_state::DesktopState;
-use crate::text_flow::check::assert_no_horizontal_overflow;
+use crate::text_flow::check::{assert_no_horizontal_overflow, horizontal_overflows};
 
 /// A path with no space: it can break only inside the word.
 const LONG_PATH: &str = "/mnt/games/Development/pi-pocket-desktop-polish/crates/pp-desktop/src/ui/\
@@ -361,4 +361,230 @@ fn design_check_error_wraps_next_to_its_icon() {
     let rt = run(st, (1440.0, 1200.0));
     assert!(has_text(&rt, "Check failed"), "the check error must render");
     assert_no_horizontal_overflow(&rt, "", "Q-08 design check error");
+}
+
+/// Keys of JSON fields that hold free text from the server (titles, paths, names, messages).
+const TEXT_KEYS: &[&str] = &[
+    "title",
+    "cwd",
+    "path",
+    "branch",
+    "source",
+    "name",
+    "model",
+    "modelName",
+    "subject",
+    "reason",
+    "command",
+    "text",
+    "summary",
+    "label",
+    "message",
+    "error",
+    "by",
+    "requestedBy",
+    "header",
+    "question",
+    "file",
+    "description",
+    "subagentName",
+    "createdBy",
+    "brief",
+    "outcome",
+    "note",
+    "preview",
+    "detail",
+    "url",
+    "cmd",
+    "goal",
+    "objective",
+];
+
+const LONG_TAIL: &str = " and-a-long-tail-without-spaces-from-the-server/that-keeps-going-0123456789abcdef\
+    0123456789abcdef0123456789abcdef plus more words that must wrap or end with an ellipsis";
+
+fn longify_value(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Object(map) => {
+            for (key, val) in map.iter_mut() {
+                if let serde_json::Value::String(s) = val {
+                    if TEXT_KEYS.contains(&key.as_str()) && !s.is_empty() {
+                        s.push_str(LONG_TAIL);
+                    }
+                } else {
+                    longify_value(val);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(longify_value),
+        _ => {}
+    }
+}
+
+/// Appends a long tail to every free-text field of a protocol value (see [`TEXT_KEYS`]).
+macro_rules! longify {
+    ($place:expr) => {{
+        let mut v = serde_json::to_value(&$place).expect("serialize fixture");
+        longify_value(&mut v);
+        $place = serde_json::from_value(v).expect("deserialize fixture");
+    }};
+}
+
+/// A demo scene where every title, path, name, and message from the server is long.
+fn long_scene(scene: &str) -> DesktopState {
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    st.apply_scene(scene);
+    longify!(st.app.sessions);
+    let rooms: Vec<_> = st.app.rooms.keys().copied().collect();
+    for id in rooms {
+        let room = st.app.rooms.get_mut(&id).expect("room");
+        longify!(room.header);
+        longify!(room.agent);
+        longify!(room.approvals);
+        longify!(room.inbox);
+        longify!(room.subagents);
+        longify!(room.artifacts);
+        longify!(room.agy_runs);
+        longify!(room.ask_someone_questions);
+        longify!(room.pins);
+        longify!(room.chat);
+        longify!(room.presence);
+        longify!(room.live.tools);
+        longify!(room.branch);
+        longify!(room.goal);
+        longify!(room.plan);
+        longify!(room.schedules);
+        longify!(room.background);
+        longify!(room.prompts);
+        longify!(room.changes);
+        for f in &mut room.files {
+            f.push_str("/a-very-long-folder-name-without-spaces/another-long-folder/file_name.rs");
+        }
+    }
+    st
+}
+
+const SCENES: &[&str] = &[
+    "home",
+    "chat",
+    "diff",
+    "people",
+    "launcher",
+    "split",
+    "lantern",
+    "light",
+    "tools",
+    "connect",
+    "appearance",
+    "boards",
+    "ask",
+    "stress",
+];
+
+/// Every demo scene, inspector tab, modal, and overlay, with long server text, at a common
+/// window size: no element may run past its parent.
+#[test]
+fn long_server_text_never_runs_past_its_box() {
+    for scene in SCENES {
+        let rt = run(long_scene(scene), (1440.0, 900.0));
+        assert_no_horizontal_overflow(&rt, "", &format!("scene {scene}"));
+    }
+    for (label, st) in long_variants() {
+        let rt = run(st, (1440.0, 900.0));
+        assert_no_horizontal_overflow(&rt, "", &label);
+    }
+}
+
+#[test]
+#[ignore = "survey: prints every overflow in every demo scene with long server text"]
+fn survey_long_scenes() {
+    let vp: (f32, f32) = std::env::var("SURVEY_W")
+        .ok()
+        .and_then(|w| w.parse().ok())
+        .map_or((1440.0, 900.0), |w| (w, 760.0));
+    for scene in SCENES {
+        let rt = run(long_scene(scene), vp);
+        for o in horizontal_overflows(&rt) {
+            eprintln!("[{scene}] {o}");
+        }
+    }
+    for (label, st) in long_variants() {
+        let rt = run(st, vp);
+        for o in horizontal_overflows(&rt) {
+            eprintln!("[{label}] {o}");
+        }
+    }
+}
+
+/// The long chat scene with each inspector tab, each modal, and each overlay open.
+fn long_variants() -> Vec<(String, DesktopState)> {
+    use crate::app_state::Overlay;
+    use pp_state::{ActiveModal, InspectorTab};
+    let mut out = Vec::new();
+    for tab in [
+        InspectorTab::Files,
+        InspectorTab::Changes,
+        InspectorTab::People,
+        InspectorTab::Peeks,
+        InspectorTab::Subagents,
+        InspectorTab::Running,
+        InspectorTab::Browser,
+        InspectorTab::Pip,
+        InspectorTab::Design,
+    ] {
+        let mut st = long_scene("chat");
+        st.app.inspector = tab;
+        out.push((format!("tab {tab:?}"), st));
+    }
+    for modal in [
+        ActiveModal::ModelPicker,
+        ActiveModal::NewSession,
+        ActiveModal::Appearance,
+        ActiveModal::Connect,
+        ActiveModal::BranchPicker,
+        ActiveModal::Shortcuts,
+        ActiveModal::ContextInfo,
+        ActiveModal::Settings,
+        ActiveModal::Providers,
+        ActiveModal::UsageSpend,
+        ActiveModal::Extensions,
+        ActiveModal::Memory,
+        ActiveModal::Schedules,
+        ActiveModal::Background,
+        ActiveModal::Artifacts,
+        ActiveModal::Hooks,
+        ActiveModal::PiSessions,
+        ActiveModal::SessionInstructions,
+        ActiveModal::CompactCustom,
+        ActiveModal::ResetHandoff,
+        ActiveModal::SessionMenu,
+    ] {
+        let mut st = long_scene("chat");
+        st.app.active_modal = Some(modal);
+        out.push((format!("modal {modal:?}"), st));
+    }
+    for overlay in [
+        Overlay::ModelPicker,
+        Overlay::Shortcuts,
+        Overlay::Find,
+        Overlay::MessageActions { entry_id: 7 },
+        Overlay::SessionActions { session_id: 101 },
+        Overlay::Invite,
+        Overlay::People,
+        Overlay::EditTags,
+        Overlay::FilterTags,
+        Overlay::AgyRuns,
+        Overlay::AskSomeone,
+        Overlay::Updates,
+        Overlay::SessionCleanup,
+        Overlay::Worktree,
+        Overlay::HistorySearch,
+        Overlay::Trust,
+    ] {
+        let mut st = long_scene("chat");
+        let label = format!("overlay {overlay:?}");
+        st.open_overlay(overlay);
+        out.push((label, st));
+    }
+    out
 }

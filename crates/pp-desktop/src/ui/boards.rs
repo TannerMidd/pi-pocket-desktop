@@ -7,6 +7,7 @@ use rune::{Color, Cursor, El, Icon, ScrollSpec, TextEdit, TextStyle, Tx, col, el
 use rune_kit::{Kit, ScrollBar, TextInput};
 
 use crate::app_state::{DesktopState, WorkspaceBoard};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -350,10 +351,12 @@ fn small_pill(label: String, fg: Color, bg: Color, border: Color, t: &PocketToke
         .radius(t.r_pill)
         .fill(bg)
         .border(1.0, border)
+        .fluid()
         .child(
             text(label)
                 .font(TextStyle::new(10.0, 560.0).mono().lh(12.5))
-                .color(fg),
+                .color(fg)
+                .truncate(),
         )
 }
 
@@ -1180,7 +1183,7 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 let summary_txt = format!("Recent (24h): {finished_summary}");
 
                 footer = footer
-                    .child(text(summary_txt).font(k.ty.small).color(t.muted))
+                    .child(text(summary_txt).font(k.ty.small).color(t.muted).truncate())
                     .child(action_chip(
                         format!("team-bar-toggle-fin-{conv_id}"),
                         if show_finished { "Hide" } else { "Show" },
@@ -2805,7 +2808,7 @@ fn render_lane_header(
         .gap(8.0)
         .items_center()
         .child(icons::svg(icon, 14.0, accent))
-        .child(text(title).font(k.ty.ui_medium).color(t.text))
+        .child(text(title).font(k.ty.ui_medium).color(t.text).truncate())
         .child(small_pill(
             count.to_string(),
             accent,

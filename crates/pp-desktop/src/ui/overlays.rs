@@ -11,6 +11,7 @@ use rune::{Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, 
 use rune_kit::{Kit, ScrollBar, TextInput};
 
 use crate::app_state::{DesktopState, Overlay, WorkspaceBoard};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -1745,6 +1746,7 @@ fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &Pocke
             fav_pills = fav_pills.child(
                 row()
                     .key(format!("fav-dir-{fav}"))
+                    .fluid()
                     .px(8.0)
                     .py(4.0)
                     .gap(5.0)
@@ -1762,6 +1764,7 @@ fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &Pocke
                     .child(
                         row()
                             .key(format!("fav-dir-pick-{fav}"))
+                            .fluid()
                             .gap(4.0)
                             .items_center()
                             .cursor(Cursor::Pointer)
@@ -1778,7 +1781,8 @@ fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &Pocke
                             .child(
                                 text(short)
                                     .font(k.ty.small_medium)
-                                    .color(if active { t.brand } else { t.text }),
+                                    .color(if active { t.brand } else { t.text })
+                                    .truncate(),
                             ),
                     )
                     .child(

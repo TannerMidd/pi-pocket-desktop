@@ -5,6 +5,7 @@ use rune_kit::{Kit, ScrollBar, TextInput};
 use serde_json::{Value, json};
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
@@ -783,6 +784,7 @@ pub fn render_settings_modal(s: &DesktopState, k: &Kit) -> El {
                     .fill(t.brand_soft)
                     .border(1.0, t.brand.alpha(0.45))
                     .hover_fill(t.err_soft)
+                    .fluid()
                     .cursor(Cursor::Pointer)
                     .hit()
                     .on_press(move |st: &mut DesktopState| {
@@ -795,7 +797,7 @@ pub fn render_settings_modal(s: &DesktopState, k: &Kit) -> El {
                             allowed: false,
                         });
                     })
-                    .child(text(model_spec).font(k.ty.mono).color(t.brand))
+                    .child(text(model_spec).font(k.ty.mono).color(t.brand).truncate())
                     .child(icons::svg(&icons::CLOSE, 11.5, t.brand)),
             );
         }
@@ -1486,7 +1488,7 @@ fn render_provider_row(p: &ProviderRow, k: &Kit, t: &PocketTokens) -> El {
         .gap(6.0)
         .flex_wrap()
         .items_center()
-        .child(text(&p.name).font(k.ty.ui_medium).color(t.text))
+        .child(text(&p.name).font(k.ty.ui_medium).color(t.text).truncate())
         .child(status_pill);
 
     if let Some(src) = p.source.as_deref()
@@ -1601,7 +1603,7 @@ fn render_custom_provider_row(cp: &CustomProviderRow, k: &Kit, t: &PocketTokens)
         .w_full()
         .gap(6.0)
         .items_center()
-        .child(text(&cp.name).font(k.ty.ui_medium).color(t.text));
+        .child(text(&cp.name).font(k.ty.ui_medium).color(t.text).truncate());
     if !cp.models.is_empty() {
         meta_row = meta_row.child(badge_pill(
             &format!("{} models", cp.models.len()),
@@ -2051,7 +2053,7 @@ fn render_usage_provider_card(prov: &UsageProvider, k: &Kit, t: &PocketTokens) -
         .gap(6.0)
         .flex_wrap()
         .items_center()
-        .child(text(&prov.name).font(k.ty.ui_medium).color(t.text));
+        .child(text(&prov.name).font(k.ty.ui_medium).color(t.text).truncate());
 
     if !kind_label.is_empty() {
         let is_sub = kind_label.eq_ignore_ascii_case("subscription");
@@ -2668,7 +2670,8 @@ fn badge_pill(label: &str, fg: Color, bg: Color, k: &Kit, t: &PocketTokens) -> E
         .py(2.0)
         .radius(t.r_pill)
         .fill(bg)
-        .child(text(label).font(k.ty.small_medium).color(fg))
+        .fluid()
+        .child(text(label).font(k.ty.small_medium).color(fg).truncate())
 }
 
 fn badge_pill_icon(
@@ -2687,8 +2690,9 @@ fn badge_pill_icon(
         .items_center()
         .radius(t.r_pill)
         .fill(bg)
+        .fluid()
         .child(icons::svg(icon, icon_size, fg))
-        .child(text(label).font(k.ty.small_medium).color(fg))
+        .child(text(label).font(k.ty.small_medium).color(fg).truncate())
 }
 
 fn primary_btn(

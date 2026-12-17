@@ -204,10 +204,12 @@ fn pill_badge(label: impl Into<String>, fg: Color, bg: Color, border: Color, k: 
         .radius(t.r_pill)
         .fill(bg)
         .border(1.0, border)
+        .fluid()
         .child(
             text(label.into())
                 .font(TextStyle::new(10.0, 600.0).lh(12.0))
-                .color(fg),
+                .color(fg)
+                .truncate(),
         )
         .font(k.ty.small)
 }
@@ -1657,7 +1659,7 @@ fn render_comment_card(
         .gap(6.0)
         .items_center()
         .flex_wrap()
-        .child(text(author).font(k.ty.small_medium).color(t.text))
+        .child(text(author).font(k.ty.small_medium).color(t.text).truncate())
         .child(pill_badge(
             format!("v{}", comment.version.max(1)),
             t.muted,
@@ -1910,7 +1912,8 @@ fn render_populated_design_system(
                         &sys.name
                     })
                     .font(TextStyle::new(14.0, 650.0).lh(18.0))
-                    .color(t.text),
+                    .color(t.text)
+                    .truncate(),
                 )
                 .child(pill_badge(
                     format!("{} tokens", sys.tokens.len()),
@@ -2131,11 +2134,12 @@ fn render_populated_design_system(
                             .w_full()
                             .gap(6.0)
                             .items_center()
-                            .child(text(&comp.name).font(k.ty.small_medium).color(t.text))
+                            .child(text(&comp.name).font(k.ty.small_medium).color(t.text).truncate())
                             .child(
                                 text(&comp.slug)
                                     .font(k.ty.mono)
-                                    .color(t.faint),
+                                    .color(t.faint)
+                                    .truncate(),
                             ),
                     )
                     .child(
