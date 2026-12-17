@@ -18,6 +18,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use pp_protocol::{ConversationId, PocketClient, ProtocolError, ServerEvent, SseParser};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
 #[test]
 fn desktop_routes_exist_on_the_server() {
     let server = load_server_routes();
@@ -215,6 +220,30 @@ fn scanner_refuses_a_route_with_no_method() {
     assert!(
         err.iter().any(|e| e.contains("/api/c/{id}/mystery")),
         "{err:?}"
+    );
+}
+
+#[test]
+fn unknown_field_finder() {
+    // `typed` is what the desktop type keeps (decoded, then serialized again).
+    let raw = serde_json::json!({
+        "id": 1,
+        "gone": null,
+        "card": {"x": 1},
+        "entries": [{"id": 2, "presentation": "raw"}],
+        "nested": {"keep": true, "extra": 3}
+    });
+    let typed = serde_json::json!({
+        "id": 1,
+        "entries": [{"id": 2}],
+        "nested": {"keep": true}
+    });
+    let mut found = BTreeSet::new();
+    unknown_fields(&raw, &typed, "", &mut found);
+    let found: Vec<&str> = found.iter().map(String::as_str).collect();
+    assert_eq!(
+        found,
+        vec!["card", "entries[].presentation", "nested.extra"]
     );
 }
 
@@ -987,4 +1016,943 @@ fn check_server_routes(
         }
     }
     report
+}
+
+// ── Live part ────────────────────────────────────────────────────────────────────────────────
+//
+// Run with `scripts/contract/live.sh` (it starts a seeded throwaway server), or against a harness
+// instance: `PP_CONTRACT_DATA_DIR=/mnt/games/tmp/ppd-harness/<id>/data cargo test -p pp-protocol
+// --test contract -- --ignored --nocapture`.
+
+/// The server under test: only a throwaway one. The test refuses the real data folder and a
+/// folder with no running server (discovery would fall back to the default URL).
+fn live_client() -> (PocketClient, String) {
+    let Some(dir) = std::env::var_os("PP_CONTRACT_DATA_DIR") else {
+        panic!(
+            "PP_CONTRACT_DATA_DIR is not set. Run scripts/contract/live.sh, or point it at the data folder of a \
+             seeded throwaway server (a harness instance: /mnt/games/tmp/ppd-harness/<id>/data)."
+        );
+    };
+    let dir = PathBuf::from(dir);
+    let canon = std::fs::canonicalize(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    if let Some(home) = dirs::home_dir() {
+        let real =
+            std::fs::canonicalize(home.join(".pi-pocket")).unwrap_or(home.join(".pi-pocket"));
+        assert!(
+            canon != real,
+            "refusing the real Pi Pocket data folder {}",
+            real.display()
+        );
+    }
+    let running = pp_protocol::read_running_server(&canon).unwrap_or_else(|| {
+        panic!(
+            "no running server in {} (launcher-running.json)",
+            canon.display()
+        )
+    });
+    let url = running.url.expect("launcher-running.json has no url");
+    assert!(
+        url.trim_end_matches('/') != pp_protocol::DEFAULT_LOCAL_URL.trim_end_matches('/'),
+        "refusing the default server address {url}: the contract test needs a throwaway server"
+    );
+    let token = pp_protocol::read_owner_token(&canon).expect("owner token of the throwaway server");
+    (PocketClient::new(&url, &token).expect("client"), token)
+}
+
+/// What the live probes found.
+#[derive(Default)]
+struct Live {
+    covered: BTreeMap<String, String>,
+    errors: Vec<String>,
+    notes: Vec<String>,
+    /// (source, field path) of fields that the desktop types drop.
+    unknown: BTreeSet<(String, String)>,
+}
+
+fn is_missing_route(err: &ProtocolError) -> bool {
+    matches!(err, ProtocolError::Api { status: 404, message } if message.contains("Unknown") && message.contains("route"))
+}
+
+/// Fields of `raw` that the typed value does not keep (`typed` = the decoded value serialized again).
+fn unknown_fields(raw: &Value, typed: &Value, path: &str, out: &mut BTreeSet<String>) {
+    let join = |key: &str| {
+        if path.is_empty() {
+            key.to_string()
+        } else {
+            format!("{path}.{key}")
+        }
+    };
+    match (raw, typed) {
+        (Value::Object(r), Value::Object(t)) => {
+            for (k, v) in r {
+                match t.get(k) {
+                    Some(tv) => unknown_fields(v, tv, &join(k), out),
+                    None if !v.is_null() => {
+                        out.insert(join(k));
+                    }
+                    None => {}
+                }
+            }
+        }
+        (Value::Array(r), Value::Array(t)) => {
+            let inner = format!("{path}[]");
+            for (rv, tv) in r.iter().zip(t) {
+                unknown_fields(rv, tv, &inner, out);
+            }
+        }
+        (Value::Object(r), Value::Null) => {
+            for k in r.keys() {
+                out.insert(join(k));
+            }
+        }
+        _ => {}
+    }
+}
+
+impl Live {
+    fn cover(&mut self, key: &str, outcome: impl Into<String>) {
+        self.covered.insert(key.to_string(), outcome.into());
+    }
+
+    /// Records a failed call: a missing route or a decode error fails; a resource the seed lacks is a note.
+    fn failed(&mut self, key: &str, err: &ProtocolError) {
+        match err {
+            _ if is_missing_route(err) => self
+                .errors
+                .push(format!("{key}: the live server has no such route ({err})")),
+            ProtocolError::Api { status, message } => {
+                self.notes.push(format!(
+                    "{key}: not checked, the seeded server answers HTTP {status}: {message}"
+                ));
+                self.cover(key, format!("HTTP {status}"));
+                return;
+            }
+            ProtocolError::Json(e) => {
+                // Triaged like an unknown field (`(decode)`), so a known gap can be listed.
+                self.notes
+                    .push(format!("{key}: the response does not decode: {e}"));
+                self.unknown
+                    .insert((key.replacen(' ', "_", 1), "(decode)".into()));
+            }
+            other => self.errors.push(format!("{key}: {other}")),
+        }
+        self.cover(key, "failed");
+    }
+
+    /// A JSON route: decode through the client method, then compare the raw body with what the type keeps.
+    async fn json<T: Serialize>(
+        &mut self,
+        client: &PocketClient,
+        key: &str,
+        raw_path: &str,
+        result: Result<T, ProtocolError>,
+    ) {
+        self.json_at(client, key, raw_path, "", result).await;
+    }
+
+    /// As `json`, for a client method that returns a part of the body (`pointer`, as `/entries`)
+    /// and drops the rest.
+    async fn json_at<T: Serialize>(
+        &mut self,
+        client: &PocketClient,
+        key: &str,
+        raw_path: &str,
+        pointer: &str,
+        result: Result<T, ProtocolError>,
+    ) {
+        let typed = match result {
+            Ok(v) => v,
+            Err(e) => return self.failed(key, &e),
+        };
+        let raw: Result<Value, ProtocolError> = if raw_path.starts_with("/api/x/") {
+            client.get_json_with_pocket_header(raw_path).await
+        } else {
+            client.get_json(raw_path).await
+        };
+        let raw = match raw {
+            Ok(v) => v,
+            Err(e) => {
+                self.errors.push(format!(
+                    "{key}: raw GET {raw_path} failed after the typed call worked: {e}"
+                ));
+                return self.cover(key, "failed");
+            }
+        };
+        let typed = serde_json::to_value(&typed).expect("serialize the decoded value");
+        let mut found = BTreeSet::new();
+        let part = if pointer.is_empty() {
+            Some(&raw)
+        } else {
+            raw.pointer(pointer)
+        };
+        match part {
+            Some(part) => unknown_fields(part, &typed, pointer.trim_start_matches('/'), &mut found),
+            None => self
+                .errors
+                .push(format!("{key}: the body has no `{pointer}`")),
+        }
+        let source = key.replacen(' ', "_", 1);
+        for f in found {
+            self.unknown.insert((source.clone(), f));
+        }
+        self.cover(key, "decoded");
+    }
+
+    /// A text or bytes route: the call must work.
+    fn plain<T>(&mut self, key: &str, result: Result<T, ProtocolError>) {
+        match result {
+            Ok(_) => self.cover(key, "ok"),
+            Err(e) => self.failed(key, &e),
+        }
+    }
+
+    fn skip(&mut self, key: &str, why: &str) {
+        self.notes.push(format!("{key}: not checked: {why}"));
+        self.cover(key, "skipped");
+    }
+}
+
+/// Decodes one SSE payload as the desktop does (`pp_protocol::sse::parse_sse_event`) and returns
+/// the value the type keeps, for the unknown-field compare.
+fn decode_sse(event: &str, data: &str) -> Option<Result<Value, String>> {
+    fn typed<T: DeserializeOwned + Serialize>(data: &str) -> Result<Value, String> {
+        let v: T = serde_json::from_str(data).map_err(|e| e.to_string())?;
+        serde_json::to_value(&v).map_err(|e| e.to_string())
+    }
+    use pp_protocol::*;
+    use std::collections::HashMap;
+    Some(match event {
+        "hello" => typed::<HelloPayload>(data),
+        "sessions" => typed::<Vec<SessionListItem>>(data),
+        "switched" => typed::<SwitchedEvent>(data),
+        "view" | "pipview" => typed::<ViewPayload>(data),
+        "chat" => typed::<ChatEvent>(data),
+        "notes" => typed::<NotesEvent>(data),
+        "presence" => typed::<PresenceEvent>(data),
+        "peek" => typed::<PeekSummary>(data),
+        "users" => typed::<Vec<PersonSummary>>(data),
+        "models" => typed::<Vec<ModelSummary>>(data),
+        "folder-favorites" => typed::<Vec<String>>(data),
+        "seen" => typed::<HashMap<String, u64>>(data),
+        "usage" => {
+            let raw: Value = serde_json::from_str(data).map_err(|e| e.to_string()).ok()?;
+            if raw.get("providers").is_some() || raw.get("at").is_some() {
+                typed::<UsageSnapshot>(data)
+            } else {
+                Ok(raw)
+            }
+        }
+        "notice" => typed::<NoticeEvent>(data),
+        "missing" => typed::<MissingEvent>(data),
+        "embedder-notify" | "desktop-notify" | "notify" => typed::<EmbedderNotifyEvent>(data),
+        "auth" => typed::<AuthEventPayload>(data),
+        "ext" => typed::<ExtSseEvent>(data),
+        "pip" => typed::<Option<PipStatus>>(data),
+        "subagents" => typed::<Vec<SubagentBoardEntry>>(data),
+        "browser" => typed::<BrowserState>(data).map(|mut v| {
+            if let Value::Object(m) = &mut v {
+                m.insert("conversationId".into(), Value::Null);
+            }
+            v
+        }),
+        _ => return None,
+    })
+}
+
+/// Events with no payload to decode.
+const SSE_NO_PAYLOAD: &[&str] = &["ping", "closing", "memory"];
+
+/// Switches the stream to the next session of `queue`; false when none is left.
+async fn next_view(
+    client: &PocketClient,
+    connection: &Option<String>,
+    queue: &mut Vec<ConversationId>,
+    seq: &mut u64,
+    live: &mut Live,
+) -> bool {
+    let (Some(connection), Some(next)) = (connection, queue.pop()) else {
+        return false;
+    };
+    *seq += 1;
+    if let Err(e) = client
+        .switch_conversation(connection, Some(next), *seq)
+        .await
+    {
+        live.errors.push(format!("POST /api/switch to {next}: {e}"));
+    }
+    true
+}
+
+/// Reads the event stream while it views every session (main first) and decodes each payload.
+async fn live_sse(
+    client: &PocketClient,
+    token: &str,
+    sessions: &[ConversationId],
+    live: &mut Live,
+) {
+    let main = sessions[0];
+    use futures_util::StreamExt;
+    let url = format!(
+        "{}/api/events?tab=contract-test&p=4&embedder=notify&c={main}",
+        client.base_url()
+    );
+    let resp = client
+        .http()
+        .get(&url)
+        .bearer_auth(token)
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .expect("GET /api/events");
+    assert!(
+        resp.status().is_success(),
+        "GET /api/events: HTTP {}",
+        resp.status()
+    );
+    let mut stream = resp.bytes_stream();
+    let mut parser = SseParser::new();
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut connection: Option<String> = None;
+    let mut queue: Vec<ConversationId> = sessions.iter().rev().copied().collect();
+    let mut seq = 0u64;
+    let mut views = 0usize;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut quiet_until: Option<tokio::time::Instant> = None;
+    loop {
+        let stop_at = quiet_until.map_or(deadline, |q| q.min(deadline));
+        let chunk = match tokio::time::timeout_at(stop_at, stream.next()).await {
+            Ok(Some(Ok(bytes))) => bytes,
+            Ok(Some(Err(e))) => {
+                live.errors.push(format!("SSE stream error: {e}"));
+                break;
+            }
+            Ok(None) | Err(_) => break,
+        };
+        for frame in parser.push_bytes(&chunk) {
+            *seen.entry(frame.event.clone()).or_default() += 1;
+            if SSE_NO_PAYLOAD.contains(&frame.event.as_str()) {
+                continue;
+            }
+            let source = format!("sse:{}", frame.event);
+            match decode_sse(&frame.event, &frame.data) {
+                None => {
+                    live.unknown.insert((source, "(event)".into()));
+                }
+                Some(Err(e)) => live
+                    .errors
+                    .push(format!("{source}: the payload does not decode: {e}")),
+                Some(Ok(typed)) => {
+                    if pp_protocol::parse_sse_event(&frame.event, &frame.data).is_none() {
+                        live.errors.push(format!(
+                            "{source}: decodes here but pp_protocol::parse_sse_event drops it: the test table and sse.rs disagree"
+                        ));
+                    }
+                    let raw: Value = serde_json::from_str(&frame.data).unwrap_or(Value::Null);
+                    let mut found = BTreeSet::new();
+                    unknown_fields(&raw, &typed, "", &mut found);
+                    for f in found {
+                        live.unknown.insert((source.clone(), f));
+                    }
+                }
+            }
+            if frame.event == "hello"
+                && connection.is_none()
+                && let Some(ServerEvent::Hello(h)) =
+                    pp_protocol::parse_sse_event("hello", &frame.data)
+            {
+                connection = Some(h.connection.clone());
+                next_view(client, &connection, &mut queue, &mut seq, live).await;
+            }
+            if frame.event == "view" {
+                views += 1;
+                // Each session in turn: its view brings the fields that only some sessions have.
+                if !next_view(client, &connection, &mut queue, &mut seq, live).await {
+                    quiet_until.get_or_insert(
+                        tokio::time::Instant::now() + std::time::Duration::from_secs(3),
+                    );
+                }
+            }
+        }
+    }
+    println!("SSE events seen: {seen:?}");
+    for must in ["hello", "sessions", "view"] {
+        if !seen.contains_key(must) {
+            live.errors.push(format!("SSE: no `{must}` event in 60 s"));
+        }
+    }
+    if views == 0 {
+        live.notes.push("SSE: no view after the switch".into());
+    }
+    live.cover("GET /api/events", "decoded");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a seeded throwaway server: run scripts/contract/live.sh"]
+async fn live_server_responses_decode() {
+    let (client, token) = live_client();
+    let mut live = Live::default();
+    let c = &client;
+
+    // Context from the seed: the main session and things inside it.
+    let sessions = client.sessions().await.expect("GET /api/sessions");
+    let main = sessions
+        .iter()
+        .find(|s| {
+            s.title
+                .as_deref()
+                .is_some_and(|t| t.contains("Polish Audit"))
+        })
+        .or_else(|| sessions.first())
+        .map(|s| s.id)
+        .expect("the seed has sessions");
+    let history: Value = client
+        .get_json(&format!("/api/c/{main}/history"))
+        .await
+        .expect("raw history");
+    let entries: Vec<Value> = match &history {
+        Value::Array(a) => a.clone(),
+        other => other
+            .get("entries")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+    };
+    let last_entry = entries
+        .iter()
+        .filter_map(|e| e.get("id").and_then(Value::as_u64))
+        .max();
+    let image_entry = entries.iter().find_map(|e| {
+        let id = e.get("id")?.as_u64()?;
+        // `images` is a count in the history (the bytes come from `/image/:entry/:index`).
+        let has = match e.get("images") {
+            Some(Value::Number(n)) => n.as_u64().is_some_and(|n| n > 0),
+            Some(Value::Array(a)) => !a.is_empty(),
+            _ => false,
+        };
+        has.then_some(id)
+    });
+
+    live.json(
+        c,
+        "GET /api/pocket/info",
+        "/api/pocket/info",
+        client.probe_info().await,
+    )
+    .await;
+    live.json(c, "GET /api/me", "/api/me", client.me().await)
+        .await;
+    live.json(
+        c,
+        "GET /api/sessions",
+        "/api/sessions",
+        Ok::<_, ProtocolError>(sessions.clone()),
+    )
+    .await;
+    live.json(
+        c,
+        "GET /api/artifacts",
+        "/api/artifacts",
+        client.get_artifacts().await,
+    )
+    .await;
+    live.json(
+        c,
+        "GET /api/classifier-models",
+        "/api/classifier-models",
+        client.get_classifier_models().await,
+    )
+    .await;
+    live.json(
+        c,
+        "GET /api/custom-providers",
+        "/api/custom-providers",
+        client.get_custom_providers().await,
+    )
+    .await;
+    live.json(
+        c,
+        "GET /api/providers",
+        "/api/providers",
+        client.get_providers().await,
+    )
+    .await;
+    live.json(
+        c,
+        "GET /api/extensions",
+        "/api/extensions",
+        client.get_extensions().await,
+    )
+    .await;
+    live.json(
+        c,
+        "GET /api/fs",
+        "/api/fs",
+        client.browse_fs(None, false).await,
+    )
+    .await;
+    live.json(c, "GET /api/hooks", "/api/hooks", client.get_hooks().await)
+        .await;
+    live.json(
+        c,
+        "GET /api/pi-sessions",
+        "/api/pi-sessions",
+        client.get_pi_sessions(None).await,
+    )
+    .await;
+    live.json(
+        c,
+        "GET /api/running/board",
+        "/api/running/board",
+        client.get_running_board().await,
+    )
+    .await;
+    live.json(c, "GET /api/spend", "/api/spend", client.get_spend().await)
+        .await;
+    live.json(
+        c,
+        "GET /api/subagents",
+        "/api/subagents",
+        client.get_subagents_board().await,
+    )
+    .await;
+    live.json(
+        c,
+        "GET /api/theme",
+        "/api/theme",
+        client.get_desktop_theme().await,
+    )
+    .await;
+    live.json(c, "GET /api/usage", "/api/usage", client.get_usage().await)
+        .await;
+    live.json(c, "GET /api/users", "/api/users", client.list_users().await)
+        .await;
+    live.json(
+        c,
+        "GET /api/worktree-preview",
+        "/api/worktree-preview?cwd=%2Ftmp",
+        client.get_worktree_preview(None, Some("/tmp")).await,
+    )
+    .await;
+    live.json(
+        c,
+        "GET /api/x/session-cleanup/job",
+        "/api/x/session-cleanup/job",
+        client.cleanup_job().await,
+    )
+    .await;
+    live.json(
+        c,
+        "GET /api/x/session-tags/tags",
+        "/api/x/session-tags/tags",
+        client.get_session_tags().await,
+    )
+    .await;
+    live.json(
+        c,
+        "GET /api/x/updates/status",
+        "/api/x/updates/status",
+        client.get_updates_status().await,
+    )
+    .await;
+    live.json(
+        c,
+        "GET /api/x/gallery/index",
+        "/api/x/gallery/index",
+        client.gallery_index(false).await,
+    )
+    .await;
+    live.json_at(
+        c,
+        "GET /api/x/gallery/reach",
+        "/api/x/gallery/reach",
+        "/entries",
+        client.gallery_reach().await,
+    )
+    .await;
+    live.skip(
+        "GET /api/x/gallery/update/*",
+        "needs an extension installed from the gallery",
+    );
+
+    // Extension settings: the first module that has a settings form.
+    let modules = client
+        .get_extensions()
+        .await
+        .map(|r| r.modules)
+        .unwrap_or_default();
+    let mut settings_done = false;
+    for m in &modules {
+        let slug = m.file.trim_end_matches(".ts").trim_end_matches(".js");
+        if let Ok(schema) = client.get_extension_settings(slug).await {
+            let path = format!("/api/extension-settings/{slug}");
+            live.json(
+                c,
+                "GET /api/extension-settings/*",
+                &path,
+                Ok::<_, ProtocolError>(schema),
+            )
+            .await;
+            settings_done = true;
+            break;
+        }
+    }
+    if !settings_done {
+        live.skip(
+            "GET /api/extension-settings/*",
+            "no module of the seed has a settings form",
+        );
+    }
+
+    // The main session.
+    let p = |tail: &str| format!("/api/c/{main}/{tail}");
+    live.json(
+        c,
+        "GET /api/c/*/background",
+        &p("background"),
+        client.get_background(main).await,
+    )
+    .await;
+    match client
+        .get_background(main)
+        .await
+        .ok()
+        .and_then(|b| b.tasks.first().map(|t| t.id.clone()))
+    {
+        Some(attempt) => {
+            let r = client
+                .get_background_output(main, &attempt, None, Some(2000))
+                .await;
+            live.json(
+                c,
+                "GET /api/c/*/background/*/output",
+                &p(&format!("background/{attempt}/output?chars=2000")),
+                r,
+            )
+            .await;
+        }
+        None => live.skip(
+            "GET /api/c/*/background/*/output",
+            "no background task in the seed",
+        ),
+    }
+    live.json(
+        c,
+        "GET /api/c/*/branches",
+        &p("branches"),
+        client.get_branches(main).await,
+    )
+    .await;
+    live.json(
+        c,
+        "GET /api/c/*/browser",
+        &p("browser"),
+        client.get_browser_state(main).await,
+    )
+    .await;
+    live.json_at(
+        c,
+        "GET /api/c/*/browser/console",
+        &p("browser/console"),
+        "/entries",
+        client.get_browser_console(main).await,
+    )
+    .await;
+    live.json_at(
+        c,
+        "GET /api/c/*/browser/servers",
+        &p("browser/servers"),
+        "/servers",
+        client.get_browser_servers(main).await,
+    )
+    .await;
+    live.plain(
+        "GET /api/c/*/browser/frame",
+        client.fetch_browser_frame(main, 0).await,
+    );
+    let changes = client.get_changes(main).await;
+    let changed = changes
+        .as_ref()
+        .ok()
+        .and_then(|ch| ch.files.first().map(|f| f.path.clone()));
+    live.json(c, "GET /api/c/*/changes", &p("changes"), changes)
+        .await;
+    match &changed {
+        Some(path) => live.plain(
+            "GET /api/c/*/changes/diff",
+            client.get_diff(main, path).await,
+        ),
+        None => live.skip("GET /api/c/*/changes/diff", "no changed file in the seed"),
+    }
+    match last_entry {
+        Some(id) => {
+            live.json(
+                c,
+                "GET /api/c/*/context",
+                &p(&format!("context?before={id}&rows=5")),
+                client.load_context(main, id, 5).await,
+            )
+            .await;
+            live.json(
+                c,
+                "GET /api/c/*/entry/*",
+                &p(&format!("entry/{id}")),
+                client.load_full_entry(main, id).await,
+            )
+            .await;
+        }
+        None => {
+            live.skip("GET /api/c/*/context", "the main session has no entries");
+            live.skip("GET /api/c/*/entry/*", "the main session has no entries");
+        }
+    }
+    live.skip(
+        "GET /api/c/*/download",
+        "needs a design export file (POST export first)",
+    );
+    live.plain("GET /api/c/*/export", client.export_markdown(main).await);
+    let files = client.list_files(main).await;
+    let first_file = files.as_ref().ok().and_then(|f| f.files.first().cloned());
+    live.json(c, "GET /api/c/*/files", &p("files"), files).await;
+    match &first_file {
+        Some(path) => {
+            live.plain(
+                "GET /api/c/*/file",
+                client.fetch_session_file_bytes(main, path).await,
+            );
+            let enc: String = path
+                .bytes()
+                .map(|b| {
+                    if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                        (b as char).to_string()
+                    } else {
+                        format!("%{b:02X}")
+                    }
+                })
+                .collect();
+            live.json(
+                c,
+                "GET /api/c/*/view",
+                &p(&format!("view?path={enc}")),
+                client.view_file(main, path).await,
+            )
+            .await;
+        }
+        None => {
+            live.skip("GET /api/c/*/file", "no file in the main session folder");
+            live.skip("GET /api/c/*/view", "no file in the main session folder");
+        }
+    }
+    live.json(
+        c,
+        "GET /api/c/*/history",
+        &p("history"),
+        client.load_history(main, None, None, None).await,
+    )
+    .await;
+    match image_entry {
+        Some(id) => live.plain(
+            "GET /api/c/*/image/*/*",
+            client.fetch_entry_image(main, id, 0).await,
+        ),
+        None => live.skip(
+            "GET /api/c/*/image/*/*",
+            "no image entry in the first history page",
+        ),
+    }
+    live.json(
+        c,
+        "GET /api/c/*/memory",
+        &p("memory"),
+        client.get_memory(main, false).await,
+    )
+    .await;
+    live.json(
+        c,
+        "GET /api/c/*/prompts",
+        &p("prompts"),
+        client.get_prompts(main).await,
+    )
+    .await;
+    live.json(
+        c,
+        "GET /api/c/*/shares",
+        &p("shares"),
+        client.get_shares(main).await,
+    )
+    .await;
+    live.json(
+        c,
+        "GET /api/c/*/worktree-preview",
+        &p("worktree-preview"),
+        client.get_worktree_preview(Some(main), None).await,
+    )
+    .await;
+
+    // Extensions of the main session.
+    let agy = client.get_agy_runs(main).await;
+    let run = agy
+        .as_ref()
+        .ok()
+        .and_then(|r| r.runs.first().map(|x| x.id.clone()));
+    live.json(
+        c,
+        "GET /api/x/antigravity/runs/*",
+        &format!("/api/x/antigravity/runs/{main}"),
+        agy,
+    )
+    .await;
+    match run {
+        Some(run) => {
+            live.json(
+                c,
+                "GET /api/x/antigravity/runs/*/*/steps",
+                &format!("/api/x/antigravity/runs/{main}/{run}/steps?since=0&gen=&tail=50"),
+                client.get_agy_steps(main, &run, 0, "", 50).await,
+            )
+            .await;
+            live.plain(
+                "GET /api/x/antigravity/runs/*/*/diff",
+                client.get_agy_diff(main, &run, "").await,
+            );
+        }
+        None => {
+            live.skip(
+                "GET /api/x/antigravity/runs/*/*/steps",
+                "no Antigravity run in the seed",
+            );
+            live.skip(
+                "GET /api/x/antigravity/runs/*/*/diff",
+                "no Antigravity run in the seed",
+            );
+        }
+    }
+    live.json(
+        c,
+        "GET /api/x/ask-someone/questions/*",
+        &format!("/api/x/ask-someone/questions/{main}"),
+        client.get_ask_someone_questions(main).await,
+    )
+    .await;
+    live.json(
+        c,
+        "GET /api/x/design/c/*/system",
+        &format!("/api/x/design/c/{main}/system"),
+        client.get_design_system(main).await,
+    )
+    .await;
+    let mut design = None;
+    for s in &sessions {
+        if let Ok(list) = client.get_design_artifacts(s.id).await
+            && let Some(first) = list.first()
+        {
+            design = Some((s.id, first.id.clone()));
+            break;
+        }
+    }
+    let design_conv = design.as_ref().map_or(main, |d| d.0);
+    live.json_at(
+        c,
+        "GET /api/x/design/c/*/artifacts",
+        &format!("/api/x/design/c/{design_conv}/artifacts"),
+        "/artifacts",
+        client.get_design_artifacts(design_conv).await,
+    )
+    .await;
+    match &design {
+        Some((conv, art)) => {
+            live.json(
+                c,
+                "GET /api/x/design/c/*/designs/*",
+                &format!("/api/x/design/c/{conv}/designs/{art}"),
+                client.get_design_detail(*conv, art).await,
+            )
+            .await;
+        }
+        None => live.skip(
+            "GET /api/x/design/c/*/designs/*",
+            "no design artifact in the seed",
+        ),
+    }
+
+    // A transcript artifact's content (`/a/…`).
+    let artifacts = client.get_artifacts().await.unwrap_or_default();
+    match artifacts.first() {
+        Some(a) => live.plain(
+            "GET /a/*/*/*",
+            client
+                .get_artifact_content(a.session, &a.id, &a.current.to_string())
+                .await,
+        ),
+        None => live.skip("GET /a/*/*/*", "no artifact in the seed"),
+    }
+
+    let mut order = vec![main];
+    order.extend(sessions.iter().map(|s| s.id).filter(|id| *id != main));
+    live_sse(&client, &token, &order, &mut live).await;
+
+    // Every desktop GET route has a probe, and every probe is a desktop GET route.
+    let desktop: BTreeSet<String> = scan_workspace()
+        .into_iter()
+        .filter(|d| d.method == "GET")
+        .map(|d| d.key())
+        .collect();
+    for key in &desktop {
+        if !live.covered.contains_key(key) {
+            live.errors.push(format!(
+                "{key}: the desktop calls it, but the live test has no probe for it: add one"
+            ));
+        }
+    }
+    for key in live.covered.keys() {
+        if !desktop.contains(key) {
+            live.errors.push(format!("{key}: the live test probes it, but the desktop no longer calls it: remove the probe"));
+        }
+    }
+
+    // Unknown fields against the triage list.
+    let listed: BTreeMap<String, Triage> = load_unknown_fields()
+        .into_iter()
+        .map(|t| (t.key.clone(), t))
+        .collect();
+    let mut untriaged = Vec::new();
+    let mut found_keys = BTreeSet::new();
+    for (source, field) in &live.unknown {
+        let key = format!("{source} {field}");
+        found_keys.insert(key.clone());
+        if !listed.contains_key(&key) {
+            untriaged.push(key);
+        }
+    }
+    for (key, t) in &listed {
+        if !found_keys.contains(key) {
+            live.notes.push(format!(
+                "unknown-fields.txt:{}: `{key}` did not show up in this run (seed data dependent)",
+                t.line
+            ));
+        }
+    }
+
+    println!("\nLive contract against {}:", client.base_url());
+    for (key, outcome) in &live.covered {
+        println!("  {outcome:<9} {key}");
+    }
+    for note in &live.notes {
+        println!("note: {note}");
+    }
+    if !untriaged.is_empty() {
+        println!(
+            "\nUntriaged fields (add to tests/fixtures/unknown-fields.txt with an ISSUES id or n/a):"
+        );
+        for key in &untriaged {
+            println!("{key}");
+        }
+    }
+    let mut problems = live.errors.clone();
+    problems.extend(untriaged.iter().map(|k| format!("untriaged field: {k}")));
+    assert!(
+        problems.is_empty(),
+        "{} live contract problem(s):\n  {}",
+        problems.len(),
+        problems.join("\n  ")
+    );
 }

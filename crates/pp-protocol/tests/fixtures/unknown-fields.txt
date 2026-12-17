@@ -4,4 +4,40 @@
 #
 # Format: `SOURCE FIELD  TAG [text]`. SOURCE is a route key (`GET /api/me`) written as one word
 # with `_` for the space (`GET_/api/me`), or `sse:<event>`. FIELD is a JSON path (`user.avatar`,
-# `entries[].presentation`). TAG is an ISSUES id or `n/a:` with a reason.
+# `entries[].presentation`), or `(decode)` for a response that does not decode at all, or
+# `(event)` for an SSE event the desktop ignores. TAG is an ISSUES id or `n/a:` with a reason.
+#
+# Found with pi-pocket 0.36.1 and the harness seed (`--seed full`). A line that a run does not
+# find prints a note (the fields depend on the seed); remove it when the field is mapped.
+
+GET_/api/artifacts [].group                               X-03 NEW: artifacts overview groups and kinds (web/sheets/all-artifacts.js) have no ISSUES row
+GET_/api/artifacts [].kind                                X-03 NEW: artifacts overview groups and kinds (web/sheets/all-artifacts.js) have no ISSUES row
+GET_/api/c/*/background/*/output item                     P-197 background output live tail (task state)
+GET_/api/c/*/background/*/output skipped                  P-197 background output live tail (skipped characters)
+GET_/api/c/*/branches (decode)                            X-03 NEW: BranchesResponse.changed is a bool, the server sends a count of changed files: the branch picker cannot load (fix in P:types, WP-03)
+GET_/api/c/*/browser viewport                             X-13 browser viewport fit
+GET_/api/c/*/changes files[].version                      P-207 viewed files kept by file version
+GET_/api/c/*/changes piOnly                               X-03 NEW: Changes panel "Pi also edited" list (files Pi wrote with no uncommitted change, web/diff.js:2204) has no ISSUES row
+GET_/api/c/*/memory limits                                X-11 memory per-scope limits
+GET_/api/c/*/memory project                               X-11 memory scope (project)
+GET_/api/fs drives                                        P-185 folder picker Windows drives
+GET_/api/running/board sessions[].prompt                  P-193 running board search (session prompt)
+GET_/api/running/board sessions[].tasks[].conversationId  P-196 stop a task by kind (its conversation)
+GET_/api/running/board sessions[].tasks[].since           P-195 running board timeline (task start)
+GET_/api/sessions [].worktreeAutoReleaseDisqualified      P-018 automatic worktree clean-up
+GET_/api/spend teams                                      X-16 spend team grouping
+GET_/api/x/gallery/index entries[].author                 P-236 gallery entry details and source
+GET_/api/x/gallery/index entries[].files                  P-236 gallery entry details and source
+GET_/api/x/gallery/index entries[].minPocket              X-03 NEW: gallery compatibility (minPocket, pocketApi) and revoked badges have no ISSUES row
+GET_/api/x/gallery/index entries[].pocketApi              X-03 NEW: gallery compatibility (minPocket, pocketApi) and revoked badges have no ISSUES row
+GET_/api/x/gallery/index entries[].revoked                X-03 NEW: gallery compatibility (minPocket, pocketApi) and revoked badges have no ISSUES row
+GET_/api/x/gallery/index entries[].source                 P-236 gallery entry details and source
+GET_/api/x/gallery/index entries[].themeApi               P-238 gallery theme entries
+GET_/api/x/gallery/index fetchedAt                        P-237 gallery index source and refresh time
+GET_/api/x/gallery/index hidden                           P-237 gallery index source (hidden entries)
+GET_/api/x/updates/status packages                        P-186 updates sheet (package list)
+sse:browser viewport                                      X-13 browser viewport fit
+sse:sessions [].worktreeAutoReleaseDisqualified           P-018 automatic worktree clean-up
+sse:view artifactsEnded                                   P-275 view fields (WP-03 + WP-10)
+sse:view decisions                                        P-275 view fields (WP-03 + WP-10)
+sse:view linkedPeers                                      P-275 view fields (WP-03 + WP-10)
