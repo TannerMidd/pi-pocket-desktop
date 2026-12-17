@@ -1,0 +1,1677 @@
+use std::collections::HashMap;
+
+use pp_protocol::types::{ConversationId, SurfaceView};
+use pp_state::AppAction;
+use pp_state::surfaces_expr::{
+    SurfaceScope, compute_scope, eval_expr, format_bytes, read_path, text_of,
+};
+use rune::{Color, Cursor, El, TextEdit, TextStyle, Tx, col, el, row, text};
+use rune_kit::{Kit, TextInput};
+use serde_json::Value;
+
+use crate::app_state::DesktopState;
+use crate::theme_kit::{PocketTokens, mix};
+use crate::ui::icons;
+
+/// Maximum recursive layout nesting depth before stopping to guard against cycles.
+const MAX_SURFACE_DEPTH: usize = 12;
+
+/// Renders a native Pi Pocket Interactive Surface card inline in the transcript.
+///
+/// Overlays optimistic pending mutations from `s.surface_pending` via `compute_scope`
+/// so checkboxes, pickers, text edits, and computed totals update instantaneously.
+pub fn render_surface_card(
+    s: &DesktopState,
+    conv_id: ConversationId,
+    surface: &SurfaceView,
+    pane_key: &str,
+    k: &Kit,
+) -> El {
+    let t = k.ext::<PocketTokens>();
+    let (effective_data, computed) = compute_scope(surface, s.surface_pending.get(&surface.id));
+    let scope = SurfaceScope {
+        data: &effective_data,
+        computed,
+        row: None,
+    };
+
+    let ctx = SurfaceRenderCtx {
+        state: s,
+        conv_id,
+        surface,
+        scope: &scope,
+        pane_key,
+        k,
+        t: &t,
+    };
+
+    let is_open = surface.status == "open";
+    let border_color = if is_open && surface.waiting {
+        t.brand.alpha(0.55)
+    } else {
+        t.hair_strong
+    };
+
+    let accent_strip = match surface.status.as_str() {
+        "open" if surface.waiting => t.brand,
+        "open" => t.link,
+        "done" => t.ok.alpha(0.75),
+        "expired" => t.warn.alpha(0.75),
+        _ => t.hair_strong,
+    };
+
+    let header = render_surface_header(surface, pane_key, k, &t);
+
+    let body_content = if !surface.root.is_empty() && surface.components.contains_key(&surface.root)
+    {
+        render_node(&ctx, &surface.root, 0)
+    } else {
+        col().w_full().min_w(0.0).child(
+            text("Empty interactive surface")
+                .font(k.ty.small)
+                .color(t.muted)
+                .wrap(),
+        )
+    };
+
+    let body = col()
+        .key(format!("{pane_key}-surf-{}-body", surface.id))
+        .w_full()
+        .min_w(0.0)
+        .padding(16.0)
+        .gap(10.0)
+        .child(body_content);
+
+    let mut card_col = col()
+        .key(format!("{pane_key}-surf-{}-inner", surface.id))
+        .grow(1.0)
+        .min_w(0.0)
+        .child(header)
+        .child(body);
+
+    if let Some(footer_el) = render_surface_footer(surface, pane_key, k, &t) {
+        card_col = card_col.child(footer_el);
+    }
+
+    row()
+        .key(format!("{pane_key}-surf-{}", surface.id))
+        .w_full()
+        .min_w(0.0)
+        .items_stretch()
+        .fill(t.card)
+        .radius(12.0)
+        .border(1.0, border_color)
+        .clip_rounded(12.0)
+        .child(
+            el().key(format!("{pane_key}-surf-{}-accent", surface.id))
+                .w(3.0)
+                .fill(accent_strip),
+        )
+        .child(card_col)
+}
+
+struct SurfaceRenderCtx<'a> {
+    state: &'a DesktopState,
+    conv_id: ConversationId,
+    surface: &'a SurfaceView,
+    scope: &'a SurfaceScope<'a>,
+    pane_key: &'a str,
+    k: &'a Kit,
+    t: &'a PocketTokens,
+}
+
+impl<'a> SurfaceRenderCtx<'a> {
+    fn key(&self, comp_id: &str, suffix: &str) -> String {
+        if suffix.is_empty() {
+            format!("{}-surf-{}-{comp_id}", self.pane_key, self.surface.id)
+        } else {
+            format!(
+                "{}-surf-{}-{comp_id}-{suffix}",
+                self.pane_key, self.surface.id
+            )
+        }
+    }
+
+    fn control_enabled(&self, comp_id: &str, comp: &Value) -> bool {
+        if self.surface.status != "open" {
+            return false;
+        }
+        if !self.surface.can.get(comp_id).copied().unwrap_or(false) {
+            return false;
+        }
+        if let Some(disabled_expr) = comp.get("disabled")
+            && is_truthy(&eval_expr(disabled_expr, self.scope))
+        {
+            return false;
+        }
+        true
+    }
+}
+
+fn render_surface_header(surface: &SurfaceView, pane_key: &str, k: &Kit, t: &PocketTokens) -> El {
+    let title = if surface.title.trim().is_empty() {
+        "Interactive Card"
+    } else {
+        surface.title.as_str()
+    };
+
+    let badge = match surface.status.as_str() {
+        "open" => {
+            let mut pill = row()
+                .px(8.0)
+                .py(2.5)
+                .gap(5.0)
+                .items_center()
+                .radius(t.r_pill)
+                .fill(t.brand_soft)
+                .border(1.0, t.brand.alpha(0.35));
+            if surface.waiting {
+                pill = pill.child(el().size(5.5, 5.5).radius(t.r_pill).fill(t.brand));
+            }
+            pill.child(
+                text("Open")
+                    .font(TextStyle::new(11.0, 580.0).lh(14.0))
+                    .color(t.brand),
+            )
+        }
+        "done" => row()
+            .px(8.0)
+            .py(2.5)
+            .gap(4.5)
+            .items_center()
+            .radius(t.r_pill)
+            .fill(t.ok.alpha(0.14))
+            .border(1.0, t.ok.alpha(0.35))
+            .child(icons::svg(&icons::CHECK, 11.0, t.ok))
+            .child(
+                text("Done")
+                    .font(TextStyle::new(11.0, 580.0).lh(14.0))
+                    .color(t.ok),
+            ),
+        "expired" => row()
+            .px(8.0)
+            .py(2.5)
+            .gap(4.5)
+            .items_center()
+            .radius(t.r_pill)
+            .fill(t.warn_soft)
+            .border(1.0, t.warn.alpha(0.35))
+            .child(
+                text("Expired")
+                    .font(TextStyle::new(11.0, 580.0).lh(14.0))
+                    .color(t.warn),
+            ),
+        "closed" => status_pill("Closed", t.muted, t.well, k, t),
+        "cancelled" => status_pill("Cancelled", t.muted, t.well, k, t),
+        other if !other.is_empty() => status_pill(other, t.muted, t.well, k, t),
+        _ => row()
+            .px(8.0)
+            .py(2.5)
+            .items_center()
+            .radius(t.r_pill)
+            .fill(t.brand_soft)
+            .border(1.0, t.brand.alpha(0.35))
+            .child(
+                text("Open")
+                    .font(TextStyle::new(11.0, 580.0).lh(14.0))
+                    .color(t.brand),
+            ),
+    };
+
+    let mut header = row()
+        .key(format!("{pane_key}-surf-{}-head", surface.id))
+        .w_full()
+        .px(16.0)
+        .py(12.0)
+        .gap(10.0)
+        .items_center()
+        .fill(if surface.status == "open" && surface.waiting {
+            mix(t.card, t.brand, if t.is_light { 0.055 } else { 0.06 })
+        } else {
+            mix(t.card, t.card_raised, 0.55)
+        })
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair);
+
+    header = header.child(
+        col().grow(1.0).min_w(0.0).child(
+            text(title)
+                .font(TextStyle::new(14.0, 640.0).lh(19.0).tracking(-0.1))
+                .color(t.text)
+                .truncate(),
+        ),
+    );
+
+    if !surface.by.trim().is_empty() {
+        header = header.child(
+            text(format!("by {}", surface.by.trim()))
+                .font(k.ty.small)
+                .color(t.muted),
+        );
+    }
+
+    header.child(badge)
+}
+
+fn render_surface_footer(
+    surface: &SurfaceView,
+    pane_key: &str,
+    k: &Kit,
+    t: &PocketTokens,
+) -> Option<El> {
+    if surface.status != "open" {
+        let note = surface
+            .final_note
+            .as_ref()
+            .and_then(extract_final_note_text)
+            .filter(|txt| !txt.eq_ignore_ascii_case(surface.status.as_str()))?;
+
+        let (icon, color) = match surface.status.as_str() {
+            "done" => (&icons::CHECK, t.ok),
+            "expired" => (&icons::CLOCK, t.warn),
+            _ => (&icons::ALERT, t.muted),
+        };
+
+        return Some(
+            row()
+                .key(format!("{pane_key}-surf-{}-foot", surface.id))
+                .w_full()
+                .px(16.0)
+                .py(9.0)
+                .gap(7.0)
+                .items_center()
+                .fill(t.well.alpha(0.65))
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+                .child(icons::svg(icon, 12.5, color))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(text(note).font(k.ty.small).color(color).wrap()),
+                ),
+        );
+    }
+
+    let locked = !surface.can.is_empty() && !surface.can.values().any(|&v| v);
+    let hint = if locked {
+        let who = match surface.who.as_str() {
+            "requester" if !surface.by.is_empty() => format!("{} and the owner", surface.by),
+            "requester" => "the requester and the owner".to_string(),
+            "steer" => "guests who can steer and the owner".to_string(),
+            _ => "the owner".to_string(),
+        };
+        Some((
+            &icons::SHIELD,
+            format!("Only {who} can interact with this card"),
+            t.muted,
+        ))
+    } else if surface.waiting {
+        Some((
+            &icons::SPARKLE,
+            "Waiting for your response".to_string(),
+            t.brand,
+        ))
+    } else {
+        None
+    };
+
+    hint.map(|(icon, msg, color)| {
+        row()
+            .key(format!("{pane_key}-surf-{}-foot", surface.id))
+            .w_full()
+            .px(16.0)
+            .py(9.0)
+            .gap(7.0)
+            .items_center()
+            .fill(t.well.alpha(0.65))
+            .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+            .child(icons::svg(icon, 12.5, color))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .child(text(msg).font(k.ty.small).color(color).wrap()),
+            )
+    })
+}
+
+fn extract_final_note_text(val: &Value) -> Option<String> {
+    if let Some(s) = val.as_str() {
+        let trimmed = s.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_string());
+    }
+    if let Some(obj) = val.as_object() {
+        if let Some(s) = obj.get("text").and_then(Value::as_str) {
+            let trimmed = s.trim();
+            return (!trimmed.is_empty()).then(|| trimmed.to_string());
+        }
+        if let Some(s) = obj.get("message").and_then(Value::as_str) {
+            let trimmed = s.trim();
+            return (!trimmed.is_empty()).then(|| trimmed.to_string());
+        }
+    }
+    let fallback = text_of(val);
+    let trimmed = fallback.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Recursive Component Tree Renderer (All 12 Built-ins + Extension Fallback)
+// ---------------------------------------------------------------------------
+
+fn render_node(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, depth: usize) -> El {
+    if depth > MAX_SURFACE_DEPTH {
+        return el().key(ctx.key(comp_id, "max-depth"));
+    }
+    let Some(comp) = ctx.surface.components.get(comp_id) else {
+        return el().key(ctx.key(comp_id, "missing"));
+    };
+    let comp_type = comp.get("type").and_then(Value::as_str).unwrap_or("");
+
+    match comp_type {
+        "Column" => render_column(ctx, comp_id, comp, depth),
+        "Row" => render_row(ctx, comp_id, comp, depth),
+        "Card" => render_card(ctx, comp_id, comp, depth),
+        "Text" => render_text(ctx, comp_id, comp),
+        "Divider" => render_divider(ctx, comp_id),
+        "Image" => render_image(ctx, comp_id, comp),
+        "Button" => render_button(ctx, comp_id, comp),
+        "CheckBox" => render_checkbox(ctx, comp_id, comp),
+        "ChoicePicker" => render_choice_picker(ctx, comp_id, comp),
+        "TextField" => render_text_field(ctx, comp_id, comp),
+        "Table" => render_table(ctx, comp_id, comp),
+        "Status" => render_status(ctx, comp_id, comp),
+        _ => render_extension_fallback(ctx, comp_id, comp, comp_type),
+    }
+}
+
+fn gap_px(comp: &Value) -> f32 {
+    match comp.get("gap").and_then(Value::as_str) {
+        Some("s") => 4.0,
+        Some("l") => 14.0,
+        _ => 8.0,
+    }
+}
+
+fn child_ids(comp: &Value) -> Vec<&str> {
+    comp.get("children")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
+}
+
+fn render_column(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value, depth: usize) -> El {
+    let mut node = col()
+        .key(ctx.key(comp_id, "col"))
+        .w_full()
+        .min_w(0.0)
+        .gap(gap_px(comp));
+
+    for cid in child_ids(comp) {
+        node = node.child(render_node(ctx, cid, depth + 1));
+    }
+    node
+}
+
+fn render_row(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value, depth: usize) -> El {
+    let should_wrap = comp.get("wrap").and_then(Value::as_bool).unwrap_or(true);
+    let mut node = row()
+        .key(ctx.key(comp_id, "row"))
+        .w_full()
+        .min_w(0.0)
+        .gap(gap_px(comp))
+        .items_center();
+
+    if should_wrap {
+        node = node.flex_wrap();
+    }
+
+    for cid in child_ids(comp) {
+        node = node.child(render_node(ctx, cid, depth + 1));
+    }
+    node
+}
+
+fn render_card(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value, depth: usize) -> El {
+    let mut box_el = col()
+        .key(ctx.key(comp_id, "card"))
+        .w_full()
+        .min_w(0.0)
+        .padding(10.0)
+        .gap(gap_px(comp))
+        .fill(ctx.t.card_raised)
+        .radius(ctx.t.r_row)
+        .border(1.0, ctx.t.hair);
+
+    if let Some(title_val) = comp.get("title") {
+        let title_txt = text_of(&eval_expr(title_val, ctx.scope));
+        if !title_txt.is_empty() {
+            box_el = box_el.child(
+                col().w_full().min_w(0.0).child(
+                    text(title_txt)
+                        .font(ctx.k.ty.small_medium)
+                        .color(ctx.t.text)
+                        .wrap(),
+                ),
+            );
+        }
+    }
+
+    for cid in child_ids(comp) {
+        box_el = box_el.child(render_node(ctx, cid, depth + 1));
+    }
+    box_el
+}
+
+fn render_text(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
+    let content = comp
+        .get("text")
+        .map(|e| text_of(&eval_expr(e, ctx.scope)))
+        .unwrap_or_default();
+
+    let (font, color) = match comp.get("style").and_then(Value::as_str) {
+        Some("title") => (ctx.k.ty.body_medium, ctx.t.text),
+        Some("caption") => (ctx.k.ty.small, ctx.t.muted),
+        Some("mono") => (ctx.k.ty.mono, ctx.t.body),
+        _ => (ctx.k.ty.ui, ctx.t.body),
+    };
+
+    col()
+        .key(ctx.key(comp_id, "text"))
+        .w_full()
+        .min_w(0.0)
+        .child(text(content).font(font).color(color).wrap())
+}
+
+fn render_divider(ctx: &SurfaceRenderCtx<'_>, comp_id: &str) -> El {
+    el().key(ctx.key(comp_id, "div"))
+        .w_full()
+        .h(1.0)
+        .fill(ctx.t.hair)
+}
+
+fn render_image(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
+    let url = comp
+        .get("url")
+        .map(|e| text_of(&eval_expr(e, ctx.scope)))
+        .unwrap_or_default();
+    let alt = comp
+        .get("alt")
+        .map(|e| text_of(&eval_expr(e, ctx.scope)))
+        .unwrap_or_default();
+
+    if let Some((href, host)) = extract_https_host(&url) {
+        let label = if alt.trim().is_empty() {
+            format!("Image from {host}")
+        } else {
+            format!("{} · {host}", alt.trim())
+        };
+        let href_notice = href.clone();
+        return row()
+            .key(ctx.key(comp_id, "img-link"))
+            .px(10.0)
+            .py(5.0)
+            .gap(6.0)
+            .items_center()
+            .radius(ctx.t.r_pill)
+            .fill(ctx.t.card_raised)
+            .border(1.0, ctx.t.hair_strong)
+            .hover_fill(ctx.k.c.hover)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .on_press(move |st: &mut DesktopState| {
+                st.app
+                    .push_notice("info", format!("External image link: {href_notice}"));
+            })
+            .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, ctx.t.link))
+            .child(
+                text(label)
+                    .font(ctx.k.ty.small_medium)
+                    .color(ctx.t.link)
+                    .truncate(),
+            );
+    }
+
+    let fallback = if !alt.trim().is_empty() {
+        format!("[Image] {}", alt.trim())
+    } else if url.starts_with("data:image/") {
+        "[Embedded image]".to_string()
+    } else {
+        "An image that cannot be shown".to_string()
+    };
+
+    col()
+        .key(ctx.key(comp_id, "img-alt"))
+        .w_full()
+        .min_w(0.0)
+        .child(
+            text(fallback)
+                .font(ctx.k.ty.small)
+                .color(ctx.t.muted)
+                .wrap(),
+        )
+}
+
+fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
+    let label = comp
+        .get("label")
+        .map(|e| text_of(&eval_expr(e, ctx.scope)))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Action".to_string());
+    let style = comp
+        .get("style")
+        .and_then(Value::as_str)
+        .unwrap_or("default");
+
+    // Link button (`action.open.url`)
+    if let Some(open_obj) = comp.get("action").and_then(|a| a.get("open")) {
+        let url_str = open_obj
+            .get("url")
+            .map(|e| text_of(&eval_expr(e, ctx.scope)))
+            .unwrap_or_default();
+        if let Some((href, host)) = extract_https_host(&url_str) {
+            let href_click = href.clone();
+            return row()
+                .key(ctx.key(comp_id, "open-btn"))
+                .px(11.0)
+                .py(6.0)
+                .gap(5.0)
+                .items_center()
+                .radius(ctx.t.r_pill)
+                .fill(ctx.t.card_raised)
+                .border(1.0, ctx.t.hair_strong)
+                .hover_fill(ctx.k.c.hover)
+                .cursor(Cursor::Pointer)
+                .hit()
+                .on_press(move |st: &mut DesktopState| {
+                    st.app.push_notice("info", format!("Link: {href_click}"));
+                })
+                .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, ctx.t.link))
+                .child(
+                    text(format!("Open {host}"))
+                        .font(ctx.k.ty.small_medium)
+                        .color(ctx.t.link),
+                );
+        }
+
+        return row()
+            .key(ctx.key(comp_id, "open-btn-disabled"))
+            .px(12.0)
+            .py(9.0)
+            .radius(8.0)
+            .fill(ctx.t.well.alpha(0.5))
+            .border(1.0, ctx.t.hair.alpha(0.6))
+            .child(
+                text(label)
+                    .font(ctx.k.ty.small_medium)
+                    .color(ctx.t.faint.alpha(0.75)),
+            );
+    }
+
+    let enabled = ctx.control_enabled(comp_id, comp);
+    let confirm_text = comp
+        .get("action")
+        .and_then(|a| a.get("event"))
+        .and_then(|e| e.get("confirm"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let (fill, border, fg) = button_palette(style, enabled, ctx.t);
+    let conv_id = ctx.conv_id;
+    let surface_id = ctx.surface.id.clone();
+    let comp_id_owned = comp_id.to_string();
+    let pv = ctx.surface.pv;
+    let confirm_for_press = confirm_text.clone();
+
+    let indicator = if !enabled {
+        el().size(14.0, 14.0)
+            .radius(ctx.t.r_pill)
+            .border(1.25, ctx.t.faint.alpha(0.38))
+    } else if style == "primary" {
+        el().size(14.0, 14.0)
+            .radius(ctx.t.r_pill)
+            .border(1.5, ctx.t.brand_ink.alpha(0.85))
+            .center()
+            .child(
+                el().size(5.0, 5.0)
+                    .radius(ctx.t.r_pill)
+                    .fill(ctx.t.brand_ink),
+            )
+    } else if style == "danger" {
+        el().size(14.0, 14.0)
+            .radius(ctx.t.r_pill)
+            .border(1.5, ctx.t.err.alpha(0.75))
+    } else {
+        el().size(14.0, 14.0)
+            .radius(ctx.t.r_pill)
+            .border(1.5, ctx.t.muted.alpha(0.72))
+    };
+
+    let mut btn = row()
+        .key(ctx.key(comp_id, "btn"))
+        .px(12.0)
+        .py(9.0)
+        .gap(9.0)
+        .items_center()
+        .radius(8.0)
+        .fill(fill)
+        .border(1.0, border)
+        .child(indicator)
+        .child(
+            text(label)
+                .font(TextStyle::new(13.0, if enabled { 520.0 } else { 440.0 }).lh(17.5))
+                .color(fg),
+        );
+
+    if enabled {
+        let (hover_bg, hover_bd) = match style {
+            "primary" => (ctx.t.brand.alpha(0.88), ctx.t.brand),
+            "danger" => (ctx.t.err.alpha(0.22), ctx.t.err.alpha(0.65)),
+            _ => (ctx.t.brand_soft, ctx.t.brand.alpha(0.45)),
+        };
+        btn = btn
+            .hover_fill(hover_bg)
+            .hover_border(hover_bd)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .on_press(move |st: &mut DesktopState| {
+                if let Some(msg) = confirm_for_press.clone() {
+                    st.surface_confirm = Some((surface_id.clone(), comp_id_owned.clone(), pv, msg));
+                } else {
+                    flush_and_dispatch_event(
+                        st,
+                        conv_id,
+                        surface_id.clone(),
+                        pv,
+                        comp_id_owned.clone(),
+                    );
+                }
+            });
+    }
+
+    // Inline confirmation strip if active for this button
+    let asking = ctx
+        .state
+        .surface_confirm
+        .as_ref()
+        .filter(|(sid, cid, asked_pv, _)| {
+            enabled && sid == &ctx.surface.id && cid == comp_id && *asked_pv == ctx.surface.pv
+        });
+
+    if let Some((_, _, asked_pv, msg)) = asking {
+        let asked_pv = *asked_pv;
+        let sid_confirm = ctx.surface.id.clone();
+        let cid_confirm = comp_id.to_string();
+        let (cf_fill, cf_border, cf_fg) = button_palette(style, true, ctx.t);
+
+        let confirm_btn = row()
+            .key(ctx.key(comp_id, "confirm-yes"))
+            .px(10.0)
+            .py(5.0)
+            .radius(ctx.t.r_control)
+            .fill(cf_fill)
+            .border(1.0, cf_border)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .on_press(move |st: &mut DesktopState| {
+                st.surface_confirm = None;
+                flush_and_dispatch_event(
+                    st,
+                    conv_id,
+                    sid_confirm.clone(),
+                    asked_pv,
+                    cid_confirm.clone(),
+                );
+            })
+            .child(text("Confirm").font(ctx.k.ty.small_medium).color(cf_fg));
+
+        let cancel_btn = row()
+            .key(ctx.key(comp_id, "confirm-cancel"))
+            .px(10.0)
+            .py(5.0)
+            .radius(ctx.t.r_control)
+            .fill(ctx.t.card)
+            .border(1.0, ctx.t.hair_strong)
+            .hover_fill(ctx.k.c.hover)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .on_press(|st: &mut DesktopState| {
+                st.surface_confirm = None;
+            })
+            .child(text("Cancel").font(ctx.k.ty.small_medium).color(ctx.t.text));
+
+        let confirm_strip = col()
+            .key(ctx.key(comp_id, "confirm-strip"))
+            .w_full()
+            .min_w(0.0)
+            .padding(10.0)
+            .gap(8.0)
+            .radius(ctx.t.r_row)
+            .fill(ctx.t.warn_soft)
+            .border(1.0, ctx.t.warn.alpha(0.45))
+            .child(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .child(text(msg).font(ctx.k.ty.small).color(ctx.t.text).wrap()),
+            )
+            .child(
+                row()
+                    .gap(8.0)
+                    .items_center()
+                    .child(confirm_btn)
+                    .child(cancel_btn),
+            );
+
+        return col()
+            .key(ctx.key(comp_id, "btn-confirm-wrap"))
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .child(btn)
+            .child(confirm_strip);
+    }
+
+    btn
+}
+
+fn button_palette(style: &str, enabled: bool, t: &PocketTokens) -> (Color, Color, Color) {
+    if !enabled {
+        return (t.well.alpha(0.50), t.hair.alpha(0.60), t.faint.alpha(0.72));
+    }
+    match style {
+        "primary" => (t.brand, t.brand, t.brand_ink),
+        "danger" => (t.err_soft, t.err.alpha(0.48), t.err),
+        _ => (t.card_raised, t.hair_strong, t.text),
+    }
+}
+
+fn render_checkbox(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
+    let bind = comp.get("bind").and_then(Value::as_str).unwrap_or("");
+    let label = comp
+        .get("label")
+        .map(|e| text_of(&eval_expr(e, ctx.scope)))
+        .unwrap_or_default();
+    let checked = read_path(bind, ctx.scope).as_bool().unwrap_or(false);
+    let enabled = ctx.control_enabled(comp_id, comp) && !bind.is_empty();
+
+    let conv_id = ctx.conv_id;
+    let surface_id = ctx.surface.id.clone();
+    let pv = ctx.surface.pv;
+    let bind_owned = bind.to_string();
+
+    let mut item = row()
+        .key(ctx.key(comp_id, "chk"))
+        .w_full()
+        .min_w(0.0)
+        .px(6.0)
+        .py(4.0)
+        .gap(8.0)
+        .items_center()
+        .radius(ctx.t.r_row)
+        .child(checkbox_glyph(checked, enabled, ctx.k, ctx.t))
+        .child(
+            col().grow(1.0).min_w(0.0).child(
+                text(label)
+                    .font(ctx.k.ty.ui)
+                    .color(if enabled { ctx.t.body } else { ctx.t.faint })
+                    .wrap(),
+            ),
+        );
+
+    if enabled {
+        item = item
+            .hover_fill(ctx.k.c.hover)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .on_press(move |st: &mut DesktopState| {
+                set_surface_value(
+                    st,
+                    conv_id,
+                    surface_id.clone(),
+                    pv,
+                    bind_owned.clone(),
+                    Value::Bool(!checked),
+                );
+            });
+    }
+
+    item
+}
+
+#[derive(Clone)]
+struct PickerOption {
+    label: String,
+    value: String,
+}
+
+fn parse_picker_options(val: Option<&Value>) -> Vec<PickerOption> {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            if let Some(s) = item.as_str() {
+                Some(PickerOption {
+                    label: s.to_string(),
+                    value: s.to_string(),
+                })
+            } else if let Some(obj) = item.as_object() {
+                let value = obj.get("value").map(text_of).unwrap_or_default();
+                let label = obj
+                    .get("label")
+                    .map(text_of)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| value.clone());
+                Some(PickerOption { label, value })
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
+    let bind = comp.get("bind").and_then(Value::as_str).unwrap_or("");
+    let label = comp
+        .get("label")
+        .map(|e| text_of(&eval_expr(e, ctx.scope)))
+        .unwrap_or_default();
+    let multiple = comp
+        .get("multiple")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let options = parse_picker_options(comp.get("options"));
+    let current = read_path(bind, ctx.scope);
+    let enabled = ctx.control_enabled(comp_id, comp) && !bind.is_empty();
+
+    let mut wrapper = col()
+        .key(ctx.key(comp_id, "picker"))
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0);
+
+    if !label.is_empty() {
+        wrapper = wrapper.child(
+            col().w_full().min_w(0.0).child(
+                text(label)
+                    .font(ctx.k.ty.small_medium)
+                    .color(ctx.t.muted)
+                    .wrap(),
+            ),
+        );
+    }
+
+    if multiple {
+        let selected_set: Vec<String> = current
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let all_values: Vec<String> = options.iter().map(|o| o.value.clone()).collect();
+
+        let mut list = col().w_full().min_w(0.0).gap(4.0);
+        for (idx, opt) in options.iter().enumerate() {
+            let is_checked = selected_set.iter().any(|v| v == &opt.value);
+            let conv_id = ctx.conv_id;
+            let surface_id = ctx.surface.id.clone();
+            let pv = ctx.surface.pv;
+            let bind_owned = bind.to_string();
+            let opt_val = opt.value.clone();
+            let current_vals = selected_set.clone();
+            let ordered_vals = all_values.clone();
+
+            let mut opt_row = row()
+                .key(ctx.key(comp_id, &format!("multi-{idx}")))
+                .w_full()
+                .min_w(0.0)
+                .px(6.0)
+                .py(4.0)
+                .gap(8.0)
+                .items_center()
+                .radius(ctx.t.r_row)
+                .child(checkbox_glyph(is_checked, enabled, ctx.k, ctx.t))
+                .child(
+                    col().grow(1.0).min_w(0.0).child(
+                        text(&opt.label)
+                            .font(ctx.k.ty.ui)
+                            .color(if enabled { ctx.t.body } else { ctx.t.faint })
+                            .wrap(),
+                    ),
+                );
+
+            if enabled {
+                opt_row = opt_row
+                    .hover_fill(ctx.k.c.hover)
+                    .cursor(Cursor::Pointer)
+                    .hit()
+                    .on_press(move |st: &mut DesktopState| {
+                        let next_arr: Vec<Value> = ordered_vals
+                            .iter()
+                            .filter(|candidate| {
+                                if **candidate == opt_val {
+                                    !is_checked
+                                } else {
+                                    current_vals.iter().any(|v| v == *candidate)
+                                }
+                            })
+                            .map(|v| Value::String(v.clone()))
+                            .collect();
+                        set_surface_value(
+                            st,
+                            conv_id,
+                            surface_id.clone(),
+                            pv,
+                            bind_owned.clone(),
+                            Value::Array(next_arr),
+                        );
+                    });
+            }
+            list = list.child(opt_row);
+        }
+        wrapper = wrapper.child(list);
+    } else {
+        let current_str = current.as_str().unwrap_or("");
+        let mut pills = row()
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .flex_wrap()
+            .items_center();
+
+        for (idx, opt) in options.iter().enumerate() {
+            let active = current_str == opt.value;
+            let conv_id = ctx.conv_id;
+            let surface_id = ctx.surface.id.clone();
+            let pv = ctx.surface.pv;
+            let bind_owned = bind.to_string();
+            let opt_val = opt.value.clone();
+
+            let (fill, border, fg) = if active {
+                if enabled {
+                    (ctx.t.brand_soft, ctx.t.brand.alpha(0.55), ctx.t.brand)
+                } else {
+                    (
+                        ctx.t.brand.alpha(0.08),
+                        ctx.t.brand.alpha(0.30),
+                        ctx.t.brand.alpha(0.75),
+                    )
+                }
+            } else if enabled {
+                (ctx.t.card_raised, ctx.t.hair_strong, ctx.t.body)
+            } else {
+                (
+                    ctx.t.well.alpha(0.50),
+                    ctx.t.hair.alpha(0.60),
+                    ctx.t.faint.alpha(0.72),
+                )
+            };
+
+            let radio = if active {
+                el().size(14.0, 14.0)
+                    .radius(ctx.t.r_pill)
+                    .fill(if enabled {
+                        ctx.t.brand
+                    } else {
+                        ctx.t.brand.alpha(0.55)
+                    })
+                    .center()
+                    .child(icons::svg(&icons::CHECK, 9.5, ctx.t.brand_ink))
+            } else {
+                el().size(14.0, 14.0).radius(ctx.t.r_pill).border(
+                    1.4,
+                    if enabled {
+                        ctx.t.muted.alpha(0.72)
+                    } else {
+                        ctx.t.faint.alpha(0.38)
+                    },
+                )
+            };
+
+            let mut pill = row()
+                .key(ctx.key(comp_id, &format!("opt-{idx}")))
+                .px(12.0)
+                .py(8.0)
+                .gap(8.0)
+                .items_center()
+                .radius(8.0)
+                .fill(fill)
+                .border(1.0, border)
+                .child(radio)
+                .child(
+                    text(&opt.label)
+                        .font(TextStyle::new(12.5, if enabled { 520.0 } else { 440.0 }).lh(16.5))
+                        .color(fg),
+                );
+
+            if enabled {
+                pill = pill
+                    .hover_fill(ctx.t.brand_soft)
+                    .hover_border(ctx.t.brand.alpha(0.45))
+                    .cursor(Cursor::Pointer)
+                    .hit()
+                    .on_press(move |st: &mut DesktopState| {
+                        if !active {
+                            set_surface_value(
+                                st,
+                                conv_id,
+                                surface_id.clone(),
+                                pv,
+                                bind_owned.clone(),
+                                Value::String(opt_val.clone()),
+                            );
+                        }
+                    });
+            }
+            pills = pills.child(pill);
+        }
+        wrapper = wrapper.child(pills);
+    }
+
+    wrapper
+}
+
+fn render_text_field(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
+    let bind = comp.get("bind").and_then(Value::as_str).unwrap_or("");
+    let label = comp
+        .get("label")
+        .map(|e| text_of(&eval_expr(e, ctx.scope)))
+        .unwrap_or_default();
+    let placeholder = comp
+        .get("placeholder")
+        .and_then(Value::as_str)
+        .unwrap_or("Enter value…");
+    let current_val = text_of(&read_path(bind, ctx.scope));
+    let enabled = ctx.control_enabled(comp_id, comp) && !bind.is_empty();
+
+    let edit_key = format!("{}:{comp_id}", ctx.surface.id);
+    let fallback_edit = TextEdit::new(&current_val);
+    let edit_ref = ctx
+        .state
+        .surface_text_edits
+        .get(&edit_key)
+        .unwrap_or(&fallback_edit);
+
+    let edit_key_for_edit = edit_key.clone();
+    let init_for_edit = current_val.clone();
+
+    let conv_id = ctx.conv_id;
+    let surface_id_sub = ctx.surface.id.clone();
+    let pv = ctx.surface.pv;
+    let bind_sub = bind.to_string();
+    let edit_key_sub = edit_key.clone();
+    let fallback_sub = current_val.clone();
+
+    let input_el = TextInput::new(edit_ref)
+        .placeholder(placeholder)
+        .width(None)
+        .disabled(!enabled)
+        .on_edit(move |st: &mut DesktopState| {
+            st.surface_text_edits
+                .entry(edit_key_for_edit.clone())
+                .or_insert_with(|| TextEdit::new(&init_for_edit))
+        })
+        .on_submit(move |st: &mut DesktopState, _tx: &mut Tx| {
+            let val = st
+                .surface_text_edits
+                .get(&edit_key_sub)
+                .map(|e| e.text.clone())
+                .unwrap_or_else(|| fallback_sub.clone());
+            set_surface_value(
+                st,
+                conv_id,
+                surface_id_sub.clone(),
+                pv,
+                bind_sub.clone(),
+                Value::String(val),
+            );
+        })
+        .build(ctx.k);
+
+    let surface_id_apply = ctx.surface.id.clone();
+    let bind_apply = bind.to_string();
+    let edit_key_apply = edit_key.clone();
+    let fallback_apply = current_val;
+
+    let mut apply_btn = row()
+        .key(ctx.key(comp_id, "apply"))
+        .px(10.0)
+        .py(6.0)
+        .radius(ctx.t.r_control)
+        .fill(if enabled {
+            ctx.t.card_raised
+        } else {
+            ctx.t.card_raised.alpha(0.5)
+        })
+        .border(
+            1.0,
+            if enabled {
+                ctx.t.hair_strong
+            } else {
+                ctx.t.hair
+            },
+        )
+        .child(text("Apply").font(ctx.k.ty.small_medium).color(if enabled {
+            ctx.t.text
+        } else {
+            ctx.t.faint
+        }));
+
+    if enabled {
+        apply_btn = apply_btn
+            .hover_fill(ctx.k.c.hover)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .on_press(move |st: &mut DesktopState| {
+                let val = st
+                    .surface_text_edits
+                    .get(&edit_key_apply)
+                    .map(|e| e.text.clone())
+                    .unwrap_or_else(|| fallback_apply.clone());
+                set_surface_value(
+                    st,
+                    conv_id,
+                    surface_id_apply.clone(),
+                    pv,
+                    bind_apply.clone(),
+                    Value::String(val),
+                );
+            });
+    }
+
+    let mut field = col()
+        .key(ctx.key(comp_id, "field"))
+        .w_full()
+        .min_w(0.0)
+        .gap(5.0);
+
+    if !label.is_empty() {
+        field = field.child(
+            col().w_full().min_w(0.0).child(
+                text(label)
+                    .font(ctx.k.ty.small_medium)
+                    .color(ctx.t.muted)
+                    .wrap(),
+            ),
+        );
+    }
+
+    field.child(
+        row()
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .items_center()
+            .child(
+                el().key(ctx.key(comp_id, "input-slot"))
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .child(input_el),
+            )
+            .child(apply_btn),
+    )
+}
+
+fn render_table(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
+    let rows_path = comp.get("rows").and_then(Value::as_str).unwrap_or("");
+    let rows_val = read_path(rows_path, ctx.scope);
+    let rows_list = rows_val.as_array();
+    let columns = comp
+        .get("columns")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let select_field = comp.get("select").and_then(Value::as_str);
+    let enabled = ctx.control_enabled(comp_id, comp);
+
+    let mut table = col()
+        .key(ctx.key(comp_id, "table"))
+        .w_full()
+        .min_w(0.0)
+        .radius(ctx.t.r_row)
+        .fill(ctx.t.well)
+        .border(1.0, ctx.t.hair)
+        .clip_rounded(ctx.t.r_row);
+
+    // Header row
+    let mut head_row = row()
+        .key(ctx.key(comp_id, "thead"))
+        .w_full()
+        .px(10.0)
+        .py(6.0)
+        .gap(8.0)
+        .items_center()
+        .fill(ctx.t.card_raised)
+        .border_sides([0.0, 0.0, 1.0, 0.0], ctx.t.hair);
+
+    if select_field.is_some() {
+        head_row = head_row.child(el().w(22.0));
+    }
+
+    for (c_idx, col_def) in columns.iter().enumerate() {
+        let col_label = col_def.get("label").map(text_of).unwrap_or_default();
+        head_row = head_row.child(
+            col()
+                .key(ctx.key(comp_id, &format!("th-{c_idx}")))
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(col_label)
+                        .font(ctx.k.ty.small_medium)
+                        .color(ctx.t.muted)
+                        .truncate(),
+                ),
+        );
+    }
+    table = table.child(head_row);
+
+    let Some(list) = rows_list else {
+        return table.child(
+            col()
+                .w_full()
+                .py(14.0)
+                .center()
+                .child(text("No rows").font(ctx.k.ty.small).color(ctx.t.faint)),
+        );
+    };
+
+    if list.is_empty() {
+        return table.child(
+            col()
+                .w_full()
+                .py(14.0)
+                .center()
+                .child(text("No rows").font(ctx.k.ty.small).color(ctx.t.faint)),
+        );
+    }
+
+    let trimmed_rows = rows_path.trim_end_matches('/');
+    for (r_idx, row_val) in list.iter().enumerate() {
+        let row_scope = SurfaceScope {
+            data: ctx.scope.data,
+            computed: ctx.scope.computed.clone(),
+            row: Some(row_val),
+        };
+
+        let mut data_row = row()
+            .key(ctx.key(comp_id, &format!("tr-{r_idx}")))
+            .w_full()
+            .px(10.0)
+            .py(6.0)
+            .gap(8.0)
+            .items_center()
+            .border_sides(
+                if r_idx + 1 < list.len() {
+                    [0.0, 0.0, 1.0, 0.0]
+                } else {
+                    [0.0, 0.0, 0.0, 0.0]
+                },
+                ctx.t.hair,
+            );
+
+        if let Some(sel_key) = select_field {
+            let checked = row_val
+                .get(sel_key)
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let cell_path = format!("{trimmed_rows}/{r_idx}/{sel_key}");
+            let conv_id = ctx.conv_id;
+            let surface_id = ctx.surface.id.clone();
+            let pv = ctx.surface.pv;
+
+            let mut pick_cell = row()
+                .key(ctx.key(comp_id, &format!("sel-{r_idx}")))
+                .w(22.0)
+                .center()
+                .child(checkbox_glyph(checked, enabled, ctx.k, ctx.t));
+
+            if enabled {
+                pick_cell = pick_cell.cursor(Cursor::Pointer).hit().on_press(
+                    move |st: &mut DesktopState| {
+                        set_surface_value(
+                            st,
+                            conv_id,
+                            surface_id.clone(),
+                            pv,
+                            cell_path.clone(),
+                            Value::Bool(!checked),
+                        );
+                    },
+                );
+            }
+            data_row = data_row.child(pick_cell);
+        }
+
+        for (c_idx, col_def) in columns.iter().enumerate() {
+            let cell_val = if let Some(bind_key) = col_def.get("bind").and_then(Value::as_str) {
+                row_val.get(bind_key).cloned().unwrap_or(Value::Null)
+            } else if let Some(val_path) = col_def.get("value").and_then(Value::as_str) {
+                read_path(val_path, &row_scope)
+            } else if let Some(val_expr) = col_def.get("value") {
+                eval_expr(val_expr, &row_scope)
+            } else {
+                Value::Null
+            };
+
+            let fmt = col_def
+                .get("format")
+                .and_then(Value::as_str)
+                .unwrap_or("text");
+            let formatted = if fmt == "bytes" {
+                format_bytes(cell_val.as_f64().unwrap_or(0.0))
+            } else {
+                text_of(&cell_val)
+            };
+
+            let cell_font = if fmt == "bytes" {
+                ctx.k.ty.mono
+            } else {
+                ctx.k.ty.ui_compact
+            };
+
+            data_row = data_row.child(
+                col()
+                    .key(ctx.key(comp_id, &format!("td-{r_idx}-{c_idx}")))
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .child(text(formatted).font(cell_font).color(ctx.t.body).truncate()),
+            );
+        }
+
+        table = table.child(data_row);
+    }
+
+    table
+}
+
+fn render_status(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
+    let raw_state = comp
+        .get("state")
+        .map(|e| text_of(&eval_expr(e, ctx.scope)))
+        .unwrap_or_else(|| "idle".to_string());
+
+    let (dot_color, state_word) = match raw_state.as_str() {
+        "running" => (ctx.t.link, "Running"),
+        "ok" => (ctx.t.ok, "OK"),
+        "warn" => (ctx.t.warn, "Warning"),
+        "error" => (ctx.t.err, "Error"),
+        _ => (ctx.t.faint, "Idle"),
+    };
+
+    let label = comp
+        .get("label")
+        .map(|e| text_of(&eval_expr(e, ctx.scope)))
+        .unwrap_or_default();
+    let detail = comp
+        .get("detail")
+        .map(|e| text_of(&eval_expr(e, ctx.scope)))
+        .unwrap_or_default();
+    let progress = comp
+        .get("progress")
+        .and_then(|e| eval_expr(e, ctx.scope).as_f64())
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, 1.0) as f32);
+
+    let mut top = row()
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .items_center()
+        .child(el().size(8.0, 8.0).radius(ctx.t.r_pill).fill(dot_color))
+        .child(
+            col().grow(1.0).min_w(0.0).child(
+                text(if label.is_empty() {
+                    state_word.to_string()
+                } else {
+                    label
+                })
+                .font(ctx.k.ty.ui_medium)
+                .color(ctx.t.text)
+                .truncate(),
+            ),
+        )
+        .child(
+            text(state_word)
+                .font(ctx.k.ty.small_medium)
+                .color(dot_color),
+        );
+
+    if let Some(frac) = progress {
+        top = top.child(
+            text(format!("{:.0}%", frac * 100.0))
+                .font(ctx.k.ty.mono)
+                .color(ctx.t.muted),
+        );
+    }
+
+    let mut block = col()
+        .key(ctx.key(comp_id, "status"))
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .child(top);
+
+    if !detail.is_empty() {
+        block = block.child(
+            col()
+                .w_full()
+                .min_w(0.0)
+                .child(text(detail).font(ctx.k.ty.small).color(ctx.t.muted).wrap()),
+        );
+    }
+
+    if let Some(frac) = progress {
+        let track = if frac <= 0.001 {
+            el().w_full().h(6.0).radius(ctx.t.r_pill).fill(ctx.t.well)
+        } else if frac >= 0.999 {
+            el().w_full().h(6.0).radius(ctx.t.r_pill).fill(dot_color)
+        } else {
+            row()
+                .w_full()
+                .h(6.0)
+                .radius(ctx.t.r_pill)
+                .fill(ctx.t.well)
+                .clip_rounded(ctx.t.r_pill)
+                .child(el().h_full().grow(frac).fill(dot_color))
+                .child(el().h_full().grow(1.0 - frac))
+        };
+        block = block.child(track);
+    }
+
+    block
+}
+
+fn render_extension_fallback(
+    ctx: &SurfaceRenderCtx<'_>,
+    comp_id: &str,
+    comp: &Value,
+    comp_type: &str,
+) -> El {
+    let fallback_text = ctx
+        .surface
+        .fallbacks
+        .get(comp_id)
+        .cloned()
+        .unwrap_or_else(|| {
+            comp.get("text")
+                .or_else(|| comp.get("label"))
+                .map(|e| text_of(&eval_expr(e, ctx.scope)))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| comp_type.to_string())
+        });
+
+    let mut box_el = col()
+        .key(ctx.key(comp_id, "ext-fallback"))
+        .w_full()
+        .min_w(0.0)
+        .gap(4.0);
+
+    if comp_type.starts_with("x.") {
+        box_el = box_el.child(row().gap(6.0).items_center().child(status_pill(
+            comp_type,
+            ctx.t.muted,
+            ctx.t.card_raised,
+            ctx.k,
+            ctx.t,
+        )));
+    }
+
+    box_el.child(
+        col().w_full().min_w(0.0).child(
+            text(fallback_text)
+                .font(ctx.k.ty.ui)
+                .color(ctx.t.body)
+                .wrap(),
+        ),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// State Mutation & Helper Utilities
+// ---------------------------------------------------------------------------
+
+fn set_surface_value(
+    st: &mut DesktopState,
+    conv_id: ConversationId,
+    surface_id: String,
+    pv: u64,
+    path: String,
+    value: Value,
+) {
+    st.surface_pending
+        .entry(surface_id.clone())
+        .or_default()
+        .insert(path.clone(), value.clone());
+    let mut set = HashMap::new();
+    set.insert(path, value);
+    st.dispatch(AppAction::ActSurface {
+        id: conv_id,
+        surface_id,
+        pv,
+        set: Some(set),
+        event: None,
+    });
+}
+
+fn flush_and_dispatch_event(
+    st: &mut DesktopState,
+    conv_id: ConversationId,
+    surface_id: String,
+    pv: u64,
+    comp_id: String,
+) {
+    let mut merged: HashMap<String, Value> = st
+        .surface_pending
+        .get(&surface_id)
+        .cloned()
+        .unwrap_or_default();
+
+    // Flush any active TextField drafts belonging to this surface into `set`
+    let prefix = format!("{surface_id}:");
+    let matching_edits: Vec<(String, String)> = st
+        .surface_text_edits
+        .iter()
+        .filter_map(|(k, edit)| {
+            k.strip_prefix(&prefix)
+                .map(|cid| (cid.to_string(), edit.text.clone()))
+        })
+        .collect();
+
+    if !matching_edits.is_empty()
+        && let Some(surface) = st
+            .app
+            .rooms
+            .get(&conv_id)
+            .and_then(|r| r.surfaces.get(&surface_id))
+    {
+        for (field_comp_id, draft_text) in matching_edits {
+            if let Some(bind_path) = surface
+                .components
+                .get(&field_comp_id)
+                .and_then(|c| c.get("bind"))
+                .and_then(Value::as_str)
+            {
+                merged.insert(bind_path.to_string(), Value::String(draft_text));
+            }
+        }
+    }
+
+    if !merged.is_empty() {
+        st.surface_pending
+            .entry(surface_id.clone())
+            .or_default()
+            .extend(merged.clone());
+    }
+
+    let set_payload = (!merged.is_empty()).then_some(merged);
+    st.dispatch(AppAction::ActSurface {
+        id: conv_id,
+        surface_id,
+        pv,
+        set: set_payload,
+        event: Some(comp_id),
+    });
+}
+
+fn is_truthy(val: &Value) -> bool {
+    match val {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+fn extract_https_host(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    let rest = trimmed.strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    Some((trimmed.to_string(), authority.to_string()))
+}
+
+fn checkbox_glyph(checked: bool, enabled: bool, _k: &Kit, t: &PocketTokens) -> El {
+    let fill = if checked {
+        if enabled {
+            t.brand
+        } else {
+            t.brand.alpha(0.45)
+        }
+    } else {
+        t.well
+    };
+    let border = if checked {
+        fill
+    } else if enabled {
+        t.hair_strong
+    } else {
+        t.hair
+    };
+
+    el().size(16.0, 16.0)
+        .center()
+        .radius(4.0)
+        .fill(fill)
+        .border(1.0, border)
+        .child(if checked {
+            icons::svg(&icons::CHECK, 10.5, t.brand_ink)
+        } else {
+            el()
+        })
+}
+
+fn status_pill(label: &str, fg: Color, bg: Color, k: &Kit, t: &PocketTokens) -> El {
+    el().px(8.0)
+        .py(2.5)
+        .radius(t.r_pill)
+        .fill(bg)
+        .border(1.0, t.hair_strong)
+        .child(text(label).font(k.ty.small_medium).color(fg))
+}

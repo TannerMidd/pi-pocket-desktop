@@ -1,0 +1,10 @@
+[package]
+name = "pp-state"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pp-protocol = { path = "../pp-protocol" }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

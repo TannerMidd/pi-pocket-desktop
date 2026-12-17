@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bg-grad" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1a1d24"/>
+      <stop offset="100%" stop-color="#14161b"/>
+    </linearGradient>
+    <radialGradient id="coral-glow" cx="64" cy="58" r="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff7a5c" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#ff7a5c" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="pi-grad" x1="36" y1="34" x2="94" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff8e73"/>
+      <stop offset="55%" stop-color="#ff7a5c"/>
+      <stop offset="100%" stop-color="#f26647"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Dark graphite rounded square with subtle border -->
+  <rect x="6" y="6" width="116" height="116" rx="26" fill="url(#bg-grad)" stroke="#2b303c" stroke-width="2"/>
+  <rect x="8" y="8" width="112" height="112" rx="24" fill="url(#coral-glow)"/>
+  <rect x="7" y="7" width="114" height="114" rx="25" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+
+  <!-- Stylized warm coral π glyph -->
+  <path
+    d="M31.5 47.5C33.8 40.4 39.2 37 47.6 37H94.5C97.8 37 100.5 39.7 100.5 43C100.5 46.3 97.8 49 94.5 49H84V79.2C84 82.8 85.4 84.4 88.2 84.4C90.1 84.4 91.8 83.7 93.4 82.5C95.8 80.7 99.1 81.4 100.4 84.1C101.6 86.5 100.7 89.4 98.4 91C94.9 93.4 90.6 95 85.8 95C76.7 95 71.5 89.5 71.5 80.2V49H56V79.8C56 85.3 54.4 90.2 50.8 93.4C48.4 95.5 44.8 95.4 42.6 93.1C40.5 90.9 40.6 87.3 42.6 84.8C43.7 83.4 44.2 81.3 44.2 78.6V49H43.2C40.3 49 38.4 49.9 37.3 52C35.9 54.6 32.5 55.4 30.2 53.6C28.3 52.1 28.4 49.4 31.5 47.5Z"
+    fill="url(#pi-grad)"
+  />
+</svg>

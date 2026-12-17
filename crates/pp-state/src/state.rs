@@ -1,0 +1,1077 @@
+use std::collections::{HashMap, HashSet};
+
+use pp_protocol::types::{
+    AgentConfigView, AgyRunSummary, ApprovalRequest, ArtifactOverviewEntry, AskSomeoneQuestion,
+    AuthEventPayload, BackgroundTaskItem, BranchStatus, BranchesResponse, BrowserConsoleEntry,
+    BrowserServerItem, BrowserState, ChangesResponse, ChatMessage, ClassifierModelOption,
+    ClientBlock, ClientEntry, ClientLiveUpdate, ConversationHeader, ConversationId,
+    ConversationStats, CustomProviderRow, DesktopTheme, ExtensionSettingsSchema,
+    ExtensionsResponse, FileViewResponse, FsBrowseResponse, GalleryIndexResponse,
+    GalleryUpdatePreview, GoalState, GuardStatus, HeldItem, HooksResponse, InboxItem,
+    InviteResponse, MemoryView, ModelRef, ModelSummary, NotesEvent, PeekSummary, PersonSummary,
+    PiCliSessionItem, PinItem, PipStatus, PlanState, PresencePerson, PromptTemplate, ProviderRow,
+    RunningBoard, ScheduleItem, ServerMeta, SessionArtifact, SessionListItem, SharesResponse,
+    SpendSummary, SubagentBoardEntry, SubagentSummary, SurfaceView, TurnsState, UpdatesStatus,
+    UsageSnapshot, UserInfo, WatchState, WorktreePreview,
+};
+use serde_json::Value;
+
+use crate::reducer::group_sessions_priority;
+use crate::themes::{
+    ColumnWidth, Density, PaletteDef, ThemeLook, ThinkingMode, palette_at,
+};
+
+/// Live server connection lifecycle state.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ConnectionStatus {
+    #[default]
+    Disconnected,
+    Discovering,
+    Connecting {
+        url: String,
+    },
+    Connected {
+        url: String,
+    },
+    Reconnecting {
+        url: String,
+        attempt: u32,
+        reason: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+impl ConnectionStatus {
+    pub fn is_connected(&self) -> bool {
+        matches!(self, Self::Connected { .. })
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Disconnected => "Disconnected",
+            Self::Discovering => "Discovering",
+            Self::Connecting { .. } => "Connecting",
+            Self::Connected { .. } => "Connected",
+            Self::Reconnecting { .. } => "Reconnecting",
+            Self::Error { .. } => "Error",
+        }
+    }
+
+    pub fn url(&self) -> Option<&str> {
+        match self {
+            Self::Connecting { url }
+            | Self::Connected { url }
+            | Self::Reconnecting { url, .. } => Some(url.as_str()),
+            Self::Disconnected | Self::Discovering | Self::Error { .. } => None,
+        }
+    }
+}
+
+/// Top-level navigation destinations in the left icon rail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RailDestination {
+    #[default]
+    Sessions,
+    Activity,
+    Tools,
+    Account,
+}
+
+impl RailDestination {
+    pub const ALL: &'static [RailDestination] = &[
+        RailDestination::Sessions,
+        RailDestination::Activity,
+        RailDestination::Tools,
+        RailDestination::Account,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sessions => "Sessions",
+            Self::Activity => "Activity",
+            Self::Tools => "Tools",
+            Self::Account => "Account",
+        }
+    }
+}
+
+/// Filter tabs in the sessions sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SidebarTab {
+    #[default]
+    Priority,
+    Recent,
+    Folders,
+    Archived,
+}
+
+impl SidebarTab {
+    pub const ALL: &'static [SidebarTab] = &[
+        SidebarTab::Priority,
+        SidebarTab::Recent,
+        SidebarTab::Folders,
+        SidebarTab::Archived,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Priority => "Priority",
+            Self::Recent => "Recent",
+            Self::Folders => "Folders",
+            Self::Archived => "Archived",
+        }
+    }
+}
+
+/// Right-hand inspector drawer tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InspectorTab {
+    #[default]
+    None,
+    Files,
+    Changes,
+    People,
+    Peeks,
+    Subagents,
+    Running,
+    Browser,
+    Pip,
+    Design,
+}
+
+impl InspectorTab {
+    pub fn is_open(self) -> bool {
+        self != Self::None
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Closed",
+            Self::Files => "Files",
+            Self::Changes => "Changes",
+            Self::People => "People",
+            Self::Peeks => "Peeks",
+            Self::Subagents => "Subagents",
+            Self::Running => "Running",
+            Self::Browser => "Browser",
+            Self::Pip => "PiP",
+            Self::Design => "Design",
+        }
+    }
+}
+
+/// Subtabs inside the People inspector panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PeopleTab {
+    #[default]
+    Chat,
+    Notes,
+    Pins,
+}
+
+impl PeopleTab {
+    pub const ALL: &'static [PeopleTab] = &[PeopleTab::Chat, PeopleTab::Notes, PeopleTab::Pins];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Chat => "Chat",
+            Self::Notes => "Notes",
+            Self::Pins => "Pins",
+        }
+    }
+}
+
+/// Message delivery mode when submitting to a busy session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SendMode {
+    #[default]
+    Steer,
+    FollowUp,
+    Interrupt,
+}
+
+impl SendMode {
+    pub const ALL: &'static [SendMode] = &[SendMode::Steer, SendMode::FollowUp, SendMode::Interrupt];
+
+    pub fn as_api_str(self) -> &'static str {
+        match self {
+            Self::Steer => "steer",
+            Self::FollowUp => "followUp",
+            Self::Interrupt => "interrupt",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Steer => "Steer",
+            Self::FollowUp => "Follow-up",
+            Self::Interrupt => "Interrupt",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Steer => Self::FollowUp,
+            Self::FollowUp => Self::Interrupt,
+            Self::Interrupt => Self::Steer,
+        }
+    }
+}
+
+/// Modal dialogs layered above the desktop workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveModal {
+    ModelPicker,
+    NewSession,
+    Appearance,
+    Connect,
+    BranchPicker,
+    Shortcuts,
+    ContextInfo,
+    Settings,
+    Providers,
+    UsageSpend,
+    Extensions,
+    Memory,
+    Schedules,
+    Background,
+    Artifacts,
+    Hooks,
+    PiSessions,
+    SessionInstructions,
+    CompactCustom,
+    ResetHandoff,
+    SessionMenu,
+}
+
+/// Ephemeral toast/banner notice shown in the UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiNotice {
+    pub id: u64,
+    pub level: String,
+    pub message: String,
+}
+
+/// Full projected view of a single conversation room.
+#[derive(Debug, Clone, Default)]
+pub struct RoomState {
+    pub header: ConversationHeader,
+    pub entries: HashMap<u64, ClientEntry>,
+    pub entry_revs: HashMap<u64, u64>,
+    pub entries_rev: u64,
+    pub order: Vec<u64>,
+    pub live_blocks: Vec<ClientBlock>,
+    pub live: ClientLiveUpdate,
+    pub agent: AgentConfigView,
+    pub stats: ConversationStats,
+    pub clients: u32,
+    pub viewers: Vec<String>,
+    pub approvals: Vec<ApprovalRequest>,
+    pub inbox: Vec<InboxItem>,
+    pub held: Vec<HeldItem>,
+    pub subagents: Vec<SubagentSummary>,
+    pub subagents_held: bool,
+    pub linked_reports_held: bool,
+    pub artifacts: Vec<SessionArtifact>,
+    pub trust: Option<Value>,
+    pub history_entries: Vec<ClientEntry>,
+    pub history_has_more: bool,
+    pub history_next_before: Option<u64>,
+    pub worktree_preview: Option<WorktreePreview>,
+    pub agy_runs: Vec<AgyRunSummary>,
+    pub ask_someone_questions: Vec<AskSomeoneQuestion>,
+    pub authors: HashMap<String, String>,
+    pub reactions: HashMap<String, HashMap<String, Vec<String>>>,
+    pub pins: Vec<PinItem>,
+    pub turns: TurnsState,
+    pub plan: Option<PlanState>,
+    pub branch: Option<BranchStatus>,
+    pub workspace_unavailable: Option<String>,
+    pub goal: Option<GoalState>,
+    pub watch: Option<WatchState>,
+    pub chat: Vec<ChatMessage>,
+    pub notes: Option<NotesEvent>,
+    pub presence: Vec<PresencePerson>,
+    pub files: Vec<String>,
+    pub selected_file_path: Option<String>,
+    pub selected_file_view: Option<FileViewResponse>,
+    pub changes: Option<ChangesResponse>,
+    pub selected_diff_path: Option<String>,
+    pub selected_diff_patch: Option<String>,
+    pub branches: Option<BranchesResponse>,
+    pub prompts: Vec<PromptTemplate>,
+    pub schedules: Vec<ScheduleItem>,
+    pub surfaces: HashMap<String, SurfaceView>,
+    pub memory: Option<MemoryView>,
+    pub background: Vec<BackgroundTaskItem>,
+    pub selected_bg_task: Option<u64>,
+    pub selected_bg_output: Option<String>,
+    pub browser: Option<BrowserState>,
+    pub browser_console: Vec<BrowserConsoleEntry>,
+    pub browser_servers: Vec<BrowserServerItem>,
+}
+
+impl RoomState {
+    pub fn display_title(&self) -> &str {
+        if self.header.title.trim().is_empty() {
+            "Untitled session"
+        } else {
+            &self.header.title
+        }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.live.busy || self.live.generation.is_some() || !self.live.tools.is_empty()
+    }
+
+    pub fn ordered_entries(&self) -> Vec<&ClientEntry> {
+        self.order
+            .iter()
+            .filter_map(|id| self.entries.get(id))
+            .collect()
+    }
+
+    pub fn context_percent(&self) -> Option<f32> {
+        let used = self.stats.context_tokens?;
+        let window = self.agent.context_window?;
+        if window == 0 {
+            return None;
+        }
+        Some(((used as f64 / window as f64) * 100.0).clamp(0.0, 100.0) as f32)
+    }
+
+    pub fn running_tools_count(&self) -> usize {
+        self.live
+            .tools
+            .iter()
+            .filter(|t| t.status.eq_ignore_ascii_case("running") || t.status.is_empty())
+            .count()
+    }
+
+    pub fn changed_files_count(&self) -> usize {
+        self.changes.as_ref().map_or(0, |c| c.files.len())
+    }
+
+    pub fn is_pinned_entry(&self, entry_id: u64) -> bool {
+        self.pins.iter().any(|p| p.entry_id == Some(entry_id))
+    }
+}
+
+/// Complete client-side application state for Pi Pocket Desktop.
+#[derive(Debug, Clone)]
+pub struct AppState {
+    pub connection: ConnectionStatus,
+    pub server_url: String,
+    pub server_token: String,
+    pub connection_id: Option<String>,
+    pub tab_id: String,
+    pub switch_seq: u64,
+
+    pub user: UserInfo,
+    pub users: Vec<PersonSummary>,
+    pub models: Vec<ModelSummary>,
+    pub guard: GuardStatus,
+    pub server_meta: ServerMeta,
+    pub folder_favorites: Vec<String>,
+    pub usage_summary: Option<String>,
+
+    pub sessions: Vec<SessionListItem>,
+    pub sessions_rev: u64,
+    pub active_session: Option<ConversationId>,
+    pub split_session: Option<ConversationId>,
+    pub rooms: HashMap<ConversationId, RoomState>,
+    pub peeks: HashMap<ConversationId, PeekSummary>,
+
+    pub rail_dest: RailDestination,
+    pub sidebar_tab: SidebarTab,
+    pub sidebar_folded: bool,
+    pub sidebar_search: String,
+    pub show_session_tabs: bool,
+    pub pinned_sessions: HashSet<ConversationId>,
+    pub seen_at: HashMap<ConversationId, u64>,
+
+    pub inspector: InspectorTab,
+    pub people_tab: PeopleTab,
+    pub diff_split: bool,
+
+    pub send_mode: SendMode,
+    pub drafts: HashMap<ConversationId, String>,
+    pub sent_history: Vec<String>,
+    pub history_idx: Option<usize>,
+    pub quoted_entry: Option<(u64, String)>,
+
+    pub expanded_tools: HashSet<String>,
+    pub expanded_groups: HashSet<String>,
+    pub expanded_thoughts: HashSet<String>,
+
+    pub look: ThemeLook,
+    pub palette_index: usize,
+    pub preview_palette_index: Option<usize>,
+    pub density: Density,
+    pub column_width: ColumnWidth,
+    pub thinking_mode: ThinkingMode,
+    pub fold_activity: bool,
+    pub font_size: f32,
+
+    pub launcher_open: bool,
+    pub launcher_query: String,
+    pub launcher_selected: usize,
+
+    pub active_modal: Option<ActiveModal>,
+    pub fs_browse: Option<FsBrowseResponse>,
+    pub new_session_cwd: String,
+    pub new_session_title: String,
+    pub new_session_worktree: bool,
+
+    pub notices: Vec<UiNotice>,
+    pub next_notice_id: u64,
+    pub esc_pressed_at: Option<f64>,
+    pub demo_mode: bool,
+
+    // Full Pi Pocket parity state
+    pub providers: Vec<ProviderRow>,
+    pub custom_providers: Vec<CustomProviderRow>,
+    pub classifier_models: Vec<ClassifierModelOption>,
+    pub auth_flow: Option<AuthEventPayload>,
+    pub usage_snapshot: Option<UsageSnapshot>,
+    pub spend_summary: Option<SpendSummary>,
+    pub extensions: Option<ExtensionsResponse>,
+    pub selected_extension_file: Option<String>,
+    pub extension_settings: HashMap<String, ExtensionSettingsSchema>,
+    pub gallery_index: Option<GalleryIndexResponse>,
+    pub gallery_reach: HashMap<String, Value>,
+    pub gallery_update_preview: Option<GalleryUpdatePreview>,
+    pub artifacts: Vec<ArtifactOverviewEntry>,
+    pub hooks: Option<HooksResponse>,
+    pub running_board: Option<RunningBoard>,
+    pub subagents_board: Vec<SubagentBoardEntry>,
+    pub pi_sessions: Vec<PiCliSessionItem>,
+    pub pip_status: Option<PipStatus>,
+    pub pip_room: Option<RoomState>,
+    // 100% Web Parity state
+    pub desktop_theme: Option<DesktopTheme>,
+    pub session_tags: HashMap<ConversationId, Vec<String>>,
+    pub updates_status: Option<UpdatesStatus>,
+    pub shares: HashMap<ConversationId, SharesResponse>,
+    pub active_invite: Option<InviteResponse>,
+    pub favorite_models: HashSet<String>,
+    pub viewed_diffs: HashSet<String>,
+    pub work_cleared_at: HashMap<ConversationId, u64>,
+    pub tag_filter: Vec<String>,
+    pub multi_selected: HashSet<ConversationId>,
+    pub expanded_families: HashSet<ConversationId>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            connection: ConnectionStatus::Disconnected,
+            server_url: String::new(),
+            server_token: String::new(),
+            connection_id: None,
+            tab_id: uuid::Uuid::new_v4().to_string(),
+            switch_seq: 0,
+
+            user: UserInfo::default(),
+            users: Vec::new(),
+            models: Vec::new(),
+            guard: GuardStatus::default(),
+            server_meta: ServerMeta::default(),
+            folder_favorites: Vec::new(),
+            usage_summary: None,
+
+            sessions: Vec::new(),
+            sessions_rev: 0,
+            active_session: None,
+            split_session: None,
+            rooms: HashMap::new(),
+            peeks: HashMap::new(),
+
+            rail_dest: RailDestination::Sessions,
+            sidebar_tab: SidebarTab::Priority,
+            sidebar_folded: false,
+            sidebar_search: String::new(),
+            show_session_tabs: false,
+            pinned_sessions: HashSet::new(),
+            seen_at: HashMap::new(),
+
+            inspector: InspectorTab::None,
+            people_tab: PeopleTab::Chat,
+            diff_split: false,
+
+            send_mode: SendMode::Steer,
+            drafts: HashMap::new(),
+            sent_history: Vec::new(),
+            history_idx: None,
+            quoted_entry: None,
+
+            expanded_tools: HashSet::new(),
+            expanded_groups: HashSet::new(),
+            expanded_thoughts: HashSet::new(),
+
+            look: ThemeLook::Pocket,
+            palette_index: 0,
+            preview_palette_index: None,
+            density: Density::Comfortable,
+            column_width: ColumnWidth::Comfortable,
+            thinking_mode: ThinkingMode::Folded,
+            fold_activity: true,
+            font_size: 14.0,
+
+            launcher_open: false,
+            launcher_query: String::new(),
+            launcher_selected: 0,
+
+            active_modal: None,
+            fs_browse: None,
+            new_session_cwd: String::new(),
+            new_session_title: String::new(),
+            new_session_worktree: false,
+
+            notices: Vec::new(),
+            next_notice_id: 1,
+            esc_pressed_at: None,
+            demo_mode: false,
+
+            providers: Vec::new(),
+            custom_providers: Vec::new(),
+            classifier_models: Vec::new(),
+            auth_flow: None,
+            usage_snapshot: None,
+            spend_summary: None,
+            extensions: None,
+            selected_extension_file: None,
+            extension_settings: HashMap::new(),
+            gallery_index: None,
+            gallery_reach: HashMap::new(),
+            gallery_update_preview: None,
+            artifacts: Vec::new(),
+            hooks: None,
+            running_board: None,
+            subagents_board: Vec::new(),
+            pi_sessions: Vec::new(),
+            pip_status: None,
+            pip_room: None,
+            desktop_theme: None,
+            session_tags: HashMap::new(),
+            updates_status: None,
+            shares: HashMap::new(),
+            active_invite: None,
+            favorite_models: HashSet::new(),
+            viewed_diffs: HashSet::new(),
+            work_cleared_at: HashMap::new(),
+            tag_filter: Vec::new(),
+            multi_selected: HashSet::new(),
+            expanded_families: HashSet::new(),
+        }
+    }
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the currently active palette, honoring live hover previews.
+    pub fn active_palette(&self) -> &'static PaletteDef {
+        palette_at(self.preview_palette_index.unwrap_or(self.palette_index))
+    }
+
+    /// Returns the projected room for the active primary conversation, if any.
+    pub fn active_room(&self) -> Option<&RoomState> {
+        let id = self.active_session?;
+        self.rooms.get(&id)
+    }
+
+    /// Returns a mutable reference to the active primary conversation room.
+    pub fn active_room_mut(&mut self) -> Option<&mut RoomState> {
+        let id = self.active_session?;
+        self.rooms.get_mut(&id)
+    }
+
+    /// Returns the projected room for the secondary split pane, if any.
+    pub fn split_room(&self) -> Option<&RoomState> {
+        let id = self.split_session?;
+        self.rooms.get(&id)
+    }
+
+    /// Returns the `SessionListItem` metadata for the active session.
+    pub fn active_session_item(&self) -> Option<&SessionListItem> {
+        let id = self.active_session?;
+        self.session_by_id(id)
+    }
+
+    /// Finds a session list item by conversation ID.
+    pub fn session_by_id(&self, id: ConversationId) -> Option<&SessionListItem> {
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
+    /// Count of non-archived sessions currently needing user attention (zero-alloc O(N)).
+    pub fn needs_you_count(&self) -> usize {
+        self.sessions
+            .iter()
+            .filter(|s| {
+                !s.is_archived()
+                    && (s.approval.is_some()
+                        || s.waiting
+                        || s.is_failed()
+                        || s.has_failed_agents())
+            })
+            .count()
+    }
+
+    /// Count of non-archived sessions currently running / working (zero-alloc O(N)).
+    pub fn working_count(&self) -> usize {
+        self.sessions
+            .iter()
+            .filter(|s| {
+                if s.is_archived()
+                    || s.approval.is_some()
+                    || s.waiting
+                    || s.is_failed()
+                    || s.has_failed_agents()
+                {
+                    return false;
+                }
+                let subagents_working = s
+                    .subagents
+                    .as_ref()
+                    .and_then(|m| m.get("working"))
+                    .copied()
+                    .unwrap_or(0)
+                    > 0;
+                s.busy || s.limited.is_some() || subagents_working
+            })
+            .count()
+    }
+
+    /// Count of non-archived sessions finished with unread output (zero-alloc O(N)).
+    pub fn ready_to_read_count(&self) -> usize {
+        self.sessions
+            .iter()
+            .filter(|s| {
+                if s.is_archived()
+                    || s.approval.is_some()
+                    || s.waiting
+                    || s.is_failed()
+                    || s.has_failed_agents()
+                {
+                    return false;
+                }
+                let subagents_working = s
+                    .subagents
+                    .as_ref()
+                    .and_then(|m| m.get("working"))
+                    .copied()
+                    .unwrap_or(0)
+                    > 0;
+                if s.busy || s.limited.is_some() || subagents_working {
+                    return false;
+                }
+                let seen = self.seen_at.get(&s.id).copied().unwrap_or(0);
+                let activity = s.ended_at.unwrap_or(0).max(s.chat_at.unwrap_or(0));
+                activity > 0 && activity > seen
+            })
+            .count()
+    }
+
+    /// Deterministic ordering of active sessions for `Mod+1..9` quick-jump shortcuts:
+    /// pinned sessions first, followed by priority buckets (needs_you, ready_to_read, working, quiet).
+    pub fn ordered_sessions_for_shortcuts(&self) -> Vec<&SessionListItem> {
+        let buckets = group_sessions_priority(self);
+        let mut ordered: Vec<&SessionListItem> = Vec::with_capacity(self.sessions.len());
+        let mut seen_ids: HashSet<ConversationId> = HashSet::new();
+
+        // Pinned non-archived sessions first (by updated_at desc)
+        let mut pinned: Vec<&SessionListItem> = self
+            .sessions
+            .iter()
+            .filter(|s| !s.is_archived() && self.pinned_sessions.contains(&s.id))
+            .collect();
+        pinned.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| b.id.cmp(&a.id)));
+        for s in pinned {
+            if seen_ids.insert(s.id) {
+                ordered.push(s);
+            }
+        }
+
+        for list in [
+            buckets.needs_you,
+            buckets.ready_to_read,
+            buckets.working,
+            buckets.quiet,
+        ] {
+            for s in list {
+                if seen_ids.insert(s.id) {
+                    ordered.push(s);
+                }
+            }
+        }
+
+        ordered
+    }
+
+    /// Pushes a UI toast notice, capping stored notices to the most recent 20.
+    pub fn push_notice(&mut self, level: impl Into<String>, message: impl Into<String>) {
+        let level = level.into();
+        let message = message.into();
+        // Replace transient progress notices (e.g. "Compacting…" -> "Compacted.")
+        if message.starts_with("Compacted") {
+            self.notices.retain(|n| !n.message.starts_with("Compacting"));
+        }
+        // Avoid duplicate consecutive messages
+        if self.notices.last().is_some_and(|n| n.message == message) {
+            return;
+        }
+        let id = self.next_notice_id;
+        self.next_notice_id = self.next_notice_id.saturating_add(1);
+        self.notices.push(UiNotice { id, level, message });
+        if self.notices.len() > 20 {
+            let excess = self.notices.len() - 20;
+            self.notices.drain(0..excess);
+        }
+    }
+
+    /// Dismisses a notice by ID.
+    pub fn dismiss_notice(&mut self, id: u64) {
+        self.notices.retain(|n| n.id != id);
+    }
+
+    /// Returns the draft composer text for the active session, or empty string.
+    pub fn active_draft(&self) -> &str {
+        self.active_session
+            .and_then(|id| self.drafts.get(&id))
+            .map(String::as_str)
+            .unwrap_or("")
+    }
+
+    /// Updates the draft composer text for the active session.
+    pub fn set_active_draft(&mut self, text: String) {
+        if let Some(id) = self.active_session {
+            if text.is_empty() {
+                self.drafts.remove(&id);
+            } else {
+                self.drafts.insert(id, text);
+            }
+        }
+    }
+
+    /// Marks a session as read up to its latest known activity timestamp.
+    pub fn mark_session_seen(&mut self, id: ConversationId) {
+        if let Some(item) = self.session_by_id(id) {
+            let ts = item
+                .updated_at
+                .max(item.ended_at.unwrap_or(0))
+                .max(item.chat_at.unwrap_or(0));
+            if ts > 0 {
+                self.seen_at.insert(id, ts);
+                self.sessions_rev = self.sessions_rev.wrapping_add(1);
+            }
+        }
+    }
+
+    /// Toggles an inspector tab (clicking the active tab closes the inspector).
+    pub fn toggle_inspector(&mut self, tab: InspectorTab) {
+        if self.inspector == tab {
+            self.inspector = InspectorTab::None;
+        } else {
+            self.inspector = tab;
+        }
+    }
+
+    /// Toggles whether a session is pinned in the desktop tab/sidebar strip.
+    pub fn toggle_pin_session(&mut self, id: ConversationId) {
+        if !self.pinned_sessions.remove(&id) {
+            self.pinned_sessions.insert(id);
+        }
+        self.sessions_rev = self.sessions_rev.wrapping_add(1);
+    }
+}
+
+/// Commands dispatched from the Rune UI thread to the background Tokio client worker.
+#[derive(Debug, Clone)]
+pub enum AppAction {
+    Connect {
+        url: String,
+        token: String,
+    },
+    SpawnLocalServer,
+    SwitchSession(Option<ConversationId>),
+    CreateSession {
+        cwd: String,
+        title: Option<String>,
+        worktree: bool,
+    },
+    UpdateSession {
+        id: ConversationId,
+        title: Option<String>,
+        archived: Option<bool>,
+    },
+    Submit {
+        id: ConversationId,
+        text: String,
+        mode: SendMode,
+    },
+    Abort(ConversationId),
+    Withdraw {
+        id: ConversationId,
+        submission_id: u64,
+    },
+    MoveQueued {
+        id: ConversationId,
+        submission_id: u64,
+        mode: SendMode,
+    },
+    HeldSend(ConversationId),
+    HeldDrop {
+        id: ConversationId,
+        key: String,
+    },
+    RespondApproval {
+        approval_id: String,
+        allow: bool,
+    },
+    Configure {
+        id: ConversationId,
+        model: Option<ModelRef>,
+        thinking_level: Option<String>,
+        cwd: Option<String>,
+    },
+    SetPlan {
+        id: ConversationId,
+        on: bool,
+    },
+    ApprovePlan(ConversationId),
+    RunShell {
+        id: ConversationId,
+        command: String,
+        context: bool,
+    },
+    Fork {
+        id: ConversationId,
+        entry_id: Option<u64>,
+        worktree: bool,
+    },
+    Compact(ConversationId),
+    Reset(ConversationId),
+    LoadFiles(ConversationId),
+    ViewFile {
+        id: ConversationId,
+        path: String,
+    },
+    LoadChanges(ConversationId),
+    LoadDiff {
+        id: ConversationId,
+        path: String,
+    },
+    RevertChange {
+        id: ConversationId,
+        path: String,
+    },
+    LoadBranches(ConversationId),
+    LoadPrompts(ConversationId),
+    SwitchBranch {
+        id: ConversationId,
+        name: String,
+        create: bool,
+    },
+    SendChat {
+        id: ConversationId,
+        text: String,
+        quote_entry_id: Option<u64>,
+    },
+    ToggleReaction {
+        id: ConversationId,
+        entry_id: u64,
+        emoji: String,
+    },
+    TogglePin {
+        id: ConversationId,
+        entry_id: u64,
+    },
+    SaveNotes {
+        id: ConversationId,
+        text: String,
+        rev: u64,
+    },
+    TurnsAction {
+        id: ConversationId,
+        action: String,
+    },
+    BrowseFs {
+        path: Option<String>,
+        hidden: bool,
+    },
+    SubscribePeeks(Vec<ConversationId>),
+    RestartServer,
+    // Full Pi Pocket parity actions:
+    SetModelAutoCompact {
+        model: String,
+        tokens: Option<u64>,
+    },
+    UpdateServerSetting {
+        key: String,
+        value: Value,
+    },
+    SetSubagentModel {
+        model: String,
+        allowed: bool,
+    },
+    SetInstructions {
+        id: ConversationId,
+        text: String,
+    },
+    CompactWithInstructions {
+        id: ConversationId,
+        instructions: Option<String>,
+    },
+    ResetWithNote {
+        id: ConversationId,
+        note: Option<String>,
+    },
+    LoadProviders,
+    ProviderLogin {
+        provider_id: String,
+        login_type: String,
+    },
+    ProviderLogout(String),
+    AnswerAuthPrompt {
+        flow_id: String,
+        prompt_id: String,
+        value: Option<String>,
+        cancel: bool,
+    },
+    CancelAuthFlow(String),
+    RefreshModels,
+    CreateCustomProvider {
+        name: String,
+        base_url: String,
+        api_key: Option<String>,
+        no_key: bool,
+    },
+    DeleteCustomProvider(String),
+    LoadUsage,
+    RefreshUsage(Option<String>),
+    LoadSpend,
+    SetSessionBudget {
+        session: ConversationId,
+        budget: Option<f64>,
+    },
+    LoadMemory {
+        id: ConversationId,
+        pending_all: bool,
+    },
+    AddMemory {
+        id: ConversationId,
+        text: String,
+        scope: String,
+    },
+    ApproveMemory {
+        id: ConversationId,
+        lesson_id: String,
+        text: Option<String>,
+        forget: Option<bool>,
+        pending_all: bool,
+    },
+    DiscardMemory {
+        id: ConversationId,
+        lesson_id: String,
+        pending_all: bool,
+    },
+    RemoveMemory {
+        id: ConversationId,
+        lesson_id: String,
+    },
+    CreateSchedule {
+        id: ConversationId,
+        when: String,
+        compact_before: bool,
+    },
+    PauseSchedule {
+        id: ConversationId,
+        schedule_id: String,
+        paused: bool,
+    },
+    CancelSchedule {
+        id: ConversationId,
+        schedule_id: String,
+    },
+    LoadBackground(ConversationId),
+    LoadBackgroundOutput {
+        id: ConversationId,
+        task_id: u64,
+    },
+    StopBackground {
+        id: ConversationId,
+        task_id: u64,
+    },
+    LoadArtifacts,
+    DeleteArtifact {
+        id: ConversationId,
+        artifact_id: String,
+    },
+    LoadHooks,
+    CreateHook {
+        target: ConversationId,
+        name: String,
+        instructions: String,
+    },
+    RemoveHook(String),
+    RemoveRepoWatch(String),
+    LoadRunningBoard,
+    LoadSubagentsBoard,
+    TogglePip(bool),
+    LoadPiSessions(Option<String>),
+    ContinuePiSession(String),
+    LoadBrowser(ConversationId),
+    BrowserAction {
+        id: ConversationId,
+        action: String,
+        body: Value,
+    },
+    LoadExtensions,
+    SetExtensionEnabled {
+        file: String,
+        enabled: bool,
+    },
+    ReloadExtension(String),
+    InstallGuardModel,
+    LoadExtensionSettings(String),
+    SaveExtensionSettings {
+        slug: String,
+        patch: Value,
+    },
+    RunExtensionCommand {
+        id: ConversationId,
+        command_id: String,
+        args: String,
+    },
+    StopExtensionCommand {
+        id: ConversationId,
+        task_id: u64,
+    },
+    LoadGallery {
+        refresh: bool,
+    },
+    GalleryInstall {
+        name: String,
+        pin: String,
+        enable_file: Option<String>,
+    },
+    GalleryPreviewUpdate(String),
+    GalleryApplyUpdate {
+        name: String,
+        pin: String,
+        enabled: bool,
+    },
+    GalleryUninstall(String),
+    ActSurface {
+        id: ConversationId,
+        surface_id: String,
+        pv: u64,
+        set: Option<HashMap<String, Value>>,
+        event: Option<String>,
+    },
+}

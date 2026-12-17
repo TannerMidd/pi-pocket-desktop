@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-and-test:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            os: ubuntu-latest
+          - name: macOS arm64
+            os: macos-14
+          - name: Windows x64
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Install Linux desktop dev libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libvulkan-dev \
+            libfontconfig1-dev libfreetype6-dev libdbus-1-dev libasound2-dev
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy (strict)
+        run: cargo clippy -p pp-protocol -p pp-state -p pp-desktop --no-deps --all-targets -- -D warnings
+
+      - name: Test workspace
+        run: cargo test --workspace

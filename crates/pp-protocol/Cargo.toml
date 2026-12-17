@@ -1,0 +1,15 @@
+[package]
+name = "pp-protocol"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+dirs.workspace = true

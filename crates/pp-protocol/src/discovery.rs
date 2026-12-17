@@ -1,0 +1,2121 @@
+use crate::client::ProtocolError;
+use crate::types::LauncherRunning;
+use futures_util::StreamExt;
+use serde::Deserialize;
+use std::ffi::{OsStr, OsString};
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use uuid::Uuid;
+
+pub const DEFAULT_LOCAL_URL: &str = "http://127.0.0.1:8787";
+pub const BUNDLED_NODE_VERSION: &str = "26.13.1";
+pub const BUNDLED_NODE_SHA256_LINUX_X64: &str =
+    "5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864";
+pub const BUNDLED_NODE_SHA256_LINUX_ARM64: &str =
+    "89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd";
+pub const BUNDLED_NODE_SHA256_DARWIN_ARM64: &str =
+    "aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735";
+pub const BUNDLED_NODE_SHA256_DARWIN_X64: &str =
+    "82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f";
+pub const BUNDLED_NODE_SHA256_WIN_X64: &str =
+    "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7";
+pub const BUNDLED_NODE_SHA256_WIN_ARM64: &str =
+    "181ebe431b90787113a9e4fc80d38ce86d37888a353a0386de44d2872e48cb97";
+
+pub type DiscoveryError = ProtocolError;
+
+const DEFAULT_DEV_REPO_PATH: &str = "/mnt/games/Development/pi-pocket";
+const GITHUB_REPO_URL: &str = "https://github.com/TannerMidd/pi-pocket.git";
+const MIN_NODE_VERSION: (u32, u32) = (22, 19);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeRuntimeSource {
+    Bundled(PathBuf),
+    Managed(PathBuf),
+    System(PathBuf),
+}
+
+impl NodeRuntimeSource {
+    pub fn node_path(&self) -> &Path {
+        match self {
+            Self::Bundled(p) | Self::Managed(p) | Self::System(p) => p.as_path(),
+        }
+    }
+
+    pub fn bin_dir(&self) -> Option<&Path> {
+        self.node_path().parent()
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Bundled(_) => "bundled",
+            Self::Managed(_) => "managed",
+            Self::System(_) => "system",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerInstallSource {
+    Bundled(PathBuf),
+    Managed(PathBuf),
+    GlobalBin(PathBuf),
+    DevCheckout(PathBuf),
+}
+
+impl ServerInstallSource {
+    pub fn entry_path(&self) -> &Path {
+        match self {
+            Self::Bundled(p) | Self::Managed(p) | Self::GlobalBin(p) | Self::DevCheckout(p) => {
+                p.as_path()
+            }
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Bundled(_) => "bundled",
+            Self::Managed(_) => "managed",
+            Self::GlobalBin(_) => "global",
+            Self::DevCheckout(_) => "dev-checkout",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalDiscovery {
+    pub url: String,
+    pub token: String,
+    pub pid: Option<u32>,
+    pub alive: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfigFile {
+    owner_token: String,
+}
+
+/// Returns the default Pi Pocket data directory (`~/.pi-pocket`), respecting `PI_POCKET_DIR`.
+pub fn default_data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("PI_POCKET_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
+    }
+
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".pi-pocket")
+}
+
+/// Reads `<data_dir>/config.json` and extracts `ownerToken`.
+pub fn read_owner_token(data_dir: &Path) -> Result<String, ProtocolError> {
+    let raw = std::fs::read_to_string(data_dir.join("config.json"))?;
+    parse_owner_token_json(&raw)
+}
+
+/// Parses `config.json` content and extracts `ownerToken`.
+pub fn parse_owner_token_json(raw: &str) -> Result<String, ProtocolError> {
+    let parsed: ConfigFile = serde_json::from_str(raw)?;
+    let token = parsed.owner_token.trim();
+    if token.is_empty() {
+        return Err(ProtocolError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "config.json has an empty ownerToken",
+        )));
+    }
+    Ok(token.to_string())
+}
+
+/// Checks whether a process with the given PID is currently alive.
+#[cfg(unix)]
+pub fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(not(unix))]
+pub fn is_pid_alive(pid: u32) -> bool {
+    pid > 0
+}
+
+/// Parses `launcher-running.json` content into `LauncherRunning`.
+pub fn parse_running_server_json(raw: &str) -> Result<LauncherRunning, ProtocolError> {
+    Ok(serde_json::from_str(raw)?)
+}
+
+/// Reads `<data_dir>/launcher-running.json` and verifies PID liveness via `/proc/<pid>` on Unix.
+/// Returns `None` if the file is absent, invalid, or the recorded PID is not alive.
+pub fn read_running_server(data_dir: &Path) -> Option<LauncherRunning> {
+    let raw = std::fs::read_to_string(data_dir.join("launcher-running.json")).ok()?;
+    let running = parse_running_server_json(&raw).ok()?;
+    if is_pid_alive(running.pid) {
+        Some(running)
+    } else {
+        None
+    }
+}
+
+/// Discovers a local Pi Pocket server using `launcher-running.json` (falling back to
+/// `http://127.0.0.1:8787`) and `config.json`'s `ownerToken`.
+/// Returns `None` if `config.json` / `ownerToken` cannot be read.
+pub fn discover_local_server(data_dir: Option<&Path>) -> Option<LocalDiscovery> {
+    let owned_dir;
+    let dir = match data_dir {
+        Some(path) => path,
+        None => {
+            owned_dir = default_data_dir();
+            &owned_dir
+        }
+    };
+
+    let token = read_owner_token(dir).ok()?;
+
+    if let Some(running) = read_running_server(dir) {
+        let url = running
+            .url
+            .filter(|u| !u.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_LOCAL_URL.to_string());
+        return Some(LocalDiscovery {
+            url,
+            token,
+            pid: Some(running.pid),
+            alive: true,
+        });
+    }
+
+    // Even if `launcher-running.json` is absent or stale, fall back to the default loopback URL
+    // so callers can still probe or spawn.
+    let stale_pid = std::fs::read_to_string(dir.join("launcher-running.json"))
+        .ok()
+        .and_then(|raw| parse_running_server_json(&raw).ok())
+        .map(|r| r.pid);
+
+    Some(LocalDiscovery {
+        url: DEFAULT_LOCAL_URL.to_string(),
+        token,
+        pid: stale_pid,
+        alive: false,
+    })
+}
+
+/// Returns the directory where `pi-pocket-desktop` stores its managed Node.js runtime.
+///
+/// Priority:
+/// 1. `PI_POCKET_NODE_DIR` (if set and non-empty)
+/// 2. `$XDG_DATA_HOME/pi-pocket-desktop/node` (if set and non-empty)
+/// 3. `~/.local/share/pi-pocket-desktop/node`
+pub fn managed_node_dir() -> PathBuf {
+    managed_node_dir_from(
+        std::env::var_os("PI_POCKET_NODE_DIR"),
+        std::env::var_os("XDG_DATA_HOME"),
+        dirs::home_dir(),
+    )
+}
+
+/// Returns the directory where `pi-pocket-desktop` stores its managed Pi Pocket server runtime.
+///
+/// Priority:
+/// 1. `PI_POCKET_SERVER_DIR` (if set and non-empty)
+/// 2. `$XDG_DATA_HOME/pi-pocket-desktop/server` (if set and non-empty)
+/// 3. `~/.local/share/pi-pocket-desktop/server`
+pub fn managed_server_dir() -> PathBuf {
+    managed_server_dir_from(
+        std::env::var_os("PI_POCKET_SERVER_DIR"),
+        std::env::var_os("XDG_DATA_HOME"),
+        dirs::home_dir(),
+    )
+}
+
+fn managed_node_dir_from(
+    override_dir: Option<OsString>,
+    xdg_data_home: Option<OsString>,
+    home_dir: Option<PathBuf>,
+) -> PathBuf {
+    managed_subdir_from(override_dir, xdg_data_home, home_dir, "node")
+}
+
+fn managed_server_dir_from(
+    override_dir: Option<OsString>,
+    xdg_data_home: Option<OsString>,
+    home_dir: Option<PathBuf>,
+) -> PathBuf {
+    managed_subdir_from(override_dir, xdg_data_home, home_dir, "server")
+}
+
+fn managed_subdir_from(
+    override_dir: Option<OsString>,
+    xdg_data_home: Option<OsString>,
+    home_dir: Option<PathBuf>,
+    subdir: &str,
+) -> PathBuf {
+    if let Some(dir) = override_dir
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
+    }
+
+    if let Some(xdg) = xdg_data_home
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg)
+            .join("pi-pocket-desktop")
+            .join(subdir);
+    }
+
+    home_dir
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".local")
+        .join("share")
+        .join("pi-pocket-desktop")
+        .join(subdir)
+}
+
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path) -> bool {
+    path.is_file()
+}
+
+fn node_exe_name() -> &'static str {
+    #[cfg(windows)]
+    {
+        "node.exe"
+    }
+    #[cfg(not(windows))]
+    {
+        "node"
+    }
+}
+
+fn locate_bundled_node(exe_dir: &Path) -> Option<PathBuf> {
+    let bin = node_exe_name();
+    #[cfg(windows)]
+    let candidates = [
+        exe_dir.join("node").join(bin),
+        exe_dir.join("node").join("bin").join(bin),
+        exe_dir
+            .join("..")
+            .join("share")
+            .join("pi-pocket-desktop")
+            .join("node")
+            .join(bin),
+        exe_dir
+            .join("..")
+            .join("share")
+            .join("pi-pocket-desktop")
+            .join("node")
+            .join("bin")
+            .join(bin),
+    ];
+
+    #[cfg(target_os = "macos")]
+    let candidates = [
+        exe_dir.join("node").join("bin").join(bin),
+        exe_dir
+            .join("..")
+            .join("Resources")
+            .join("node")
+            .join("bin")
+            .join(bin),
+        exe_dir
+            .join("..")
+            .join("share")
+            .join("pi-pocket-desktop")
+            .join("node")
+            .join("bin")
+            .join(bin),
+    ];
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let candidates = [
+        exe_dir.join("node").join("bin").join(bin),
+        exe_dir
+            .join("..")
+            .join("share")
+            .join("pi-pocket-desktop")
+            .join("node")
+            .join("bin")
+            .join(bin),
+    ];
+
+    candidates.into_iter().find(|p| is_executable_file(p))
+}
+
+fn locate_managed_node(managed_dir: &Path) -> Option<PathBuf> {
+    let bin = node_exe_name();
+    #[cfg(windows)]
+    let candidates = [managed_dir.join(bin), managed_dir.join("bin").join(bin)];
+    #[cfg(not(windows))]
+    let candidates = [managed_dir.join("bin").join(bin)];
+
+    candidates.into_iter().find(|p| is_executable_file(p))
+}
+
+fn is_supported_node_binary(path: &Path) -> bool {
+    let output = match std::process::Command::new(path)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+    {
+        Ok(out) if out.status.success() => out,
+        _ => return false,
+    };
+
+    let version_str = String::from_utf8_lossy(&output.stdout);
+    parse_node_version(&version_str)
+        .is_some_and(|(major, minor, _)| is_node_version_supported(major, minor))
+}
+
+fn locate_system_node_with<F>(path_env: Option<&OsStr>, is_valid: F) -> Option<PathBuf>
+where
+    F: Fn(&Path) -> bool,
+{
+    let path_env = path_env?;
+    #[cfg(windows)]
+    let bin_names = ["node.exe", "node.cmd", "node"];
+    #[cfg(not(windows))]
+    let bin_names = ["node"];
+
+    for dir in std::env::split_paths(path_env) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for name in bin_names {
+            let candidate = dir.join(name);
+            if is_executable_file(&candidate) && is_valid(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn locate_node_runtime_with<F>(
+    exe_dir: Option<&Path>,
+    managed_dir: &Path,
+    path_env: Option<&OsStr>,
+    is_valid_system_node: F,
+) -> Option<NodeRuntimeSource>
+where
+    F: Fn(&Path) -> bool,
+{
+    if let Some(dir) = exe_dir
+        && let Some(node) = locate_bundled_node(dir)
+    {
+        return Some(NodeRuntimeSource::Bundled(node));
+    }
+
+    if let Some(node) = locate_managed_node(managed_dir) {
+        return Some(NodeRuntimeSource::Managed(node));
+    }
+
+    if let Some(node) = locate_system_node_with(path_env, is_valid_system_node) {
+        return Some(NodeRuntimeSource::System(node));
+    }
+
+    None
+}
+
+/// Locates a usable Node.js runtime in strict priority order:
+/// 1. Bundled alongside the current executable (`<exe_dir>/node/bin/node` or
+///    `<exe_dir>/../share/pi-pocket-desktop/node/bin/node`)
+/// 2. Managed install under `managed_node_dir()` (`<managed_node_dir>/bin/node`)
+/// 3. System `node` on `PATH` validated to be `>= 22.19`
+pub fn locate_node_runtime() -> Option<NodeRuntimeSource> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let managed_dir = managed_node_dir();
+    let path_env = std::env::var_os("PATH");
+
+    locate_node_runtime_with(
+        exe_dir.as_deref(),
+        &managed_dir,
+        path_env.as_deref(),
+        is_supported_node_binary,
+    )
+}
+
+fn locate_bundled(exe_dir: &Path) -> Option<PathBuf> {
+    let mut candidates = vec![
+        exe_dir.join("server").join("bin").join("pi-pocket.js"),
+        exe_dir
+            .join("server")
+            .join("lib")
+            .join("node_modules")
+            .join("pi-pocket")
+            .join("bin")
+            .join("pi-pocket.js"),
+        exe_dir
+            .join("server")
+            .join("node_modules")
+            .join("pi-pocket")
+            .join("bin")
+            .join("pi-pocket.js"),
+    ];
+
+    #[cfg(target_os = "macos")]
+    {
+        let resources_server = exe_dir.join("..").join("Resources").join("server");
+        candidates.push(resources_server.join("bin").join("pi-pocket.js"));
+        candidates.push(
+            resources_server
+                .join("lib")
+                .join("node_modules")
+                .join("pi-pocket")
+                .join("bin")
+                .join("pi-pocket.js"),
+        );
+        candidates.push(
+            resources_server
+                .join("node_modules")
+                .join("pi-pocket")
+                .join("bin")
+                .join("pi-pocket.js"),
+        );
+    }
+
+    let share_server = exe_dir
+        .join("..")
+        .join("share")
+        .join("pi-pocket-desktop")
+        .join("server");
+    candidates.push(share_server.join("bin").join("pi-pocket.js"));
+    candidates.push(
+        share_server
+            .join("lib")
+            .join("node_modules")
+            .join("pi-pocket")
+            .join("bin")
+            .join("pi-pocket.js"),
+    );
+    candidates.push(
+        share_server
+            .join("node_modules")
+            .join("pi-pocket")
+            .join("bin")
+            .join("pi-pocket.js"),
+    );
+
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn locate_managed(managed_dir: &Path) -> Option<PathBuf> {
+    let candidates = [
+        managed_dir.join("bin").join("pi-pocket.js"),
+        managed_dir
+            .join("lib")
+            .join("node_modules")
+            .join("pi-pocket")
+            .join("bin")
+            .join("pi-pocket.js"),
+        managed_dir
+            .join("node_modules")
+            .join("pi-pocket")
+            .join("bin")
+            .join("pi-pocket.js"),
+        managed_dir.join("repo").join("bin").join("pi-pocket.js"),
+    ];
+
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn locate_global_bin(path_env: Option<&OsStr>) -> Option<PathBuf> {
+    let path_env = path_env?;
+    #[cfg(windows)]
+    let bin_names = ["pi-pocket.cmd", "pi-pocket.exe", "pi-pocket"];
+    #[cfg(not(windows))]
+    let bin_names = ["pi-pocket"];
+
+    for dir in std::env::split_paths(path_env) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for name in bin_names {
+            let candidate = dir.join(name);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn locate_dev_checkout(
+    dev_repo_hint: Option<&Path>,
+    default_dev_repo: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Option<PathBuf> {
+    let mut candidates = Vec::with_capacity(4);
+
+    if let Some(hint) = dev_repo_hint {
+        if hint.is_file() && hint.file_name() == Some(OsStr::new("pi-pocket.js")) {
+            candidates.push(hint.to_path_buf());
+        } else {
+            candidates.push(hint.join("bin").join("pi-pocket.js"));
+        }
+    }
+
+    if let Some(default_repo) = default_dev_repo {
+        candidates.push(default_repo.join("bin").join("pi-pocket.js"));
+    }
+
+    if let Some(cwd) = cwd {
+        if let Some(parent) = cwd.parent() {
+            candidates.push(parent.join("pi-pocket").join("bin").join("pi-pocket.js"));
+        } else {
+            candidates.push(
+                cwd.join("..")
+                    .join("pi-pocket")
+                    .join("bin")
+                    .join("pi-pocket.js"),
+            );
+        }
+    }
+
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn locate_server_runtime_with(
+    exe_dir: Option<&Path>,
+    managed_dir: &Path,
+    path_env: Option<&OsStr>,
+    dev_repo_hint: Option<&Path>,
+    default_dev_repo: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Option<ServerInstallSource> {
+    if let Some(dir) = exe_dir
+        && let Some(entry) = locate_bundled(dir)
+    {
+        return Some(ServerInstallSource::Bundled(entry));
+    }
+
+    if let Some(entry) = locate_managed(managed_dir) {
+        return Some(ServerInstallSource::Managed(entry));
+    }
+
+    if let Some(bin) = locate_global_bin(path_env) {
+        return Some(ServerInstallSource::GlobalBin(bin));
+    }
+
+    if let Some(entry) = locate_dev_checkout(dev_repo_hint, default_dev_repo, cwd) {
+        return Some(ServerInstallSource::DevCheckout(entry));
+    }
+
+    None
+}
+
+/// Locates an installed Pi Pocket server runtime in strict priority order:
+/// 1. Bundled alongside the current executable
+/// 2. Managed install under `managed_server_dir()`
+/// 3. Global `pi-pocket` executable on `PATH`
+/// 4. Local development checkout (`dev_repo_hint`, `/mnt/games/Development/pi-pocket`, or `../pi-pocket`)
+pub fn locate_server_runtime(dev_repo_hint: Option<&Path>) -> Option<ServerInstallSource> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let managed_dir = managed_server_dir();
+    let path_env = std::env::var_os("PATH");
+    let cwd = std::env::current_dir().ok();
+
+    locate_server_runtime_with(
+        exe_dir.as_deref(),
+        &managed_dir,
+        path_env.as_deref(),
+        dev_repo_hint,
+        Some(Path::new(DEFAULT_DEV_REPO_PATH)),
+        cwd.as_deref(),
+    )
+}
+
+fn parse_node_version(raw: &str) -> Option<(u32, u32, u32)> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let mut parts = trimmed.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next()?.parse::<u32>().ok()?;
+    let patch = parts
+        .next()
+        .and_then(|s| {
+            s.split(|c: char| !c.is_ascii_digit())
+                .next()
+                .and_then(|d| d.parse::<u32>().ok())
+        })
+        .unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+fn is_node_version_supported(major: u32, minor: u32) -> bool {
+    (major, minor) >= MIN_NODE_VERSION
+}
+
+fn format_cmd_failure(label: &str, output: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let detail = if !stderr.is_empty() {
+        stderr
+    } else if !stdout.is_empty() {
+        stdout
+    } else {
+        format!("exit status {}", output.status)
+    };
+    format!("{label} failed ({}): {detail}", output.status)
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NodeArchiveFormat {
+    TarXz,
+    TarGz,
+    Zip,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NodeDistTarget {
+    platform: &'static str,
+    arch: &'static str,
+    format: NodeArchiveFormat,
+    sha256: &'static str,
+}
+
+impl NodeDistTarget {
+    fn for_target(os: &str, arch: &str) -> Option<Self> {
+        match (os, arch) {
+            ("linux", "x86_64") => Some(Self {
+                platform: "linux",
+                arch: "x64",
+                format: NodeArchiveFormat::TarXz,
+                sha256: BUNDLED_NODE_SHA256_LINUX_X64,
+            }),
+            ("linux", "aarch64") => Some(Self {
+                platform: "linux",
+                arch: "arm64",
+                format: NodeArchiveFormat::TarXz,
+                sha256: BUNDLED_NODE_SHA256_LINUX_ARM64,
+            }),
+            ("macos", "aarch64") => Some(Self {
+                platform: "darwin",
+                arch: "arm64",
+                format: NodeArchiveFormat::TarGz,
+                sha256: BUNDLED_NODE_SHA256_DARWIN_ARM64,
+            }),
+            ("macos", "x86_64") => Some(Self {
+                platform: "darwin",
+                arch: "x64",
+                format: NodeArchiveFormat::TarGz,
+                sha256: BUNDLED_NODE_SHA256_DARWIN_X64,
+            }),
+            ("windows", "x86_64") => Some(Self {
+                platform: "win",
+                arch: "x64",
+                format: NodeArchiveFormat::Zip,
+                sha256: BUNDLED_NODE_SHA256_WIN_X64,
+            }),
+            ("windows", "aarch64") => Some(Self {
+                platform: "win",
+                arch: "arm64",
+                format: NodeArchiveFormat::Zip,
+                sha256: BUNDLED_NODE_SHA256_WIN_ARM64,
+            }),
+            _ => None,
+        }
+    }
+
+    fn current() -> Option<Self> {
+        Self::for_target(std::env::consts::OS, std::env::consts::ARCH)
+    }
+
+    fn archive_stem(&self) -> String {
+        format!("node-v{BUNDLED_NODE_VERSION}-{}-{}", self.platform, self.arch)
+    }
+
+    fn archive_filename(&self) -> String {
+        let ext = match self.format {
+            NodeArchiveFormat::TarXz => "tar.xz",
+            NodeArchiveFormat::TarGz => "tar.gz",
+            NodeArchiveFormat::Zip => "zip",
+        };
+        format!("{}.{ext}", self.archive_stem())
+    }
+
+    fn download_url(&self) -> String {
+        format!(
+            "https://nodejs.org/dist/v{BUNDLED_NODE_VERSION}/{}",
+            self.archive_filename()
+        )
+    }
+}
+
+fn escape_powershell_single_quoted(path: &Path) -> String {
+    path.to_string_lossy().replace('\'', "''")
+}
+
+async fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), DiscoveryError> {
+    #[cfg(windows)]
+    let (label, output) = {
+        let escaped = escape_powershell_single_quoted(path);
+        let script = format!("(Get-FileHash -LiteralPath '{escaped}' -Algorithm SHA256).Hash");
+        let out = tokio::process::Command::new("powershell")
+            .arg("-NoProfile")
+            .arg("-NonInteractive")
+            .arg("-Command")
+            .arg(script)
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .map_err(|err| {
+                DiscoveryError::Io(io::Error::other(format!(
+                    "Unable to verify SHA-256 checksum via PowerShell Get-FileHash: {err}"
+                )))
+            })?;
+        ("Get-FileHash", out)
+    };
+
+    #[cfg(target_os = "macos")]
+    let (label, output) = {
+        match tokio::process::Command::new("shasum")
+            .arg("-a")
+            .arg("256")
+            .arg(path)
+            .stdin(Stdio::null())
+            .output()
+            .await
+        {
+            Ok(out) => ("shasum -a 256", out),
+            Err(_) => {
+                let out = tokio::process::Command::new("sha256sum")
+                    .arg(path)
+                    .stdin(Stdio::null())
+                    .output()
+                    .await
+                    .map_err(|err| {
+                        DiscoveryError::Io(io::Error::other(format!(
+                            "Unable to verify SHA-256 checksum (neither shasum nor sha256sum found): {err}"
+                        )))
+                    })?;
+                ("sha256sum", out)
+            }
+        }
+    };
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let (label, output) = {
+        match tokio::process::Command::new("sha256sum")
+            .arg(path)
+            .stdin(Stdio::null())
+            .output()
+            .await
+        {
+            Ok(out) => ("sha256sum", out),
+            Err(_) => {
+                let out = tokio::process::Command::new("shasum")
+                    .arg("-a")
+                    .arg("256")
+                    .arg(path)
+                    .stdin(Stdio::null())
+                    .output()
+                    .await
+                    .map_err(|err| {
+                        DiscoveryError::Io(io::Error::other(format!(
+                            "Unable to verify SHA-256 checksum (neither sha256sum nor shasum found): {err}"
+                        )))
+                    })?;
+                ("shasum -a 256", out)
+            }
+        }
+    };
+
+    if !output.status.success() {
+        return Err(DiscoveryError::Io(io::Error::other(format_cmd_failure(
+            label, &output,
+        ))));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let actual = stdout.split_whitespace().next().unwrap_or("");
+    if !actual.eq_ignore_ascii_case(expected_hex) {
+        return Err(DiscoveryError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "SHA-256 mismatch for {}: expected {expected_hex}, got {actual}",
+                path.display()
+            ),
+        )));
+    }
+
+    Ok(())
+}
+
+async fn extract_node_archive(
+    archive_path: &Path,
+    extract_dir: &Path,
+    format: NodeArchiveFormat,
+) -> Result<(), DiscoveryError> {
+    let (label, output) = match format {
+        NodeArchiveFormat::TarXz => {
+            let out = tokio::process::Command::new("tar")
+                .arg("-xJf")
+                .arg(archive_path)
+                .arg("-C")
+                .arg(extract_dir)
+                .stdin(Stdio::null())
+                .output()
+                .await
+                .map_err(|err| {
+                    DiscoveryError::Io(io::Error::other(format!(
+                        "Failed to run tar -xJf to extract Node.js: {err}"
+                    )))
+                })?;
+            ("tar -xJf", out)
+        }
+        NodeArchiveFormat::TarGz => {
+            let out = tokio::process::Command::new("tar")
+                .arg("-xzf")
+                .arg(archive_path)
+                .arg("-C")
+                .arg(extract_dir)
+                .stdin(Stdio::null())
+                .output()
+                .await
+                .map_err(|err| {
+                    DiscoveryError::Io(io::Error::other(format!(
+                        "Failed to run tar -xzf to extract Node.js: {err}"
+                    )))
+                })?;
+            ("tar -xzf", out)
+        }
+        NodeArchiveFormat::Zip => {
+            let src = escape_powershell_single_quoted(archive_path);
+            let dst = escape_powershell_single_quoted(extract_dir);
+            let script = format!(
+                "Expand-Archive -LiteralPath '{src}' -DestinationPath '{dst}' -Force"
+            );
+            let out = tokio::process::Command::new("powershell")
+                .arg("-NoProfile")
+                .arg("-NonInteractive")
+                .arg("-Command")
+                .arg(script)
+                .stdin(Stdio::null())
+                .output()
+                .await
+                .map_err(|err| {
+                    DiscoveryError::Io(io::Error::other(format!(
+                        "Failed to run PowerShell Expand-Archive to extract Node.js: {err}"
+                    )))
+                })?;
+            ("Expand-Archive", out)
+        }
+    };
+
+    if !output.status.success() {
+        return Err(DiscoveryError::Io(io::Error::other(format_cmd_failure(
+            label, &output,
+        ))));
+    }
+
+    Ok(())
+}
+
+fn build_path_with_prefix_dirs(prefix_dirs: &[&Path]) -> OsString {
+    let mut paths: Vec<PathBuf> = prefix_dirs.iter().map(|p| p.to_path_buf()).collect();
+    if let Some(existing) = std::env::var_os("PATH") {
+        paths.extend(std::env::split_paths(&existing));
+    }
+    std::env::join_paths(paths).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
+}
+
+fn npm_command_for_node(node_bin: &Path) -> tokio::process::Command {
+    let node_bin_dir = node_bin.parent();
+    let npm_cli = node_bin_dir.and_then(|bin_dir| {
+        let unix_cli = bin_dir.parent().map(|prefix| {
+            prefix
+                .join("lib")
+                .join("node_modules")
+                .join("npm")
+                .join("bin")
+                .join("npm-cli.js")
+        });
+        let win_cli = Some(
+            bin_dir
+                .join("node_modules")
+                .join("npm")
+                .join("bin")
+                .join("npm-cli.js"),
+        );
+        unix_cli
+            .filter(|p| p.is_file())
+            .or_else(|| win_cli.filter(|p| p.is_file()))
+    });
+
+    #[cfg(windows)]
+    let sibling_npm_names = ["npm.cmd", "npm"];
+    #[cfg(not(windows))]
+    let sibling_npm_names = ["npm"];
+
+    let sibling_npm = node_bin_dir.and_then(|d| {
+        sibling_npm_names
+            .iter()
+            .map(|name| d.join(name))
+            .find(|p| is_executable_file(p))
+    });
+
+    let mut cmd = if let Some(cli) = npm_cli {
+        let mut c = tokio::process::Command::new(node_bin);
+        c.arg(cli);
+        c
+    } else if let Some(npm_path) = sibling_npm {
+        tokio::process::Command::new(npm_path)
+    } else {
+        #[cfg(windows)]
+        {
+            tokio::process::Command::new("npm.cmd")
+        }
+        #[cfg(not(windows))]
+        {
+            tokio::process::Command::new("npm")
+        }
+    };
+
+    if let Some(bin_dir) = node_bin_dir {
+        cmd.env("PATH", build_path_with_prefix_dirs(&[bin_dir]));
+    }
+    cmd.env("NPM_CONFIG_UPDATE_NOTIFIER", "false");
+    cmd
+}
+
+/// Ensures a valid Node.js runtime (`>= 22.19`) is available and returns its executable path.
+///
+/// If [`locate_node_runtime`] already finds a bundled, managed, or compatible system `node`,
+/// its path is returned immediately. Otherwise on supported platforms (Linux `x86_64`/`aarch64`,
+/// macOS `aarch64`/`x86_64`, Windows `x86_64`/`aarch64`), downloads the pinned official Node.js
+/// `v26.13.1` archive, verifies its SHA-256 checksum, extracts it atomically into
+/// [`managed_node_dir`], and returns the managed `node` executable path.
+pub async fn ensure_node_installed<F>(on_progress: F) -> Result<PathBuf, DiscoveryError>
+where
+    F: Fn(&str),
+{
+    if let Some(existing) = locate_node_runtime() {
+        return Ok(existing.node_path().to_path_buf());
+    }
+
+    let Some(target) = NodeDistTarget::current() else {
+        return Err(DiscoveryError::Io(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "Node.js >= 22.19 is required and automatic Node.js v{BUNDLED_NODE_VERSION} download is not supported on {}/{}",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ),
+        )));
+    };
+
+    let managed_dir = managed_node_dir();
+    let parent_dir = managed_dir
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    std::fs::create_dir_all(&parent_dir)?;
+
+    let staging_root = parent_dir.join(format!(".node-install-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&staging_root)?;
+    let _staging_guard = TempDirGuard(staging_root.clone());
+
+    let archive_stem = target.archive_stem();
+    let url = target.download_url();
+    let archive_path = staging_root.join(target.archive_filename());
+
+    on_progress(&format!("Downloading Node.js v{BUNDLED_NODE_VERSION}…"));
+
+    let response = reqwest::Client::new()
+        .get(&url)
+        .send()
+        .await?
+        .error_for_status()?;
+
+    {
+        let file = std::fs::File::create(&archive_path)?;
+        let mut writer = BufWriter::new(file);
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk?;
+            writer.write_all(&bytes)?;
+        }
+        writer.flush()?;
+    }
+
+    on_progress(&format!(
+        "Verifying Node.js v{BUNDLED_NODE_VERSION} checksum…"
+    ));
+    verify_file_sha256(&archive_path, target.sha256).await?;
+
+    on_progress(&format!("Extracting Node.js v{BUNDLED_NODE_VERSION}…"));
+    let extract_dir = staging_root.join("extract");
+    std::fs::create_dir_all(&extract_dir)?;
+
+    extract_node_archive(&archive_path, &extract_dir, target.format).await?;
+
+    let extracted_root = extract_dir.join(&archive_stem);
+    if locate_managed_node(&extracted_root).is_none() {
+        return Err(DiscoveryError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "Extracted Node.js archive is missing {} binary inside {}",
+                node_exe_name(),
+                archive_stem
+            ),
+        )));
+    }
+
+    // Trim unneeded headers and docs to keep the managed runtime compact.
+    let _ = std::fs::remove_dir_all(extracted_root.join("include"));
+    let _ = std::fs::remove_dir_all(extracted_root.join("share").join("doc"));
+
+    let backup_dir = staging_root.join("previous-node");
+    let had_existing = managed_dir.exists() || managed_dir.symlink_metadata().is_ok();
+    if had_existing {
+        if managed_dir
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            std::fs::remove_file(&managed_dir)?;
+        } else {
+            std::fs::rename(&managed_dir, &backup_dir)?;
+        }
+    }
+
+    if let Err(err) = std::fs::rename(&extracted_root, &managed_dir) {
+        if backup_dir.exists() {
+            let _ = std::fs::rename(&backup_dir, &managed_dir);
+        }
+        return Err(DiscoveryError::Io(err));
+    }
+
+    locate_managed_node(&managed_dir).ok_or_else(|| {
+        DiscoveryError::Io(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "Managed Node.js binary not found in {}",
+                managed_dir.display()
+            ),
+        ))
+    })
+}
+
+/// Ensures a Pi Pocket server runtime is installed and ready to run.
+///
+/// Ensures a usable Node.js runtime is available first via [`ensure_node_installed`] (downloading
+/// pinned Node.js `v26.13.1` automatically on Linux if needed). If an existing server runtime is
+/// already found via [`locate_server_runtime`], it is returned immediately. Otherwise installs
+/// `pi-pocket@latest` into [`managed_server_dir`] using upstream's global npm prefix layout
+/// (`--global --prefix`), falling back to cloning from GitHub if `npm` fails.
+pub async fn ensure_server_installed<F>(
+    dev_repo_hint: Option<&Path>,
+    on_status: F,
+) -> Result<ServerInstallSource, ProtocolError>
+where
+    F: Fn(&str),
+{
+    let node_bin = ensure_node_installed(&on_status).await?;
+
+    if let Some(src) = locate_server_runtime(dev_repo_hint) {
+        return Ok(src);
+    }
+
+    let managed_dir = managed_server_dir();
+    std::fs::create_dir_all(&managed_dir)?;
+
+    on_status("Downloading Pi Pocket server (pi-pocket@latest)…");
+
+    let global_npm_entry = managed_dir
+        .join("lib")
+        .join("node_modules")
+        .join("pi-pocket")
+        .join("bin")
+        .join("pi-pocket.js");
+    let local_npm_entry = managed_dir
+        .join("node_modules")
+        .join("pi-pocket")
+        .join("bin")
+        .join("pi-pocket.js");
+
+    let mut errors: Vec<String> = Vec::new();
+    let npm_res = npm_command_for_node(&node_bin)
+        .arg("install")
+        .arg("--global")
+        .arg("--prefix")
+        .arg(&managed_dir)
+        .arg("--no-audit")
+        .arg("--no-fund")
+        .arg("--omit=dev")
+        .arg("pi-pocket@latest")
+        .stdin(Stdio::null())
+        .output()
+        .await;
+
+    let npm_ok = match npm_res {
+        Ok(out)
+            if out.status.success()
+                && (global_npm_entry.is_file() || local_npm_entry.is_file()) =>
+        {
+            true
+        }
+        Ok(out) => {
+            if out.status.success() {
+                errors.push(format!(
+                    "npm install succeeded but {} was not created",
+                    global_npm_entry.display()
+                ));
+            } else {
+                errors.push(format_cmd_failure(
+                    "npm install --global pi-pocket@latest",
+                    &out,
+                ));
+            }
+            false
+        }
+        Err(err) => {
+            errors.push(format!("failed to run npm install: {err}"));
+            false
+        }
+    };
+
+    if !npm_ok {
+        on_status("Cloning Pi Pocket server from GitHub…");
+        let repo_dir = managed_dir.join("repo");
+        if repo_dir.exists() && !repo_dir.join("bin").join("pi-pocket.js").is_file() {
+            let _ = std::fs::remove_dir_all(&repo_dir);
+        }
+
+        let clone_ok = if repo_dir.join("bin").join("pi-pocket.js").is_file() {
+            true
+        } else {
+            match tokio::process::Command::new("git")
+                .arg("clone")
+                .arg("--depth")
+                .arg("1")
+                .arg(GITHUB_REPO_URL)
+                .arg(&repo_dir)
+                .stdin(Stdio::null())
+                .output()
+                .await
+            {
+                Ok(out) if out.status.success() => true,
+                Ok(out) => {
+                    errors.push(format_cmd_failure("git clone", &out));
+                    false
+                }
+                Err(err) => {
+                    errors.push(format!("failed to run git clone: {err}"));
+                    false
+                }
+            }
+        };
+
+        if clone_ok {
+            on_status("Installing Pi Pocket server dependencies…");
+            let ci_res = npm_command_for_node(&node_bin)
+                .arg("ci")
+                .arg("--prefix")
+                .arg(&repo_dir)
+                .arg("--omit=dev")
+                .arg("--no-audit")
+                .arg("--no-fund")
+                .stdin(Stdio::null())
+                .output()
+                .await;
+
+            let ci_ok = match ci_res {
+                Ok(out) if out.status.success() => true,
+                Ok(out) => {
+                    errors.push(format_cmd_failure("npm ci", &out));
+                    false
+                }
+                Err(err) => {
+                    errors.push(format!("failed to run npm ci: {err}"));
+                    false
+                }
+            };
+
+            if !ci_ok {
+                match npm_command_for_node(&node_bin)
+                    .arg("install")
+                    .arg("--prefix")
+                    .arg(&repo_dir)
+                    .arg("--omit=dev")
+                    .arg("--no-audit")
+                    .arg("--no-fund")
+                    .stdin(Stdio::null())
+                    .output()
+                    .await
+                {
+                    Ok(out) if out.status.success() => {}
+                    Ok(out) => {
+                        errors.push(format_cmd_failure("npm install (repo fallback)", &out));
+                    }
+                    Err(err) => {
+                        errors.push(format!("failed to run npm install in cloned repo: {err}"));
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(src) = locate_server_runtime(dev_repo_hint) {
+        return Ok(src);
+    }
+
+    let detail = if errors.is_empty() {
+        format!(
+            "Pi Pocket server runtime could not be located in {} after installation",
+            managed_dir.display()
+        )
+    } else {
+        errors.join("; ")
+    };
+
+    Err(ProtocolError::Io(io::Error::other(format!(
+        "Failed to install Pi Pocket server: {detail}"
+    ))))
+}
+
+fn infer_global_npm_prefix(entry_script: &Path) -> Option<PathBuf> {
+    let bin_dir = entry_script.parent()?;
+    if bin_dir.file_name() != Some(OsStr::new("bin")) {
+        return None;
+    }
+    let pkg_dir = bin_dir.parent()?;
+    let node_modules = pkg_dir.parent()?;
+    if node_modules.file_name() != Some(OsStr::new("node_modules")) {
+        return None;
+    }
+    let parent = node_modules.parent()?;
+    if parent.file_name() == Some(OsStr::new("lib")) {
+        return parent.parent().map(Path::to_path_buf);
+    }
+    #[cfg(windows)]
+    {
+        Some(parent.to_path_buf())
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Spawns a local Pi Pocket server in `--desktop` mode from a resolved [`ServerInstallSource`].
+///
+/// Resolves Node.js via [`locate_node_runtime`] (preferring Bundled > Managed > System) and
+/// prepends `<node_bin_dir>` to the child process's `PATH` so both the server and any
+/// `Menu -> Update Pi Pocket` npm invocations use the bundled/managed Node runtime.
+///
+/// The child's stdin is kept piped so the Pi Pocket launcher exits cleanly when the returned
+/// [`tokio::process::Child`] handle is dropped.
+pub fn spawn_server_from_source(
+    source: &ServerInstallSource,
+    data_dir: Option<&Path>,
+    port: Option<u16>,
+) -> Result<tokio::process::Child, ProtocolError> {
+    spawn_server_from_source_with_access(source, data_dir, port, None)
+}
+
+/// Builds the CLI arguments passed after `--desktop` for [`spawn_server_from_source_with_access`].
+pub(crate) fn server_launch_extra_args(
+    data_dir: Option<&Path>,
+    port: Option<u16>,
+    access_mode: Option<&str>,
+) -> Vec<OsString> {
+    let mut args = Vec::new();
+    if let Some(mode) = access_mode
+        && crate::types::is_valid_access_mode(mode)
+    {
+        args.push(OsString::from("--access"));
+        args.push(OsString::from(mode));
+    }
+    if let Some(data) = data_dir {
+        args.push(OsString::from("--data"));
+        args.push(data.as_os_str().to_os_string());
+    }
+    if let Some(port) = port {
+        args.push(OsString::from("--port"));
+        args.push(OsString::from(port.to_string()));
+    }
+    args
+}
+
+/// Spawns a local Pi Pocket server in `--desktop` mode with an optional `--access <mode>` flag.
+///
+/// When `access_mode` is `Some(m)` and valid (`local`, `lan`, `cloudflare`, `tailscale`,
+/// `tailscale-serve`), passes `--access <m>` alongside `--desktop`.
+///
+/// The child's stdin is kept piped so holding the returned [`tokio::process::Child`] keeps
+/// the server alive and dropping `stdin` / the child cleanly shuts down the `--desktop` server.
+pub fn spawn_server_from_source_with_access(
+    source: &ServerInstallSource,
+    data_dir: Option<&Path>,
+    port: Option<u16>,
+    access_mode: Option<&str>,
+) -> Result<tokio::process::Child, ProtocolError> {
+    let node_runtime = locate_node_runtime();
+    let node_bin_dir = node_runtime
+        .as_ref()
+        .and_then(|r| r.bin_dir())
+        .map(Path::to_path_buf);
+
+    let mut path_prefixes: Vec<PathBuf> = Vec::new();
+    if let Some(ref bin_dir) = node_bin_dir {
+        path_prefixes.push(bin_dir.clone());
+    }
+
+    let mut inferred_npm_prefix: Option<PathBuf> = None;
+
+    let mut cmd = match source {
+        ServerInstallSource::GlobalBin(bin) => {
+            let mut c = tokio::process::Command::new(bin);
+            c.arg("--desktop");
+            c
+        }
+        ServerInstallSource::Bundled(path)
+        | ServerInstallSource::Managed(path)
+        | ServerInstallSource::DevCheckout(path) => {
+            let (entry_script, work_dir) = if path.is_dir() {
+                (path.join("bin").join("pi-pocket.js"), path.to_path_buf())
+            } else {
+                let work_dir = path
+                    .parent()
+                    .and_then(|p| {
+                        if p.file_name() == Some(OsStr::new("bin")) {
+                            p.parent()
+                        } else {
+                            Some(p)
+                        }
+                    })
+                    .unwrap_or_else(|| Path::new("."))
+                    .to_path_buf();
+                (path.to_path_buf(), work_dir)
+            };
+
+            if let Some(prefix) = infer_global_npm_prefix(&entry_script) {
+                let prefix_bin = prefix.join("bin");
+                if prefix_bin.is_dir() {
+                    path_prefixes.push(prefix_bin);
+                }
+                inferred_npm_prefix = Some(prefix);
+            }
+
+            let node_program = node_runtime
+                .as_ref()
+                .map(|r| r.node_path())
+                .unwrap_or_else(|| Path::new(node_exe_name()));
+
+            let mut c = tokio::process::Command::new(node_program);
+            c.arg(&entry_script).arg("--desktop");
+            if work_dir.is_dir() {
+                c.current_dir(&work_dir);
+            }
+            c
+        }
+    };
+
+    if !path_prefixes.is_empty() {
+        let prefix_refs: Vec<&Path> = path_prefixes.iter().map(PathBuf::as_path).collect();
+        cmd.env("PATH", build_path_with_prefix_dirs(&prefix_refs));
+    }
+
+    if let Some(prefix) = inferred_npm_prefix {
+        if std::env::var_os("NPM_CONFIG_PREFIX").is_none() {
+            cmd.env("NPM_CONFIG_PREFIX", prefix);
+        }
+        cmd.env("NPM_CONFIG_UPDATE_NOTIFIER", "false");
+    }
+
+    for arg in server_launch_extra_args(data_dir, port, access_mode) {
+        cmd.arg(arg);
+    }
+
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    Ok(cmd.spawn()?)
+}
+
+/// Spawns `node <repo_dir>/bin/pi-pocket.js --desktop` with piped stdin (so the server stops
+/// cleanly when the returned child handle is dropped) and optional `--data` / `--port` flags.
+pub fn spawn_local_desktop_server(
+    repo_dir: &Path,
+    data_dir: Option<&Path>,
+    port: Option<u16>,
+) -> Result<tokio::process::Child, ProtocolError> {
+    let source = ServerInstallSource::DevCheckout(repo_dir.join("bin").join("pi-pocket.js"));
+    spawn_server_from_source(&source, data_dir, port)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use uuid::Uuid;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("pp-protocol-test-{}", Uuid::new_v4()));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_stub_file(path: &Path) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, "#!/usr/bin/env node\n").unwrap();
+    }
+
+    #[cfg(unix)]
+    fn make_executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(path, perms).unwrap();
+    }
+
+    #[test]
+    fn parse_owner_token_and_running_json() {
+        let token = parse_owner_token_json(
+            r#"{"ownerToken":"tok_abc123","users":[{"id":"u1","name":"Owner"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(token, "tok_abc123");
+
+        assert!(parse_owner_token_json(r#"{"ownerToken":"   "}"#).is_err());
+        assert!(parse_owner_token_json(r#"{"other":1}"#).is_err());
+
+        let running = parse_running_server_json(
+            r#"{"version":1,"pid":4242,"url":"http://127.0.0.1:9999","desktop":true}"#,
+        )
+        .unwrap();
+        assert_eq!(running.version, 1);
+        assert_eq!(running.pid, 4242);
+        assert_eq!(running.url.as_deref(), Some("http://127.0.0.1:9999"));
+        assert!(running.desktop);
+
+        let socket_running =
+            parse_running_server_json(r#"{"version":1,"pid":123,"url":null,"desktop":false}"#)
+                .unwrap();
+        assert_eq!(socket_running.url, None);
+        assert!(!socket_running.desktop);
+    }
+
+    #[test]
+    fn discover_local_server_live_and_fallback() {
+        let dir = TempDir::new();
+
+        // Missing config.json -> None
+        assert!(discover_local_server(Some(&dir.0)).is_none());
+
+        fs::write(
+            dir.0.join("config.json"),
+            r#"{"ownerToken":"owner-secret-token"}"#,
+        )
+        .unwrap();
+
+        // Without launcher-running.json -> default URL, alive = false
+        let fallback = discover_local_server(Some(&dir.0)).unwrap();
+        assert_eq!(fallback.url, DEFAULT_LOCAL_URL);
+        assert_eq!(fallback.token, "owner-secret-token");
+        assert_eq!(fallback.pid, None);
+        assert!(!fallback.alive);
+
+        // With live PID (our own PID) -> uses URL from launcher-running.json, alive = true
+        let my_pid = std::process::id();
+        fs::write(
+            dir.0.join("launcher-running.json"),
+            format!(
+                r#"{{"version":1,"pid":{my_pid},"url":"http://127.0.0.1:9876","desktop":true}}"#
+            ),
+        )
+        .unwrap();
+
+        let running = read_running_server(&dir.0).unwrap();
+        assert_eq!(running.pid, my_pid);
+        assert_eq!(running.url.as_deref(), Some("http://127.0.0.1:9876"));
+
+        let discovered = discover_local_server(Some(&dir.0)).unwrap();
+        assert_eq!(discovered.url, "http://127.0.0.1:9876");
+        assert_eq!(discovered.token, "owner-secret-token");
+        assert_eq!(discovered.pid, Some(my_pid));
+        assert!(discovered.alive);
+
+        // With a clearly dead PID -> read_running_server returns None, discover falls back
+        let dead_pid = u32::MAX - 1;
+        fs::write(
+            dir.0.join("launcher-running.json"),
+            format!(
+                r#"{{"version":1,"pid":{dead_pid},"url":"http://127.0.0.1:9876","desktop":false}}"#
+            ),
+        )
+        .unwrap();
+
+        #[cfg(unix)]
+        {
+            assert!(read_running_server(&dir.0).is_none());
+            let stale = discover_local_server(Some(&dir.0)).unwrap();
+            assert_eq!(stale.url, DEFAULT_LOCAL_URL);
+            assert_eq!(stale.pid, Some(dead_pid));
+            assert!(!stale.alive);
+        }
+    }
+
+    #[test]
+    fn managed_server_dir_respects_env_priority() {
+        // 1. Explicit PI_POCKET_SERVER_DIR wins over XDG and home
+        assert_eq!(
+            managed_server_dir_from(
+                Some(OsString::from("/custom/server")),
+                Some(OsString::from("/xdg/data")),
+                Some(PathBuf::from("/home/alice")),
+            ),
+            PathBuf::from("/custom/server")
+        );
+
+        // Empty PI_POCKET_SERVER_DIR falls through to XDG_DATA_HOME
+        assert_eq!(
+            managed_server_dir_from(
+                Some(OsString::new()),
+                Some(OsString::from("/xdg/data")),
+                Some(PathBuf::from("/home/alice")),
+            ),
+            PathBuf::from("/xdg/data/pi-pocket-desktop/server")
+        );
+
+        // Missing/empty XDG_DATA_HOME falls back to ~/.local/share/pi-pocket-desktop/server
+        assert_eq!(
+            managed_server_dir_from(
+                None,
+                Some(OsString::new()),
+                Some(PathBuf::from("/home/alice")),
+            ),
+            PathBuf::from("/home/alice/.local/share/pi-pocket-desktop/server")
+        );
+
+        // Public wrapper always returns a non-empty path
+        assert!(!managed_server_dir().as_os_str().is_empty());
+    }
+
+    #[test]
+    fn locate_server_runtime_strict_priority_order() {
+        let root = TempDir::new();
+        let exe_dir = root.0.join("app").join("bin");
+        let managed_dir = root.0.join("managed");
+        let path_bin_dir = root.0.join("path-bin");
+        let dev_repo = root.0.join("dev-repo");
+        let fake_cwd = root.0.join("workspace").join("pi-pocket-rune");
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::create_dir_all(&managed_dir).unwrap();
+        fs::create_dir_all(&path_bin_dir).unwrap();
+        fs::create_dir_all(&fake_cwd).unwrap();
+
+        let path_env = std::env::join_paths([&path_bin_dir]).unwrap();
+
+        // Nothing present -> None
+        assert!(
+            locate_server_runtime_with(
+                Some(&exe_dir),
+                &managed_dir,
+                Some(path_env.as_os_str()),
+                Some(&dev_repo),
+                None,
+                Some(&fake_cwd),
+            )
+            .is_none()
+        );
+
+        // Add sibling ../pi-pocket/bin/pi-pocket.js -> DevCheckout
+        let sibling_entry = root
+            .0
+            .join("workspace")
+            .join("pi-pocket")
+            .join("bin")
+            .join("pi-pocket.js");
+        write_stub_file(&sibling_entry);
+        let found = locate_server_runtime_with(
+            Some(&exe_dir),
+            &managed_dir,
+            Some(path_env.as_os_str()),
+            Some(&dev_repo),
+            None,
+            Some(&fake_cwd),
+        )
+        .unwrap();
+        assert_eq!(found, ServerInstallSource::DevCheckout(sibling_entry.clone()));
+        assert_eq!(found.entry_path(), sibling_entry.as_path());
+        assert_eq!(found.label(), "dev-checkout");
+
+        // Explicit dev_repo_hint takes precedence over sibling
+        let hint_entry = dev_repo.join("bin").join("pi-pocket.js");
+        write_stub_file(&hint_entry);
+        let found = locate_server_runtime_with(
+            Some(&exe_dir),
+            &managed_dir,
+            Some(path_env.as_os_str()),
+            Some(&dev_repo),
+            None,
+            Some(&fake_cwd),
+        )
+        .unwrap();
+        assert_eq!(found, ServerInstallSource::DevCheckout(hint_entry));
+
+        // Add global CLI in PATH -> GlobalBin beats DevCheckout
+        let global_bin = path_bin_dir.join("pi-pocket");
+        write_stub_file(&global_bin);
+        #[cfg(unix)]
+        {
+            // Non-executable file on PATH must be ignored
+            let found = locate_server_runtime_with(
+                Some(&exe_dir),
+                &managed_dir,
+                Some(path_env.as_os_str()),
+                Some(&dev_repo),
+                None,
+                Some(&fake_cwd),
+            )
+            .unwrap();
+            assert_eq!(found.label(), "dev-checkout");
+
+            make_executable(&global_bin);
+        }
+        let found = locate_server_runtime_with(
+            Some(&exe_dir),
+            &managed_dir,
+            Some(path_env.as_os_str()),
+            Some(&dev_repo),
+            None,
+            Some(&fake_cwd),
+        )
+        .unwrap();
+        assert_eq!(found, ServerInstallSource::GlobalBin(global_bin.clone()));
+        assert_eq!(found.entry_path(), global_bin.as_path());
+        assert_eq!(found.label(), "global");
+
+        // Add managed repo install -> Managed beats GlobalBin
+        let managed_repo_entry = managed_dir.join("repo").join("bin").join("pi-pocket.js");
+        write_stub_file(&managed_repo_entry);
+        let found = locate_server_runtime_with(
+            Some(&exe_dir),
+            &managed_dir,
+            Some(path_env.as_os_str()),
+            Some(&dev_repo),
+            None,
+            Some(&fake_cwd),
+        )
+        .unwrap();
+        assert_eq!(found, ServerInstallSource::Managed(managed_repo_entry));
+        assert_eq!(found.label(), "managed");
+
+        // Managed npm node_modules beats managed/repo
+        let managed_npm_entry = managed_dir
+            .join("node_modules")
+            .join("pi-pocket")
+            .join("bin")
+            .join("pi-pocket.js");
+        write_stub_file(&managed_npm_entry);
+        let found = locate_server_runtime_with(
+            Some(&exe_dir),
+            &managed_dir,
+            Some(path_env.as_os_str()),
+            Some(&dev_repo),
+            None,
+            Some(&fake_cwd),
+        )
+        .unwrap();
+        assert_eq!(found, ServerInstallSource::Managed(managed_npm_entry));
+
+        // Add bundled ../share/pi-pocket-desktop/server/... -> Bundled beats Managed
+        let bundled_share_entry = exe_dir
+            .join("..")
+            .join("share")
+            .join("pi-pocket-desktop")
+            .join("server")
+            .join("node_modules")
+            .join("pi-pocket")
+            .join("bin")
+            .join("pi-pocket.js");
+        write_stub_file(&bundled_share_entry);
+        let found = locate_server_runtime_with(
+            Some(&exe_dir),
+            &managed_dir,
+            Some(path_env.as_os_str()),
+            Some(&dev_repo),
+            None,
+            Some(&fake_cwd),
+        )
+        .unwrap();
+        assert_eq!(found, ServerInstallSource::Bundled(bundled_share_entry));
+        assert_eq!(found.label(), "bundled");
+
+        // Bundled alongside exe (<exe_dir>/server/bin/pi-pocket.js) is highest priority
+        let bundled_direct_entry = exe_dir.join("server").join("bin").join("pi-pocket.js");
+        write_stub_file(&bundled_direct_entry);
+        let found = locate_server_runtime_with(
+            Some(&exe_dir),
+            &managed_dir,
+            Some(path_env.as_os_str()),
+            Some(&dev_repo),
+            None,
+            Some(&fake_cwd),
+        )
+        .unwrap();
+        assert_eq!(
+            found,
+            ServerInstallSource::Bundled(bundled_direct_entry.clone())
+        );
+        assert_eq!(found.entry_path(), bundled_direct_entry.as_path());
+    }
+
+    #[test]
+    fn node_version_parsing_and_minimum_check() {
+        assert_eq!(parse_node_version("v22.19.0\n"), Some((22, 19, 0)));
+        assert_eq!(parse_node_version("v26.12.1"), Some((26, 12, 1)));
+        assert_eq!(parse_node_version("v26.13.1"), Some((26, 13, 1)));
+        assert_eq!(parse_node_version("22.18.9-nightly"), Some((22, 18, 9)));
+        assert!(parse_node_version("not-a-version").is_none());
+
+        assert!(is_node_version_supported(22, 19));
+        assert!(is_node_version_supported(24, 0));
+        assert!(is_node_version_supported(26, 13));
+        assert!(!is_node_version_supported(22, 18));
+        assert!(!is_node_version_supported(20, 19));
+    }
+
+    #[test]
+    fn managed_node_dir_respects_env_priority() {
+        assert_eq!(
+            managed_node_dir_from(
+                Some(OsString::from("/custom/node")),
+                Some(OsString::from("/xdg/data")),
+                Some(PathBuf::from("/home/alice")),
+            ),
+            PathBuf::from("/custom/node")
+        );
+
+        assert_eq!(
+            managed_node_dir_from(
+                Some(OsString::new()),
+                Some(OsString::from("/xdg/data")),
+                Some(PathBuf::from("/home/alice")),
+            ),
+            PathBuf::from("/xdg/data/pi-pocket-desktop/node")
+        );
+
+        assert_eq!(
+            managed_node_dir_from(
+                None,
+                Some(OsString::new()),
+                Some(PathBuf::from("/home/alice")),
+            ),
+            PathBuf::from("/home/alice/.local/share/pi-pocket-desktop/node")
+        );
+
+        assert!(!managed_node_dir().as_os_str().is_empty());
+    }
+
+    #[test]
+    fn locate_node_runtime_strict_priority_order() {
+        let root = TempDir::new();
+        let exe_dir = root.0.join("app").join("bin");
+        let managed_dir = root.0.join("managed-node");
+        let old_path_dir = root.0.join("path-old");
+        let good_path_dir = root.0.join("path-good");
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::create_dir_all(&managed_dir).unwrap();
+        fs::create_dir_all(&old_path_dir).unwrap();
+        fs::create_dir_all(&good_path_dir).unwrap();
+
+        let path_env = std::env::join_paths([&old_path_dir, &good_path_dir]).unwrap();
+
+        // Nothing present -> None
+        assert!(
+            locate_node_runtime_with(
+                Some(&exe_dir),
+                &managed_dir,
+                Some(path_env.as_os_str()),
+                is_supported_node_binary,
+            )
+            .is_none()
+        );
+
+        // Old system node (< 22.19) on PATH must be rejected
+        let old_node = old_path_dir.join(node_exe_name());
+        fs::write(&old_node, "#!/bin/sh\necho v20.18.0\n").unwrap();
+        #[cfg(unix)]
+        make_executable(&old_node);
+        assert!(
+            locate_node_runtime_with(
+                Some(&exe_dir),
+                &managed_dir,
+                Some(path_env.as_os_str()),
+                is_supported_node_binary,
+            )
+            .is_none()
+        );
+
+        // Valid system node (>= 22.19) later in PATH is selected -> System
+        let good_node = good_path_dir.join(node_exe_name());
+        fs::write(&good_node, "#!/bin/sh\necho v26.13.1\n").unwrap();
+        #[cfg(unix)]
+        make_executable(&good_node);
+        let found = locate_node_runtime_with(
+            Some(&exe_dir),
+            &managed_dir,
+            Some(path_env.as_os_str()),
+            is_supported_node_binary,
+        )
+        .unwrap();
+        assert_eq!(found, NodeRuntimeSource::System(good_node.clone()));
+        assert_eq!(found.node_path(), good_node.as_path());
+        assert_eq!(found.bin_dir(), Some(good_path_dir.as_path()));
+        assert_eq!(found.label(), "system");
+
+        // Managed node beats System node
+        let managed_node = managed_dir.join("bin").join(node_exe_name());
+        fs::create_dir_all(managed_node.parent().unwrap()).unwrap();
+        fs::write(&managed_node, "#!/bin/sh\necho v26.13.1\n").unwrap();
+        #[cfg(unix)]
+        make_executable(&managed_node);
+        let found = locate_node_runtime_with(
+            Some(&exe_dir),
+            &managed_dir,
+            Some(path_env.as_os_str()),
+            is_supported_node_binary,
+        )
+        .unwrap();
+        assert_eq!(found, NodeRuntimeSource::Managed(managed_node.clone()));
+        assert_eq!(found.label(), "managed");
+
+        // Bundled ../share/pi-pocket-desktop/node/bin/node beats Managed
+        let bundled_share_node = exe_dir
+            .join("..")
+            .join("share")
+            .join("pi-pocket-desktop")
+            .join("node")
+            .join("bin")
+            .join(node_exe_name());
+        fs::create_dir_all(bundled_share_node.parent().unwrap()).unwrap();
+        fs::write(&bundled_share_node, "#!/bin/sh\necho v26.13.1\n").unwrap();
+        #[cfg(unix)]
+        make_executable(&bundled_share_node);
+        let found = locate_node_runtime_with(
+            Some(&exe_dir),
+            &managed_dir,
+            Some(path_env.as_os_str()),
+            is_supported_node_binary,
+        )
+        .unwrap();
+        assert_eq!(found, NodeRuntimeSource::Bundled(bundled_share_node));
+        assert_eq!(found.label(), "bundled");
+
+        // Bundled alongside exe (<exe_dir>/node/bin/node) is highest priority
+        let bundled_direct_node = exe_dir.join("node").join("bin").join(node_exe_name());
+        fs::create_dir_all(bundled_direct_node.parent().unwrap()).unwrap();
+        fs::write(&bundled_direct_node, "#!/bin/sh\necho v26.13.1\n").unwrap();
+        #[cfg(unix)]
+        make_executable(&bundled_direct_node);
+        let found = locate_node_runtime_with(
+            Some(&exe_dir),
+            &managed_dir,
+            Some(path_env.as_os_str()),
+            is_supported_node_binary,
+        )
+        .unwrap();
+        assert_eq!(
+            found,
+            NodeRuntimeSource::Bundled(bundled_direct_node.clone())
+        );
+        assert_eq!(found.node_path(), bundled_direct_node.as_path());
+    }
+
+    #[test]
+    fn locate_server_runtime_supports_global_npm_prefix_layout() {
+        let root = TempDir::new();
+        let exe_dir = root.0.join("app").join("bin");
+        let managed_dir = root.0.join("managed");
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::create_dir_all(&managed_dir).unwrap();
+
+        // 1. Managed global npm prefix layout (<managed_dir>/lib/node_modules/pi-pocket/bin/pi-pocket.js)
+        let managed_global_entry = managed_dir
+            .join("lib")
+            .join("node_modules")
+            .join("pi-pocket")
+            .join("bin")
+            .join("pi-pocket.js");
+        write_stub_file(&managed_global_entry);
+        let found =
+            locate_server_runtime_with(Some(&exe_dir), &managed_dir, None, None, None, None)
+                .unwrap();
+        assert_eq!(
+            found,
+            ServerInstallSource::Managed(managed_global_entry.clone())
+        );
+        assert_eq!(
+            infer_global_npm_prefix(&managed_global_entry),
+            Some(managed_dir.clone())
+        );
+
+        // 2. Bundled ../share/pi-pocket-desktop/server/lib/node_modules/pi-pocket/bin/pi-pocket.js
+        let share_server_dir = exe_dir
+            .join("..")
+            .join("share")
+            .join("pi-pocket-desktop")
+            .join("server");
+        let bundled_share_global_entry = share_server_dir
+            .join("lib")
+            .join("node_modules")
+            .join("pi-pocket")
+            .join("bin")
+            .join("pi-pocket.js");
+        write_stub_file(&bundled_share_global_entry);
+        let found =
+            locate_server_runtime_with(Some(&exe_dir), &managed_dir, None, None, None, None)
+                .unwrap();
+        assert_eq!(
+            found,
+            ServerInstallSource::Bundled(bundled_share_global_entry.clone())
+        );
+        assert_eq!(
+            infer_global_npm_prefix(&bundled_share_global_entry),
+            Some(share_server_dir)
+        );
+
+        // 3. Bundled alongside exe (<exe_dir>/server/lib/node_modules/pi-pocket/bin/pi-pocket.js)
+        let direct_server_dir = exe_dir.join("server");
+        let bundled_direct_global_entry = direct_server_dir
+            .join("lib")
+            .join("node_modules")
+            .join("pi-pocket")
+            .join("bin")
+            .join("pi-pocket.js");
+        write_stub_file(&bundled_direct_global_entry);
+        let found =
+            locate_server_runtime_with(Some(&exe_dir), &managed_dir, None, None, None, None)
+                .unwrap();
+        assert_eq!(
+            found,
+            ServerInstallSource::Bundled(bundled_direct_global_entry.clone())
+        );
+        assert_eq!(
+            infer_global_npm_prefix(&bundled_direct_global_entry),
+            Some(direct_server_dir)
+        );
+    }
+
+    #[test]
+    fn node_dist_targets_cover_all_six_platforms() {
+        let cases = [
+            (
+                "linux",
+                "x86_64",
+                "node-v26.13.1-linux-x64.tar.xz",
+                NodeArchiveFormat::TarXz,
+                BUNDLED_NODE_SHA256_LINUX_X64,
+            ),
+            (
+                "linux",
+                "aarch64",
+                "node-v26.13.1-linux-arm64.tar.xz",
+                NodeArchiveFormat::TarXz,
+                BUNDLED_NODE_SHA256_LINUX_ARM64,
+            ),
+            (
+                "macos",
+                "aarch64",
+                "node-v26.13.1-darwin-arm64.tar.gz",
+                NodeArchiveFormat::TarGz,
+                BUNDLED_NODE_SHA256_DARWIN_ARM64,
+            ),
+            (
+                "macos",
+                "x86_64",
+                "node-v26.13.1-darwin-x64.tar.gz",
+                NodeArchiveFormat::TarGz,
+                BUNDLED_NODE_SHA256_DARWIN_X64,
+            ),
+            (
+                "windows",
+                "x86_64",
+                "node-v26.13.1-win-x64.zip",
+                NodeArchiveFormat::Zip,
+                BUNDLED_NODE_SHA256_WIN_X64,
+            ),
+            (
+                "windows",
+                "aarch64",
+                "node-v26.13.1-win-arm64.zip",
+                NodeArchiveFormat::Zip,
+                BUNDLED_NODE_SHA256_WIN_ARM64,
+            ),
+        ];
+
+        for (os, arch, expected_file, expected_fmt, expected_sha) in cases {
+            let target = NodeDistTarget::for_target(os, arch).unwrap();
+            assert_eq!(target.format, expected_fmt);
+            assert_eq!(target.archive_filename(), expected_file);
+            assert_eq!(
+                target.download_url(),
+                format!("https://nodejs.org/dist/v26.13.1/{expected_file}")
+            );
+            assert_eq!(target.sha256, expected_sha);
+            assert_eq!(expected_sha.len(), 64);
+        }
+
+        assert!(NodeDistTarget::for_target("freebsd", "x86_64").is_none());
+    }
+
+    #[test]
+    fn server_launch_extra_args_includes_valid_access_mode() {
+        let data = Path::new("/tmp/pp-data");
+        let args = server_launch_extra_args(Some(data), Some(9000), Some("cloudflare"));
+        let strs: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            strs,
+            vec!["--access", "cloudflare", "--data", "/tmp/pp-data", "--port", "9000"]
+        );
+
+        let invalid = server_launch_extra_args(None, None, Some("bogus"));
+        assert!(invalid.is_empty());
+
+        let none = server_launch_extra_args(None, None, None);
+        assert!(none.is_empty());
+    }
+}

@@ -1,0 +1,139 @@
+name: Release Bundles
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  NODE_VERSION: "26.13.1"
+
+jobs:
+  build-linux:
+    name: Linux x86_64 Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux desktop dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libvulkan-dev \
+            libfontconfig1-dev libfreetype6-dev libdbus-1-dev libasound2-dev xz-utils
+
+      - name: Build self-contained Linux bundle (binary + Node v26.13.1 + Pi Pocket server)
+        run: ./scripts/bundle.sh --npm --out dist/pi-pocket-desktop-linux-x86_64.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi-pocket-desktop-linux-x86_64
+          path: dist/pi-pocket-desktop-linux-x86_64.tar.gz
+
+  build-macos:
+    name: macOS ${{ matrix.arch }} Bundle
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            os: macos-14
+            node_sha: aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735
+          - arch: x64
+            os: macos-15-intel
+            node_sha: 82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release -p pp-desktop --bin pi-pocket-desktop
+
+      - name: Bundle macOS package (binary + pinned Node v26.13.1 + Pi Pocket server)
+        run: |
+          set -euo pipefail
+          STAGE="dist/pi-pocket-desktop-macos-${{ matrix.arch }}"
+          mkdir -p "$STAGE/node" "$STAGE/server" "$STAGE/assets"
+          cp target/release/pi-pocket-desktop "$STAGE/"
+          cp assets/pi-pocket-desktop.svg "$STAGE/assets/"
+          NODE_TGZ="node-v${NODE_VERSION}-darwin-${{ matrix.arch }}.tar.gz"
+          curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_TGZ}" -o "$NODE_TGZ"
+          echo "${{ matrix.node_sha }}  ${NODE_TGZ}" | shasum -a 256 -c -
+          tar -xzf "$NODE_TGZ" --strip-components=1 -C "$STAGE/node"
+          rm -rf "$STAGE/node/include" "$STAGE/node/share/doc" "$NODE_TGZ"
+          PATH="$PWD/$STAGE/node/bin:$PATH" "$PWD/$STAGE/node/bin/node" \
+            "$PWD/$STAGE/node/lib/node_modules/npm/bin/npm-cli.js" \
+            install --global --prefix "$PWD/$STAGE/server" --omit=dev --no-audit --no-fund pi-pocket@latest
+          tar -czf "dist/pi-pocket-desktop-macos-${{ matrix.arch }}.tar.gz" -C dist "pi-pocket-desktop-macos-${{ matrix.arch }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi-pocket-desktop-macos-${{ matrix.arch }}
+          path: dist/pi-pocket-desktop-macos-${{ matrix.arch }}.tar.gz
+
+  build-windows:
+    name: Windows x64 Bundle
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release -p pp-desktop --bin pi-pocket-desktop
+
+      - name: Bundle Windows package (binary + pinned Node v26.13.1 + Pi Pocket server)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = "dist\pi-pocket-desktop-windows-x64"
+          New-Item -ItemType Directory -Force -Path "$stage\server", "$stage\assets" | Out-Null
+          Copy-Item "target\release\pi-pocket-desktop.exe" "$stage\"
+          Copy-Item "assets\pi-pocket-desktop.svg" "$stage\assets\"
+
+          $nodeZip = "node-v$($env:NODE_VERSION)-win-x64.zip"
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/v$($env:NODE_VERSION)/$nodeZip" -OutFile $nodeZip
+          $actual = (Get-FileHash -Algorithm SHA256 $nodeZip).Hash.ToLower()
+          $expected = "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7"
+          if ($actual -ne $expected) { throw "Node SHA-256 mismatch: $actual != $expected" }
+
+          Expand-Archive -Path $nodeZip -DestinationPath "dist\node-tmp" -Force
+          Move-Item "dist\node-tmp\node-v$($env:NODE_VERSION)-win-x64" "$stage\node"
+          Remove-Item -Recurse -Force "dist\node-tmp", $nodeZip
+
+          $nodeDir = (Resolve-Path "$stage\node").Path
+          $serverDir = (Resolve-Path "$stage\server").Path
+          $env:PATH = "$nodeDir;$env:PATH"
+          & "$nodeDir\node.exe" "$nodeDir\node_modules\npm\bin\npm-cli.js" `
+            install --global --prefix $serverDir --omit=dev --no-audit --no-fund pi-pocket@latest
+
+          Compress-Archive -Path $stage -DestinationPath "dist\pi-pocket-desktop-windows-x64.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi-pocket-desktop-windows-x64
+          path: dist/pi-pocket-desktop-windows-x64.zip
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-linux, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-artifacts/*
+          generate_release_notes: true
