@@ -90,7 +90,8 @@ pub struct LocalBranch {
 pub struct BranchesResponse {
     #[serde(default)]
     pub local: Vec<LocalBranch>,
-    #[serde(default)]
+    /// Whether files have uncommitted changes. The server sends their count (`changed: number`).
+    #[serde(default, deserialize_with = "de_flag_lenient")]
     pub changed: bool,
 }
 

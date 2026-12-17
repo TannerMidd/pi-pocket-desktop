@@ -112,6 +112,29 @@ where
     }
 }
 
+/// Deserializes an optional flag that the server can send as a boolean, a count (more than 0 is true), or a
+/// non-empty text; `null` is `None`.
+pub fn de_opt_flag_lenient<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(match Option::<Value>::deserialize(deserializer)? {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(b),
+        Some(Value::Number(n)) => Some(n.as_f64().is_some_and(|v| v > 0.0)),
+        Some(Value::String(text)) => Some(!text.trim().is_empty()),
+        Some(_) => Some(true),
+    })
+}
+
+/// Deserializes a flag that the server can send as a boolean or a count (more than 0 is true); `null` is false.
+pub fn de_flag_lenient<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(de_opt_flag_lenient(deserializer)?.unwrap_or(false))
+}
+
 /// Typed events emitted from the background SSE / HTTP client to the Rune UI thread.
 #[derive(Debug, Clone)]
 pub enum ServerEvent {

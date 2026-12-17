@@ -242,7 +242,8 @@ pub enum ClientEntry {
         status: String,
         #[serde(default)]
         code: Option<i32>,
-        #[serde(default)]
+        /// The server sends the full output's length (a number) when the view clipped it; older servers a flag.
+        #[serde(default, deserialize_with = "de_opt_flag_lenient")]
         truncated: Option<bool>,
     },
     Command {
@@ -253,7 +254,8 @@ pub enum ClientEntry {
         output: String,
         #[serde(default)]
         status: String,
-        #[serde(default)]
+        /// The server sends the full output's length (a number) when the view clipped it; older servers a flag.
+        #[serde(default, deserialize_with = "de_opt_flag_lenient")]
         truncated: Option<bool>,
     },
     Note {
