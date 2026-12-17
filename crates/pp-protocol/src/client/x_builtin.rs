@@ -523,6 +523,33 @@ impl PocketClient {
     }
 }
 
+impl PocketClient {
+    /// PUT `/api/x/ask-someone/questions/:source/:id`: change a draft question's title and words.
+    pub async fn edit_ask_someone_question(
+        &self,
+        conv_id: ConversationId,
+        qid: &str,
+        title: &str,
+        text: &str,
+    ) -> Result<(), ProtocolError> {
+        let encoded_qid = percent_encode_segment(qid);
+        let _: Value = self
+            .put_json(
+                &format!("/api/x/ask-someone/questions/{conv_id}/{encoded_qid}"),
+                &AskSomeoneEditBody { title, text },
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AskSomeoneEditBody<'a> {
+    title: &'a str,
+    text: &'a str,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -811,6 +838,20 @@ mod tests {
         );
         assert_eq!(speech.pcm, vec![1, 0, 2, 0]);
         assert_eq!(speech.sample_rate, None);
+    }
+
+    #[tokio::test]
+    async fn ask_someone_edit_draft() {
+        let (client, server) = mock("{}").await;
+        client
+            .edit_ask_someone_question(4, "q 1", "Budget", "Is 5k fine?")
+            .await
+            .unwrap();
+        server.await.unwrap().assert_call(
+            "PUT",
+            "/api/x/ask-someone/questions/4/q%201",
+            Some(json!({"title": "Budget", "text": "Is 5k fine?"})),
+        );
     }
 
     #[tokio::test]

@@ -772,6 +772,24 @@ impl PocketClient {
         Ok(())
     }
 
+    /// GET `/api/c/:id/artifacts/:artifactId/download(?version=)`: an artifact version as a file (bytes;
+    /// a ZIP when it has assets).
+    pub async fn download_artifact(
+        &self,
+        id: ConversationId,
+        artifact_id: &str,
+        version: Option<u32>,
+    ) -> Result<Vec<u8>, ProtocolError> {
+        let encoded_artifact = percent_encode_segment(artifact_id);
+        let version = version.map(|v| v.to_string());
+        let query: Vec<(&str, &str)> = version.as_deref().map(|v| ("version", v)).into_iter().collect();
+        self.get_bytes_with_query(
+            &format!("/api/c/{id}/artifacts/{encoded_artifact}/download"),
+            &query,
+        )
+        .await
+    }
+
     /// POST `/api/c/:id/branch` with `{ track, name? }`: make a local branch that follows the remote branch
     /// `track` (as `origin/feature`), and switch to it. `name` defaults to the remote branch's own name.
     pub async fn track_branch(
@@ -976,6 +994,27 @@ mod tests {
             .await
             .unwrap()
             .assert_call("POST", "/api/c/8/typing", Some(json!({"where": null})));
+    }
+
+    #[tokio::test]
+    async fn artifact_download_with_and_without_version() {
+        let (client, server) =
+            crate::client::test_support::mock_with("200 OK", "application/zip", vec![b'P', b'K']).await;
+        let bytes = client.download_artifact(3, "dash board", Some(2)).await.unwrap();
+        assert_eq!(bytes, vec![b'P', b'K']);
+        server.await.unwrap().assert_call(
+            "GET",
+            "/api/c/3/artifacts/dash%20board/download?version=2",
+            None,
+        );
+
+        let (client, server) =
+            crate::client::test_support::mock_with("200 OK", "text/html", b"<p>".to_vec()).await;
+        client.download_artifact(3, "dash", None).await.unwrap();
+        server
+            .await
+            .unwrap()
+            .assert_call("GET", "/api/c/3/artifacts/dash/download", None);
     }
 
     #[tokio::test]
