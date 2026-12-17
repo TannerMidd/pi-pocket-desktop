@@ -1,0 +1,910 @@
+use crate::types::*;
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
+use reqwest::{Method, Url};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::time::Duration;
+use thiserror::Error;
+
+const POCKET_HEADER_NAME: HeaderName = HeaderName::from_static("x-pocket");
+const POCKET_HEADER_VALUE: HeaderValue = HeaderValue::from_static("1");
+
+mod sessions;
+mod conversation;
+mod composer;
+mod settings;
+mod people;
+mod providers;
+mod tools;
+mod boards;
+mod extensions;
+mod x_builtin;
+mod design;
+
+#[derive(Debug, Error)]
+pub enum ProtocolError {
+    #[error("HTTP request failed: {0}")]
+    Http(#[from] reqwest::Error),
+
+    #[error("API error (HTTP {status}): {message}")]
+    Api { status: u16, message: String },
+
+    #[error("JSON serialization/deserialization error: {0}")]
+    Json(#[from] serde_json::Error),
+
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("Invalid URL: {0}")]
+    InvalidUrl(String),
+
+    #[error("Disconnected from server")]
+    Disconnected,
+}
+
+#[derive(Clone, Debug)]
+pub struct PocketClient {
+    http: reqwest::Client,
+    base_url: String,
+    token: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApiErrorBody {
+    error: Option<String>,
+    message: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IdResponse {
+    id: ConversationId,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PathBody<'a> {
+    path: &'a str,
+}
+
+#[derive(Serialize)]
+struct EmptyBody {}
+
+impl PocketClient {
+    pub fn new(base_url: impl Into<String>, token: impl Into<String>) -> Result<Self, ProtocolError> {
+        let raw = base_url.into();
+        let normalized = normalize_base_url(&raw)?;
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .build()?;
+
+        Ok(Self {
+            http,
+            base_url: normalized,
+            token: token.into(),
+        })
+    }
+
+    pub fn with_http_client(
+        http: reqwest::Client,
+        base_url: impl Into<String>,
+        token: impl Into<String>,
+    ) -> Result<Self, ProtocolError> {
+        let raw = base_url.into();
+        let normalized = normalize_base_url(&raw)?;
+        Ok(Self {
+            http,
+            base_url: normalized,
+            token: token.into(),
+        })
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    pub fn with_token(&self, token: impl Into<String>) -> Self {
+        Self {
+            http: self.http.clone(),
+            base_url: self.base_url.clone(),
+            token: token.into(),
+        }
+    }
+
+    /// Generates a fresh unique client request/tab identifier.
+    pub fn new_request_id() -> String {
+        uuid::Uuid::new_v4().to_string()
+    }
+
+    pub(crate) fn build_url(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Url, ProtocolError> {
+        // Join path relative to base_url (preserving any base path prefix if present).
+        let joined = if path.starts_with('/') {
+            format!("{}{}", self.base_url, path)
+        } else {
+            format!("{}/{}", self.base_url, path)
+        };
+        let mut url = Url::parse(&joined)
+            .map_err(|e| ProtocolError::InvalidUrl(format!("{joined}: {e}")))?;
+
+        if !query.is_empty() {
+            let mut pairs = url.query_pairs_mut();
+            for (k, v) in query {
+                pairs.append_pair(k, v);
+            }
+        }
+        Ok(url)
+    }
+
+    pub(crate) fn auth_headers(&self, include_auth: bool, is_mutating: bool) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        if include_auth && !self.token.is_empty() {
+            let value = format!("Bearer {}", self.token);
+            if let Ok(hv) = HeaderValue::from_str(&value) {
+                headers.insert(AUTHORIZATION, hv);
+            }
+        }
+        if is_mutating {
+            headers.insert(POCKET_HEADER_NAME, POCKET_HEADER_VALUE);
+        }
+        headers
+    }
+
+    async fn send_request(
+        &self,
+        method: Method,
+        url: Url,
+        include_auth: bool,
+        include_pocket_header: bool,
+        json_body: Option<String>,
+    ) -> Result<reqwest::Response, ProtocolError> {
+        let is_mutating =
+            include_pocket_header || matches!(method, Method::POST | Method::PUT | Method::DELETE);
+        let headers = self.auth_headers(include_auth, is_mutating);
+
+        let mut req = self.http.request(method, url).headers(headers);
+        if let Some(body) = json_body {
+            req = req
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body);
+        }
+
+        let resp = req.send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let status_code = status.as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            let message = extract_error_message(&text)
+                .or_else(|| {
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        status.canonical_reason().map(str::to_string)
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                })
+                .unwrap_or_else(|| format!("HTTP {status_code}"));
+
+            return Err(ProtocolError::Api {
+                status: status_code,
+                message,
+            });
+        }
+        Ok(resp)
+    }
+
+    async fn get_json_with_query<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        include_auth: bool,
+    ) -> Result<T, ProtocolError> {
+        let url = self.build_url(path, query)?;
+        let resp = self
+            .send_request(Method::GET, url, include_auth, false, None)
+            .await?;
+        let bytes = resp.bytes().await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    async fn get_json_with_query_and_pocket_header<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, ProtocolError> {
+        let url = self.build_url(path, query)?;
+        let resp = self
+            .send_request(Method::GET, url, true, true, None)
+            .await?;
+        let bytes = resp.bytes().await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    async fn get_text_with_query(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<String, ProtocolError> {
+        let url = self.build_url(path, query)?;
+        let resp = self
+            .send_request(Method::GET, url, true, false, None)
+            .await?;
+        Ok(resp.text().await?)
+    }
+
+    async fn get_bytes_with_query(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Vec<u8>, ProtocolError> {
+        let url = self.build_url(path, query)?;
+        let resp = self
+            .send_request(Method::GET, url, true, false, None)
+            .await?;
+        Ok(resp.bytes().await?.to_vec())
+    }
+
+    pub async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ProtocolError> {
+        self.get_json_with_query(path, &[], true).await
+    }
+
+    /// GET JSON with the `X-Pocket: 1` header attached (required for `/api/x/*` extension routes).
+    pub async fn get_json_with_pocket_header<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<T, ProtocolError> {
+        self.get_json_with_query_and_pocket_header(path, &[]).await
+    }
+
+    pub async fn get_text(&self, path: &str) -> Result<String, ProtocolError> {
+        self.get_text_with_query(path, &[]).await
+    }
+
+    async fn post_json_with_query<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        body: &B,
+    ) -> Result<T, ProtocolError> {
+        let url = self.build_url(path, query)?;
+        let payload = serde_json::to_string(body)?;
+        let resp = self
+            .send_request(Method::POST, url, true, true, Some(payload))
+            .await?;
+        let bytes = resp.bytes().await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    pub async fn post_json<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, ProtocolError> {
+        self.post_json_with_query(path, &[], body).await
+    }
+
+    pub async fn put_json<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, ProtocolError> {
+        let url = self.build_url(path, &[])?;
+        let payload = serde_json::to_string(body)?;
+        let resp = self
+            .send_request(Method::PUT, url, true, true, Some(payload))
+            .await?;
+        let bytes = resp.bytes().await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    pub async fn delete_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ProtocolError> {
+        let url = self.build_url(path, &[])?;
+        let resp = self
+            .send_request(Method::DELETE, url, true, true, None)
+            .await?;
+        let bytes = resp.bytes().await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+}
+
+fn normalize_base_url(raw: &str) -> Result<String, ProtocolError> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(ProtocolError::InvalidUrl("URL is empty".to_string()));
+    }
+
+    let parsed = Url::parse(trimmed)
+        .map_err(|e| ProtocolError::InvalidUrl(format!("{trimmed}: {e}")))?;
+
+    match parsed.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(ProtocolError::InvalidUrl(format!(
+                "unsupported URL scheme '{other}'"
+            )));
+        }
+    }
+
+    if parsed.host_str().is_none() {
+        return Err(ProtocolError::InvalidUrl(format!(
+            "missing host in URL '{trimmed}'"
+        )));
+    }
+
+    Ok(trimmed.to_string())
+}
+
+fn extract_error_message(body: &str) -> Option<String> {
+    let parsed: ApiErrorBody = serde_json::from_str(body).ok()?;
+    parsed
+        .error
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| parsed.message.filter(|s| !s.trim().is_empty()))
+}
+
+/// Approval IDs may contain `/` (e.g. `<call>/<n>`), which the server expects as
+/// separate path segments (`parts.slice(1).join("/")`). Encode each segment without
+/// encoding the `/` separator itself.
+fn encode_approval_path(approval_id: &str) -> String {
+    approval_id
+        .split('/')
+        .map(percent_encode_segment)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn percent_encode_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_base_url_strips_trailing_slash_and_validates() {
+        let client = PocketClient::new("  http://127.0.0.1:8787///  ", "tok").unwrap();
+        assert_eq!(client.base_url(), "http://127.0.0.1:8787");
+        assert_eq!(client.token(), "tok");
+
+        assert!(matches!(
+            PocketClient::new("", "tok"),
+            Err(ProtocolError::InvalidUrl(_))
+        ));
+        assert!(matches!(
+            PocketClient::new("ftp://example.com", "tok"),
+            Err(ProtocolError::InvalidUrl(_))
+        ));
+    }
+
+    #[test]
+    fn headers_attach_auth_and_x_pocket_for_mutating() {
+        let client = PocketClient::new("http://127.0.0.1:8787", "secret").unwrap();
+        let get_headers = client.auth_headers(true, false);
+        assert_eq!(
+            get_headers.get(AUTHORIZATION).unwrap().to_str().unwrap(),
+            "Bearer secret"
+        );
+        assert!(get_headers.get("x-pocket").is_none());
+
+        let post_headers = client.auth_headers(true, true);
+        assert_eq!(
+            post_headers.get(AUTHORIZATION).unwrap().to_str().unwrap(),
+            "Bearer secret"
+        );
+        assert_eq!(
+            post_headers.get("x-pocket").unwrap().to_str().unwrap(),
+            "1"
+        );
+
+        let unauth_headers = client.auth_headers(false, false);
+        assert!(unauth_headers.get(AUTHORIZATION).is_none());
+    }
+
+    #[test]
+    fn approval_path_preserves_slashes() {
+        assert_eq!(encode_approval_path("call_1/0"), "call_1/0");
+        assert_eq!(encode_approval_path("call 1/a?b"), "call%201/a%3Fb");
+    }
+
+    async fn spawn_mock_once(response_json: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let header_end;
+            loop {
+                let n = stream.read(&mut tmp).await.unwrap();
+                assert!(n > 0, "unexpected EOF before headers");
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = pos + 4;
+                    break;
+                }
+            }
+            let headers_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
+            let content_len: usize = headers_str
+                .lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    if k.eq_ignore_ascii_case("content-length") {
+                        v.trim().parse().ok()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(0);
+            while buf.len() < header_end + content_len {
+                let n = stream.read(&mut tmp).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
+
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_json.len(),
+                response_json
+            );
+            stream.write_all(resp.as_bytes()).await.unwrap();
+            let _ = stream.shutdown().await;
+            String::from_utf8_lossy(&buf).to_string()
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn gallery_get_attaches_x_pocket_header_and_extracts_reach() {
+        let (base, server) =
+            spawn_mock_once(r#"{"entries":{"foo":{"pin":"abc","status":"ok"}}}"#).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+
+        let reach = client.gallery_reach().await.unwrap();
+        assert_eq!(reach["foo"]["pin"], "abc");
+
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("GET /api/x/gallery/reach HTTP/1.1\r\n"));
+        assert!(raw_req.to_ascii_lowercase().contains("x-pocket: 1\r\n"));
+        assert!(raw_req.to_ascii_lowercase().contains("authorization: bearer tok\r\n"));
+    }
+
+    #[tokio::test]
+    async fn gallery_index_refresh_query_and_header() {
+        let (base, server) =
+            spawn_mock_once(r#"{"address":"https://example.com","entries":[],"installed":[]}"#)
+                .await;
+        let client = PocketClient::new(base, "tok").unwrap();
+
+        let idx = client.gallery_index(true).await.unwrap();
+        assert_eq!(idx.address, "https://example.com");
+
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("GET /api/x/gallery/index?refresh=1 HTTP/1.1\r\n"));
+        assert!(raw_req.to_ascii_lowercase().contains("x-pocket: 1\r\n"));
+    }
+
+    #[tokio::test]
+    async fn update_setting_and_auto_compact_and_budget_bodies() {
+        // update_setting sends single-key object
+        let (base, server) = spawn_mock_once(r#"{"ok":true}"#).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        client
+            .update_setting("worktreesEnabled", serde_json::json!(true))
+            .await
+            .unwrap();
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("POST /api/settings HTTP/1.1\r\n"));
+        assert!(raw_req.ends_with(r#"{"worktreesEnabled":true}"#));
+
+        // set_model_auto_compact sends null when clearing tokens
+        let (base, server) =
+            spawn_mock_once(r#"{"modelAutoCompactAt":{"anthropic/claude":120000}}"#).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let map = client
+            .set_model_auto_compact("anthropic/claude", None)
+            .await
+            .unwrap();
+        assert_eq!(map.get("anthropic/claude"), Some(&120000));
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("POST /api/model-auto-compact HTTP/1.1\r\n"));
+        assert!(raw_req.ends_with(r#"{"model":"anthropic/claude","tokens":null}"#));
+
+        // set_session_budget sends null budget when clearing
+        let (base, server) = spawn_mock_once(r#"{"total":1.5,"sessions":[],"people":[]}"#).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let summary = client.set_session_budget(4, None).await.unwrap();
+        assert_eq!(summary.total, Some(1.5));
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("POST /api/spend HTTP/1.1\r\n"));
+        assert!(raw_req.ends_with(r#"{"session":4,"budget":null}"#));
+    }
+
+    #[tokio::test]
+    async fn memory_approve_and_pip_and_browser_wrappers() {
+        let (base, server) = spawn_mock_once(r#"{"id":"l1"}"#).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let _ = client
+            .approve_memory(3, "les 1", Some("remember this"), None, true)
+            .await
+            .unwrap();
+        let raw_req = server.await.unwrap();
+        assert!(
+            raw_req.starts_with("POST /api/c/3/memory/les%201/approve?pending=all HTTP/1.1\r\n")
+        );
+        assert!(raw_req.ends_with(r#"{"text":"remember this"}"#));
+
+        let (base, server) = spawn_mock_once(r#"{"pip":{"id":99,"busy":false}}"#).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let pip = client.toggle_pip("conn-1", true).await.unwrap().unwrap();
+        assert_eq!(pip.id, 99);
+        assert!(!pip.busy);
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("POST /api/pip HTTP/1.1\r\n"));
+
+        let (base, server) =
+            spawn_mock_once(r#"{"entries":[{"seq":1,"level":"error","text":"boom"}]}"#).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let logs = client.get_browser_console(3).await.unwrap();
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].text, "boom");
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("GET /api/c/3/browser/console HTTP/1.1\r\n"));
+    }
+
+    async fn spawn_mock_raw(
+        status_line: &'static str,
+        extra_headers: &'static str,
+        body: &'static [u8],
+    ) -> (String, tokio::task::JoinHandle<Vec<u8>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let header_end;
+            loop {
+                let n = stream.read(&mut tmp).await.unwrap();
+                assert!(n > 0, "unexpected EOF before headers");
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = pos + 4;
+                    break;
+                }
+            }
+            let headers_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
+            let content_len: usize = headers_str
+                .lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    if k.eq_ignore_ascii_case("content-length") {
+                        v.trim().parse().ok()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(0);
+            while buf.len() < header_end + content_len {
+                let n = stream.read(&mut tmp).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
+
+            let mut resp = format!(
+                "HTTP/1.1 {status_line}\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .into_bytes();
+            resp.extend_from_slice(body);
+            stream.write_all(&resp).await.unwrap();
+            let _ = stream.shutdown().await;
+            buf
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn web_parity_endpoints_upload_browser_frame_history_and_extensions() {
+        // 1. upload_attachment sends raw bytes + Content-Type + X-Pocket: 1
+        let (base, server) = spawn_mock_once(
+            r#"{"path":"/tmp/up/a.png","name":"a.png","mime":"image/png","size":4}"#,
+        )
+        .await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let up = client
+            .upload_attachment(7, "my img.png", "image/png", vec![0x89, 0x50, 0x4E, 0x47])
+            .await
+            .unwrap();
+        assert_eq!(up.path, "/tmp/up/a.png");
+        assert_eq!(up.size, 4);
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("POST /api/c/7/upload?name=my+img.png HTTP/1.1\r\n"));
+        assert!(raw_req.to_ascii_lowercase().contains("x-pocket: 1\r\n"));
+        assert!(raw_req.to_ascii_lowercase().contains("content-type: image/png\r\n"));
+
+        // 2. fetch_browser_frame 200 with headers & 204 with x-closed
+        let (base, server) = spawn_mock_raw(
+            "200 OK",
+            "Content-Type: image/jpeg\r\nx-seq: 42\r\nx-width: 1280\r\nx-height: 720\r\n",
+            b"\xff\xd8\xff",
+        )
+        .await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        match client.fetch_browser_frame(5, 41).await.unwrap() {
+            BrowserFramePoll::Frame(f) => {
+                assert_eq!(f.seq, 42);
+                assert_eq!(f.width, 1280);
+                assert_eq!(f.height, 720);
+                assert_eq!(f.jpeg, b"\xff\xd8\xff");
+            }
+            other => panic!("expected frame, got {other:?}"),
+        }
+        let raw = String::from_utf8_lossy(&server.await.unwrap()).to_string();
+        assert!(raw.starts_with("GET /api/c/5/browser/frame?after=41 HTTP/1.1\r\n"));
+
+        let (base, _server) = spawn_mock_raw("204 No Content", "x-closed: 1\r\n", b"").await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        assert_eq!(
+            client.fetch_browser_frame(5, 42).await.unwrap(),
+            BrowserFramePoll::NoChange { closed: true }
+        );
+
+        // 3. load_history parses array response from pi-pocket server
+        let (base, server) =
+            spawn_mock_once(r#"[{"kind":"user","id":10,"text":"older"}]"#).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let page = client.load_history(9, Some(20), None, None).await.unwrap();
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.next_before, Some(10));
+        assert!(!page.has_more);
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("GET /api/c/9/history?before=20 HTTP/1.1\r\n"));
+
+        // 4. respond_approval_with_values sends values map + source: "app"
+        let (base, server) = spawn_mock_once(r#"{"ok":true}"#).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let mut vals = HashMap::new();
+        vals.insert("choice".to_string(), "Yes".to_string());
+        client
+            .respond_approval_with_values("call_1/0", true, Some(vals))
+            .await
+            .unwrap();
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("POST /api/approvals/call_1/0 HTTP/1.1\r\n"));
+        assert!(raw_req.contains(r#""source":"app""#));
+        assert!(raw_req.contains(r#""choice":"Yes""#));
+
+        // 5. set_folder_favorite uses `{ path, starred }` and create_folder uses `/api/fs`
+        let (base, server) = spawn_mock_once(r#"{"ok":true}"#).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        client.set_folder_favorite("/tmp/proj", true).await.unwrap();
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("POST /api/folder-favorites HTTP/1.1\r\n"));
+        assert!(raw_req.ends_with(r#"{"path":"/tmp/proj","starred":true}"#));
+
+        // 6. Built-in extensions attach X-Pocket: 1 on GET and POST
+        let (base, server) =
+            spawn_mock_once(r#"{"tags":{"42":["urgent","backend"]}}"#).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let tags = client.get_session_tags().await.unwrap();
+        assert_eq!(tags.tags["42"], vec!["urgent", "backend"]);
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("GET /api/x/session-tags/tags HTTP/1.1\r\n"));
+        assert!(raw_req.to_ascii_lowercase().contains("x-pocket: 1\r\n"));
+
+        let (base, server) = spawn_mock_once(
+            r#"{"version":"0.36.1","installKind":"git","repository":"org/repo","beta":false,"available":true,"blockers":[],"cautions":[],"busy":0,"supervised":true,"rollback":true}"#,
+        )
+        .await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let status = client.get_updates_status().await.unwrap();
+        assert_eq!(status.version, "0.36.1");
+        assert!(status.available);
+        assert_eq!(status.busy, 0);
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("GET /api/x/updates/status HTTP/1.1\r\n"));
+        assert!(raw_req.to_ascii_lowercase().contains("x-pocket: 1\r\n"));
+
+        let (base, server) = spawn_mock_once(r#"{"job":null}"#).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let job = client.cleanup_job().await.unwrap();
+        assert!(job.job.is_none());
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("GET /api/x/session-cleanup/job HTTP/1.1\r\n"));
+        assert!(raw_req.to_ascii_lowercase().contains("x-pocket: 1\r\n"));
+
+        // 7. get_background_output uses attempt_id string & chars query
+        let (base, server) = spawn_mock_once(
+            r#"{"text":"hello\n","from":0,"to":6,"skipped":0,"item":{"id":"000202","status":"exited","endedAt":1797539435747.1414}}"#,
+        )
+        .await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let bg_out = client
+            .get_background_output(1624775, "000202", None, Some(20_000))
+            .await
+            .unwrap();
+        assert_eq!(bg_out.text, "hello\n");
+        assert_eq!(bg_out.to, 6);
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with(
+            "GET /api/c/1624775/background/000202/output?chars=20000 HTTP/1.1\r\n"
+        ));
+        assert!(raw_req.to_ascii_lowercase().contains("x-pocket: 1\r\n"));
+
+        // 8. get_agy_diff attaches X-Pocket: 1 and URL-encodes path query
+        let (base, server) = spawn_mock_once(
+            r#"{"path":"src/main.rs","state":"modified","diff":"@@ -1 +1 @@\n-a\n+b\n","added":1,"removed":1,"clipped":false}"#,
+        )
+        .await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let diff = client
+            .get_agy_diff(1624775, "000202", "src/main.rs")
+            .await
+            .unwrap();
+        assert_eq!(diff["state"], "modified");
+        assert_eq!(diff["added"], 1);
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with(
+            "GET /api/x/antigravity/runs/1624775/000202/diff?path=src%2Fmain.rs HTTP/1.1\r\n"
+        ));
+        assert!(raw_req.to_ascii_lowercase().contains("x-pocket: 1\r\n"));
+    }
+
+    #[tokio::test]
+    async fn design_studio_routes_match_server_wire_contract() {
+        // 1. GET artifacts
+        let (base, server) = spawn_mock_once(
+            r#"{"artifacts":[{"id":"landing","title":"Landing","kind":"page","versions":[{"version":1,"size":1200,"createdAt":1000}]}]}"#,
+        )
+        .await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let arts = client.get_design_artifacts(12).await.unwrap();
+        assert_eq!(arts.len(), 1);
+        assert_eq!(arts[0].id, "landing");
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("GET /api/x/design/c/12/artifacts HTTP/1.1\r\n"));
+        assert!(raw_req.to_ascii_lowercase().contains("x-pocket: 1\r\n"));
+
+        // 2. GET design detail
+        let (base, server) = spawn_mock_once(r#"{"comments":[],"tweaks":null,"accepted":{}}"#).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let detail = client.get_design_detail(12, "hero page").await.unwrap();
+        assert!(detail.comments.is_empty());
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("GET /api/x/design/c/12/designs/hero%20page HTTP/1.1\r\n"));
+        assert!(raw_req.to_ascii_lowercase().contains("x-pocket: 1\r\n"));
+
+        // 3. POST add comment defaults empty selector to "body"
+        let (base, server) = spawn_mock_once(
+            r#"{"comment":{"id":"c1","version":1,"text":"Fix spacing","by":"u1","byName":"You","at":100,"target":{"selector":"body"}}}"#,
+        )
+        .await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let c = client
+            .add_design_comment(12, "landing", 1, "Fix spacing", Some("  "))
+            .await
+            .unwrap();
+        assert_eq!(c.id, "c1");
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("POST /api/x/design/c/12/designs/landing/comments HTTP/1.1\r\n"));
+        assert!(raw_req.contains(r#""selector":"body""#));
+
+        // 4. POST resolve comment + DELETE comment
+        let (base, server) = spawn_mock_once(
+            r#"{"comment":{"id":"c1","version":1,"text":"Fix spacing","by":"u1","byName":"You","at":100,"resolved":{"by":"u1","at":200},"target":{"selector":"body"}}}"#,
+        )
+        .await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let c = client
+            .resolve_design_comment(12, "landing", "c1", true)
+            .await
+            .unwrap();
+        assert!(c.is_resolved());
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("POST /api/x/design/c/12/designs/landing/comments/c1 HTTP/1.1\r\n"));
+        assert!(raw_req.ends_with(r#"{"resolved":true}"#));
+
+        let (base, server) = spawn_mock_once(r#"{}"#).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        client.delete_design_comment(12, "landing", "c1").await.unwrap();
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("DELETE /api/x/design/c/12/designs/landing/comments/c1 HTTP/1.1\r\n"));
+
+        // 5. POST restore version includes key
+        let (base, server) = spawn_mock_once(r#"{"version":3}"#).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let ver = client.restore_design_version(12, "landing", 1).await.unwrap();
+        assert_eq!(ver, 3);
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("POST /api/x/design/c/12/designs/landing/restore HTTP/1.1\r\n"));
+        assert!(raw_req.contains(r#""version":1"#));
+        assert!(raw_req.contains(r#""key":""#));
+
+        // 6. POST export + GET download
+        let (base, server) = spawn_mock_once(
+            r#"{"path":"/tmp/exports/landing.png","relative":"exports/landing.png","name":"landing.png","size":1024}"#,
+        )
+        .await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let exp = client
+            .export_design(12, "landing", Some(2), "png", Some("desktop"))
+            .await
+            .unwrap();
+        assert_eq!(exp.relative, "exports/landing.png");
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("POST /api/x/design/c/12/export HTTP/1.1\r\n"));
+        assert!(raw_req.contains(r#""format":"png""#));
+        assert!(raw_req.contains(r#""viewport":"desktop""#));
+
+        let (base, server) =
+            spawn_mock_raw("200 OK", "Content-Type: image/png\r\n", b"\x89PNG\r\n").await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let bytes = client
+            .download_session_file(12, "exports/landing.png")
+            .await
+            .unwrap();
+        assert_eq!(bytes, b"\x89PNG\r\n");
+        let raw = String::from_utf8_lossy(&server.await.unwrap()).to_string();
+        assert!(raw.starts_with("GET /api/c/12/download?path=exports%2Flanding.png HTTP/1.1\r\n"));
+
+        // 7. GET system & POST system/check
+        let (base, server) = spawn_mock_once(r#"{"system":null,"legacy":2048}"#).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let sys = client.get_design_system(12).await.unwrap();
+        assert!(!sys.exists());
+        assert_eq!(sys.legacy, Some(2048));
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("GET /api/x/design/c/12/system HTTP/1.1\r\n"));
+        assert!(raw_req.to_ascii_lowercase().contains("x-pocket: 1\r\n"));
+
+        let (base, server) = spawn_mock_once(
+            r#"{"id":"landing","version":2,"report":{"findings":[],"accepted":[],"summary":{"errors":0,"warnings":0,"elements":10},"withoutSystem":true}}"#,
+        )
+        .await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let check = client
+            .check_design(12, "landing", Some(2), Some("mobile"), Some("light"))
+            .await
+            .unwrap();
+        assert_eq!(check.version, 2);
+        assert!(check.report.without_system);
+        let raw_req = server.await.unwrap();
+        assert!(raw_req.starts_with("POST /api/x/design/c/12/system/check HTTP/1.1\r\n"));
+        assert!(raw_req.contains(r#""viewport":"mobile""#));
+        assert!(raw_req.contains(r#""colorScheme":"light""#));
+    }
+}

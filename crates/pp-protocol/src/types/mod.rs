@@ -1,0 +1,466 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+
+mod session;
+mod view;
+mod entries;
+mod workspace;
+mod settings;
+mod tools;
+mod extensions;
+mod design;
+
+pub use session::*;
+pub use view::*;
+pub use entries::*;
+pub use workspace::*;
+pub use settings::*;
+pub use tools::*;
+pub use extensions::*;
+pub use design::*;
+
+pub type ConversationId = u64;
+
+/// Deserializes a millisecond/epoch timestamp (`u64`) leniently from JSON integers,
+/// floating-point numbers (e.g. Node.js `performance.timeOrigin + performance.now()`),
+/// or `null` (defaulting to `0`).
+pub fn de_u64_lenient<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(de_opt_u64_lenient(deserializer)?.unwrap_or(0))
+}
+
+/// Deserializes an optional millisecond/epoch timestamp (`Option<u64>`) leniently from
+/// JSON `null`, integers, or floating-point numbers (rounded and clamped `>= 0`).
+pub fn de_opt_u64_lenient<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct LenientOptU64Visitor;
+
+    impl<'de> serde::de::Visitor<'de> for LenientOptU64Visitor {
+        type Value = Option<u64>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("null, integer, or non-negative float timestamp")
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+
+        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(Some(v.max(0) as u64))
+        }
+
+        fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
+            if !v.is_finite() || v <= 0.0 {
+                Ok(Some(0))
+            } else if v >= u64::MAX as f64 {
+                Ok(Some(u64::MAX))
+            } else {
+                Ok(Some(v.round() as u64))
+            }
+        }
+    }
+
+    deserializer.deserialize_option(LenientOptU64Visitor)
+}
+
+/// Deserializes `subagentsHeld` / `linkedReportsHeld`, which on the wire may be a boolean,
+/// a non-empty reason string (truthy), or JSON `null` (`Some(false)` so incremental frames clear it).
+fn deserialize_opt_bool_or_reason<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Value::deserialize(deserializer)?;
+    match val {
+        Value::Null => Ok(Some(false)),
+        Value::Bool(b) => Ok(Some(b)),
+        Value::String(s) => Ok(Some(!s.trim().is_empty())),
+        _ => Ok(Some(true)),
+    }
+}
+
+fn deserialize_u32_or_bool<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Value::deserialize(deserializer)?;
+    match val {
+        Value::Null => Ok(0),
+        Value::Bool(b) => Ok(u32::from(b)),
+        Value::Number(n) => Ok(n.as_u64().unwrap_or(0) as u32),
+        _ => Ok(0),
+    }
+}
+
+/// Typed events emitted from the background SSE / HTTP client to the Rune UI thread.
+#[derive(Debug, Clone)]
+pub enum ServerEvent {
+    Connected { url: String },
+    Reconnecting { attempt: u32, reason: String },
+    Disconnected { reason: String },
+    Hello(Box<HelloPayload>),
+    Sessions(Vec<SessionListItem>),
+    Switched(SwitchedEvent),
+    View(Box<ViewPayload>),
+    Chat(ChatEvent),
+    Notes(NotesEvent),
+    Presence(PresenceEvent),
+    Peek(PeekSummary),
+    Users(Vec<PersonSummary>),
+    Models(Vec<ModelSummary>),
+    FolderFavorites(Vec<String>),
+    Seen(HashMap<String, u64>),
+    Usage(Value),
+    Notice(NoticeEvent),
+    Missing(MissingEvent),
+    Notify(EmbedderNotifyEvent),
+    Closing,
+    // Responses to async on-demand fetches:
+    FilesLoaded { conversation_id: ConversationId, files: Vec<String> },
+    FileViewed { conversation_id: ConversationId, view: FileViewResponse },
+    ChangesLoaded { conversation_id: ConversationId, changes: ChangesResponse },
+    DiffLoaded { conversation_id: ConversationId, path: String, patch: String },
+    BranchesLoaded { conversation_id: ConversationId, branches: BranchesResponse },
+    PromptsLoaded { conversation_id: ConversationId, prompts: Vec<PromptTemplate> },
+    FsLoaded(FsBrowseResponse),
+    // Full Feature Parity events & async responses:
+    AuthEvent(AuthEventPayload),
+    ExtEvent(ExtSseEvent),
+    MemoryChanged,
+    PipUpdated(Option<PipStatus>),
+    PipView(Box<ViewPayload>),
+    SubagentsBoardLoaded(Vec<SubagentBoardEntry>),
+    BrowserStateLoaded { conversation_id: ConversationId, state: BrowserState },
+    BrowserConsoleLoaded { conversation_id: ConversationId, entries: Vec<BrowserConsoleEntry> },
+    BrowserServersLoaded { conversation_id: ConversationId, servers: Vec<BrowserServerItem> },
+    ProvidersLoaded(Vec<ProviderRow>),
+    CustomProvidersLoaded(Vec<CustomProviderRow>),
+    ClassifierModelsLoaded(Vec<ClassifierModelOption>),
+    UsageSnapshotLoaded(UsageSnapshot),
+    SpendLoaded(SpendSummary),
+    ModelAutoCompactUpdated(HashMap<String, u64>),
+    SubagentModelsUpdated(Vec<String>),
+    MemoryLoaded { conversation_id: ConversationId, view: MemoryView },
+    BackgroundLoaded { conversation_id: ConversationId, tasks: Vec<BackgroundTaskItem> },
+    BackgroundOutputLoaded { conversation_id: ConversationId, task_id: u64, output: BackgroundOutputResponse },
+    ArtifactsLoaded(Vec<ArtifactOverviewEntry>),
+    HooksLoaded(HooksResponse),
+    RunningBoardLoaded(RunningBoard),
+    PiSessionsLoaded(Vec<PiCliSessionItem>),
+    ExtensionsLoaded(ExtensionsResponse),
+    ExtensionSettingsLoaded { slug: String, schema: ExtensionSettingsSchema },
+    GalleryIndexLoaded(GalleryIndexResponse),
+    GalleryReachLoaded(HashMap<String, Value>),
+    GalleryUpdatePreviewLoaded(GalleryUpdatePreview),
+    // 100% Web Parity async responses:
+    DesktopThemeLoaded(Option<DesktopTheme>),
+    SessionTagsLoaded(HashMap<ConversationId, Vec<String>>),
+    UpdatesStatusLoaded(UpdatesStatus),
+    SharesLoaded { conversation_id: ConversationId, shares: SharesResponse },
+    InviteCreated(InviteResponse),
+    HistoryLoaded { conversation_id: ConversationId, page: HistoryPageResponse },
+    WorktreePreviewLoaded { conversation_id: Option<ConversationId>, preview: WorktreePreview },
+    AgyRunsLoaded { conversation_id: ConversationId, runs: Vec<AgyRunSummary> },
+    AskSomeoneLoaded { conversation_id: ConversationId, questions: Vec<AskSomeoneQuestion> },
+    ActionError(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserializes_live_background_payload_with_float_timestamps() {
+        let json = r#"{
+            "tasks": [
+                {
+                    "id": "000202",
+                    "taskId": 2095140,
+                    "command": "agy --agent pi-worker --output-format stream-json",
+                    "cwd": "/mnt/games/Development/pi-pocket-rune",
+                    "status": "exited",
+                    "queued": false,
+                    "outcome": "exited 0",
+                    "code": 0,
+                    "notify": true,
+                    "startedAt": 1797538591002.4092,
+                    "endedAt": 1797539435747.1414,
+                    "source": "antigravity"
+                },
+                {
+                    "id": "000203",
+                    "taskId": 2095141,
+                    "command": "cargo test",
+                    "cwd": "/tmp",
+                    "status": "running",
+                    "queued": false,
+                    "outcome": "running",
+                    "code": null,
+                    "notify": false,
+                    "startedAt": 1797539500000.9,
+                    "endedAt": null,
+                    "source": null
+                }
+            ]
+        }"#;
+
+        let resp: BackgroundTasksResponse = serde_json::from_str(json).unwrap();
+        assert_eq!(resp.tasks.len(), 2);
+
+        let first = &resp.tasks[0];
+        assert_eq!(first.id, "000202");
+        assert_eq!(first.task_id, 2_095_140);
+        assert_eq!(first.status, "exited");
+        assert_eq!(first.code, Some(0));
+        assert!(first.notify);
+        assert_eq!(first.source.as_deref(), Some("antigravity"));
+        assert_eq!(first.started_at, 1_797_538_591_002);
+        assert_eq!(first.ended_at, Some(1_797_539_435_747));
+
+        let second = &resp.tasks[1];
+        assert_eq!(second.id, "000203");
+        assert!(!second.notify);
+        assert!(second.source.is_none());
+        assert_eq!(second.started_at, 1_797_539_500_001);
+        assert_eq!(second.ended_at, None);
+    }
+
+    #[test]
+    fn deserializes_live_agy_runs_payload_with_float_timestamps() {
+        let json = r#"{
+            "eligible": true,
+            "runs": [
+                {
+                    "id": "000202",
+                    "title": "Fix background task timestamps and virtual terminal",
+                    "status": "exited",
+                    "outcome": "exited 0",
+                    "startedAt": 1797538591002.4092,
+                    "endedAt": 1797539435747.1414,
+                    "cwd": "/mnt/games/Development/pi-pocket-rune",
+                    "folder": "pi-pocket-rune",
+                    "conversationId": "conv-abc-123",
+                    "model": "gemini-4-neon-high",
+                    "agent": "pi-worker",
+                    "resultStatus": "SUCCESS",
+                    "hasReport": true,
+                    "toolCount": 14,
+                    "lastTool": "run_command (cargo test)",
+                    "turns": 6,
+                    "canSteer": false
+                }
+            ]
+        }"#;
+
+        let resp: AgyRunsResponse = serde_json::from_str(json).unwrap();
+        assert!(resp.eligible);
+        assert_eq!(resp.runs.len(), 1);
+        let run = &resp.runs[0];
+        assert_eq!(run.id, "000202");
+        assert_eq!(run.started_at, 1_797_538_591_002);
+        assert_eq!(run.ended_at, Some(1_797_539_435_747));
+        assert_eq!(run.model.as_deref(), Some("gemini-4-neon-high"));
+        assert_eq!(run.agent.as_deref(), Some("pi-worker"));
+        assert_eq!(run.tool_count, 14);
+        assert_eq!(run.turns, Some(6));
+        assert!(run.has_report);
+    }
+
+    #[test]
+    fn lenient_timestamps_handle_null_negative_and_floats() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Sample {
+            #[serde(default, deserialize_with = "de_u64_lenient")]
+            a: u64,
+            #[serde(default, deserialize_with = "de_u64_lenient")]
+            b: u64,
+            #[serde(default, deserialize_with = "de_opt_u64_lenient")]
+            c: Option<u64>,
+            #[serde(default, deserialize_with = "de_opt_u64_lenient")]
+            d: Option<u64>,
+        }
+
+        let s: Sample =
+            serde_json::from_str(r#"{"a": null, "b": -42, "c": 12.6, "d": null}"#).unwrap();
+        assert_eq!(s.a, 0);
+        assert_eq!(s.b, 0);
+        assert_eq!(s.c, Some(13));
+        assert_eq!(s.d, None);
+    }
+
+    #[test]
+    fn deserializes_design_artifacts_detail_system_and_check_payloads() {
+        let artifacts_json = r#"{
+            "artifacts": [
+                {
+                    "id": "hero-v1",
+                    "title": "Landing Hero",
+                    "group": "hero-explorations",
+                    "kind": "deck",
+                    "versions": [
+                        { "version": 1, "size": 4200, "createdAt": 1765000000123.4 },
+                        { "version": 2, "size": 4512, "createdAt": 1765000099000, "restoredFrom": 1 }
+                    ]
+                }
+            ]
+        }"#;
+        let arts: DesignArtifactsResponse = serde_json::from_str(artifacts_json).unwrap();
+        assert_eq!(arts.artifacts.len(), 1);
+        assert_eq!(arts.artifacts[0].latest_version(), 2);
+        assert!(arts.artifacts[0].is_deck());
+        assert_eq!(arts.artifacts[0].group.as_deref(), Some("hero-explorations"));
+        assert_eq!(arts.artifacts[0].versions[1].restored_from, Some(1));
+
+        let detail_json = r#"{
+            "comments": [
+                {
+                    "id": "ab12cd34",
+                    "version": 2,
+                    "text": "Tighten CTA contrast",
+                    "by": "u1",
+                    "byName": "Tanner",
+                    "at": 1765000100000.5,
+                    "target": { "selector": "button.cta", "tag": "button", "text": "Start", "html": "<button>", "styles": {} }
+                }
+            ],
+            "tweaks": { "--radius": "12px" },
+            "accepted": {
+                "contrast-1a2b3c4d5e": { "by": "u1", "byName": "Tanner", "at": 1765000100000, "rule": "contrast", "message": "ok" }
+            }
+        }"#;
+        let detail: DesignDetailResponse = serde_json::from_str(detail_json).unwrap();
+        assert_eq!(detail.comments.len(), 1);
+        assert!(!detail.comments[0].is_resolved());
+        assert_eq!(detail.comments[0].target.selector, "button.cta");
+        assert!(detail.accepted.contains_key("contrast-1a2b3c4d5e"));
+
+        let sys_json = r##"{
+            "system": {
+                "name": "Pocket UI",
+                "modes": ["light", "dark"],
+                "schemes": { "light": "light", "dark": "dark" },
+                "tokens": [
+                    {
+                        "name": "color.brand",
+                        "cssVar": "--color-brand",
+                        "type": "color",
+                        "tier": "semantic",
+                        "modes": {
+                            "light": { "value": "#e85d3c", "css": "#e85d3c", "hex": "#e85d3c" }
+                        }
+                    }
+                ],
+                "components": [
+                    { "slug": "button", "name": "Button", "description": "Primary CTA", "states": ["default", "hover"], "tokens": ["color.brand"] }
+                ],
+                "guidelines": "Keep contrast above 4.5:1.",
+                "problems": [],
+                "revision": "rev123"
+            },
+            "legacy": null
+        }"##;
+        let sys: DesignSystemResponse = serde_json::from_str(sys_json).unwrap();
+        assert!(sys.exists());
+        assert_eq!(sys.name(), "Pocket UI");
+        let sd = sys.system.unwrap();
+        assert_eq!(sd.tokens.len(), 1);
+        assert_eq!(sd.tokens[0].token_type, "color");
+        assert_eq!(sd.components.len(), 1);
+
+        let check_json = r#"{
+            "id": "hero-v1",
+            "version": 2,
+            "report": {
+                "colorScheme": "dark",
+                "findings": [
+                    {
+                        "id": "contrast-1a2b3c4d5e",
+                        "rule": "contrast",
+                        "level": "error",
+                        "selector": "button.cta",
+                        "message": "Contrast ratio 2.8:1 is below 4.5:1",
+                        "suggestion": "--color-brand",
+                        "fixable": true
+                    }
+                ],
+                "accepted": [],
+                "summary": { "errors": 1, "warnings": 0, "elements": 42 },
+                "withoutSystem": false
+            }
+        }"#;
+        let check: DesignCheckResponse = serde_json::from_str(check_json).unwrap();
+        assert_eq!(check.version, 2);
+        assert_eq!(check.report.findings.len(), 1);
+        assert_eq!(check.report.summary.errors, 1);
+        assert!(check.report.findings[0].fixable);
+    }
+
+    #[test]
+    fn server_access_info_and_invite_serde_roundtrip() {
+        assert!(is_valid_access_mode("local"));
+        assert!(is_valid_access_mode("lan"));
+        assert!(is_valid_access_mode("cloudflare"));
+        assert!(is_valid_access_mode("tailscale"));
+        assert!(is_valid_access_mode("tailscale-serve"));
+        assert!(!is_valid_access_mode("ngrok"));
+        assert_eq!(access_mode_label("cloudflare"), "Cloudflare");
+        assert_eq!(access_mode_label("tailscale-serve"), "TS Serve");
+
+        let invite_json = r#"{
+            "code": "ABCD1234",
+            "minutes": 15,
+            "grant": { "role": "owner" },
+            "url": "https://demo.trycloudflare.com/join/ABCD1234",
+            "svg": "<svg viewBox=\"0 0 31 31\"></svg>",
+            "alternatives": ["http://192.168.1.5:8787/join/ABCD1234"],
+            "local": false,
+            "access": { "mode": "cloudflare", "url": "https://demo.trycloudflare.com" }
+        }"#;
+        let inv: InviteResponse = serde_json::from_str(invite_json).unwrap();
+        assert_eq!(inv.code, "ABCD1234");
+        assert_eq!(inv.minutes, 15);
+        assert_eq!(inv.grant.role, "owner");
+        assert!(!inv.local);
+        assert_eq!(
+            inv.access,
+            Some(ServerAccessInfo {
+                mode: "cloudflare".into(),
+                url: Some("https://demo.trycloudflare.com".into()),
+            })
+        );
+
+        let meta_json = r#"{
+            "pocketVersion": "0.12.0",
+            "access": { "mode": "tailscale-serve", "url": "https://box.tailnet.ts.net" }
+        }"#;
+        let meta: ServerMeta = serde_json::from_str(meta_json).unwrap();
+        assert_eq!(
+            meta.access,
+            Some(ServerAccessInfo {
+                mode: "tailscale-serve".into(),
+                url: Some("https://box.tailnet.ts.net".into()),
+            })
+        );
+    }
+}
