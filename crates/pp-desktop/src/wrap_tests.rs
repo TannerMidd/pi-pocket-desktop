@@ -1,0 +1,277 @@
+//! Headless layout tests: long server text must wrap or truncate inside its box.
+
+use pp_protocol::types::{ApprovalRequest, ClientBlock, ClientEntry};
+use pp_state::ThinkingMode;
+use rune::{Env, Runtime};
+use serde_json::json;
+
+use crate::app_state::DesktopState;
+use crate::text_flow::check::assert_no_horizontal_overflow;
+
+/// A path with no space: it can break only inside the word.
+const LONG_PATH: &str = "/mnt/games/Development/pi-pocket-desktop-polish/crates/pp-desktop/src/ui/\
+    a-very-long-directory-name-that-has-no-spaces/and-another-one-that-keeps-going-for-a-while/\
+    transcript_with_a_long_file_name_that_does_not_end.rs";
+
+fn long_sentence(topic: &str) -> String {
+    format!(
+        "{topic}: I have confirmed that Rune is the GPU UI framework, not the scripting language. \
+         The README mentions wgpu, but Rune appears to have its own renderer, so I will check the \
+         lock file for the exact dependency list and read {LONG_PATH} before I change anything."
+    )
+}
+
+fn run(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+    let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+    for step in 0..4 {
+        rt.frame(step as f64 * 0.5);
+    }
+    rt
+}
+
+fn has_key(rt: &Runtime<DesktopState>, part: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.contains(part)))
+}
+
+/// Chat scene whose active room holds one turn with long content in every kind of block.
+fn long_content_state() -> DesktopState {
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    st.apply_scene("chat");
+    st.app.thinking_mode = ThinkingMode::Open;
+    st.app.fold_activity = false;
+
+    let command = format!("cargo test --workspace --locked -- --nocapture {LONG_PATH} {LONG_PATH}");
+    let output =
+        format!("error[E0425]: cannot find value in this scope {LONG_PATH}{LONG_PATH}\nshort line");
+    let diff = format!(
+        "@@ -1,2 +1,2 @@\n-let old = \"{LONG_PATH}\";\n+let new = \"{LONG_PATH}{LONG_PATH}\";"
+    );
+
+    let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+    let conv = room.header.id;
+    room.entries.clear();
+    room.live_blocks.clear();
+    room.live.busy = false;
+    room.live.tools.clear();
+    room.surfaces.clear();
+    room.entries.insert(
+        1,
+        ClientEntry::Assistant {
+            id: 1,
+            blocks: vec![
+                ClientBlock::Thinking {
+                    text: long_sentence("Thought"),
+                    redacted: None,
+                    partial: None,
+                },
+                ClientBlock::ToolCall {
+                    id: "c-bash".into(),
+                    name: "bash".into(),
+                    args: json!({ "command": command }),
+                    clipped: None,
+                    partial: None,
+                },
+                ClientBlock::ToolCall {
+                    id: "c-bg".into(),
+                    name: "background".into(),
+                    args: json!({ "action": "start", "command": command.clone() }),
+                    clipped: None,
+                    partial: None,
+                },
+                ClientBlock::ToolCall {
+                    id: "c-read".into(),
+                    name: "read".into(),
+                    args: json!({ "path": LONG_PATH, "offset": 1, "limit": 40 }),
+                    clipped: None,
+                    partial: None,
+                },
+                ClientBlock::ToolCall {
+                    id: "c-edit".into(),
+                    name: "edit".into(),
+                    args: json!({ "path": LONG_PATH, "oldText": "a", "newText": "b" }),
+                    clipped: None,
+                    partial: None,
+                },
+                ClientBlock::ToolCall {
+                    id: "c-sub".into(),
+                    name: "subagent".into(),
+                    args: json!({ "name": "helper", "message": long_sentence("Brief") }),
+                    clipped: None,
+                    partial: None,
+                },
+                ClientBlock::ToolCall {
+                    id: "c-ask".into(),
+                    name: "ask".into(),
+                    args: json!({ "questions": [] }),
+                    clipped: None,
+                    partial: None,
+                },
+            ],
+            stop_reason: Some("toolUse".into()),
+            error: None,
+            model: Some("claude-sonnet-4-6".into()),
+            provider: Some("anthropic".into()),
+            at: None,
+            partial: None,
+        },
+    );
+    let result = |id: u64, call: &str, name: &str, text: String, details: serde_json::Value| {
+        ClientEntry::ToolResult {
+            id,
+            call_id: call.into(),
+            name: name.into(),
+            text,
+            is_error: false,
+            at: None,
+            details: Some(details),
+            clipped: None,
+            images: None,
+            partial: None,
+        }
+    };
+    room.entries.insert(
+        2,
+        result(
+            2,
+            "c-bash",
+            "bash",
+            output.clone(),
+            json!({ "exitCode": 1 }),
+        ),
+    );
+    room.entries.insert(
+        6,
+        result(6, "c-bg", "background", "Started 000001.".into(), json!({})),
+    );
+    room.entries
+        .insert(7, result(7, "c-read", "read", output.clone(), json!({})));
+    room.entries.insert(
+        3,
+        result(
+            3,
+            "c-edit",
+            "edit",
+            "Successfully replaced text.".into(),
+            json!({ "diff": diff }),
+        ),
+    );
+    room.entries
+        .insert(4, result(4, "c-sub", "subagent", "done".into(), json!({})));
+    room.entries.insert(
+        5,
+        result(
+            5,
+            "c-ask",
+            "ask",
+            "answered".into(),
+            json!({ "answers": [{
+                "header": "A header that is much longer than twelve characters and keeps going on",
+                "question": long_sentence("Question"),
+                "answer": long_sentence("Answer"),
+            }] }),
+        ),
+    );
+    room.order = vec![1, 2, 6, 7, 3, 4, 5];
+    room.entries_rev = room.entries_rev.wrapping_add(1);
+    room.approvals = vec![ApprovalRequest {
+        id: "appr-long".into(),
+        conversation_id: Some(conv),
+        tool: "bash".into(),
+        subject: format!("rm -rf {LONG_PATH} && git push --force origin {LONG_PATH}"),
+        reason: long_sentence("Reason"),
+        command: Some(format!(
+            "rm -rf {LONG_PATH} && git push --force origin {LONG_PATH}"
+        )),
+        ..ApprovalRequest::default()
+    }];
+    // `ask` with answers is open by default: a toggle would close it.
+    for call in ["c-bash", "c-bg", "c-read", "c-edit", "c-sub"] {
+        st.app.expanded_tools.insert(format!("{conv}:{call}"));
+    }
+    st
+}
+
+/// The transcript column of the main pane at a width where every long line must wrap.
+fn long_content_runtime() -> Runtime<DesktopState> {
+    run(long_content_state(), (1280.0, 3200.0))
+}
+
+#[test]
+fn thought_body_wraps_inside_its_box() {
+    let rt = long_content_runtime();
+    assert!(has_key(&rt, "-body"), "the open thought body must render");
+    assert_no_horizontal_overflow(&rt, "-body", "Q-03 thought body");
+}
+
+#[test]
+fn tool_arguments_wrap_inside_their_well() {
+    let rt = long_content_runtime();
+    assert!(
+        has_key(&rt, "-c-bg-args"),
+        "the background args well must render"
+    );
+    assert!(
+        has_key(&rt, "-c-read-args"),
+        "the read args well must render"
+    );
+    assert_no_horizontal_overflow(&rt, "-args", "Q-04 tool arguments");
+}
+
+#[test]
+fn tool_output_and_diff_lines_wrap_inside_their_wells() {
+    let rt = long_content_runtime();
+    assert!(
+        has_key(&rt, "-c-read-out-txt"),
+        "the output well must render"
+    );
+    assert!(has_key(&rt, "-c-edit-diff-l-"), "the diff well must render");
+    assert_no_horizontal_overflow(&rt, "-out", "Q-05 tool output");
+    assert_no_horizontal_overflow(&rt, "-diff", "Q-05 diff");
+}
+
+#[test]
+fn approval_command_is_fully_visible() {
+    let rt = long_content_runtime();
+    assert!(
+        has_key(&rt, "-appr-appr-long-code"),
+        "the approval command must render"
+    );
+    assert_no_horizontal_overflow(&rt, "-appr-", "Q-06 approval card");
+}
+
+#[test]
+fn subagent_brief_and_ask_answers_wrap() {
+    let rt = long_content_runtime();
+    assert!(has_key(&rt, "-submsg"), "the subagent brief must render");
+    assert!(has_key(&rt, "-ask-ans-q-0"), "the ask question must render");
+    assert_no_horizontal_overflow(&rt, "-submsg", "Q-07 subagent brief");
+    assert_no_horizontal_overflow(&rt, "-ask-ans", "Q-07 ask answers");
+}
+
+#[test]
+fn whole_window_has_no_overflow_with_long_content() {
+    let rt = long_content_runtime();
+    assert_no_horizontal_overflow(&rt, "", "long content chat");
+}
+
+#[test]
+fn activity_rail_ends_at_the_group_edge() {
+    let rt = long_content_runtime();
+    let all = rt.elements();
+    let rail = all
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with("-rail")))
+        .expect("an open activity group has a rail");
+    let group = all[rail.parent.expect("rail has a parent")].rect;
+    let r = rail.rect;
+    assert!(
+        (r[0] + r[2] - (group[0] + group[2])).abs() <= 0.5,
+        "Q-09: rail {r:?} must end at the group edge {group:?}"
+    );
+    assert!(
+        (r[0] - group[0] - 10.0).abs() <= 0.5,
+        "rail keeps its 10 pt indent: {r:?}"
+    );
+}

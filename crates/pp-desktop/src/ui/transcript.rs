@@ -14,6 +14,7 @@ use rune_kit::{AnsiLog, AnsiLogView, Kit, Markdown, ScrollBar, TextInput};
 use serde_json::Value;
 
 use crate::app_state::{AgyRunViewerState, DesktopState, Overlay, full_entry_markdown};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32, mix};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -2526,7 +2527,6 @@ fn render_activity_group(
     if is_expanded {
         let mut rail = col()
             .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-rail"))
-            .w_full()
             .min_w(0.0)
             .ml(10.0)
             .pl(14.0)
@@ -2774,7 +2774,7 @@ fn render_thinking_item(
             trimmed
         };
         container = container.child(
-            el().key(format!("{pane_key}-{thought_id}-body"))
+            col().key(format!("{pane_key}-{thought_id}-body"))
                 .w_full()
                 .px(11.0)
                 .py(8.0)
@@ -3472,7 +3472,7 @@ fn render_tool_body(
         && let Some(msg) = args.get("message").and_then(Value::as_str).filter(|m| !m.trim().is_empty())
     {
         body = body.child(
-            el().key(format!("{pane_key}-tc-{stable_id}-submsg"))
+            col().key(format!("{pane_key}-tc-{stable_id}-submsg"))
                 .w_full()
                 .px(10.0)
                 .py(7.0)
@@ -3491,7 +3491,7 @@ fn render_tool_body(
         );
     } else if let Some(arg_summary) = format_tool_args_summary(name, args) {
         body = body.child(
-            el().key(format!("{pane_key}-tc-{stable_id}-args"))
+            col().key(format!("{pane_key}-tc-{stable_id}-args"))
                 .w_full()
                 .px(10.0)
                 .py(6.0)
@@ -3636,16 +3636,17 @@ fn render_ask_answers_dl(key: String, answers: &[Value], k: &Kit, t: &PocketToke
                     .py(1.0)
                     .radius(t.r_pill)
                     .fill(t.brand_soft)
-                    .child(text(h).font(k.ty.small_medium).color(t.brand)),
+                    .fluid()
+                    .child(text(h).font(k.ty.small_medium).color(t.brand).truncate()),
             );
         }
         if !question.is_empty() {
             dt_row = dt_row.child(
                 text(question)
+                    .key(format!("{key}-q-{idx}"))
                     .font(k.ty.small_medium)
                     .color(t.muted)
-                    .wrap()
-                    .wrap_anywhere(),
+                    .flow(),
             );
         }
 
@@ -5203,7 +5204,7 @@ fn render_approval_card(
             ""
         };
         card = card.child(
-            el().key(format!("{pane_key}-appr-{aid}-code"))
+            col().key(format!("{pane_key}-appr-{aid}-code"))
                 .w_full()
                 .px(10.0)
                 .py(8.0)
@@ -5939,7 +5940,7 @@ fn render_mono_well(key: String, raw: &str, k: &Kit, t: &PocketTokens) -> El {
         .border(1.0, t.hair)
         .clip_rounded(t.r_row)
         .child(
-            el().key(format!("{key}-txt"))
+            col().key(format!("{key}-txt"))
                 .w_full()
                 .px(10.0)
                 .py(8.0)
@@ -6001,7 +6002,7 @@ fn render_diff_well(key: String, lines: &[String], k: &Kit, t: &PocketTokens) ->
         let display_line = if line.is_empty() { " " } else { line.as_str() };
 
         stack = stack.child(
-            el().key(format!("{key}-l-{idx}"))
+            col().key(format!("{key}-l-{idx}"))
                 .w_full()
                 .px(10.0)
                 .py(1.0)
