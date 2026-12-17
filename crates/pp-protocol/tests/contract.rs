@@ -1,9 +1,9 @@
 //! Contract test between the desktop's HTTP calls and the Pi Pocket server (X-03).
 //!
 //! Offline part (every `cargo test`):
-//! - Every `/api/…` route that the desktop calls (string literals in `crates/*/src/**/*.rs`, so
-//!   `client.rs` and a split `client/**` both count) must exist on the server. The server routes
-//!   come from `tests/fixtures/server-routes-<version>.json`, which
+//! - Every server route that the desktop calls (`/api/…`, `/a/…` string literals in
+//!   `crates/*/src/**/*.rs`, so `client.rs` and a split `client/**` both count) must exist on the
+//!   server. The server routes come from `tests/fixtures/server-routes-<version>.json`, which
 //!   `scripts/contract/extract-routes.mjs` writes from the pinned web checkout.
 //!   Known gaps: `tests/fixtures/desktop-route-gaps.txt`.
 //! - Every server route that the desktop does not call must be triaged in
@@ -12,8 +12,8 @@
 //!
 //! Live part (`--ignored`, needs a seeded throwaway server, see `scripts/contract/live.sh`):
 //! every desktop GET route and the SSE stream are decoded into the `pp-protocol` types. A decode
-//! error fails; fields that the desktop types drop are compared with
-//! `tests/fixtures/unknown-fields.txt`.
+//! error and each field that the desktop types drop must be triaged in
+//! `tests/fixtures/unknown-fields.txt`, else the test fails.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
