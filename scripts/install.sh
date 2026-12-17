@@ -7,6 +7,11 @@ NODE_VERSION="26.13.1"
 NODE_SHA256_LINUX_X64="5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864"
 NODE_SHA256_LINUX_ARM64="89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd"
 
+# The Pi Pocket server release this app is tested with. It must equal TESTED_SERVER_VERSION in
+# crates/pp-protocol/src/compat.rs (a unit test checks it). Never install pi-pocket at "latest".
+PI_POCKET_SERVER_VERSION="0.36.1"
+PI_POCKET_SERVER_SPEC="pi-pocket@$PI_POCKET_SERVER_VERSION"
+
 BUNDLE_DIR=""
 LOCAL_SERVER=""
 SKIP_NODE=0
@@ -26,7 +31,8 @@ usage() {
 Usage: install.sh [OPTIONS]
 
 Install Pi Pocket Desktop (native Rust + Rune), its self-contained Node.js
-runtime, local Pi Pocket server runtime, vector icon, and XDG desktop entry.
+runtime, local Pi Pocket server runtime (the tested release, PI_POCKET_SERVER_VERSION
+in this script), vector icon, and XDG desktop entry.
 
 Options:
   --bundle-dir <dir>         Install from an extracted release bundle directory
@@ -78,6 +84,13 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+# Prints the "version" field of <dir>/package.json (empty when it is missing).
+package_version() {
+    local pkg="$1/package.json"
+    [[ -f "$pkg" ]] || return 0
+    sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$pkg" | head -n 1
+}
 
 compute_sha256() {
     local file="$1"
@@ -289,6 +302,14 @@ if [[ "$SKIP_SERVER" -eq 0 ]]; then
         rm -rf "$SERVER_DIR"
         ln -s "$ABS_LOCAL_SERVER" "$SERVER_DIR"
         echo "    Linked local server: $SERVER_DIR -> $ABS_LOCAL_SERVER"
+        LOCAL_VERSION=""
+        for candidate in "$ABS_LOCAL_SERVER" "$ABS_LOCAL_SERVER/lib/node_modules/pi-pocket" "$ABS_LOCAL_SERVER/node_modules/pi-pocket"; do
+            LOCAL_VERSION="$(package_version "$candidate")"
+            [[ -n "$LOCAL_VERSION" ]] && break
+        done
+        if [[ "$LOCAL_VERSION" != "$PI_POCKET_SERVER_VERSION" ]]; then
+            echo "Warning: the local server is pi-pocket ${LOCAL_VERSION:-<unknown version>}; this app is tested with $PI_POCKET_SERVER_VERSION" >&2
+        fi
     elif [[ -n "$BUNDLE_DIR" && -d "$BUNDLE_DIR/server" ]]; then
         echo "--> Syncing bundled Pi Pocket server into $SERVER_DIR…"
         if [[ -L "$SERVER_DIR" ]]; then
@@ -302,6 +323,10 @@ if [[ "$SKIP_SERVER" -eq 0 ]]; then
             cp -a "$BUNDLE_DIR/server" "$SERVER_DIR"
         fi
         echo "    Synced bundled server: $SERVER_DIR"
+        BUNDLED_VERSION="$(package_version "$SERVER_DIR/lib/node_modules/pi-pocket")"
+        if [[ "$BUNDLED_VERSION" != "$PI_POCKET_SERVER_VERSION" ]]; then
+            echo "Warning: the bundled server is pi-pocket ${BUNDLED_VERSION:-<unknown version>}; this app is tested with $PI_POCKET_SERVER_VERSION" >&2
+        fi
     else
         RESOLVED_NODE=""
         if node_version_ok "$NODE_DIR/bin/node"; then
@@ -319,15 +344,13 @@ if [[ "$SKIP_SERVER" -eq 0 ]]; then
             rm -f "$SERVER_DIR"
         fi
         mkdir -p "$SERVER_DIR"
-        echo "--> Installing pi-pocket@latest into $SERVER_DIR (global prefix layout)…"
-        if ! run_npm_for_node "$RESOLVED_NODE" install --global --prefix "$SERVER_DIR" --no-audit --no-fund --omit=dev pi-pocket@latest; then
-            echo "--> npm registry install failed; falling back to GitHub clone…"
+        echo "--> Installing $PI_POCKET_SERVER_SPEC into $SERVER_DIR (global prefix layout)…"
+        if ! run_npm_for_node "$RESOLVED_NODE" install --global --prefix "$SERVER_DIR" --no-audit --no-fund --omit=dev "$PI_POCKET_SERVER_SPEC"; then
+            echo "--> npm registry install failed; falling back to GitHub clone of v$PI_POCKET_SERVER_VERSION…"
             REPO_DEST="$SERVER_DIR/repo"
-            if [[ -d "$REPO_DEST/.git" ]]; then
-                git -C "$REPO_DEST" pull --ff-only
-            else
+            if [[ ! -d "$REPO_DEST/.git" || "$(package_version "$REPO_DEST")" != "$PI_POCKET_SERVER_VERSION" ]]; then
                 rm -rf "$REPO_DEST"
-                git clone --depth 1 "$GITHUB_REPO" "$REPO_DEST"
+                git clone --depth 1 --branch "v$PI_POCKET_SERVER_VERSION" "$GITHUB_REPO" "$REPO_DEST"
             fi
             run_npm_for_node "$RESOLVED_NODE" ci --prefix "$REPO_DEST" --omit=dev --no-audit --no-fund \
                 || run_npm_for_node "$RESOLVED_NODE" install --prefix "$REPO_DEST" --omit=dev --no-audit --no-fund

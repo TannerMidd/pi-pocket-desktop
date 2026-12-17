@@ -8,9 +8,15 @@ NODE_VERSION="26.13.1"
 NODE_SHA256_LINUX_X64="5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864"
 NODE_SHA256_LINUX_ARM64="89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd"
 
+# The Pi Pocket server release this app is tested with. It must equal TESTED_SERVER_VERSION in
+# crates/pp-protocol/src/compat.rs (a unit test checks it). Never install pi-pocket at "latest".
+PI_POCKET_SERVER_VERSION="0.36.1"
+PI_POCKET_SERVER_SPEC="pi-pocket@$PI_POCKET_SERVER_VERSION"
+
 DEFAULT_LOCAL_REPO="/mnt/games/Development/pi-pocket"
 LOCAL_SERVER="${PI_POCKET_REPO:-}"
 FORCE_NPM=0
+ALLOW_UNTESTED_SERVER=0
 SKIP_BUILD=0
 SKIP_NODE=0
 TARGET_ARCH="$(uname -m)"
@@ -21,13 +27,16 @@ usage() {
 Usage: bundle.sh [OPTIONS]
 
 Build the release binary and package a self-contained Pi Pocket Desktop release
-archive including pinned Node.js v26.13.1 + bundled Pi Pocket server into
-dist/pi-pocket-desktop-linux-<arch>.tar.gz.
+archive including pinned Node.js v26.13.1 + the tested Pi Pocket server release
+(PI_POCKET_SERVER_VERSION in this script) into dist/pi-pocket-desktop-linux-<arch>.tar.gz.
 
 Options:
   --arch <arch>          Target architecture (x86_64|aarch64|x64|arm64; default: host uname -m)
   --local-server <path>  Stage server/ via `npm pack` from a local pi-pocket checkout
-  --npm                  Force staging server/ via `npm install pi-pocket@latest`
+                         (its version must be the tested release)
+  --npm                  Force staging server/ via `npm install pi-pocket@<tested release>`
+  --allow-untested-server
+                         Allow a --local-server checkout of another version (not for releases)
   --skip-build           Reuse existing target/release/pi-pocket-desktop binary
   --skip-node            Do not bundle Node.js v26.13.1 (use system node/npm to stage server)
   --out <path>           Output .tar.gz path (default: dist/pi-pocket-desktop-linux-<arch>.tar.gz)
@@ -49,6 +58,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --npm)
             FORCE_NPM=1
+            shift
+            ;;
+        --allow-untested-server)
+            ALLOW_UNTESTED_SERVER=1
             shift
             ;;
         --skip-build)
@@ -108,6 +121,28 @@ compute_sha256() {
         echo "Error: sha256sum (or shasum) is required to verify Node.js checksums" >&2
         exit 1
     fi
+}
+
+# Prints the "version" field of <dir>/package.json (empty when it is missing).
+package_version() {
+    local pkg="$1/package.json"
+    [[ -f "$pkg" ]] || return 0
+    sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$pkg" | head -n 1
+}
+
+# Fails unless <dir> holds the tested server release (or --allow-untested-server is set).
+require_tested_server() {
+    local dir="$1" what="$2" found
+    found="$(package_version "$dir")"
+    if [[ "$found" == "$PI_POCKET_SERVER_VERSION" ]]; then
+        return 0
+    fi
+    if [[ "$ALLOW_UNTESTED_SERVER" -eq 1 ]]; then
+        echo "Warning: $what is pi-pocket ${found:-<unknown version>}, not the tested $PI_POCKET_SERVER_VERSION" >&2
+        return 0
+    fi
+    echo "Error: $what is pi-pocket ${found:-<unknown version>}; this app is tested with $PI_POCKET_SERVER_VERSION (use --allow-untested-server to override)" >&2
+    return 1
 }
 
 BIN_SRC="$REPO_ROOT/target/release/pi-pocket-desktop"
@@ -226,6 +261,7 @@ run_npm() {
 
 stage_from_local_pack() {
     local src_repo="$1"
+    require_tested_server "$src_repo" "local checkout $src_repo" || exit 1
     echo "==> Packing local Pi Pocket server from $src_repo…"
     local pack_dir="$TMP_DIR/pack"
     mkdir -p "$pack_dir"
@@ -240,20 +276,21 @@ stage_from_local_pack() {
 }
 
 if [[ "$FORCE_NPM" -eq 1 ]]; then
-    echo "==> Staging Pi Pocket server via npm (pi-pocket@latest)…"
-    run_npm install --global --prefix "$STAGE_DIR/server" --omit=dev --no-audit --no-fund pi-pocket@latest
+    echo "==> Staging Pi Pocket server via npm ($PI_POCKET_SERVER_SPEC)…"
+    run_npm install --global --prefix "$STAGE_DIR/server" --omit=dev --no-audit --no-fund "$PI_POCKET_SERVER_SPEC"
 elif [[ -n "$LOCAL_SERVER" ]]; then
     stage_from_local_pack "$LOCAL_SERVER"
 else
-    echo "==> Staging Pi Pocket server via npm (pi-pocket@latest)…"
-    if ! run_npm install --global --prefix "$STAGE_DIR/server" --omit=dev --no-audit --no-fund pi-pocket@latest; then
-        if [[ -f "$DEFAULT_LOCAL_REPO/package.json" ]]; then
+    echo "==> Staging Pi Pocket server via npm ($PI_POCKET_SERVER_SPEC)…"
+    if ! run_npm install --global --prefix "$STAGE_DIR/server" --omit=dev --no-audit --no-fund "$PI_POCKET_SERVER_SPEC"; then
+        if [[ -f "$DEFAULT_LOCAL_REPO/package.json" \
+            && "$(package_version "$DEFAULT_LOCAL_REPO")" == "$PI_POCKET_SERVER_VERSION" ]]; then
             echo "--> npm registry install failed; falling back to local npm pack from $DEFAULT_LOCAL_REPO…"
             rm -rf "$STAGE_DIR/server"
             mkdir -p "$STAGE_DIR/server"
             stage_from_local_pack "$DEFAULT_LOCAL_REPO"
         else
-            echo "Error: failed to install pi-pocket@latest and no local checkout at $DEFAULT_LOCAL_REPO" >&2
+            echo "Error: failed to install $PI_POCKET_SERVER_SPEC and no local checkout of that version at $DEFAULT_LOCAL_REPO" >&2
             exit 1
         fi
     fi
@@ -263,6 +300,8 @@ if [[ ! -f "$STAGE_DIR/server/lib/node_modules/pi-pocket/bin/pi-pocket.js" ]]; t
     echo "Error: staged server is missing server/lib/node_modules/pi-pocket/bin/pi-pocket.js" >&2
     exit 1
 fi
+require_tested_server "$STAGE_DIR/server/lib/node_modules/pi-pocket" "the staged server" || exit 1
+echo "    Staged Pi Pocket server $(package_version "$STAGE_DIR/server/lib/node_modules/pi-pocket")"
 
 if [[ "$SKIP_NODE" -eq 0 && "$UNAME_ARCH" == "$HOST_ARCH" ]]; then
     final_ver="$("$STAGE_DIR/node/bin/node" --version)"
