@@ -1,10 +1,13 @@
+mod header;
+mod widgets;
+
 use pp_protocol::types::{
     ConversationId, DesignArtifactSummary, DesignCheckFinding, DesignCheckResponse, DesignComment,
     DesignDetailResponse, DesignResolvedToken, DesignSystemData, DesignSystemResponse,
 };
-use pp_state::{InspectorTab, format_bytes};
+use pp_state::format_bytes;
 use rune::{
-    Color, Cursor, El, Icon, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text,
+    Color, Cursor, El, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text,
 };
 use rune_kit::{Kit, ScrollBar, TextArea, TextInput};
 
@@ -13,6 +16,12 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
+
+use self::header::{render_mode_tabs, render_studio_header};
+use self::widgets::{
+    format_timestamp_short, pill_badge, seg_btn, small_action_btn, token_color_hex,
+    token_display_value,
+};
 
 /// Parses `#rgb`, `#rrggbb`, or `#rrggbbaa` CSS hex color strings into a native `rune::Color`.
 pub fn parse_hex_color(raw: &str) -> Option<Color> {
@@ -35,53 +44,6 @@ pub fn parse_hex_color(raw: &str) -> Option<Color> {
             Some(color_u32(rgb).alpha(f32::from(a) / 255.0))
         }
         _ => None,
-    }
-}
-
-fn token_color_hex<'a>(token: &'a DesignResolvedToken, mode: Option<&str>) -> Option<&'a str> {
-    let mv = mode
-        .and_then(|m| token.modes.get(m))
-        .or_else(|| token.modes.values().next())?;
-    mv.hex
-        .as_deref()
-        .filter(|s| s.trim().starts_with('#'))
-        .or_else(|| {
-            let css = mv.css.trim();
-            css.starts_with('#').then_some(css)
-        })
-        .or_else(|| {
-            mv.literal
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| s.starts_with('#'))
-        })
-        .or_else(|| {
-            mv.value
-                .as_str()
-                .map(str::trim)
-                .filter(|s| s.starts_with('#'))
-        })
-}
-
-fn token_display_value(token: &DesignResolvedToken, mode: Option<&str>) -> String {
-    let Some(mv) = mode
-        .and_then(|m| token.modes.get(m))
-        .or_else(|| token.modes.values().next())
-    else {
-        return String::new();
-    };
-    if !mv.css.trim().is_empty() {
-        mv.css.trim().to_string()
-    } else if let Some(lit) = mv.literal.as_deref().filter(|s| !s.trim().is_empty()) {
-        lit.trim().to_string()
-    } else if let Some(hex) = mv.hex.as_deref().filter(|s| !s.trim().is_empty()) {
-        hex.trim().to_string()
-    } else if let Some(s) = mv.value.as_str() {
-        s.to_string()
-    } else if !mv.value.is_null() {
-        mv.value.to_string()
-    } else {
-        String::new()
     }
 }
 
@@ -186,96 +148,6 @@ pub fn format_findings_for_pi(
     }
 
     lines.join("\n")
-}
-
-fn format_timestamp_short(ms: u64) -> String {
-    if ms == 0 {
-        return String::new();
-    }
-    let secs = ms / 1000;
-    let mins = (secs / 60) % 60;
-    let hours = (secs / 3600) % 24;
-    format!("{hours:02}:{mins:02} UTC")
-}
-
-fn pill_badge(label: impl Into<String>, fg: Color, bg: Color, border: Color, k: &Kit, t: &PocketTokens) -> El {
-    el().px(6.0)
-        .py(1.5)
-        .radius(t.r_pill)
-        .fill(bg)
-        .border(1.0, border)
-        .fluid()
-        .child(
-            text(label.into())
-                .font(TextStyle::new(10.0, 600.0).lh(12.0))
-                .color(fg)
-                .truncate(),
-        )
-        .font(k.ty.small)
-}
-
-fn small_action_btn(
-    key: impl Into<String>,
-    icon: &'static Icon,
-    label: &str,
-    primary: bool,
-    k: &Kit,
-    t: &PocketTokens,
-    on_click: impl Fn(&mut DesktopState) + 'static,
-) -> El {
-    let (fill, border, hover, fg, icon_fg) = if primary {
-        (t.brand, t.brand, t.brand.alpha(0.88), t.brand_ink, t.brand_ink)
-    } else {
-        (t.card, t.hair_strong, t.card_raised, t.text, t.muted)
-    };
-    row()
-        .key(key.into())
-        .h(26.0)
-        .px(8.5)
-        .gap(5.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(fill)
-        .border(1.0, border)
-        .hover_fill(hover)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(on_click)
-        .child(icons::svg(icon, 12.5, icon_fg))
-        .child(text(label).font(k.ty.small_medium).color(fg))
-}
-
-fn seg_btn(
-    key: impl Into<String>,
-    label: &str,
-    active: bool,
-    k: &Kit,
-    t: &PocketTokens,
-    on_click: impl Fn(&mut DesktopState) + 'static,
-) -> El {
-    el().key(key.into())
-        .h(24.0)
-        .px(8.0)
-        .center()
-        .radius(t.r_control)
-        .fill(if active { t.brand_soft } else { Color::TRANSPARENT })
-        .border(
-            1.0,
-            if active {
-                t.brand.alpha(0.45)
-            } else {
-                Color::TRANSPARENT
-            },
-        )
-        .hover_fill(if active { t.brand_soft } else { t.card_raised })
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(on_click)
-        .child(
-            text(label)
-                .font(if active { k.ty.small_medium } else { k.ty.small })
-                .color(if active { t.brand } else { t.muted }),
-        )
 }
 
 /// Renders the native Design Studio panel inside the right-hand inspector (`InspectorTab::Design`).
@@ -384,287 +256,6 @@ pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
         .child(header)
         .child(mode_tabs)
         .child(body)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_studio_header(
-    s: &DesktopState,
-    conv_id: ConversationId,
-    artifacts: &[DesignArtifactSummary],
-    selected_art: Option<&DesignArtifactSummary>,
-    active_version: Option<u32>,
-    k: &Kit,
-    t: &PocketTokens,
-) -> El {
-    let base_url = s.app.server_url.trim_end_matches('/');
-    let browser_url = if let Some(art) = selected_art {
-        let ver = active_version.unwrap_or_else(|| art.latest_version());
-        format!("{base_url}/a/{conv_id}/{}/{ver}", art.id)
-    } else {
-        format!("{base_url}/")
-    };
-
-    let refresh_btn = small_action_btn(
-        "design-hdr-refresh",
-        &icons::RELOAD,
-        "Refresh",
-        false,
-        k,
-        t,
-        move |st: &mut DesktopState| {
-            st.design.artifacts_loading = true;
-            st.design.system_loading = true;
-            st.send_command(BackendCommand::LoadDesignArtifacts { conv_id });
-            st.send_command(BackendCommand::LoadDesignSystem { conv_id });
-            if let Some(aid) = st.design.selected_artifact.clone() {
-                let ver_num = st.design.selected_version.unwrap_or(0);
-                let vp = st.design.viewport.as_api_str();
-                let key = format!("design:{conv_id}:{aid}:{ver_num}:{vp}");
-                st.decoded_images.remove(&key);
-                st.send_command(BackendCommand::LoadDesignDetail {
-                    conv_id,
-                    artifact_id: aid,
-                });
-                st.render_active_design_preview();
-            }
-        },
-    );
-
-    let open_browser_btn = row()
-        .key("design-hdr-browser")
-        .h(26.0)
-        .px(8.5)
-        .gap(5.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .hover_fill(t.card_raised)
-        .cursor(Cursor::Pointer)
-        .help("Open interactive design in external browser for DOM tweaking")
-        .hit()
-        .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
-            if let Err(err) = tx.open_url(&browser_url) {
-                st.app
-                    .push_notice("error", format!("Failed to open browser: {err:?}"));
-            }
-        })
-        .child(icons::svg(&icons::EXTERNAL, 12.5, t.muted))
-        .child(text("Open in Browser").font(k.ty.small_medium).color(t.text));
-
-    let close_btn = el()
-        .key("design-hdr-close")
-        .size(26.0, 26.0)
-        .center()
-        .radius(t.r_control)
-        .fill(Color::TRANSPARENT)
-        .hover_fill(t.card_raised)
-        .cursor(Cursor::Pointer)
-        .help("Close Design Studio")
-        .hit()
-        .on_press(|st: &mut DesktopState| {
-            st.open_inspector(InspectorTab::Design);
-        })
-        .child(icons::svg(&icons::CLOSE, 14.0, t.muted));
-
-    let title_row = row()
-        .key("design-hdr-top")
-        .w_full()
-        .min_w(0.0)
-        .gap(8.0)
-        .items_center()
-        .child(icons::svg(&icons::SPARKLE, 15.0, t.brand))
-        .child(
-            text("Design Studio")
-                .font(TextStyle::new(13.0, 640.0).lh(16.0))
-                .color(t.text),
-        )
-        .child(pill_badge(
-            format!("{}", artifacts.len()),
-            t.muted,
-            t.well,
-            t.hair,
-            k,
-            t,
-        ))
-        .child(el().grow(1.0))
-        .child(refresh_btn)
-        .child(open_browser_btn)
-        .child(close_btn);
-
-    let mut header = col()
-        .key("design-studio-header")
-        .w_full()
-        .px(12.0)
-        .py(9.0)
-        .gap(7.0)
-        .fill(t.pane)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-        .child(title_row);
-
-    // Artifact picker pills row
-    if !artifacts.is_empty() {
-        let mut picker = row()
-            .key("design-artifact-picker")
-            .w_full()
-            .gap(5.0)
-            .flex_wrap()
-            .items_center();
-
-        for art in artifacts {
-            let is_sel = selected_art.is_some_and(|a| a.id == art.id);
-            let art_id = art.id.clone();
-            let title = if art.title.trim().is_empty() {
-                art.id.as_str()
-            } else {
-                art.title.as_str()
-            };
-            let latest = art.latest_version();
-            let mut pill = row()
-                .key(format!("design-pick-{}", art.id))
-                .h(25.0)
-                .px(8.0)
-                .gap(5.0)
-                .items_center()
-                .radius(t.r_pill)
-                .fill(if is_sel { t.brand_soft } else { t.card })
-                .border(
-                    1.0,
-                    if is_sel {
-                        t.brand.alpha(0.55)
-                    } else {
-                        t.hair
-                    },
-                )
-                .hover_fill(if is_sel { t.brand_soft } else { t.card_raised })
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState| {
-                    st.select_design_artifact(art_id.clone(), None);
-                })
-                .child(
-                    text(title)
-                        .font(if is_sel { k.ty.small_medium } else { k.ty.small })
-                        .color(if is_sel { t.brand } else { t.text })
-                        .truncate()
-                        .max_w(160.0),
-                )
-                .child(pill_badge(
-                    if art.is_deck() { "deck" } else { "page" },
-                    if art.is_deck() { t.spark } else { t.muted },
-                    t.well,
-                    t.hair,
-                    k,
-                    t,
-                ));
-
-            if let Some(grp) = art.group.as_deref().filter(|g| !g.trim().is_empty()) {
-                pill = pill.child(pill_badge(
-                    grp,
-                    t.link,
-                    t.well,
-                    t.link.alpha(0.35),
-                    k,
-                    t,
-                ));
-            }
-
-            pill = pill.child(
-                text(format!("v{latest}"))
-                    .font(TextStyle::new(10.0, 560.0).mono().lh(12.0))
-                    .color(if is_sel { t.brand } else { t.faint }),
-            );
-
-            picker = picker.child(pill);
-        }
-
-        header = header.child(picker);
-    }
-
-    header
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_mode_tabs(
-    active: DesignTab,
-    version_count: usize,
-    open_comments: usize,
-    has_system: bool,
-    check_errors: u32,
-    check_warnings: u32,
-    k: &Kit,
-    t: &PocketTokens,
-) -> El {
-    let tab_btn = |tab: DesignTab, label: String, badge: Option<(String, Color, Color)>| -> El {
-        let is_on = active == tab;
-        let mut item = row()
-            .key(format!("design-tab-{tab:?}"))
-            .h(26.0)
-            .px(9.0)
-            .gap(5.0)
-            .items_center()
-            .radius(t.r_control)
-            .fill(if is_on { t.card_raised } else { Color::TRANSPARENT })
-            .border(
-                1.0,
-                if is_on {
-                    t.hair_strong
-                } else {
-                    Color::TRANSPARENT
-                },
-            )
-            .hover_fill(if is_on { t.card_raised } else { t.card })
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(move |st: &mut DesktopState| {
-                st.design.tab = tab;
-            })
-            .child(
-                text(label)
-                    .font(if is_on { k.ty.small_medium } else { k.ty.small })
-                    .color(if is_on { t.text } else { t.muted }),
-            );
-
-        if let Some((btxt, bfg, bbg)) = badge {
-            item = item.child(pill_badge(btxt, bfg, bbg, bfg.alpha(0.35), k, t));
-        }
-        item
-    };
-
-    let check_badge = if check_errors > 0 {
-        Some((format!("{check_errors}E"), t.err, t.err_soft))
-    } else if check_warnings > 0 {
-        Some((format!("{check_warnings}W"), t.warn, t.warn_soft))
-    } else {
-        None
-    };
-
-    row()
-        .key("design-mode-tabs")
-        .w_full()
-        .px(12.0)
-        .py(6.0)
-        .gap(4.0)
-        .items_center()
-        .fill(t.well)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-        .child(tab_btn(DesignTab::Canvas, "Canvas".into(), None))
-        .child(tab_btn(
-            DesignTab::Versions,
-            "Versions".into(),
-            (version_count > 0).then(|| (version_count.to_string(), t.muted, t.card)),
-        ))
-        .child(tab_btn(
-            DesignTab::Comments,
-            "Comments".into(),
-            (open_comments > 0).then(|| (open_comments.to_string(), t.brand, t.brand_soft)),
-        ))
-        .child(tab_btn(
-            DesignTab::System,
-            "System".into(),
-            has_system.then(|| ("DS".into(), t.ok, t.ok_soft)),
-        ))
-        .child(tab_btn(DesignTab::Check, "Check".into(), check_badge))
 }
 
 fn render_canvas_tab(
