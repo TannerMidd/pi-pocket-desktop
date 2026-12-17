@@ -138,26 +138,14 @@ pub fn parse_owner_token_json(raw: &str) -> Result<String, ProtocolError> {
     Ok(token.to_string())
 }
 
-/// Checks whether a process with the given PID is currently alive.
-#[cfg(unix)]
-pub fn is_pid_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    Path::new(&format!("/proc/{pid}")).exists()
-}
-
-#[cfg(not(unix))]
-pub fn is_pid_alive(pid: u32) -> bool {
-    pid > 0
-}
+pub use crate::compat::is_pid_alive;
 
 /// Parses `launcher-running.json` content into `LauncherRunning`.
 pub fn parse_running_server_json(raw: &str) -> Result<LauncherRunning, ProtocolError> {
     Ok(serde_json::from_str(raw)?)
 }
 
-/// Reads `<data_dir>/launcher-running.json` and verifies PID liveness via `/proc/<pid>` on Unix.
+/// Reads `<data_dir>/launcher-running.json` and verifies PID liveness with [`is_pid_alive`].
 /// Returns `None` if the file is absent, invalid, or the recorded PID is not alive.
 pub fn read_running_server(data_dir: &Path) -> Option<LauncherRunning> {
     let raw = std::fs::read_to_string(data_dir.join("launcher-running.json")).ok()?;

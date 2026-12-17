@@ -1,9 +1,9 @@
-//! Server compatibility.
+//! Server compatibility and process checks.
 //!
 //! The desktop app speaks the wire protocol of one Pi Pocket server release. This module holds the
 //! one place that says which server versions the app supports ([`SUPPORTED_SERVER_RANGE`]), the
 //! version it installs ([`TESTED_SERVER_VERSION`]), and the check that classifies the version a
-//! running server reports.
+//! running server reports. It also holds the cross-platform process liveness check.
 //!
 //! This file uses only `std`, so it compiles for every target without extra crates.
 
@@ -481,6 +481,104 @@ impl fmt::Display for VersionRange {
     }
 }
 
+// ── Process checks ──────────────────────────────────────────────────────────────────────────────
+
+/// Checks whether a process with the given PID is alive.
+///
+/// - Unix (Linux, macOS, BSD): `kill(pid, 0)`. Success or `EPERM` (the process exists but belongs
+///   to another user) means alive; `ESRCH` means gone. On Linux a zombie (`Z` in
+///   `/proc/<pid>/stat`) counts as gone.
+/// - Windows: `OpenProcess` + `GetExitCodeProcess == STILL_ACTIVE`; access denied means alive.
+///
+/// PID 0 and PIDs that do not fit the platform type are never alive (on Unix, `kill` with 0 or a
+/// negative PID addresses a process group, never one process).
+pub fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    platform::is_pid_alive(pid)
+}
+
+#[cfg(unix)]
+mod platform {
+    use std::ffi::c_int;
+
+    // `EPERM` is 1 on every Unix that Rust supports (Linux, macOS, the BSDs, illumos).
+    const EPERM: c_int = 1;
+
+    unsafe extern "C" {
+        fn kill(pid: c_int, sig: c_int) -> c_int;
+    }
+
+    pub(super) fn is_pid_alive(pid: u32) -> bool {
+        let Ok(raw) = c_int::try_from(pid) else {
+            return false;
+        };
+        if raw <= 0 {
+            return false;
+        }
+        // SAFETY: signal 0 performs only the existence and permission check; it sends nothing.
+        let rc = unsafe { kill(raw, 0) };
+        let exists = rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(EPERM);
+        exists && !is_zombie(pid)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn is_zombie(pid: u32) -> bool {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        // Format: `pid (comm) state ...`; `comm` can hold spaces and parentheses.
+        stat.rsplit_once(')')
+            .and_then(|(_, rest)| rest.trim_start().chars().next())
+            == Some('Z')
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn is_zombie(_pid: u32) -> bool {
+        false
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::ffi::c_void;
+
+    type Handle = *mut c_void;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> Handle;
+        fn GetExitCodeProcess(process: Handle, exit_code: *mut u32) -> i32;
+        fn CloseHandle(object: Handle) -> i32;
+    }
+
+    pub(super) fn is_pid_alive(pid: u32) -> bool {
+        // SAFETY: plain Win32 calls; the handle is closed before return.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return std::io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED);
+            }
+            let mut code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut code) != 0;
+            CloseHandle(handle);
+            ok && code == STILL_ACTIVE
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+mod platform {
+    pub(super) fn is_pid_alive(_pid: u32) -> bool {
+        // No process API: assume alive so the caller probes the URL instead.
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -688,5 +786,64 @@ mod tests {
                 "scripts/{name} must not install pi-pocket@latest"
             );
         }
+    }
+
+    #[test]
+    fn pid_alive_for_own_process() {
+        assert!(is_pid_alive(std::process::id()));
+    }
+
+    #[test]
+    fn pid_zero_and_out_of_range_are_dead() {
+        assert!(!is_pid_alive(0));
+        // Above `i32::MAX`: on Unix this must never become a negative process-group id.
+        assert!(!is_pid_alive(u32::MAX));
+        assert!(!is_pid_alive(u32::MAX - 1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pid_of_exited_child_is_dead() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!is_pid_alive(pid));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pid_of_unreaped_child_is_dead() {
+        let child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        // Wait until the child is a zombie (exited, not yet reaped).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !platform_is_zombie(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!is_pid_alive(pid));
+        drop(child);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn platform_is_zombie(pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|s| {
+                s.rsplit_once(')')
+                    .map(|(_, rest)| rest.trim().starts_with('Z'))
+            })
+            .unwrap_or(false)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pid_of_exited_child_is_dead() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit 0"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!is_pid_alive(pid));
     }
 }
