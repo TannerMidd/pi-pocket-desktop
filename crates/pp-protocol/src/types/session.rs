@@ -192,8 +192,56 @@ pub struct ThemeInfo {
     pub name: Option<String>,
     #[serde(default)]
     pub rev: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    /// Ships with the app: it cannot be changed or removed.
+    #[serde(default)]
+    pub built_in: bool,
+    /// Its palette by `colors.toml` key, when it has one.
+    #[serde(default)]
+    pub colors: Option<HashMap<String, String>>,
+    /// A light palette beside it (`colors-light.toml`).
+    #[serde(default)]
+    pub colors_light: Option<HashMap<String, String>>,
+    #[serde(default)]
+    pub typography: Option<ThemeTypography>,
+    /// Why it is not as its files are; with no good version it is not offered.
+    #[serde(default)]
+    pub problem: Option<String>,
+    /// It can be chosen: it has a good version. Absent in older servers: treat as usable.
+    #[serde(default)]
+    pub usable: Option<bool>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
+}
+
+/// A theme's fonts: the first family of its `--sans` and `--mono`, and ligatures.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeTypography {
+    #[serde(default)]
+    pub sans: Option<String>,
+    #[serde(default)]
+    pub mono: Option<String>,
+    #[serde(default)]
+    pub ligatures: bool,
+    /// The families its own stylesheets set, without what Appearance saved over them.
+    #[serde(default)]
+    pub own: Option<ThemeFontPick>,
+}
+
+/// Font families for `PUT /api/themes/:id/fonts` and `ThemeTypography.own`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeFontPick {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sans: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mono: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -363,6 +411,50 @@ pub struct SessionListItem {
     pub background_queued: Option<u32>,
     #[serde(default)]
     pub spend: Option<f64>,
+    // ── area: protocol ──
+    /// An open `ui` card in this session waits on a person (`waiting` is true too).
+    #[serde(default)]
+    pub card: Option<SessionCardBrief>,
+    /// `Some(false)`: this session, as a lead, takes no run-end reports from the sessions it started.
+    #[serde(default)]
+    pub linked_reports: Option<bool>,
+    /// The session's worktree was released (removed) when its work was accepted or archived.
+    #[serde(default)]
+    pub worktree_released: Option<WorktreeReleased>,
+}
+
+/// The oldest open `ui` card of a session that waits on a person (`card` of a session list item).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCardBrief {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub at: u64,
+    /// The session (the row's own, or one of its subagents) where the card is.
+    #[serde(default)]
+    pub conversation_id: ConversationId,
+}
+
+/// A worktree release record (`worktreeReleased`): `state` is `releasing` or `released`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeReleased {
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub at: u64,
+    #[serde(default)]
+    pub state: String,
+}
+
+impl WorktreeReleased {
+    /// The worktree is gone: the release finished.
+    pub fn is_released(&self) -> bool {
+        self.state == "released"
+    }
 }
 
 impl SessionListItem {
@@ -474,4 +566,53 @@ pub struct InviteResponse {
     pub local: bool,
     #[serde(default)]
     pub access: Option<ServerAccessInfo>,
+}
+
+// ── area: protocol ──
+
+/// One of the last messages of a Pi CLI session file, for its preview.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PiTailMessage {
+    /// `user` or `assistant`.
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// The Pi Pocket session that continues a Pi CLI session already.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PiSessionContinued {
+    pub id: ConversationId,
+    /// The file has messages that the Pi Pocket session does not have.
+    #[serde(default)]
+    pub behind: bool,
+}
+
+/// A Pi CLI session to look at before it is continued (`GET /api/pi-sessions/preview?path=`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PiSessionPreview {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    pub cwd_exists: bool,
+    #[serde(default)]
+    pub messages: u64,
+    /// `provider/modelId`, or none.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// The model is available on this server.
+    #[serde(default)]
+    pub model_here: bool,
+    #[serde(default)]
+    pub last: Vec<PiTailMessage>,
+    #[serde(default)]
+    pub pocket: Option<PiSessionContinued>,
 }

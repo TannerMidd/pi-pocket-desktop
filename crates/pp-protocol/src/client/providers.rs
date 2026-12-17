@@ -191,4 +191,153 @@ impl PocketClient {
         self.post_json("/api/spend", &PersonBudgetBody { person, budget })
             .await
     }
+
+    // ── area: protocol ──
+
+    /// POST `/api/models/refresh`, with what the refresh found (owner only).
+    pub async fn refresh_models_report(&self) -> Result<ModelRefreshResult, ProtocolError> {
+        self.post_json("/api/models/refresh", &EmptyBody {}).await
+    }
+
+    /// POST `/api/custom-providers` with models (owner only).
+    pub async fn create_custom_provider_with(
+        &self,
+        input: &CustomProviderInput,
+    ) -> Result<CustomProviderRow, ProtocolError> {
+        self.post_json("/api/custom-providers", input).await
+    }
+
+    /// PUT `/api/custom-providers/:id`: change an endpoint; fields left out stay as they are (owner only).
+    pub async fn update_custom_provider(
+        &self,
+        id: &str,
+        input: &CustomProviderInput,
+    ) -> Result<CustomProviderRow, ProtocolError> {
+        let encoded_id = percent_encode_segment(id);
+        self.put_json(&format!("/api/custom-providers/{encoded_id}"), input)
+            .await
+    }
+
+    /// POST `/api/custom-providers/discover`: the models an endpoint lists (owner only). With no `api_key`,
+    /// `saved_id` names a saved endpoint whose stored key to use.
+    pub async fn discover_custom_models(
+        &self,
+        base_url: &str,
+        api_key: Option<&str>,
+        saved_id: Option<&str>,
+    ) -> Result<Vec<ListedModel>, ProtocolError> {
+        let resp: DiscoverResponse = self
+            .post_json(
+                "/api/custom-providers/discover",
+                &DiscoverBody {
+                    base_url,
+                    api_key,
+                    id: saved_id,
+                },
+            )
+            .await?;
+        Ok(resp.models)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiscoverBody<'a> {
+    base_url: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_key: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiscoverResponse {
+    #[serde(default)]
+    models: Vec<ListedModel>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::test_support::mock;
+    use serde_json::json;
+
+    const ENDPOINT: &str = r#"{"id":"lab","name":"Lab","baseUrl":"http://gpu:8000/v1","key":"stored","models":[{"id":"qwen","images":false,"thinking":[{"level":"off","value":""},{"level":"high","value":"high"}],"contextWindow":32768,"maxTokens":null,"cost":null}]}"#;
+
+    #[tokio::test]
+    async fn refresh_models_report_keeps_the_result() {
+        let (client, server) = mock(
+            r#"{"added":2,"removed":1,"total":40,"errors":[{"provider":"openrouter","message":"timed out"}]}"#,
+        )
+        .await;
+        let found = client.refresh_models_report().await.unwrap();
+        assert_eq!((found.added, found.removed, found.total), (2, 1, 40));
+        assert!(!found.offline);
+        assert_eq!(found.errors[0].provider, "openrouter");
+        server
+            .await
+            .unwrap()
+            .assert_call("POST", "/api/models/refresh", Some(json!({})));
+    }
+
+    #[tokio::test]
+    async fn custom_provider_create_update_and_discover() {
+        let input = CustomProviderInput {
+            name: Some("Lab".into()),
+            base_url: Some("http://gpu:8000/v1".into()),
+            api_key: Some("sk-secret".into()),
+            models: Some(vec![CustomModelInput {
+                id: "qwen".into(),
+                context_window: Some(Some(32768)),
+                thinking: Some(None),
+                ..CustomModelInput::default()
+            }]),
+            ..CustomProviderInput::default()
+        };
+        assert!(!format!("{input:?}").contains("sk-secret"));
+
+        let (client, server) = mock(ENDPOINT).await;
+        let made = client.create_custom_provider_with(&input).await.unwrap();
+        assert_eq!(made.id, "lab");
+        let models = made.model_infos();
+        assert_eq!(models[0].context_window, Some(32768));
+        assert_eq!(models[0].thinking.as_ref().map(Vec::len), Some(2));
+        server.await.unwrap().assert_call(
+            "POST",
+            "/api/custom-providers",
+            Some(json!({
+                "name": "Lab",
+                "baseUrl": "http://gpu:8000/v1",
+                "apiKey": "sk-secret",
+                "models": [{"id": "qwen", "contextWindow": 32768, "thinking": null}]
+            })),
+        );
+
+        let (client, server) = mock(ENDPOINT).await;
+        let change = CustomProviderInput {
+            name: Some("Lab 2".into()),
+            ..CustomProviderInput::default()
+        };
+        client.update_custom_provider("lab", &change).await.unwrap();
+        server.await.unwrap().assert_call(
+            "PUT",
+            "/api/custom-providers/lab",
+            Some(json!({"name": "Lab 2"})),
+        );
+
+        let (client, server) =
+            mock(r#"{"models":[{"id":"qwen","contextWindow":32768},{"id":"llama"}]}"#).await;
+        let listed = client
+            .discover_custom_models("http://gpu:8000/v1", None, Some("lab"))
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[1].context_window, None);
+        server.await.unwrap().assert_call(
+            "POST",
+            "/api/custom-providers/discover",
+            Some(json!({"baseUrl": "http://gpu:8000/v1", "id": "lab"})),
+        );
+    }
 }

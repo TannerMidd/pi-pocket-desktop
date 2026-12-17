@@ -665,3 +665,106 @@ pub struct HistoryPageResponse {
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
 }
+
+// ── area: protocol ──
+
+/// The answers Pi's `/trust` offers (`POST /api/c/:id/trust`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrustChoice {
+    /// Trust the session's folder.
+    Trust,
+    /// Trust the folder above it, and so this one too.
+    TrustParent,
+    /// Do not trust it.
+    Distrust,
+}
+
+/// A decision saved in Pi's trust store.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedTrust {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub trusted: bool,
+}
+
+/// A skill name and description, as the trust sheet lists them.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedSkill {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Whether Pi trusts a session's project (`GET`/`POST /api/c/:id/trust`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectTrust {
+    #[serde(default)]
+    pub folder: String,
+    /// The folder above it, which `trust-parent` trusts; absent at the top.
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub saved: Option<SavedTrust>,
+    /// Pi's `defaultProjectTrust` setting.
+    #[serde(default)]
+    pub default_project_trust: Option<Value>,
+    #[serde(default)]
+    pub trusted: bool,
+    #[serde(default)]
+    pub folders: Vec<String>,
+    #[serde(default)]
+    pub skills: Vec<NamedSkill>,
+    #[serde(default)]
+    pub own_skills: Vec<NamedSkill>,
+    /// The project has a `.pi/settings.json` file.
+    #[serde(default)]
+    pub settings: bool,
+    /// Ask the owner: project skills or settings exist and no decision applies.
+    #[serde(default)]
+    pub ask: bool,
+    /// Pi's trust store cannot be read.
+    #[serde(default)]
+    pub unreadable: bool,
+}
+
+/// `POST /api/c/:id/watch` started watching this pull request.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchStarted {
+    #[serde(default)]
+    pub number: u64,
+}
+
+/// Where a person types (`POST /api/c/:id/typing`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TypingPlace {
+    /// The chat box.
+    Chat,
+    /// The message box to Pi.
+    Pi,
+}
+
+/// Who allowed or denied a tool call (`decisions` of a view, by call id).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolDecision {
+    #[serde(default)]
+    pub allow: bool,
+    /// The person's name, or the rule or module that decided.
+    #[serde(default)]
+    pub by: String,
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub at: u64,
+    /// It answered an ask form (`host.ask`).
+    #[serde(default)]
+    pub ask: bool,
+}

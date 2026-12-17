@@ -22,6 +22,11 @@ mod boards;
 mod extensions;
 mod x_builtin;
 mod design;
+mod x_gondolin;
+mod x_relay;
+
+#[cfg(test)]
+pub(crate) mod test_support;
 
 #[derive(Debug, Error)]
 pub enum ProtocolError {
@@ -318,6 +323,49 @@ impl PocketClient {
             .await?;
         let bytes = resp.bytes().await?;
         Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    /// POST raw bytes with their `Content-Type` and `X-Pocket: 1`, and read a JSON answer.
+    async fn post_bytes<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        content_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<T, ProtocolError> {
+        let url = self.build_url(path, &[])?;
+        let resp = self
+            .http
+            .post(url)
+            .headers(self.auth_headers(true, true))
+            .header(reqwest::header::CONTENT_TYPE, content_type)
+            .body(bytes)
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(api_error(status, &text));
+        }
+        Ok(serde_json::from_slice(&resp.bytes().await?)?)
+    }
+}
+
+/// The error for a failed answer: the server's `error` or `message`, its text, or the status.
+fn api_error(status: reqwest::StatusCode, text: &str) -> ProtocolError {
+    let status_code = status.as_u16();
+    let message = extract_error_message(text)
+        .or_else(|| {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                status.canonical_reason().map(str::to_string)
+            } else {
+                Some(trimmed.to_string())
+            }
+        })
+        .unwrap_or_else(|| format!("HTTP {status_code}"));
+    ProtocolError::Api {
+        status: status_code,
+        message,
     }
 }
 

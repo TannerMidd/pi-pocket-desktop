@@ -279,4 +279,35 @@ impl PocketClient {
         let _: Value = self.post_json("/api/fs", &PathBody { path }).await?;
         Ok(())
     }
+
+    // ── area: protocol ──
+
+    /// GET `/api/pi-sessions/preview?path=`: a Pi CLI session to look at before it is continued (owner only).
+    pub async fn pi_session_preview(&self, path: &str) -> Result<PiSessionPreview, ProtocolError> {
+        self.get_json_with_query("/api/pi-sessions/preview", &[("path", path)], true)
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::client::test_support::mock;
+
+    #[tokio::test]
+    async fn pi_session_preview_route_and_shape() {
+        let (client, server) = mock(
+            r#"{"path":"/h/.pi/s 1.jsonl","title":"Fix CI","cwd":"/w/app","cwdExists":true,"messages":12,"model":"anthropic/claude","modelHere":false,"last":[{"role":"user","text":"why?"},{"role":"assistant","text":"because"}],"pocket":{"id":31,"behind":true}}"#,
+        )
+        .await;
+        let preview = client.pi_session_preview("/h/.pi/s 1.jsonl").await.unwrap();
+        assert_eq!(preview.title, "Fix CI");
+        assert!(preview.cwd_exists && !preview.model_here);
+        assert_eq!(preview.last.len(), 2);
+        assert_eq!(preview.pocket.as_ref().map(|p| (p.id, p.behind)), Some((31, true)));
+        server.await.unwrap().assert_call(
+            "GET",
+            "/api/pi-sessions/preview?path=%2Fh%2F.pi%2Fs+1.jsonl",
+            None,
+        );
+    }
 }

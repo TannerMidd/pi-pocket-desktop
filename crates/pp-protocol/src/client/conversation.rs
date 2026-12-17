@@ -111,6 +111,7 @@ struct CreateShareBody<'a> {
 struct ShellBody<'a> {
     command: &'a str,
     context: bool,
+    request_id: &'a str,
 }
 
 #[derive(Serialize)]
@@ -302,17 +303,33 @@ impl PocketClient {
         Ok(())
     }
 
-    /// POST `/api/c/:id/shell`
+    /// POST `/api/c/:id/shell` with a new request id.
     pub async fn run_shell(
         &self,
         id: ConversationId,
         command: &str,
         context: bool,
     ) -> Result<u64, ProtocolError> {
+        self.run_shell_with_request_id(id, command, context, &Self::new_request_id())
+            .await
+    }
+
+    /// POST `/api/c/:id/shell`. Sending the same `request_id` again finds the first run instead of a second.
+    pub async fn run_shell_with_request_id(
+        &self,
+        id: ConversationId,
+        command: &str,
+        context: bool,
+        request_id: &str,
+    ) -> Result<u64, ProtocolError> {
         let resp: TaskIdResponse = self
             .post_json(
                 &format!("/api/c/{id}/shell"),
-                &ShellBody { command, context },
+                &ShellBody {
+                    command,
+                    context,
+                    request_id,
+                },
             )
             .await?;
         Ok(resp.task_id)
@@ -651,5 +668,322 @@ impl PocketClient {
             &[("path", relative_path)],
         )
         .await
+    }
+
+    // ── area: protocol ──
+
+    /// POST `/api/c/:id/shell/:taskId/stop`: stop a running `!` command.
+    pub async fn stop_shell(&self, id: ConversationId, task_id: u64) -> Result<(), ProtocolError> {
+        let _: Value = self
+            .post_json(&format!("/api/c/{id}/shell/{task_id}/stop"), &EmptyBody {})
+            .await?;
+        Ok(())
+    }
+
+    /// POST `/api/c/:id/goal` with `{ command }`: Pi keeps working until `command` passes.
+    pub async fn set_goal(&self, id: ConversationId, command: &str) -> Result<(), ProtocolError> {
+        let _: Value = self
+            .post_json(&format!("/api/c/{id}/goal"), &GoalBody { command: Some(command), clear: false })
+            .await?;
+        Ok(())
+    }
+
+    /// POST `/api/c/:id/goal` with `{ clear: true }`.
+    pub async fn clear_goal(&self, id: ConversationId) -> Result<(), ProtocolError> {
+        let _: Value = self
+            .post_json(&format!("/api/c/{id}/goal"), &GoalBody { command: None, clear: true })
+            .await?;
+        Ok(())
+    }
+
+    /// POST `/api/c/:id/watch`: watch the session's pull request, or `pr` (a number or an address).
+    pub async fn watch_pr(
+        &self,
+        id: ConversationId,
+        pr: Option<&str>,
+    ) -> Result<WatchStarted, ProtocolError> {
+        self.post_json(&format!("/api/c/{id}/watch"), &WatchBody { pr, stop: false })
+            .await
+    }
+
+    /// POST `/api/c/:id/watch` with `{ stop: true }`.
+    pub async fn unwatch_pr(&self, id: ConversationId) -> Result<(), ProtocolError> {
+        let _: Value = self
+            .post_json(&format!("/api/c/{id}/watch"), &WatchBody { pr: None, stop: true })
+            .await?;
+        Ok(())
+    }
+
+    /// POST `/api/c/:id/worktree` with `{ remove: true, force }`. `force` removes it with uncommitted changes.
+    pub async fn remove_worktree(&self, id: ConversationId, force: bool) -> Result<(), ProtocolError> {
+        let _: Value = self
+            .post_json(
+                &format!("/api/c/{id}/worktree"),
+                &RemoveWorktreeBody { remove: true, force },
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// GET `/api/c/:id/trust`: whether Pi trusts the session's project.
+    pub async fn get_trust(&self, id: ConversationId) -> Result<ProjectTrust, ProtocolError> {
+        self.get_json(&format!("/api/c/{id}/trust")).await
+    }
+
+    /// POST `/api/c/:id/trust` with `{ choice }` (owner only).
+    pub async fn set_trust(
+        &self,
+        id: ConversationId,
+        choice: TrustChoice,
+    ) -> Result<ProjectTrust, ProtocolError> {
+        self.post_json(&format!("/api/c/{id}/trust"), &TrustBody { choice })
+            .await
+    }
+
+    /// POST `/api/c/:id/reveal` with `{ path }`: show a path in the server machine's file manager (owner only).
+    pub async fn reveal_path(&self, id: ConversationId, path: &str) -> Result<(), ProtocolError> {
+        let _: Value = self
+            .post_json(&format!("/api/c/{id}/reveal"), &PathBody { path })
+            .await?;
+        Ok(())
+    }
+
+    /// POST `/api/c/:id/limit/retry`: a run that waits for its provider's limit tries now.
+    /// `false`: no run waited.
+    pub async fn retry_limit(&self, id: ConversationId) -> Result<bool, ProtocolError> {
+        let resp: OkResponse = self
+            .post_json(&format!("/api/c/{id}/limit/retry"), &EmptyBody {})
+            .await?;
+        Ok(resp.ok)
+    }
+
+    /// POST `/api/c/:id/typing` with `{ where }`: where the person types; `None` stops it.
+    pub async fn send_typing(
+        &self,
+        id: ConversationId,
+        place: Option<TypingPlace>,
+    ) -> Result<(), ProtocolError> {
+        let _: Value = self
+            .post_json(&format!("/api/c/{id}/typing"), &TypingBody { place })
+            .await?;
+        Ok(())
+    }
+
+    /// POST `/api/c/:id/branch` with `{ track, name? }`: make a local branch that follows the remote branch
+    /// `track` (as `origin/feature`), and switch to it. `name` defaults to the remote branch's own name.
+    pub async fn track_branch(
+        &self,
+        id: ConversationId,
+        track: &str,
+        name: Option<&str>,
+    ) -> Result<String, ProtocolError> {
+        let resp: BranchResponse = self
+            .post_json(&format!("/api/c/{id}/branch"), &TrackBranchBody { track, name })
+            .await?;
+        Ok(resp.branch)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GoalBody<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    clear: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WatchBody<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pr: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    stop: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoveWorktreeBody {
+    remove: bool,
+    force: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TrustBody {
+    choice: TrustChoice,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TypingBody {
+    #[serde(rename = "where")]
+    place: Option<TypingPlace>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TrackBranchBody<'a> {
+    track: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OkResponse {
+    #[serde(default)]
+    ok: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::test_support::mock;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn shell_sends_request_id_and_stop_route() {
+        let (client, server) = mock(r#"{"taskId":12}"#).await;
+        let task = client
+            .run_shell_with_request_id(3, "ls -la", false, "req-1")
+            .await
+            .unwrap();
+        assert_eq!(task, 12);
+        server.await.unwrap().assert_call(
+            "POST",
+            "/api/c/3/shell",
+            Some(json!({"command": "ls -la", "context": false, "requestId": "req-1"})),
+        );
+
+        let (client, server) = mock(r#"{"taskId":13}"#).await;
+        client.run_shell(3, "pwd", true).await.unwrap();
+        let body = server.await.unwrap().body_json();
+        assert_eq!(body["context"], true);
+        assert!(body["requestId"].as_str().is_some_and(|id| id.len() >= 8));
+
+        let (client, server) = mock(r#"{"ok":true}"#).await;
+        client.stop_shell(3, 12).await.unwrap();
+        server
+            .await
+            .unwrap()
+            .assert_call("POST", "/api/c/3/shell/12/stop", Some(json!({})));
+    }
+
+    #[tokio::test]
+    async fn goal_set_and_clear() {
+        let (client, server) = mock(r#"{"ok":true}"#).await;
+        client.set_goal(4, "cargo test").await.unwrap();
+        server
+            .await
+            .unwrap()
+            .assert_call("POST", "/api/c/4/goal", Some(json!({"command": "cargo test"})));
+
+        let (client, server) = mock(r#"{"ok":true}"#).await;
+        client.clear_goal(4).await.unwrap();
+        server
+            .await
+            .unwrap()
+            .assert_call("POST", "/api/c/4/goal", Some(json!({"clear": true})));
+    }
+
+    #[tokio::test]
+    async fn watch_start_and_stop() {
+        let (client, server) = mock(r#"{"number":42}"#).await;
+        let watch = client.watch_pr(5, Some("42")).await.unwrap();
+        assert_eq!(watch.number, 42);
+        server
+            .await
+            .unwrap()
+            .assert_call("POST", "/api/c/5/watch", Some(json!({"pr": "42"})));
+
+        let (client, server) = mock(r#"{"number":7}"#).await;
+        client.watch_pr(5, None).await.unwrap();
+        server
+            .await
+            .unwrap()
+            .assert_call("POST", "/api/c/5/watch", Some(json!({})));
+
+        let (client, server) = mock(r#"{"ok":true}"#).await;
+        client.unwatch_pr(5).await.unwrap();
+        server
+            .await
+            .unwrap()
+            .assert_call("POST", "/api/c/5/watch", Some(json!({"stop": true})));
+    }
+
+    #[tokio::test]
+    async fn worktree_remove_with_force() {
+        let (client, server) = mock(r#"{"ok":true}"#).await;
+        client.remove_worktree(6, true).await.unwrap();
+        server.await.unwrap().assert_call(
+            "POST",
+            "/api/c/6/worktree",
+            Some(json!({"remove": true, "force": true})),
+        );
+    }
+
+    #[tokio::test]
+    async fn trust_get_and_set() {
+        const TRUST: &str = r#"{"folder":"/w/app","parent":"/w","saved":null,"defaultProjectTrust":"ask","trusted":false,"folders":["/w/app/.agents/skills"],"skills":[{"name":"deploy","description":"Ship it"}],"ownSkills":[],"settings":true,"ask":true}"#;
+        let (client, server) = mock(TRUST).await;
+        let trust = client.get_trust(7).await.unwrap();
+        assert_eq!(trust.folder, "/w/app");
+        assert_eq!(trust.parent.as_deref(), Some("/w"));
+        assert!(trust.ask && trust.settings && !trust.trusted);
+        assert_eq!(trust.skills[0].name, "deploy");
+        server.await.unwrap().assert_call("GET", "/api/c/7/trust", None);
+
+        let (client, server) = mock(TRUST).await;
+        client.set_trust(7, TrustChoice::TrustParent).await.unwrap();
+        server.await.unwrap().assert_call(
+            "POST",
+            "/api/c/7/trust",
+            Some(json!({"choice": "trust-parent"})),
+        );
+    }
+
+    #[tokio::test]
+    async fn reveal_retry_limit_and_typing() {
+        let (client, server) = mock(r#"{"ok":true}"#).await;
+        client.reveal_path(8, "src/main.rs").await.unwrap();
+        server
+            .await
+            .unwrap()
+            .assert_call("POST", "/api/c/8/reveal", Some(json!({"path": "src/main.rs"})));
+
+        let (client, server) = mock(r#"{"ok":false}"#).await;
+        assert!(!client.retry_limit(8).await.unwrap());
+        server
+            .await
+            .unwrap()
+            .assert_call("POST", "/api/c/8/limit/retry", Some(json!({})));
+
+        let (client, server) = mock(r#"{"ok":true}"#).await;
+        client.send_typing(8, Some(TypingPlace::Chat)).await.unwrap();
+        server
+            .await
+            .unwrap()
+            .assert_call("POST", "/api/c/8/typing", Some(json!({"where": "chat"})));
+
+        let (client, server) = mock(r#"{"ok":true}"#).await;
+        client.send_typing(8, None).await.unwrap();
+        server
+            .await
+            .unwrap()
+            .assert_call("POST", "/api/c/8/typing", Some(json!({"where": null})));
+    }
+
+    #[tokio::test]
+    async fn track_remote_branch() {
+        let (client, server) = mock(r#"{"branch":"feature"}"#).await;
+        let branch = client.track_branch(9, "origin/feature", None).await.unwrap();
+        assert_eq!(branch, "feature");
+        server.await.unwrap().assert_call(
+            "POST",
+            "/api/c/9/branch",
+            Some(json!({"track": "origin/feature"})),
+        );
     }
 }

@@ -316,3 +316,34 @@ pub struct UploadedAttachment {
     #[serde(default)]
     pub size: u64,
 }
+
+// ── area: protocol ──
+
+/// A queued or held message taken back into the message box (`edit-queued`, `held` with `edit`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EditableDraft {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+}
+
+/// How a module presents a user entry (`presentation` of a `user` entry): a folded line with a label.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryPresentation {
+    /// The module's entry kind, `x.<module>.<name>`.
+    #[serde(default)]
+    pub entry_kind: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// The full text's length, when the live view clipped it (load it with `/entry/:id`).
+    #[serde(default)]
+    pub clipped: Option<u64>,
+    /// A user message that a `userPrefix` matched: it can be sent again.
+    #[serde(default)]
+    pub prefixed: bool,
+}

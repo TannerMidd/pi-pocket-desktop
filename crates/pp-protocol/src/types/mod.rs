@@ -486,4 +486,103 @@ mod tests {
             })
         );
     }
+
+    // ── area: protocol ──
+
+    #[test]
+    fn branches_changed_is_a_count_on_the_wire() {
+        let json = r#"{"head":{"branch":"main"},"local":[{"name":"main","current":true,"at":1700000000000,"subject":"Init","upstream":{"name":"origin/main","ahead":0,"behind":2,"gone":false}}],"remote":[{"name":"origin/feature","at":1700000000000,"subject":"WIP"}],"more":0,"changed":3}"#;
+        let branches: BranchesResponse = serde_json::from_str(json).unwrap();
+        assert!(branches.changed);
+        assert_eq!(branches.local[0].name, "main");
+
+        let clean: BranchesResponse =
+            serde_json::from_str(r#"{"local":[],"remote":[],"more":0,"changed":0}"#).unwrap();
+        assert!(!clean.changed);
+    }
+
+    #[test]
+    fn shell_and_command_entries_decode_a_truncated_count() {
+        let entries: Vec<ClientEntry> = serde_json::from_str(
+            r#"[{"id":5,"kind":"shell","command":"cargo build","by":"u1","name":"Ada","context":true,"output":"…end","code":0,"status":"done","taskId":9,"truncated":48210},
+                {"id":6,"kind":"command","command":"/deploy","by":"u1","name":"Ada","output":"ok","taskId":10},
+                {"id":7,"kind":"shell","command":"ls","by":"u1","name":"Ada","context":false,"output":"a","status":"done","taskId":11}]"#,
+        )
+        .unwrap();
+        match &entries[0] {
+            ClientEntry::Shell { truncated, code, .. } => {
+                assert_eq!(*truncated, Some(true));
+                assert_eq!(*code, Some(0));
+            }
+            other => panic!("expected a shell entry, got {other:?}"),
+        }
+        assert!(matches!(&entries[1], ClientEntry::Command { truncated: None, .. }));
+        assert!(matches!(&entries[2], ClientEntry::Shell { truncated: None, .. }));
+    }
+
+    #[test]
+    fn lenient_flags_accept_bool_count_and_null() {
+        #[derive(Deserialize)]
+        struct Probe {
+            #[serde(default, deserialize_with = "de_opt_flag_lenient")]
+            a: Option<bool>,
+            #[serde(default, deserialize_with = "de_flag_lenient")]
+            b: bool,
+        }
+        let p: Probe = serde_json::from_str(r#"{"a":0,"b":true}"#).unwrap();
+        assert_eq!((p.a, p.b), (Some(false), true));
+        let p: Probe = serde_json::from_str(r#"{"a":null,"b":2}"#).unwrap();
+        assert_eq!((p.a, p.b), (None, true));
+        let p: Probe = serde_json::from_str(r#"{}"#).unwrap();
+        assert_eq!((p.a, p.b), (None, false));
+    }
+
+    #[test]
+    fn session_list_item_card_linked_reports_and_worktree_released() {
+        let item: SessionListItem = serde_json::from_str(
+            r#"{"id":12,"title":"Worker","cwd":"/w","createdAt":1,"updatedAt":2,"busy":false,"waiting":true,
+                "card":{"title":"Pick a plan","at":1700000000000,"conversationId":14},
+                "linkedReports":false,
+                "worktreeReleased":{"branch":"pocket/w-1","source":"/w","at":1700000000001,"state":"released","trigger":"accept","lastEntryId":40},
+                "failedAgents":[{"name":"fix","conversationId":15,"at":1700000000002}]}"#,
+        )
+        .unwrap();
+        let card = item.card.as_ref().unwrap();
+        assert_eq!((card.title.as_str(), card.conversation_id), ("Pick a plan", 14));
+        assert_eq!(item.linked_reports, Some(false));
+        assert!(item.worktree_released.as_ref().unwrap().is_released());
+        assert_eq!(item.failed_agents.as_ref().unwrap()[0].at, 1_700_000_000_002);
+    }
+
+    #[test]
+    fn hook_and_repo_watch_views_keep_the_new_fields() {
+        let hooks: HooksResponse = serde_json::from_str(
+            r#"{"hooks":[{"id":"h1","name":"CI","instructions":"look","target":4,"signed":true,"anyone":true,"by":"u1","createdAt":1,"count":2,"lastAt":3,"path":"/hooks/h1","targetTitle":"App","pip":false}],
+                "repoWatches":[{"id":"w1","repo":"o/r","events":["issues"],"instructions":"","branch":"main","anyone":true,"target":4,"by":"u1","byPi":true,"createdAt":1,"count":0,"errors":0,"targetTitle":"PiP","pip":true}],
+                "base":null}"#,
+        )
+        .unwrap();
+        assert!(hooks.hooks[0].signed && hooks.hooks[0].anyone);
+        assert_eq!(hooks.hooks[0].last_at, Some(3));
+        assert!(hooks.repo_watches[0].anyone && hooks.repo_watches[0].by_pi);
+    }
+
+    #[test]
+    fn theme_info_reads_typed_fields() {
+        let theme: ThemeInfo = serde_json::from_str(
+            r#"{"id":"mine","name":"Mine","builtIn":false,"css":[],"fonts":[],"typography":{"mono":"Iosevka","ligatures":false,"own":{"mono":"Fira Code"}},"problem":"bad css","usable":false,"extraField":1}"#,
+        )
+        .unwrap();
+        assert!(!theme.built_in);
+        assert_eq!(theme.usable, Some(false));
+        assert_eq!(
+            theme
+                .typography
+                .as_ref()
+                .and_then(|t| t.own.as_ref())
+                .and_then(|o| o.mono.as_deref()),
+            Some("Fira Code")
+        );
+        assert!(theme.extra.contains_key("extraField"));
+    }
 }
