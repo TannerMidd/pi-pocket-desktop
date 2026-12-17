@@ -1,7 +1,7 @@
 use pp_protocol::types::SessionListItem;
 use pp_state::family::FamilyIndex;
 use pp_state::{AppAction, InspectorTab, RoomState, folder_color_hex};
-use rune::{Color, Cursor, El, Icon, TextStyle, col, el, row, text};
+use rune::{Color, Cursor, El, Icon, TextStyle, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, Overlay, WorkspaceBoard};
@@ -1173,18 +1173,24 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
     bar
 }
 
-/// Renders a single compact dismissible notice row (with inline Undo when sessions were archived).
+/// Renders the active floating toast notice as a top-center overlay (max 520 pt wide)
+/// that does not shift page layout, pauses auto-dismiss on hover, and matches `web/notices.js`.
 pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
-    let has_undo = !s.undo_archive_ids.is_empty();
-    let last_notice = s.app.notices.last();
+    let front = s.app.front_notice(s.notice_hovered_id);
+    let has_undo_ids = !s.undo_archive_ids.is_empty();
 
-    if last_notice.is_none() && !has_undo {
+    if front.is_none() && !has_undo_ids {
         return el().key("notices-empty");
     }
 
     let t = k.ext::<PocketTokens>();
-    let (notice_id, message, level_lower) = if let Some(n) = last_notice {
-        (n.id, n.message.clone(), n.level.to_ascii_lowercase())
+    let (notice_id, message, level_lower, is_undo) = if let Some(n) = front {
+        (
+            n.id,
+            n.message.clone(),
+            n.level.to_ascii_lowercase(),
+            n.label.as_deref() == Some("Undo") && has_undo_ids,
+        )
     } else {
         let count = s.undo_archive_ids.len();
         let msg = if count == 1 {
@@ -1192,64 +1198,109 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
         } else {
             format!("Archived {count} sessions")
         };
-        (0u64, msg, "info".to_string())
+        (0u64, msg, "info".to_string(), true)
     };
 
     let stacked_count = s.app.notices.len();
-    let (accent, bg, border, is_alert) = if level_lower.contains("err") || level_lower == "danger" {
-        (t.err, t.err_soft, t.err.alpha(0.40), true)
+    let (accent, border, is_alert) = if level_lower.contains("err") || level_lower == "danger" {
+        (t.err, t.err.alpha(0.45), true)
     } else if level_lower.contains("warn") {
-        (t.warn, t.warn_soft, t.warn.alpha(0.40), true)
+        (t.warn, t.warn.alpha(0.45), true)
     } else {
-        (t.link, t.card, t.hair_strong, false)
+        (t.brand, t.hair_strong, false)
     };
 
     let lead_icon = if is_alert {
-        icons::svg(&icons::ALERT, 13.5, accent)
+        el().pt(2.0).child(icons::svg(&icons::ALERT, 15.0, accent))
     } else {
-        el().size(7.0, 7.0).radius(t.r_pill).fill(accent)
+        el().pt(5.0).child(
+            el().size(8.0, 8.0)
+                .radius(t.r_pill)
+                .fill(accent)
+                .border(2.0, accent.alpha(0.22)),
+        )
     };
 
     let dismiss_btn = el()
         .key(format!("notice-dismiss-{notice_id}"))
-        .size(20.0, 20.0)
+        .size(22.0, 22.0)
         .center()
         .radius(t.r_row)
         .fill(Color::TRANSPARENT)
         .hover_fill(t.card_raised)
         .cursor(Cursor::Pointer)
+        .hit()
         .help("Dismiss notice")
-        .on_press(move |s: &mut DesktopState| {
+        .on_press(move |st: &mut DesktopState| {
             if notice_id != 0 {
-                s.app.dismiss_notice(notice_id);
+                st.dismiss_notice_by_id(notice_id);
+            } else {
+                st.undo_archive_ids.clear();
             }
-            s.undo_archive_ids.clear();
         })
-        .child(icons::svg(&icons::CLOSE, 12.5, t.muted));
+        .child(icons::svg(&icons::CLOSE, 13.0, t.muted));
 
-    let mut item = row()
+    let mut card = row()
         .key(format!("notice-{notice_id}"))
         .w_full()
-        .px(10.0)
-        .py(5.0)
-        .gap(8.0)
-        .items_center()
-        .radius(t.r_row)
-        .fill(bg)
+        .max_w(520.0)
+        .min_h(44.0)
+        .px(14.0)
+        .py(11.0)
+        .gap(11.0)
+        .items_start()
+        .radius(t.r_card)
+        .fill(t.panel)
         .border(1.0, border)
+        .shadow(
+            8.0,
+            24.0,
+            Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
+        )
+        .hit()
+        .on_hover_change(move |st: &mut DesktopState, inside: bool, tx: &mut Tx| {
+            if notice_id != 0 {
+                st.set_notice_hovered(notice_id, inside, tx);
+            }
+        })
         .child(lead_icon)
         .child(
             text(message)
-                .font(k.ty.small)
+                .key(format!("notice-text-{notice_id}"))
+                .font(TextStyle::new(13.0, 500.0).lh(18.0))
                 .color(t.text)
+                .wrap()
+                .wrap_anywhere()
                 .grow(1.0)
                 .shrink()
-                .min_w(0.0)
-                .truncate(),
+                .min_w(0.0),
         );
 
-    if has_undo {
-        item = item.child(
+    if stacked_count > 1 {
+        card = card.child(
+            el().key("notices-clear-all")
+                .px(6.0)
+                .py(2.0)
+                .radius(t.r_pill)
+                .fill(t.well)
+                .border(1.0, t.hair)
+                .hover_fill(t.card_raised)
+                .cursor(Cursor::Pointer)
+                .hit()
+                .help("Clear all notices")
+                .on_press(|st: &mut DesktopState| {
+                    st.clear_all_notices();
+                })
+                .child(
+                    text(format!("+{}", stacked_count - 1))
+                        .font(TextStyle::new(11.0, 540.0).mono().lh(14.0))
+                        .color(t.muted),
+                ),
+        );
+    }
+
+    if is_undo {
+        card = card.child(
             el().key("notice-undo-archive")
                 .px(8.0)
                 .py(2.0)
@@ -1258,22 +1309,23 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
                 .border(1.0, t.brand.alpha(0.48))
                 .hover_fill(t.brand.alpha(0.24))
                 .cursor(Cursor::Pointer)
+                .hit()
                 .help("Restore archived session(s)")
-                .on_press(move |s: &mut DesktopState| {
-                    let ids = std::mem::take(&mut s.undo_archive_ids);
+                .on_press(move |st: &mut DesktopState| {
+                    let ids = std::mem::take(&mut st.undo_archive_ids);
                     let restored = ids.len();
                     for id in ids {
-                        s.dispatch(AppAction::UpdateSession {
+                        st.dispatch(AppAction::UpdateSession {
                             id,
                             title: None,
                             archived: Some(false),
                         });
                     }
                     if notice_id != 0 {
-                        s.app.dismiss_notice(notice_id);
+                        st.dismiss_notice_by_id(notice_id);
                     }
                     if restored > 0 {
-                        s.app.push_notice(
+                        st.app.push_notice(
                             "info",
                             if restored == 1 {
                                 "Restored 1 archived session".to_string()
@@ -1287,39 +1339,16 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
         );
     }
 
-    if stacked_count > 1 {
-        item = item.child(
-            el().key("notices-clear-all")
-                .px(6.0)
-                .py(1.5)
-                .radius(t.r_pill)
-                .fill(t.well)
-                .border(1.0, t.hair)
-                .hover_fill(t.card_raised)
-                .cursor(Cursor::Pointer)
-                .help("Clear all notices")
-                .on_press(|s: &mut DesktopState| {
-                    s.app.notices.clear();
-                    s.undo_archive_ids.clear();
-                })
-                .child(
-                    text(format!("+{} clear", stacked_count - 1))
-                        .font(TextStyle::new(10.0, 540.0).mono().lh(12.0))
-                        .color(t.muted),
-                ),
-        );
-    }
-
-    item = item.child(dismiss_btn);
+    card = card.child(dismiss_btn);
 
     col()
-        .key("notices-strip")
+        .key("notices-overlay")
+        .absolute(0.0, 0.0)
         .w_full()
-        .px(12.0)
-        .py(5.0)
-        .fill(t.well)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-        .child(item)
+        .pt(12.0)
+        .px(10.0)
+        .items_center()
+        .child(card)
 }
 
 #[cfg(test)]

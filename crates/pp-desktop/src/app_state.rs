@@ -15,7 +15,7 @@ use pp_state::{
     LocalPrefs, PaletteDef, RoomState, SendMode, ThemeLook, ThinkingMode, apply_demo_scene,
     apply_server_event, palette_at, palette_by_id, query_launcher,
 };
-use rune::{Image, ImageCache, Pixels, TextEdit, Waker};
+use rune::{Image, ImageCache, Pixels, TextEdit, Tx, WakeKey, Waker};
 use rune_kit::diff::{DiffMode, DiffState, parse as parse_unified_diff};
 use rune_kit::shell::PaneState;
 
@@ -394,6 +394,9 @@ pub struct DesktopState {
     pub diff_selected_idx: usize,
     pub diff_wrap: bool,
     pub undo_archive_ids: Vec<ConversationId>,
+    pub notice_hovered_id: Option<u64>,
+    pub notice_active_id: Option<u64>,
+    pub notice_active_deadline: Option<f64>,
     pub exported_markdown_preview: Option<String>,
     pub last_seen_sent: HashMap<ConversationId, u64>,
 
@@ -554,6 +557,9 @@ impl DesktopState {
             diff_selected_idx: 0,
             diff_wrap: false,
             undo_archive_ids: Vec::new(),
+            notice_hovered_id: None,
+            notice_active_id: None,
+            notice_active_deadline: None,
             exported_markdown_preview: None,
             last_seen_sent: HashMap::new(),
             connect_url_edit: TextEdit::new(&app.server_url),
@@ -1875,6 +1881,159 @@ impl DesktopState {
         self.select_session(id);
     }
 
+    /// Keyed wake handle for auto-dismissing the active floating toast notice.
+    const NOTICE_WAKE_KEY: WakeKey = WakeKey::new(0x4E4F_5449_4345);
+
+    /// Records archived session IDs and pushes an auto-expiring `"Undo"` toast (7.0s TTL).
+    pub fn record_undo_archive(&mut self, ids: Vec<ConversationId>) {
+        if ids.is_empty() {
+            return;
+        }
+        let count = ids.len();
+        self.undo_archive_ids = ids;
+        let msg = if count == 1 {
+            "Archived 1 session".to_string()
+        } else {
+            format!("Archived {count} sessions")
+        };
+        self.app.push_action_notice("info", msg, "Undo");
+    }
+
+    /// Pauses or resumes the active notice countdown when hovered/unhovered, matching
+    /// `holdNotice` in `pi-pocket/web/notices.js:49-67`.
+    pub fn set_notice_hovered(&mut self, id: u64, hovered: bool, tx: &mut Tx) {
+        if hovered {
+            self.notice_hovered_id = Some(id);
+            if self.notice_active_id == Some(id)
+                && let Some(deadline) = self.notice_active_deadline.take()
+                && let Some(n) = self.app.notices.iter_mut().find(|n| n.id == id)
+            {
+                n.remaining_secs = (deadline - self.now_secs).max(0.0);
+            }
+            tx.cancel_wake(Self::NOTICE_WAKE_KEY);
+        } else if self.notice_hovered_id == Some(id) {
+            self.notice_hovered_id = None;
+            if let Some(n) = self.app.notices.iter_mut().find(|n| n.id == id) {
+                n.remaining_secs = n.remaining_secs.max(pp_state::NOTICE_RESUME_MIN_SECS);
+                let deadline = self.now_secs + n.remaining_secs;
+                self.notice_active_id = Some(id);
+                self.notice_active_deadline = Some(deadline);
+                tx.wake_at_key(Self::NOTICE_WAKE_KEY, deadline);
+            }
+        }
+    }
+
+    /// Dismisses a single notice by ID and cleans up any associated Undo or timer state.
+    pub fn dismiss_notice_by_id(&mut self, id: u64) {
+        let was_undo = self
+            .app
+            .notices
+            .iter()
+            .find(|n| n.id == id)
+            .is_some_and(|n| n.label.as_deref() == Some("Undo"));
+        self.app.dismiss_notice(id);
+        if was_undo {
+            self.undo_archive_ids.clear();
+        }
+        if self.notice_hovered_id == Some(id) {
+            self.notice_hovered_id = None;
+        }
+        if self.notice_active_id == Some(id) {
+            self.notice_active_id = None;
+            self.notice_active_deadline = None;
+        }
+    }
+
+    /// Clears all active notices and associated Undo/timer state.
+    pub fn clear_all_notices(&mut self) {
+        self.app.notices.clear();
+        self.undo_archive_ids.clear();
+        self.notice_hovered_id = None;
+        self.notice_active_id = None;
+        self.notice_active_deadline = None;
+    }
+
+    /// Advances the front notice countdown on logical clock `now` and schedules the exact
+    /// expiration wake via `tx.wake_at_key`. Returns `true` if any notice expired.
+    pub fn tick_notices(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let mut changed = false;
+
+        for n in &mut self.app.notices {
+            if n.created_at.is_none() {
+                n.created_at = Some(now);
+            }
+        }
+
+        // Clear stale hover/active IDs if the notice was evicted or dismissed externally
+        if let Some(hid) = self.notice_hovered_id
+            && !self.app.notices.iter().any(|n| n.id == hid)
+        {
+            self.notice_hovered_id = None;
+        }
+        if let Some(aid) = self.notice_active_id
+            && !self.app.notices.iter().any(|n| n.id == aid)
+        {
+            self.notice_active_id = None;
+            self.notice_active_deadline = None;
+        }
+
+        loop {
+            let Some(front_id) = self.app.front_notice(self.notice_hovered_id).map(|n| n.id) else {
+                self.notice_active_id = None;
+                self.notice_active_deadline = None;
+                tx.cancel_wake(Self::NOTICE_WAKE_KEY);
+                return changed;
+            };
+
+            if self.notice_hovered_id == Some(front_id) {
+                if self.notice_active_id == Some(front_id)
+                    && let Some(deadline) = self.notice_active_deadline.take()
+                    && let Some(n) = self.app.notices.iter_mut().find(|n| n.id == front_id)
+                {
+                    n.remaining_secs = (deadline - now).max(0.0);
+                }
+                tx.cancel_wake(Self::NOTICE_WAKE_KEY);
+                return changed;
+            }
+
+            if self.notice_active_id == Some(front_id)
+                && let Some(deadline) = self.notice_active_deadline
+            {
+                if now >= deadline - 1e-4 {
+                    self.dismiss_notice_by_id(front_id);
+                    changed = true;
+                    continue;
+                }
+                if let Some(n) = self.app.notices.iter_mut().find(|n| n.id == front_id) {
+                    n.remaining_secs = (deadline - now).max(0.0);
+                }
+                tx.wake_at_key(Self::NOTICE_WAKE_KEY, deadline);
+                return changed;
+            }
+
+            // Pause any previously active notice that got preempted (e.g. by an Undo notice)
+            if let Some(prev_id) = self.notice_active_id
+                && prev_id != front_id
+                && let Some(prev_dl) = self.notice_active_deadline.take()
+                && let Some(prev) = self.app.notices.iter_mut().find(|n| n.id == prev_id)
+            {
+                prev.remaining_secs = (prev_dl - now).max(pp_state::NOTICE_RESUME_MIN_SECS);
+            }
+
+            let remaining = self
+                .app
+                .notices
+                .iter()
+                .find(|n| n.id == front_id)
+                .map_or(pp_state::NOTICE_INFO_TTL_SECS, |n| n.remaining_secs);
+            let deadline = now + remaining;
+            self.notice_active_id = Some(front_id);
+            self.notice_active_deadline = Some(deadline);
+            tx.wake_at_key(Self::NOTICE_WAKE_KEY, deadline);
+            return changed;
+        }
+    }
+
     pub fn select_session(&mut self, id: ConversationId) {
         let prev_session = self.app.active_session;
         if self.workspace_board.is_some() {
@@ -2993,7 +3152,7 @@ impl DesktopState {
                         .session_by_id(id)
                         .is_some_and(pp_protocol::types::SessionListItem::is_archived);
                     if !currently_archived {
-                        self.undo_archive_ids = vec![id];
+                        self.record_undo_archive(vec![id]);
                     }
                     self.dispatch(AppAction::UpdateSession {
                         id,

@@ -19,6 +19,9 @@ use crate::worker::{BackendCommand, BackendEvent, LaunchConfig};
 fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
     s.now_secs = now;
     let mut changed = s.drain_events();
+    if s.tick_notices(now, tx) {
+        changed = true;
+    }
 
     if let Some(eid) = s.scroll_to_entry_id.take() {
         let mut target_key = format!("primary-entry-{eid}");

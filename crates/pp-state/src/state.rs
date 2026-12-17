@@ -246,12 +246,71 @@ pub enum ActiveModal {
     SessionMenu,
 }
 
-/// Ephemeral toast/banner notice shown in the UI.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Default notice lifetimes in seconds, matching `pi-pocket/web/notices.js`.
+pub const NOTICE_INFO_TTL_SECS: f64 = 4.5;
+pub const NOTICE_ACTION_TTL_SECS: f64 = 7.0;
+pub const NOTICE_ERROR_TTL_SECS: f64 = 9.0;
+/// Minimum remaining lifetime after unhovering a held notice (`notices.js:62`).
+pub const NOTICE_RESUME_MIN_SECS: f64 = 1.0;
+
+/// Returns whether a notice level is treated as an error for TTL and retention capping.
+pub fn is_error_notice_level(level: &str) -> bool {
+    let lower = level.to_ascii_lowercase();
+    lower.contains("err") || lower == "danger"
+}
+
+/// Computes the web-parity auto-dismiss lifetime (in seconds) for a notice.
+pub fn notice_life_secs(level: &str, has_action: bool) -> f64 {
+    if is_error_notice_level(level) {
+        NOTICE_ERROR_TTL_SECS
+    } else if has_action {
+        NOTICE_ACTION_TTL_SECS
+    } else {
+        NOTICE_INFO_TTL_SECS
+    }
+}
+
+/// Exact port of `kept()` in `pi-pocket/web/notices.js:36-46`:
+/// keeps at most the 2 newest errors and up to `3 - errors.len()` newest other unlabeled
+/// notices, while preserving any labeled action notice (e.g. Undo) in original order.
+fn keep_bounded_notices(notices: Vec<UiNotice>) -> Vec<UiNotice> {
+    let keep_errors: HashSet<u64> = notices
+        .iter()
+        .filter(|n| is_error_notice_level(&n.level))
+        .rev()
+        .take(2)
+        .map(|n| n.id)
+        .collect();
+    let other_cap = 3usize.saturating_sub(keep_errors.len());
+    let keep_others: HashSet<u64> = notices
+        .iter()
+        .filter(|n| n.label.is_none() && !is_error_notice_level(&n.level))
+        .rev()
+        .take(other_cap)
+        .map(|n| n.id)
+        .collect();
+    notices
+        .into_iter()
+        .filter(|n| {
+            n.label.is_some() || keep_errors.contains(&n.id) || keep_others.contains(&n.id)
+        })
+        .collect()
+}
+
+/// Ephemeral floating toast notice shown in the UI.
+#[derive(Debug, Clone, PartialEq)]
 pub struct UiNotice {
     pub id: u64,
     pub level: String,
     pub message: String,
+    /// Optional action button label (e.g. `"Undo"`). Labeled notices keep their place over bursts.
+    pub label: Option<String>,
+    /// Total lifetime in seconds (4.5s info/warning, 7.0s action, 9.0s error).
+    pub life_secs: f64,
+    /// Remaining lifetime in seconds (ticks down only while shown in front and not hovered).
+    pub remaining_secs: f64,
+    /// Logical clock timestamp (`now_secs`) when first observed by the frame loop.
+    pub created_at: Option<f64>,
 }
 
 /// Full projected view of a single conversation room.
@@ -717,25 +776,75 @@ impl AppState {
         ordered
     }
 
-    /// Pushes a UI toast notice, capping stored notices to the most recent 20.
+    /// Pushes a UI toast notice, applying web-parity retention (`kept()` in `notices.js`):
+    /// at most 2 errors and up to `3 - errors.len()` other unlabeled notices, while preserving
+    /// any labeled action notice (such as Undo).
     pub fn push_notice(&mut self, level: impl Into<String>, message: impl Into<String>) {
+        self.push_notice_with_action(level, message, None);
+    }
+
+    /// Pushes a UI toast notice carrying an action button label (e.g. `"Undo"`, 7.0s TTL).
+    pub fn push_action_notice(
+        &mut self,
+        level: impl Into<String>,
+        message: impl Into<String>,
+        label: impl Into<String>,
+    ) {
+        self.push_notice_with_action(level, message, Some(label.into()));
+    }
+
+    fn push_notice_with_action(
+        &mut self,
+        level: impl Into<String>,
+        message: impl Into<String>,
+        label: Option<String>,
+    ) {
         let level = level.into();
         let message = message.into();
         // Replace transient progress notices (e.g. "Compacting…" -> "Compacted.")
         if message.starts_with("Compacted") {
             self.notices.retain(|n| !n.message.starts_with("Compacting"));
         }
+        // Replace an existing labeled action notice with the same label (e.g. consecutive Undo)
+        if let Some(ref lbl) = label {
+            self.notices.retain(|n| n.label.as_deref() != Some(lbl.as_str()));
+        }
         // Avoid duplicate consecutive messages
-        if self.notices.last().is_some_and(|n| n.message == message) {
+        if self
+            .notices
+            .last()
+            .is_some_and(|n| n.message == message && n.label == label)
+        {
             return;
         }
+        let life_secs = notice_life_secs(&level, label.is_some());
         let id = self.next_notice_id;
         self.next_notice_id = self.next_notice_id.saturating_add(1);
-        self.notices.push(UiNotice { id, level, message });
-        if self.notices.len() > 20 {
-            let excess = self.notices.len() - 20;
-            self.notices.drain(0..excess);
+        self.notices.push(UiNotice {
+            id,
+            level,
+            message,
+            label,
+            life_secs,
+            remaining_secs: life_secs,
+            created_at: None,
+        });
+        self.notices = keep_bounded_notices(std::mem::take(&mut self.notices));
+    }
+
+    /// Returns the front notice to display, matching `app.js:498-500`:
+    /// keeps a currently hovered notice in place; otherwise prioritizes a labeled action
+    /// (Undo), falling back to the oldest queued notice (FIFO).
+    pub fn front_notice(&self, held_id: Option<u64>) -> Option<&UiNotice> {
+        if let Some(hid) = held_id
+            && let Some(n) = self.notices.iter().find(|n| n.id == hid)
+        {
+            return Some(n);
         }
+        self.notices
+            .iter()
+            .find(|n| n.label.is_some())
+            .or_else(|| self.notices.first())
     }
 
     /// Dismisses a notice by ID.

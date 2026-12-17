@@ -940,4 +940,64 @@ mod tests {
         assert_eq!(light_pal.bg, 0xfaf4ed);
         assert_eq!(light_pal.accent, 0x286983);
     }
+
+    #[test]
+    fn notices_match_web_ttl_cap_undo_preservation_and_front_order() {
+        let mut st = AppState::new();
+
+        st.push_notice("info", "Copied reply");
+        assert_eq!(st.notices.len(), 1);
+        assert_eq!(st.notices[0].life_secs, crate::NOTICE_INFO_TTL_SECS);
+        assert_eq!(st.notices[0].remaining_secs, 4.5);
+
+        st.push_action_notice("info", "Archived 1 session", "Undo");
+        assert_eq!(st.notices.len(), 2);
+        let undo_id = st.notices[1].id;
+        assert_eq!(st.notices[1].life_secs, crate::NOTICE_ACTION_TTL_SECS);
+        assert_eq!(st.notices[1].remaining_secs, 7.0);
+        // Labeled action (Undo) takes front priority when nothing is hovered
+        assert_eq!(st.front_notice(None).map(|n| n.id), Some(undo_id));
+        // A currently hovered notice is NOT displaced by Undo
+        let first_id = st.notices[0].id;
+        assert_eq!(st.front_notice(Some(first_id)).map(|n| n.id), Some(first_id));
+
+        // Burst of 5 errors and 6 infos: web `kept()` keeps at most 2 errors + (3 - 2) = 1 other,
+        // while preserving the labeled Undo notice.
+        for i in 1..=5 {
+            st.push_notice("error", format!("Error {i}"));
+        }
+        for i in 1..=6 {
+            st.push_notice("info", format!("Info {i}"));
+        }
+
+        let errors: Vec<&str> = st
+            .notices
+            .iter()
+            .filter(|n| crate::is_error_notice_level(&n.level))
+            .map(|n| n.message.as_str())
+            .collect();
+        let others: Vec<&str> = st
+            .notices
+            .iter()
+            .filter(|n| n.label.is_none() && !crate::is_error_notice_level(&n.level))
+            .map(|n| n.message.as_str())
+            .collect();
+        let undos: Vec<&str> = st
+            .notices
+            .iter()
+            .filter(|n| n.label.is_some())
+            .map(|n| n.message.as_str())
+            .collect();
+
+        assert_eq!(errors, vec!["Error 4", "Error 5"]);
+        assert_eq!(others, vec!["Info 6"]);
+        assert_eq!(undos, vec!["Archived 1 session"]);
+        assert_eq!(
+            st.notices
+                .iter()
+                .find(|n| n.message == "Error 5")
+                .map(|n| n.life_secs),
+            Some(crate::NOTICE_ERROR_TTL_SECS)
+        );
+    }
 }

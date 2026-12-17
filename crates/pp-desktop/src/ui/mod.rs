@@ -149,12 +149,7 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
         }));
     }
 
-    let has_notices = !s.app.notices.is_empty() || !s.undo_archive_ids.is_empty();
-
     if let Some(board) = s.workspace_board.as_ref() {
-        if has_notices {
-            main_pane = main_pane.child(topbar::render_notices(s, &k));
-        }
         main_pane = main_pane.child(boards::render_workspace_board(s, board, &k));
     } else if let Some(room) = s.app.active_room() {
         let rid = room.header.id;
@@ -203,10 +198,6 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
             .child(memo("linked-bar-memo", linked_ver, || {
                 topbar::render_linked_sessions_bar(s, room, &k)
             }));
-
-        if has_notices {
-            main_pane = main_pane.child(topbar::render_notices(s, &k));
-        }
 
         // Primary or Dual-Pane Split Transcript area
         let transcript_area = if let Some(split_room) = s.app.split_room() {
@@ -309,9 +300,6 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
             }))
             .child(composer::render_composer(s, room, &k));
     } else {
-        if has_notices {
-            main_pane = main_pane.child(topbar::render_notices(s, &k));
-        }
         main_pane = main_pane.child(home::render_home(s, &k));
     }
 
@@ -432,6 +420,9 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
     }
 
     let mut overlay_layer = overlays::render_overlays(s, &k);
+    if !s.app.notices.is_empty() || !s.undo_archive_ids.is_empty() {
+        overlay_layer.push(topbar::render_notices(s, &k));
+    }
     if let Some(guide) = s.active_resize {
         overlay_layer.push(render_resize_guide_overlay(guide, &k, &t));
     }

@@ -928,7 +928,7 @@ fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit) -> El {
                     Box::new(move |st: &mut DesktopState| {
                         let target_archived = !in_archived;
                         if target_archived {
-                            st.undo_archive_ids = ids_archive.clone();
+                            st.record_undo_archive(ids_archive.clone());
                         }
                         for &id in &ids_archive {
                             st.dispatch(AppAction::UpdateSession {

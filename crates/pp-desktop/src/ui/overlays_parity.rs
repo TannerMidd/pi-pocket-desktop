@@ -1583,7 +1583,7 @@ fn push_session_actions(
                 t,
                 move |st| {
                     if !is_archived {
-                        st.undo_archive_ids = vec![session_id];
+                        st.record_undo_archive(vec![session_id]);
                     }
                     st.dispatch(AppAction::UpdateSession {
                         id: session_id,
