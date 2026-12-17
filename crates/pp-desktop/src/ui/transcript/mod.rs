@@ -187,7 +187,7 @@ pub fn render_transcript_pane(
                     theme_key,
                 ),
             );
-            rune::memo(format!("{pane_key}-segments-memo"), segments_ver, || {
+            rune::memo(format!("{pane_key}-segments-col"), segments_ver, || {
                 render_transcript_segments_col(
                     s,
                     room,

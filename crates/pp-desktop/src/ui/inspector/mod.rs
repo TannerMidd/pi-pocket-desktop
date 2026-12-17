@@ -50,7 +50,7 @@ pub fn render_inspector(s: &DesktopState, k: &Kit) -> El {
         header_room_sig,
         theme_key,
     );
-    let header = rune::memo("inspector-header-memo", header_ver, || {
+    let header = rune::memo("inspector-header", header_ver, || {
         render_inspector_header(s, room, k, &t)
     });
     let body = match s.app.inspector {

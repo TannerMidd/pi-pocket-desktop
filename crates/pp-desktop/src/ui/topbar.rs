@@ -68,13 +68,13 @@ fn tab_status_dot(
 /// Returns an empty zero-height element when hidden or when no sessions exist.
 pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
     if !s.app.show_session_tabs || s.app.sessions.is_empty() {
-        return el().key("session-tabs-hidden");
+        return el();
     }
 
     let t = k.ext::<PocketTokens>();
     let ordered = s.app.ordered_sessions_for_shortcuts();
     if ordered.is_empty() {
-        return el().key("session-tabs-empty");
+        return el();
     }
 
     let mut strip = row()
@@ -989,7 +989,7 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
     let subagent_count = room.subagents.len();
 
     if lead_id.is_none() && total_kids == 0 {
-        return el().key("linked-sessions-hidden");
+        return el();
     }
 
     let t = k.ext::<PocketTokens>();

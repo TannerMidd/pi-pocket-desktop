@@ -110,7 +110,7 @@ pub(crate) fn render_activity_group(
     }
 
     let mut group_col = col()
-        .key(format!("{pane_key}-ag-{seg_idx}-{group_id}"))
+        .key(format!("{pane_key}-seg-grp-{group_id}"))
         .w_full()
         .min_w(0.0)
         .gap(metrics.block_gap)

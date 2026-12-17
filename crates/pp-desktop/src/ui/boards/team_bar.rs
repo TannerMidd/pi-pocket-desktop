@@ -218,7 +218,7 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     let held = room.subagents_held || room.linked_reports_held;
 
     if active_items.is_empty() && finished_items.is_empty() && !held {
-        return el().key("team-bar-hidden").h(0.0);
+        return el().h(0.0);
     }
 
     let t = k.ext::<PocketTokens>();

@@ -58,7 +58,7 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
         .radius(t.r_window)
         .border(1.0, t.window_border)
         .clip_rounded(t.r_window)
-        .child(memo("rail-memo", rail_ver, || rail::render_rail(s, &k)));
+        .child(memo("rail", rail_ver, || rail::render_rail(s, &k)));
 
     if !s.app.sidebar_folded {
         let sb_width = s.sidebar_pane.width().clamp(220.0, 480.0);
@@ -95,7 +95,7 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
                 .w(sb_width)
                 .h_full()
                 .min_h(0.0)
-                .child(memo("sidebar-memo", sidebar_ver, || {
+                .child(memo("sidebar-panel", sidebar_ver, || {
                     sidebar::render_sidebar(s, &k)
                 })),
         );
@@ -146,7 +146,7 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
             s.app.split_session,
             theme_key,
         );
-        main_pane = main_pane.child(memo("session-tabs-memo", tabs_ver, || {
+        main_pane = main_pane.child(memo("session-tabs", tabs_ver, || {
             topbar::render_session_tabs(s, &k)
         }));
     }
@@ -196,10 +196,10 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
         );
         let linked_ver = (s.app.sessions_rev, rid, theme_key);
         main_pane = main_pane
-            .child(memo("topbar-memo", topbar_ver, || {
+            .child(memo(format!("topbar-{rid}"), topbar_ver, || {
                 topbar::render_topbar(s, room, &k)
             }))
-            .child(memo("linked-bar-memo", linked_ver, || {
+            .child(memo(format!("linked-sessions-bar-{rid}"), linked_ver, || {
                 topbar::render_linked_sessions_bar(s, room, &k)
             }));
 
@@ -299,7 +299,7 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
 
         main_pane = main_pane
             .child(transcript_area)
-            .child(memo("team-bar-memo", team_bar_ver, || {
+            .child(memo(format!("team-bar-wrap-{rid}"), team_bar_ver, || {
                 boards::render_team_bar(s, room, &k)
             }))
             .child(composer::render_composer(s, room, &k));
@@ -338,7 +338,7 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
         ),
         (status_room_sig, theme_key),
     );
-    main_pane = main_pane.child(memo("status-line-memo", status_ver, || {
+    main_pane = main_pane.child(memo("status-line", status_ver, || {
         status_line::render_status_line(s, active_room_ref, &k)
     }));
 
@@ -390,7 +390,7 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
                     theme_key,
                 ),
             );
-            memo("inspector-memo", insp_ver, || {
+            memo("inspector-window", insp_ver, || {
                 inspector::render_inspector(s, &k)
             })
         } else {

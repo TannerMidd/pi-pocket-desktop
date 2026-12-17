@@ -82,7 +82,7 @@ pub(super) fn render_file_viewer(
         s.theme_memo_key(),
     );
 
-    rune::memo("file-viewer-memo", viewer_ver, || {
+    rune::memo("file-viewer-pane", viewer_ver, || {
         let display_path = if view.display.is_empty() {
             &view.path
         } else {
