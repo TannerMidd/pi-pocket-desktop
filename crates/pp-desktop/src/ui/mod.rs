@@ -1,3 +1,4 @@
+pub mod account;
 pub mod boards;
 pub mod composer;
 pub mod design;
