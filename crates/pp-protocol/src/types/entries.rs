@@ -183,6 +183,9 @@ pub enum ClientEntry {
         files: Option<Vec<Value>>,
         #[serde(default, deserialize_with = "de_opt_u64_lenient")]
         at: Option<u64>,
+        /// Set while a module presents this input as a folded line.
+        #[serde(default)]
+        presentation: Option<EntryPresentation>,
     },
     Assistant {
         id: u64,
@@ -242,6 +245,18 @@ pub enum ClientEntry {
         status: String,
         #[serde(default)]
         code: Option<i32>,
+        /// Who ran it (user id).
+        #[serde(default)]
+        by: Option<String>,
+        /// Who ran it (display name).
+        #[serde(default)]
+        name: Option<String>,
+        /// Pi sees the command and its output (`!`); `false` for `!!`.
+        #[serde(default)]
+        context: Option<bool>,
+        /// The task that ran it, for Stop while it runs.
+        #[serde(default, rename = "taskId")]
+        task_id: Option<u64>,
         /// The server sends the full output's length (a number) when the view clipped it; older servers a flag.
         #[serde(default, deserialize_with = "de_opt_flag_lenient")]
         truncated: Option<bool>,
@@ -254,6 +269,12 @@ pub enum ClientEntry {
         output: String,
         #[serde(default)]
         status: String,
+        #[serde(default)]
+        by: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default, rename = "taskId")]
+        task_id: Option<u64>,
         /// The server sends the full output's length (a number) when the view clipped it; older servers a flag.
         #[serde(default, deserialize_with = "de_opt_flag_lenient")]
         truncated: Option<bool>,

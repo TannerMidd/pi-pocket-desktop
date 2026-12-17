@@ -536,6 +536,16 @@ pub struct ViewPayload {
     pub surfaces: Option<HashMap<String, SurfaceView>>,
     #[serde(default)]
     pub surfaces_gone: Option<Vec<String>>,
+    // ── area: protocol ──
+    /// Who allowed or denied each tool call, by call id.
+    #[serde(default)]
+    pub decisions: Option<HashMap<String, ToolDecision>>,
+    /// The session each linked session's message is from, by its address (only sessions this person may open).
+    #[serde(default)]
+    pub linked_peers: Option<HashMap<String, ConversationId>>,
+    /// Artifacts deleted, by id, with when (milliseconds): an inline card shows them as removed.
+    #[serde(default)]
+    pub artifacts_ended: Option<HashMap<String, u64>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

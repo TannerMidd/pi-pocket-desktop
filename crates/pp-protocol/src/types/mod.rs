@@ -139,6 +139,18 @@ where
     Ok(de_opt_flag_lenient(deserializer)?.unwrap_or(false))
 }
 
+/// Deserializes a count that older servers sent as a flag: `true` is 1, `false` and `null` are 0.
+pub fn de_count_lenient<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(match Option::<Value>::deserialize(deserializer)? {
+        Some(Value::Number(n)) => n.as_u64().map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX)),
+        Some(Value::Bool(b)) => u32::from(b),
+        _ => 0,
+    })
+}
+
 /// Deserializes a field that the server sends only when it changes and clears with `null`: absent is
 /// `None` (keep the old value, with `#[serde(default)]`), `null` is `Some(None)`, a value is `Some(Some(v))`.
 pub fn de_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -202,75 +214,173 @@ pub fn decode_entries_tolerant(items: Vec<Value>) -> Vec<ClientEntry> {
 }
 
 /// Typed events emitted from the background SSE / HTTP client to the Rune UI thread.
+///
+/// Variants are grouped in lanes (`// lane: …`), as the registries of `pp-state` and `pp-desktop`.
 #[derive(Debug, Clone)]
 pub enum ServerEvent {
-    Connected { url: String },
-    Reconnecting { attempt: u32, reason: String },
-    Disconnected { reason: String },
-    Hello(Box<HelloPayload>),
+    // Lanes: a package appends new items only at the end of its own lane.
+    // ── lane: sessions.list ───────────────────────────────────────────────
+    //    sessions.list: add new items at the end of this lane.
+    // ── end of sessions.list lane header ──
     Sessions(Vec<SessionListItem>),
     Switched(SwitchedEvent),
-    View(Box<ViewPayload>),
-    Chat(ChatEvent),
-    Notes(NotesEvent),
-    Presence(PresenceEvent),
-    Peek(PeekSummary),
-    Users(Vec<PersonSummary>),
-    Models(Vec<ModelSummary>),
-    FolderFavorites(Vec<String>),
     Seen(HashMap<String, u64>),
-    Usage(Value),
-    Notice(NoticeEvent),
-    Missing(MissingEvent),
-    Notify(EmbedderNotifyEvent),
-    Closing,
-    // Responses to async on-demand fetches:
-    FilesLoaded { conversation_id: ConversationId, files: Vec<String> },
-    FileViewed { conversation_id: ConversationId, view: FileViewResponse },
-    ChangesLoaded { conversation_id: ConversationId, changes: ChangesResponse },
-    DiffLoaded { conversation_id: ConversationId, path: String, patch: String },
-    BranchesLoaded { conversation_id: ConversationId, branches: BranchesResponse },
+    Peek(PeekSummary),
+    SessionTagsLoaded(HashMap<ConversationId, Vec<String>>),
+    // ── lane: sessions.actions ────────────────────────────────────────────
+    //    sessions.actions: add new items at the end of this lane.
+    // ── end of sessions.actions lane header ──
+    WorktreePreviewLoaded { conversation_id: Option<ConversationId>, preview: WorktreePreview },
+    FolderFavorites(Vec<String>),
+    // ── lane: sessions.find ───────────────────────────────────────────────
+    //    sessions.find: add new items at the end of this lane.
+    // ── end of sessions.find lane header ──
+    HistoryLoaded { conversation_id: ConversationId, page: HistoryPageResponse },
+    // ── lane: conversation ────────────────────────────────────────────────
+    //    conversation: add new items at the end of this lane.
+    // ── end of conversation lane header ──
+    View(Box<ViewPayload>),
     PromptsLoaded { conversation_id: ConversationId, prompts: Vec<PromptTemplate> },
-    FsLoaded(FsBrowseResponse),
-    // Full Feature Parity events & async responses:
+    // ── lane: composer.send ───────────────────────────────────────────────
+    //    composer.send: add new items at the end of this lane.
+    // ── end of composer.send lane header ──
+    // ── lane: composer.queue ──────────────────────────────────────────────
+    //    composer.queue: add new items at the end of this lane.
+    // ── end of composer.queue lane header ──
+    // ── lane: composer.input ──────────────────────────────────────────────
+    //    composer.input: add new items at the end of this lane.
+    // ── end of composer.input lane header ──
+    // ── lane: composer.slash ──────────────────────────────────────────────
+    //    composer.slash: add new items at the end of this lane.
+    // ── end of composer.slash lane header ──
+    // ── lane: transcript.view ─────────────────────────────────────────────
+    //    transcript.view: add new items at the end of this lane.
+    // ── end of transcript.view lane header ──
+    // ── lane: transcript.tools ────────────────────────────────────────────
+    //    transcript.tools: add new items at the end of this lane.
+    // ── end of transcript.tools lane header ──
+    // ── lane: transcript.cards ────────────────────────────────────────────
+    //    transcript.cards: add new items at the end of this lane.
+    // ── end of transcript.cards lane header ──
+    AskSomeoneLoaded { conversation_id: ConversationId, questions: Vec<AskSomeoneQuestion> },
+    // ── lane: transcript.live ─────────────────────────────────────────────
+    //    transcript.live: add new items at the end of this lane.
+    // ── end of transcript.live lane header ──
+    // ── lane: settings.providers ──────────────────────────────────────────
+    //    settings.providers: add new items at the end of this lane.
+    // ── end of settings.providers lane header ──
     AuthEvent(AuthEventPayload),
-    ExtEvent(ExtSseEvent),
-    MemoryChanged,
-    PipUpdated(Option<PipStatus>),
-    PipView(Box<ViewPayload>),
-    SubagentsBoardLoaded(Vec<SubagentBoardEntry>),
-    BrowserStateLoaded { conversation_id: ConversationId, state: BrowserState },
-    BrowserConsoleLoaded { conversation_id: ConversationId, entries: Vec<BrowserConsoleEntry> },
-    BrowserServersLoaded { conversation_id: ConversationId, servers: Vec<BrowserServerItem> },
+    Models(Vec<ModelSummary>),
     ProvidersLoaded(Vec<ProviderRow>),
     CustomProvidersLoaded(Vec<CustomProviderRow>),
     ClassifierModelsLoaded(Vec<ClassifierModelOption>),
-    UsageSnapshotLoaded(UsageSnapshot),
-    SpendLoaded(SpendSummary),
     ModelAutoCompactUpdated(HashMap<String, u64>),
     SubagentModelsUpdated(Vec<String>),
+    // ── lane: settings.server ─────────────────────────────────────────────
+    //    settings.server: add new items at the end of this lane.
+    // ── end of settings.server lane header ──
+    UpdatesStatusLoaded(UpdatesStatus),
+    // ── lane: settings.usage ──────────────────────────────────────────────
+    //    settings.usage: add new items at the end of this lane.
+    // ── end of settings.usage lane header ──
+    Usage(Value),
+    UsageSnapshotLoaded(UsageSnapshot),
+    SpendLoaded(SpendSummary),
+    // ── lane: tools.memory_schedules ──────────────────────────────────────
+    //    tools.memory_schedules: add new items at the end of this lane.
+    // ── end of tools.memory_schedules lane header ──
+    MemoryChanged,
     MemoryLoaded { conversation_id: ConversationId, view: MemoryView },
+    // ── lane: tools.hooks_background ──────────────────────────────────────
+    //    tools.hooks_background: add new items at the end of this lane.
+    // ── end of tools.hooks_background lane header ──
     BackgroundLoaded { conversation_id: ConversationId, tasks: Vec<BackgroundTaskItem> },
     BackgroundOutputLoaded { conversation_id: ConversationId, task_id: u64, output: BackgroundOutputResponse },
     ArtifactsLoaded(Vec<ArtifactOverviewEntry>),
     HooksLoaded(HooksResponse),
-    RunningBoardLoaded(RunningBoard),
     PiSessionsLoaded(Vec<PiCliSessionItem>),
+    // ── lane: boards.running ──────────────────────────────────────────────
+    //    boards.running: add new items at the end of this lane.
+    // ── end of boards.running lane header ──
+    RunningBoardLoaded(RunningBoard),
+    // ── lane: boards.team ─────────────────────────────────────────────────
+    //    boards.team: add new items at the end of this lane.
+    // ── end of boards.team lane header ──
+    SubagentsBoardLoaded(Vec<SubagentBoardEntry>),
+    // ── lane: panels.changes ──────────────────────────────────────────────
+    //    panels.changes: add new items at the end of this lane.
+    // ── end of panels.changes lane header ──
+    ChangesLoaded { conversation_id: ConversationId, changes: ChangesResponse },
+    DiffLoaded { conversation_id: ConversationId, path: String, patch: String },
+    BranchesLoaded { conversation_id: ConversationId, branches: BranchesResponse },
+    // ── lane: panels.files_browser ────────────────────────────────────────
+    //    panels.files_browser: add new items at the end of this lane.
+    // ── end of panels.files_browser lane header ──
+    FilesLoaded { conversation_id: ConversationId, files: Vec<String> },
+    FileViewed { conversation_id: ConversationId, view: FileViewResponse },
+    FsLoaded(FsBrowseResponse),
+    BrowserStateLoaded { conversation_id: ConversationId, state: BrowserState },
+    BrowserConsoleLoaded { conversation_id: ConversationId, entries: Vec<BrowserConsoleEntry> },
+    BrowserServersLoaded { conversation_id: ConversationId, servers: Vec<BrowserServerItem> },
+    SharesLoaded { conversation_id: ConversationId, shares: SharesResponse },
+    // ── lane: people ──────────────────────────────────────────────────────
+    //    people: add new items at the end of this lane.
+    // ── end of people lane header ──
+    Chat(ChatEvent),
+    Notes(NotesEvent),
+    Presence(PresenceEvent),
+    Users(Vec<PersonSummary>),
+    InviteCreated(InviteResponse),
+    // ── lane: appearance ──────────────────────────────────────────────────
+    //    appearance: add new items at the end of this lane.
+    // ── end of appearance lane header ──
+    DesktopThemeLoaded(Option<DesktopTheme>),
+    /// `themes`: the server's theme list changed (a theme came, went, or changed its files).
+    Themes(Vec<ThemeInfo>),
+    // ── lane: extensions.ui ───────────────────────────────────────────────
+    //    extensions.ui: add new items at the end of this lane.
+    // ── end of extensions.ui lane header ──
+    ExtEvent(ExtSseEvent),
     ExtensionsLoaded(ExtensionsResponse),
     ExtensionSettingsLoaded { slug: String, schema: ExtensionSettingsSchema },
+    // ── lane: extensions.gallery ──────────────────────────────────────────
+    //    extensions.gallery: add new items at the end of this lane.
+    // ── end of extensions.gallery lane header ──
     GalleryIndexLoaded(GalleryIndexResponse),
     GalleryReachLoaded(HashMap<String, Value>),
     GalleryUpdatePreviewLoaded(GalleryUpdatePreview),
-    // 100% Web Parity async responses:
-    DesktopThemeLoaded(Option<DesktopTheme>),
-    SessionTagsLoaded(HashMap<ConversationId, Vec<String>>),
-    UpdatesStatusLoaded(UpdatesStatus),
-    SharesLoaded { conversation_id: ConversationId, shares: SharesResponse },
-    InviteCreated(InviteResponse),
-    HistoryLoaded { conversation_id: ConversationId, page: HistoryPageResponse },
-    WorktreePreviewLoaded { conversation_id: Option<ConversationId>, preview: WorktreePreview },
+    // ── lane: extensions.relay ────────────────────────────────────────────
+    //    extensions.relay: add new items at the end of this lane.
+    // ── end of extensions.relay lane header ──
+    // ── lane: extensions.sandbox ──────────────────────────────────────────
+    //    extensions.sandbox: add new items at the end of this lane.
+    // ── end of extensions.sandbox lane header ──
+    // ── lane: design ──────────────────────────────────────────────────────
+    //    design: add new items at the end of this lane.
+    // ── end of design lane header ──
+    // ── lane: agy ─────────────────────────────────────────────────────────
+    //    agy: add new items at the end of this lane.
+    // ── end of agy lane header ──
     AgyRunsLoaded { conversation_id: ConversationId, runs: Vec<AgyRunSummary> },
-    AskSomeoneLoaded { conversation_id: ConversationId, questions: Vec<AskSomeoneQuestion> },
+    // ── lane: pip_voice ───────────────────────────────────────────────────
+    //    pip_voice: add new items at the end of this lane.
+    // ── end of pip_voice lane header ──
+    PipUpdated(Option<PipStatus>),
+    PipView(Box<ViewPayload>),
+    // ── lane: notify ──────────────────────────────────────────────────────
+    //    notify: add new items at the end of this lane.
+    // ── end of notify lane header ──
+    Notify(EmbedderNotifyEvent),
+    Notice(NoticeEvent),
+    // ── lane: protocol ────────────────────────────────────────────────────
+    //    protocol: add new items at the end of this lane.
+    // ── end of protocol lane header ──
+    Connected { url: String },
+    Reconnecting { attempt: u32, reason: String },
+    Disconnected { reason: String },
+    Hello(Box<HelloPayload>),
+    Missing(MissingEvent),
+    Closing,
     ActionError(String),
 }
 
@@ -559,12 +669,20 @@ mod tests {
     fn branches_changed_is_a_count_on_the_wire() {
         let json = r#"{"head":{"branch":"main"},"local":[{"name":"main","current":true,"at":1700000000000,"subject":"Init","upstream":{"name":"origin/main","ahead":0,"behind":2,"gone":false}}],"remote":[{"name":"origin/feature","at":1700000000000,"subject":"WIP"}],"more":0,"changed":3}"#;
         let branches: BranchesResponse = serde_json::from_str(json).unwrap();
-        assert!(branches.changed);
+        assert_eq!(branches.changed, 3);
         assert_eq!(branches.local[0].name, "main");
+        assert_eq!(branches.local[0].upstream.as_ref().map(|u| u.behind), Some(2));
+        assert_eq!(branches.remote[0].name, "origin/feature");
+        assert_eq!(
+            branches.head.as_ref().and_then(|h| h.branch.as_deref()),
+            Some("main")
+        );
 
         let clean: BranchesResponse =
             serde_json::from_str(r#"{"local":[],"remote":[],"more":0,"changed":0}"#).unwrap();
-        assert!(!clean.changed);
+        assert_eq!(clean.changed, 0);
+        let old: BranchesResponse = serde_json::from_str(r#"{"local":[],"changed":true}"#).unwrap();
+        assert_eq!(old.changed, 1);
     }
 
     #[test]
@@ -650,6 +768,55 @@ mod tests {
             Some("Fira Code")
         );
         assert!(theme.extra.contains_key("extraField"));
+    }
+
+    #[test]
+    fn user_presentation_and_shell_fields() {
+        let entries: Vec<ClientEntry> = serde_json::from_str(
+            r#"[{"id":3,"kind":"user","text":"<deploy …>","images":0,"presentation":{"entryKind":"x.deploy.run","label":"Deploy","summary":"prod","clipped":9000,"prefixed":true}},
+                {"id":4,"kind":"shell","command":"make","by":"u1","name":"Ada","context":false,"output":"ok","status":"done","taskId":21}]"#,
+        )
+        .unwrap();
+        match &entries[0] {
+            ClientEntry::User { presentation: Some(p), .. } => {
+                assert_eq!((p.label.as_str(), p.clipped, p.prefixed), ("Deploy", Some(9000), true));
+            }
+            other => panic!("expected a presented user entry, got {other:?}"),
+        }
+        match &entries[1] {
+            ClientEntry::Shell { name, context, task_id, .. } => {
+                assert_eq!((name.as_deref(), *context, *task_id), (Some("Ada"), Some(false), Some(21)));
+            }
+            other => panic!("expected a shell entry, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn view_decisions_linked_peers_and_artifacts_ended() {
+        let view: ViewPayload = serde_json::from_str(
+            r#"{"conversation":{"id":1,"title":"T","cwd":"/w"},
+                "decisions":{"call_1":{"allow":true,"by":"Ada","userId":"u1","at":1700000000000},"call_2":{"allow":false,"by":"Lancet","userId":"","at":2,"ask":true}},
+                "linkedPeers":{"session-abc":7},
+                "artifactsEnded":{"dash":1700000000005},
+                "schedules":[{"id":"s1","version":"0","text":"t","next":1,"zone":"UTC","by":"u1","runs":0,"skipped":2,"skippedAt":3,"createdAt":4,"paused":5,"pausedBy":"u2","held":"The session is stopped"}]}"#,
+        )
+        .unwrap();
+        let decisions = view.decisions.as_ref().unwrap();
+        assert!(decisions["call_1"].allow && !decisions["call_2"].allow && decisions["call_2"].ask);
+        assert_eq!(view.linked_peers.as_ref().unwrap()["session-abc"], 7);
+        assert_eq!(view.artifacts_ended.as_ref().unwrap()["dash"], 1_700_000_000_005);
+        let schedule = &view.schedules.as_ref().unwrap()[0];
+        assert_eq!(schedule.skipped, Some(2));
+        assert_eq!(schedule.held.as_deref(), Some("The session is stopped"));
+        assert_eq!(schedule.paused_by.as_deref(), Some("u2"));
+    }
+
+    #[test]
+    fn themes_event_variant_carries_the_list() {
+        let themes: Vec<ThemeInfo> =
+            serde_json::from_str(r#"[{"id":"a","name":"A","builtIn":true,"usable":true}]"#).unwrap();
+        let event = ServerEvent::Themes(themes);
+        assert!(matches!(event, ServerEvent::Themes(ref list) if list[0].id == "a"));
     }
 
     #[test]

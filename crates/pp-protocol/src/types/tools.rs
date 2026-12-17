@@ -67,6 +67,22 @@ pub struct ScheduleItem {
     pub compact_before: Option<bool>,
     #[serde(default)]
     pub version: Option<String>,
+    // ── area: protocol ──
+    /// Who made it (user id).
+    #[serde(default)]
+    pub by: Option<String>,
+    #[serde(default)]
+    pub paused_by: Option<String>,
+    /// Why it does not run now (for example, its session was stopped).
+    #[serde(default)]
+    pub held: Option<String>,
+    /// Times it was skipped, and when the last was.
+    #[serde(default)]
+    pub skipped: Option<u32>,
+    #[serde(default, deserialize_with = "de_opt_u64_lenient")]
+    pub skipped_at: Option<u64>,
+    #[serde(default, deserialize_with = "de_opt_u64_lenient")]
+    pub created_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

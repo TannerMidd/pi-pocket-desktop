@@ -186,6 +186,7 @@ fn prefetch_visible_entry_images_caps_window_and_indices_and_skips_demo() {
                 from: None,
                 files: None,
                 at: None,
+                presentation: None,
             },
         );
         room.order.push(id);
@@ -199,6 +200,7 @@ fn prefetch_visible_entry_images_caps_window_and_indices_and_skips_demo() {
             from: None,
             files: None,
             at: None,
+            presentation: None,
         },
     );
     room.order.push(14);

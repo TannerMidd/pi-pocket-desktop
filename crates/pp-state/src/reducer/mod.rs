@@ -400,6 +400,9 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
         ServerEvent::DesktopThemeLoaded(theme) => {
             state.desktop_theme = theme;
         }
+        // The server's theme list (WP-03 type). The SSE parser does not emit it yet (WP-10); the state
+        // keeps no server themes yet (WP-29).
+        ServerEvent::Themes(_) => {}
         // ── lane: extensions.ui ───────────────────────────────────────────
         //    extensions.ui: add new items at the end of this lane.
         // ── end of extensions.ui lane header ──

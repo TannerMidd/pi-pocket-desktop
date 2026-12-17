@@ -36,6 +36,7 @@ pub(super) fn render_entry(
             from,
             files,
             at,
+            ..
         } => Some(render_user_entry(
             s,
             room,
@@ -108,6 +109,7 @@ pub(super) fn render_entry(
             status,
             code,
             truncated,
+            ..
         } => Some(render_shell_entry(
             *id,
             command,
@@ -125,6 +127,7 @@ pub(super) fn render_entry(
             output,
             status,
             truncated,
+            ..
         } => Some(render_shell_entry(
             *id,
             command,

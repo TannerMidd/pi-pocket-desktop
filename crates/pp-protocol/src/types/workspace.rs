@@ -83,6 +83,50 @@ pub struct LocalBranch {
     pub current: bool,
     #[serde(default)]
     pub subject: Option<String>,
+    // ── area: protocol ──
+    /// When its last commit was made (milliseconds); none for a branch with no commits.
+    #[serde(default, deserialize_with = "de_opt_u64_lenient")]
+    pub at: Option<u64>,
+    /// The remote branch it follows.
+    #[serde(default)]
+    pub upstream: Option<BranchUpstream>,
+    /// The folder of another worktree that has it checked out: git switches to it only there.
+    #[serde(default)]
+    pub worktree: Option<String>,
+}
+
+/// The remote branch a local branch follows: how far ahead and behind, or `gone` when it was deleted.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchUpstream {
+    pub name: String,
+    #[serde(default)]
+    pub ahead: u32,
+    #[serde(default)]
+    pub behind: u32,
+    #[serde(default)]
+    pub gone: bool,
+}
+
+/// A remote branch with no local branch of its name: switching to it (`track`) makes one that follows it.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBranch {
+    pub name: String,
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub at: u64,
+    #[serde(default)]
+    pub subject: String,
+}
+
+/// What a folder has checked out: a branch, or a commit with no branch.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchHead {
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub detached: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -90,9 +134,19 @@ pub struct LocalBranch {
 pub struct BranchesResponse {
     #[serde(default)]
     pub local: Vec<LocalBranch>,
-    /// Whether files have uncommitted changes. The server sends their count (`changed: number`).
-    #[serde(default, deserialize_with = "de_flag_lenient")]
-    pub changed: bool,
+    /// How many files have uncommitted changes (they go along to the branch switched to). Older servers
+    /// sent a flag (read as 0 or 1).
+    #[serde(default, deserialize_with = "de_count_lenient")]
+    pub changed: u32,
+    // ── area: protocol ──
+    #[serde(default)]
+    pub head: Option<BranchHead>,
+    /// Remote branches with no local branch of their name, newest first.
+    #[serde(default)]
+    pub remote: Vec<RemoteBranch>,
+    /// Branches left out of the lists, past the most each shows.
+    #[serde(default)]
+    pub more: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

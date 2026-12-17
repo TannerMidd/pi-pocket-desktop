@@ -1278,6 +1278,7 @@ impl DesktopState {
                             from: Some(self.app.user.name.clone()),
                             files: None,
                             at: Some(1_765_970_000_000),
+                            presentation: None,
                         },
                     );
                     room.order.push(next_id);

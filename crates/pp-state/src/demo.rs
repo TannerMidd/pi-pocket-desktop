@@ -113,6 +113,7 @@ fn build_primary_room() -> RoomState {
             from: Some("u-tanner".into()),
             files: None,
             at: Some(NOW_MS - 360_000),
+            presentation: None,
         },
     );
 
@@ -262,6 +263,7 @@ fn build_primary_room() -> RoomState {
             from: Some("u-tanner".into()),
             files: None,
             at: Some(NOW_MS - 35_000),
+            presentation: None,
         },
     );
 
@@ -569,19 +571,31 @@ fn build_primary_room() -> RoomState {
                     name: "feat/rune-renderer".into(),
                     current: true,
                     subject: Some("Refactor SSE delta applier & ActivityGroup folding".into()),
+                    at: None,
+                    upstream: None,
+                    worktree: None,
                 },
                 LocalBranch {
                     name: "main".into(),
                     current: false,
                     subject: Some("Initial workspace scaffold".into()),
+                    at: None,
+                    upstream: None,
+                    worktree: None,
                 },
                 LocalBranch {
                     name: "fix/worktree-cleanup".into(),
                     current: false,
                     subject: Some("Prune orphaned worktree refs on archive".into()),
+                    at: None,
+                    upstream: None,
+                    worktree: None,
                 },
             ],
-            changed: true,
+            changed: 2,
+            head: None,
+            remote: Vec::new(),
+            more: 0,
         }),
         prompts: vec![
             PromptTemplate {
@@ -613,6 +627,7 @@ fn build_secondary_room() -> RoomState {
             from: Some("u-elena".into()),
             files: None,
             at: Some(NOW_MS - 210_000),
+            presentation: None,
         },
     );
 
@@ -1306,6 +1321,7 @@ fn populate_ask_scene(state: &mut AppState) {
                 from: None,
                 files: None,
                 at: Some(NOW_MS - 18_000),
+                presentation: None,
             },
         );
         room.order.push(9);

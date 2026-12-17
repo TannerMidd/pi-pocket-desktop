@@ -898,6 +898,7 @@ mod tests {
                     from: None,
                     files: None,
                     at: Some(1_765_970_000_000),
+                    presentation: None,
                 },
             );
             sub_room.order.push(1);
@@ -933,6 +934,7 @@ mod tests {
                     from: None,
                     files: None,
                     at: Some(1_765_970_000_000),
+                    presentation: None,
                 },
             );
             normal_room.order.push(1);
