@@ -10,8 +10,8 @@ use pp_protocol::{
     DesignExportResponse, DesignSystemResponse, NoticeEvent, PocketClient, ServerEvent,
     UploadedAttachment, access_mode_label,
     discovery::{
-        discover_local_server, ensure_server_installed, locate_node_runtime,
-        spawn_server_from_source_with_access,
+        default_data_dir, discover_local_server, ensure_server_installed, locate_node_runtime,
+        read_launcher_access_mode, spawn_server_from_source_with_access,
     },
     is_valid_access_mode,
     sse::run_sse_loop,
@@ -386,6 +386,10 @@ pub enum BackendEvent {
     CleanupPlanLoaded(CleanupPlanResponse),
     CleanupJobLoaded(CleanupJobResponse),
     SwitchedToNewSession(ConversationId),
+    DetectedServerAccess {
+        mode: String,
+        url: Option<String>,
+    },
     AccessModeSwitched {
         mode: String,
         url: Option<String>,
@@ -664,9 +668,12 @@ pub fn spawn_backend_worker(
                     if cfg!(test) {
                         None
                     } else {
-                        LocalPrefs::load()
-                            .access_mode
-                            .filter(|m| is_valid_access_mode(m))
+                        let data_dir = cfg.data_dir.clone().unwrap_or_else(default_data_dir);
+                        read_launcher_access_mode(&data_dir).or_else(|| {
+                            LocalPrefs::load()
+                                .access_mode
+                                .filter(|m| is_valid_access_mode(m))
+                        })
                     }
                 })
                 .unwrap_or_else(|| "local".to_string());
@@ -859,8 +866,14 @@ pub fn spawn_backend_worker(
                     &last_desktop_theme_stamp,
                     &emit_server,
                 );
-            } else if let Some((url, token)) = probe_local_server(cfg.data_dir.as_deref()).await {
-                info!(url = %url, "Connected directly to running local Pi Pocket server");
+            } else if let Some((url, token, detected_access)) =
+                probe_local_server(cfg.data_dir.as_deref()).await
+            {
+                if let Some(mode) = detected_access {
+                    current_access_mode = mode.clone();
+                    emit(BackendEvent::DetectedServerAccess { mode, url: None });
+                }
+                info!(url = %url, access = %current_access_mode, "Connected directly to running local Pi Pocket server");
                 start_connection(
                     url,
                     token,
@@ -1006,9 +1019,16 @@ pub fn spawn_backend_worker(
                                 cancel_bootstrap(&mut access_switch_task);
                                 stop_browser_frames(&mut browser_frames_task);
                                 stop_agy_polling(&mut agy_poll_task);
-                                if let Some((url, token)) =
+                                if let Some((url, token, detected_access)) =
                                     probe_local_server(cfg.data_dir.as_deref()).await
                                 {
+                                    if let Some(mode) = detected_access {
+                                        current_access_mode = mode.clone();
+                                        emit(BackendEvent::DetectedServerAccess {
+                                            mode,
+                                            url: None,
+                                        });
+                                    }
                                     cancel_bootstrap(&mut bootstrap_task);
                                     start_connection(
                                         url,
@@ -1390,12 +1410,14 @@ async fn shutdown_managed_child(mut child: tokio::process::Child) {
     }
 }
 
-async fn probe_local_server(data_dir: Option<&Path>) -> Option<(String, String)> {
+async fn probe_local_server(
+    data_dir: Option<&Path>,
+) -> Option<(String, String, Option<String>)> {
     let found = discover_local_server(data_dir)?;
     let probe_client = PocketClient::new(&found.url, &found.token).ok()?;
     let probe = tokio::time::timeout(Duration::from_secs(2), probe_client.probe_info()).await;
     if matches!(probe, Ok(Ok(_))) {
-        Some((found.url, found.token))
+        Some((found.url, found.token, found.access_mode))
     } else {
         None
     }
@@ -1482,7 +1504,7 @@ async fn try_spawn_and_wait(
     for _ in 0..120 {
         tokio::time::sleep(Duration::from_millis(250)).await;
 
-        if let Some((url, token)) = probe_local_server(data_dir).await {
+        if let Some((url, token, _)) = probe_local_server(data_dir).await {
             info!(
                 url = %url,
                 source = source.label(),

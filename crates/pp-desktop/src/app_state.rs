@@ -1067,9 +1067,17 @@ impl DesktopState {
                     }
                     _ => None,
                 };
+                let prev_detected_access = if is_hello {
+                    self.app.server_meta.access.clone()
+                } else {
+                    None
+                };
                 let clear_surface_pending = matches!(sev, ServerEvent::View(_));
                 apply_server_event(&mut self.app, sev);
                 if is_hello {
+                    if self.app.server_meta.access.is_none() && prev_detected_access.is_some() {
+                        self.app.server_meta.access = prev_detected_access;
+                    }
                     self.agy_runs_requested.clear();
                     self.ask_someone_requested.clear();
                     if !self.access_switching
@@ -1302,6 +1310,19 @@ impl DesktopState {
             }
             BackendEvent::SwitchedToNewSession(new_id) => {
                 self.select_session(new_id);
+            }
+            BackendEvent::DetectedServerAccess { mode, url } => {
+                if pp_protocol::types::is_valid_access_mode(&mode) {
+                    if !self.access_switching {
+                        self.access_mode = mode.clone();
+                    }
+                    if self.app.server_meta.access.is_none() {
+                        self.app.server_meta.access = Some(pp_protocol::types::ServerAccessInfo {
+                            mode,
+                            url,
+                        });
+                    }
+                }
             }
             BackendEvent::AccessModeSwitched {
                 mode,

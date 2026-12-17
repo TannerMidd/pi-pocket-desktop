@@ -89,6 +89,14 @@ pub struct LocalDiscovery {
     pub token: String,
     pub pid: Option<u32>,
     pub alive: bool,
+    pub access_mode: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LauncherSettingsFile {
+    #[serde(default)]
+    access: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -160,8 +168,31 @@ pub fn read_running_server(data_dir: &Path) -> Option<LauncherRunning> {
     }
 }
 
+/// Reads `<data_dir>/launcher.json` (falling back to `<data_dir>/serve-mount.json`)
+/// to detect the Pi Pocket launcher's configured/active access mode (`local`, `lan`,
+/// `cloudflare`, `tailscale`, or `tailscale-serve`).
+pub fn read_launcher_access_mode(data_dir: &Path) -> Option<String> {
+    if let Ok(raw) = std::fs::read_to_string(data_dir.join("launcher.json"))
+        && let Ok(parsed) = serde_json::from_str::<LauncherSettingsFile>(&raw)
+        && let Some(raw_mode) = parsed.access.as_deref().map(str::trim)
+    {
+        let normalized = if raw_mode == "serve" {
+            "tailscale-serve"
+        } else {
+            raw_mode
+        };
+        if crate::types::is_valid_access_mode(normalized) {
+            return Some(normalized.to_string());
+        }
+    }
+    if data_dir.join("serve-mount.json").is_file() {
+        return Some("tailscale-serve".to_string());
+    }
+    None
+}
+
 /// Discovers a local Pi Pocket server using `launcher-running.json` (falling back to
-/// `http://127.0.0.1:8787`) and `config.json`'s `ownerToken`.
+/// `http://127.0.0.1:8787`), `launcher.json` access mode, and `config.json`'s `ownerToken`.
 /// Returns `None` if `config.json` / `ownerToken` cannot be read.
 pub fn discover_local_server(data_dir: Option<&Path>) -> Option<LocalDiscovery> {
     let owned_dir;
@@ -174,6 +205,7 @@ pub fn discover_local_server(data_dir: Option<&Path>) -> Option<LocalDiscovery> 
     };
 
     let token = read_owner_token(dir).ok()?;
+    let access_mode = read_launcher_access_mode(dir);
 
     if let Some(running) = read_running_server(dir) {
         let url = running
@@ -185,6 +217,7 @@ pub fn discover_local_server(data_dir: Option<&Path>) -> Option<LocalDiscovery> 
             token,
             pid: Some(running.pid),
             alive: true,
+            access_mode,
         });
     }
 
@@ -200,6 +233,7 @@ pub fn discover_local_server(data_dir: Option<&Path>) -> Option<LocalDiscovery> 
         token,
         pid: stale_pid,
         alive: false,
+        access_mode,
     })
 }
 
@@ -2117,5 +2151,33 @@ mod tests {
 
         let none = server_launch_extra_args(None, None, None);
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn read_launcher_access_mode_reads_launcher_json_and_serve_mount() {
+        let dir = std::env::temp_dir().join(format!("pp-launcher-access-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert_eq!(read_launcher_access_mode(&dir), None);
+
+        std::fs::write(dir.join("serve-mount.json"), r#"{"port":8787}"#).unwrap();
+        assert_eq!(
+            read_launcher_access_mode(&dir).as_deref(),
+            Some("tailscale-serve")
+        );
+
+        std::fs::write(dir.join("launcher.json"), r#"{"access":"serve"}"#).unwrap();
+        assert_eq!(
+            read_launcher_access_mode(&dir).as_deref(),
+            Some("tailscale-serve")
+        );
+
+        std::fs::write(dir.join("launcher.json"), r#"{"access":"cloudflare"}"#).unwrap();
+        assert_eq!(
+            read_launcher_access_mode(&dir).as_deref(),
+            Some("cloudflare")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
