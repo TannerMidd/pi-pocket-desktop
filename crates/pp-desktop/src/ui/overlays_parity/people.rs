@@ -1,0 +1,869 @@
+
+use pp_protocol::types::{
+    ACCESS_MODES, PersonSummary, access_mode_description,
+    access_mode_label,
+};
+use rune::{
+    Color, Cursor, El, ScrollSpec, SurfaceFit, Tx, col,
+    el, row, text,
+};
+use rune_kit::{Kit, ScrollBar};
+use serde_json::{Value, json};
+
+use crate::app_state::{DesktopState, Overlay};
+use crate::theme_kit::PocketTokens;
+use crate::ui::icons;
+use crate::worker::BackendCommand;
+
+use crate::ui::overlays::{
+    badge_pill, checkbox_box, push_modal,
+    secondary_button,
+};
+
+use super::widgets::{empty_state_box, parity_modal_header, parity_modal_header_with_actions, icon_primary_button, icon_secondary_button, icon_danger_button, pill_choice};
+use super::close_parity_overlay;
+
+// ===========================================================================
+// 6. Overlay::Invite & Overlay::People
+// ===========================================================================
+
+fn format_invite_code(code: &str) -> String {
+    let clean: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    if clean.len() == 10 {
+        format!("{} {}", &clean[..5], &clean[5..])
+    } else {
+        clean
+    }
+}
+
+pub(crate) fn render_access_mode_panel(
+    key_prefix: &str,
+    regenerate_invite_on_switch: bool,
+    s: &DesktopState,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let active_mode = s.effective_access_mode();
+    let switching = s.access_switching;
+    let is_local_only = active_mode == "local";
+
+    let status_pill = if switching {
+        badge_pill("Switching…", t.warn, t.warn_soft, k, t)
+    } else if is_local_only {
+        badge_pill(access_mode_label(active_mode), t.muted, t.well, k, t)
+    } else {
+        badge_pill(access_mode_label(active_mode), t.ok, t.ok_soft, k, t)
+    };
+
+    let mut mode_pills = row()
+        .key(format!("{key_prefix}-pills"))
+        .w_full()
+        .gap(6.0)
+        .flex_wrap()
+        .items_center();
+
+    for &(mode_id, short_label, _desc) in ACCESS_MODES {
+        let is_selected = active_mode == mode_id;
+        let id_owned = mode_id.to_string();
+        mode_pills = mode_pills.child(pill_choice(
+            &format!("{key_prefix}-mode-{mode_id}"),
+            short_label,
+            is_selected,
+            k,
+            t,
+            move |st: &mut DesktopState| {
+                if st.access_switching {
+                    return;
+                }
+                if st.effective_access_mode() == id_owned && st.access_switch_error.is_none() {
+                    return;
+                }
+                let regen = regenerate_invite_on_switch && st.app.active_invite.is_some();
+                st.request_access_mode_switch(id_owned.clone(), regen);
+            },
+        ));
+    }
+
+    let mut panel = col()
+        .key(format!("{key_prefix}-panel"))
+        .w_full()
+        .padding(12.0)
+        .gap(8.0)
+        .radius(t.r_card)
+        .fill(t.card)
+        .border(1.0, t.hair)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_center()
+                .justify_between()
+                .child(
+                    row()
+                        .gap(6.0)
+                        .items_center()
+                        .child(icons::svg(&icons::SMARTPHONE, 14.0, t.brand))
+                        .child(
+                            text("Phone & Remote Access")
+                                .font(k.ty.ui_medium)
+                                .color(t.text),
+                        ),
+                )
+                .child(status_pill),
+        )
+        .child(mode_pills)
+        .child(
+            text(access_mode_description(active_mode))
+                .font(k.ty.small)
+                .color(t.muted)
+                .wrap(),
+        );
+
+    if let Some(access_url) = s.effective_access_url() {
+        let url_copy = access_url.to_string();
+        panel = panel.child(
+            row()
+                .key(format!("{key_prefix}-url-row"))
+                .w_full()
+                .px(8.0)
+                .py(5.0)
+                .gap(8.0)
+                .items_center()
+                .radius(t.r_row)
+                .fill(t.well)
+                .border(1.0, t.hair)
+                .child(el().size(6.0, 6.0).radius(t.r_pill).fill(t.ok))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(text(access_url).font(k.ty.mono).color(t.text).truncate()),
+                )
+                .child(
+                    row()
+                        .key(format!("{key_prefix}-copy-url"))
+                        .px(7.0)
+                        .py(3.0)
+                        .gap(4.0)
+                        .items_center()
+                        .radius(t.r_control)
+                        .fill(t.card)
+                        .border(1.0, t.hair)
+                        .hover_fill(k.c.hover)
+                        .cursor(Cursor::Pointer)
+                        .hit()
+                        .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+                            tx.copy(url_copy.clone());
+                            st.app.push_notice("info", "Copied server access URL");
+                        })
+                        .child(icons::svg(&icons::COPY, 11.0, t.muted))
+                        .child(text("Copy").font(k.ty.small).color(t.text)),
+                ),
+        );
+    }
+
+    if let Some((err_msg, ext_cmd)) = s.access_switch_error.as_ref() {
+        let mut err_box = col()
+            .key(format!("{key_prefix}-error"))
+            .w_full()
+            .padding(9.0)
+            .gap(6.0)
+            .radius(t.r_row)
+            .fill(t.warn_soft)
+            .border(1.0, t.warn.alpha(0.45))
+            .child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .items_start()
+                    .child(icons::svg(&icons::ALERT, 13.5, t.warn))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .child(text(err_msg).font(k.ty.small).color(t.text).wrap()),
+                    ),
+            );
+
+        if let Some(cmd) = ext_cmd.as_ref() {
+            let cmd_copy = cmd.clone();
+            err_box = err_box.child(
+                row()
+                    .w_full()
+                    .px(8.0)
+                    .py(5.0)
+                    .gap(8.0)
+                    .items_center()
+                    .radius(t.r_row)
+                    .fill(t.well)
+                    .border(1.0, t.hair)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .child(text(cmd).font(k.ty.mono).color(t.text).truncate()),
+                    )
+                    .child(
+                        row()
+                            .key(format!("{key_prefix}-copy-cmd"))
+                            .px(8.0)
+                            .py(3.5)
+                            .gap(4.0)
+                            .items_center()
+                            .radius(t.r_control)
+                            .fill(t.card)
+                            .border(1.0, t.hair_strong)
+                            .hover_fill(k.c.hover)
+                            .cursor(Cursor::Pointer)
+                            .hit()
+                            .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+                                tx.copy(cmd_copy.clone());
+                                st.app.push_notice("info", "Copied CLI command");
+                            })
+                            .child(icons::svg(&icons::COPY, 11.5, t.muted))
+                            .child(text("Copy cmd").font(k.ty.small).color(t.text)),
+                    ),
+            );
+        }
+
+        panel = panel.child(err_box);
+    }
+
+    panel
+}
+
+pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketTokens) {
+    let header = parity_modal_header(
+        &icons::QR_CODE,
+        t.brand,
+        "Invite Someone or Pair Your Phone",
+        Some("Scan a QR code, share a one-time join code, or switch phone access mode."),
+        t,
+    );
+
+    let as_owner = s.invite_as_owner;
+    let role_is_viewer = s.invite_role.eq_ignore_ascii_case("viewer");
+    let scope_session = s.invite_scope_session;
+    let active_cid = s.app.active_session;
+    let minutes = s.invite_minutes;
+
+    let mut body = col().w_full().padding(16.0).gap(12.0);
+
+    // Phone / Remote Access mode switcher
+    body = body.child(render_access_mode_panel("invite-access", true, s, k, t));
+
+    // Owner checkbox + warning
+    body = body.child(
+        row()
+            .key("invite-owner-toggle")
+            .w_full()
+            .px(10.0)
+            .py(8.0)
+            .gap(10.0)
+            .items_center()
+            .radius(t.r_card)
+            .fill(if as_owner { t.err_soft } else { t.card })
+            .border(1.0, if as_owner { t.err.alpha(0.55) } else { t.hair })
+            .hover_fill(if as_owner { t.err_soft } else { k.c.hover })
+            .cursor(Cursor::Pointer)
+            .hit()
+            .on_press(|st: &mut DesktopState| {
+                st.invite_as_owner = !st.invite_as_owner;
+            })
+            .child(checkbox_box(as_owner, k, t))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(
+                        text("Sign in as me (owner)")
+                            .font(k.ty.ui_medium)
+                            .color(if as_owner { t.err } else { t.text }),
+                    )
+                    .child(
+                        text("Pair your own phone, tablet, or secondary desktop with full owner access.")
+                            .font(k.ty.small)
+                            .color(t.muted)
+                            .wrap(),
+                    ),
+            ),
+    );
+
+    if as_owner {
+        body = body.child(
+            col()
+                .w_full()
+                .min_w(0.0)
+                .padding(10.0)
+                .gap(4.0)
+                .radius(t.r_card)
+                .fill(t.err_soft)
+                .border(1.0, t.err.alpha(0.65))
+                .child(
+                    row()
+                        .gap(6.0)
+                        .items_center()
+                        .child(icons::svg(&icons::ALERT, 13.5, t.err))
+                        .child(
+                            text("OWNER ACCESS WARNING")
+                                .font(k.ty.small_medium)
+                                .color(t.err),
+                        ),
+                )
+                .child(
+                    text("Anyone who redeems this code receives full owner privileges: all sessions, approvals, settings, providers, and user management. Only use this for your own devices.")
+                        .font(k.ty.small)
+                        .color(t.text)
+                        .wrap(),
+                ),
+        );
+    } else {
+        // Role selector
+        let role_row = row()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(10.0)
+            .child(text("Role").font(k.ty.ui_medium).color(t.text))
+            .child(
+                row()
+                    .gap(6.0)
+                    .child(pill_choice("invite-role-steer", "Can steer", !role_is_viewer, k, t, |st| {
+                        st.invite_role = "guest".to_string();
+                    }))
+                    .child(pill_choice("invite-role-view", "View only", role_is_viewer, k, t, |st| {
+                        st.invite_role = "viewer".to_string();
+                    })),
+            );
+
+        // Scope selector
+        let scope_label = match active_cid {
+            Some(cid) => format!("Only this session (#{cid})"),
+            None => "Only this session (none active)".to_string(),
+        };
+        let scope_row = row()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(10.0)
+            .child(text("Scope").font(k.ty.ui_medium).color(t.text))
+            .child(
+                row()
+                    .gap(6.0)
+                    .child(pill_choice(
+                        "invite-scope-all",
+                        "Every session",
+                        !scope_session,
+                        k,
+                        t,
+                        |st| {
+                            st.invite_scope_session = false;
+                        },
+                    ))
+                    .child(pill_choice(
+                        "invite-scope-one",
+                        &scope_label,
+                        scope_session,
+                        k,
+                        t,
+                        move |st| {
+                            if active_cid.is_some() {
+                                st.invite_scope_session = true;
+                            } else {
+                                st.app.push_notice("info", "Open a session first to scope an invite");
+                            }
+                        },
+                    )),
+            );
+
+        body = body.child(role_row).child(scope_row);
+    }
+
+    // Duration selector
+    let durations: &[(&str, u32)] = &[("15m", 15), ("1h", 60), ("1d", 1440), ("1w", 10080)];
+    let mut dur_pills = row().gap(6.0);
+    for &(lbl, mins) in durations {
+        dur_pills = dur_pills.child(pill_choice(
+            &format!("invite-dur-{mins}"),
+            lbl,
+            minutes == mins,
+            k,
+            t,
+            move |st| {
+                st.invite_minutes = mins;
+            },
+        ));
+    }
+    body = body.child(
+        row()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(10.0)
+            .child(text("Duration").font(k.ty.ui_medium).color(t.text))
+            .child(dur_pills),
+    );
+
+    body = body.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .items_center()
+            .justify_between()
+            .child(icon_secondary_button(&icons::USERS, "Manage People", k, t, |st| {
+                st.open_overlay(Overlay::People);
+                st.send_command(BackendCommand::ListUsers);
+            }))
+            .child(icon_primary_button(&icons::QR_CODE, "Generate invite & QR", k, t, |st| {
+                st.create_current_invite();
+            })),
+    );
+
+    // Active invite display with crisp native QR code
+    if let Some(inv) = s.app.active_invite.as_ref() {
+        let code_formatted = format_invite_code(&inv.code);
+        let code_copy = inv.code.clone();
+        let url_copy = inv.url.clone();
+        let code_cancel = inv.code.clone();
+        let qr_pixels = s
+            .invite_qr_pixels
+            .as_ref()
+            .filter(|(c, _)| c == &inv.code)
+            .map(|(_, px)| px.clone())
+            .or_else(|| inv.svg.as_deref().and_then(crate::qr::qr_svg_to_pixels));
+
+        let mut detail_col = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(8.0)
+            .child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .items_center()
+                    .justify_between()
+                    .child(text("ACTIVE INVITE CODE").font(k.ty.small_medium).color(t.brand))
+                    .child(badge_pill(
+                        &format!("{} · {}m", inv.grant.role, inv.minutes),
+                        t.text,
+                        t.well,
+                        k,
+                        t,
+                    )),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .padding(10.0)
+                    .gap(8.0)
+                    .items_center()
+                    .justify_between()
+                    .radius(t.r_row)
+                    .fill(t.well)
+                    .border(1.0, t.hair)
+                    .child(
+                        text(code_formatted)
+                            .font(rune::TextStyle {
+                                size: 22.0,
+                                ..k.ty.mono
+                            })
+                            .color(t.text),
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .flex_wrap()
+                    .items_center()
+                    .child(
+                        row()
+                            .key("invite-copy-code")
+                            .px(10.0)
+                            .py(5.5)
+                            .gap(5.0)
+                            .items_center()
+                            .radius(t.r_control)
+                            .fill(t.brand)
+                            .hover_fill(t.brand.alpha(0.88))
+                            .cursor(Cursor::Pointer)
+                            .hit()
+                            .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+                                tx.copy(code_copy.clone());
+                                st.app.push_notice("info", "Copied invite code");
+                            })
+                            .child(icons::svg(&icons::COPY, 12.5, t.brand_ink))
+                            .child(text("Copy code").font(k.ty.small_medium).color(t.brand_ink)),
+                    )
+                    .child(
+                        row()
+                            .key("invite-copy-url")
+                            .px(10.0)
+                            .py(5.5)
+                            .gap(5.0)
+                            .items_center()
+                            .radius(t.r_control)
+                            .fill(t.well)
+                            .border(1.0, t.hair_strong)
+                            .hover_fill(k.c.hover)
+                            .cursor(Cursor::Pointer)
+                            .hit()
+                            .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+                                tx.copy(url_copy.clone());
+                                st.app.push_notice("info", "Copied invite link");
+                            })
+                            .child(icons::svg(&icons::COPY, 12.5, t.muted))
+                            .child(text("Copy link").font(k.ty.small_medium).color(t.text)),
+                    ),
+            )
+            .child(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .px(8.0)
+                    .py(6.0)
+                    .radius(t.r_row)
+                    .fill(t.well)
+                    .border(1.0, t.hair)
+                    .child(text(&inv.url).font(k.ty.mono).color(t.body).wrap()),
+            );
+
+        if qr_pixels.is_some() {
+            detail_col = detail_col.child(
+                text("Scan the QR code with your phone camera to sign in instantly.")
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .wrap(),
+            );
+        }
+
+        let mut top_section = row().w_full().gap(14.0).items_start();
+        if let Some(px) = qr_pixels {
+            top_section = top_section.child(
+                col()
+                    .key("invite-qr-card")
+                    .padding(10.0)
+                    .radius(10.0)
+                    .fill(Color::srgb_u8(255, 255, 255))
+                    .border(1.0, t.hair_strong)
+                    .center()
+                    .child(
+                        el().key("invite-qr-image")
+                            .size(196.0, 196.0)
+                            .pixels_fit(&px, SurfaceFit::Fit),
+                    ),
+            );
+        }
+        top_section = top_section.child(detail_col);
+
+        let mut inv_card = col()
+            .key("active-invite-card")
+            .w_full()
+            .padding(14.0)
+            .gap(12.0)
+            .radius(t.r_card)
+            .fill(t.card)
+            .border(1.0, t.brand.alpha(0.45))
+            .child(top_section);
+
+        if inv.local {
+            inv_card = inv_card.child(
+                col()
+                    .key("invite-local-warning")
+                    .w_full()
+                    .padding(10.0)
+                    .gap(8.0)
+                    .radius(t.r_row)
+                    .fill(t.warn_soft)
+                    .border(1.0, t.warn.alpha(0.5))
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(6.0)
+                            .items_start()
+                            .child(icons::svg(&icons::ALERT, 14.0, t.warn))
+                            .child(
+                                col()
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .child(
+                                        text("Local-only mode (127.0.0.1) — phones can't reach this link yet. Switch access to LAN, Cloudflare Tunnel, or Tailscale above to connect from your phone.")
+                                            .font(k.ty.small)
+                                            .color(t.text)
+                                            .wrap(),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(8.0)
+                            .flex_wrap()
+                            .items_center()
+                            .child(icon_secondary_button(
+                                &icons::GLOBE,
+                                "Switch to LAN",
+                                k,
+                                t,
+                                |st| {
+                                    st.request_access_mode_switch("lan", true);
+                                },
+                            ))
+                            .child(icon_primary_button(
+                                &icons::GLOBE,
+                                "Switch to Cloudflare",
+                                k,
+                                t,
+                                |st| {
+                                    st.request_access_mode_switch("cloudflare", true);
+                                },
+                            )),
+                    ),
+            );
+        }
+
+        if !inv.alternatives.is_empty() {
+            let mut alts = col()
+                .w_full()
+                .gap(4.0)
+                .child(text("LAN ALTERNATIVES").font(k.ty.small_medium).color(t.faint));
+            for (idx, alt) in inv.alternatives.iter().enumerate() {
+                let alt_copy = alt.clone();
+                alts = alts.child(
+                    row()
+                        .key(format!("invite-alt-{idx}"))
+                        .w_full()
+                        .gap(8.0)
+                        .items_center()
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .child(text(alt).font(k.ty.mono).color(t.muted).truncate()),
+                        )
+                        .child(
+                            row()
+                                .key(format!("invite-alt-copy-{idx}"))
+                                .px(8.0)
+                                .py(3.5)
+                                .gap(4.0)
+                                .items_center()
+                                .radius(t.r_control)
+                                .fill(t.well)
+                                .border(1.0, t.hair)
+                                .hover_fill(k.c.hover)
+                                .cursor(Cursor::Pointer)
+                                .hit()
+                                .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+                                    tx.copy(alt_copy.clone());
+                                    st.app.push_notice("info", "Copied LAN invite link");
+                                })
+                                .child(icons::svg(&icons::COPY, 11.5, t.muted))
+                                .child(text("Copy").font(k.ty.small).color(t.text)),
+                        ),
+                );
+            }
+            inv_card = inv_card.child(alts);
+        }
+
+        inv_card = inv_card.child(
+            row()
+                .w_full()
+                .justify_end()
+                .child(icon_danger_button(&icons::TRASH, "Cancel invite", k, t, move |st| {
+                    st.app.active_invite = None;
+                    st.invite_qr_pixels = None;
+                    st.send_command(BackendCommand::CancelInvite {
+                        code: code_cancel.clone(),
+                    });
+                })),
+        );
+
+        body = body.child(inv_card);
+    }
+
+    let card = col().w_full().child(header).child(
+        col()
+            .key("invite-scroll")
+            .w_full()
+            .h(540.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(body)
+            .scroll_bar(k),
+    );
+
+    push_modal(
+        overlays,
+        "invite-modal",
+        680.0,
+        680.0,
+        false,
+        t,
+        card,
+        close_parity_overlay,
+    );
+}
+
+pub(super) fn push_people(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketTokens) {
+    let online_count = s.app.users.iter().filter(|u| u.online).count();
+    let header = parity_modal_header_with_actions(
+        &icons::USERS,
+        t.brand,
+        "People & Access",
+        Some(&format!("{} people · {online_count} online", s.app.users.len())),
+        vec![
+            icon_secondary_button(&icons::RELOAD, "Refresh", k, t, |st| {
+                st.send_command(BackendCommand::ListUsers);
+            }),
+            icon_primary_button(&icons::PLUS, "Create Invite", k, t, |st| {
+                st.open_overlay(Overlay::Invite);
+            }),
+        ],
+        t,
+    );
+
+    let mut sorted: Vec<&PersonSummary> = s.app.users.iter().collect();
+    sorted.sort_by(|a, b| {
+        b.online
+            .cmp(&a.online)
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+
+    let is_owner = s.app.user.role.eq_ignore_ascii_case("owner") || s.app.user.role.is_empty();
+    let mut list_inner = col().w_full().padding(14.0).gap(8.0);
+
+    if sorted.is_empty() {
+        list_inner = list_inner.child(empty_state_box(
+            "No collaborators yet",
+            "Create an invite link to bring someone else into Pi Pocket.",
+            k,
+            t,
+        ));
+    } else {
+        for person in sorted {
+            let is_self = person.id == s.app.user.id;
+            let person_is_owner = person.role.eq_ignore_ascii_case("owner");
+            let person_is_viewer = person.role.eq_ignore_ascii_case("viewer");
+            let scope_text = match person.sessions.as_ref() {
+                None => "All sessions".to_string(),
+                Some(list) => format!("{} session(s)", list.len()),
+            };
+            let (role_fg, role_bg) = if person_is_owner {
+                (t.brand, t.brand_soft)
+            } else if person_is_viewer {
+                (t.muted, t.well)
+            } else {
+                (t.ok, t.ok_soft)
+            };
+
+            let mut card_row = col()
+                .key(format!("person-row-{}", person.id))
+                .w_full()
+                .padding(11.0)
+                .gap(8.0)
+                .radius(t.r_card)
+                .fill(t.card)
+                .border(1.0, t.hair)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .items_center()
+                        .child(
+                            el().size(8.0, 8.0)
+                                .radius(t.r_pill)
+                                .fill(if person.online { t.ok } else { t.faint }),
+                        )
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(1.0)
+                                .child(
+                                    text(if is_self {
+                                        format!("{} (you)", person.name)
+                                    } else {
+                                        person.name.clone()
+                                    })
+                                    .font(k.ty.ui_medium)
+                                    .color(t.text)
+                                    .truncate(),
+                                )
+                                .child(text(scope_text).font(k.ty.small).color(t.muted)),
+                        )
+                        .child(badge_pill(&person.role, role_fg, role_bg, k, t)),
+                );
+
+            if is_owner && !is_self && !person_is_owner {
+                let uid_role = person.id.clone();
+                let next_role = if person_is_viewer { "guest" } else { "viewer" };
+                let role_btn_label = if person_is_viewer {
+                    "Allow steering"
+                } else {
+                    "Make view only"
+                };
+
+                let mut actions = row().w_full().gap(6.0).flex_wrap().items_center().child(
+                    secondary_button(role_btn_label, k, t, move |st| {
+                        st.send_command(BackendCommand::UpdateUser {
+                            user_id: uid_role.clone(),
+                            patch: json!({ "role": next_role }),
+                        });
+                    }),
+                );
+
+                if person.sessions.is_some() {
+                    let uid_all = person.id.clone();
+                    actions = actions.child(secondary_button("Allow all sessions", k, t, move |st| {
+                        st.send_command(BackendCommand::UpdateUser {
+                            user_id: uid_all.clone(),
+                            patch: json!({ "sessions": Value::Null }),
+                        });
+                    }));
+                }
+
+                let uid_rm = person.id.clone();
+                actions = actions.child(el().grow(1.0)).child(icon_danger_button(
+                    &icons::TRASH,
+                    "Remove",
+                    k,
+                    t,
+                    move |st| {
+                        st.send_command(BackendCommand::RemoveUser {
+                            user_id: uid_rm.clone(),
+                        });
+                    },
+                ));
+
+                card_row = card_row.child(actions);
+            }
+
+            list_inner = list_inner.child(card_row);
+        }
+    }
+
+    let card = col().w_full().child(header).child(
+        col()
+            .key("people-scroll")
+            .w_full()
+            .h(420.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(list_inner)
+            .scroll_bar(k),
+    );
+
+    push_modal(
+        overlays,
+        "people-modal",
+        600.0,
+        560.0,
+        false,
+        t,
+        card,
+        close_parity_overlay,
+    );
+}
+
