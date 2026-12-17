@@ -171,6 +171,8 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
         let topbar_ver = (
             (
                 rid,
+                room.header.kind.as_str(),
+                room.header.parent.as_ref().map(|p| p.id),
                 room.header.title.as_str(),
                 room.live.busy,
                 room.approvals.len(),

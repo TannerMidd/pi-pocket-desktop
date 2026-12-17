@@ -426,29 +426,37 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         if let Some((pid, ptitle)) = parent_info {
             sub_line = sub_line.child(
                 row()
-                    .key(format!("topbar-back-parent-{pid}"))
-                    .h(21.0)
-                    .px(7.0)
-                    .gap(4.5)
+                    .key(format!("topbar-subagent-parent-{pid}"))
+                    .h(20.0)
+                    .px(5.0)
                     .items_center()
-                    .radius(t.r_pill)
-                    .fill(t.brand_soft)
-                    .border(1.0, t.brand.alpha(0.42))
-                    .hover_fill(t.brand.alpha(0.24))
+                    .radius(t.r_row)
+                    .fill(Color::TRANSPARENT)
+                    .hover_fill(t.card_raised)
                     .cursor(Cursor::Pointer)
-                    .help(format!("Return to parent session: {ptitle}"))
+                    .hit()
+                    .help(format!("Back to {ptitle}"))
                     .on_press(move |s: &mut DesktopState| {
                         s.switch_to_session(pid);
                     })
-                    .child(icons::svg(&icons::ARROW_LEFT, 13.0, t.brand))
                     .child(
-                        text(format!("Back to {ptitle}"))
-                            .font(TextStyle::new(11.0, 580.0).lh(14.0))
-                            .color(t.brand)
+                        text(format!("subagent of {ptitle}"))
+                            .font(TextStyle::new(11.5, 450.0).lh(15.0))
+                            .color(t.muted)
                             .truncate()
                             .shrink()
                             .min_w(0.0),
                     ),
+            );
+        } else {
+            sub_line = sub_line.child(
+                text("subagent of ?")
+                    .key(format!("topbar-subagent-parent-unknown-{room_id}"))
+                    .font(TextStyle::new(11.5, 450.0).lh(15.0))
+                    .color(t.muted)
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0),
             );
         }
 
@@ -968,9 +976,7 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
     let room_id = room.header.id;
     let family = FamilyIndex::build(&s.app.sessions);
 
-    let lead_id = family
-        .parent_of(room_id)
-        .or_else(|| room.header.parent.as_ref().map(|p| p.id));
+    let lead_id = family.parent_of(room_id);
     let children = family.children_of(room_id);
     let total_kids = family
         .nodes
@@ -1002,13 +1008,6 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
         let lead_sess = s.app.session_by_id(pid);
         let lead_title = lead_sess
             .map(|x| x.display_title().to_string())
-            .or_else(|| {
-                room.header
-                    .parent
-                    .as_ref()
-                    .filter(|p| p.id == pid && !p.title.trim().is_empty())
-                    .map(|p| p.title.clone())
-            })
             .unwrap_or_else(|| format!("Session #{pid}"));
 
         let seen = s.app.seen_at.get(&pid).copied().unwrap_or(0);
