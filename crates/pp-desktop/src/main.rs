@@ -1077,4 +1077,349 @@ mod tests {
             rt.duplicate_keys()
         );
     }
+
+    #[test]
+    fn floating_notice_overlay_preserves_transcript_rect_wraps_and_auto_expires() {
+        let mut cfg = test_cfg();
+        cfg.demo_scene = Some("chat".into());
+        let mut rt = build_app(cfg).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        let transcript_rect_before = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("single-transcript-col"))
+            .expect("single-transcript-col must exist")
+            .rect;
+
+        // Push a long error notice (9.0s TTL) and verify layout does NOT shift and text wraps within 520pt.
+        let long_err = "Failed to save session configuration because the remote endpoint rejected the request payload with a very long diagnostic explanation that must wrap cleanly inside the floating toast card.";
+        let mut err_id = 0u64;
+        rt.update(|s, _tx| {
+            s.app.push_notice("error", long_err);
+            err_id = s.app.notices[0].id;
+        });
+        rt.frame(0.016);
+
+        let els = rt.elements();
+        let transcript_rect_after = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some("single-transcript-col"))
+            .expect("single-transcript-col must still exist")
+            .rect;
+        assert_eq!(
+            transcript_rect_before, transcript_rect_after,
+            "floating notice overlay must not shift or shrink the transcript viewport"
+        );
+
+        let toast_key = format!("notice-{err_id}");
+        let toast_rect = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some(toast_key.as_str()))
+            .expect("floating toast card must render")
+            .rect;
+        assert!(
+            toast_rect[2] <= 520.5,
+            "floating toast width ({}) must be capped at 520 pt",
+            toast_rect[2]
+        );
+        let toast_center_x = toast_rect[0] + toast_rect[2] * 0.5;
+        assert!(
+            (toast_center_x - 720.0).abs() <= 2.0,
+            "floating toast must be centered horizontally (center_x={toast_center_x})"
+        );
+
+        let text_key = format!("notice-text-{err_id}");
+        let text_rect = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some(text_key.as_str()))
+            .expect("notice text must render")
+            .rect;
+        assert!(
+            text_rect[0] + text_rect[2] <= toast_rect[0] + toast_rect[2] + 1.0,
+            "wrapped notice text ({text_rect:?}) must fit inside toast ({toast_rect:?})"
+        );
+        assert!(
+            text_rect[3] > 24.0,
+            "long notice text must wrap across multiple lines (h={})",
+            text_rect[3]
+        );
+
+        // Error notice must remain visible after 5.0s and expire after 9.1s total.
+        rt.frame_after_gap(5.0);
+        assert_eq!(rt.state.app.notices.len(), 1);
+        rt.frame_after_gap(4.1);
+        assert!(
+            rt.state.app.notices.is_empty(),
+            "error notice must auto-expire after 9s"
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("notices-overlay")),
+            "notices overlay must disappear after expiration"
+        );
+
+        // Info notice (4.5s TTL) pauses while hovered and resumes with >= 1.0s floor.
+        let mut info_id = 0u64;
+        rt.update(|s, _tx| {
+            s.app.push_notice("info", "Copied reply");
+            info_id = s.app.notices[0].id;
+        });
+        rt.frame(0.016);
+        assert_eq!(rt.state.app.notices.len(), 1);
+
+        // Advance 4.0s (0.5s left), hover, and hold for 16.0s.
+        rt.frame_after_gap(4.0);
+        rt.update(|s, tx| {
+            s.set_notice_hovered(info_id, true, tx);
+        });
+        rt.frame_after_gap(16.0);
+        assert_eq!(
+            rt.state.app.notices.len(),
+            1,
+            "hovered notice must stay paused indefinitely"
+        );
+
+        // Unhover -> clamped to at least 1.0s remaining.
+        rt.update(|s, tx| {
+            s.set_notice_hovered(info_id, false, tx);
+        });
+        rt.frame_after_gap(0.5);
+        assert_eq!(
+            rt.state.app.notices.len(),
+            1,
+            "unhovered notice must remain visible for at least 1.0s"
+        );
+        rt.frame_after_gap(0.6);
+        assert!(
+            rt.state.app.notices.is_empty(),
+            "unhovered notice must expire after its resumed remaining time"
+        );
+
+        // Close button dismisses a notice immediately.
+        let mut dismiss_id = 0u64;
+        rt.update(|s, _tx| {
+            s.app.push_notice("warning", "Click close to dismiss");
+            dismiss_id = s.app.notices[0].id;
+        });
+        rt.frame(0.016);
+        let dismiss_key = format!("notice-dismiss-{dismiss_id}");
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some(dismiss_key.as_str())),
+            "close button must render"
+        );
+        rt.click(&dismiss_key);
+        rt.frame(0.016);
+        assert!(
+            rt.state.app.notices.is_empty(),
+            "clicking close button must dismiss notice immediately"
+        );
+    }
+
+    #[test]
+    fn subagent_topbar_shows_subagent_of_and_no_lead_row_while_linked_keeps_lead() {
+        use pp_protocol::types::{LinkRef, ParentRef, SessionListItem};
+        use pp_state::RoomState;
+
+        let mut cfg = test_cfg();
+        cfg.demo_scene = Some("chat".into());
+        let mut rt = build_app(cfg).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        // Parent session 100 and linked child session 200 are in the session catalogue;
+        // subagent 500 is NOT in the catalogue.
+        rt.update(|s, _tx| {
+            s.app.sessions.push(SessionListItem {
+                id: 100,
+                title: Some("Pi Pocket (Bot Boogaloo)".into()),
+                ..Default::default()
+            });
+            s.app.sessions.push(SessionListItem {
+                id: 200,
+                title: Some("Linked branch session".into()),
+                linked_from: Some(LinkRef { id: 100 }),
+                ..Default::default()
+            });
+            s.app.sessions_rev = s.app.sessions_rev.wrapping_add(1);
+
+            let mut sub_room = RoomState::default();
+            sub_room.header.id = 500;
+            sub_room.header.kind = "subagent".into();
+            sub_room.header.title = "desktop-app-review".into();
+            sub_room.header.parent = Some(ParentRef {
+                id: 100,
+                title: "Pi Pocket (Bot Boogaloo)".into(),
+            });
+            s.app.rooms.insert(500, sub_room);
+            s.app.active_session = Some(500);
+        });
+        rt.frame(0.016);
+
+        let els = rt.elements();
+        assert!(
+            els.iter()
+                .any(|e| e.key.as_deref() == Some("topbar-subagent-parent-100")),
+            "subagent topbar must render parent link"
+        );
+        assert!(
+            els.iter().any(|e| {
+                e.text
+                    .as_deref()
+                    .is_some_and(|t| t == "subagent of Pi Pocket (Bot Boogaloo)")
+            }),
+            "subagent topbar must display `subagent of <parent>`"
+        );
+        assert!(
+            !els.iter()
+                .any(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Back to "))),
+            "subagent topbar must not display `Back to ...` pill text"
+        );
+        assert!(
+            !els.iter()
+                .any(|e| e.key.as_deref() == Some("linked-lead-btn-100")),
+            "subagent session must not render the Lead button"
+        );
+        assert!(
+            !els.iter().any(|e| e.text.as_deref() == Some("Lead")),
+            "subagent session must not render a Lead row"
+        );
+
+        // Linked/forked session 200 MUST still show its Lead row.
+        rt.update(|s, _tx| {
+            let mut linked_room = RoomState::default();
+            linked_room.header.id = 200;
+            linked_room.header.kind = "session".into();
+            linked_room.header.title = "Linked branch session".into();
+            s.app.rooms.insert(200, linked_room);
+            s.app.active_session = Some(200);
+        });
+        rt.frame(0.016);
+
+        let linked_els = rt.elements();
+        assert!(
+            linked_els
+                .iter()
+                .any(|e| e.key.as_deref() == Some("linked-lead-btn-100")),
+            "linked session must still render the Lead button"
+        );
+        assert!(
+            linked_els.iter().any(|e| e.text.as_deref() == Some("Lead")),
+            "linked session must still render the Lead label"
+        );
+    }
+
+    #[test]
+    fn subagent_user_messages_render_main_agent_author_label() {
+        use pp_protocol::types::{ClientEntry, ParentRef};
+        use pp_state::{RoomState, ThemeLook};
+
+        let mut cfg = test_cfg();
+        cfg.demo_scene = Some("chat".into());
+        let mut rt = build_app(cfg).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        rt.update(|s, _tx| {
+            // Clear local user name to also verify author label shows even when user.name is empty.
+            s.app.user.name.clear();
+            s.app.user.id.clear();
+
+            let mut sub_room = RoomState::default();
+            sub_room.header.id = 501;
+            sub_room.header.kind = "subagent".into();
+            sub_room.header.title = "worker-brief".into();
+            sub_room.header.parent = Some(ParentRef {
+                id: 100,
+                title: "Parent".into(),
+            });
+            sub_room.entries.insert(
+                1,
+                ClientEntry::User {
+                    id: 1,
+                    text: "Please review the repository and report findings.".into(),
+                    images: 0,
+                    from: None,
+                    files: None,
+                    at: Some(1_765_970_000_000),
+                },
+            );
+            sub_room.order.push(1);
+            s.app.rooms.insert(501, sub_room);
+            s.app.active_session = Some(501);
+        });
+
+        for look in [ThemeLook::Pocket, ThemeLook::Lantern] {
+            rt.update(|s, _tx| {
+                s.app.look = look;
+            });
+            rt.frame(0.016);
+            let els = rt.elements();
+            assert!(
+                els.iter()
+                    .any(|e| e.text.as_deref() == Some("Main agent")),
+                "subagent user message with no `from` must render `Main agent` label in {look:?} look"
+            );
+        }
+
+        // Ordinary session user message with no `from` must NOT show `Main agent`.
+        rt.update(|s, _tx| {
+            let mut normal_room = RoomState::default();
+            normal_room.header.id = 502;
+            normal_room.header.kind = "session".into();
+            normal_room.header.title = "Ordinary".into();
+            normal_room.entries.insert(
+                1,
+                ClientEntry::User {
+                    id: 1,
+                    text: "Hello Pi".into(),
+                    images: 0,
+                    from: None,
+                    files: None,
+                    at: Some(1_765_970_000_000),
+                },
+            );
+            normal_room.order.push(1);
+            s.app.rooms.insert(502, normal_room);
+            s.app.active_session = Some(502);
+            s.app.look = ThemeLook::Pocket;
+        });
+        rt.frame(0.016);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Main agent")),
+            "ordinary session user message must not show `Main agent`"
+        );
+    }
+
+    #[test]
+    fn browser_off_error_renders_inline_in_browser_inspector_with_no_notice() {
+        let mut cfg = test_cfg();
+        cfg.demo_scene = Some("chat".into());
+        let mut rt = build_app(cfg).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        rt.update(|s, _tx| {
+            let cid = s.app.active_session.expect("active session");
+            s.app.inspector = InspectorTab::Browser;
+            s.apply_backend_event(BackendEvent::BrowserLoadFailed {
+                conv_id: cid,
+                error: "The browser is off.".into(),
+            });
+        });
+        rt.frame(0.016);
+
+        assert!(
+            rt.state.app.notices.is_empty(),
+            "browser off failure must not create a global notice"
+        );
+        let els = rt.elements();
+        assert!(
+            els.iter()
+                .any(|e| e.text.as_deref() == Some("The browser is off.")),
+            "browser inspector must render the inline error message"
+        );
+    }
 }
