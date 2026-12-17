@@ -1987,8 +1987,12 @@ fn render_user_entry(
     }
 
     let is_multiplayer = room.clients > 1 || room.authors.len() > 1 || room.presence.len() > 1;
-    let resolved_author = from
-        .filter(|f| !f.trim().is_empty())
+    let is_subagent_room = room.header.kind == "subagent";
+    let author_from_room = room.authors.get(&id.to_string()).map(String::as_str);
+    let effective_from = author_from_room
+        .or(from)
+        .filter(|f| !f.trim().is_empty());
+    let resolved_author = effective_from
         .map(|f| {
             s.app
                 .users
@@ -2003,12 +2007,12 @@ fn render_user_entry(
                     }
                 })
                 .unwrap_or(f)
-        });
+        })
+        .or_else(|| is_subagent_room.then_some("Main agent"));
     let show_author = resolved_author.is_some_and(|author| {
-        is_multiplayer
-            || (!s.app.user.name.is_empty()
-                && author != s.app.user.name
-                && from != Some(s.app.user.id.as_str()))
+        let is_self = (!s.app.user.id.is_empty() && effective_from == Some(s.app.user.id.as_str()))
+            || (!s.app.user.name.is_empty() && author == s.app.user.name);
+        is_multiplayer || !is_self
     });
 
     let attachments = build_attachment_strip(images, files, pane_key, id, k, t);
