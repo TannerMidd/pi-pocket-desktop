@@ -1,0 +1,7 @@
+# Fields that the server sends and the desktop types drop, each with its triage (X-03).
+# The live contract test (`cargo test -p pp-protocol --test contract -- --ignored`) compares
+# what it finds with this list.
+#
+# Format: `SOURCE FIELD  TAG [text]`. SOURCE is a route key (`GET /api/me`) written as one word
+# with `_` for the space (`GET_/api/me`), or `sse:<event>`. FIELD is a JSON path (`user.avatar`,
+# `entries[].presentation`). TAG is an ISSUES id or `n/a:` with a reason.
