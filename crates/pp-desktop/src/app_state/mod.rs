@@ -34,6 +34,7 @@ mod tests;
 
 pub use agy::{AgyRunViewerState, merge_agy_steps_response};
 pub use composer::{SendingMessage, SessionAttachments};
+pub(crate) use composer::mentions_files;
 use agy::format_agy_diff_value;
 pub use design::{DesignBackdrop, DesignStudioState, DesignTab, DesignViewport};
 

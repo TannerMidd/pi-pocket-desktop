@@ -1,6 +1,3 @@
-use std::cell::Cell;
-use std::rc::Rc;
-
 use pp_protocol::types::{ConversationId, EditableDraft, InboxItem, UploadedAttachment};
 use pp_state::{AppAction, SendMode};
 use rune::{Color, Cursor, El, Tx, WakeKey, col, row, text};
@@ -22,26 +19,6 @@ const QUEUE_INTERRUPT_WAKE_KEY: WakeKey = WakeKey::new(0x5155_4555_494E);
 /// What Interrupt does to a waiting queued message (`QUEUED_INTERRUPT_HINT` in `web/composer.js:260`).
 const QUEUED_INTERRUPT_HINT: &str =
     "Stop the run now and send this; other queued messages stay queued.";
-
-thread_local! {
-    /// Render-side mirror of `DesktopState::queue_interrupt_pending` for the legacy 4-arg
-    /// [`render_queued_inbox_strip`] called from `ui/composer/mod.rs`. Once `composer/mod.rs`
-    /// switches to [`render_queued_inbox_strip_for_state`], this mirror can go.
-    static QUEUE_INTERRUPT_MIRROR: Cell<Option<(ConversationId, u64)>> = const { Cell::new(None) };
-    static QUEUE_INTERRUPT_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
-}
-
-fn sync_interrupt_mirror(pending: Option<(ConversationId, u64, f64)>) {
-    let key = pending.map(|(cid, sid, _)| (cid, sid));
-    if QUEUE_INTERRUPT_MIRROR.replace(key) != key {
-        QUEUE_INTERRUPT_GEN.with(|g| g.set(g.get().wrapping_add(1)));
-    }
-}
-
-fn mirror_is_interrupt_pending(room_id: ConversationId, submission_id: u64) -> bool {
-    QUEUE_INTERRUPT_GEN.with(rune::memo::track_generation);
-    QUEUE_INTERRUPT_MIRROR.get() == Some((room_id, submission_id))
-}
 
 fn is_within_confirm_window(now: f64, armed_at: f64) -> bool {
     let elapsed = now - armed_at;
@@ -72,7 +49,6 @@ impl DesktopState {
             return false;
         }
         self.queue_interrupt_pending = None;
-        sync_interrupt_mirror(None);
         true
     }
 
@@ -88,13 +64,14 @@ impl DesktopState {
         }
     }
 
-    /// Advances queued-Interrupt confirmation expiry on logical clock `now`.
-    ///
-    /// Wiring hook for `main.rs::poll` (outside B1-07d owned files).
-    #[allow(dead_code)]
+    /// Advances queued-Interrupt confirmation expiry on logical clock `now` and resets an unused
+    /// `SendMode::Interrupt` back to `SendMode::Steer` when the active room becomes idle.
     pub(crate) fn tick_queue_interrupt(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.now_secs = now;
-        let changed = self.prune_expired_queue_interrupt();
+        let mut changed = self.prune_expired_queue_interrupt();
+        if self.reset_interrupt_if_idle() {
+            changed = true;
+        }
         self.schedule_queue_interrupt_wake(tx);
         changed
     }
@@ -113,7 +90,6 @@ impl DesktopState {
         self.prune_expired_queue_interrupt();
         let dispatched = if self.is_queue_interrupt_pending(room_id, submission_id) {
             self.queue_interrupt_pending = None;
-            sync_interrupt_mirror(None);
             self.dispatch(AppAction::MoveQueued {
                 id: room_id,
                 submission_id,
@@ -121,9 +97,7 @@ impl DesktopState {
             });
             true
         } else {
-            let pending = Some((room_id, submission_id, self.now_secs));
-            self.queue_interrupt_pending = pending;
-            sync_interrupt_mirror(pending);
+            self.queue_interrupt_pending = Some((room_id, submission_id, self.now_secs));
             false
         };
         if let Some(tx) = tx {
@@ -139,7 +113,6 @@ impl DesktopState {
             .is_some_and(|(cid, sid, _)| cid == room_id && sid == submission_id)
         {
             self.queue_interrupt_pending = None;
-            sync_interrupt_mirror(None);
         }
         if !self.app.demo_mode && self.cmd_tx.is_some() {
             self.send_command(BackendCommand::EditQueued {
@@ -225,33 +198,11 @@ impl DesktopState {
     }
 }
 
-pub(crate) fn render_queued_inbox_strip(
-    room_id: ConversationId,
-    inbox: &[InboxItem],
-    k: &Kit,
-    t: &PocketTokens,
-) -> El {
-    render_queued_inbox_strip_inner(room_id, inbox, None, k, t)
-}
-
 /// Renders the queued inbox strip reading armed-Interrupt state directly from [`DesktopState`].
-///
-/// Wiring hook for `ui/composer/mod.rs` (outside B1-07d owned files).
-#[allow(dead_code)]
 pub(crate) fn render_queued_inbox_strip_for_state(
     s: &DesktopState,
     room_id: ConversationId,
     inbox: &[InboxItem],
-    k: &Kit,
-    t: &PocketTokens,
-) -> El {
-    render_queued_inbox_strip_inner(room_id, inbox, Some(s), k, t)
-}
-
-fn render_queued_inbox_strip_inner(
-    room_id: ConversationId,
-    inbox: &[InboxItem],
-    state: Option<&DesktopState>,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
@@ -277,10 +228,7 @@ fn render_queued_inbox_strip_inner(
             SendMode::Steer => ("Steer", "Send between steps"),
             SendMode::FollowUp | SendMode::Interrupt => ("Queue", "Send after this run"),
         };
-        let confirming = match state {
-            Some(s) => s.is_queue_interrupt_pending(room_id, submission_id),
-            None => mirror_is_interrupt_pending(room_id, submission_id),
-        };
+        let confirming = s.is_queue_interrupt_pending(room_id, submission_id);
         let raw_preview = item
             .text
             .as_deref()
@@ -436,21 +384,6 @@ mod tests {
     use crate::ui::composer::render_composer;
     use crate::worker::BackendCommand;
 
-    use super::sync_interrupt_mirror;
-
-    struct MirrorGuard;
-    impl MirrorGuard {
-        fn new() -> Self {
-            sync_interrupt_mirror(None);
-            Self
-        }
-    }
-    impl Drop for MirrorGuard {
-        fn drop(&mut self) {
-            sync_interrupt_mirror(None);
-        }
-    }
-
     fn composer_view(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
         let k = build_kit_cached_for_state(s);
         let room = s.app.active_room().expect("active room");
@@ -521,7 +454,6 @@ mod tests {
 
     #[test]
     fn b107d_p143_queued_interrupt_requires_second_press_within_4s() {
-        let _guard = MirrorGuard::new();
         let (mut rt, mut rx) = queue_runtime("followUp", 10.0);
         drain_cmds(&mut rx);
 
@@ -586,7 +518,6 @@ mod tests {
 
     #[test]
     fn b107d_p144_queue_bar_renders_edit_button_and_dispatches_edit_queued() {
-        let _guard = MirrorGuard::new();
         let (mut rt, mut rx) = queue_runtime("steer", 10.0);
         drain_cmds(&mut rx);
 
@@ -636,7 +567,6 @@ mod tests {
 
     #[test]
     fn b107d_p143_queue_bar_fits_narrow_width_even_when_armed() {
-        let _guard = MirrorGuard::new();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let mut st = DesktopState::new_with_demo(Some(tx), None, true);
         st.apply_scene("chat");

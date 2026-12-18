@@ -4,20 +4,21 @@ mod bars;
 mod mode;
 mod toolbar;
 
+use std::cell::Cell;
 use std::path::PathBuf;
 
 use pp_state::{
     ColumnWidth, RoomState, SendMode,
 };
 use rune::{
-    Color, Cursor, El, KeyEvent, Shadow, TextEdit,
+    Color, Cursor, El, KeyEvent, Shadow,
     Tx, col, el, row, text,
 };
 use rune_kit::{
     Badge, Kit, TextArea,
 };
 
-use crate::app_state::DesktopState;
+use crate::app_state::{DesktopState, mentions_files};
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
@@ -26,10 +27,28 @@ use self::autocomplete::{
     handle_composer_key_preview, render_autocomplete_popup,
 };
 use self::bars::{
-    render_driver_bar, render_goal_watch_bar, render_held_bar, render_parent_bar, render_plan_bar,
-    render_queued_inbox_strip, render_quote_strip,
+    render_driver_bar, render_goal_watch_bar, render_held_bar_for_state, render_parent_bar,
+    render_plan_bar, render_queued_inbox_strip_for_state, render_quote_strip,
 };
 use self::toolbar::render_composer_toolbar;
+
+thread_local! {
+    /// Scopes [`dismiss_icon_button`] to a disabled state while rendering quote and attachment
+    /// strips during an in-flight send (X-71).
+    static DISMISS_DISABLED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn with_dismiss_disabled<R>(disabled: bool, f: impl FnOnce() -> R) -> R {
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            DISMISS_DISABLED.with(|flag| flag.set(self.0));
+        }
+    }
+    let prev = DISMISS_DISABLED.with(|flag| flag.replace(disabled));
+    let _guard = Guard(prev);
+    f()
+}
 
 /// Renders the floating Pi Pocket message composer, stacked context strips
 /// (plan mode, turn-taking driver, goal/watch pills, held messages, queued inbox,
@@ -37,6 +56,7 @@ use self::toolbar::render_composer_toolbar;
 pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     let t = *k.ext::<PocketTokens>();
     let room_id = room.header.id;
+    let sending = s.is_sending(room_id);
 
     let mut column = col().key("composer-column").w_full().gap(6.0);
     match s.app.column_width {
@@ -70,15 +90,23 @@ pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     }
 
     if !room.held.is_empty() {
-        column = column.child(render_held_bar(room_id, &room.held, k, &t));
+        column = column.child(render_held_bar_for_state(s, room_id, &room.held, k, &t));
     }
 
     if !room.inbox.is_empty() {
-        column = column.child(render_queued_inbox_strip(room_id, &room.inbox, k, &t));
+        column = column.child(render_queued_inbox_strip_for_state(
+            s,
+            room_id,
+            &room.inbox,
+            k,
+            &t,
+        ));
     }
 
     if let Some((entry_id, ref excerpt)) = s.app.quoted_entry {
-        column = column.child(render_quote_strip(entry_id, excerpt, k, &t));
+        column = column.child(with_dismiss_disabled(sending, || {
+            render_quote_strip(entry_id, excerpt, k, &t)
+        }));
     }
 
     // 2. Inline floating autocomplete popup (directly above the composer card)
@@ -106,6 +134,7 @@ pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
 fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketTokens) -> El {
     let room_id = room.header.id;
     let busy = room.is_busy();
+    let sending = s.is_sending(room_id);
     let trimmed = s.composer_edit.text.trim_start();
     let shell_mode = if trimmed.starts_with("!!") {
         Some(false) // private shell
@@ -115,7 +144,9 @@ fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketT
         None
     };
 
-    let border_color = if shell_mode.is_some() {
+    let border_color = if sending {
+        t.hair
+    } else if shell_mode.is_some() {
         t.warn.alpha(0.75)
     } else if s.composer_edit.focused {
         t.brand
@@ -134,6 +165,7 @@ fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketT
 
     let mut card = col()
         .key("composer-card")
+        .busy(sending)
         .w_full()
         .radius(14.0)
         .fill(t.card)
@@ -199,7 +231,9 @@ fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketT
 
     // Pending attachment chips row above input
     if !s.pending_attachments.is_empty() {
-        inner = inner.child(render_pending_attachments_row(s, k, t));
+        inner = inner.child(with_dismiss_disabled(sending, || {
+            render_pending_attachments_row(s, k, t)
+        }));
     }
 
     // Native Rune multi-line TextArea
@@ -213,8 +247,12 @@ fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketT
         .width(None)
         .auto_grow(1, 8)
         .plain()
+        .read_only(sending)
         .placeholder(placeholder)
-        .on_key_preview(|s: &mut DesktopState, ev: &KeyEvent, _tx: &mut Tx| {
+        .on_key_preview(move |s: &mut DesktopState, ev: &KeyEvent, _tx: &mut Tx| {
+            if s.is_sending(room_id) {
+                return false;
+            }
             handle_composer_key_preview(s, ev)
         })
         .on_edit(|s: &mut DesktopState| &mut s.composer_edit)
@@ -222,8 +260,8 @@ fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketT
             s.save_current_draft();
             s.autocomplete_idx = 0;
         })
-        .on_submit(|s: &mut DesktopState, _tx: &mut Tx| {
-            if !has_blocking_attachments(s) {
+        .on_submit(move |s: &mut DesktopState, _tx: &mut Tx| {
+            if !s.is_sending(room_id) && !has_blocking_attachments(s) {
                 s.submit_composer();
             }
         })
@@ -232,7 +270,7 @@ fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketT
     inner = inner.child(el().w_full().child(editor));
 
     // Inline `@file` "Send along" toggle chip when text contains @file path or file pill
-    if shell_mode.is_none() && has_at_file_mention(&s.composer_edit) {
+    if shell_mode.is_none() && mentions_files(&s.composer_edit) {
         inner = inner.child(render_inline_files_strip(s.composer_inline_files, k, t));
     }
 
@@ -251,25 +289,6 @@ pub(super) fn has_blocking_attachments(s: &DesktopState) -> bool {
     s.pending_attachments
         .iter()
         .any(|att| att.uploading || att.error.is_some())
-}
-
-pub(super) fn has_at_file_mention(edit: &TextEdit) -> bool {
-    if edit.pills().any(|(_, id)| id.starts_with("file:")) {
-        return true;
-    }
-    for token in edit.text.split_whitespace() {
-        let cleaned = token.trim_matches(|c: char| {
-            matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '"' | '\'')
-        });
-        if let Some(rest) = cleaned.strip_prefix('@')
-            && !rest.is_empty()
-            && !rest.contains('@')
-            && (rest.contains('/') || rest.contains('.'))
-        {
-            return true;
-        }
-    }
-    false
 }
 
 pub(super) fn format_byte_size(bytes: u64) -> String {
@@ -348,19 +367,27 @@ pub(super) fn dismiss_icon_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    row()
+    let disabled = DISMISS_DISABLED.with(Cell::get);
+    let base = row()
         .key(key)
         .role("button")
         .label(a11y_label)
-        .cursor(Cursor::Pointer)
-        .hit()
         .center()
         .size(20.0, 20.0)
         .radius(t.r_row)
-        .fill(Color::TRANSPARENT)
-        .hover_fill(k.c.hover)
-        .on_press(on_press)
-        .child(icons::svg(&icons::CLOSE, 12.0, t.muted))
+        .fill(Color::TRANSPARENT);
+    if disabled {
+        base.disabled(true)
+            .cursor(Cursor::NotAllowed)
+            .hit()
+            .child(icons::svg(&icons::CLOSE, 12.0, t.faint))
+    } else {
+        base.cursor(Cursor::Pointer)
+            .hit()
+            .hover_fill(k.c.hover)
+            .on_press(on_press)
+            .child(icons::svg(&icons::CLOSE, 12.0, t.muted))
+    }
 }
 
 pub(super) fn single_line_preview(raw: &str, fallback: &str) -> String {

@@ -1411,3 +1411,187 @@ fn t19_tr04_subagents_tab_and_board_share_one_subscription() {
     st.open_inspector(InspectorTab::Files);
     assert!(off(&t19_drain(&mut rx)), "nothing shows");
 }
+
+/// X-72: `/goal` and `/watch` with no extension and an offline connection are refused with a
+/// notice and leave the text in the composer box.
+#[test]
+fn t39_x72_goal_and_watch_offline_refused_and_text_stays() {
+    for raw in ["/goal npm test", "/watch 42"] {
+        let (mut st, mut rx) = b107a_connected(1);
+        st.app.server_meta.extension_commands.clear();
+        st.app.connection = pp_state::ConnectionStatus::Reconnecting {
+            url: "http://127.0.0.1:1".into(),
+            attempt: 1,
+            reason: "offline".into(),
+        };
+        st.composer_edit.replace_text(raw);
+        st.submit_composer();
+
+        assert!(
+            b107a_sends(&mut rx).is_empty(),
+            "{raw}: must not dispatch Submit or SubmitWithAttachments while offline"
+        );
+        assert_eq!(
+            st.composer_edit.text, raw,
+            "{raw}: text must stay in the composer box when refused offline"
+        );
+        let notice = st.app.notices.last().expect("offline notice");
+        assert_eq!(notice.level, "error");
+        assert!(notice.message.contains("offline"), "{}", notice.message);
+    }
+}
+
+/// X-72: `/goal` and `/watch` with no extension go through `SubmitWithAttachments` with a sending
+/// record, so a failure restores the text into the box.
+#[test]
+fn t39_x72_goal_and_watch_online_use_submit_with_attachments_and_restore_on_failure() {
+    for raw in ["/goal npm test", "/watch 42"] {
+        let (mut st, mut rx) = b107a_connected(1);
+        st.app.server_meta.extension_commands.clear();
+        st.composer_edit.replace_text(raw);
+        st.submit_composer();
+
+        assert!(st.is_sending(1), "{raw}: must create a sending record");
+        let sends = b107a_sends(&mut rx);
+        assert_eq!(sends.len(), 1, "{raw}: expected one send");
+        assert_eq!(sends[0].1, raw);
+        let request_id = sends[0]
+            .3
+            .clone()
+            .expect("must go through SubmitWithAttachments with a request_id");
+
+        st.apply_backend_event(BackendEvent::SubmitFailed {
+            conv_id: 1,
+            request_id,
+            error: "HTTP 503".into(),
+        });
+        assert_eq!(
+            st.composer_edit.text, raw,
+            "{raw}: failed send must restore text into the composer box"
+        );
+        assert!(!st.is_sending(1));
+    }
+}
+
+/// X-73: `AttachmentUploaded` targets only its `conv_id` via `of_mut(conv_id)`; session 1 on
+/// screen is never touched by an upload event for session 2.
+#[test]
+fn t39_x73_attachment_uploaded_for_session_2_leaves_session_1_unchanged() {
+    let (mut st, _rx) = b107a_connected(1);
+    st.pending_attachments.of_mut(1).push(crate::app_state::PendingAttachment {
+        local_id: 7,
+        filename: "one.txt".into(),
+        mime: "text/plain".into(),
+        size: 10,
+        uploading: true,
+        error: None,
+        uploaded: None,
+        preview_key: None,
+    });
+    st.pending_attachments.of_mut(2).push(crate::app_state::PendingAttachment {
+        local_id: 8,
+        filename: "two.txt".into(),
+        mime: "text/plain".into(),
+        size: 20,
+        uploading: true,
+        error: None,
+        uploaded: None,
+        preview_key: None,
+    });
+    st.pending_attachments.show(Some(1));
+
+    // A mismatched conv_id (2) with session 1's local_id (7) must NOT touch session 1.
+    b107a_upload_done(&mut st, 2, 7, "uploads/2/wrong.txt");
+    assert!(
+        st.pending_attachments.of(1)[0].uploading,
+        "session 1 chip must remain uploading when conv_id is 2"
+    );
+    assert!(st.pending_attachments.of(1)[0].uploaded.is_none());
+
+    // A matching upload for session 2 updates session 2 while session 1 stays unchanged.
+    b107a_upload_done(&mut st, 2, 8, "uploads/2/two.txt");
+    assert!(!st.pending_attachments.of(2)[0].uploading);
+    assert_eq!(
+        st.pending_attachments.of(2)[0]
+            .uploaded
+            .as_ref()
+            .map(|u| u.path.as_str()),
+        Some("uploads/2/two.txt")
+    );
+    assert!(
+        st.pending_attachments.of(1)[0].uploading,
+        "session 1 chip must remain unchanged"
+    );
+    assert!(st.pending_attachments.of(1)[0].uploaded.is_none());
+}
+
+/// B1-07d follow-up (1): `SendMode::Interrupt` resets back to `SendMode::Steer` after a submit
+/// so later messages do not keep interrupting.
+#[test]
+fn t39_b107d_send_mode_interrupt_resets_after_submit() {
+    let (mut st, mut rx) = b107a_connected(1);
+    st.app.rooms.entry(1).or_default().live.busy = true;
+    st.app.send_mode = pp_state::SendMode::Interrupt;
+
+    st.composer_edit.replace_text("stop and switch");
+    st.submit_composer();
+
+    let mut modes = Vec::new();
+    let mut request_id = None;
+    while let Ok(cmd) = rx.try_recv() {
+        if let BackendCommand::SubmitWithAttachments {
+            mode,
+            request_id: rid,
+            ..
+        } = cmd
+        {
+            modes.push(mode);
+            request_id = Some(rid);
+        }
+    }
+    assert_eq!(modes, vec![pp_state::SendMode::Interrupt]);
+    assert_eq!(
+        st.app.send_mode,
+        pp_state::SendMode::Steer,
+        "SendMode::Interrupt must reset to Steer after a submit"
+    );
+
+    if let Some(rid) = request_id {
+        st.apply_backend_event(BackendEvent::SubmitAccepted {
+            conv_id: 1,
+            request_id: rid,
+        });
+    }
+    st.composer_edit.replace_text("normal follow-up");
+    st.submit_composer();
+    let mut next_modes = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        if let BackendCommand::SubmitWithAttachments { mode, .. } = cmd {
+            next_modes.push(mode);
+        }
+    }
+    assert_eq!(
+        next_modes,
+        vec![pp_state::SendMode::Steer],
+        "later messages must not inherit Interrupt"
+    );
+}
+
+/// X-73: shared `mentions_files` recognizes both file pills and `@path/with.ext` mentions.
+#[test]
+fn t39_x73_shared_mentions_files_detects_pills_and_paths() {
+    use rune::TextEdit;
+
+    let mut plain = TextEdit::default();
+    plain.replace_text("hello @alice without a path");
+    assert!(!crate::app_state::mentions_files(&plain));
+
+    let mut path_edit = TextEdit::default();
+    path_edit.replace_text("check (@src/main.rs), please");
+    assert!(crate::app_state::mentions_files(&path_edit));
+
+    let mut pill_edit = TextEdit::default();
+    pill_edit.replace_text("@x");
+    pill_edit.replace_with_pill(0..2, "file:README.md", "@README.md");
+    assert!(crate::app_state::mentions_files(&pill_edit));
+}

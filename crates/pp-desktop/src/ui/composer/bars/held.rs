@@ -86,33 +86,11 @@ impl DesktopState {
     }
 }
 
-pub(crate) fn render_held_bar(
-    room_id: ConversationId,
-    held: &[HeldItem],
-    k: &Kit,
-    t: &PocketTokens,
-) -> El {
-    render_held_bar_inner(room_id, held, None, k, t)
-}
-
 /// Renders the held-messages bar checking ownership directly against [`DesktopState`].
-///
-/// Wiring hook for `ui/composer/mod.rs` (outside B1-07d owned files).
-#[allow(dead_code)]
 pub(crate) fn render_held_bar_for_state(
     s: &DesktopState,
     room_id: ConversationId,
     held: &[HeldItem],
-    k: &Kit,
-    t: &PocketTokens,
-) -> El {
-    render_held_bar_inner(room_id, held, Some(s), k, t)
-}
-
-fn render_held_bar_inner(
-    room_id: ConversationId,
-    held: &[HeldItem],
-    state: Option<&DesktopState>,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
@@ -158,10 +136,7 @@ fn render_held_bar_inner(
         let key_for_drop = item.key.clone();
         let mode = parse_send_mode(&item.mode);
         let preview = single_line_preview(&item.text, "(empty)");
-        let can_edit = match state {
-            Some(s) => is_own_held_item(s, room_id, item),
-            None => item.by.as_deref().is_some_and(|by| !by.trim().is_empty()),
-        };
+        let can_edit = is_own_held_item(s, room_id, item);
 
         let mut item_row = row()
             .key(format!("held-item-{}", item.key))
@@ -364,5 +339,43 @@ mod tests {
             rt_narrow.frame(step as f64 * 0.5);
         }
         assert_no_horizontal_overflow(&rt_narrow, "composer-held-bar", "held bar at 360");
+    }
+
+    #[test]
+    fn t39_b107d_composer_hides_held_edit_for_other_user() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.held = vec![
+            HeldItem {
+                key: "mine".into(),
+                mode: "steer".into(),
+                by: Some("u-tanner".into()),
+                text: "My held message".into(),
+            },
+            HeldItem {
+                key: "theirs".into(),
+                mode: "followUp".into(),
+                by: Some("u-guest".into()),
+                text: "Guest held message".into(),
+            },
+        ];
+        // Render through full `render_composer` (not `render_held_bar_for_state` directly).
+        let mut rt = Runtime::new(st, composer_view, (640.0, 400.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("held-edit-mine")),
+            "composer must render Edit for own held item"
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("held-edit-theirs")),
+            "composer must hide Edit for another user's held item"
+        );
     }
 }

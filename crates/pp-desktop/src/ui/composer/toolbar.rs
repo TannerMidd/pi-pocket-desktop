@@ -7,7 +7,7 @@ use rune::{
     Color, Cursor, El, FileDialogOptions, TextStyle,
     Tx, row, spacer, text,
 };
-use rune_kit::Kit;
+use rune_kit::{Kit, Loader};
 
 use crate::app_state::{DesktopState, Overlay};
 use crate::theme_kit::PocketTokens;
@@ -222,6 +222,7 @@ pub(super) fn render_composer_toolbar(
 ) -> El {
     let plan_on = room.plan.as_ref().is_some_and(|p| p.on);
     let busy = room.is_busy();
+    let sending = s.is_sending(room_id);
     let is_empty = s.composer_edit.text.trim().is_empty();
     let is_subagent = room.header.kind == "subagent";
 
@@ -229,7 +230,7 @@ pub(super) fn render_composer_toolbar(
     let error_any = s.pending_attachments.iter().any(|a| a.error.is_some());
     let has_ready_attachments = s.pending_attachments.iter().any(|a| a.uploaded.is_some());
     let blocked_by_attachments = uploading_any || error_any;
-    let can_submit = (!is_empty || has_ready_attachments) && !blocked_by_attachments;
+    let can_submit = !sending && (!is_empty || has_ready_attachments) && !blocked_by_attachments;
 
     let model_label = short_model_label(room);
     let thinking = room.agent.thinking_level.trim();
@@ -500,7 +501,27 @@ pub(super) fn render_composer_toolbar(
         );
     }
 
-    let send_help = if error_any {
+    let send_label = if sending {
+        "Sending"
+    } else if error_any {
+        "Remove or retry failed attachment before sending"
+    } else if uploading_any {
+        "Waiting for attachments to finish uploading…"
+    } else if is_shell {
+        "Run shell command"
+    } else if busy {
+        match s.app.send_mode {
+            SendMode::Steer => "Send to steer",
+            SendMode::FollowUp => "Send to queue",
+            SendMode::Interrupt => "Interrupt and send",
+        }
+    } else {
+        "Send"
+    };
+
+    let send_help = if sending {
+        "Sending"
+    } else if error_any {
         "Remove or retry failed attachment before sending"
     } else if uploading_any {
         "Waiting for attachments to finish uploading…"
@@ -513,7 +534,7 @@ pub(super) fn render_composer_toolbar(
             SendMode::Interrupt => "Interrupt and send (Enter)",
         }
     } else {
-        "Send message (Enter)"
+        "Send (Enter)"
     };
 
     let send_icon = if is_shell {
@@ -533,20 +554,29 @@ pub(super) fn render_composer_toolbar(
     let mut send_btn = row()
         .key("composer-send-btn")
         .role("button")
-        .label(send_help)
+        .label(send_label)
         .help(send_help)
         .center()
         .size(ROUND_BTN_SIZE, ROUND_BTN_SIZE)
         .radius(15.0);
 
-    if can_submit {
+    if sending {
+        send_btn = send_btn
+            .disabled(true)
+            .busy(true)
+            .cursor(Cursor::Default)
+            .hit()
+            .fill(t.brand_soft)
+            .border(1.0, t.brand.alpha(0.35))
+            .child(Loader::new().size(14.0).color(t.brand).build(k));
+    } else if can_submit {
         send_btn = send_btn
             .cursor(Cursor::Pointer)
             .hit()
             .fill(active_fill)
             .hover_fill(k.on(k.c.submit_hover, active_fill))
-            .on_press(|s: &mut DesktopState| {
-                if !has_blocking_attachments(s) {
+            .on_press(move |s: &mut DesktopState| {
+                if !s.is_sending(room_id) && !has_blocking_attachments(s) {
                     s.submit_composer();
                 }
             })
@@ -904,6 +934,148 @@ mod tests {
                 .iter()
                 .map(|n| (&n.level, &n.message))
                 .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn t39_x71_composer_sending_state_shows_sending_disables_controls_and_resets_on_accept() {
+        use crate::app_state::PendingAttachment;
+        use crate::worker::{BackendCommand, BackendEvent};
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.connection = pp_state::ConnectionStatus::Connected {
+            url: "http://127.0.0.1:1".into(),
+        };
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.live.busy = false;
+        room.live.generation = None;
+        room.live.tools.clear();
+
+        st.composer_edit.replace_text("hello server");
+        st.submit_composer();
+        assert!(st.is_sending(101), "is_sending must be true while awaiting server");
+
+        let mut request_id = None;
+        while let Ok(cmd) = rx.try_recv() {
+            if let BackendCommand::SubmitWithAttachments {
+                id: 101,
+                request_id: rid,
+                ..
+            } = cmd
+            {
+                request_id = Some(rid);
+            }
+        }
+        let request_id = request_id.expect("expected SubmitWithAttachments command");
+
+        // Present a quote and a pending ready attachment to verify remove buttons are disabled.
+        st.app.quoted_entry = Some((7, "quoted line".into()));
+        st.pending_attachments.of_mut(101).push(PendingAttachment {
+            local_id: 99,
+            filename: "later.txt".into(),
+            mime: "text/plain".into(),
+            size: 12,
+            uploading: false,
+            error: None,
+            uploaded: Some(pp_protocol::UploadedAttachment {
+                path: "uploads/101/later.txt".into(),
+                name: "later.txt".into(),
+                mime: "text/plain".into(),
+                size: 12,
+            }),
+            preview_key: None,
+        });
+
+        // No programmatic insert while sending (web composer.js:780).
+        st.insert_into_composer("should not insert".into());
+        assert_eq!(st.composer_edit.text, "", "insert_into_composer must be ignored while sending");
+
+        let mut rt = run_composer(st, 640.0);
+        assert_no_horizontal_overflow(&rt, "composer-toolbar", "sending state at 640");
+
+        let find = |rt: &Runtime<DesktopState>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("{key} missing"))
+        };
+
+        let send_btn = find(&rt, "composer-send-btn");
+        assert_eq!(
+            send_btn.accessible_name.as_deref().or(send_btn.label.as_deref()),
+            Some("Sending"),
+            "composer-send-btn must be named Sending while in-flight"
+        );
+        assert_eq!(
+            send_btn.help.as_deref(),
+            Some("Sending"),
+            "composer-send-btn tooltip must be Sending with no Enter hint"
+        );
+        assert!(send_btn.disabled, "composer-send-btn must be disabled while sending");
+        assert!(send_btn.busy, "composer-send-btn must report busy while sending");
+        assert!(
+            !send_btn.focusable,
+            "composer-send-btn must not be pressable/focusable while sending"
+        );
+
+        let card = find(&rt, "composer-card");
+        assert!(card.busy, "composer-card must report busy while sending");
+
+        let quote_dismiss = find(&rt, "composer-quote-dismiss");
+        assert!(quote_dismiss.disabled, "quote dismiss button must be disabled while sending");
+        let att_remove = find(&rt, "pending-att-remove-99");
+        assert!(att_remove.disabled, "attachment remove button must be disabled while sending");
+
+        // Clicking disabled buttons while sending must do nothing.
+        let _ = rt.try_click("composer-quote-dismiss");
+        let _ = rt.try_click("pending-att-remove-99");
+        let _ = rt.try_click("composer-send-btn");
+        rt.frame(2.5);
+        assert!(
+            rt.state.app.quoted_entry.is_some(),
+            "disabled quote dismiss must not clear quote while sending"
+        );
+        assert_eq!(
+            rt.state.pending_attachments.of(101).len(),
+            1,
+            "disabled attachment remove must not drop chip while sending"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "clicking disabled send button while sending must not submit again"
+        );
+
+        // Once the server accepts the send, Sending clears and Send is restored.
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::SubmitAccepted {
+                conv_id: 101,
+                request_id,
+            });
+        });
+        assert!(!rt.state.is_sending(101));
+        rt.frame(0.5);
+        rt.frame(0.5);
+
+        let send_btn_after = find(&rt, "composer-send-btn");
+        assert_eq!(
+            send_btn_after
+                .accessible_name
+                .as_deref()
+                .or(send_btn_after.label.as_deref()),
+            Some("Send"),
+            "composer-send-btn must return to Send after SubmitAccepted"
+        );
+        assert!(!send_btn_after.busy);
+        assert!(
+            !find(&rt, "composer-quote-dismiss").disabled,
+            "quote dismiss must re-enable after SubmitAccepted"
+        );
+        assert!(
+            !find(&rt, "pending-att-remove-99").disabled,
+            "attachment remove must re-enable after SubmitAccepted"
         );
     }
 }

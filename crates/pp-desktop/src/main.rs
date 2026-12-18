@@ -31,6 +31,9 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
     if s.tick_revert_pending(now, tx) {
         changed = true;
     }
+    if s.tick_queue_interrupt(now, tx) {
+        changed = true;
+    }
 
     if let Some(eid) = s.scroll_to_entry_id.take() {
         let mut target_key = format!("primary-entry-{eid}");
@@ -1178,5 +1181,72 @@ mod tests {
             warnings.lock().unwrap()
         );
         assert!(rt.duplicate_keys().is_empty());
+    }
+
+    #[test]
+    fn t39_b107d_poll_expires_armed_queue_interrupt_and_resets_idle_interrupt_mode() {
+        use pp_protocol::types::InboxItem;
+        use pp_state::SendMode;
+
+        let mut cfg = test_cfg();
+        cfg.demo_scene = Some("chat".into());
+        let mut rt = build_app(cfg).headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.016);
+
+        rt.update(|s, _| {
+            let room = s.app.rooms.get_mut(&101).expect("demo room 101");
+            room.live.busy = true;
+            room.inbox = vec![InboxItem {
+                id: 401,
+                mode: "followUp".into(),
+                by: Some("u-tanner".into()),
+                name: Some("Tanner".into()),
+                text: Some("Queued follow-up".into()),
+                label: None,
+                summary: None,
+            }];
+            s.app.send_mode = SendMode::Interrupt;
+        });
+        rt.frame(0.1);
+
+        // Arm the queued Interrupt confirmation; stays armed after 0.1 s.
+        rt.click("inbox-interrupt-401");
+        rt.frame(0.1);
+        assert!(
+            rt.state.queue_interrupt_pending.is_some(),
+            "first click must arm queued Interrupt"
+        );
+
+        // Advance past the 4 s confirmation window while idle: poll must expire it.
+        rt.frame(4.5);
+        assert!(
+            rt.state.queue_interrupt_pending.is_none(),
+            "poll must expire armed queued Interrupt after 4 s while idle"
+        );
+
+        // While the room is still busy, SendMode::Interrupt remains until used or room goes idle.
+        assert_eq!(rt.state.app.send_mode, SendMode::Interrupt);
+
+        // When the room becomes idle, poll resets unused SendMode::Interrupt back to Steer.
+        rt.update(|s, _| {
+            let room = s.app.rooms.get_mut(&101).expect("demo room 101");
+            room.live.busy = false;
+            room.live.generation = None;
+            room.live.tools.clear();
+        });
+        rt.frame(0.1);
+        assert_eq!(
+            rt.state.app.send_mode,
+            SendMode::Steer,
+            "unused SendMode::Interrupt must reset to Steer when the room becomes idle"
+        );
+
+        // FollowUp stays as chosen when the room is idle (web composer.js:598-602).
+        rt.update(|s, _| {
+            s.app.send_mode = SendMode::FollowUp;
+        });
+        rt.frame(0.1);
+        assert_eq!(rt.state.app.send_mode, SendMode::FollowUp);
     }
 }

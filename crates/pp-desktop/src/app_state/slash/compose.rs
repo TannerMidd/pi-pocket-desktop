@@ -96,11 +96,11 @@ impl DesktopState {
                             args: arg.to_string(),
                         });
                     } else if !arg.is_empty() {
-                        self.dispatch(AppAction::Submit {
+                        self.submit_text_via_send_path(
                             id,
-                            text: format!("/goal {arg}"),
-                            mode: self.app.send_mode,
-                        });
+                            format!("/goal {arg}"),
+                            self.app.send_mode,
+                        );
                     } else {
                         self.app.push_notice("info", "Usage: /goal <test-command>");
                     }
@@ -123,11 +123,11 @@ impl DesktopState {
                             args: arg.to_string(),
                         });
                     } else if !arg.is_empty() {
-                        self.dispatch(AppAction::Submit {
+                        self.submit_text_via_send_path(
                             id,
-                            text: format!("/watch {arg}"),
-                            mode: self.app.send_mode,
-                        });
+                            format!("/watch {arg}"),
+                            self.app.send_mode,
+                        );
                     } else {
                         self.app.push_notice("info", "Usage: /watch <pr-number>");
                     }
