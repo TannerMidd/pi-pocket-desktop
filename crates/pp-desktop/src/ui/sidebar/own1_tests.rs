@@ -482,3 +482,174 @@ fn own1d_co01_more_button_name_starts_with_its_text() {
     let _ = rect_of(&rt, "sess-row-quiet-910");
     assert_eq!(unkeyed_list_children(&rt), Vec::<String>::new(), "folded Quiet and caps");
 }
+
+/// CB-01: the narrowest a row's title gets (`row.rs` `TITLE_MIN`).
+const CB01_TITLE_MIN: f32 = 48.0;
+
+/// The direct children of the element at `path`.
+fn children_at<'a>(els: &'a [rune::ElementInfo], path: &str) -> Vec<&'a rune::ElementInfo> {
+    let inside = format!("{path}/");
+    els.iter()
+        .filter(|e| !e.exiting)
+        .filter(|e| {
+            e.path
+                .strip_prefix(&inside)
+                .is_some_and(|rest| !rest.contains('/'))
+        })
+        .collect()
+}
+
+/// The row `tag`/`id` fits its title line: every child lies inside it, no 2 children overlap, the
+/// title keeps `CB01_TITLE_MIN`, and the title line does not run under the age or the buttons.
+fn assert_title_line_fits(rt: &Runtime<DesktopState>, tag: &str, id: u64, label: &str) {
+    let els = rt.elements();
+    let main_key = format!("sess-main-{tag}-{id}");
+    let main = els
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(main_key.as_str()))
+        .unwrap_or_else(|| panic!("{label}: `{main_key}`"));
+    let title = rt
+        .state
+        .app
+        .session_by_id(id)
+        .expect("session")
+        .display_title()
+        .to_string();
+    let title_el = els
+        .iter()
+        .find(|e| {
+            !e.exiting
+                && e.path.starts_with(&format!("{}/", main.path))
+                && e.text.as_deref() == Some(title.as_str())
+        })
+        .unwrap_or_else(|| panic!("{label}: the title text of {id}"));
+    let line_path = title_el
+        .path
+        .rsplit_once('/')
+        .expect("parent")
+        .0
+        .to_string();
+    let line = els
+        .iter()
+        .find(|e| !e.exiting && e.path == line_path)
+        .expect("the title line");
+    let right = line.rect[0] + line.rect[2];
+    let kids = children_at(&els, &line.path);
+    assert!(!kids.is_empty(), "{label}: the title line has children");
+    for kid in &kids {
+        let end = kid.rect[0] + kid.rect[2];
+        assert!(
+            end <= right + 1.0,
+            "{label}: {:?} ends at {end:.2}, past the title line's {right:.2}",
+            kid.key.as_deref().unwrap_or(&kid.path)
+        );
+    }
+    for pair in kids.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        assert!(
+            a.rect[0] + a.rect[2] <= b.rect[0] + 0.5,
+            "{label}: {:?} {:?} overlaps {:?} {:?}",
+            a.key,
+            a.rect,
+            b.key,
+            b.rect
+        );
+    }
+    assert!(
+        kids[0].rect[2] >= CB01_TITLE_MIN - 0.5,
+        "{label}: the title is {:.1} pt wide, under {CB01_TITLE_MIN}",
+        kids[0].rect[2]
+    );
+    for side in ["sess-age", "sess-fam-pill", "sess-more"] {
+        let key = format!("{side}-{tag}-{id}");
+        if let Some(e) = els
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+        {
+            assert!(
+                e.rect[0] >= right - 0.5,
+                "{label}: `{key}` at {:.2} runs under the title line ending at {right:.2}",
+                e.rect[0]
+            );
+        }
+    }
+}
+
+/// CB-01: the worst rows (a long title, the state word, the subagent chip, the background chip,
+/// the family pill and the age) fit at the narrowest sidebar (220 pt) and at 300 pt: a top row,
+/// a Priority child row one step in, and a lead row.
+#[test]
+fn own1d_cb01_busy_rows_fit_the_narrow_sidebar() {
+    let long = "Pi Pocket desktop polish: the narrow sidebar row";
+    let mut counts = std::collections::HashMap::new();
+    counts.insert("working".to_string(), 2);
+    let busy = |id: u64, parent: Option<u64>, background: u32| SessionListItem {
+        id,
+        title: Some(format!("{long} {id}")),
+        cwd: "/work/pi-pocket".into(),
+        created_at: NOW - 90_000,
+        updated_at: NOW - 30_000 + id,
+        ended_at: Some(NOW - 30_000 + id),
+        linked_from: parent.map(|id| LinkRef { id }),
+        subagents: Some(counts.clone()),
+        background: Some(background),
+        ..SessionListItem::default()
+    };
+    let sessions = vec![
+        busy(181, None, 1),
+        busy(182, Some(181), 12),
+        SessionListItem {
+            title: Some(format!("{long} 183")),
+            subagents: None,
+            background: None,
+            ..busy(183, Some(182), 0)
+        },
+    ];
+    for width in [220.0, 300.0] {
+        let mut st = state_with(sessions.clone(), &[181, 182]);
+        st.sidebar_pane.set_width(width);
+        let rt = run(st);
+        assert_no_horizontal_overflow(&rt, "sidebar-panel", &format!("cb01 {width}"));
+        assert_title_line_fits(&rt, "ready", 181, &format!("{width} top row"));
+        assert_title_line_fits(&rt, "ready-kid-181", 182, &format!("{width} child row"));
+        assert_title_line_fits(
+            &rt,
+            "quiet-kid-181",
+            183,
+            &format!("{width} quiet child row"),
+        );
+        let lead = rect_of(&rt, "sess-lead-quiet-181");
+        assert!(lead[2] > 0.0, "{width}: the lead row shows");
+        assert!(
+            rect_of(&rt, "sess-lead-main-quiet-181")[0]
+                + rect_of(&rt, "sess-lead-main-quiet-181")[2]
+                <= lead[0] + lead[2] + 1.0,
+            "{width}: the lead row fits"
+        );
+        // What gives way first (`row.rs` `side_fits`): the time beside a state word under 335 pt
+        // (web), then the subagent chip, then the background chip; the top row keeps its state
+        // word at 220 pt (the owner's point 2), and at 300 pt all 3 show.
+        let shown = |tag: &str, id: u64| -> Vec<&str> {
+            ["sess-fork", "sess-bg", "sess-status", "sess-age"]
+                .into_iter()
+                .filter(|item| has_key(&rt, &format!("{item}-{tag}-{id}")))
+                .collect()
+        };
+        let (top, kid) = if width < 300.0 {
+            (vec!["sess-status"], vec![])
+        } else {
+            (
+                vec!["sess-fork", "sess-bg", "sess-status"],
+                vec!["sess-bg", "sess-status"],
+            )
+        };
+        assert_eq!(shown("ready", 181), top, "{width}: top row");
+        assert_eq!(shown("ready-kid-181", 182), kid, "{width}: child row");
+        assert_eq!(text_of(&rt, "sess-status-ready-181"), "Working");
+        assert_eq!(
+            description_of(&rt, "sess-main-ready-kid-181-182").as_deref(),
+            Some("Working"),
+            "{width}: a dropped state word is still said"
+        );
+    }
+}

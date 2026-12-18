@@ -465,6 +465,50 @@ fn draft_label(s: &DesktopState, sess: &SessionListItem, released: bool) -> Opti
     None
 }
 
+/// The narrowest a row's title gets before the chips and the state word after it give way
+/// (CB-01): about 5 characters of the 13.5 pt title and its ellipsis, enough to tell rows apart.
+const TITLE_MIN: f32 = 48.0;
+/// The gap between the items of a row's title line.
+const TITLE_GAP: f32 = 5.0;
+/// The count of a row's subagent and background chips.
+const CHIP_FONT: TextStyle = TextStyle::new(10.5, 600.0).lh(13.0);
+/// A row's state word (web `session-status`).
+const STATUS_FONT: TextStyle = TextStyle::new(11.5, 500.0).lh(14.0);
+
+fn text_w(s: &str, style: TextStyle) -> f32 {
+    rune::text::measure(s, &[], style, None).0
+}
+
+/// The width of a subagent or background chip that shows `count`.
+fn chip_w(count: u32) -> f32 {
+    12.0 + 10.0 + 3.0 + text_w(&count.to_string(), CHIP_FONT)
+}
+
+/// Which of a row's title-line items show (CB-01). The web drops only the time beside a state
+/// word on a narrow list (`web/style.css:9168-9172`) and puts the rest on a second line; here the
+/// folder has the second line, so, when the title would get narrower than [`TITLE_MIN`], the
+/// subagent chip goes first, then the background chip, then the state word (the row's
+/// description still says the state).
+fn side_fits(
+    room: f32,
+    status_w: Option<f32>,
+    bg_w: Option<f32>,
+    fork_w: Option<f32>,
+) -> [bool; 3] {
+    let mut left = room - TITLE_MIN;
+    let mut take = |w: Option<f32>| match w {
+        Some(w) if w + TITLE_GAP <= left => {
+            left -= w + TITLE_GAP;
+            true
+        }
+        _ => false,
+    };
+    let status = take(status_w);
+    let bg = take(bg_w);
+    let fork = take(fork_w);
+    [status, bg, fork]
+}
+
 /// The Priority group a row is drawn in, from its section tag (`None` outside Priority).
 fn slot_of_tag(section_tag: &str) -> Option<Slot> {
     let head = section_tag.split('-').next().unwrap_or("");
@@ -1036,6 +1080,80 @@ pub(super) fn render_session_row(
         (Color::TRANSPARENT, t.card, Color::TRANSPARENT)
     };
 
+    // CB-01: what the title line and the right side hold, worked out from the sidebar's width so
+    // the title keeps [`TITLE_MIN`] at the narrowest sidebar.
+    let background = sess.background.unwrap_or(0);
+    let status_word = status.filter(|st| !matches!(st.text, "Released" | "New chat"));
+    let shows_dot = (has_new_chat || marked)
+        && !is_active
+        && slot != Some(Slot::Needs)
+        && !status.is_some_and(|st| st.shows_unread);
+    let age =
+        (sess.updated_at > 0 && ref_now_ms > 0).then(|| relative_age(sess.updated_at, ref_now_ms));
+    let list_w = s.sidebar_pane.width() - 16.0;
+    // Web `showAge` (`web/sessions.js:1389-1391`), and no time beside a state word on a list of
+    // 335 pt or less (`web/style.css:9168-9172`).
+    let show_age = !limit
+        && (status.is_none()
+            || (direct_kids == 0
+                && !fork
+                && background == 0
+                && age.as_ref().is_none_or(|a| a.chars().count() <= 3)))
+        && !(status_word.is_some() && list_w <= 335.0);
+    let pill_shown = direct_kids > 0 && !is_child_row;
+    let mut right_items: Vec<f32> = Vec::new();
+    if pill_shown {
+        let trouble = fam_att.waiting + fam_att.failed > 0;
+        let inline = inline_fold && linked_count > 0;
+        right_items.push(
+            (2.0 + 11.0
+                + if trouble { 8.5 } else { 0.0 }
+                + 13.5
+                + text_w(
+                    &linked_count.to_string(),
+                    TextStyle::new(10.5, 520.0).mono().lh(13.0),
+                )
+                + if inline { 13.5 } else { 0.0 })
+            .max(MIN_HIT),
+        );
+    }
+    if s.alt_held {
+        right_items.push(16.0);
+    } else if let Some(age) = age.as_deref().filter(|_| show_age) {
+        right_items.push(text_w(age, TextStyle::new(10.5, 450.0).mono().lh(13.0)));
+    }
+    right_items.push(if show_unarchive {
+        16.0 + text_w("Unarchive", k.ty.small_medium)
+    } else {
+        MIN_HIT
+    });
+    let right_w = right_items.iter().sum::<f32>() + 4.0 * (right_items.len() as f32 - 1.0);
+    let indent = if section_tag.contains("-kid-") {
+        25.5
+    } else {
+        0.0
+    };
+    // The list's own padding is in `list_w`; the card's 8 pt sides leave 14 pt with the mark's
+    // optical inset (measured: 99.19 pt at a 220 pt sidebar, `own1d_cb01_…`).
+    let line_room = list_w
+        - indent
+        - 14.0
+        - if is_multi_mode { CHECK_HIT + 7.0 } else { 0.0 }
+        - if is_active { 9.5 } else { 0.0 }
+        - 16.0
+        - 7.0
+        - 7.0
+        - right_w
+        - if is_pinned { 11.0 + TITLE_GAP } else { 0.0 }
+        - if shows_dot { 6.0 + TITLE_GAP } else { 0.0 };
+    let fork_count = if live > 0 { live } else { failed_agents };
+    let [status_on, bg_on, fork_on] = side_fits(
+        line_room,
+        status_word.map(|st| text_w(st.text, STATUS_FONT)),
+        (background > 0).then(|| chip_w(background)),
+        fork.then(|| chip_w(fork_count)),
+    );
+
     // Title row
     let title_font = if is_active || is_unread || mark == SessionMark::Waiting {
         k.ty.ui_medium
@@ -1044,8 +1162,9 @@ pub(super) fn render_session_row(
     };
     let title_color = if is_active { t.text } else { t.body };
     let mut title_row = row()
+        .key(format!("sess-title-row-{section_tag}-{sess_id}"))
         .w_full()
-        .gap(5.0)
+        .gap(TITLE_GAP)
         .items_center()
         .child(super::search::render_highlighted_title(
             sess.display_title(),
@@ -1065,11 +1184,7 @@ pub(super) fn render_session_row(
 
     // Web `unread-dot` (`web/sessions.js:1484-1494`): a new chat or Mark unread, where the state
     // word does not say it already; a run that ended unseen says "Run ended" instead.
-    if (has_new_chat || marked)
-        && !is_active
-        && slot != Some(Slot::Needs)
-        && !status.is_some_and(|st| st.shows_unread)
-    {
+    if shows_dot {
         title_row = title_row.child(
             el().key(format!("sess-unread-dot-{section_tag}-{sess_id}"))
                 .size(6.0, 6.0)
@@ -1247,8 +1362,8 @@ pub(super) fn render_session_row(
         Some(chip_row)
     };
 
-    if fork {
-        let shown = if live > 0 { live } else { failed_agents };
+    if fork && fork_on {
+        let shown = fork_count;
         let (fill, fg) = if live > 0 {
             (t.brand_soft, t.brand)
         } else {
@@ -1268,14 +1383,13 @@ pub(super) fn render_session_row(
                 .child(
                     text(shown.to_string())
                         .key(format!("sess-fork-count-{section_tag}-{sess_id}"))
-                        .font(TextStyle::new(10.5, 600.0).lh(13.0))
+                        .font(CHIP_FONT)
                         .color(fg),
                 ),
         );
     }
 
-    let background = sess.background.unwrap_or(0);
-    if background > 0 {
+    if background > 0 && bg_on {
         let help = if background == 1 {
             "1 command runs in the background".to_string()
         } else {
@@ -1295,7 +1409,7 @@ pub(super) fn render_session_row(
                 .child(
                     text(background.to_string())
                         .key(format!("sess-bg-count-{section_tag}-{sess_id}"))
-                        .font(TextStyle::new(10.5, 600.0).lh(13.0))
+                        .font(CHIP_FONT)
                         .color(t.muted),
                 ),
         );
@@ -1304,7 +1418,7 @@ pub(super) fn render_session_row(
     // OWN-1b (web `session-side`): subagents, background commands, and the state word end the
     // title line, so the folder line under it keeps its width.
     // "Released" and "New chat" have their own badges under the title.
-    if let Some(st) = status.filter(|st| !matches!(st.text, "Released" | "New chat")) {
+    if let Some(st) = status_word.filter(|_| status_on) {
         let color = if st.alert {
             t.err
         } else if mark == SessionMark::Waiting {
@@ -1317,7 +1431,7 @@ pub(super) fn render_session_row(
         title_row = title_row.child(
             text(st.text)
                 .key(format!("sess-status-{section_tag}-{sess_id}"))
-                .font(TextStyle::new(11.5, 500.0).lh(14.0))
+                .font(STATUS_FONT)
                 .color(color),
         );
     }
@@ -1390,8 +1504,7 @@ pub(super) fn render_session_row(
                         .color(t.text),
                 ),
         );
-    } else if sess.updated_at > 0 && ref_now_ms > 0 {
-        let age = relative_age(sess.updated_at, ref_now_ms);
+    } else if let Some(age) = age.filter(|_| show_age) {
         right_cluster = right_cluster.child(
             text(age)
                 .key(format!("sess-age-{section_tag}-{sess_id}"))
