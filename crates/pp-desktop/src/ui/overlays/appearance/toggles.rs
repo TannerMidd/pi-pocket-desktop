@@ -1,11 +1,14 @@
 use pp_state::{
-    ColumnWidth, Density, ThinkingMode,
+    ColumnWidth, Density, QuoteStyle, ThinkingMode,
 };
 use rune::{Color, Cursor, El, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
+use crate::ui::server_compat::{ServerFeature, server_feature_available};
+use crate::ui::sheets_settings::widgets::sheet_toggle;
 
 use super::super::widgets::secondary_button;
 
@@ -128,6 +131,169 @@ pub(super) fn render_layout_controls(
     );
 
     (density_ctrl, width_ctrl, thinking_ctrl, font_size_row, tabs_toggle, fold_toggle)
+}
+
+/// Quote controls matching the web Appearance sheet (`web/sheets/appearance.js:917-959`, X-291):
+/// Reply to a passage, Quotes in the message box (when Reply is on), and Ask PiP about a passage
+/// (when PiP is available). All controls use the T-46 `sheet_toggle` helper.
+pub(super) fn render_quote_controls(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Vec<El> {
+    let mut rows = Vec::new();
+    rows.push(keyed_toggle_setting_row(
+        "appearance-quote-reply",
+        "Reply to a passage",
+        "Show a Reply button when selecting text in Pi's replies",
+        s.app.quote_reply,
+        k,
+        t,
+        |st: &mut DesktopState| {
+            st.app.quote_reply = !st.app.quote_reply;
+            st.save_prefs();
+        },
+    ));
+
+    if s.app.quote_reply {
+        let mut group = row()
+            .padding(3.0)
+            .gap(3.0)
+            .radius(t.r_control)
+            .fill(t.well)
+            .border(1.0, t.hair);
+
+        for &style in QuoteStyle::ALL {
+            let active = s.app.quote_style == style;
+            let pill = row()
+                .key(format!("appearance-quote-style-{}", style.id()))
+                .px(10.0)
+                .py(4.0)
+                .radius(t.r_row)
+                .fill(if active {
+                    t.card_raised
+                } else {
+                    Color::TRANSPARENT
+                })
+                .border(
+                    1.0,
+                    if active {
+                        t.hair_strong
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .hover_fill(if active { t.card_raised } else { k.c.hover })
+                .child(
+                    text(style.label())
+                        .font(k.ty.small_medium)
+                        .color(if active { t.text } else { t.muted }),
+                );
+            group = group.child(sheet_toggle(
+                pill,
+                style.label(),
+                None,
+                active,
+                k,
+                move |st: &mut DesktopState| {
+                    st.app.quote_style = style;
+                    st.save_prefs();
+                },
+            ));
+        }
+
+        rows.push(
+            row()
+                .key("appearance-quote-style")
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            text("Quotes in the message box")
+                                .font(k.ty.ui_medium)
+                                .color(t.text)
+                                .flow(),
+                        )
+                        .child(
+                            text("Inline style or a separate strip above the box")
+                                .font(k.ty.small)
+                                .color(t.muted)
+                                .flow(),
+                        ),
+                )
+                .child(group),
+        );
+    }
+
+    if s.app.server_meta.pip && server_feature_available(s, ServerFeature::AssistantMode) {
+        rows.push(keyed_toggle_setting_row(
+            "appearance-ask-pip-quote",
+            "Ask PiP about a passage",
+            "Show a PiP button when selecting text in Pi's replies",
+            s.app.ask_pip_quote,
+            k,
+            t,
+            |st: &mut DesktopState| {
+                st.app.ask_pip_quote = !st.app.ask_pip_quote;
+                st.save_prefs();
+            },
+        ));
+    }
+
+    rows
+}
+
+fn keyed_toggle_setting_row(
+    key: &'static str,
+    title: &'static str,
+    desc: &'static str,
+    on: bool,
+    k: &Kit,
+    t: &PocketTokens,
+    on_toggle: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let track = row()
+        .w(36.0)
+        .h(20.0)
+        .px(2.0)
+        .items_center()
+        .justify_start()
+        .radius(t.r_pill)
+        .fill(if on { t.brand_fill } else { t.well })
+        .border(1.0, if on { t.brand_fill } else { t.hair_strong })
+        .child(if on { el().grow(1.0) } else { el() })
+        .child(
+            el().size(14.0, 14.0)
+                .radius(t.r_pill)
+                .fill(if on { t.brand_fill_ink } else { t.muted }),
+        );
+
+    let content = row()
+        .key(key)
+        .w_full()
+        .min_w(0.0)
+        .px(10.0)
+        .py(8.0)
+        .gap(12.0)
+        .items_center()
+        .radius(t.r_card)
+        .fill(t.card)
+        .border(1.0, t.hair)
+        .hover_fill(k.c.hover)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(text(title).font(k.ty.ui_medium).color(t.text).flow())
+                .child(text(desc).font(k.ty.small).color(t.muted).flow()),
+        )
+        .child(track);
+
+    sheet_toggle(content, title, Some(desc), on, k, on_toggle)
 }
 
 fn segmented_row<'a>(

@@ -343,6 +343,69 @@ fn default_font_size() -> f32 {
     14.0
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// How Reply's quotes draw in the message box (`web/quote-box.js` `QUOTE_STYLES`, X-291).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QuoteStyle {
+    #[default]
+    Fade,
+    Tint,
+    Ghost,
+    Separate,
+}
+
+impl QuoteStyle {
+    pub const ALL: &'static [QuoteStyle] = &[
+        QuoteStyle::Fade,
+        QuoteStyle::Tint,
+        QuoteStyle::Ghost,
+        QuoteStyle::Separate,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Fade => "fade",
+            Self::Tint => "tint",
+            Self::Ghost => "ghost",
+            Self::Separate => "separate",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fade => "Fade",
+            Self::Tint => "Tint",
+            Self::Ghost => "Ghost",
+            Self::Separate => "Separate",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "fade" => Some(Self::Fade),
+            "tint" => Some(Self::Tint),
+            "ghost" => Some(Self::Ghost),
+            "separate" => Some(Self::Separate),
+            _ => None,
+        }
+    }
+}
+
+fn deserialize_quote_style<'de, D>(deserializer: D) -> Result<QuoteStyle, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .and_then(QuoteStyle::from_id)
+        .unwrap_or_default())
+}
+
 /// Persistent local desktop preferences saved to `~/.config/pi-pocket-rune/prefs.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -458,6 +521,15 @@ pub struct LocalPrefs {
     // ── lane: appearance ──────────────────────────────────────────────
     //    appearance: add new items at the end of this lane.
     // ── end of appearance lane header ──
+    /// Show a Reply button when selecting text in the transcript (`web/theme.js` `quoteReply`, X-291).
+    #[serde(default = "default_true")]
+    pub quote_reply: bool,
+    /// Show an Ask PiP button when selecting text in the transcript (`web/theme.js` `askPipQuote`, X-291).
+    #[serde(default = "default_true")]
+    pub ask_pip_quote: bool,
+    /// How Reply's quotes draw in the message box (`web/theme.js` `quoteStyle`, X-291).
+    #[serde(default, deserialize_with = "deserialize_quote_style")]
+    pub quote_style: QuoteStyle,
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
@@ -582,6 +654,9 @@ impl Default for LocalPrefs {
             // ── lane: appearance ──────────────────────────────────────────────
             //    appearance: add new items at the end of this lane.
             // ── end of appearance lane header ──
+            quote_reply: true,
+            ask_pip_quote: true,
+            quote_style: QuoteStyle::default(),
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
@@ -1383,6 +1458,62 @@ mod tests {
         let saved_map = raw["presentationMode"].as_object().expect("presentationMode object");
         assert_eq!(saved_map.len(), 256);
         assert!(!saved_map.contains_key("x.bad.save"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t132_x291_prefs_round_trip() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-t132-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+
+        // Defaults match web/theme.js:106-110 (quoteReply: true, askPipQuote: true, quoteStyle: "fade").
+        let defaults = LocalPrefs::default();
+        assert!(defaults.quote_reply);
+        assert!(defaults.ask_pip_quote);
+        assert_eq!(defaults.quote_style, QuoteStyle::Fade);
+
+        // An old prefs.json without the quote fields loads with those defaults and no .bak.
+        fs::write(&path, br#"{"themeId":"gruvbox"}"#).unwrap();
+        let from_old = LocalPrefs::load_from(&path);
+        assert!(from_old.quote_reply);
+        assert!(from_old.ask_pip_quote);
+        assert_eq!(from_old.quote_style, QuoteStyle::Fade);
+        assert!(!dir.join("prefs.json.bak").exists());
+
+        // Non-default switches and every QuoteStyle variant round-trip with web JSON field names.
+        for style in QuoteStyle::ALL.iter().copied() {
+            let prefs = LocalPrefs {
+                quote_reply: false,
+                ask_pip_quote: false,
+                quote_style: style,
+                ..LocalPrefs::default()
+            };
+            prefs.save_to(&path).expect("save prefs");
+            let raw: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).expect("saved json parses");
+            assert_eq!(raw["quoteReply"], serde_json::Value::Bool(false));
+            assert_eq!(raw["askPipQuote"], serde_json::Value::Bool(false));
+            assert_eq!(raw["quoteStyle"], serde_json::Value::String(style.id().into()));
+
+            let loaded = LocalPrefs::load_from(&path);
+            assert!(!loaded.quote_reply);
+            assert!(!loaded.ask_pip_quote);
+            assert_eq!(loaded.quote_style, style);
+        }
+
+        // Unknown future quoteStyle falls back to Fade without marking prefs corrupt (web quoteStyleOf).
+        fs::write(
+            &path,
+            br#"{"quoteReply":true,"askPipQuote":false,"quoteStyle":"future-style"}"#,
+        )
+        .unwrap();
+        let unknown = LocalPrefs::load_from(&path);
+        assert!(unknown.quote_reply);
+        assert!(!unknown.ask_pip_quote);
+        assert_eq!(unknown.quote_style, QuoteStyle::Fade);
+        assert!(!dir.join("prefs.json.bak").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

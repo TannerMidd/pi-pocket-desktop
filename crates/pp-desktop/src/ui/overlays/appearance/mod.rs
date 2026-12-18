@@ -18,7 +18,7 @@ use super::widgets::{push_modal, modal_header_with_icon, close_active_modal, bad
 use self::palettes::render_palette_grid;
 pub(crate) use self::palettes::launcher_swatch;
 pub(crate) use self::themes::ThemeUiState;
-use self::toggles::render_layout_controls;
+use self::toggles::{render_layout_controls, render_quote_controls};
 
 // ---------------------------------------------------------------------------
 // Appearance & Themes Modal
@@ -190,6 +190,7 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
     let palette_grid = render_palette_grid(s, is_desktop_theme, desktop_name, k, t);
     let (density_ctrl, width_ctrl, thinking_ctrl, font_size_row, tabs_toggle, fold_toggle) =
         render_layout_controls(s, k, t);
+    let quote_controls = render_quote_controls(s, k, t);
 
     let body = col()
         .w_full()
@@ -242,6 +243,21 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                 .child(font_size_row)
                 .child(tabs_toggle)
                 .child(fold_toggle),
+        )
+        .child(
+            col()
+                .key("appearance-quotes-section")
+                .w_full()
+                .gap(10.0)
+                .pt(4.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+                .child(
+                    text("QUOTES")
+                        .key("appearance-quotes-heading")
+                        .font(k.ty.small_medium)
+                        .color(t.faint),
+                )
+                .children(quote_controls),
         );
 
     let card = col()
@@ -695,6 +711,90 @@ mod t80_tests {
         assert!(
             texts.iter().any(|t| t == "Cat · Pocket look"),
             "X-197: Appearance subtitle must name the active server palette (`Cat · Pocket look`), got: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn t132_x291_appearance_quote_controls() {
+        let mut st = DesktopState::default();
+        st.apply_scene("appearance");
+        st.app.demo_mode = false;
+        st.app.server_meta.pip = true;
+        st.set_prefs_saver_for_test(Duration::from_secs(3600), Arc::new(|_| Ok(())));
+        let mut rt = run(st);
+
+        assert_no_horizontal_overflow(&rt, "appearance-scroll", "X-291: appearance quotes section");
+
+        let els = rt.elements();
+        for (key, expected_name) in [
+            ("appearance-quote-reply", "Reply to a passage"),
+            ("appearance-quote-style-fade", "Fade"),
+            ("appearance-quote-style-tint", "Tint"),
+            ("appearance-quote-style-ghost", "Ghost"),
+            ("appearance-quote-style-separate", "Separate"),
+            ("appearance-ask-pip-quote", "Ask PiP about a passage"),
+        ] {
+            let el = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("X-291: Appearance must render `{key}`"));
+            assert_eq!(el.role, "button", "{key} must use sheet_toggle role=button");
+            assert!(el.focusable, "{key} must be Tab-focusable");
+            let name = el
+                .accessible_name
+                .as_deref()
+                .or(el.label.as_deref())
+                .unwrap_or_default();
+            assert_eq!(name, expected_name, "{key} accessible name");
+        }
+
+        // Scroll to the quotes section and interact with each control.
+        let scroller = crate::text_flow::check::rect_of(&rt, "appearance-scroll");
+        for step in 0..12 {
+            rt.wheel(
+                scroller[0] + scroller[2] * 0.5,
+                scroller[1] + scroller[3] * 0.5,
+                -200.0,
+            );
+            rt.frame(3.0 + f64::from(step) * 0.25);
+        }
+
+        rt.click("appearance-quote-style-tint");
+        rt.frame(7.0);
+        assert_eq!(rt.state.app.quote_style, pp_state::QuoteStyle::Tint);
+
+        rt.click("appearance-ask-pip-quote");
+        rt.frame(7.5);
+        assert!(!rt.state.app.ask_pip_quote);
+
+        rt.click("appearance-quote-reply");
+        rt.frame(8.0);
+        assert!(!rt.state.app.quote_reply);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("appearance-quote-style")),
+            "X-291: turning Reply to a passage off hides Quotes in the message box (web appearance.js:928)"
+        );
+
+        // DesktopState -> LocalPrefs -> JSON -> DesktopState round-trip preserves all 3 fields.
+        let snapshot = rt.state.to_local_prefs();
+        let json = serde_json::to_vec(&snapshot).expect("serialize prefs");
+        let parsed: pp_state::LocalPrefs = serde_json::from_slice(&json).expect("deserialize prefs");
+        let mut hydrated = DesktopState::default();
+        hydrated.hydrate_from_prefs(parsed);
+        assert!(!hydrated.app.quote_reply);
+        assert!(!hydrated.app.ask_pip_quote);
+        assert_eq!(hydrated.app.quote_style, pp_state::QuoteStyle::Tint);
+
+        // When PiP is unavailable, Ask PiP about a passage is hidden (web appearance.js:948).
+        rt.update(|s, _| s.app.server_meta.pip = false);
+        rt.frame(9.0);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("appearance-ask-pip-quote")),
+            "X-291: Ask PiP about a passage is hidden when PiP is unavailable"
         );
     }
 }

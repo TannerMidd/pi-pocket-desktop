@@ -1,7 +1,8 @@
 
 use pp_protocol::types::ConversationId;
+use pp_state::QuoteStyle;
 use rune::{
-    Align, Cursor, El, SelectionChange, Side, TextSelection, Tx, col, el, row, text,
+    Align, Color, Cursor, El, SelectionChange, Side, TextSelection, Tx, col, el, row, text,
 };
 use rune_kit::{Kit, headless};
 
@@ -113,18 +114,21 @@ pub(crate) fn note_quote_selection(st: &mut DesktopState, change: &SelectionChan
     }
 }
 
-/// Whether the pill offers Reply: the session shows its message box.
+/// Whether the pill offers Reply (`web/quote-reply.js` `buttons`): the Reply switch is on and
+/// the session shows its message box.
 fn reply_shown(s: &DesktopState, room_id: ConversationId) -> bool {
-    s.app
-        .rooms
-        .get(&room_id)
-        .is_some_and(|room| room.missing.is_none())
+    s.app.quote_reply
+        && s.app
+            .rooms
+            .get(&room_id)
+            .is_some_and(|room| room.missing.is_none())
 }
 
-/// Whether the pill offers Ask PiP (`web/quote-reply.js` `buttons`): PiP is on, and the session
-/// is not PiP's own.
+/// Whether the pill offers Ask PiP (`web/quote-reply.js` `buttons`): the Ask PiP switch is on,
+/// PiP is on, and the session is not PiP's own.
 fn ask_pip_shown(s: &DesktopState, room_id: ConversationId) -> bool {
-    s.app.server_meta.pip
+    s.app.ask_pip_quote
+        && s.app.server_meta.pip
         && server_feature_available(s, ServerFeature::AssistantMode)
         && s.app
             .rooms
@@ -297,8 +301,9 @@ fn strip_key(base: &str, index: usize) -> String {
     }
 }
 
-/// Session `room_id`'s quotes, each in a strip with its own × (X-187, `web/composer.js`
-/// `quote-strips`), and "Clear quotes" under two or more. `None` without a quote.
+/// Session `room_id`'s quotes, each drawn in the chosen [`QuoteStyle`] (X-187, X-291,
+/// `web/quote-box.js` `QUOTE_STYLES` and `web/composer.js` `quote-strips`), with its own × and
+/// "Clear quotes" under two or more. `None` without a quote.
 pub(crate) fn render_quote_strips(
     s: &DesktopState,
     room_id: ConversationId,
@@ -310,9 +315,12 @@ pub(crate) fn render_quote_strips(
     if quotes.is_empty() {
         return None;
     }
-    let mut strips = col().key("composer-quote-strips").w_full().gap(4.0);
+    let style = s.app.quote_style;
+    let mut strips = col().key("composer-quote-strips").w_full().min_w(0.0).gap(4.0);
     for (index, (entry_id, excerpt)) in quotes.iter().enumerate() {
-        strips = strips.child(render_quote_strip(room_id, index, *entry_id, excerpt, k, t));
+        strips = strips.child(render_quote_strip(
+            room_id, index, *entry_id, excerpt, style, k, t,
+        ));
     }
     if quotes.len() > 1 {
         let content = row()
@@ -333,20 +341,43 @@ fn render_quote_strip(
     index: usize,
     entry_id: u64,
     excerpt: &str,
+    style: QuoteStyle,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    quote_strip_row(
-        strip_key("composer-quote-strip", index),
-        strip_key("composer-quote-dismiss", index),
-        entry_id,
-        excerpt,
-        k,
-        t,
-        move |s: &mut DesktopState| {
-            s.app.remove_quoted_entry(room_id, index);
-        },
-    )
+    let key = strip_key("composer-quote-strip", index);
+    let label_key = strip_key("composer-quote-label", index);
+    let preview_key = strip_key("composer-quote-preview", index);
+    let dismiss_key = strip_key("composer-quote-dismiss", index);
+    let on_dismiss = move |s: &mut DesktopState| {
+        s.app.remove_quoted_entry(room_id, index);
+    };
+    match style {
+        QuoteStyle::Separate => quote_strip_row(
+            key,
+            label_key,
+            preview_key,
+            dismiss_key,
+            entry_id,
+            excerpt,
+            k,
+            t,
+            on_dismiss,
+        ),
+        QuoteStyle::Fade | QuoteStyle::Tint | QuoteStyle::Ghost => quote_inline_row(
+            style,
+            key,
+            strip_key("composer-quote-mark", index),
+            label_key,
+            preview_key,
+            dismiss_key,
+            entry_id,
+            excerpt,
+            k,
+            t,
+            on_dismiss,
+        ),
+    }
 }
 
 /// The quote strip over PiP's box (X-289, `web/pip.js` `pip-quote-strip`), with the look and the
@@ -355,6 +386,8 @@ pub(crate) fn render_pip_quote_strip(s: &DesktopState, k: &Kit, t: &PocketTokens
     let quote = s.pip_quote.as_deref()?;
     let strip = quote_strip_row(
         "pip-quote-strip".to_string(),
+        "pip-quote-label".to_string(),
+        "pip-quote-preview".to_string(),
         "pip-quote-dismiss".to_string(),
         NO_ENTRY,
         &quote.text,
@@ -367,9 +400,28 @@ pub(crate) fn render_pip_quote_strip(s: &DesktopState, k: &Kit, t: &PocketTokens
     Some(el().key("pip-quote-slot").w_full().px(10.0).pt(8.0).child(strip))
 }
 
-/// One quote strip: what it quotes, a one-line preview, and its × keyed `dismiss_key`.
-fn quote_strip_row(
+fn quote_label(entry_id: u64, excerpt: &str) -> String {
+    let lines = quote_line_count(excerpt);
+    let quoting = if entry_id == NO_ENTRY {
+        "Quoting".to_string()
+    } else {
+        format!("Quoting #{entry_id}")
+    };
+    if lines > 1 {
+        format!("{quoting} · {lines} lines")
+    } else {
+        quoting
+    }
+}
+
+/// Inline quote drawing for Fade, Tint, and Ghost (`web/style.css:29914-29952`, X-291).
+#[allow(clippy::too_many_arguments)]
+fn quote_inline_row(
+    style: QuoteStyle,
     key: String,
+    mark_key: String,
+    label_key: String,
+    preview_key: String,
     dismiss_key: String,
     entry_id: u64,
     excerpt: &str,
@@ -378,20 +430,72 @@ fn quote_strip_row(
     on_dismiss: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
     let preview = single_line_preview(excerpt, "(quoted passage)");
-    let lines = quote_line_count(excerpt);
-    let quoting = if entry_id == NO_ENTRY {
-        "Quoting".to_string()
-    } else {
-        format!("Quoting #{entry_id}")
+    let label = quote_label(entry_id, excerpt);
+    let (mark_color, preview_color) = match style {
+        QuoteStyle::Ghost => (t.hair_strong, t.muted.alpha(0.72)),
+        QuoteStyle::Fade | QuoteStyle::Tint | QuoteStyle::Separate => (t.link, t.muted),
     };
-    let label = if lines > 1 {
-        format!("{quoting} · {lines} lines")
-    } else {
-        quoting
+    let mut r = row()
+        .key(key)
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .gap(6.0)
+        .px(8.0)
+        .py(4.0);
+    r = match style {
+        QuoteStyle::Fade => r
+            .corners([4.0, 0.0, 0.0, 4.0])
+            .linear_gradient(
+                std::f32::consts::FRAC_PI_2,
+                [(0.0, t.link.alpha(0.20)), (0.85, Color::TRANSPARENT)],
+            ),
+        QuoteStyle::Tint => r.radius(6.0).fill(t.link.alpha(0.12)),
+        QuoteStyle::Ghost | QuoteStyle::Separate => r,
     };
+    r.child(
+        text(">")
+            .key(mark_key)
+            .font(k.ty.small_medium)
+            .color(mark_color),
+    )
+    .child(
+        text(label)
+            .key(label_key)
+            .font(k.ty.text_xsmall)
+            .color(mark_color),
+    )
+    .child(
+        text(preview)
+            .key(preview_key)
+            .font(k.ty.text_xsmall)
+            .color(preview_color)
+            .truncate()
+            .grow(1.0)
+            .min_w(0.0),
+    )
+    .child(dismiss_icon_button(dismiss_key, "Remove the quote", k, t, on_dismiss))
+}
+
+/// One Separate quote strip: what it quotes, a one-line preview, and its × keyed `dismiss_key`.
+#[allow(clippy::too_many_arguments)]
+fn quote_strip_row(
+    key: String,
+    label_key: String,
+    preview_key: String,
+    dismiss_key: String,
+    entry_id: u64,
+    excerpt: &str,
+    k: &Kit,
+    t: &PocketTokens,
+    on_dismiss: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let preview = single_line_preview(excerpt, "(quoted passage)");
+    let label = quote_label(entry_id, excerpt);
     row()
         .key(key)
         .w_full()
+        .min_w(0.0)
         .items_center()
         .gap(8.0)
         .px(10.0)
@@ -401,15 +505,18 @@ fn quote_strip_row(
         .border_sides([1.0, 1.0, 1.0, 3.0], t.link.alpha(0.75))
         .child(
             text(label)
+                .key(label_key)
                 .font(k.ty.small_medium)
                 .color(t.link),
         )
         .child(
             text(preview)
+                .key(preview_key)
                 .font(k.ty.text_xsmall)
                 .color(t.muted)
                 .truncate()
-                .grow(1.0),
+                .grow(1.0)
+                .min_w(0.0),
         )
         .child(dismiss_icon_button(dismiss_key, "Remove the quote", k, t, on_dismiss))
 }
@@ -1293,5 +1400,204 @@ mod tests {
             Some(&(0, pick.text.clone())),
             "Reply quotes the pending card's passage"
         );
+    }
+
+    // T-132 (X-291): quoteReply / askPipQuote switches and Fade / Tint / Ghost / Separate styles.
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    #[inline(never)]
+    fn scenario_reply_off_no_pip() {
+        let (mut st, _rx) = connected_two_rooms();
+        st.app.quote_reply = false;
+        st.app.server_meta.pip = false;
+        let mut rt = full_view(st);
+        let block = reply_block_key(&rt);
+        select_in(&mut rt, &block, 2.5);
+        assert!(
+            !has_key(&rt, "reply-quote-pill"),
+            "X-291: quote_reply=false must hide the Reply pill"
+        );
+        assert!(
+            !has_key(&rt, "reply-quote-bar"),
+            "X-291: quote_reply=false without PiP must hide the whole pill bar"
+        );
+    }
+
+    #[inline(never)]
+    fn scenario_reply_off_pip_on() {
+        let (mut st, _rx) = connected_two_rooms();
+        st.app.quote_reply = false;
+        st.app.ask_pip_quote = true;
+        st.app.server_meta.pip = true;
+        let mut rt = full_view(st);
+        let block = reply_block_key(&rt);
+        select_in(&mut rt, &block, 2.5);
+        assert!(
+            !has_key(&rt, "reply-quote-pill"),
+            "X-291: quote_reply=false must hide Reply even when PiP is on"
+        );
+        assert!(
+            has_key(&rt, "reply-ask-pip"),
+            "X-291: ask_pip_quote=true must still show Ask PiP when quote_reply=false"
+        );
+    }
+
+    #[inline(never)]
+    fn scenario_reply_on_pip_off() {
+        let (mut st, _rx) = connected_two_rooms();
+        st.app.quote_reply = true;
+        st.app.ask_pip_quote = false;
+        st.app.server_meta.pip = true;
+        let mut rt = full_view(st);
+        let block = reply_block_key(&rt);
+        select_in(&mut rt, &block, 2.5);
+        assert!(
+            has_key(&rt, "reply-quote-pill"),
+            "X-291: quote_reply=true must show Reply when ask_pip_quote=false"
+        );
+        assert!(
+            !has_key(&rt, "reply-ask-pip"),
+            "X-291: ask_pip_quote=false must hide Ask PiP"
+        );
+    }
+
+    #[inline(never)]
+    fn scenario_both_off_with_pip() {
+        let (mut st, _rx) = connected_two_rooms();
+        st.app.quote_reply = false;
+        st.app.ask_pip_quote = false;
+        st.app.server_meta.pip = true;
+        let mut rt = full_view(st);
+        let block = reply_block_key(&rt);
+        select_in(&mut rt, &block, 2.5);
+        assert!(
+            !has_key(&rt, "reply-quote-bar"),
+            "X-291: quote_reply=false and ask_pip_quote=false must hide the pill completely"
+        );
+    }
+
+    #[test]
+    fn t132_x291_reply_off_hides_pill() {
+        scenario_reply_off_no_pip();
+        scenario_reply_off_pip_on();
+        scenario_reply_on_pip_off();
+        scenario_both_off_with_pip();
+    }
+
+    #[inline(never)]
+    fn scenario_quote_style(style: pp_state::QuoteStyle) {
+        let (mut st, _rx) = connected_two_rooms();
+        let room = st.app.active_session.expect("demo active session");
+        st.app.quote_style = style;
+        st.app
+            .set_quoted_entry(room, Some((7, "quoted passage for style check".into())));
+        let k = build_kit_cached_for_state(&st);
+        let t = *k.ext::<crate::theme_kit::PocketTokens>();
+
+        let mut rt = Runtime::new(st, composer_view, (800.0, 400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "composer-quote-strips",
+            &format!("X-291: quote style {style:?} must not overflow"),
+        );
+
+        let all = rt.elements();
+        let strip = all
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("composer-quote-strip"))
+            .unwrap_or_else(|| panic!("X-291: {style:?} must render composer-quote-strip"));
+        assert!(
+            strip.rect[2] > 0.0 && strip.rect[3] > 0.0,
+            "X-291: {style:?} strip must have non-zero size: {:?}",
+            strip.rect
+        );
+        assert!(
+            has_key(&rt, "composer-quote-dismiss"),
+            "X-291: {style:?} must render dismiss button"
+        );
+
+        let mark = all
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("composer-quote-mark"));
+        let preview = all
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("composer-quote-preview"))
+            .unwrap_or_else(|| panic!("X-291: {style:?} must render composer-quote-preview"));
+
+        match style {
+            pp_state::QuoteStyle::Fade => {
+                assert_eq!(
+                    strip.fill,
+                    rune::Color::TRANSPARENT,
+                    "Fade uses a horizontal gradient instead of a solid fill"
+                );
+                assert_eq!(strip.border_color, None, "Fade has no outer border");
+                assert_eq!(
+                    strip.radius, 4.0,
+                    "Fade uses 4pt left corners [4, 0, 0, 4], got radius={}",
+                    strip.radius
+                );
+                let mark = mark.expect("Fade draws the `>` quote mark");
+                assert_eq!(mark.text_color, Some(t.link));
+                assert_eq!(preview.text_color, Some(t.muted));
+            }
+            pp_state::QuoteStyle::Tint => {
+                assert_eq!(
+                    strip.fill,
+                    t.link.alpha(0.12),
+                    "Tint fills with 12% accent"
+                );
+                assert_eq!(strip.border_color, None, "Tint has no outer border");
+                assert_eq!(strip.radius, 6.0, "Tint uses 6pt corners");
+                let mark = mark.expect("Tint draws the `>` quote mark");
+                assert_eq!(mark.text_color, Some(t.link));
+                assert_eq!(preview.text_color, Some(t.muted));
+            }
+            pp_state::QuoteStyle::Ghost => {
+                assert_eq!(
+                    strip.fill,
+                    rune::Color::TRANSPARENT,
+                    "Ghost has transparent background"
+                );
+                assert_eq!(strip.border_color, None, "Ghost has no border");
+                assert_eq!(strip.radius, 0.0, "Ghost has no rounded box");
+                let mark = mark.expect("Ghost draws the `>` quote mark");
+                assert_eq!(mark.text_color, Some(t.hair_strong));
+                assert_eq!(preview.text_color, Some(t.muted.alpha(0.72)));
+            }
+            pp_state::QuoteStyle::Separate => {
+                assert_eq!(strip.fill, t.card, "Separate uses card fill");
+                assert_eq!(
+                    strip.border_color,
+                    Some(t.link.alpha(0.75)),
+                    "Separate uses accent border"
+                );
+                assert_eq!(strip.radius, t.r_row, "Separate uses r_row radius");
+                assert!(mark.is_none(), "Separate uses the strip card, not an inline `>` mark");
+                assert_eq!(preview.text_color, Some(t.muted));
+            }
+        }
+
+        // Dismiss works in every style.
+        rt.click("composer-quote-dismiss");
+        rt.frame(0.5);
+        assert!(
+            !has_quote_strip(&rt),
+            "X-291: dismissing {style:?} must remove the quote strip"
+        );
+    }
+
+    #[test]
+    fn t132_x291_each_style_draws() {
+        for style in pp_state::QuoteStyle::ALL.iter().copied() {
+            scenario_quote_style(style);
+        }
     }
 }
