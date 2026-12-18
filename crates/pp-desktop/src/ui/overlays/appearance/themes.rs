@@ -169,7 +169,7 @@ impl DesktopState {
     /// Keeps the stylesheet tokens of each theme whose files are still the ones that were read.
     pub(crate) fn apply_theme_stylesheet_tokens(
         &mut self,
-        tokens: Vec<(String, Option<String>, Vec<(String, String)>)>,
+        tokens: Vec<(String, Option<String>, pp_state::CssTokens)>,
     ) {
         let Some(themes) = self.app.server_themes.as_mut() else {
             return;

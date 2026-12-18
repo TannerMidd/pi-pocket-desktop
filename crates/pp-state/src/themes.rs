@@ -1032,8 +1032,11 @@ pub struct ServerTheme {
     /// app's theme layer beats its palette layer, so these win over the `colors.toml` values. The
     /// desktop reads them from the stylesheets ([`parse_css_tokens`]); the wire never carries them.
     #[serde(skip)]
-    pub css_tokens: Vec<(String, String)>,
+    pub css_tokens: CssTokens,
 }
+
+/// `--o-*` tokens of a stylesheet, as `(token, value)` in file order ([`parse_css_tokens`]).
+pub type CssTokens = Vec<(String, String)>;
 
 /// The body of `GET /api/themes`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1214,7 +1217,7 @@ pub fn server_themes_from_wire(
 /// the web app's theme layer sets them over the palette layer. Rules inside an at-rule (`@media`) and
 /// other selectors do not count. Only tokens of [`ThemeVars::TOKENS`] with a value that
 /// [`parse_palette_hex`] reads are kept; a later one wins over an earlier one when applied in order.
-pub fn parse_css_tokens(css: &str) -> Vec<(String, String)> {
+pub fn parse_css_tokens(css: &str) -> CssTokens {
     let mut clean = String::with_capacity(css.len());
     let mut rest = css;
     while let Some(start) = rest.find("/*") {

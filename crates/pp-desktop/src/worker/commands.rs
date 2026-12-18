@@ -1480,7 +1480,7 @@ pub enum BackendEvent {
     // ── end of appearance lane header ──
     /// The `--o-*` tokens read from server themes' stylesheets: `(theme id, rev, tokens)` (X-35).
     ThemeStylesheetsLoaded {
-        tokens: Vec<(String, Option<String>, Vec<(String, String)>)>,
+        tokens: Vec<(String, Option<String>, pp_state::CssTokens)>,
     },
     /// The owner made a theme (`DuplicateTheme`): its id and name.
     ThemeMade {
