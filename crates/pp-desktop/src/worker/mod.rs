@@ -25,6 +25,7 @@ mod cmd_panels;
 mod cmd_providers;
 mod cmd_queue;
 mod cmd_relay;
+mod cmd_sandbox;
 pub(crate) mod cmd_schedules;
 mod cmd_sessions;
 mod cmd_settings;

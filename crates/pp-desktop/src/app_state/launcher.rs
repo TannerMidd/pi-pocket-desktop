@@ -403,6 +403,9 @@ impl DesktopState {
             "relay" => {
                 crate::ui::sheets_relay::open_relay_sheet(self);
             }
+            "sandbox" | "gondolin" => {
+                crate::ui::sheets_sandbox::open_sandbox_sheet(self);
+            }
             "pi-sessions" => {
                 self.app.active_modal = Some(ActiveModal::PiSessions);
                 self.dispatch(AppAction::LoadPiSessions(None));

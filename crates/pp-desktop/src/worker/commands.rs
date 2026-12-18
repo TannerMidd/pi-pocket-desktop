@@ -546,6 +546,20 @@ pub enum BackendCommand {
     // ── lane: extensions.sandbox ──────────────────────────────────────
     //    extensions.sandbox: add new items at the end of this lane.
     // ── end of extensions.sandbox lane header ──
+    LoadSandboxStatus,
+    StartSandboxSetup,
+    CreateSandbox {
+        request: Box<pp_protocol::types::GondolinCreateSandbox>,
+    },
+    StopSandbox {
+        id: String,
+    },
+    ResetSandbox {
+        id: String,
+    },
+    DeleteSandbox {
+        id: String,
+    },
     // ── lane: design ──────────────────────────────────────────────────
     //    design: add new items at the end of this lane.
     // ── end of design lane header ──
@@ -1068,6 +1082,12 @@ impl BackendCommand {
             // ── lane: extensions.sandbox ──────────────────────────────────────
             //    extensions.sandbox: add new items at the end of this lane.
             // ── end of extensions.sandbox lane header ──
+            Self::LoadSandboxStatus => true,
+            Self::StartSandboxSetup
+            | Self::CreateSandbox { .. }
+            | Self::StopSandbox { .. }
+            | Self::ResetSandbox { .. }
+            | Self::DeleteSandbox { .. } => false,
             // ── lane: design ──────────────────────────────────────────────────
             //    design: add new items at the end of this lane.
             // ── end of design lane header ──
@@ -1555,6 +1575,31 @@ pub enum BackendEvent {
     // ── lane: extensions.sandbox ──────────────────────────────────────
     //    extensions.sandbox: add new items at the end of this lane.
     // ── end of extensions.sandbox lane header ──
+    SandboxStatusLoaded(Box<pp_protocol::types::GondolinStatus>),
+    SandboxStatusFailed {
+        error: String,
+    },
+    SandboxSetupStarted(pp_protocol::types::GondolinSetupState),
+    SandboxSetupFailed {
+        error: String,
+    },
+    SandboxCreated(Box<pp_protocol::types::GondolinCreateSandboxResponse>),
+    SandboxCreateFailed {
+        error: String,
+    },
+    SandboxStopped {
+        id: String,
+    },
+    SandboxReset {
+        id: String,
+    },
+    SandboxDeleted {
+        id: String,
+    },
+    SandboxActionFailed {
+        id: String,
+        error: String,
+    },
     // ── lane: design ──────────────────────────────────────────────────
     //    design: add new items at the end of this lane.
     // ── end of design lane header ──

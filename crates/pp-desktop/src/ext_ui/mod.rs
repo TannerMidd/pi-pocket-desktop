@@ -55,6 +55,10 @@ pub const NATIVE_PORTS: &[NativePort] = &[
         place: "Extensions → Gallery",
     },
     NativePort {
+        module: "gondolin",
+        place: "Sandbox (Gondolin)",
+    },
+    NativePort {
         module: "pocket-relay",
         place: "Relay",
     },
@@ -413,6 +417,7 @@ mod tests {
             "updates",
             "session-cleanup",
             "gallery",
+            "gondolin",
             "pocket-relay",
             "agent-teams",
             "diagrams",
@@ -431,7 +436,6 @@ mod tests {
     #[test]
     fn modules_without_a_port_are_not_in_the_table() {
         for module in [
-            "gondolin",
             "hush",
             "pippen-voice",
             "classifier-hub",
@@ -733,6 +737,23 @@ mod tests {
         assert_eq!(
             native_port_for(&modules, "pocket-relay").map(|p| p.place),
             Some("Relay")
+        );
+        assert!(unsupported_modules(&modules).is_empty());
+    }
+
+    #[test]
+    fn b333a_p231_gondolin_has_native_port() {
+        assert!(has_native_port("gondolin"));
+        assert_eq!(
+            native_port("gondolin").map(|p| p.place),
+            Some("Sandbox (Gondolin)")
+        );
+
+        let modules = vec![info("gondolin", "Sandbox (Gondolin)")];
+        assert!(unsupported_module_for(&modules, "gondolin").is_none());
+        assert_eq!(
+            native_port_for(&modules, "gondolin").map(|p| p.place),
+            Some("Sandbox (Gondolin)")
         );
         assert!(unsupported_modules(&modules).is_empty());
     }

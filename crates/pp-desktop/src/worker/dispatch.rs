@@ -366,6 +366,14 @@ async fn handle_command(
         // ── lane: extensions.sandbox ──────────────────────────────────────
         //    extensions.sandbox: add new items at the end of this lane.
         // ── end of extensions.sandbox lane header ──
+        cmd @ (BackendCommand::LoadSandboxStatus
+        | BackendCommand::StartSandboxSetup
+        | BackendCommand::CreateSandbox { .. }
+        | BackendCommand::StopSandbox { .. }
+        | BackendCommand::ResetSandbox { .. }
+        | BackendCommand::DeleteSandbox { .. }) => {
+            super::cmd_sandbox::handle(client, emit, cmd).await?;
+        }
         // ── lane: design ──────────────────────────────────────────────────
         //    design: add new items at the end of this lane.
         // ── end of design lane header ──

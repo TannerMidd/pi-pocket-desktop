@@ -274,6 +274,19 @@ pub fn render_overlays(s: &DesktopState, k: &Kit) -> Vec<El> {
                     close_active_modal,
                 );
             }
+            ActiveModal::Sandbox => {
+                let card = crate::ui::sheets_sandbox::render_sandbox_modal(s, k);
+                push_modal(
+                    &mut overlays,
+                    "sandbox",
+                    740.0,
+                    660.0,
+                    false,
+                    &t,
+                    card,
+                    close_active_modal,
+                );
+            }
             ActiveModal::PiSessions => {
                 let card = crate::ui::sheets_tools::render_pi_sessions_modal(s, k);
                 push_modal(

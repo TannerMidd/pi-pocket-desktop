@@ -272,6 +272,7 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             |st: &mut DesktopState| st.run_named_action("hooks"),
         ))
         .children(crate::ui::sheets_relay::render_relay_tool_row(s, t))
+        .children(crate::ui::sheets_sandbox::render_sandbox_tool_row(s, t))
         .child(render_tool_row(
             "tool-pi-sessions",
             &icons::FOLDER,

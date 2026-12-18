@@ -699,6 +699,8 @@ pub struct DesktopState {
     // ── lane: extensions.sandbox ──────────────────────────────────────
     //    extensions.sandbox: add new items at the end of this lane.
     // ── end of extensions.sandbox lane header ──
+    /// Sandbox (Gondolin) sheet state (B3-33a: P-231). Boxed to keep `DesktopState` compact.
+    pub(crate) sandbox_ui: Box<crate::ui::sheets_sandbox::SandboxSheetState>,
     // ── lane: design ──────────────────────────────────────────────────
     //    design: add new items at the end of this lane.
     // ── end of design lane header ──
@@ -1053,6 +1055,7 @@ impl DesktopState {
             // ── lane: extensions.sandbox ──────────────────────────────────────
             //    extensions.sandbox: add new items at the end of this lane.
             // ── end of extensions.sandbox lane header ──
+            sandbox_ui: Box::default(),
             // ── lane: design ──────────────────────────────────────────────────
             //    design: add new items at the end of this lane.
             // ── end of design lane header ──
@@ -1606,6 +1609,7 @@ impl DesktopState {
         self.cleanup_job = None;
         *self.cleanup_ui = Default::default();
         *self.relay_ui = Default::default();
+        *self.sandbox_ui = Default::default();
         self.invite_qr_pixels = None;
         self.tag_edit_ids.clear();
         self.undo_archive_ids.clear();
