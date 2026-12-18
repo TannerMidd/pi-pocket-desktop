@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+
+use pp_protocol::sse::is_entry_partial;
 use pp_protocol::types::{ClientBlock, LiveBlockItem, LiveMessagePayload, ViewPayload};
 
 use crate::state::RoomState;
@@ -171,21 +174,96 @@ pub fn apply_live_message_delta(
     Ok(())
 }
 
-/// Applies a view to `room`. A live message delta that does not fit returns [`LiveMisfit`]: the
-/// rest of the view is applied, and the caller asks for a full view (ST-08).
+/// Why an incoming view payload could not be applied cleanly and requires a full resync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMisfit {
+    Live(LiveMisfit),
+    /// `orderFrom` does not match the order prefix this room holds (a gap or stale prefix).
+    OrderFromMismatch {
+        order_from: usize,
+        order_len: usize,
+        full: bool,
+    },
+    /// `orderFrom` was sent without an `order` array.
+    OrderFromWithoutOrder { order_from: usize },
+}
+
+fn check_order_from(room: &RoomState, view: &ViewPayload) -> Result<(), ViewMisfit> {
+    let Some(from) = view.order_from else {
+        return Ok(());
+    };
+    if view.order.is_none() {
+        return Err(ViewMisfit::OrderFromWithoutOrder { order_from: from });
+    }
+    if from == 0 {
+        return Ok(());
+    }
+    let same_room = room.header.id == view.conversation.id
+        && (room.header.id != 0 || !room.order.is_empty() || !room.entries.is_empty());
+    let fits = same_room
+        && if view.full {
+            room.order.len() >= from
+        } else {
+            room.order.len() == from
+        };
+    if !fits {
+        return Err(ViewMisfit::OrderFromMismatch {
+            order_from: from,
+            order_len: room.order.len(),
+            full: view.full,
+        });
+    }
+    Ok(())
+}
+
+/// Applies a view to `room`. A live message delta or `orderFrom` prefix that does not fit returns
+/// [`ViewMisfit`], and the caller asks for a full view (ST-08, P-272).
 pub(super) fn apply_view_payload(
     room: &mut RoomState,
     view: ViewPayload,
-) -> Result<(), LiveMisfit> {
-    room.header = view.conversation;
-    let first_before = room.order.first().copied();
-
-    if view.full {
+) -> Result<(), ViewMisfit> {
+    if let Err(err) = check_order_from(room, &view) {
         room.entries.clear();
         room.entry_revs.clear();
         room.order.clear();
         room.live_blocks.clear();
         room.entries_rev = room.entries_rev.wrapping_add(1);
+        return Err(err);
+    }
+
+    let same_room = room.header.id == view.conversation.id
+        && (room.header.id != 0 || !room.order.is_empty() || !room.entries.is_empty());
+    room.header = view.conversation;
+    let first_before = room.order.first().copied();
+
+    let nothing_new = view.full
+        && same_room
+        && view.order_from == Some(room.order.len())
+        && view.order.as_ref().is_some_and(Vec::is_empty)
+        && view.entries.is_empty();
+    let mut mutated = false;
+
+    if view.full {
+        room.live_blocks.clear();
+        if !same_room || view.order.is_none() {
+            room.entries.clear();
+            room.entry_revs.clear();
+            room.order.clear();
+            mutated = true;
+        } else if !nothing_new {
+            // A light (`partial`) entry held from an earlier interrupted view goes so only whole
+            // kept entries carry across a full view (web `view-merge.js`).
+            let stale_partials: Vec<u64> = room
+                .entries
+                .iter()
+                .filter_map(|(&id, entry)| is_entry_partial(entry).then_some(id))
+                .collect();
+            for id in stale_partials {
+                room.entries.remove(&id);
+                room.entry_revs.remove(&id);
+                mutated = true;
+            }
+        }
 
         room.inbox = view.inbox.unwrap_or_default();
         room.held = view.held.unwrap_or_default();
@@ -285,28 +363,48 @@ pub(super) fn apply_view_payload(
         }
     }
 
-    if !view.entries.is_empty() {
-        room.entries_rev = room.entries_rev.wrapping_add(1);
+    if !nothing_new && !view.entries.is_empty() {
         for entry in view.entries {
             let eid = entry.id();
+            // A light (`partial`) entry does not replace a whole entry already held (web `view-merge.js`).
+            if is_entry_partial(&entry)
+                && room
+                    .entries
+                    .get(&eid)
+                    .is_some_and(|had| !is_entry_partial(had))
+            {
+                continue;
+            }
             let rev = room.entry_revs.entry(eid).or_insert(0);
             *rev = rev.wrapping_add(1);
             room.entries.insert(eid, entry);
+            mutated = true;
         }
     }
 
-    if let Some(order_slice) = view.order {
-        if let Some(from) = view.order_from {
-            let start = from.min(room.order.len());
-            room.order.truncate(start);
-            room.order.extend(order_slice);
-        } else {
-            room.order = order_slice;
+    if !nothing_new {
+        if let Some(order_slice) = view.order {
+            if let Some(from) = view.order_from {
+                let start = from.min(room.order.len());
+                room.order.truncate(start);
+                room.order.extend(order_slice);
+            } else {
+                room.order = order_slice;
+            }
+            let keep: HashSet<u64> = room.order.iter().copied().collect();
+            room.entries.retain(|id, _| keep.contains(id));
+            room.entry_revs.retain(|id, _| keep.contains(id));
+            mutated = true;
+        } else if view.full && room.order.is_empty() && !room.entries.is_empty() {
+            let mut ids: Vec<u64> = room.entries.keys().copied().collect();
+            ids.sort_unstable();
+            room.order = ids;
+            mutated = true;
         }
-    } else if view.full && room.order.is_empty() && !room.entries.is_empty() {
-        let mut ids: Vec<u64> = room.entries.keys().copied().collect();
-        ids.sort_unstable();
-        room.order = ids;
+    }
+
+    if mutated {
+        room.entries_rev = room.entries_rev.wrapping_add(1);
     }
 
     // A new first row of the order is a new context (a compaction): the history loaded before it
@@ -324,7 +422,7 @@ pub(super) fn apply_view_payload(
         .as_ref()
         .and_then(|g| g.message.as_ref())
     {
-        Some(msg) => apply_live_message_delta(&mut room.live_blocks, msg),
+        Some(msg) => apply_live_message_delta(&mut room.live_blocks, msg).map_err(ViewMisfit::Live),
         None => {
             room.live_blocks.clear();
             Ok(())
@@ -805,5 +903,128 @@ mod tests {
             !room.artifact_deleted("dash", 6, &room.artifacts),
             "v6 is above artifactsEnded and must not be marked deleted"
         );
+    }
+
+    /// P-272: protocol-6 `orderFrom` keeps the existing prefix and entries on both incremental
+    /// updates and `have`-resumed full views, completes light (`partial`) entries without
+    /// downgrading whole entries, and requests a full resync on a gap.
+    #[test]
+    fn b210a_p272_order_from_keeps_prefix() {
+        let mut state = AppState::default();
+
+        // 1. Light first view (p>=5): entry 2 arrives partial, followed by whole update.
+        apply_server_event(
+            &mut state,
+            view(json!({
+                "full": true,
+                "order": [1, 2],
+                "entries": [
+                    user(1),
+                    {
+                        "kind": "assistant",
+                        "id": 2,
+                        "partial": true,
+                        "blocks": [{"type": "thinking", "text": "", "partial": true}]
+                    }
+                ]
+            })),
+        );
+        assert!(is_entry_partial(room(&state).entries.get(&2).unwrap()));
+
+        apply_server_event(
+            &mut state,
+            view(json!({
+                "full": false,
+                "entries": [
+                    {
+                        "kind": "assistant",
+                        "id": 2,
+                        "blocks": [
+                            {"type": "thinking", "text": "Full thought"},
+                            {"type": "text", "text": "Full answer"}
+                        ]
+                    }
+                ]
+            })),
+        );
+        assert!(!is_entry_partial(room(&state).entries.get(&2).unwrap()));
+
+        // 2. Incremental `orderFrom` keeps prefix [1, 2] and appends [3].
+        apply_server_event(
+            &mut state,
+            view(json!({
+                "full": false,
+                "order": [3],
+                "orderFrom": 2,
+                "entries": [user(3)]
+            })),
+        );
+        assert_eq!(room(&state).order, vec![1, 2, 3]);
+        assert!(room(&state).entries.contains_key(&1));
+        assert!(room(&state).entries.contains_key(&2));
+        assert!(room(&state).entries.contains_key(&3));
+
+        // 3. `have`-resumed `full: true` view with `orderFrom: 3` keeps prefix [1, 2, 3] and
+        //    kept entries, appending [4].
+        apply_server_event(
+            &mut state,
+            view(json!({
+                "full": true,
+                "order": [4],
+                "orderFrom": 3,
+                "entries": [user(4)]
+            })),
+        );
+        assert!(!state.resync_needed);
+        assert_eq!(room(&state).order, vec![1, 2, 3, 4]);
+        assert_eq!(room(&state).entries.len(), 4);
+
+        // 4. `have`-resumed `full: true` with nothing new keeps entries and order untouched.
+        let rev_before = room(&state).entries_rev;
+        apply_server_event(
+            &mut state,
+            view(json!({
+                "full": true,
+                "order": [],
+                "orderFrom": 4,
+                "entries": []
+            })),
+        );
+        assert_eq!(room(&state).entries_rev, rev_before);
+        assert_eq!(room(&state).order, vec![1, 2, 3, 4]);
+        assert_eq!(room(&state).entries.len(), 4);
+
+        // 5. Reconnect `full: true` with a light (`partial`) copy of already-whole entry 2 does
+        //    not overwrite the whole copy.
+        apply_server_event(
+            &mut state,
+            view(json!({
+                "full": true,
+                "order": [1, 2, 3, 4],
+                "entries": [
+                    {
+                        "kind": "assistant",
+                        "id": 2,
+                        "partial": true,
+                        "blocks": [{"type": "thinking", "text": "", "partial": true}]
+                    }
+                ]
+            })),
+        );
+        assert!(!is_entry_partial(room(&state).entries.get(&2).unwrap()));
+
+        // 6. A gap (`orderFrom` past current order length) clears the room and flags resync.
+        apply_server_event(
+            &mut state,
+            view(json!({
+                "full": true,
+                "order": [9],
+                "orderFrom": 8,
+                "entries": [user(9)]
+            })),
+        );
+        assert!(state.resync_needed, "orderFrom gap must request a full resync");
+        assert!(room(&state).order.is_empty());
+        assert!(room(&state).entries.is_empty());
     }
 }

@@ -1,9 +1,9 @@
 use crate::client::PocketClient;
 use crate::types::{
-    AuthEventPayload, BrowserState, ChatEvent, ConversationId, EmbedderNotifyEvent, ExtSseEvent,
-    HelloPayload, MissingEvent, ModelSummary, NotesEvent, NoticeEvent, PeekSummary, PersonSummary,
-    PipStatus, PresenceEvent, ServerEvent, SessionListItem, SubagentBoardEntry, SwitchedEvent,
-    UsageSnapshot, ViewPayload,
+    AuthEventPayload, BrowserState, ChatEvent, ClientBlock, ClientEntry, ConversationId,
+    EmbedderNotifyEvent, ExtSseEvent, HelloPayload, MissingEvent, ModelSummary, NotesEvent,
+    NoticeEvent, PeekSummary, PersonSummary, PipStatus, PresenceEvent, ServerEvent,
+    SessionListItem, SubagentBoardEntry, SwitchedEvent, UsageSnapshot, ViewPayload,
 };
 use futures_util::{FutureExt, StreamExt};
 use reqwest::header::{ACCEPT, CACHE_CONTROL};
@@ -20,6 +20,118 @@ const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Disconnect reason emitted when `/api/events` answers HTTP 401 or 403 (TR-07).
 pub const AUTH_REFUSED_REASON: &str = "The server refused this key";
+
+/// Event protocol version sent on `/api/events?p=<version>` (P-272).
+///
+/// Protocol 5 enables light (`partial`) first views followed by full entry updates; protocol 6
+/// adds `orderFrom` incremental updates and `have` resume on reconnect.
+pub const SSE_PROTOCOL_VERSION: &str = "6";
+
+/// Short 53-bit cyrb53 fingerprint encoded as lowercase base-36, matching
+/// `pi-pocket/web/text-hash.js` (`fingerprint`) and `Room.#kept`.
+pub fn fingerprint_text(text: &str) -> String {
+    let mut a: u32 = 0xdead_beef;
+    let mut b: u32 = 0x41c6_ce57;
+
+    for code in text.encode_utf16() {
+        a = (a ^ u32::from(code)).wrapping_mul(2_654_435_761);
+        b = (b ^ u32::from(code)).wrapping_mul(1_597_334_677);
+    }
+
+    a = (a ^ (a >> 16)).wrapping_mul(2_246_822_507)
+        ^ (b ^ (b >> 13)).wrapping_mul(3_266_489_909);
+    b = (b ^ (b >> 16)).wrapping_mul(2_246_822_507)
+        ^ (a ^ (a >> 13)).wrapping_mul(3_266_489_909);
+
+    let val: u64 = (u64::from(b & 0x001f_ffff) << 32) | u64::from(a);
+    encode_base36(val)
+}
+
+fn encode_base36(mut n: u64) -> String {
+    if n == 0 {
+        return "0".to_string();
+    }
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut buf = Vec::with_capacity(13);
+    while n > 0 {
+        buf.push(DIGITS[(n % 36) as usize]);
+        n /= 36;
+    }
+    buf.reverse();
+    String::from_utf8(buf).unwrap_or_default()
+}
+
+/// Computes the `have` order fingerprint for a slice of entry IDs (`order.join(",")`).
+pub fn order_fingerprint(order: &[u64]) -> String {
+    use std::fmt::Write as _;
+
+    let mut joined = String::with_capacity(order.len().saturating_mul(6));
+    for (idx, id) in order.iter().enumerate() {
+        if idx > 0 {
+            joined.push(',');
+        }
+        let _ = write!(joined, "{id}");
+    }
+    fingerprint_text(&joined)
+}
+
+/// Returns `true` when `entry` is a light (`partial`) protocol-5/6 entry awaiting its full update.
+pub fn is_entry_partial(entry: &ClientEntry) -> bool {
+    match entry {
+        ClientEntry::Assistant {
+            partial, blocks, ..
+        } => {
+            *partial == Some(true)
+                || blocks.iter().any(|block| match block {
+                    ClientBlock::Thinking { partial, .. }
+                    | ClientBlock::ToolCall { partial, .. } => *partial == Some(true),
+                    ClientBlock::Text { .. } | ClientBlock::Unknown => false,
+                })
+        }
+        ClientEntry::ToolResult { partial, .. } => *partial == Some(true),
+        _ => false,
+    }
+}
+
+/// Resume cursor sent on `/api/events?…&have=<from>.<count>.<key>.<build>` (protocol 6,
+/// web `view-cache.js` `haveOf`, server `http/events.ts` `keptPart`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SseHave {
+    pub conversation_id: ConversationId,
+    pub from: usize,
+    pub count: usize,
+    pub key: String,
+    pub build: String,
+}
+
+impl SseHave {
+    /// Formats `self` for the `have` query parameter if it matches the server's `keptPart`
+    /// grammar (`^(\d{1,9})\.(\d{1,9})\.([0-9a-z]{1,16})\.([0-9a-f]{1,16})$`).
+    pub fn to_query_value(&self) -> Option<String> {
+        if self.count == 0
+            || self.from >= self.count
+            || self.count > 999_999_999
+            || self.key.is_empty()
+            || self.key.len() > 16
+            || !self
+                .key
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
+            || self.build.is_empty()
+            || self.build.len() > 16
+            || !self
+                .build
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        {
+            return None;
+        }
+        Some(format!(
+            "{}.{}.{}.{}",
+            self.from, self.count, self.key, self.build
+        ))
+    }
+}
 
 /// Classified cause of an SSE transport error (X-135).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -358,6 +470,10 @@ pub struct SseLink {
     wake: Arc<Notify>,
     /// The user id of the last `hello` on this link.
     person: Arc<std::sync::Mutex<Option<String>>>,
+    /// Protocol-6 resume cursor for the currently kept session view (`&have=…`).
+    have: Arc<std::sync::Mutex<Option<SseHave>>>,
+    /// The `have` cursor actually sent on the latest connection attempt, if any.
+    sent_have: Arc<std::sync::Mutex<Option<SseHave>>>,
 }
 
 impl Default for SseLink {
@@ -372,6 +488,8 @@ impl SseLink {
             wanted: Arc::new(watch::Sender::new(wanted)),
             wake: Arc::new(Notify::new()),
             person: Arc::default(),
+            have: Arc::default(),
+            sent_have: Arc::default(),
         }
     }
 
@@ -383,10 +501,82 @@ impl SseLink {
     /// Sets the session that the next connection names.
     pub fn want(&self, id: Option<ConversationId>) {
         self.wanted.send_replace(id);
+        let mut have = self
+            .have
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if have
+            .as_ref()
+            .is_some_and(|h| id != Some(h.conversation_id))
+        {
+            *have = None;
+        }
+    }
+
+    /// Sets or clears the protocol-6 resume cursor for the kept session view.
+    pub fn set_have(&self, have: Option<SseHave>) {
+        *self
+            .have
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = have;
+    }
+
+    /// Clears any kept protocol-6 resume cursor so the next connection asks for a full view.
+    pub fn clear_have(&self) {
+        *self
+            .have
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .sent_have
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// Returns the stored protocol-6 resume cursor, if any.
+    pub fn have(&self) -> Option<SseHave> {
+        self.have
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Returns the stored protocol-6 resume cursor when it belongs to `id`.
+    pub fn have_for(&self, id: ConversationId) -> Option<SseHave> {
+        self.have
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|h| h.conversation_id == id)
+            .cloned()
+    }
+
+    fn record_sent_have(&self, have: Option<SseHave>) {
+        *self
+            .sent_have
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = have;
+    }
+
+    /// Takes the `have` cursor sent on the most recent connection attempt, if any.
+    pub fn take_sent_have(&self) -> Option<SseHave> {
+        self.sent_have
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 
     /// Clears the wanted session when it is `id`. Returns `true` when it was.
     pub fn forget(&self, id: ConversationId) -> bool {
+        {
+            let mut have = self
+                .have
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if have.as_ref().is_some_and(|h| h.conversation_id == id) {
+                *have = None;
+            }
+        }
         self.wanted.send_if_modified(|wanted| {
             if *wanted == Some(id) {
                 *wanted = None;
@@ -412,22 +602,26 @@ impl SseLink {
         };
         if changed {
             self.want(None);
+            self.clear_have();
         }
         changed
     }
 
-    /// Forgets the wanted session and the last person: the next connection goes to another
-    /// server.
+    /// Forgets the wanted session, the resume cursor, and the last person: the next connection
+    /// goes to another server.
     pub fn reset(&self) {
         self.want(None);
+        self.clear_have();
         *self
             .person
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
-    /// Asks the loop to end its stream (or its wait) and connect again at once.
+    /// Drops any kept `have` cursor and asks the loop to end its stream (or its wait) and
+    /// connect again at once for a full view.
     pub fn reconnect(&self) {
+        self.clear_have();
         self.wake.notify_one();
     }
 
@@ -464,10 +658,11 @@ enum StreamEnd {
     Dropped(String),
 }
 
-/// Connects to `/api/events?tab=<tab>&p=4&embedder=notify` (plus `&c=<id>` when `link` wants a
-/// session: read again before each connect), streams events via `reqwest::Response::bytes_stream()`,
-/// reconnects with exponential backoff (500ms..10s) on disconnect, connects again at once when
-/// `link` asks for it, and exits cleanly when `shutdown` becomes `true` (or closes).
+/// Connects to `/api/events?tab=<tab>&p=6&embedder=notify` (plus `&c=<id>` when `link` wants a
+/// session, and `&have=<from>.<count>.<key>.<build>` when resuming a kept view: read again before
+/// each connect), streams events via `reqwest::Response::bytes_stream()`, reconnects with
+/// exponential backoff (500ms..10s) on disconnect, connects again at once when `link` asks for it,
+/// and exits cleanly when `shutdown` becomes `true` (or closes).
 pub async fn run_linked_sse_loop(
     client: PocketClient,
     tab_id: String,
@@ -484,14 +679,21 @@ pub async fn run_linked_sse_loop(
 
         // This connect reads the wanted session now, so it meets every reconnect asked before it.
         link.take_reconnect();
-        let conv_str = link.wanted().map(|id| id.to_string());
+        let wanted = link.wanted();
+        let conv_str = wanted.map(|id| id.to_string());
+        let sent_have = wanted.and_then(|id| link.have_for(id));
+        let have_str = sent_have.as_ref().and_then(SseHave::to_query_value);
+        link.record_sent_have(if have_str.is_some() { sent_have } else { None });
         let mut query: Vec<(&str, &str)> = vec![
             ("tab", tab_id.as_str()),
-            ("p", "4"),
+            ("p", SSE_PROTOCOL_VERSION),
             ("embedder", "notify"),
         ];
         if let Some(ref c) = conv_str {
             query.push(("c", c.as_str()));
+        }
+        if let Some(ref h) = have_str {
+            query.push(("have", h.as_str()));
         }
 
         let url = match client.build_url("/api/events", &query) {
@@ -534,7 +736,7 @@ pub async fn run_linked_sse_loop(
                 let mut parser = SseParser::new();
                 let mut stream = resp.bytes_stream();
 
-                loop {
+                'stream: loop {
                     let next_chunk = tokio::select! {
                         biased;
                         changed = shutdown.changed() => {
@@ -564,6 +766,9 @@ pub async fn run_linked_sse_loop(
                                         _ => {}
                                     }
                                     on_event(ev);
+                                    if link.take_reconnect() {
+                                        break 'stream StreamEnd::Woken;
+                                    }
                                 }
                             }
                         }
@@ -1035,7 +1240,7 @@ mod tests {
                 }
             }
             let req = String::from_utf8_lossy(&req_buf).to_string();
-            assert!(req.contains("GET /api/events?tab=tab-1&p=4&embedder=notify&c=7 HTTP/1.1"));
+            assert!(req.contains("GET /api/events?tab=tab-1&p=6&embedder=notify&c=7 HTTP/1.1"));
             assert!(req.to_ascii_lowercase().contains("authorization: bearer test-tok"));
 
             let response = concat!(
@@ -1308,8 +1513,8 @@ mod tests {
         assert_eq!(
             requests,
             vec![
-                "GET /api/events?tab=tab-1&p=4&embedder=notify&c=7 HTTP/1.1".to_string(),
-                "GET /api/events?tab=tab-1&p=4&embedder=notify&c=9 HTTP/1.1".to_string(),
+                "GET /api/events?tab=tab-1&p=6&embedder=notify&c=7 HTTP/1.1".to_string(),
+                "GET /api/events?tab=tab-1&p=6&embedder=notify&c=9 HTTP/1.1".to_string(),
             ]
         );
     }
@@ -1346,8 +1551,8 @@ mod tests {
         assert_eq!(
             requests,
             vec![
-                "GET /api/events?tab=tab-1&p=4&embedder=notify&c=7 HTTP/1.1".to_string(),
-                "GET /api/events?tab=tab-1&p=4&embedder=notify HTTP/1.1".to_string(),
+                "GET /api/events?tab=tab-1&p=6&embedder=notify&c=7 HTTP/1.1".to_string(),
+                "GET /api/events?tab=tab-1&p=6&embedder=notify HTTP/1.1".to_string(),
             ]
         );
     }
@@ -1416,9 +1621,9 @@ mod tests {
         assert_eq!(
             requests,
             vec![
-                "GET /api/events?tab=tab-1&p=4&embedder=notify&c=7 HTTP/1.1".to_string(),
-                "GET /api/events?tab=tab-1&p=4&embedder=notify&c=7 HTTP/1.1".to_string(),
-                "GET /api/events?tab=tab-1&p=4&embedder=notify HTTP/1.1".to_string(),
+                "GET /api/events?tab=tab-1&p=6&embedder=notify&c=7 HTTP/1.1".to_string(),
+                "GET /api/events?tab=tab-1&p=6&embedder=notify&c=7 HTTP/1.1".to_string(),
+                "GET /api/events?tab=tab-1&p=6&embedder=notify HTTP/1.1".to_string(),
             ]
         );
     }
@@ -1473,8 +1678,8 @@ mod tests {
         assert_eq!(
             requests,
             vec![
-                "GET /api/events?tab=tab-1&p=4&embedder=notify&c=7 HTTP/1.1".to_string(),
-                "GET /api/events?tab=tab-1&p=4&embedder=notify&c=9 HTTP/1.1".to_string(),
+                "GET /api/events?tab=tab-1&p=6&embedder=notify&c=7 HTTP/1.1".to_string(),
+                "GET /api/events?tab=tab-1&p=6&embedder=notify&c=9 HTTP/1.1".to_string(),
             ]
         );
         assert_eq!(
@@ -1650,5 +1855,99 @@ mod tests {
         }
         assert_eq!(SseErrorKind::Dns.as_str(), "dns");
         assert_eq!(SseErrorKind::Dns.reason(), "no such host");
+    }
+
+    /// P-272: SSE connections request protocol version `p=6` while keeping `embedder=notify` and `c=`,
+    /// and attach `&have=<from>.<count>.<key>.<build>` when resuming a kept view.
+    #[tokio::test]
+    async fn b210a_p272_requests_p6() {
+        let (base, requests, server) = t02_event_server(vec![
+            Some("event: ping\ndata: {}\n\n"),
+            Some("event: closing\ndata: {}\n\n"),
+        ])
+        .await;
+        let client = PocketClient::new(base, "test-tok").unwrap();
+        let (tx, rx) = watch::channel(false);
+        let link = SseLink::new(Some(7));
+        let owner = link.clone();
+        let key = order_fingerprint(&[1, 2, 3]);
+        let expected_have = format!("0.3.{key}.0123456789abcdef");
+
+        let loop_task = tokio::spawn(run_linked_sse_loop(
+            client,
+            "tab-p6".to_string(),
+            link,
+            rx,
+            move |ev| match ev {
+                ServerEvent::Reconnecting { .. } => {
+                    owner.set_have(Some(SseHave {
+                        conversation_id: 7,
+                        from: 0,
+                        count: 3,
+                        key: order_fingerprint(&[1, 2, 3]),
+                        build: "0123456789abcdef".to_string(),
+                    }));
+                }
+                ServerEvent::Closing => {
+                    let _ = tx.send(true);
+                }
+                _ => {}
+            },
+        ));
+
+        tokio::time::timeout(Duration::from_secs(5), loop_task)
+            .await
+            .expect("the SSE loop must reconnect and then stop")
+            .unwrap();
+        server.abort();
+
+        let requests = requests.lock().unwrap().clone();
+        assert_eq!(
+            requests,
+            vec![
+                "GET /api/events?tab=tab-p6&p=6&embedder=notify&c=7 HTTP/1.1".to_string(),
+                format!(
+                    "GET /api/events?tab=tab-p6&p=6&embedder=notify&c=7&have={expected_have} HTTP/1.1"
+                ),
+            ]
+        );
+    }
+
+    /// P-272: `fingerprint_text` and `order_fingerprint` match `pi-pocket/web/text-hash.js`.
+    #[test]
+    fn b210a_p272_fingerprint_matches_web_reference() {
+        assert_eq!(fingerprint_text(""), "wvjl67o803");
+        assert_eq!(fingerprint_text("1"), "emhgni9yrs");
+        assert_eq!(fingerprint_text("1,2,3"), "kksd0plupn");
+        assert_eq!(order_fingerprint(&[1, 2, 3]), "kksd0plupn");
+        assert_eq!(order_fingerprint(&[101, 102, 103, 104, 105]), "nidiwx9mbe");
+        assert_eq!(
+            order_fingerprint(&[42, 43, 44, 45, 46, 47, 48, 49, 50]),
+            "256rswhwitl"
+        );
+
+        let valid = SseHave {
+            conversation_id: 7,
+            from: 10,
+            count: 50,
+            key: "kksd0plupn".to_string(),
+            build: "deadbeef01234567".to_string(),
+        };
+        assert_eq!(
+            valid.to_query_value().as_deref(),
+            Some("10.50.kksd0plupn.deadbeef01234567")
+        );
+
+        // `from >= count` or non-hex build must not produce a query value.
+        let invalid_from = SseHave {
+            from: 50,
+            ..valid.clone()
+        };
+        assert_eq!(invalid_from.to_query_value(), None);
+        let invalid_build = SseHave {
+            build: "not-hex!".to_string(),
+            ..valid
+        };
+        assert_eq!(invalid_build.to_query_value(), None);
     }
 }
