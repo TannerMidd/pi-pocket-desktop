@@ -3926,7 +3926,7 @@ async fn b212b_p169_p170_p171_custom_providers_discover_create_and_edit() {
         }
     });
 
-    let client = PocketClient::new(&format!("http://{addr}"), "test-token").expect("client");
+    let client = PocketClient::new(format!("http://{addr}"), "test-token").expect("client");
     let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
     let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
         let events = events.clone();
