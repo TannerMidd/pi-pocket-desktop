@@ -1,12 +1,13 @@
 
 use pp_state::RoomState;
 use rune::{Color, Cursor, El, col, el, row, text};
-use rune_kit::{Kit, Markdown};
+use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, Overlay};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::markdown::reply_md;
 
 use super::util::{AGENT_CARD_PREVIEW_LINES, format_clock_hm, truncate_chars};
 use super::tools::open_agy_run_viewer;
@@ -722,7 +723,7 @@ pub(crate) fn render_agent_cards(
                             preview_owned.as_str()
                         };
                         inner = inner.child(
-                            Markdown::new(shown_md)
+                            reply_md(shown_md, s, Some(conv_id), k)
                                 .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-md"))
                                 .selectable(true)
                                 .wrap_anywhere(true)

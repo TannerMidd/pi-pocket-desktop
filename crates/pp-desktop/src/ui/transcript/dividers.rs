@@ -1,11 +1,12 @@
 
 use rune::{Color, Cursor, El, col, el, row, text};
-use rune_kit::{Kit, Markdown};
+use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::markdown::reply_md;
 
 
 pub(super) fn render_static_divider(
@@ -138,7 +139,7 @@ pub(super) fn render_divider_card(
                 .fill(t.card)
                 .border(1.0, t.hair)
                 .child(
-                    Markdown::new(cleaned.trim())
+                    reply_md(cleaned.trim(), s, s.app.active_session, k)
                         .key(format!("{pane_key}-div-{id}-md"))
                         .selectable(true)
                         .wrap_anywhere(true)

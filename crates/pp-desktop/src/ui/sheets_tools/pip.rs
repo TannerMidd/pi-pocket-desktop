@@ -6,11 +6,12 @@ use rune::{
     El, ScrollSpec, Tx, col,
     el, row, text,
 };
-use rune_kit::{Kit, Markdown, ScrollBar, TextInput};
+use rune_kit::{Kit, ScrollBar, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::markdown::{plain_md, reply_md};
 
 use super::widgets::{badge_pill, primary_icon_button, secondary_icon_button, danger_icon_button};
 
@@ -106,7 +107,7 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
                 if let ClientBlock::Text { text: txt } = blk
                     && !txt.trim().is_empty()
                 {
-                    let md = Markdown::new(txt)
+                    let md = reply_md(txt, s, None, k)
                         .streaming(true)
                         .key(format!("pip-live-{b_idx}"))
                         .selectable(true)
@@ -252,7 +253,7 @@ fn render_pip_entry(entry: &ClientEntry, k: &Kit, t: &PocketTokens) -> Option<El
                 match blk {
                     ClientBlock::Text { text: txt } if !txt.trim().is_empty() => {
                         had_content = true;
-                        let md = Markdown::new(txt.trim())
+                        let md = plain_md(txt.trim(), k)
                             .key(format!("pip-md-{id}-{idx}"))
                             .selectable(true)
                             .wrap_anywhere(true)

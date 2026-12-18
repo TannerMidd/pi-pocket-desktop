@@ -6,13 +6,14 @@ use rune::{
     Color, Cursor, El, Icon, ScrollSpec, TextEdit, TextStyle, Tx, col,
     el, row, text,
 };
-use rune_kit::{AnsiLog, AnsiLogView, Kit, Markdown, ScrollBar, TextInput};
+use rune_kit::{AnsiLog, AnsiLogView, Kit, ScrollBar, TextInput};
 use serde_json::Value;
 
 use crate::app_state::{AgyRunViewerState, DesktopState, Overlay};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::markdown::plain_md;
 use crate::worker::BackendCommand;
 
 use crate::ui::overlays::{
@@ -1416,7 +1417,7 @@ fn render_agy_text_step(
     }
 
     if !body.trim().is_empty() {
-        let md = Markdown::new(body)
+        let md = plain_md(body, k)
             .key(format!("agy-md-{idx}-{step_key}"))
             .selectable(true)
             .wrap_anywhere(true)
