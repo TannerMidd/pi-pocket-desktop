@@ -376,7 +376,7 @@ pub(super) fn render_grouped_sessions_list(
     ref_now_ms: u64,
     t: &PocketTokens,
     k: &Kit,
-) -> El {
+) -> (El, Option<(ConversationId, String)>) {
     // Scrollable session list
     let mut list_inner = col()
         .key("sidebar-grouped-list")
@@ -384,6 +384,12 @@ pub(super) fn render_grouped_sessions_list(
         .px(8.0)
         .py(6.0)
         .gap(2.5);
+    let mut first_visible: Option<(ConversationId, String)> = None;
+    let mut note_first = |id: ConversationId, tag: &str| {
+        if first_visible.is_none() {
+            first_visible = Some((id, format!("sess-main-{tag}-{id}")));
+        }
+    };
     let searching = !s.app.sidebar_search.trim().is_empty();
     let filtering_tags = !s.app.tag_filter.is_empty();
     let priority = Priority::new(&s.app);
@@ -460,6 +466,7 @@ pub(super) fn render_grouped_sessions_list(
                         k,
                     ));
                     for sess in needs_rows.iter().take(s.sidebar_limit) {
+                        note_first(sess.id, "needs");
                         list_inner = list_inner.child(render_session_row_with_priority(
                             s, sess, &priority, &family, &by_id, ref_now_ms, "needs", true, false,
                             true, false, t, k,
@@ -488,6 +495,7 @@ pub(super) fn render_grouped_sessions_list(
                     ));
                     let shown = ready_rows.len().min(s.sidebar_limit);
                     for sess in ready_rows.iter().take(shown) {
+                        note_first(sess.id, "ready");
                         list_inner = list_inner.child(render_session_row_with_priority(
                             s, sess, &priority, &family, &by_id, ref_now_ms, "ready", false, false,
                             true, false, t, k,
@@ -521,6 +529,7 @@ pub(super) fn render_grouped_sessions_list(
                         k,
                     ));
                     for sess in working_rows.iter().take(s.sidebar_limit) {
+                        note_first(sess.id, "working");
                         list_inner = list_inner.child(render_session_row_with_priority(
                             s, sess, &priority, &family, &by_id, ref_now_ms, "working", false,
                             false, true, false, t, k,
@@ -591,6 +600,7 @@ pub(super) fn render_grouped_sessions_list(
                             ),
                     );
                     if let Some(active_sess) = active_in_folded_quiet {
+                        note_first(active_sess.id, "quiet");
                         list_inner = list_inner.child(render_session_row_with_priority(
                             s,
                             active_sess,
@@ -610,6 +620,7 @@ pub(super) fn render_grouped_sessions_list(
                     if quiet_open {
                         let shown = quiet_rows.len().min(s.sidebar_limit);
                         for sess in quiet_rows.iter().take(shown) {
+                            note_first(sess.id, "quiet");
                             list_inner = list_inner.child(render_session_row_with_priority(
                                 s, sess, &priority, &family, &by_id, ref_now_ms, "quiet", false,
                                 false, true, false, t, k,
@@ -698,6 +709,8 @@ pub(super) fn render_grouped_sessions_list(
                                 break;
                             }
                             rendered += 1;
+                            let tag = format!("recent-{bucket_id}");
+                            note_first(sess.id, &tag);
                             list_inner = list_inner.child(render_session_row_with_priority(
                                 s,
                                 sess,
@@ -705,7 +718,7 @@ pub(super) fn render_grouped_sessions_list(
                                 &family,
                                 &by_id,
                                 ref_now_ms,
-                                &format!("recent-{bucket_id}"),
+                                &tag,
                                 false,
                                 false,
                                 true,
@@ -789,6 +802,7 @@ pub(super) fn render_grouped_sessions_list(
                             break;
                         }
                         rendered += 1;
+                        note_first(sess.id, "folder");
                         list_inner = list_inner.child(render_session_row_with_priority(
                             s, sess, &priority, &family, &by_id, ref_now_ms, "folder", false,
                             false, true, false, t, k,
@@ -824,6 +838,7 @@ pub(super) fn render_grouped_sessions_list(
                 ));
                 let shown = archived.len().min(s.sidebar_limit);
                 for sess in archived.iter().take(shown) {
+                    note_first(sess.id, "archived");
                     list_inner = list_inner.child(render_session_row_with_priority(
                         s, sess, &priority, &family, &by_id, ref_now_ms, "archived", false, true,
                         false, false, t, k,
@@ -841,7 +856,11 @@ pub(super) fn render_grouped_sessions_list(
         }
     }
 
-    list_inner
+    if let Some(handoff) = super::search::render_find_in_session_handoff(s, t, k) {
+        list_inner = list_inner.child(handoff);
+    }
+
+    (list_inner, first_visible)
 }
 
 #[cfg(test)]

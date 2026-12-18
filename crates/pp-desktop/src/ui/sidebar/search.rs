@@ -1,36 +1,253 @@
-
-use rune::{Cursor, El, TextStyle, Tx, el, row, text};
+use pp_protocol::types::ConversationId;
+use rune::{Color, Cursor, El, Key, KeyEvent, Span, TextStyle, Tx, el, rich, row, text};
 use rune_kit::{Kit, TextInput};
 
 use crate::app_state::{DesktopState, Overlay};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
 
+/// Key of the sidebar search Find-in-session hand-off button (`P-003`).
+pub(super) const KEY_FIND_MESSAGES_HANDOFF: &str = "sidebar-search-find-messages";
 
-pub(super) fn render_search_and_filters(s: &DesktopState, t: &PocketTokens, k: &Kit) -> (El, Option<El>) {
+/// Picks a search placeholder that fits cleanly inside the search field without clipping mid-word
+/// (`SA-05`), shortening when tag filter badges or a narrow sidebar shrink the input width.
+pub(super) fn search_placeholder(
+    sidebar_w: f32,
+    tag_filter_count: usize,
+    cmd_chord: &str,
+    font_size: f32,
+) -> &'static str {
+    let scale = (font_size / 13.0).max(0.5);
+    let tag_w = if tag_filter_count == 0 {
+        30.0
+    } else {
+        42.0 + (tag_filter_count.to_string().len() as f32) * 6.5
+    };
+    let launcher_w = 16.0 + (cmd_chord.chars().count() as f32) * 6.5;
+    let input_chrome = 32.0 * scale;
+    let avail = sidebar_w.clamp(220.0, 480.0) - 34.0 - tag_w - launcher_w - input_chrome;
+
+    if avail >= 146.0 * scale {
+        "Search titles or folders"
+    } else if avail >= 102.0 * scale {
+        "Search sessions"
+    } else {
+        "Search"
+    }
+}
+
+/// Finds the byte range in `haystack` matching `needle` case-insensitively without slicing on
+/// non-char boundaries (`P-001`).
+pub(super) fn find_match_byte_range(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+    let needle = needle.trim();
+    if needle.is_empty() || haystack.is_empty() {
+        return None;
+    }
+    if haystack.is_ascii() && needle.is_ascii() {
+        let hay_lower = haystack.to_ascii_lowercase();
+        let needle_lower = needle.to_ascii_lowercase();
+        return hay_lower
+            .find(&needle_lower)
+            .map(|start| (start, start + needle_lower.len()));
+    }
+
+    let needle_lower = needle.to_lowercase();
+    if needle_lower.is_empty() {
+        return None;
+    }
+    let mut lower_buf = String::with_capacity(haystack.len());
+    let mut byte_map: Vec<(usize, usize)> = Vec::with_capacity(haystack.len());
+    for (start, ch) in haystack.char_indices() {
+        let end = start + ch.len_utf8();
+        for lower_ch in ch.to_lowercase() {
+            let mut utf8 = [0u8; 4];
+            let encoded = lower_ch.encode_utf8(&mut utf8);
+            lower_buf.push_str(encoded);
+            for _ in 0..encoded.len() {
+                byte_map.push((start, end));
+            }
+        }
+    }
+
+    let pos = lower_buf.find(&needle_lower)?;
+    let end_pos = pos + needle_lower.len();
+    let orig_start = byte_map.get(pos)?.0;
+    let orig_end = byte_map.get(end_pos.checked_sub(1)?)?.1;
+    (orig_start < orig_end && orig_end <= haystack.len()).then_some((orig_start, orig_end))
+}
+
+/// Renders a session title, highlighting the part that matches the active sidebar search (`P-001`).
+pub(super) fn render_highlighted_title(
+    title: &str,
+    query: &str,
+    font: TextStyle,
+    color: Color,
+    t: &PocketTokens,
+) -> El {
+    if let Some((start, end)) = find_match_byte_range(title, query) {
+        let span = Span::new(start, end)
+            .color(t.brand)
+            .weight(700.0)
+            .underline(t.brand)
+            .bg(t.brand_soft, 2.0);
+        rich(title, vec![span])
+            .font(font)
+            .color(color)
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .truncate()
+    } else {
+        text(title)
+            .font(font)
+            .color(color)
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .truncate()
+    }
+}
+
+/// Hand-off row rendered under sidebar search results when a session is open (`P-003`): opens
+/// `Overlay::Find` prefilled with the current sidebar search query.
+pub(super) fn render_find_in_session_handoff(
+    s: &DesktopState,
+    t: &PocketTokens,
+    k: &Kit,
+) -> Option<El> {
+    if s.app.sidebar_search.trim().is_empty() || s.app.active_session.is_none() {
+        return None;
+    }
+
+    let visual = row()
+        .key(KEY_FIND_MESSAGES_HANDOFF)
+        .w_full()
+        .px(10.0)
+        .py(7.0)
+        .gap(6.0)
+        .items_center()
+        .radius(t.r_row)
+        .fill(t.card)
+        .border(1.0, t.hair)
+        .hover_fill(t.card_raised)
+        .help("Search the open session's messages for these words")
+        .child(icons::svg(&icons::SEARCH, 12.5, t.brand).a11y_hidden())
+        .child(
+            text("Search messages in this session")
+                .font(k.ty.small_medium)
+                .color(t.text)
+                .truncate()
+                .fluid(),
+        );
+
+    Some(sheet_button(
+        visual,
+        "Search messages in this session",
+        false,
+        k,
+        |st: &mut DesktopState| {
+            let query = st.app.sidebar_search.trim().to_string();
+            st.open_find(&query);
+        },
+    ))
+}
+
+pub(super) fn render_search_and_filters(
+    s: &DesktopState,
+    first_visible: Option<(ConversationId, String)>,
+    t: &PocketTokens,
+    k: &Kit,
+) -> (El, Option<El>) {
+    let tag_filter_count = s.app.tag_filter.len();
+    let cmd_chord = icons::mod_chord("K");
+    let placeholder = search_placeholder(
+        s.sidebar_pane.width(),
+        tag_filter_count,
+        &cmd_chord,
+        k.ty.ui_compact.size,
+    );
+    let has_find_handoff =
+        !s.app.sidebar_search.trim().is_empty() && s.app.active_session.is_some();
+
     // Search row: TextInput + Tag Filter icon button + platform Command Palette shortcut
     let mut search_input = TextInput::new(&s.sidebar_search_edit)
-        .placeholder("Search titles or folders")
+        .placeholder(placeholder)
         .leading_icon(k.glyph.search)
         .width(None)
         .height(30.0)
         .on_edit(|st: &mut DesktopState| &mut st.sidebar_search_edit)
         .on_change(|st: &mut DesktopState, _tx: &mut Tx| {
             st.app.sidebar_search = st.sidebar_search_edit.text.clone();
+        })
+        .on_key_preview(move |st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
+            if ev.mods.alt || ev.mods.ctrl || ev.mods.cmd {
+                return false;
+            }
+            match ev.key {
+                Key::Down => {
+                    if let Some((_, ref target_key)) = first_visible {
+                        tx.focus(target_key.clone(), true);
+                        tx.scroll_into_view_in("sidebar-sessions-scroll", target_key.clone());
+                        true
+                    } else if has_find_handoff {
+                        tx.focus(KEY_FIND_MESSAGES_HANDOFF, true);
+                        tx.scroll_into_view_in(
+                            "sidebar-sessions-scroll",
+                            KEY_FIND_MESSAGES_HANDOFF,
+                        );
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Key::Enter => {
+                    if let Some((first_id, ref target_key)) = first_visible {
+                        if !st.app.sidebar_search.trim().is_empty() {
+                            st.select_session(first_id);
+                        } else {
+                            tx.focus(target_key.clone(), true);
+                            tx.scroll_into_view_in("sidebar-sessions-scroll", target_key.clone());
+                        }
+                        true
+                    } else {
+                        !st.app.sidebar_search.trim().is_empty()
+                    }
+                }
+                Key::Escape
+                    if !st.sidebar_search_edit.text.is_empty()
+                        || !st.app.sidebar_search.is_empty() =>
+                {
+                    st.sidebar_search_edit.clear();
+                    st.app.sidebar_search.clear();
+                    true
+                }
+                _ => false,
+            }
         });
 
     if !s.sidebar_search_edit.text.is_empty() {
-        search_input = search_input
-            .clear_button()
-            .on_action(|st: &mut DesktopState, _tx: &mut Tx| {
+        let clear_btn = sheet_button(
+            el().key("sidebar-search-clear")
+                .size(20.0, 20.0)
+                .center()
+                .radius(t.r_row)
+                .hover_fill(t.card_raised)
+                .help("Clear search")
+                .child(icons::svg(&icons::CLOSE, 11.5, t.muted).a11y_hidden()),
+            "Clear search",
+            false,
+            k,
+            |st: &mut DesktopState| {
                 st.sidebar_search_edit.clear();
                 st.app.sidebar_search.clear();
-            });
+            },
+        );
+        search_input = search_input.trailing(clear_btn);
     }
 
-    let tag_filter_count = s.app.tag_filter.len();
     let mut tag_filter_btn = row()
         .key("sidebar-tag-filter-btn")
         .h(30.0)
@@ -89,7 +306,6 @@ pub(super) fn render_search_and_filters(s: &DesktopState, t: &PocketTokens, k: &
         );
     }
 
-    let cmd_chord = icons::mod_chord("K");
     let search_row = row()
         .key("sidebar-search-row")
         .w_full()
@@ -190,4 +406,394 @@ pub(super) fn render_search_and_filters(s: &DesktopState, t: &PocketTokens, k: &
     };
 
     (search_row, active_tag_pills)
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_state::SidebarTab;
+    use rune::{Env, Key, KeyEvent, Mods, Runtime, TextStyle, el, text};
+
+    use crate::app_state::{DesktopState, Overlay};
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+
+    #[inline(never)]
+    fn run_demo(configure: impl FnOnce(&mut DesktopState)) -> Runtime<DesktopState> {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        configure(&mut st);
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.25);
+        }
+        rt
+    }
+
+    fn step(rt: &mut Runtime<DesktopState>, clock: &mut f64) {
+        for _ in 0..4 {
+            *clock += 0.25;
+            rt.frame(*clock);
+        }
+    }
+
+    fn send_key(rt: &mut Runtime<DesktopState>, key: Key, mods: Mods, clock: &mut f64) {
+        rt.key(KeyEvent { key, mods });
+        step(rt, clock);
+    }
+
+    fn send_global_key(rt: &mut Runtime<DesktopState>, key: Key, mods: Mods, clock: &mut f64) {
+        let ev = KeyEvent { key, mods };
+        rt.update(move |st, tx| {
+            assert!(crate::keys::on_key(st, &ev, tx), "global shortcut must run");
+        });
+        step(rt, clock);
+    }
+
+    #[inline(never)]
+    fn measure_text_width(sample: &str, style: TextStyle) -> f32 {
+        fn view(st: &(String, TextStyle), _cx: &mut rune::Cx<(String, TextStyle)>) -> rune::El {
+            el().child(text(st.0.as_str()).key("measure").font(st.1))
+        }
+        let mut rt = Runtime::new(
+            (sample.to_string(), style),
+            view,
+            (800.0, 100.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("measure"))
+            .map(|e| e.text_size.map(|sz| sz[0]).unwrap_or(e.rect[2]))
+            .unwrap_or(0.0)
+    }
+
+    #[inline(never)]
+    fn check_placeholder_fits(sidebar_w: f32, tags: Vec<String>, label: &str) {
+        let rt = run_demo(|st| {
+            st.sidebar_pane.set_width(sidebar_w);
+            st.app.tag_filter = tags;
+            st.sidebar_search_edit.clear();
+            st.app.sidebar_search.clear();
+        });
+        assert_no_horizontal_overflow(&rt, "sidebar-search-row", label);
+
+        let all = rt.elements();
+        let search_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("sidebar-search-input"))
+            .expect("sidebar-search-input must render");
+        let input_el = all
+            .iter()
+            .find(|e| {
+                if e.exiting || e.key.as_deref() != Some("input") {
+                    return false;
+                }
+                let mut cur = e.parent;
+                while let Some(p) = cur {
+                    if p == search_idx {
+                        return true;
+                    }
+                    cur = all[p].parent;
+                }
+                false
+            })
+            .expect("inner input of sidebar-search-input must render");
+
+        let box_w = input_el.rect[2] - input_el.inset[0] - input_el.inset[2];
+        let placeholder = input_el
+            .accessible_name
+            .clone()
+            .or_else(|| input_el.label.clone())
+            .expect("search input must expose placeholder or accessible name");
+        let style = input_el
+            .text_style
+            .as_ref()
+            .map(|ts| TextStyle::new(ts.size, ts.weight).lh(ts.line_height))
+            .unwrap_or_else(|| TextStyle::new(13.0, 400.0).lh(16.0));
+        let text_w = measure_text_width(&placeholder, style);
+        assert!(
+            text_w <= box_w + 0.5,
+            "SA-05 ({label}): placeholder {placeholder:?} clips in search box (text_w={text_w:.1} > box_w={box_w:.1})"
+        );
+    }
+
+    #[test]
+    fn b226b_sa05_placeholder_fits_without_clipping_with_tag_filter() {
+        check_placeholder_fits(300.0, Vec::new(), "default-300-no-tags");
+        check_placeholder_fits(300.0, vec!["polish".to_string()], "default-300-one-tag");
+        check_placeholder_fits(
+            300.0,
+            vec!["polish".to_string(), "urgent".to_string()],
+            "default-300-two-tags",
+        );
+        check_placeholder_fits(220.0, vec!["polish".to_string()], "min-220-one-tag");
+    }
+
+    #[inline(never)]
+    fn check_p002_down_and_esc() {
+        let mut rt = run_demo(|st| {
+            st.app.sidebar_tab = SidebarTab::Priority;
+            st.quiet_expanded = true;
+            let sample_word = st
+                .app
+                .sessions
+                .iter()
+                .find(|s| !s.is_archived())
+                .expect("demo has an active session")
+                .display_title()
+                .split_whitespace()
+                .next()
+                .unwrap_or("session")
+                .to_string();
+            st.sidebar_search_edit.replace_text(&sample_word);
+            st.app.sidebar_search = sample_word;
+            st.app.multi_selected.insert(101);
+        });
+        let mut clock = 1.0;
+
+        // Focus search field by clicking it (as a person does)
+        rt.click("sidebar-search-input");
+        step(&mut rt, &mut clock);
+        assert!(
+            rt.state.sidebar_search_edit.focused,
+            "search input must be focused after click; presented={:?}",
+            rt.presented_focus_key()
+        );
+
+        // ArrowDown moves focus into the first visible session row in the list
+        send_key(&mut rt, Key::Down, Mods::NONE, &mut clock);
+        let focused = rt.presented_focus_key().map(str::to_owned);
+        assert!(
+            focused
+                .as_deref()
+                .is_some_and(|k| k.starts_with("sess-main-")),
+            "P-002: ArrowDown from search input must focus a session row, got {focused:?}"
+        );
+
+        // Focus search field again; Escape clears the search without clearing multi_selected
+        rt.click("sidebar-search-input");
+        step(&mut rt, &mut clock);
+        send_key(&mut rt, Key::Escape, Mods::NONE, &mut clock);
+        assert!(
+            rt.state.sidebar_search_edit.text.is_empty() && rt.state.app.sidebar_search.is_empty(),
+            "P-002: Escape on non-empty search input must clear search"
+        );
+        assert!(
+            rt.state.app.multi_selected.contains(&101),
+            "P-002: Escape clearing search must not also clear multi_selected"
+        );
+
+        // Enter on empty search moves focus into the list without switching session
+        let active_before = rt.state.app.active_session;
+        send_key(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        let focused_after_enter = rt.presented_focus_key().map(str::to_owned);
+        assert!(
+            focused_after_enter
+                .as_deref()
+                .is_some_and(|k| k.starts_with("sess-main-")),
+            "P-002: Enter on empty search must focus first session row, got {focused_after_enter:?}"
+        );
+        assert_eq!(
+            rt.state.app.active_session, active_before,
+            "P-002: Enter on empty search focuses the list without switching sessions"
+        );
+    }
+
+    #[inline(never)]
+    fn check_p002_enter_opens_first_match() {
+        let mut rt = run_demo(|st| {
+            st.app.sidebar_tab = SidebarTab::Priority;
+            st.app.active_session = Some(101);
+            st.quiet_expanded = true;
+            // Search for a session other than 101
+            let target = st
+                .app
+                .sessions
+                .iter()
+                .find(|s| !s.is_archived() && s.id != 101)
+                .expect("demo has another session")
+                .clone();
+            let q = target.id.to_string();
+            st.sidebar_search_edit.replace_text(&q);
+            st.app.sidebar_search = q;
+        });
+        let expected_id = pp_state::filter_sessions(&rt.state.app)
+            .first()
+            .expect("matching session")
+            .id;
+        let mut clock = 1.0;
+
+        rt.click("sidebar-search-input");
+        step(&mut rt, &mut clock);
+        send_key(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(expected_id),
+            "P-002: Enter while searching must open the first matching session"
+        );
+    }
+
+    #[test]
+    fn b226b_p002_down_moves_into_list_and_esc_clears() {
+        check_p002_down_and_esc();
+        check_p002_enter_opens_first_match();
+    }
+
+    #[inline(never)]
+    fn check_p003_handoff_opens_find() {
+        let mut rt = run_demo(|st| {
+            st.app.active_session = Some(101);
+            st.sidebar_search_edit.replace_text("migration");
+            st.app.sidebar_search = "migration".to_string();
+        });
+        let mut clock = 1.0;
+
+        assert_no_horizontal_overflow(&rt, "sidebar-panel", "p003-handoff");
+        let btn = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("sidebar-search-find-messages"))
+            .expect("P-003: Search messages in this session button must render while searching with an open session");
+        assert!(btn.focusable, "P-003: hand-off button must be focusable");
+        assert_eq!(btn.role, "button", "P-003: hand-off must have button role");
+        assert_eq!(
+            btn.accessible_name.or(btn.label).as_deref(),
+            Some("Search messages in this session")
+        );
+
+        rt.click("sidebar-search-find-messages");
+        step(&mut rt, &mut clock);
+        assert_eq!(
+            rt.state.overlay,
+            Some(Overlay::Find),
+            "P-003: clicking hand-off must open Overlay::Find"
+        );
+        assert_eq!(
+            rt.state.find_query, "migration",
+            "P-003: Overlay::Find must receive the sidebar search query"
+        );
+    }
+
+    #[inline(never)]
+    fn check_p003_hidden_without_open_session_or_query() {
+        let rt_home = run_demo(|st| {
+            st.app.active_session = None;
+            st.sidebar_search_edit.replace_text("migration");
+            st.app.sidebar_search = "migration".to_string();
+        });
+        assert!(
+            !rt_home
+                .elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("sidebar-search-find-messages")),
+            "P-003: hand-off must stay hidden when no session is open"
+        );
+
+        let rt_empty_query = run_demo(|st| {
+            st.app.active_session = Some(101);
+            st.sidebar_search_edit.clear();
+            st.app.sidebar_search.clear();
+        });
+        assert!(
+            !rt_empty_query
+                .elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("sidebar-search-find-messages")),
+            "P-003: hand-off must stay hidden when search query is empty"
+        );
+    }
+
+    #[test]
+    fn b226b_p003_find_messages_handoff_opens_find_with_query() {
+        check_p003_handoff_opens_find();
+        check_p003_hidden_without_open_session_or_query();
+    }
+
+    #[test]
+    fn b226b_x51_alt_number_ignores_search() {
+        let mut rt = run_demo(|st| {
+            st.app.show_session_tabs = true;
+            st.app.active_session = None;
+        });
+        let ordered_before: Vec<u64> = rt
+            .state
+            .app
+            .ordered_sessions_for_shortcuts()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert!(ordered_before.len() >= 2, "demo must have at least 2 sessions");
+        let first_id = ordered_before[0];
+        let last_id = *ordered_before.last().unwrap();
+
+        let mut clock = 1.0;
+        let query = last_id.to_string();
+        rt.update(move |st, _| {
+            st.sidebar_search_edit.replace_text(&query);
+            st.app.sidebar_search = query;
+        });
+        step(&mut rt, &mut clock);
+
+        // Shortcut order and session tabs ignore sidebar search
+        let ordered_during: Vec<u64> = rt
+            .state
+            .app
+            .ordered_sessions_for_shortcuts()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(
+            ordered_during, ordered_before,
+            "X-51: ordered_sessions_for_shortcuts must ignore sidebar_search"
+        );
+        let tab_key = format!("session-tab-{first_id}");
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(tab_key.as_str())),
+            "X-51: session tab strip must still show first workspace session during search"
+        );
+
+        // Alt+1 selects ordered_before[0], NOT the sole search match last_id
+        send_global_key(&mut rt, Key::Text("1".into()), Mods::ALT, &mut clock);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(first_id),
+            "X-51: Alt+1 must jump to workspace session #1, ignoring sidebar search"
+        );
+    }
+
+    #[test]
+    fn b226b_p001_search_highlights_title_match() {
+        assert_eq!(super::find_match_byte_range("Fix API timeout", "api"), Some((4, 7)));
+        assert_eq!(super::find_match_byte_range("Fix API timeout", "  API  "), Some((4, 7)));
+        assert_eq!(super::find_match_byte_range("Fix API timeout", ""), None);
+        assert_eq!(super::find_match_byte_range("Fix API timeout", "xyz"), None);
+
+        // Non-ASCII case-folding safety (Turkish İ expands in lowercase; must keep valid char bounds)
+        let title = "İstanbul API";
+        let range = super::find_match_byte_range(title, "api").expect("matches after non-ASCII");
+        assert_eq!(&title[range.0..range.1], "API");
+
+        let rt = run_demo(|st| {
+            st.app.sidebar_tab = SidebarTab::Priority;
+            st.quiet_expanded = true;
+            let first = st
+                .app
+                .sessions
+                .iter()
+                .find(|s| !s.is_archived())
+                .expect("demo session");
+            let word = first
+                .display_title()
+                .split_whitespace()
+                .next()
+                .unwrap_or("session")
+                .to_string();
+            st.sidebar_search_edit.replace_text(&word);
+            st.app.sidebar_search = word;
+        });
+        assert_no_horizontal_overflow(&rt, "sidebar-grouped-list", "p001-title-highlight");
+    }
 }
