@@ -1,5 +1,5 @@
 use rune::{
-    Color, Cursor, El, Icon, col,
+    Color, El, Icon, col,
     el, row, text,
 };
 use rune_kit::Kit;
@@ -136,19 +136,21 @@ pub(super) fn primary_icon_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    row()
+    let body = row()
         .key(key)
+        .min_w(24.0)
+        .min_h(24.0)
         .px(11.0)
         .py(6.0)
         .gap(5.0)
         .items_center()
+        .justify_center()
         .radius(t.r_control)
         .fill(t.brand_fill)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(on_press)
-        .child(icons::svg(icon, icon_size, t.brand_fill_ink))
-        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink))
+        .hover_fill(t.brand_fill_hover)
+        .child(icons::svg(icon, icon_size, t.brand_fill_ink).a11y_hidden())
+        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
+    sheet_button(body, label, false, k, on_press)
 }
 
 pub(super) fn secondary_button(
@@ -158,19 +160,20 @@ pub(super) fn secondary_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    row()
+    let body = row()
         .key(key)
+        .min_w(24.0)
+        .min_h(24.0)
         .px(10.0)
         .py(5.0)
         .items_center()
+        .justify_center()
         .radius(t.r_control)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .hover_fill(k.c.hover)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(on_press)
-        .child(text(label).font(k.ty.small_medium).color(t.text))
+        .child(text(label).font(k.ty.small_medium).color(t.text));
+    sheet_button(body, label, false, k, on_press)
 }
 
 pub(super) fn secondary_icon_button(
@@ -182,21 +185,22 @@ pub(super) fn secondary_icon_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    row()
+    let body = row()
         .key(key)
+        .min_w(24.0)
+        .min_h(24.0)
         .px(10.0)
         .py(5.0)
         .gap(5.0)
         .items_center()
+        .justify_center()
         .radius(t.r_control)
         .fill(t.card)
         .border(1.0, t.hair_strong)
         .hover_fill(k.c.hover)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(on_press)
-        .child(icons::svg(icon, icon_size, t.muted))
-        .child(text(label).font(k.ty.small_medium).color(t.text))
+        .child(icons::svg(icon, icon_size, t.muted).a11y_hidden())
+        .child(text(label).font(k.ty.small_medium).color(t.text));
+    sheet_button(body, label, false, k, on_press)
 }
 
 pub(super) fn danger_icon_button(
@@ -208,21 +212,22 @@ pub(super) fn danger_icon_button(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    row()
+    let body = row()
         .key(key)
+        .min_w(24.0)
+        .min_h(24.0)
         .px(10.0)
         .py(5.0)
         .gap(5.0)
         .items_center()
+        .justify_center()
         .radius(t.r_control)
         .fill(t.err_soft)
         .border(1.0, t.err.alpha(0.45))
         .hover_fill(t.err.alpha(0.22))
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(on_press)
-        .child(icons::svg(icon, icon_size, t.err))
-        .child(text(label).font(k.ty.small_medium).color(t.err))
+        .child(icons::svg(icon, icon_size, t.err).a11y_hidden())
+        .child(text(label).font(k.ty.small_medium).color(t.err));
+    sheet_button(body, label, false, k, on_press)
 }
 
 #[allow(dead_code)]
