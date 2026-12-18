@@ -275,7 +275,7 @@ pub struct SurfaceView {
     pub computed: Option<serde_json::Map<String, Value>>,
     #[serde(default)]
     pub waiting: bool,
-    #[serde(default)]
+    #[serde(default, rename = "final", alias = "finalNote")]
     pub final_note: Option<Value>,
     #[serde(default)]
     pub fallbacks: HashMap<String, String>,
