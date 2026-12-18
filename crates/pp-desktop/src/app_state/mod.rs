@@ -471,6 +471,8 @@ pub struct DesktopState {
     pub worktree_remove_dirty: Option<ConversationId>,
     /// When `Some(id)`, the worktree overlay shows the folder picker in change-folder mode (P-025).
     pub change_folder_session: Option<ConversationId>,
+    /// What the Undo of the last "Dismissed …" notice of a failed run puts back (X-160).
+    pub undo_dismiss_seen: Vec<sessions::DismissedSeen>,
     // ── lane: sessions.find ───────────────────────────────────────────
     //    sessions.find: add new items at the end of this lane.
     // ── end of sessions.find lane header ──
@@ -678,6 +680,16 @@ pub struct DesktopState {
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
+    /// OS notifications: their rules, and what shows (P-047). A [`crate::notify::FakeNotifier`]
+    /// until `main` installs the system's notifier, so tests and demo runs never post.
+    pub notify: crate::notify::NotifyCenter,
+    /// The window has focus (`App::on_focus`). No OS notification posts while it has, and the
+    /// server hears it as this tab's visibility (P-046, P-047).
+    pub window_focused: bool,
+    /// The last visibility sent to the server, with the connection it went to (P-046).
+    pub visibility_sent: Option<(String, bool)>,
+    /// `sessions_rev` when the OS notifications last met the session list.
+    pub notify_sessions_rev: u64,
     // ── lane: protocol ────────────────────────────────────────────────
     //    protocol: add new items at the end of this lane.
     // ── end of protocol lane header ──
@@ -859,6 +871,7 @@ impl DesktopState {
             worktree_remove_busy: None,
             worktree_remove_dirty: None,
             change_folder_session: None,
+            undo_dismiss_seen: Vec::new(),
             // ── lane: sessions.find ───────────────────────────────────────────
             //    sessions.find: add new items at the end of this lane.
             // ── end of sessions.find lane header ──
@@ -1007,6 +1020,12 @@ impl DesktopState {
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
+            notify: crate::notify::NotifyCenter::new(std::sync::Arc::new(
+                crate::notify::FakeNotifier::new(),
+            )),
+            window_focused: true,
+            visibility_sent: None,
+            notify_sessions_rev: 0,
             // ── lane: protocol ────────────────────────────────────────────────
             //    protocol: add new items at the end of this lane.
             // ── end of protocol lane header ──

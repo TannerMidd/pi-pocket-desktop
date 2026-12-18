@@ -522,7 +522,12 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
                 }
             }
         }
+        // The desktop drops an `embedder-notify` that is old news (its session is archived, or
+        // what it reports happened before this app connected) before it gets here, by the rule
+        // of its OS notifications (`pp-desktop` `notify::notify_verdict`, L-018). What is left
+        // shows as a notice that opens its session (P-047).
         ServerEvent::Notify(notify) => {
+            let link = notify.session_link();
             let msg = match (notify.title.trim(), notify.body.trim()) {
                 ("", body) => body.to_string(),
                 (title, "") => title.to_string(),
@@ -534,7 +539,7 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
                 } else {
                     "info"
                 };
-                state.push_server_notice(level, msg, None);
+                state.push_server_notice(level, msg, link);
             }
         }
         // ── lane: protocol ────────────────────────────────────────────────

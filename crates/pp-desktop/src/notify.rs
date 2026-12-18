@@ -6,14 +6,15 @@
 //! `rune-notify` ([`RuneNotifier`]), a [`FakeNotifier`] for tests and demo runs, and
 //! [`NotifyCenter`], which keeps track of what it posted so the app can take it back.
 //!
-//! Package B2-21b wires it into `main.rs` and the reducer; until then nothing calls it.
-#![allow(dead_code)]
+//! `main.rs` installs the system's notifier and hears focus; `app_state/notices.rs` runs every
+//! `embedder-notify` event through [`NotifyCenter`] before the reducer makes its notice, so the
+//! notice in the app and the OS notification follow one rule ([`notify_verdict`], L-018).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pp_protocol::types::{ConversationId, EmbedderNotifyEvent, SessionListItem};
+use pp_protocol::types::{ConversationId, EmbedderApproval, EmbedderNotifyEvent, SessionListItem};
 
 /// The app id: the desktop entry (`pi-pocket-desktop.desktop`) on Linux, the `AppUserModelID`
 /// on Windows.
@@ -27,6 +28,12 @@ pub const APP_ICON: &str = "pi-pocket-desktop";
 const INFO_CONVERSATION: &str = "conversation";
 /// The user-info key of the server path a click opens (`/s/12`, `/?pip=1`, `/`).
 const INFO_URL: &str = "url";
+/// The user-info key of the approval an approval notification answers (X-31).
+const INFO_APPROVAL: &str = "approval";
+/// The id of the Allow button of an approval notification.
+pub const ACTION_ALLOW: &str = "allow";
+/// The id of the Deny button of an approval notification.
+pub const ACTION_DENY: &str = "deny";
 
 /// Milliseconds since the Unix epoch, the unit of every server time stamp.
 pub fn now_ms() -> u64 {
@@ -162,6 +169,8 @@ pub struct NotifyEvent {
     pub occurred_at: Option<u64>,
     /// Its session is archived.
     pub archived: bool,
+    /// The tool call an approval asks about (X-31); `None` for other kinds.
+    pub approval: Option<EmbedderApproval>,
 }
 
 impl NotifyEvent {
@@ -195,6 +204,7 @@ impl NotifyEvent {
             received_at,
             occurred_at: None,
             archived: false,
+            approval: event.approval.clone().filter(|a| !a.id.trim().is_empty()),
         }
     }
 
@@ -232,23 +242,35 @@ impl NotifyEvent {
         self.occurred_at.unwrap_or(self.received_at)
     }
 
-    /// Whether it is old news: its session is archived, or it happened before this app connected
-    /// (L-018). A stale event shows neither as an OS notification nor as a notice in the app.
-    pub fn is_stale(&self, connected_at: u64) -> bool {
-        self.archived || self.at() < connected_at
-    }
-
-    /// The OS notification it becomes. Without a title it takes the app's name.
+    /// The OS notification it becomes. Without a title it takes the app's name. An approval
+    /// offers Deny, and Allow only where the server allows it from a notification (X-31).
     pub fn notice(&self) -> OsNotice {
         let title = if self.title.is_empty() {
             APP_NAME
         } else {
             &self.title
         };
+        let buttons = match (&self.approval, self.kind) {
+            (Some(approval), NotifyKind::Approval) => Some(ApprovalButtons {
+                id: approval.id.clone(),
+                allow: approval.allow,
+            }),
+            _ => None,
+        };
         OsNotice::new(&self.id, title, &self.body, self.conversation_id)
             .url(&self.url)
             .urgent(self.urgent || self.kind.waits_for_person())
+            .approval(buttons)
     }
+}
+
+/// The buttons of an approval notification (X-31): Deny always, Allow only when the server
+/// says the call may be allowed from a notification (`approval.allow`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalButtons {
+    /// The approval id the buttons answer.
+    pub id: String,
+    pub allow: bool,
 }
 
 /// The tag of the server's notification about approval `id`, for [`NotifyCenter::withdraw`]
@@ -287,6 +309,14 @@ pub enum Verdict {
     Empty,
 }
 
+impl Verdict {
+    /// Whether the event is news: it shows as a notice in the app. Only an archived session, an
+    /// event from before the connect, or an empty one does not (L-018).
+    pub fn is_news(self) -> bool {
+        !matches!(self, Self::Archived | Self::Stale | Self::Empty)
+    }
+}
+
 /// The desktop's rules for one event, with the reason.
 pub fn notify_verdict(event: &NotifyEvent, window_focused: bool, connected_at: u64) -> Verdict {
     if !event.kind.posts() {
@@ -308,6 +338,7 @@ pub fn notify_verdict(event: &NotifyEvent, window_focused: bool, connected_at: u
 /// finished run, or a mention; never while the window has focus; never for an archived session
 /// or for something that happened before `connected_at` (ms since the epoch, the first connect to
 /// this server).
+#[cfg(test)]
 pub fn should_notify(event: &NotifyEvent, window_focused: bool, connected_at: u64) -> bool {
     notify_verdict(event, window_focused, connected_at) == Verdict::Post
 }
@@ -324,6 +355,8 @@ pub struct OsNotice {
     pub url: String,
     /// It waits for the person: time-sensitive, with sound.
     pub urgent: bool,
+    /// An approval's Allow and Deny buttons (X-31).
+    pub approval: Option<ApprovalButtons>,
 }
 
 impl OsNotice {
@@ -335,6 +368,7 @@ impl OsNotice {
             conversation_id,
             url: String::new(),
             urgent: false,
+            approval: None,
         }
     }
 
@@ -349,6 +383,12 @@ impl OsNotice {
         self.urgent = urgent;
         self
     }
+
+    #[must_use]
+    pub fn approval(mut self, buttons: Option<ApprovalButtons>) -> Self {
+        self.approval = buttons;
+        self
+    }
 }
 
 /// A click on one of the app's notifications.
@@ -360,6 +400,8 @@ pub struct NotifyClick {
     pub url: String,
     /// The button pressed; `None` for a click on the notification itself.
     pub action: Option<String>,
+    /// The approval an approval notification's buttons answer (X-31).
+    pub approval_id: Option<String>,
     /// Linux: the XDG activation token the window needs to take focus on Wayland; give it to
     /// `rune::WindowHandle::activate` (else `rune_notify::bring_to_front`).
     pub activation_token: Option<String>,
@@ -379,6 +421,17 @@ impl NotifyClick {
             target => target,
         }
     }
+
+    /// The answer an Allow or Deny button gives: the approval id, and whether it allows.
+    pub fn answer(&self) -> Option<(String, bool)> {
+        let allow = match self.action.as_deref()? {
+            ACTION_ALLOW => true,
+            ACTION_DENY => false,
+            _ => return None,
+        };
+        let id = self.approval_id.clone().filter(|id| !id.is_empty())?;
+        Some((id, allow))
+    }
 }
 
 /// Called with each click, from any thread: it must wake the app's loop.
@@ -388,17 +441,6 @@ pub type ClickHandler = Arc<dyn Fn(NotifyClick) + Send + Sync>;
 pub trait Notifier: Send + Sync {
     /// Posts `notice`; false when the system did not take it.
     fn post_notice(&self, notice: &OsNotice) -> bool;
-
-    /// Posts a plain notification about `conversation_id`.
-    fn post(
-        &self,
-        id: &str,
-        title: &str,
-        body: &str,
-        conversation_id: Option<ConversationId>,
-    ) -> bool {
-        self.post_notice(&OsNotice::new(id, title, body, conversation_id))
-    }
 
     /// Takes notification `id` out of the system's list.
     fn withdraw(&self, id: &str);
@@ -423,11 +465,6 @@ impl RuneNotifier {
         }
         rune_notify::prepare();
         Self { _private: () }
-    }
-
-    /// Whether the system can show notifications now (on Linux, a notification server answered).
-    pub fn available(&self) -> bool {
-        rune_notify::available()
     }
 }
 
@@ -465,6 +502,16 @@ pub fn rune_notification(notice: &OsNotice) -> rune_notify::Notification {
     if !notice.url.is_empty() {
         n = n.info(INFO_URL, &notice.url);
     }
+    if let Some(buttons) = &notice.approval {
+        n = n.info(INFO_APPROVAL, &buttons.id);
+        // `rune-notify` shows buttons where the system can (Linux servers with `actions`,
+        // Windows, macOS); elsewhere the notification posts without them and a click opens the
+        // approval.
+        if buttons.allow {
+            n = n.action(ACTION_ALLOW, "Allow");
+        }
+        n = n.action(ACTION_DENY, "Deny");
+    }
     n
 }
 
@@ -475,6 +522,7 @@ pub fn click_from_rune(click: &rune_notify::Click) -> NotifyClick {
         conversation_id: click.get(INFO_CONVERSATION).and_then(|v| v.parse().ok()),
         url: click.get(INFO_URL).unwrap_or_default().to_string(),
         action: click.action().map(str::to_string),
+        approval_id: click.get(INFO_APPROVAL).map(str::to_string),
         activation_token: click.activation_token().map(str::to_string),
     }
 }
@@ -502,21 +550,25 @@ impl FakeNotifier {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    #[cfg(test)]
     /// Makes later posts fail, as a system without a notification server does.
     pub fn refuse_posts(&self, refuse: bool) {
         self.lock().refuse = refuse;
     }
 
+    #[cfg(test)]
     /// Every post, in order.
     pub fn posted(&self) -> Vec<OsNotice> {
         self.lock().posted.clone()
     }
 
+    #[cfg(test)]
     /// Every withdrawn id, in order.
     pub fn withdrawn(&self) -> Vec<String> {
         self.lock().withdrawn.clone()
     }
 
+    #[cfg(test)]
     /// What the system would show now: the latest post per id, without the withdrawn ones.
     pub fn shown(&self) -> Vec<OsNotice> {
         let inner = self.lock();
@@ -528,6 +580,7 @@ impl FakeNotifier {
         shown
     }
 
+    #[cfg(test)]
     /// Clicks the shown notification `id` (with button `action`, if any); false when none shows.
     pub fn click(&self, id: &str, action: Option<&str>) -> bool {
         let (notice, handler) = {
@@ -546,6 +599,7 @@ impl FakeNotifier {
                 conversation_id: notice.conversation_id,
                 url: notice.url,
                 action: action.map(str::to_string),
+                approval_id: notice.approval.map(|b| b.id),
                 activation_token: None,
             });
         }
@@ -609,6 +663,13 @@ impl NotifyCenter {
         self.connected_at = Some(at);
     }
 
+    /// The app left its server and has no other yet: takes back every notification, and posts
+    /// nothing until the next first connect.
+    pub fn disconnected(&mut self) {
+        self.withdraw_all();
+        self.connected_at = None;
+    }
+
     pub fn connected_at(&self) -> Option<u64> {
         self.connected_at
     }
@@ -661,27 +722,24 @@ impl NotifyCenter {
         }
     }
 
-    /// Takes back approvals and questions that no longer wait, and everything about an archived
-    /// or deleted session, after a new session list.
+    /// Takes back, after a new session list, everything about an archived session, and the
+    /// approvals and questions of a session where nothing waits any more. A session that is not
+    /// in the list (PiP, a subagent, a list that is still loading) keeps its notifications, and so
+    /// does an approval while another one of its session waits (the list shows one).
     pub fn sweep(&mut self, sessions: &[SessionListItem]) -> usize {
         let gone: Vec<String> = self
             .posted
             .iter()
-            .filter(|(id, posted)| {
+            .filter(|(_, posted)| {
                 let Some(cid) = posted.conversation_id else {
                     return false;
                 };
                 let Some(session) = sessions.iter().find(|s| s.id == cid) else {
-                    return true;
+                    return false;
                 };
-                if session.is_archived() {
-                    return true;
-                }
-                matches!(posted.kind, NotifyKind::Approval | NotifyKind::Question)
-                    && session
-                        .approval
-                        .as_ref()
-                        .is_none_or(|a| approval_tag(&a.id) != **id)
+                session.is_archived()
+                    || (matches!(posted.kind, NotifyKind::Approval | NotifyKind::Question)
+                        && session.approval.is_none())
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -719,6 +777,7 @@ mod tests {
             url: url.into(),
             tag: tag.into(),
             urgency: urgency.into(),
+            approval: None,
         }
     }
 
@@ -882,12 +941,12 @@ mod tests {
         let mut old = done(3);
         old.occurred_at = Some(CONNECTED - 1);
         assert_eq!(notify_verdict(&old, false, CONNECTED), Verdict::Stale);
-        assert!(old.is_stale(CONNECTED));
+        assert!(!Verdict::Stale.is_news());
 
         let mut fresh = done(3);
         fresh.occurred_at = Some(CONNECTED);
         assert!(should_notify(&fresh, false, CONNECTED));
-        assert!(!fresh.is_stale(CONNECTED));
+        assert!(notify_verdict(&fresh, true, CONNECTED).is_news());
 
         let empty =
             NotifyEvent::from_embedder(&embedder(" ", " ", "/s/3", "done-3", ""), CONNECTED);
@@ -1110,7 +1169,7 @@ mod tests {
     #[test]
     fn the_plain_post_call_posts_a_quiet_notice() {
         let fake = FakeNotifier::new();
-        assert!(fake.post("n1", "Title", "Body", Some(7)));
+        assert!(fake.post_notice(&OsNotice::new("n1", "Title", "Body", Some(7))));
         assert_eq!(
             fake.posted(),
             [OsNotice::new("n1", "Title", "Body", Some(7))]
@@ -1147,6 +1206,90 @@ mod tests {
         let untitled =
             NotifyEvent::from_embedder(&embedder("", "Only body", "/s/3", "done-3", ""), CONNECTED);
         assert_eq!(untitled.notice().title, APP_NAME);
+    }
+
+    #[test]
+    fn b221b_x31_approval_notifications_offer_allow_and_deny() {
+        let mut ev = embedder(
+            "Pi needs approval · Deploy",
+            "bash: ls",
+            "/s/12",
+            "approval-a1",
+            "high",
+        );
+        ev.approval = Some(EmbedderApproval {
+            id: "a1".into(),
+            allow: true,
+            may: true,
+            call: "bash: ls".into(),
+        });
+        let expected = rune_notify::Notification::new("approval-a1", "Pi needs approval · Deploy")
+            .body("bash: ls")
+            .sound(true)
+            .urgency(rune_notify::Urgency::TimeSensitive)
+            .info("conversation", "12")
+            .info("url", "/s/12")
+            .info("approval", "a1")
+            .action(ACTION_ALLOW, "Allow")
+            .action(ACTION_DENY, "Deny");
+        let notice = NotifyEvent::from_embedder(&ev, CONNECTED).notice();
+        assert_eq!(rune_notification(&notice), expected);
+
+        // The server does not allow it from a notification: Deny only.
+        ev.approval.as_mut().unwrap().allow = false;
+        let notice = NotifyEvent::from_embedder(&ev, CONNECTED).notice();
+        let expected = rune_notify::Notification::new("approval-a1", "Pi needs approval · Deploy")
+            .body("bash: ls")
+            .sound(true)
+            .urgency(rune_notify::Urgency::TimeSensitive)
+            .info("conversation", "12")
+            .info("url", "/s/12")
+            .info("approval", "a1")
+            .action(ACTION_DENY, "Deny");
+        assert_eq!(rune_notification(&notice), expected);
+
+        // A question and a run end have no buttons.
+        ev.title = "Pi asks you · Deploy".into();
+        assert_eq!(NotifyEvent::from_embedder(&ev, CONNECTED).notice().approval, None);
+        assert_eq!(done(3).notice().approval, None);
+
+        // The buttons answer the approval; a click on the notification itself does not.
+        let rune_click = |action: Option<&str>| {
+            let mut info = vec![
+                ("conversation".to_string(), "12".to_string()),
+                ("url".to_string(), "/s/12".to_string()),
+                ("approval".to_string(), "a1".to_string()),
+            ];
+            if let Some(action) = action {
+                info.push(("rune.action".into(), action.into()));
+            }
+            click_from_rune(&rune_notify::Click {
+                id: "approval-a1".into(),
+                info,
+            })
+        };
+        assert_eq!(
+            rune_click(Some(ACTION_ALLOW)).answer(),
+            Some(("a1".to_string(), true))
+        );
+        assert_eq!(
+            rune_click(Some(ACTION_DENY)).answer(),
+            Some(("a1".to_string(), false))
+        );
+        assert_eq!(rune_click(None).answer(), None);
+        assert_eq!(rune_click(Some("other")).answer(), None);
+    }
+
+    #[test]
+    fn a_session_outside_the_list_keeps_its_notification_in_a_sweep() {
+        let (fake, mut center) = center();
+        center.handle(&event("Pi finished", "/?pip=1", "done-40", "normal"), false);
+        center.handle(&approval(), false);
+        // PiP is not in the session list, and session 12 still waits for another approval.
+        let mut waiting = session(12);
+        waiting.approval = Some(brief("other", 12, CONNECTED));
+        assert_eq!(center.sweep(&[waiting]), 0);
+        assert_eq!(fake.shown().len(), 2);
     }
 
     #[test]

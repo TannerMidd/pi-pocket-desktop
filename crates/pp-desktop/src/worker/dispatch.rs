@@ -73,7 +73,7 @@ async fn handle_command(
         // ── lane: sessions.list ───────────────────────────────────────────
         //    sessions.list: add new items at the end of this lane.
         // ── end of sessions.list lane header ──
-        cmd @ BackendCommand::MarkSeen { .. } => {
+        cmd @ (BackendCommand::MarkSeen { .. } | BackendCommand::SetVisibility { .. }) => {
             cmd_sessions::handle(client, emit_srv, cmd).await?;
         }
         // ── lane: sessions.actions ────────────────────────────────────────

@@ -18,6 +18,9 @@ pub(super) async fn handle(
                 client.mark_seen(&items).await?;
             }
         }
+        BackendCommand::SetVisibility { tab, visible } => {
+            client.set_visibility(&tab, visible).await?;
+        }
         BackendCommand::SetFolderFavorite { path, starred } => {
             client.set_folder_favorite(&path, starred).await?;
         }

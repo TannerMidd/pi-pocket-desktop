@@ -9,6 +9,8 @@ mod theme_kit;
 mod ui;
 mod worker;
 #[cfg(test)]
+mod b221b_tests;
+#[cfg(test)]
 mod connfix_tests;
 #[cfg(test)]
 mod t43_wire_tests;
@@ -24,6 +26,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::app_state::DesktopState;
 use crate::keys::{on_key, on_key_capture};
+use crate::notify::Notifier as _;
 use crate::worker::{BackendCommand, BackendEvent, LaunchConfig};
 
 fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
@@ -51,6 +54,7 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
     if s.tick_live_line(now, tx) {
         changed = true;
     }
+    s.tick_notify();
 
     if crate::ui::transcript::primary_session_switched(s) && s.scroll_to_entry_id.is_none() {
         tx.scroll_to_bottom_instant("primary-scroll");
@@ -107,6 +111,36 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
     }
 
     changed
+}
+
+/// The window gained or lost focus: OS notifications post only while it has none, and the
+/// server hears it as this tab's visibility (P-046, P-047).
+fn on_focus(s: &mut DesktopState, focused: bool, _tx: &mut Tx) {
+    s.set_window_focused(focused);
+}
+
+/// The system's notifier (P-047). A click on a notification brings this window forward and
+/// opens what it is about; an approval's Allow or Deny answers where it is (X-31).
+fn system_notifier(handle: AppHandle<DesktopState>) -> Arc<dyn notify::Notifier> {
+    let notifier = notify::RuneNotifier::install();
+    notifier.set_click_handler(Arc::new(move |click: notify::NotifyClick| {
+        let opens = click.action.is_none();
+        if opens {
+            // Wayland lets a window take focus only with the click's XDG activation token.
+            match click.activation_token.as_deref() {
+                Some(token) => handle.activate(token),
+                None => handle.open(),
+            }
+        }
+        handle.update(move |s: &mut DesktopState, _tx: &mut Tx| {
+            if opens {
+                // macOS and Windows: the app comes forward (main thread only).
+                rune_notify::bring_to_front();
+            }
+            s.on_notify_click(click);
+        });
+    }));
+    Arc::new(notifier)
 }
 
 fn scene_home(s: &mut DesktopState) {
@@ -180,6 +214,7 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
     let app = App::new(spec);
     let handle: AppHandle<DesktopState> = app.handle();
     let wake_handle = handle.clone();
+    let notify_handle = handle.clone();
     let demo_scene = cfg.demo_scene.clone();
     let tab_id = uuid::Uuid::new_v4().to_string();
     let tab_id_for_state = tab_id.clone();
@@ -187,6 +222,7 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
     let mut cmd_rx_opt = Some(cmd_rx);
 
     app.on_key_capture(on_key_capture)
+        .on_focus(on_focus)
         .on_quit_cleanup(Duration::from_secs(2), |_, cleanup, _| {
             std::thread::spawn(move || {
                 prefs_writer::flush(Duration::from_secs(2));
@@ -199,6 +235,10 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
         let waker: Waker = Arc::new(move || wake_handle.wake());
         st.init_image_cache(waker);
         st.app.tab_id = tab_id_for_state.clone();
+        // Tests and demo runs keep the recording notifier: they never post.
+        if !is_demo && !cfg!(test) {
+            st.notify = notify::NotifyCenter::new(system_notifier(notify_handle.clone()));
+        }
         if let Some(ref sc) = demo_scene {
             st.apply_scene(sc);
         } else if st.theme_id == "desktop" {

@@ -1088,6 +1088,7 @@ mod tests {
                     url: String::new(),
                     tag: tag.into(),
                     urgency: "normal".into(),
+                    approval: None,
                 }),
             );
         }

@@ -18,6 +18,17 @@ fn truncate_title(title: &str, max_chars: usize) -> String {
     }
 }
 
+/// One session's seen mark before a Dismiss of its failed run, for the Undo (web `seenSnapshot`
+/// and `restoreSeen`, `pi-pocket/web/sessions.js:809-854`, X-160).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DismissedSeen {
+    id: ConversationId,
+    prev_seen: Option<u64>,
+    written_seen: u64,
+    /// The session had a Mark unread mark, which the Dismiss cleared.
+    was_marked: bool,
+}
+
 /// Whether `sess` currently has an unseen or marked-unread failed run (web `failedRun`).
 fn is_unseen_failed_run(sess: &SessionListItem, priority: &Priority<'_>) -> bool {
     sess.is_failed() && (priority.marked(sess) || priority.finished_unseen(sess))
@@ -35,6 +46,9 @@ impl DesktopState {
     ///   any local Mark unread flag — never `POST /api/c/:id/dismiss`, which is subagent-only.
     /// - Failed subagents are dismissed individually via `POST /api/c/:subagent_id/dismiss` with
     ///   each subagent's own `conversation_id` and `at`, only when the current user can steer.
+    /// - The notice offers Undo when only failed runs were dismissed (X-160): it puts back the
+    ///   seen marks and the Mark unread marks this changed. A subagent's failure that was dealt
+    ///   with stays dealt with, so a Dismiss that touched one has no Undo (web).
     pub fn dismiss_failures(&mut self, ids: &[ConversationId]) {
         if ids.is_empty() {
             return;
@@ -81,11 +95,20 @@ impl DesktopState {
             return;
         }
 
-        for id in &run_ids {
-            self.maybe_mark_seen(*id);
-            if self.app.seen_clock.set_unread(*id, false) {
+        let mut snapshots = Vec::with_capacity(run_ids.len());
+        for &id in &run_ids {
+            let prev_seen = self.app.seen_at.get(&id).copied();
+            self.maybe_mark_seen(id);
+            let was_marked = self.app.seen_clock.set_unread(id, false);
+            if was_marked {
                 self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
             }
+            snapshots.push(DismissedSeen {
+                id,
+                prev_seen,
+                written_seen: self.app.seen_at.get(&id).copied().unwrap_or(0),
+                was_marked,
+            });
         }
 
         for (conv_id, at) in &agents {
@@ -95,7 +118,47 @@ impl DesktopState {
             });
         }
 
-        self.app.push_notice("info", format!("Dismissed {what}."));
+        let message = format!("Dismissed {what}.");
+        if !agents.is_empty() {
+            self.app.push_notice("info", message);
+            return;
+        }
+        // The new Undo notice takes the place of an earlier one (`push_action_notice`): what
+        // that one would put back goes with it.
+        self.undo_archive_ids.clear();
+        crate::ui::sidebar::clear_undo_mark_read();
+        self.undo_dismiss_seen = snapshots;
+        self.app.push_action_notice("info", message, "Undo");
+    }
+
+    /// The Undo of a Dismiss (X-160, web `restoreSeen`): puts back the seen marks and the Mark
+    /// unread marks the Dismiss changed. A session seen again since then stays seen. Returns how
+    /// many sessions came back.
+    pub fn undo_dismiss_failures(&mut self) -> usize {
+        let entries = std::mem::take(&mut self.undo_dismiss_seen);
+        let mut restored = 0usize;
+        for entry in entries {
+            let current = self.app.seen_at.get(&entry.id).copied().unwrap_or(0);
+            if current != entry.written_seen {
+                continue;
+            }
+            match entry.prev_seen {
+                Some(prev) => {
+                    self.app.seen_at.insert(entry.id, prev);
+                }
+                None => {
+                    self.app.seen_at.remove(&entry.id);
+                }
+            }
+            if entry.was_marked {
+                self.app.seen_clock.set_unread(entry.id, true);
+            }
+            restored += 1;
+        }
+        if restored > 0 {
+            self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
+        }
+        restored
     }
 }
 
