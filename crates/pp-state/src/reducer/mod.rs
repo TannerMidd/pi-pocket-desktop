@@ -497,6 +497,8 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
         }
         ServerEvent::Hello(hello) => {
             let hello = *hello;
+            let server_now = crate::priority::hello_now(&hello.server);
+            state.seen_clock.on_hello(server_now, crate::priority::local_now_ms());
             state.connection_id = Some(hello.connection);
             state.user = hello.user;
             state.users = hello.users;

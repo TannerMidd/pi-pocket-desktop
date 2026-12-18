@@ -17,6 +17,7 @@ use pp_protocol::types::{
 };
 use serde_json::Value;
 
+use crate::priority::{Priority, SeenClock, Slot};
 use crate::reducer::group_sessions_priority;
 use crate::themes::{
     ColumnWidth, Density, PaletteDef, ThemeLook, ThinkingMode, palette_at,
@@ -680,6 +681,8 @@ pub struct AppState {
     // ── lane: sessions.list ───────────────────────────────────────────
     //    sessions.list: add new items at the end of this lane.
     // ── end of sessions.list lane header ──
+    /// The server clock and the start of seen marks (web `since`), from the first `hello` (ST-11).
+    pub seen_clock: SeenClock,
     // ── lane: sessions.actions ────────────────────────────────────────
     //    sessions.actions: add new items at the end of this lane.
     // ── end of sessions.actions lane header ──
@@ -884,6 +887,7 @@ impl Default for AppState {
             // ── lane: sessions.list ───────────────────────────────────────────
             //    sessions.list: add new items at the end of this lane.
             // ── end of sessions.list lane header ──
+            seen_clock: SeenClock::default(),
             // ── lane: sessions.actions ────────────────────────────────────────
             //    sessions.actions: add new items at the end of this lane.
             // ── end of sessions.actions lane header ──
@@ -1022,73 +1026,19 @@ impl AppState {
         self.sessions.iter().find(|s| s.id == id)
     }
 
-    /// Count of non-archived sessions currently needing user attention (zero-alloc O(N)).
+    /// Count of non-archived sessions in the Needs you group (web `needsYouCount`).
     pub fn needs_you_count(&self) -> usize {
-        self.sessions
-            .iter()
-            .filter(|s| {
-                !s.is_archived()
-                    && (s.approval.is_some()
-                        || s.waiting
-                        || s.is_failed()
-                        || s.has_failed_agents())
-            })
-            .count()
+        Priority::new(self).count(Slot::Needs)
     }
 
-    /// Count of non-archived sessions currently running / working (zero-alloc O(N)).
+    /// Count of non-archived sessions in the Working group.
     pub fn working_count(&self) -> usize {
-        self.sessions
-            .iter()
-            .filter(|s| {
-                if s.is_archived()
-                    || s.approval.is_some()
-                    || s.waiting
-                    || s.is_failed()
-                    || s.has_failed_agents()
-                {
-                    return false;
-                }
-                let subagents_working = s
-                    .subagents
-                    .as_ref()
-                    .and_then(|m| m.get("working"))
-                    .copied()
-                    .unwrap_or(0)
-                    > 0;
-                s.busy || s.limited.is_some() || subagents_working
-            })
-            .count()
+        Priority::new(self).count(Slot::Working)
     }
 
-    /// Count of non-archived sessions finished with unread output (zero-alloc O(N)).
+    /// Count of non-archived sessions in the Ready to read group.
     pub fn ready_to_read_count(&self) -> usize {
-        self.sessions
-            .iter()
-            .filter(|s| {
-                if s.is_archived()
-                    || s.approval.is_some()
-                    || s.waiting
-                    || s.is_failed()
-                    || s.has_failed_agents()
-                {
-                    return false;
-                }
-                let subagents_working = s
-                    .subagents
-                    .as_ref()
-                    .and_then(|m| m.get("working"))
-                    .copied()
-                    .unwrap_or(0)
-                    > 0;
-                if s.busy || s.limited.is_some() || subagents_working {
-                    return false;
-                }
-                let seen = self.seen_at.get(&s.id).copied().unwrap_or(0);
-                let activity = s.ended_at.unwrap_or(0).max(s.chat_at.unwrap_or(0));
-                activity > 0 && activity > seen
-            })
-            .count()
+        Priority::new(self).count(Slot::Ready)
     }
 
     /// Deterministic ordering of active sessions for `Mod+1..9` quick-jump shortcuts:
