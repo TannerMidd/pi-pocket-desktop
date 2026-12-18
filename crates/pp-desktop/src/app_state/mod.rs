@@ -1245,8 +1245,9 @@ impl DesktopState {
             viewed_diff_files,
             work_cleared_at: self.app.work_cleared_at.clone(),
             drafts: self.drafts_for_prefs(),
-            // X-154: the flat list names no conversation and no person, so no scope can recall
-            // it (web `person-storage.js` drops such records too); the scoped `history` replaces it.
+            // X-154: the flat list names no conversation and no person, so no scope can
+            // recall it (web `person-storage.js` drops such records too); the scoped `history`
+            // replaces it.
             sent_history: Vec::new(),
             tag_filter: self.app.tag_filter.clone(),
             sidebar_width: Some(self.sidebar_pane.width()),

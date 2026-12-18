@@ -3141,7 +3141,8 @@ fn t45_x93_diff_layout_survives_restart() {
     assert_eq!(st.app.diff_layout, pp_state::DiffLayout::Split, "X-93: layout");
     t45_connect(&mut st, T45_A, "alice", 2_000);
     assert!(st.app.viewed_diffs.contains("3:src/a.rs"), "X-93: viewed mark");
-    let key = pp_state::diff_viewed_key(3, "src/a.rs", &pp_state::diff_patch_hash("@@ -1 +1 @@\n-a\n+b\n"));
+    let hash = pp_state::diff_patch_hash("@@ -1 +1 @@\n-a\n+b\n");
+    let key = pp_state::diff_viewed_key(3, "src/a.rs", &hash);
     assert!(st.app.viewed_diff_keys.contains(&key), "X-93: patch-keyed mark");
     // A changed patch still turns the kept mark stale.
     st.app.record_diff_patch_loaded(3, "src/a.rs", "@@ -1 +1 @@\n-a\n+c\n");

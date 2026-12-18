@@ -92,7 +92,11 @@ impl SeenClock {
 
     /// Puts back what the prefs kept for this server and person. A kept `since` wins over the one
     /// the `hello` set, so a run that ended while the app was closed still counts as unseen (X-82).
-    pub fn restore(&mut self, since: Option<u64>, unread: impl IntoIterator<Item = ConversationId>) {
+    pub fn restore(
+        &mut self,
+        since: Option<u64>,
+        unread: impl IntoIterator<Item = ConversationId>,
+    ) {
         if since.is_some() {
             self.since = since;
         }

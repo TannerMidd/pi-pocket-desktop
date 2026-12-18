@@ -237,7 +237,11 @@ mod tests {
         assert!(writer.flush(Duration::from_secs(10)));
         let mut all = vec![first];
         all.extend(done_rx.try_iter());
-        assert_eq!(all.last().map(String::as_str), Some("c"), "the newest snapshot");
+        assert_eq!(
+            all.last().map(String::as_str),
+            Some("c"),
+            "the newest snapshot"
+        );
         assert!(all.len() <= 3, "{all:?}");
     }
 }

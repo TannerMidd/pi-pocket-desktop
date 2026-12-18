@@ -122,7 +122,11 @@ impl DesktopState {
         self.kept.live = Some(current);
     }
 
-    fn restore_attachment(&mut self, conv_id: pp_protocol::types::ConversationId, file: KeptAttachment) {
+    fn restore_attachment(
+        &mut self,
+        conv_id: pp_protocol::types::ConversationId,
+        file: KeptAttachment,
+    ) {
         if file.path.is_empty()
             || self
                 .pending_attachments
@@ -135,7 +139,11 @@ impl DesktopState {
         let local_id = self.next_attachment_id;
         self.next_attachment_id = self.next_attachment_id.saturating_add(1);
         let filename = if file.name.is_empty() {
-            file.path.rsplit('/').next().unwrap_or("attachment").to_string()
+            file.path
+                .rsplit('/')
+                .next()
+                .unwrap_or("attachment")
+                .to_string()
         } else {
             file.name.clone()
         };
@@ -180,17 +188,19 @@ impl DesktopState {
         let (seen_since, unread) = self.app.seen_clock.kept();
         let mut viewed_diffs: Vec<String> = self.app.viewed_diffs.iter().cloned().collect();
         viewed_diffs.sort();
-        let mut viewed_diff_keys: Vec<String> =
-            self.app.viewed_diff_keys.iter().cloned().collect();
+        let mut viewed_diff_keys: Vec<String> = self.app.viewed_diff_keys.iter().cloned().collect();
         viewed_diff_keys.sort();
         let mut attachments: HashMap<_, Vec<KeptAttachment>> = HashMap::new();
         for (conv_id, file) in self.pending_attachments.uploaded() {
-            attachments.entry(conv_id).or_default().push(KeptAttachment {
-                path: file.path.clone(),
-                name: file.name.clone(),
-                mime: file.mime.clone(),
-                size: file.size,
-            });
+            attachments
+                .entry(conv_id)
+                .or_default()
+                .push(KeptAttachment {
+                    path: file.path.clone(),
+                    name: file.name.clone(),
+                    mime: file.mime.clone(),
+                    size: file.size,
+                });
         }
         ScopedPrefs {
             origin: person.server_origin.clone(),
@@ -273,7 +283,11 @@ impl DesktopState {
             hash_set(clock.unread.iter()),
             hash_set(self.app.viewed_diffs.iter()),
             hash_set(self.app.viewed_diff_keys.iter()),
-            hash_set(self.pending_attachments.uploaded().map(|(id, f)| (id, &f.path))),
+            hash_set(
+                self.pending_attachments
+                    .uploaded()
+                    .map(|(id, f)| (id, &f.path)),
+            ),
             self.composer_input.history().rev(),
             diff_layout_name(self.app.diff_layout),
             &self.kept.live,
