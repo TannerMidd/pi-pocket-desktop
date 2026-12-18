@@ -366,7 +366,8 @@ pub(super) fn render_session_row(
     if is_pinned {
         title_row = title_row.child(
             icons::svg(&icons::STAR, 11.0, t.warn)
-                .key(format!("sess-pin-{section_tag}-{sess_id}")),
+                .key(format!("sess-pin-{section_tag}-{sess_id}"))
+                .a11y_hidden(),
         );
     }
 
@@ -690,6 +691,12 @@ pub(super) fn render_session_row(
         );
     }
 
+    let row_label = if is_pinned {
+        format!("{}, pinned", sess.display_title())
+    } else {
+        sess.display_title().to_string()
+    };
+
     // Main clickable session row header
     let mut main_row = kit_focus_ring(
         row()
@@ -701,7 +708,7 @@ pub(super) fn render_session_row(
             .cursor(Cursor::Pointer)
             .focusable(true)
             .role("button")
-            .label(sess.display_title())
+            .label(row_label)
             .on_press(move |st: &mut DesktopState| {
                 st.select_session(sess_id);
             })
