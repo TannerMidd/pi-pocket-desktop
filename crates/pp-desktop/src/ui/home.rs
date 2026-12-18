@@ -1,8 +1,8 @@
-use std::collections::HashSet;
-
-use pp_protocol::types::{ConversationId, SessionListItem};
+use pp_protocol::types::SessionListItem;
+use pp_state::family::at_work;
 use pp_state::{
-    ConnectionStatus, PaletteDef, RailDestination, SidebarTab, ThemeLook, folder_color_hex,
+    ConnectionStatus, PaletteDef, Priority, RailDestination, SidebarTab, ThemeLook,
+    folder_color_hex,
 };
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
@@ -93,45 +93,24 @@ struct HomeSessionCounts {
 }
 
 fn home_session_counts(s: &DesktopState) -> HomeSessionCounts {
+    // X-83: the list's own rules (`Priority`): `needOf`, `atWork`, and `workCounts`.
+    let priority = Priority::new(&s.app);
+    let work = priority.work_counts();
     let mut counts = HomeSessionCounts {
         total: 0,
-        working: 0,
-        waiting: 0,
+        working: work.working,
+        waiting: work.waiting,
         pinned_or_working: 0,
         needs_attention: 0,
     };
 
-    for sess in &s.app.sessions {
-        if sess.is_archived() {
-            continue;
-        }
+    for sess in s.app.sessions.iter().filter(|sess| !sess.is_archived()) {
         counts.total += 1;
-
-        let subagents_working = sess
-            .subagents
-            .as_ref()
-            .and_then(|m| m.get("working"))
-            .copied()
-            .unwrap_or(0)
-            > 0;
-        let has_bg = sess.background.unwrap_or(0) > 0;
-        let is_waiting = sess.approval.is_some() || sess.waiting || sess.limited.is_some();
-        let is_working = sess.busy || has_bg || subagents_working;
-
-        if s.app.pinned_sessions.contains(&sess.id) || is_working || is_waiting {
+        if s.app.pinned_sessions.contains(&sess.id) || at_work(sess) {
             counts.pinned_or_working += 1;
         }
-        if sess.approval.is_some()
-            || sess.is_failed()
-            || sess.has_failed_agents()
-            || sess.limited.is_some()
-        {
+        if priority.need_of(sess).is_some() {
             counts.needs_attention += 1;
-        }
-        if is_waiting {
-            counts.waiting += 1;
-        } else if is_working {
-            counts.working += 1;
         }
     }
 
@@ -242,72 +221,11 @@ fn can_start_session(s: &DesktopState) -> bool {
     !s.app.user.role.eq_ignore_ascii_case("viewer") && s.app.user.sessions.is_none()
 }
 
-/// Returns up to 9 non-archived sessions for the Home RECENT list, independent of
-/// `s.app.sidebar_search` (matching `workspaceOrder().slice(0, 9)` in `web/home.js`).
+/// Returns up to 9 non-archived sessions for the Home RECENT list, in the order of the `Alt+1..9`
+/// shortcuts and independent of `s.app.sidebar_search` (web `workspaceOrder().slice(0, 9)`).
 fn home_recent_sessions(s: &DesktopState) -> Vec<&SessionListItem> {
-    let mut pinned: Vec<&SessionListItem> = Vec::new();
-    let mut needs_you: Vec<&SessionListItem> = Vec::new();
-    let mut ready_to_read: Vec<&SessionListItem> = Vec::new();
-    let mut working: Vec<&SessionListItem> = Vec::new();
-    let mut quiet: Vec<&SessionListItem> = Vec::new();
-
-    for sess in &s.app.sessions {
-        if sess.is_archived() {
-            continue;
-        }
-        if s.app.pinned_sessions.contains(&sess.id) {
-            pinned.push(sess);
-        }
-        let needs_attention = sess.approval.is_some()
-            || sess.is_failed()
-            || sess.has_failed_agents()
-            || sess.limited.is_some();
-        if needs_attention {
-            needs_you.push(sess);
-            continue;
-        }
-        if is_session_working(sess) {
-            working.push(sess);
-            continue;
-        }
-        let seen = s.app.seen_at.get(&sess.id).copied().unwrap_or(0);
-        let has_unread_finish = sess
-            .ended_at
-            .is_some_and(|ended| ended.max(sess.updated_at) > seen);
-        let has_unread_chat = sess.chat_at.is_some_and(|chat_ts| chat_ts > seen);
-        if has_unread_finish || has_unread_chat {
-            ready_to_read.push(sess);
-        } else {
-            quiet.push(sess);
-        }
-    }
-
-    let sort_desc = |v: &mut Vec<&SessionListItem>| {
-        v.sort_by(|a, b| {
-            b.updated_at
-                .cmp(&a.updated_at)
-                .then_with(|| b.id.cmp(&a.id))
-        });
-    };
-
-    sort_desc(&mut pinned);
-    sort_desc(&mut needs_you);
-    sort_desc(&mut ready_to_read);
-    sort_desc(&mut working);
-    sort_desc(&mut quiet);
-
-    let mut ordered: Vec<&SessionListItem> = Vec::with_capacity(9);
-    let mut seen_ids: HashSet<ConversationId> = HashSet::new();
-    for bucket in [pinned, needs_you, ready_to_read, working, quiet] {
-        for sess in bucket {
-            if seen_ids.insert(sess.id) {
-                ordered.push(sess);
-                if ordered.len() == 9 {
-                    return ordered;
-                }
-            }
-        }
-    }
+    let mut ordered = Priority::new(&s.app).workspace_order();
+    ordered.truncate(9);
     ordered
 }
 
@@ -947,13 +865,10 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             )
     } else {
         let count = top_sessions.len();
+        let priority = Priority::new(&s.app);
         let mut rows_col = col().key("home-jump-rows").w_full();
         for (idx, sess) in top_sessions.into_iter().enumerate() {
-            let seen = s.app.seen_at.get(&sess.id).copied().unwrap_or(0);
-            let is_unread = sess
-                .ended_at
-                .is_some_and(|e| e.max(sess.updated_at) > seen)
-                || sess.chat_at.is_some_and(|c| c > seen);
+            let is_unread = priority.unread(sess);
 
             rows_col = rows_col.child(render_session_row(
                 idx + 1,
@@ -1863,5 +1778,43 @@ mod tests {
             .find(|e| !e.exiting && e.path.starts_with(&p_pi_wrap.path) && e.text.as_deref() == Some("π"))
             .expect("pocket Home π");
         assert_eq!(p_pi.text_color, Some(pt.brand));
+    }
+
+    /// X-83: Home follows the list's rules. A read session that was renamed is not unread, a
+    /// failed run already seen needs nobody, and the Jump back in rows are the `Alt+1..9` order,
+    /// with or without a sidebar search.
+    #[test]
+    fn t41_x83_home_uses_the_priority_rules_and_the_shortcut_order() {
+        use pp_state::{Priority, Slot};
+
+        let mut st = home_state();
+        let ids = |list: Vec<&pp_protocol::types::SessionListItem>| -> Vec<u64> {
+            list.into_iter().map(|s| s.id).collect()
+        };
+        let s106 = st.app.sessions.iter_mut().find(|s| s.id == 106).expect("demo 106");
+        s106.title = Some("Renamed after it was read".into());
+        s106.updated_at = s106.ended_at.expect("106 ended") + 7_200_000;
+        let s107 = st.app.sessions.iter_mut().find(|s| s.id == 107).expect("demo 107");
+        s107.failed = Some(true);
+
+        let priority = Priority::new(&st.app);
+        for id in [106, 107] {
+            let sess = st.app.session_by_id(id).expect("session");
+            assert!(!priority.unread(sess), "{id} is read");
+        }
+        let counts = home_session_counts(&st);
+        assert_eq!(counts.needs_attention, priority.count(Slot::Needs), "needs attention");
+
+        let shortcuts: Vec<u64> = ids(st.app.ordered_sessions_for_shortcuts())
+            .into_iter()
+            .take(9)
+            .collect();
+        assert_eq!(ids(home_recent_sessions(&st)), shortcuts, "Home rows are the shortcuts");
+        st.app.sidebar_search = "no-such-session-query-xyz".to_string();
+        assert_eq!(ids(home_recent_sessions(&st)), shortcuts, "a search changes neither");
+        assert_eq!(
+            ids(st.app.ordered_sessions_for_shortcuts()).into_iter().take(9).collect::<Vec<_>>(),
+            shortcuts
+        );
     }
 }

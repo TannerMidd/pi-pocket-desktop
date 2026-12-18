@@ -1,5 +1,5 @@
 use pp_protocol::types::SessionListItem;
-use pp_state::{ConnectionStatus, InspectorTab, RailDestination, folder_color_hex};
+use pp_state::{ConnectionStatus, InspectorTab, Priority, RailDestination, Slot, folder_color_hex};
 use rune::{Color, Current, Cursor, El, Icon, ScrollSpec, Side, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 
@@ -94,7 +94,7 @@ struct NavItemSpec<'a> {
     icon: &'static Icon,
     active: bool,
     badge: Option<(usize, Color, Color)>,
-    tooltip: &'static str,
+    tooltip: String,
     t: &'a PocketTokens,
 }
 
@@ -328,8 +328,10 @@ fn render_utility_button(
 pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
     let t = k.ext::<PocketTokens>();
     let on_home = s.app.active_session.is_none();
-    let needs_you = s.app.needs_you_count();
-    let working = s.app.working_count();
+    let priority = Priority::new(&s.app);
+    let needs_you = priority.count(Slot::Needs);
+    // X-86: the Activity badge counts what works and waits, as the web rail (`workCounts`).
+    let work = priority.work_counts();
     let busy_subagents: usize = s
         .app
         .sessions
@@ -381,7 +383,12 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
         None
     };
 
-    let activity_count = working + needs_you;
+    let activity_count = work.total();
+    let activity_tip = if activity_count > 0 {
+        format!("Activity feed · {}", work.words())
+    } else {
+        "Activity feed".to_string()
+    };
     let activity_badge = if activity_count > 0 {
         Some((activity_count, t.count_ink, t.count_fill))
     } else {
@@ -406,7 +413,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
                 icon: &icons::CHAT,
                 active: dest_active(RailDestination::Sessions),
                 badge: sessions_badge,
-                tooltip: "Sessions",
+                tooltip: "Sessions".into(),
                 t: &t,
             },
             |s: &mut DesktopState| {
@@ -421,7 +428,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
                 icon: &icons::PULSE,
                 active: dest_active(RailDestination::Activity),
                 badge: activity_badge,
-                tooltip: "Activity feed",
+                tooltip: activity_tip,
                 t: &t,
             },
             |s: &mut DesktopState| {
@@ -436,7 +443,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
                 icon: &icons::LAYERS,
                 active: false,
                 badge: boards_badge,
-                tooltip: "Running & subagent boards",
+                tooltip: "Running & subagent boards".into(),
                 t: &t,
             },
             |s: &mut DesktopState| {
@@ -450,7 +457,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
                 icon: &icons::SLIDERS,
                 active: dest_active(RailDestination::Tools),
                 badge: None,
-                tooltip: "Workspace tools",
+                tooltip: "Workspace tools".into(),
                 t: &t,
             },
             |s: &mut DesktopState| {
@@ -477,7 +484,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
                     icon: &icons::ARTIFACT,
                     active: design_active,
                     badge: design_badge,
-                    tooltip: "Design Studio",
+                    tooltip: "Design Studio".into(),
                     t: &t,
                 },
                 |s: &mut DesktopState| {
@@ -512,16 +519,8 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
             .items_center()
             .gap(4.0);
 
-        for (idx, sess) in s
-            .app
-            .ordered_sessions_for_shortcuts()
-            .into_iter()
-            .take(9)
-            .enumerate()
-        {
-            let seen = s.app.seen_at.get(&sess.id).copied().unwrap_or(0);
-            let is_unread = sess.ended_at.is_some_and(|e| e.max(sess.updated_at) > seen)
-                || sess.chat_at.is_some_and(|c| c > seen);
+        for (idx, sess) in priority.workspace_order().into_iter().take(9).enumerate() {
+            let is_unread = priority.unread(sess);
             tiles = tiles.child(render_folded_session_tile(
                 idx + 1,
                 sess,
@@ -839,5 +838,54 @@ mod tests {
                 "{key}: no tooltip after a quick click"
             );
         }
+    }
+
+    /// X-86: the Activity badge counts what works and waits, as web `workCounts`: 1 working
+    /// and 1 waiting session give 2; an unseen failed run needs the person but is not at work.
+    #[test]
+    fn t41_x86_activity_badge_counts_working_and_waiting_as_the_web() {
+        use pp_protocol::types::{SessionApprovalBrief, SessionListItem};
+
+        let mut st = DesktopState::default();
+        st.app.sessions = vec![
+            SessionListItem { id: 1, busy: true, updated_at: 3, ..SessionListItem::default() },
+            SessionListItem {
+                id: 2,
+                waiting: true,
+                updated_at: 2,
+                approval: Some(SessionApprovalBrief {
+                    id: "ask".into(),
+                    conversation_id: 2,
+                    tool: "bash".into(),
+                    subject: "ls".into(),
+                    reason: String::new(),
+                    requested_by: None,
+                    form: None,
+                    at: 1,
+                    count: 1,
+                }),
+                ..SessionListItem::default()
+            },
+            SessionListItem {
+                id: 3,
+                failed: Some(true),
+                ended_at: Some(1),
+                updated_at: 1,
+                ..SessionListItem::default()
+            },
+        ];
+        let rt = run(st);
+        let buttons = rail_buttons(&rt);
+        let activity = buttons
+            .iter()
+            .find(|e| e.label.as_deref().is_some_and(|l| l.starts_with("Activity")))
+            .expect("Activity button");
+        assert_eq!(activity.label.as_deref(), Some("Activity (2)"));
+        assert_eq!(activity.help.as_deref(), Some("Activity feed · 1 working · 1 waiting"));
+        let sessions = buttons
+            .iter()
+            .find(|e| e.label.as_deref().is_some_and(|l| l.starts_with("Sessions")))
+            .expect("Sessions button");
+        assert_eq!(sessions.label.as_deref(), Some("Sessions (2)"), "the call and the failure");
     }
 }

@@ -95,16 +95,13 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
         .gap(4.0)
         .scroll_x();
 
+    let priority = pp_state::Priority::new(&s.app);
     for (idx, sess) in ordered.into_iter().take(9).enumerate() {
         let sess_id = sess.id;
         let is_active = s.app.active_session == Some(sess_id);
         let folder_color = color_u32(folder_color_hex(&sess.cwd));
 
-        let seen = s.app.seen_at.get(&sess_id).copied().unwrap_or(0);
-        let is_unread = sess
-            .ended_at
-            .is_some_and(|e| e.max(sess.updated_at) > seen)
-            || sess.chat_at.is_some_and(|c| c > seen);
+        let is_unread = priority.unread(sess);
 
         let tab_fill = if is_active {
             t.card_raised
@@ -1633,11 +1630,7 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
             .map(|x| x.display_title().to_string())
             .unwrap_or_else(|| format!("Session #{pid}"));
 
-        let seen = s.app.seen_at.get(&pid).copied().unwrap_or(0);
-        let lead_unread = lead_sess.is_some_and(|x| {
-            x.ended_at.is_some_and(|e| e.max(x.updated_at) > seen)
-                || x.chat_at.is_some_and(|c| c > seen)
-        });
+        let lead_unread = lead_sess.is_some_and(|x| pp_state::Priority::new(&s.app).unread(x));
 
         let mut lead_btn = row()
             .key(format!("linked-lead-btn-{pid}"))
