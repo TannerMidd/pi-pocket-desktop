@@ -1938,7 +1938,7 @@ mod tests {
             (
                 "rows",
                 json!({ "type": "Table", "rows": "/rows", "select": "picked",
-                         "columns": [{ "label": "File", "value": "/row/name" }] }),
+                         "columns": [{ "label": "File", "value": "name" }] }),
             ),
             (
                 "chart",
@@ -2168,6 +2168,49 @@ mod tests {
         ] {
             let rt = run(surface, 360.0);
             crate::text_flow::check::assert_no_horizontal_overflow(&rt, "t-surf-", who);
+        }
+    }
+
+    /// Prints the role, name, state, and text of each part of the card as owner, viewer, and
+    /// with one locked control: `cargo test -p pp-desktop surface_semantics -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "evidence dump"]
+    fn dump_surface_semantics() {
+        let mut partly = all(true);
+        partly.retain(|(id, _)| *id != "mine");
+        partly.push(("mine", false));
+        for (who, can) in [
+            ("owner", all(true)),
+            ("viewer", all(false)),
+            ("partly locked", partly),
+        ] {
+            println!("== {who}");
+            let rt = run(fixture(&can), 900.0);
+            for e in rt.elements() {
+                let Some(key) = e.key.as_deref().and_then(|k| k.strip_prefix("t-surf-s1-")) else {
+                    continue;
+                };
+                if e.exiting || (e.role == "group" && e.label.is_none() && e.text.is_none()) {
+                    continue;
+                }
+                println!(
+                    "{key:<22} role={:<10} name={:?} disabled={} focusable={} why={:?} text={:?}",
+                    e.role,
+                    e.accessible_name.unwrap_or_default(),
+                    e.disabled,
+                    e.focusable,
+                    e.description.unwrap_or_default(),
+                    e.text.unwrap_or_default()
+                );
+            }
+            for t in texts(&rt) {
+                if t.starts_with("Only ")
+                    || t.starts_with("The desktop app")
+                    || t.starts_with("Pi is")
+                {
+                    println!("  line: {t}");
+                }
+            }
         }
     }
 
