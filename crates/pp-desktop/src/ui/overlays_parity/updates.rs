@@ -1,7 +1,7 @@
 use pp_protocol::compat::{self, ServerCompat};
 use pp_protocol::types::UpdatesStatus;
 use rune::{Cursor, El, Icon, ScrollSpec, Tx, WakeKey, col, el, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::{FocusRingMetrics, Kit, ScrollBar, headless};
 use serde_json::Value;
 
 use crate::app_state::DesktopState;
@@ -289,6 +289,36 @@ fn fluid_badge(label: &str, fg: rune::Color, bg: rune::Color, k: &Kit, t: &Pocke
         .child(text(label).font(k.ty.small_medium).color(fg).truncate())
 }
 
+fn kit_focus_ring(el: El, k: &Kit) -> El {
+    let fr = k
+        .metrics
+        .focus_ring
+        .unwrap_or_else(|| FocusRingMetrics::kit(k));
+    k.focus_ring(el, fr.width, fr.offset)
+}
+
+fn updates_button(
+    content: El,
+    label: &str,
+    disabled: bool,
+    k: &Kit,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    if disabled {
+        headless::Button::new(k.disabled_dim(content, true))
+            .label(label)
+            .disabled(true)
+            .build()
+    } else {
+        let content = kit_focus_ring(content.cursor(Cursor::Pointer).hit(), k);
+        headless::Button::new(content)
+            .label(label)
+            .press_on_return(true)
+            .on_press(on_press)
+            .build()
+    }
+}
+
 fn updates_primary_btn(
     key: &str,
     icon: &'static Icon,
@@ -297,12 +327,8 @@ fn updates_primary_btn(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    row()
+    let content = row()
         .key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .press_on_return()
         .px(12.0)
         .py(6.0)
         .gap(5.5)
@@ -310,11 +336,9 @@ fn updates_primary_btn(
         .radius(t.r_control)
         .fill(t.brand_fill)
         .hover_fill(t.brand_fill_hover)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(on_press)
         .child(icons::svg(icon, 13.0, t.brand_fill_ink))
-        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink))
+        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
+    updates_button(content, label, false, k, on_press)
 }
 
 fn updates_warning_btn(
@@ -325,12 +349,8 @@ fn updates_warning_btn(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    row()
+    let content = row()
         .key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .press_on_return()
         .px(11.0)
         .py(6.0)
         .gap(5.5)
@@ -339,11 +359,9 @@ fn updates_warning_btn(
         .fill(t.warn_soft)
         .border(1.0, t.warn.alpha(0.55))
         .hover_fill(t.warn.alpha(0.24))
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(on_press)
         .child(icons::svg(icon, 13.0, t.warn))
-        .child(text(label).font(k.ty.small_medium).color(t.warn))
+        .child(text(label).font(k.ty.small_medium).color(t.warn));
+    updates_button(content, label, false, k, on_press)
 }
 
 fn updates_secondary_btn(
@@ -354,12 +372,8 @@ fn updates_secondary_btn(
     t: &PocketTokens,
     on_press: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let mut btn = row()
+    let mut content = row()
         .key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .press_on_return()
         .px(10.0)
         .py(5.5)
         .gap(5.5)
@@ -367,14 +381,12 @@ fn updates_secondary_btn(
         .radius(t.r_control)
         .fill(t.card)
         .border(1.0, t.hair_strong)
-        .hover_fill(t.card_raised)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(on_press);
+        .hover_fill(t.card_raised);
     if let Some(ic) = icon {
-        btn = btn.child(icons::svg(ic, 13.0, t.muted));
+        content = content.child(icons::svg(ic, 13.0, t.muted));
     }
-    btn.child(text(label).font(k.ty.small_medium).color(t.text))
+    let content = content.child(text(label).font(k.ty.small_medium).color(t.text));
+    updates_button(content, label, false, k, on_press)
 }
 
 fn updates_disabled_btn(
@@ -384,11 +396,8 @@ fn updates_disabled_btn(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    let mut btn = row()
+    let mut content = row()
         .key(key)
-        .role("button")
-        .label(label)
-        .disabled(true)
         .px(12.0)
         .py(6.0)
         .gap(5.5)
@@ -396,12 +405,12 @@ fn updates_disabled_btn(
         .radius(t.r_control)
         .fill(t.well)
         .border(1.0, t.hair)
-        .cursor(Cursor::Default)
-        .hit();
+        .cursor(Cursor::Default);
     if let Some(ic) = icon {
-        btn = btn.child(icons::svg(ic, 12.5, t.faint));
+        content = content.child(icons::svg(ic, 12.5, t.faint));
     }
-    btn.child(text(label).font(k.ty.small_medium).color(t.faint))
+    let content = content.child(text(label).font(k.ty.small_medium).color(t.faint));
+    updates_button(content, label, true, k, |_| {})
 }
 
 fn format_install_where(st: &UpdatesStatus) -> Option<String> {
@@ -892,7 +901,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 };
                 let ver_for_confirm = version_key.clone();
                 let next_checked = !warning_confirmed;
-                rel_box = rel_box.child(
+                rel_box = rel_box.child(kit_focus_ring(
                     row()
                         .key("updates-confirm-warning")
                         .role("checkbox")
@@ -937,7 +946,8 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                                     .flow(),
                             ),
                         ),
-                );
+                    k,
+                ));
             }
 
             body = body.child(rel_box);
