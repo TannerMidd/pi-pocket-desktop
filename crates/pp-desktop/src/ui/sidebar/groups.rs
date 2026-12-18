@@ -1565,4 +1565,47 @@ mod tests {
         assert_eq!(needs, vec![2], "one more call waits in 2; 1 is answered");
         assert!(st.app.session_by_id(2).unwrap().approval.is_none(), "no stale buttons");
     }
+
+    /// X-149: a read on another device (a server `seen` event) reaches the sidebar at once:
+    /// the "New chat" mark of the row goes.
+    #[test]
+    fn t57_x149_seen_from_another_device_redraws_the_sidebar() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.quiet_expanded = true;
+        st.app.server_meta.extra.insert("collab".into(), json!(2));
+        st.app.user.id = "me".into();
+        let s105 = st
+            .app
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == 105)
+            .expect("demo session 105");
+        let chat_ts = s105.updated_at + 10_000;
+        s105.chat_at = Some(chat_ts);
+        s105.chat_by = Some("other-user".into());
+        st.app.seen_at.insert(105, chat_ts - 5_000);
+
+        let mut rt = run(st, (1280.0, 800.0));
+        assert!(has_key(&rt, "sess-new-chat-ready-105"));
+
+        rt.update(move |s, _tx| {
+            pp_state::apply_server_event(
+                &mut s.app,
+                pp_protocol::ServerEvent::Seen(std::collections::HashMap::from([(
+                    "105".to_string(),
+                    chat_ts + 1,
+                )])),
+            );
+        });
+        rt.frame(3.0);
+        rt.frame(3.5);
+        assert!(
+            !rt.elements().iter().any(|e| !e.exiting
+                && e.key.as_deref().is_some_and(|k| k.starts_with("sess-new-chat-")
+                    && k.ends_with("-105"))),
+            "the read of another device must clear the New chat mark"
+        );
+    }
 }

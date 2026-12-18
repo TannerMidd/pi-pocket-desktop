@@ -605,6 +605,9 @@ pub struct AppState {
     pub active_session: Option<ConversationId>,
     pub rooms: HashMap<ConversationId, RoomState>,
     pub peeks: HashMap<ConversationId, PeekSummary>,
+    /// Goes up each time a peek line arrives, so a memo sees a new line with the same count
+    /// (X-130).
+    pub peeks_rev: u64,
 
     pub rail_dest: RailDestination,
     pub sidebar_tab: SidebarTab,
@@ -750,6 +753,9 @@ pub struct AppState {
     // ── lane: tools.hooks_background ──────────────────────────────────
     //    tools.hooks_background: add new items at the end of this lane.
     // ── end of tools.hooks_background lane header ──
+    /// Goes up each time a background task list (or the running board, which lists the jobs
+    /// too) arrives: the team bar reads the jobs of worker sessions (X-101).
+    pub background_rev: u64,
     // ── lane: boards.running ──────────────────────────────────────────
     //    boards.running: add new items at the end of this lane.
     // ── end of boards.running lane header ──
@@ -848,6 +854,7 @@ impl Default for AppState {
             active_session: None,
             rooms: HashMap::new(),
             peeks: HashMap::new(),
+            peeks_rev: 0,
 
             rail_dest: RailDestination::Sessions,
             sidebar_tab: SidebarTab::Priority,
@@ -983,6 +990,7 @@ impl Default for AppState {
             // ── lane: tools.hooks_background ──────────────────────────────────
             //    tools.hooks_background: add new items at the end of this lane.
             // ── end of tools.hooks_background lane header ──
+            background_rev: 0,
             // ── lane: boards.running ──────────────────────────────────────────
             //    boards.running: add new items at the end of this lane.
             // ── end of boards.running lane header ──
