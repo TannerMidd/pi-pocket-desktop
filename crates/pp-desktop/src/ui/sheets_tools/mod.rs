@@ -10,6 +10,7 @@ mod session_text;
 mod widgets;
 
 pub use self::artifacts::render_artifacts_modal;
+pub(crate) use self::background::BackgroundSheetState;
 pub use self::background::render_background_modal;
 pub use self::browser::render_browser_inspector;
 pub use self::hooks::render_hooks_modal;

@@ -609,6 +609,8 @@ pub struct DesktopState {
     pub hook_confirm_remove_id: Option<String>,
     pub watch_confirm_anyone_id: Option<String>,
     pub watch_confirm_remove_id: Option<String>,
+    /// Background sheet live-tail output, auto-follow, and job status paging state (B2-28b: P-197, P-198).
+    pub(crate) background_ui: crate::ui::sheets_tools::BackgroundSheetState,
     // ── lane: boards.running ──────────────────────────────────────────
     //    boards.running: add new items at the end of this lane.
     // ── end of boards.running lane header ──
@@ -945,6 +947,7 @@ impl DesktopState {
             hook_confirm_remove_id: None,
             watch_confirm_anyone_id: None,
             watch_confirm_remove_id: None,
+            background_ui: crate::ui::sheets_tools::BackgroundSheetState::default(),
             // ── lane: boards.running ──────────────────────────────────────────
             //    boards.running: add new items at the end of this lane.
             // ── end of boards.running lane header ──
