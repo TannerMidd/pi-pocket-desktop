@@ -111,11 +111,11 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
             Box::new(move |st: &mut DesktopState| {
                 if all_pinned {
                     for &id in &ids_pin {
-                        st.app.pinned_sessions.remove(&id);
+                        st.app.unpin_session(id);
                     }
                 } else {
                     for &id in &ids_pin {
-                        st.app.pinned_sessions.insert(id);
+                        st.app.pin_session(id);
                     }
                 }
                 st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);

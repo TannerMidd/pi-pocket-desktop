@@ -1340,8 +1340,8 @@ mod tests {
             },
         ];
         st.app.pinned_sessions.clear();
-        st.app.pinned_sessions.insert(2);
-        st.app.pinned_sessions.insert(5);
+        st.app.pin_session(2);
+        st.app.pin_session(5);
         st
     }
 

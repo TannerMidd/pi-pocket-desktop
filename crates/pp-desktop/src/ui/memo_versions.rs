@@ -147,7 +147,7 @@ pub(super) fn rail_version(s: &DesktopState) -> u64 {
     if s.app.sidebar_folded {
         // The folded rail lists the first sessions in shortcut order with their unread dots.
         unordered(s.app.seen_at.iter()).hash(&mut h);
-        unordered(s.app.pinned_sessions.iter()).hash(&mut h);
+        s.app.pinned_sessions.hash(&mut h);
     }
     h.finish()
 }

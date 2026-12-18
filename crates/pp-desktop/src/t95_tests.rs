@@ -479,7 +479,7 @@ fn check_pinned_row_a11y(tab: SidebarTab, expected_pin_prefix: &str, label: &str
         .display_title()
         .to_string();
     st.app.pinned_sessions.clear();
-    st.app.pinned_sessions.insert(pinned_id);
+    st.app.pin_session(pinned_id);
 
     let rig = Rig::with_state((st, rx), VIEW);
 

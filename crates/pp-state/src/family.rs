@@ -878,9 +878,9 @@ mod tests {
         let mut s4 = make_session(4, "Pinned active", None);
         s4.updated_at = 4_000;
         state.sessions = vec![s1, s2, s3, s4];
-        state.pinned_sessions.insert(1);
-        state.pinned_sessions.insert(3);
-        state.pinned_sessions.insert(4);
+        state.pin_session(1);
+        state.pin_session(3);
+        state.pin_session(4);
 
         let family = FamilyIndex::build(&state.sessions);
         let priority = Priority::at(&state, 10_000);
@@ -980,7 +980,7 @@ mod tests {
         archived_kid.archived = Some(true);
 
         state.sessions = vec![lead, kid_working, kid_ask, pinned_other, failed_other, archived_kid];
-        state.pinned_sessions.insert(4);
+        state.pin_session(4);
 
         let family = FamilyIndex::build(&state.sessions);
         let priority = Priority::at(&state, 2_000);

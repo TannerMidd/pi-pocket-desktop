@@ -963,7 +963,7 @@ mod t18_tests {
         st.active_session = Some(7);
         st.seen_at.insert(7, 500);
         st.session_tags.insert(7, vec!["a".into()]);
-        st.pinned_sessions.insert(7);
+        st.pin_session(7);
         st.drafts.insert(7, "my draft".into());
         st
     }

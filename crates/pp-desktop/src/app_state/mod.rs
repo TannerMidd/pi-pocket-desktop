@@ -1138,7 +1138,7 @@ impl DesktopState {
         if prefs.font_size.is_finite() && prefs.font_size > 0.0 {
             self.app.font_size = prefs.font_size.clamp(10.0, 28.0);
         }
-        self.app.pinned_sessions = prefs.pinned_sessions.into_iter().collect();
+        self.app.set_pinned_sessions(prefs.pinned_sessions);
         self.app.favorite_models = prefs.favorite_models.into_iter().collect();
         self.app.viewed_diffs = prefs
             .viewed_diff_files
@@ -1265,9 +1265,7 @@ impl DesktopState {
 
     /// Snapshots current desktop state into a [`LocalPrefs`] value.
     pub fn to_local_prefs(&self) -> LocalPrefs {
-        let mut pinned_sessions: Vec<ConversationId> =
-            self.app.pinned_sessions.iter().copied().collect();
-        pinned_sessions.sort_unstable();
+        let pinned_sessions = self.unscoped_pinned_for_prefs();
         let mut favorite_models: Vec<String> = self.app.favorite_models.iter().cloned().collect();
         favorite_models.sort();
         let viewed_diff_files = self.unscoped_viewed_for_prefs();
