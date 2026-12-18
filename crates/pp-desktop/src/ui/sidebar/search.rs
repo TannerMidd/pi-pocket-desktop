@@ -1,12 +1,12 @@
 use pp_protocol::types::ConversationId;
-use rune::{Color, El, Key, KeyEvent, Span, TextStyle, Tx, el, rich, row, text};
-use rune_kit::{Kit, TextInput};
+use rune::{Color, Cursor, El, Key, KeyEvent, Span, TextStyle, Tx, el, rich, row, text};
+use rune_kit::{Kit, TextInput, headless};
 
 use crate::app_state::{DesktopState, Overlay};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::sheet_button;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 use crate::worker::BackendCommand;
 
 /// Key of the sidebar search Find-in-session hand-off button (`P-003`).
@@ -204,6 +204,10 @@ pub(super) fn render_search_and_filters(
                     }
                 }
                 Key::Enter => {
+                    // SM-01: let Return reach the focused clear button instead of opening a session.
+                    if tx.focused() == Some("sidebar-search-clear") {
+                        return false;
+                    }
                     if let Some((first_id, ref target_key)) = first_visible {
                         if !st.app.sidebar_search.trim().is_empty() {
                             st.select_session(first_id);
@@ -222,6 +226,10 @@ pub(super) fn render_search_and_filters(
                 {
                     st.sidebar_search_edit.clear();
                     st.app.sidebar_search.clear();
+                    if tx.focused() == Some("sidebar-search-clear") {
+                        st.sidebar_search_edit.focused = true;
+                        tx.focus_in("sidebar-search-input", "input", true);
+                    }
                     true
                 }
                 _ => false,
@@ -229,22 +237,27 @@ pub(super) fn render_search_and_filters(
         });
 
     if !s.sidebar_search_edit.text.is_empty() {
-        let clear_btn = sheet_button(
-            el().key("sidebar-search-clear")
-                .size(20.0, 20.0)
-                .center()
-                .radius(t.r_row)
-                .hover_fill(t.card_raised)
-                .help("Clear search")
-                .child(icons::svg(&icons::CLOSE, 11.5, t.muted).a11y_hidden()),
-            "Clear search",
-            false,
+        let clear_visual = el()
+            .key("sidebar-search-clear")
+            .size(24.0, 24.0)
+            .center()
+            .radius(t.r_row)
+            .hover_fill(t.card_raised)
+            .help("Clear search")
+            .child(icons::svg(&icons::CLOSE, 11.5, t.muted).a11y_hidden());
+        let clear_btn = headless::Button::new(kit_focus_ring(
+            clear_visual.cursor(Cursor::Pointer).hit(),
             k,
-            |st: &mut DesktopState| {
-                st.sidebar_search_edit.clear();
-                st.app.sidebar_search.clear();
-            },
-        );
+        ))
+        .label("Clear search")
+        .press_on_return(true)
+        .on_press(|st: &mut DesktopState, tx: &mut Tx| {
+            st.sidebar_search_edit.clear();
+            st.app.sidebar_search.clear();
+            st.sidebar_search_edit.focused = true;
+            tx.focus_in("sidebar-search-input", "input", true);
+        })
+        .build();
         search_input = search_input.trailing(clear_btn);
     }
 
@@ -996,5 +1009,129 @@ mod tests {
             failures.len(),
             failures.join("\n- ")
         );
+    }
+
+    #[inline(never)]
+    fn check_sm01_return_on_search_clear() {
+        const TAB_BOUND: usize = 400;
+        let mut rt = run_demo(|st| {
+            st.apply_scene("home");
+            st.app.active_session = None;
+            st.app.sidebar_tab = SidebarTab::Recent;
+            st.sidebar_search_edit.clear();
+            st.app.sidebar_search.clear();
+        });
+        let mut clock = 1.0;
+
+        let height_before = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("sidebar-search-input"))
+            .expect("sidebar-search-input must render")
+            .rect[3];
+
+        // Set a search query that matches at least one visible session.
+        let query = rt
+            .state
+            .app
+            .sessions
+            .iter()
+            .find(|s| !s.is_archived())
+            .expect("demo has an active session")
+            .display_title()
+            .split_whitespace()
+            .next()
+            .unwrap_or("session")
+            .to_string();
+        rt.update(move |st, _| {
+            st.sidebar_search_edit.replace_text(&query);
+            st.app.sidebar_search = query;
+        });
+        step(&mut rt, &mut clock);
+
+        assert!(
+            !pp_state::filter_sessions(&rt.state.app).is_empty(),
+            "SM-01: search query must match at least one session"
+        );
+
+        let height_after = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("sidebar-search-input"))
+            .expect("sidebar-search-input must render")
+            .rect[3];
+        assert!(
+            (height_after - height_before).abs() < 0.1,
+            "SM-01: sidebar-search-input height must stay unchanged ({height_before:.1} vs {height_after:.1})"
+        );
+
+        let clear_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("sidebar-search-clear"))
+            .expect("SM-01: sidebar-search-clear must render when query is non-empty");
+        let clear_rect = clear_el.rect;
+        assert_eq!(clear_el.role, "button", "SM-01: clear button must have role button");
+        assert!(clear_el.focusable, "SM-01: clear button must be focusable");
+        let clear_issues: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("sidebar-search-clear"))
+            .collect();
+
+        // Focus search field, then Tab onto sidebar-search-clear.
+        rt.click("sidebar-search-input");
+        step(&mut rt, &mut clock);
+
+        let mut tabs = None;
+        for count in 1..=TAB_BOUND {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            clock += 0.05;
+            rt.frame(clock);
+            if rt.presented_focus_key() == Some("sidebar-search-clear") {
+                eprintln!("swfix1 sm01 tab_to(sidebar-search-clear): {count} tabs");
+                tabs = Some(count);
+                break;
+            }
+        }
+        assert!(
+            tabs.is_some(),
+            "SM-01: Tab must reach sidebar-search-clear within {TAB_BOUND} tabs"
+        );
+
+        // Pressing Return on focused sidebar-search-clear must clear the search,
+        // open NO session, and move focus back to the search field.
+        send_key(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert!(
+            rt.state.sidebar_search_edit.text.is_empty() && rt.state.app.sidebar_search.is_empty(),
+            "SM-01: Return on sidebar-search-clear must clear the search (active_session={:?})",
+            rt.state.app.active_session
+        );
+        assert_eq!(
+            rt.state.app.active_session, None,
+            "SM-01: Return on sidebar-search-clear must not open the first session"
+        );
+        assert!(
+            rt.state.sidebar_search_edit.focused,
+            "SM-01: after clearing, focus must go to the search field (presented={:?})",
+            rt.presented_focus_key()
+        );
+        assert!(
+            clear_rect[2] >= 23.9 && clear_rect[3] >= 23.9,
+            "SM-01: sidebar-search-clear hit area {:?} must be at least 24x24 pt",
+            clear_rect
+        );
+        assert!(
+            clear_issues.is_empty(),
+            "SM-01: sidebar-search-clear must have 0 a11y audit issues: {clear_issues:?}"
+        );
+    }
+
+    #[test]
+    fn swfix1_sm01_return_on_search_clear_clears_and_opens_nothing() {
+        check_sm01_return_on_search_clear();
     }
 }
