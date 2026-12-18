@@ -11,17 +11,16 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use pp_protocol::{
-    ConversationId, NoticeEvent, PocketClient, ServerEvent, access_mode_label,
-    discovery::{default_data_dir, read_launcher_access_mode},
-    is_valid_access_mode,
+    ConversationId, NoticeEvent, PocketClient, ServerEvent, access_mode_label, is_valid_access_mode,
 };
-use pp_state::{AppAction, LocalPrefs};
+use pp_state::AppAction;
 use rune::AppHandle;
 use tokio::sync::{mpsc as tokio_mpsc, watch};
 use tracing::{info, warn};
 
 use super::{BackendCommand, BackendEvent, cmd_agy, cmd_panels, dispatch::execute_command};
 use crate::app_state::DesktopState;
+use config::initial_access_mode;
 use connect::start_connection;
 use launcher::{
     SpawnedServer, blocked_app_owned_update, guard_app_owned_update_event, probe_local_server,
@@ -94,23 +93,7 @@ pub fn spawn_backend_worker(
             let mut agy_poll_task: Option<(watch::Sender<bool>, tokio::task::JoinHandle<()>)> =
                 None;
             let mut spawned_child: Option<tokio::process::Child> = None;
-            let mut current_access_mode: String = cfg
-                .access_mode
-                .clone()
-                .filter(|m| is_valid_access_mode(m))
-                .or_else(|| {
-                    if cfg!(test) {
-                        None
-                    } else {
-                        let data_dir = cfg.data_dir.clone().unwrap_or_else(default_data_dir);
-                        read_launcher_access_mode(&data_dir).or_else(|| {
-                            LocalPrefs::load()
-                                .access_mode
-                                .filter(|m| is_valid_access_mode(m))
-                        })
-                    }
-                })
-                .unwrap_or_else(|| "local".to_string());
+            let mut current_access_mode: String = initial_access_mode(&cfg);
             let (bootstrap_tx, mut bootstrap_rx) =
                 tokio_mpsc::unbounded_channel::<BootstrapResult>();
             let mut bootstrap_task: Option<tokio::task::JoinHandle<()>> = None;

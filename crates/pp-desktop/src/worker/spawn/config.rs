@@ -94,6 +94,17 @@ impl LaunchConfig {
     }
 }
 
+/// The access mode of the server that this app starts: `--access` / `PI_POCKET_ACCESS`, else
+/// `local`. The console's last choice (`launcher.json`, `serve-mount.json`) and an earlier choice
+/// in this app are not used (SEC-01, web `docs/desktop-app.md`: "the choice is not saved").
+pub(super) fn initial_access_mode(cfg: &LaunchConfig) -> String {
+    cfg.access_mode
+        .as_deref()
+        .filter(|m| is_valid_access_mode(m))
+        .unwrap_or("local")
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,5 +146,51 @@ mod tests {
         ];
         let invalid = LaunchConfig::from_env_and_args_with(no_env, &invalid_args);
         assert_eq!(invalid.access_mode, None);
+    }
+
+    struct TempDataDir(PathBuf);
+
+    impl TempDataDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("ppd-t03-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDataDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn cfg_with(data_dir: &TempDataDir, access_mode: Option<&str>) -> LaunchConfig {
+        let args = vec!["pi-pocket-desktop".to_string()];
+        let mut cfg = LaunchConfig::from_env_and_args_with(|_| None, &args);
+        cfg.data_dir = Some(data_dir.0.clone());
+        cfg.access_mode = access_mode.map(str::to_string);
+        cfg
+    }
+
+    #[test]
+    fn t03_sec01_console_launcher_choice_does_not_reach_the_managed_server() {
+        let dir = TempDataDir::new();
+        std::fs::write(dir.0.join("launcher.json"), r#"{"access":"cloudflare"}"#).unwrap();
+        assert_eq!(initial_access_mode(&cfg_with(&dir, None)), "local");
+    }
+
+    #[test]
+    fn t03_sec01_serve_mount_does_not_reach_the_managed_server() {
+        let dir = TempDataDir::new();
+        std::fs::write(dir.0.join("serve-mount.json"), "{}").unwrap();
+        assert_eq!(initial_access_mode(&cfg_with(&dir, None)), "local");
+    }
+
+    #[test]
+    fn t03_sec01_explicit_access_flag_is_used() {
+        let dir = TempDataDir::new();
+        std::fs::write(dir.0.join("launcher.json"), r#"{"access":"cloudflare"}"#).unwrap();
+        assert_eq!(initial_access_mode(&cfg_with(&dir, Some("lan"))), "lan");
+        assert_eq!(initial_access_mode(&cfg_with(&dir, Some("bogus"))), "local");
     }
 }
