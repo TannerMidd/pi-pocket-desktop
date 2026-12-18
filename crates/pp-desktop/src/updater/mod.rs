@@ -5,6 +5,8 @@
 mod apply_linux;
 mod apply_macos;
 mod apply_windows;
+#[cfg(test)]
+mod tests;
 mod wiring;
 
 use std::cmp::Ordering;

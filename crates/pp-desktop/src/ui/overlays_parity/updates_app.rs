@@ -339,3 +339,256 @@ pub(crate) fn app_update_section(s: &DesktopState, k: &Kit, t: &PocketTokens) ->
     ));
     card
 }
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Runtime};
+
+    use crate::app_state::{DesktopState, Overlay};
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::updater::{AppUpdateState, ManualSteps, Release, UpdateResult};
+    use crate::worker::{BackendCommand, BackendEvent, LaunchConfig};
+
+    type Rx = tokio::sync::mpsc::UnboundedReceiver<BackendCommand>;
+
+    fn release() -> Release {
+        Release {
+            tag: "v0.2.0".into(),
+            version: "0.2.0".into(),
+            notes_url: "https://github.com/TannerMidd/pi-pocket-desktop/releases/tag/v0.2.0".into(),
+            prerelease: false,
+            assets: Vec::new(),
+        }
+    }
+
+    /// The Updates screen with the app update state `u`.
+    #[inline(never)]
+    fn screen(u: AppUpdateState, busy_session: bool) -> (Runtime<DesktopState>, Rx) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let cfg = LaunchConfig {
+            url: None,
+            token: None,
+            data_dir: None,
+            repo_dir: None,
+            auto_spawn: false,
+            access_mode: None,
+            demo_scene: Some("chat".into()),
+        };
+        let mut rt = crate::build_app(cfg).headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.update(move |st, _| {
+            st.cmd_tx = Some(tx);
+            st.app.demo_mode = false;
+            *st.app_update = u;
+            for sess in &mut st.app.sessions {
+                sess.busy = busy_session;
+            }
+            st.open_overlay(Overlay::Updates);
+        });
+        for _ in 0..3 {
+            rt.frame(0.1);
+        }
+        (rt, rx)
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn texts(rt: &Runtime<DesktopState>) -> String {
+        rt.elements()
+            .iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text.clone())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
+    fn drain(rx: &mut Rx) -> Vec<BackendCommand> {
+        let mut out = Vec::new();
+        while let Ok(c) = rx.try_recv() {
+            out.push(c);
+        }
+        out
+    }
+
+    fn click(rt: &mut Runtime<DesktopState>, key: &str) {
+        rt.click(key);
+        rt.frame(0.2);
+        rt.frame(0.25);
+    }
+
+    #[test]
+    fn upd_screen_up_to_date_and_check_now() {
+        let (mut rt, mut rx) = screen(
+            AppUpdateState {
+                checked: true,
+                ..AppUpdateState::default()
+            },
+            false,
+        );
+        let all = texts(&rt);
+        assert!(all.contains("Pi Pocket Desktop v"), "{all}");
+        assert!(all.contains("Up to date"), "{all}");
+        assert!(!has_key(&rt, "app-update-apply"));
+        assert_no_horizontal_overflow(&rt, "app-update", "up to date");
+        drain(&mut rx);
+        click(&mut rt, "app-update-check");
+        assert!(
+            drain(&mut rx)
+                .iter()
+                .any(|c| matches!(c, BackendCommand::CheckAppUpdate)),
+            "Check now asks the worker"
+        );
+        assert!(rt.state.app_update.checking);
+    }
+
+    #[test]
+    fn upd_screen_available_update_and_restart() {
+        let (mut rt, mut rx) = screen(
+            AppUpdateState {
+                checked: true,
+                latest: Some(release()),
+                ..AppUpdateState::default()
+            },
+            false,
+        );
+        let all = texts(&rt);
+        assert!(all.contains("0.2.0 is available"), "{all}");
+        assert!(has_key(&rt, "app-update-notes"), "release notes link");
+        drain(&mut rx);
+        click(&mut rt, "app-update-apply");
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter().any(
+                |c| matches!(c, BackendCommand::ApplyAppUpdate { release } if release.version == "0.2.0")
+            ),
+            "{cmds:?}"
+        );
+        assert_eq!(rt.state.app_update.progress, Some((0, None)));
+    }
+
+    #[test]
+    fn upd_screen_busy_sessions_ask_first() {
+        let (mut rt, mut rx) = screen(
+            AppUpdateState {
+                checked: true,
+                latest: Some(release()),
+                ..AppUpdateState::default()
+            },
+            true,
+        );
+        drain(&mut rx);
+        click(&mut rt, "app-update-apply");
+        assert!(
+            !drain(&mut rx)
+                .iter()
+                .any(|c| matches!(c, BackendCommand::ApplyAppUpdate { .. })),
+            "no update while sessions work, without a confirm"
+        );
+        assert!(texts(&rt).contains("Sessions are working: update anyway?"));
+        click(&mut rt, "app-update-confirm-yes");
+        assert!(
+            drain(&mut rx)
+                .iter()
+                .any(|c| matches!(c, BackendCommand::ApplyAppUpdate { .. })),
+            "Update anyway starts it"
+        );
+    }
+
+    #[test]
+    fn upd_screen_progress_error_and_manual() {
+        let (rt, _rx) = screen(
+            AppUpdateState {
+                latest: Some(release()),
+                progress: Some((50 * 1024 * 1024, Some(100 * 1024 * 1024))),
+                ..AppUpdateState::default()
+            },
+            false,
+        );
+        assert!(has_key(&rt, "app-update-progress"));
+        assert!(texts(&rt).contains("Downloading… 50 of 100 MB"), "{}", texts(&rt));
+        assert!(!has_key(&rt, "app-update-apply"), "no second start while it downloads");
+        drop(rt);
+
+        let (rt, _rx) = screen(
+            AppUpdateState {
+                latest: Some(release()),
+                apply_error: Some(
+                    "The download does not match the release's checksum (the SHA-256 differs); it was deleted.".into(),
+                ),
+                ..AppUpdateState::default()
+            },
+            false,
+        );
+        let all = texts(&rt);
+        assert!(all.contains("checksum"), "{all}");
+        assert!(all.contains("Try again"), "{all}");
+    }
+
+    #[test]
+    fn upd_screen_manual_steps_and_last_result() {
+        let long = "sudo apt install /home/someone-with-a-long-name/Downloads/pi-pocket-desktop_0.2.0_amd64.deb";
+        let (rt, _rx) = screen(
+            AppUpdateState {
+                latest: Some(release()),
+                manual: Some(ManualSteps {
+                    reason: "Pi Pocket Desktop was installed from a .deb package.".into(),
+                    command: Some(long.into()),
+                    url: release().notes_url,
+                }),
+                last_result: Some(UpdateResult {
+                    ok: false,
+                    message: "The update did not install (Setup exit code 5).".into(),
+                    log: Some("/tmp/update-setup.log".into()),
+                }),
+                ..AppUpdateState::default()
+            },
+            false,
+        );
+        let all = texts(&rt);
+        assert!(all.contains(long), "{all}");
+        assert!(has_key(&rt, "app-update-copy"));
+        assert!(has_key(&rt, "app-update-open-page"));
+        assert!(!has_key(&rt, "app-update-apply"));
+        assert!(all.contains("Setup exit code 5") && all.contains("update-setup.log"), "{all}");
+        assert_no_horizontal_overflow(&rt, "app-update", "manual steps");
+    }
+
+    #[test]
+    fn upd_screen_auto_check_toggle_and_events() {
+        let (mut rt, mut rx) = screen(AppUpdateState::default(), false);
+        drain(&mut rx);
+        click(&mut rt, "app-update-auto");
+        assert!(!rt.state.app_update.check_enabled);
+        assert!(
+            drain(&mut rx)
+                .iter()
+                .any(|c| matches!(c, BackendCommand::SetAppUpdateChecks { enabled: false })),
+            "the worker learns the preference"
+        );
+        assert!(!rt.state.to_local_prefs().check_app_updates, "it is kept");
+
+        rt.update(|st, _| {
+            st.apply_backend_event(BackendEvent::AppUpdateChecked {
+                result: Err(crate::updater::UpdateError::RateLimited),
+            });
+        });
+        rt.frame(0.5);
+        let all = texts(&rt);
+        assert!(all.contains("Could not check for updates"), "{all}");
+        rt.update(|st, _| {
+            st.apply_backend_event(BackendEvent::AppUpdateChecked {
+                result: Ok(Some(Box::new(release()))),
+            });
+            st.apply_backend_event(BackendEvent::AppUpdateFailed {
+                error: "Could not reach GitHub: no connection".into(),
+            });
+        });
+        rt.frame(0.6);
+        assert!(texts(&rt).contains("no connection"));
+        assert_eq!(rt.state.app_update.progress, None);
+    }
+}
