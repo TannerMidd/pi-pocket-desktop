@@ -693,7 +693,7 @@ mod tests {
 
     #[tokio::test]
     async fn t58_x134_node_prepare_error_uses_user_facing_error() {
-        let (reserved, unreachable) = crate::worker::tests::reserve_refused_loopback_url();
+        let (reserved, unreachable) = crate::worker::tests::reserve_refused_loopback_url().await;
 
         let client = PocketClient::new(&unreachable, "tok").unwrap();
         let err = client

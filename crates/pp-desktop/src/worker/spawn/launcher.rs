@@ -1066,7 +1066,7 @@ mod tests {
     /// `user_facing_error` (no `http://` and no `error sending request`).
     #[tokio::test]
     async fn t58_x134_blocked_app_owned_update_uses_user_facing_error() {
-        let (reserved, unreachable) = crate::worker::tests::reserve_refused_loopback_url();
+        let (reserved, unreachable) = crate::worker::tests::reserve_refused_loopback_url().await;
 
         let client = PocketClient::new(&unreachable, "tok").unwrap();
         let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = Arc::new(|_| {});
