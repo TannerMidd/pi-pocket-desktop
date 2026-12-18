@@ -1660,8 +1660,8 @@ fn connfix4_sh02_connect_close_returns_focus_to_opener() {
         texts(&rt)
     );
 
-    // An opener that takes no focus on a press (the Home link): focus goes to the pill, not
-    // nowhere.
+    // A11Y-1: the Home "Connect server" link is now a focusable keyboard button, so Escape
+    // returns focus directly to it.
     let (st, _rx) = on_server_a();
     let mut rt = view_runtime(st, (1280.0, 800.0));
     rt.click("home-empty-connect");
@@ -1670,6 +1670,27 @@ fn connfix4_sh02_connect_close_returns_focus_to_opener() {
     rt.key(KeyEvent {
         key: Key::Escape,
         mods: Mods::NONE,
+    });
+    settle(&mut rt, 6);
+    assert_eq!(rt.state.app.active_modal, None);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("home-empty-connect"),
+        "SH-02 / AY-01: Escape returns focus to the focusable Home Connect opener"
+    );
+
+    // When Connect opens with no focused opener, `focus_return` still hands focus to the pill.
+    connfix4_sh02_no_opener_falls_back_to_pill();
+}
+
+#[inline(never)]
+fn connfix4_sh02_no_opener_falls_back_to_pill() {
+    let (mut st, _rx) = on_server_a();
+    st.app.active_modal = Some(ActiveModal::Connect);
+    let mut rt = view_runtime(st, (1280.0, 800.0));
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: rune::Mods::NONE,
     });
     settle(&mut rt, 6);
     assert_eq!(rt.state.app.active_modal, None);
