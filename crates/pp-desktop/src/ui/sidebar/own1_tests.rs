@@ -191,9 +191,10 @@ fn own1a_more_than_five_linked_sessions_fold_into_more() {
         })
         .count();
     assert_eq!(kids, 5, "at most 5 sessions of a family show in a group");
+    // OWN-1d (CO-01): the name starts with the visible "+3 more" (label-in-name).
     assert_eq!(
         name_of(&rt, "sess-fam-more-working-900"),
-        "3 more linked sessions of Pi Pocket (Bot Boogaloo)"
+        "+3 more linked sessions of Pi Pocket (Bot Boogaloo)"
     );
 
     rt.click("sess-fam-more-working-900");
@@ -395,4 +396,260 @@ fn own1c_working_rows_and_the_working_head_draw_the_stepping_square() {
     let rt = run(st);
     assert!(has_key(&rt, "lead-working-working-900"), "the lead row draws the square");
     assert!(has_key(&rt, "row-working-ready-900"), "the lead's own row draws the square");
+}
+
+/// The direct children of `sidebar-grouped-list` that have no key (their path ends in `#n`).
+fn unkeyed_list_children(rt: &Runtime<DesktopState>) -> Vec<String> {
+    let els = rt.elements();
+    let list = els
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("sidebar-grouped-list"))
+        .expect("sidebar-grouped-list")
+        .path
+        .clone();
+    let inside = format!("{list}/");
+    els.iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.path.strip_prefix(&inside))
+        .filter(|rest| !rest.contains('/') && rest.starts_with('#'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// OWN-1d, CO-03: every dynamic child of the Priority list has a key, so a linked session that
+/// moves to another group (Mark all read) shifts no unkeyed sibling (Rune's key warning).
+#[test]
+fn own1d_co03_priority_list_children_are_keyed_when_a_child_moves() {
+    let mut rt = run(state_with(payload(), &[900, 904]));
+    rt.enable_key_warnings();
+    rt.invalidate();
+    rt.frame(2.0);
+    let _ = rect_of(&rt, "sess-row-ready-kid-900-904");
+    let _ = rect_of(&rt, "sess-lead-working-900");
+    assert_eq!(unkeyed_list_children(&rt), Vec::<String>::new(), "before: no unkeyed child");
+
+    rt.click("sec-ready-mark-all-read");
+    let mut warnings = Vec::new();
+    for step in 0..4 {
+        rt.frame(2.5 + f64::from(step) * 0.25);
+        warnings.extend(rt.key_warnings().unwrap_or(&[]).iter().cloned());
+    }
+    let _ = rect_of(&rt, "sess-row-working-kid-900-904");
+    assert_eq!(unkeyed_list_children(&rt), Vec::<String>::new(), "after: no unkeyed child");
+    assert!(
+        !warnings.iter().any(|w| w.contains("unkeyed sibling shift")),
+        "no unkeyed sibling shift: {warnings:#?}"
+    );
+}
+
+/// OWN-1d, CO-01: the "+N more" button's name starts with the text it shows (label-in-name).
+#[test]
+fn own1d_co01_more_button_name_starts_with_its_text() {
+    let mut sessions = payload();
+    for id in 920..924 {
+        sessions.push(SessionListItem {
+            id,
+            title: Some(format!("Worker {id}")),
+            cwd: "/work/pi-pocket".into(),
+            created_at: NOW - 9_000,
+            updated_at: NOW - 100_000 + id,
+            linked_from: Some(LinkRef { id: 900 }),
+            busy: true,
+            ..SessionListItem::default()
+        });
+    }
+    let rt = run(state_with(sessions, &[911]));
+
+    assert_eq!(
+        name_of(&rt, "sess-fam-more-working-900"),
+        "+3 more linked sessions of Pi Pocket (Bot Boogaloo)"
+    );
+    let issues: Vec<String> = rt
+        .a11y_audit()
+        .into_iter()
+        .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("sess-fam-more-")))
+        .map(|i| format!("{:?} on {:?}: {}", i.rule, i.key, i.detail))
+        .collect();
+    assert!(issues.is_empty(), "the +N more button has no a11y issue: {issues:?}");
+    assert_eq!(unkeyed_list_children(&rt), Vec::<String>::new(), "the +N more row has a key");
+
+    // Quiet folded with the open session in it, and the "Show more" buttons: all keyed.
+    let mut st = state_with(payload(), &[911]);
+    st.quiet_expanded = false;
+    st.app.active_session = Some(910);
+    st.sidebar_limit = 2;
+    let rt = run(st);
+    let _ = rect_of(&rt, "sess-row-quiet-910");
+    assert_eq!(unkeyed_list_children(&rt), Vec::<String>::new(), "folded Quiet and caps");
+}
+
+/// CB-01: the narrowest a row's title gets (`row.rs` `TITLE_MIN`).
+const CB01_TITLE_MIN: f32 = 48.0;
+
+/// The direct children of the element at `path`.
+fn children_at<'a>(els: &'a [rune::ElementInfo], path: &str) -> Vec<&'a rune::ElementInfo> {
+    let inside = format!("{path}/");
+    els.iter()
+        .filter(|e| !e.exiting)
+        .filter(|e| {
+            e.path
+                .strip_prefix(&inside)
+                .is_some_and(|rest| !rest.contains('/'))
+        })
+        .collect()
+}
+
+/// The row `tag`/`id` fits its title line: every child lies inside it, no 2 children overlap, the
+/// title keeps `CB01_TITLE_MIN`, and the title line does not run under the age or the buttons.
+fn assert_title_line_fits(rt: &Runtime<DesktopState>, tag: &str, id: u64, label: &str) {
+    let els = rt.elements();
+    let main_key = format!("sess-main-{tag}-{id}");
+    let main = els
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(main_key.as_str()))
+        .unwrap_or_else(|| panic!("{label}: `{main_key}`"));
+    let title = rt
+        .state
+        .app
+        .session_by_id(id)
+        .expect("session")
+        .display_title()
+        .to_string();
+    let title_el = els
+        .iter()
+        .find(|e| {
+            !e.exiting
+                && e.path.starts_with(&format!("{}/", main.path))
+                && e.text.as_deref() == Some(title.as_str())
+        })
+        .unwrap_or_else(|| panic!("{label}: the title text of {id}"));
+    let line_path = title_el
+        .path
+        .rsplit_once('/')
+        .expect("parent")
+        .0
+        .to_string();
+    let line = els
+        .iter()
+        .find(|e| !e.exiting && e.path == line_path)
+        .expect("the title line");
+    let right = line.rect[0] + line.rect[2];
+    let kids = children_at(&els, &line.path);
+    assert!(!kids.is_empty(), "{label}: the title line has children");
+    for kid in &kids {
+        let end = kid.rect[0] + kid.rect[2];
+        assert!(
+            end <= right + 1.0,
+            "{label}: {:?} ends at {end:.2}, past the title line's {right:.2}",
+            kid.key.as_deref().unwrap_or(&kid.path)
+        );
+    }
+    for pair in kids.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        assert!(
+            a.rect[0] + a.rect[2] <= b.rect[0] + 0.5,
+            "{label}: {:?} {:?} overlaps {:?} {:?}",
+            a.key,
+            a.rect,
+            b.key,
+            b.rect
+        );
+    }
+    assert!(
+        kids[0].rect[2] >= CB01_TITLE_MIN - 0.5,
+        "{label}: the title is {:.1} pt wide, under {CB01_TITLE_MIN}",
+        kids[0].rect[2]
+    );
+    for side in ["sess-age", "sess-fam-pill", "sess-more"] {
+        let key = format!("{side}-{tag}-{id}");
+        if let Some(e) = els
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+        {
+            assert!(
+                e.rect[0] >= right - 0.5,
+                "{label}: `{key}` at {:.2} runs under the title line ending at {right:.2}",
+                e.rect[0]
+            );
+        }
+    }
+}
+
+/// CB-01: the worst rows (a long title, the state word, the subagent chip, the background chip,
+/// the family pill and the age) fit at the narrowest sidebar (220 pt) and at 300 pt: a top row,
+/// a Priority child row one step in, and a lead row.
+#[test]
+fn own1d_cb01_busy_rows_fit_the_narrow_sidebar() {
+    let long = "Pi Pocket desktop polish: the narrow sidebar row";
+    let mut counts = std::collections::HashMap::new();
+    counts.insert("working".to_string(), 2);
+    let busy = |id: u64, parent: Option<u64>, background: u32| SessionListItem {
+        id,
+        title: Some(format!("{long} {id}")),
+        cwd: "/work/pi-pocket".into(),
+        created_at: NOW - 90_000,
+        updated_at: NOW - 30_000 + id,
+        ended_at: Some(NOW - 30_000 + id),
+        linked_from: parent.map(|id| LinkRef { id }),
+        subagents: Some(counts.clone()),
+        background: Some(background),
+        ..SessionListItem::default()
+    };
+    let sessions = vec![
+        busy(181, None, 1),
+        busy(182, Some(181), 12),
+        SessionListItem {
+            title: Some(format!("{long} 183")),
+            subagents: None,
+            background: None,
+            ..busy(183, Some(182), 0)
+        },
+    ];
+    for width in [220.0, 300.0] {
+        let mut st = state_with(sessions.clone(), &[181, 182]);
+        st.sidebar_pane.set_width(width);
+        let rt = run(st);
+        assert_no_horizontal_overflow(&rt, "sidebar-panel", &format!("cb01 {width}"));
+        assert_title_line_fits(&rt, "ready", 181, &format!("{width} top row"));
+        assert_title_line_fits(&rt, "ready-kid-181", 182, &format!("{width} child row"));
+        assert_title_line_fits(
+            &rt,
+            "quiet-kid-181",
+            183,
+            &format!("{width} quiet child row"),
+        );
+        let lead = rect_of(&rt, "sess-lead-quiet-181");
+        assert!(lead[2] > 0.0, "{width}: the lead row shows");
+        assert!(
+            rect_of(&rt, "sess-lead-main-quiet-181")[0]
+                + rect_of(&rt, "sess-lead-main-quiet-181")[2]
+                <= lead[0] + lead[2] + 1.0,
+            "{width}: the lead row fits"
+        );
+        // What gives way first (`row.rs` `side_fits`): the time beside a state word under 335 pt
+        // (web), then the subagent chip, then the background chip; the top row keeps its state
+        // word at 220 pt (the owner's point 2), and at 300 pt all 3 show.
+        let shown = |tag: &str, id: u64| -> Vec<&str> {
+            ["sess-fork", "sess-bg", "sess-status", "sess-age"]
+                .into_iter()
+                .filter(|item| has_key(&rt, &format!("{item}-{tag}-{id}")))
+                .collect()
+        };
+        let (top, kid) = if width < 300.0 {
+            (vec!["sess-status"], vec![])
+        } else {
+            (
+                vec!["sess-fork", "sess-bg", "sess-status"],
+                vec!["sess-bg", "sess-status"],
+            )
+        };
+        assert_eq!(shown("ready", 181), top, "{width}: top row");
+        assert_eq!(shown("ready-kid-181", 182), kid, "{width}: child row");
+        assert_eq!(text_of(&rt, "sess-status-ready-181"), "Working");
+        assert_eq!(
+            description_of(&rt, "sess-main-ready-kid-181-182").as_deref(),
+            Some("Working"),
+            "{width}: a dropped state word is still said"
+        );
+    }
 }
