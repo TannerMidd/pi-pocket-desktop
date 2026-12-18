@@ -1,5 +1,7 @@
 mod config;
 mod connect;
+#[cfg(test)]
+pub(crate) mod connfix6_probe;
 mod launcher;
 mod order;
 mod start_guard;
@@ -193,6 +195,41 @@ fn keeps_other_connection(
     }
 }
 
+/// The address of the server process that an access switch stops first (X-193, X-207): the
+/// watched server of the last start (`take_any_child` takes it first), else a process that a
+/// stale start left (`set_aside`). `None`: the worker does not know the address.
+fn stopped_server_url<'a>(
+    managed_origin: Option<&'a (u64, String)>,
+    watched_choice: Option<u64>,
+    set_aside_url: Option<&'a str>,
+) -> Option<&'a str> {
+    match watched_choice {
+        Some(choice) => managed_origin
+            .filter(|(origin_choice, _)| *origin_choice == choice)
+            .map(|(_, url)| url.as_str()),
+        None => set_aside_url,
+    }
+}
+
+/// What a local start of the person ends before it begins (X-161, X-206).
+struct LocalStartBegin {
+    /// The event that ends "Switching…" in the window, when an access switch ran (X-194).
+    switch_ended: Option<BackendEvent>,
+    /// No connection stays: the browser frames and the agy polls of the connection end.
+    leave_tasks: bool,
+}
+
+/// The first step of a local start of the person. The newest choice wins (X-206): an access
+/// switch that runs stops, kept or not, so that only one task starts a server in the data
+/// folder. With a working connection (`keep`, X-161), nothing of it ends before the local
+/// server answers.
+fn begin_local_start(access_run: &mut AccessSwitchRun, keep: bool) -> LocalStartBegin {
+    LocalStartBegin {
+        switch_ended: access_run.stop(SwitchStop::OtherChoice),
+        leave_tasks: !keep,
+    }
+}
+
 /// Restarts the managed local server in access `mode`: the old server stops first. With a
 /// working connection to another server (`keep`, X-193), the start runs as the X-170 start: no
 /// event of it ends that connection, and a failure keeps it. With no such connection, the
@@ -365,6 +402,8 @@ pub fn spawn_backend_worker(
             let mut agy_poll_task: Option<(watch::Sender<bool>, tokio::task::JoinHandle<()>)> =
                 None;
             let mut spawned_child: Option<tokio::process::Child> = None;
+            // The address of `spawned_child`, the process of a stale start (X-207).
+            let mut spawned_url: Option<String> = None;
             let mut watched_launcher: Option<ManagedChild> = None;
             let (launcher_exit_tx, mut launcher_exit_rx) =
                 tokio_mpsc::unbounded_channel::<LauncherExit>();
@@ -557,7 +596,13 @@ pub fn spawn_backend_worker(
                         if place != StartedServer::Connect {
                             // TR-18: the person chose another server after this start.
                             if let Some(stale) = bootstrap_result {
-                                set_aside(place, stale.child, &mut spawned_child);
+                                set_aside(
+                                    place,
+                                    stale.child,
+                                    stale.url,
+                                    &mut spawned_child,
+                                    &mut spawned_url,
+                                );
                             }
                             continue;
                         }
@@ -580,8 +625,8 @@ pub fn spawn_backend_worker(
                             .place(number, spawned_child.is_some() || watched_launcher.is_some());
                         if place != StartedServer::Connect {
                             // TR-18: the person chose another server after this switch started.
-                            if let AccessSwitch::Switched { child, .. } = switch_outcome {
-                                set_aside(place, child, &mut spawned_child);
+                            if let AccessSwitch::Switched { child, url, .. } = switch_outcome {
+                                set_aside(place, child, url, &mut spawned_child, &mut spawned_url);
                             }
                             continue;
                         }
@@ -651,7 +696,13 @@ pub fn spawn_backend_worker(
                                 } else {
                                     StartedServer::Keep
                                 };
-                                set_aside(place, stale.child, &mut spawned_child);
+                                set_aside(
+                                    place,
+                                    stale.child,
+                                    stale.url,
+                                    &mut spawned_child,
+                                    &mut spawned_url,
+                                );
                             }
                             continue;
                         }
@@ -825,8 +876,12 @@ pub fn spawn_backend_worker(
                                     && shared_connection_id
                                         .lock()
                                         .is_ok_and(|g| g.is_some());
-                                if !keep {
-                                    stop_access_switch!(SwitchStop::OtherChoice);
+                                // X-206: an access switch that runs stops first, kept or not.
+                                let begin = begin_local_start(&mut access_run, keep);
+                                if let Some(ev) = begin.switch_ended {
+                                    emit(ev);
+                                }
+                                if begin.leave_tasks {
                                     stop_browser_frames(&mut browser_frames_task);
                                     stop_agy_polling(&mut agy_poll_task);
                                 }
@@ -845,7 +900,6 @@ pub fn spawn_backend_worker(
                                     }
                                     local_wait = None;
                                     cancel_bootstrap(&mut bootstrap_task);
-                                    stop_access_switch!(SwitchStop::OtherChoice);
                                     stop_browser_frames(&mut browser_frames_task);
                                     stop_agy_polling(&mut agy_poll_task);
                                     let choice = server_choice.next();
@@ -931,14 +985,11 @@ pub fn spawn_backend_worker(
                                 // answers (X-170, X-193, the SF-01 rule).
                                 let working = active_client.is_some()
                                     && shared_connection_id.lock().is_ok_and(|g| g.is_some());
-                                let managed_url = managed_origin
-                                    .as_ref()
-                                    .filter(|(choice, _)| {
-                                        watched_launcher
-                                            .as_ref()
-                                            .is_some_and(|w| w.choice() == *choice)
-                                    })
-                                    .map(|(_, url)| url.as_str());
+                                let managed_url = stopped_server_url(
+                                    managed_origin.as_ref(),
+                                    watched_launcher.as_ref().map(|w| w.choice()),
+                                    spawned_child.as_ref().and(spawned_url.as_deref()),
+                                );
                                 let keeps_other = keeps_other_connection(
                                     working,
                                     connected_local,

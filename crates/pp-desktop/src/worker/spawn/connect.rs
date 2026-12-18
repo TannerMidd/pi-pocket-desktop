@@ -358,14 +358,19 @@ pub(super) enum StartedServer {
     Stop,
 }
 
-/// Keeps or stops the process of a stale start result, as `place` says (TR-18).
+/// Keeps or stops the process of a stale start result, as `place` says (TR-18). A kept process
+/// keeps its address `url` in `spawned_url` (X-207): a later Connect to that address is a
+/// connection to the managed server.
 pub(super) fn set_aside(
     place: StartedServer,
     child: tokio::process::Child,
+    url: String,
     spawned_child: &mut Option<tokio::process::Child>,
+    spawned_url: &mut Option<String>,
 ) {
     if place == StartedServer::Keep && spawned_child.is_none() {
         *spawned_child = Some(child);
+        *spawned_url = Some(url);
     } else {
         tokio::spawn(shutdown_managed_child(child));
     }
