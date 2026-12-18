@@ -289,7 +289,7 @@ fn render_unsupported_ui_notice(
         .gap(5.0)
         .items_center()
         .radius(t.r_control)
-        .fill(t.brand)
+        .fill(t.brand_fill)
         .cursor(Cursor::Pointer)
         .hit()
         .role("button")
@@ -300,8 +300,8 @@ fn render_unsupported_ui_notice(
         .on_press(|st: &mut DesktopState| {
             crate::ext_ui::open_in_web_app(st);
         })
-        .child(icons::svg(&icons::EXTERNAL, 12.5, t.brand_ink))
-        .child(text(action_label).font(k.ty.small_medium).color(t.brand_ink));
+        .child(icons::svg(&icons::EXTERNAL, 12.5, t.brand_fill_ink))
+        .child(text(action_label).font(k.ty.small_medium).color(t.brand_fill_ink));
 
     let dismiss_btn = row()
         .key("ext-unsupported-notice-dismiss")

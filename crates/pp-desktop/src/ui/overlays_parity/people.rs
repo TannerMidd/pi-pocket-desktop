@@ -485,16 +485,16 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                             .gap(5.0)
                             .items_center()
                             .radius(t.r_control)
-                            .fill(t.brand)
-                            .hover_fill(t.brand.alpha(0.88))
+                            .fill(t.brand_fill)
+                            .hover_fill(t.brand_fill_hover)
                             .cursor(Cursor::Pointer)
                             .hit()
                             .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
                                 tx.copy(code_copy.clone());
                                 st.app.push_notice("info", "Copied invite code");
                             })
-                            .child(icons::svg(&icons::COPY, 12.5, t.brand_ink))
-                            .child(text("Copy code").font(k.ty.small_medium).color(t.brand_ink)),
+                            .child(icons::svg(&icons::COPY, 12.5, t.brand_fill_ink))
+                            .child(text("Copy code").font(k.ty.small_medium).color(t.brand_fill_ink)),
                     )
                     .child(
                         row()

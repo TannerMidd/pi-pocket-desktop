@@ -116,13 +116,13 @@ pub(crate) fn icon_primary_button(
         .gap(4.5)
         .items_center()
         .radius(t.r_control)
-        .fill(t.brand)
-        .hover_fill(t.brand.alpha(0.88))
+        .fill(t.brand_fill)
+        .hover_fill(t.brand_fill_hover)
         .cursor(Cursor::Pointer)
         .hit()
         .on_press(on_press)
-        .child(icons::svg(icon, 12.5, t.brand_ink))
-        .child(text(label).font(k.ty.small_medium).color(t.brand_ink))
+        .child(icons::svg(icon, 12.5, t.brand_fill_ink))
+        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink))
 }
 
 pub(crate) fn trailing_icon_primary_button(
@@ -138,13 +138,13 @@ pub(crate) fn trailing_icon_primary_button(
         .gap(4.5)
         .items_center()
         .radius(t.r_control)
-        .fill(t.brand)
-        .hover_fill(t.brand.alpha(0.88))
+        .fill(t.brand_fill)
+        .hover_fill(t.brand_fill_hover)
         .cursor(Cursor::Pointer)
         .hit()
         .on_press(on_press)
-        .child(text(label).font(k.ty.small_medium).color(t.brand_ink))
-        .child(icons::svg(icon, 12.5, t.brand_ink))
+        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink))
+        .child(icons::svg(icon, 12.5, t.brand_fill_ink))
 }
 
 pub(crate) fn compact_icon_action(

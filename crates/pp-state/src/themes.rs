@@ -325,11 +325,17 @@ impl Palette {
     }
 }
 
-/// 14 authentic Pi Pocket palettes.
+/// The built-in palettes: the web app's palettes (`web/themes.js` in pi-pocket, in the order of its
+/// `themeIds`: dark, then light), then Lantern (the colors of the built-in `web/themes/lantern` folder).
+/// Each slot holds the CSS token that `themeVars` (`web/theme.js`) makes from the palette (see the table on
+/// [`ThemeVars`]); `brand` is `--o-orange`. Four ids are the desktop's own and stay for saved preferences:
+/// `pocket-dark` (web `pocket-neutral`), `pocket-light` (`pocket-neutral-light`), `catppuccin-mocha`
+/// (`catppuccin`), and `rose-pine-light` (`rose-pine`); [`palette_by_id`] also takes the web ids.
 pub const PALETTES: &[PaletteDef] = &[
+    // `pocket-neutral`: web/themes.js:9-26
     PaletteDef {
         id: "pocket-dark",
-        name: "Pocket Neutral",
+        name: "Pocket neutral",
         is_light: false,
         look_hint: ThemeLook::Pocket,
         bg: 0x14161b,
@@ -349,130 +355,251 @@ pub const PALETTES: &[PaletteDef] = &[
         blue: 0x7aa6e0,
         magenta: 0xb896e8,
     },
-    PaletteDef {
-        id: "pocket-light",
-        name: "Pocket Neutral Light",
-        is_light: true,
-        look_hint: ThemeLook::Pocket,
-        bg: 0xf5f7fa,
-        bg_dark: 0xeceff4,
-        bg_darker: 0xe3e7ef,
-        bg_light: 0xffffff,
-        fg: 0x1b2029,
-        fg_dim: 0x555e70,
-        fg_bright: 0x10141c,
-        accent: 0x2e5fa3,
-        brand: 0xc44329,
-        selection: 0xd9e4f5,
-        red: 0xc03244,
-        yellow: 0x966310,
-        green: 0x1f7646,
-        cyan: 0x187373,
-        blue: 0x2e5fa3,
-        magenta: 0x7244b8,
-    },
-    PaletteDef {
-        id: "lantern",
-        name: "Lantern",
-        is_light: false,
-        look_hint: ThemeLook::Lantern,
-        bg: 0x211e1b,
-        bg_dark: 0x1b1815,
-        bg_darker: 0x141210,
-        bg_light: 0x2c2824,
-        fg: 0xddd3c4,
-        fg_dim: 0x968a7b,
-        fg_bright: 0xefe7da,
-        accent: 0xd0a463,
-        brand: 0xd0a463,
-        selection: 0x3b3329,
-        red: 0xd46a6a,
-        yellow: 0xd0a463,
-        green: 0x84a97c,
-        cyan: 0x73a9a4,
-        blue: 0x7e9cc4,
-        magenta: 0xb28ab8,
-    },
-    PaletteDef {
-        id: "tokyo-night",
-        name: "Tokyo Night",
-        is_light: false,
-        look_hint: ThemeLook::Pocket,
-        bg: 0x1a1b26,
-        bg_dark: 0x16161e,
-        bg_darker: 0x101017,
-        bg_light: 0x24283b,
-        fg: 0xc0caf5,
-        fg_dim: 0x787c99,
-        fg_bright: 0xe0e8ff,
-        accent: 0x7aa2f7,
-        brand: 0xff9e64,
-        selection: 0x2e3c64,
-        red: 0xf7768e,
-        yellow: 0xe0af68,
-        green: 0x9ece6a,
-        cyan: 0x7dcfff,
-        blue: 0x7aa2f7,
-        magenta: 0xbb9af7,
-    },
+    // `catppuccin`: web/themes.js:59-76
     PaletteDef {
         id: "catppuccin-mocha",
-        name: "Catppuccin Mocha",
+        name: "Catppuccin",
         is_light: false,
         look_hint: ThemeLook::Pocket,
         bg: 0x1e1e2e,
-        bg_dark: 0x181825,
-        bg_darker: 0x11111b,
+        bg_dark: 0x161622,
+        bg_darker: 0x101019,
         bg_light: 0x313244,
         fg: 0xcdd6f4,
-        fg_dim: 0x9399b2,
-        fg_bright: 0xeef1fc,
+        fg_dim: 0x6c7086,
+        fg_bright: 0xcdd6f4,
         accent: 0x89b4fa,
-        brand: 0xfab387,
-        selection: 0x3b3d54,
+        brand: 0xf6b6ab,
+        selection: 0x45475a,
         red: 0xf38ba8,
         yellow: 0xf9e2af,
         green: 0xa6e3a1,
         cyan: 0x94e2d5,
         blue: 0x89b4fa,
-        magenta: 0xcba6f7,
+        magenta: 0xf5c2e7,
     },
+    // `ethereal`: web/themes.js:109-126
     PaletteDef {
-        id: "catppuccin-latte",
-        name: "Catppuccin Latte",
-        is_light: true,
+        id: "ethereal",
+        name: "Ethereal",
+        is_light: false,
         look_hint: ThemeLook::Pocket,
-        bg: 0xeff1f5,
-        bg_dark: 0xe6e9ef,
-        bg_darker: 0xdce0e8,
-        bg_light: 0xffffff,
-        fg: 0x4c4f69,
-        fg_dim: 0x6c6f85,
-        fg_bright: 0x282a3b,
-        accent: 0x1e66f5,
-        brand: 0xfe640b,
-        selection: 0xd2dcf5,
-        red: 0xd20f39,
-        yellow: 0xdf8e1d,
-        green: 0x40a02b,
-        cyan: 0x179299,
-        blue: 0x1e66f5,
-        magenta: 0x8839ef,
+        bg: 0x060b1e,
+        bg_dark: 0x040816,
+        bg_darker: 0x030610,
+        bg_light: 0x131a3a,
+        fg: 0xffcead,
+        fg_dim: 0x6d7db6,
+        fg_bright: 0xffcead,
+        accent: 0x7d82d9,
+        brand: 0xeb8b54,
+        selection: 0x252e56,
+        red: 0xed5b5a,
+        yellow: 0xe9bb4f,
+        green: 0x92a593,
+        cyan: 0xa3bfd1,
+        blue: 0x7d82d9,
+        magenta: 0xc89dc1,
     },
+    // `everforest`: web/themes.js:134-151
+    PaletteDef {
+        id: "everforest",
+        name: "Everforest",
+        is_light: false,
+        look_hint: ThemeLook::Pocket,
+        bg: 0x2d353b,
+        bg_dark: 0x21272c,
+        bg_darker: 0x181d20,
+        bg_light: 0x343f44,
+        fg: 0xd3c6aa,
+        fg_dim: 0x4f585e,
+        fg_bright: 0xd3c6aa,
+        accent: 0x7fbbb3,
+        brand: 0xe09d7f,
+        selection: 0x3d484d,
+        red: 0xe67e80,
+        yellow: 0xdbbc7f,
+        green: 0xa7c080,
+        cyan: 0x83c092,
+        blue: 0x7fbbb3,
+        magenta: 0xd699b6,
+    },
+    // `gruvbox`: web/themes.js:184-201
+    PaletteDef {
+        id: "gruvbox",
+        name: "Gruvbox",
+        is_light: false,
+        look_hint: ThemeLook::Pocket,
+        bg: 0x282828,
+        bg_dark: 0x1e1e1e,
+        bg_darker: 0x161616,
+        bg_light: 0x3c3836,
+        fg: 0xd4be98,
+        fg_dim: 0x7c6f64,
+        fg_bright: 0xd4be98,
+        accent: 0x7daea3,
+        brand: 0xe1875c,
+        selection: 0x504945,
+        red: 0xea6962,
+        yellow: 0xd8a657,
+        green: 0xa9b665,
+        cyan: 0x89b482,
+        blue: 0x7daea3,
+        magenta: 0xd3869b,
+    },
+    // `hackerman`: web/themes.js:209-226
+    PaletteDef {
+        id: "hackerman",
+        name: "Hackerman",
+        is_light: false,
+        look_hint: ThemeLook::Pocket,
+        bg: 0x0b0c16,
+        bg_dark: 0x080910,
+        bg_darker: 0x06060c,
+        bg_light: 0x151828,
+        fg: 0xddf7ff,
+        fg_dim: 0x6a6e95,
+        fg_bright: 0xddf7ff,
+        accent: 0x82fb9c,
+        brand: 0x50f7a3,
+        selection: 0x1f253a,
+        red: 0x50f872,
+        yellow: 0x50f7d4,
+        green: 0x4fe88f,
+        cyan: 0x7cf8f7,
+        blue: 0x829dd4,
+        magenta: 0x86a7df,
+    },
+    // `kanagawa`: web/themes.js:235-252
+    PaletteDef {
+        id: "kanagawa",
+        name: "Kanagawa",
+        is_light: false,
+        look_hint: ThemeLook::Pocket,
+        bg: 0x1f1f28,
+        bg_dark: 0x17171e,
+        bg_darker: 0x111116,
+        bg_light: 0x223249,
+        fg: 0xdcd7ba,
+        fg_dim: 0x727169,
+        fg_bright: 0xdcd7ba,
+        accent: 0xdcd7ba,
+        brand: 0xc17158,
+        selection: 0x363646,
+        red: 0xc34043,
+        yellow: 0xc0a36e,
+        green: 0x76946a,
+        cyan: 0x6a9589,
+        blue: 0x7e9cd8,
+        magenta: 0x957fb8,
+    },
+    // `last-horizon`: web/themes.js:260-277
+    PaletteDef {
+        id: "last-horizon",
+        name: "Last Horizon",
+        is_light: false,
+        look_hint: ThemeLook::Pocket,
+        bg: 0x0c0b0c,
+        bg_dark: 0x090809,
+        bg_darker: 0x060606,
+        bg_light: 0x0c0b0c,
+        fg: 0xfafcfb,
+        fg_dim: 0x584e51,
+        fg_bright: 0xe2dddc,
+        accent: 0xb59790,
+        brand: 0x6b5e73,
+        selection: 0x584e51,
+        red: 0xc38b7b,
+        yellow: 0x6b5e73,
+        green: 0x87a9b0,
+        cyan: 0xa5a0b6,
+        blue: 0xb59790,
+        magenta: 0xc4d8e2,
+    },
+    // `lumon`: web/themes.js:286-303
+    PaletteDef {
+        id: "lumon",
+        name: "Lumon",
+        is_light: false,
+        look_hint: ThemeLook::Pocket,
+        bg: 0x16242d,
+        bg_dark: 0x101b21,
+        bg_darker: 0x0b1216,
+        bg_light: 0x1b2d40,
+        fg: 0xd6e2ee,
+        fg_dim: 0x4d86b0,
+        fg_bright: 0xf2fcff,
+        accent: 0x8bc9eb,
+        brand: 0x8bc9eb,
+        selection: 0x243d56,
+        red: 0x4d86b0,
+        yellow: 0x6fa4c9,
+        green: 0x5e95bc,
+        cyan: 0xb4e4f6,
+        blue: 0x6fb8e3,
+        magenta: 0x8bc9eb,
+    },
+    // `matte-black`: web/themes.js:336-353
+    PaletteDef {
+        id: "matte-black",
+        name: "Matte Black",
+        is_light: false,
+        look_hint: ThemeLook::Pocket,
+        bg: 0x121212,
+        bg_dark: 0x0d0d0d,
+        bg_darker: 0x090909,
+        bg_light: 0x1e1e1e,
+        fg: 0xbebebe,
+        fg_dim: 0x555555,
+        fg_bright: 0xbebebe,
+        accent: 0xe68e0d,
+        brand: 0xc63d3d,
+        selection: 0x2a2a2a,
+        red: 0xd35f5f,
+        yellow: 0xb91c1c,
+        green: 0xffc107,
+        cyan: 0xbebebe,
+        blue: 0xe68e0d,
+        magenta: 0xd35f5f,
+    },
+    // `miasma`: web/themes.js:361-378
+    PaletteDef {
+        id: "miasma",
+        name: "Miasma",
+        is_light: false,
+        look_hint: ThemeLook::Pocket,
+        bg: 0x222222,
+        bg_dark: 0x191919,
+        bg_darker: 0x121212,
+        bg_light: 0x2c2c2c,
+        fg: 0xc2c2b0,
+        fg_dim: 0x555555,
+        fg_bright: 0xc2c2b0,
+        accent: 0x78824b,
+        brand: 0x8d6242,
+        selection: 0x383838,
+        red: 0x685742,
+        yellow: 0xb36d43,
+        green: 0x5f875f,
+        cyan: 0xc9a554,
+        blue: 0x78824b,
+        magenta: 0xbb7744,
+    },
+    // `nord`: web/themes.js:386-403
     PaletteDef {
         id: "nord",
         name: "Nord",
         is_light: false,
         look_hint: ThemeLook::Pocket,
         bg: 0x2e3440,
-        bg_dark: 0x272c36,
-        bg_darker: 0x20242d,
+        bg_dark: 0x222730,
+        bg_darker: 0x191c23,
         bg_light: 0x3b4252,
         fg: 0xd8dee9,
-        fg_dim: 0x9aa5b8,
-        fg_bright: 0xeceff4,
-        accent: 0x88c0d0,
-        brand: 0xd08770,
+        fg_dim: 0x667080,
+        fg_bright: 0xd8dee9,
+        accent: 0x81a1c1,
+        brand: 0xd5967a,
         selection: 0x434c5e,
         red: 0xbf616a,
         yellow: 0xebcb8b,
@@ -481,116 +608,7 @@ pub const PALETTES: &[PaletteDef] = &[
         blue: 0x81a1c1,
         magenta: 0xb48ead,
     },
-    PaletteDef {
-        id: "gruvbox",
-        name: "Gruvbox",
-        is_light: false,
-        look_hint: ThemeLook::Lantern,
-        bg: 0x282828,
-        bg_dark: 0x1d2021,
-        bg_darker: 0x161819,
-        bg_light: 0x3c3836,
-        fg: 0xebdbb2,
-        fg_dim: 0xa89984,
-        fg_bright: 0xfbf1c7,
-        accent: 0xd79921,
-        brand: 0xfe8019,
-        selection: 0x504945,
-        red: 0xfb4934,
-        yellow: 0xfabd2f,
-        green: 0xb8bb26,
-        cyan: 0x8ec07c,
-        blue: 0x83a598,
-        magenta: 0xd3869b,
-    },
-    PaletteDef {
-        id: "kanagawa",
-        name: "Kanagawa",
-        is_light: false,
-        look_hint: ThemeLook::Lantern,
-        bg: 0x1f1f28,
-        bg_dark: 0x181820,
-        bg_darker: 0x121218,
-        bg_light: 0x2a2a37,
-        fg: 0xdcd7ba,
-        fg_dim: 0x938aa9,
-        fg_bright: 0xf2ecdc,
-        accent: 0x7e9cd8,
-        brand: 0xffa066,
-        selection: 0x2d4f67,
-        red: 0xe82424,
-        yellow: 0xe6c384,
-        green: 0x98bb6c,
-        cyan: 0x7aa89f,
-        blue: 0x7e9cd8,
-        magenta: 0x957fb8,
-    },
-    PaletteDef {
-        id: "everforest",
-        name: "Everforest",
-        is_light: false,
-        look_hint: ThemeLook::Lantern,
-        bg: 0x2d353b,
-        bg_dark: 0x272e33,
-        bg_darker: 0x1e2326,
-        bg_light: 0x38424a,
-        fg: 0xd3c6aa,
-        fg_dim: 0x9da9a0,
-        fg_bright: 0xe9e1ce,
-        accent: 0xa7c080,
-        brand: 0xe69875,
-        selection: 0x425047,
-        red: 0xe67e80,
-        yellow: 0xdbbc7f,
-        green: 0xa7c080,
-        cyan: 0x83c092,
-        blue: 0x7fbbb3,
-        magenta: 0xd699b6,
-    },
-    PaletteDef {
-        id: "rose-pine-light",
-        name: "Rosé Pine Dawn",
-        is_light: true,
-        look_hint: ThemeLook::Lantern,
-        bg: 0xfaf4ed,
-        bg_dark: 0xf2e9e1,
-        bg_darker: 0xe8ddd3,
-        bg_light: 0xfffaf3,
-        fg: 0x575279,
-        fg_dim: 0x797593,
-        fg_bright: 0x35314f,
-        accent: 0x286983,
-        brand: 0xd7827e,
-        selection: 0xdfdad9,
-        red: 0xb4637a,
-        yellow: 0xea9d34,
-        green: 0x56949f,
-        cyan: 0x286983,
-        blue: 0x3d7a99,
-        magenta: 0x907aa9,
-    },
-    PaletteDef {
-        id: "matte-black",
-        name: "Matte Black",
-        is_light: false,
-        look_hint: ThemeLook::Pocket,
-        bg: 0x121212,
-        bg_dark: 0x0c0c0c,
-        bg_darker: 0x060606,
-        bg_light: 0x1e1e1e,
-        fg: 0xdadada,
-        fg_dim: 0x8a8a8a,
-        fg_bright: 0xf5f5f5,
-        accent: 0xe68e0d,
-        brand: 0xff7a5c,
-        selection: 0x2a2a2a,
-        red: 0xd35f5f,
-        yellow: 0xe6b450,
-        green: 0x7dc27d,
-        cyan: 0x6ec2c2,
-        blue: 0x6ea0e6,
-        magenta: 0xb88be6,
-    },
+    // `osaka-jade`: web/themes.js:411-428
     PaletteDef {
         id: "osaka-jade",
         name: "Osaka Jade",
@@ -598,42 +616,296 @@ pub const PALETTES: &[PaletteDef] = &[
         look_hint: ThemeLook::Pocket,
         bg: 0x111c18,
         bg_dark: 0x0c1512,
-        bg_darker: 0x080e0c,
-        bg_light: 0x1a2b25,
-        fg: 0xc1d6cc,
-        fg_dim: 0x7a998c,
-        fg_bright: 0xe5f4ec,
-        accent: 0x549e6a,
-        brand: 0x75d093,
-        selection: 0x223b32,
-        red: 0xe06c75,
-        yellow: 0xe5c07b,
-        green: 0x75d093,
-        cyan: 0x56b6c2,
-        blue: 0x61afef,
-        magenta: 0xc678dd,
+        bg_darker: 0x090f0d,
+        bg_light: 0x23372b,
+        fg: 0xc1c497,
+        fg_dim: 0x81b8a8,
+        fg_bright: 0xf7e8b2,
+        accent: 0x509475,
+        brand: 0xa2734b,
+        selection: 0x32473b,
+        red: 0xff5345,
+        yellow: 0x459451,
+        green: 0x549e6a,
+        cyan: 0x2dd5b7,
+        blue: 0x509475,
+        magenta: 0xd2689c,
     },
+    // `retro-82`: web/themes.js:436-453
     PaletteDef {
-        id: "lumon",
-        name: "Lumon",
+        id: "retro-82",
+        name: "Retro 82",
+        is_light: false,
+        look_hint: ThemeLook::Pocket,
+        bg: 0x05182e,
+        bg_dark: 0x031222,
+        bg_darker: 0x020c17,
+        bg_light: 0x0a2540,
+        fg: 0xf6dcac,
+        fg_dim: 0x3f8f8a,
+        fg_bright: 0xf6dcac,
+        accent: 0xfaa968,
+        brand: 0xfaa968,
+        selection: 0x134e5a,
+        red: 0xf85525,
+        yellow: 0xe97b3c,
+        green: 0x028391,
+        cyan: 0x8cbfb8,
+        blue: 0x3f8f8a,
+        magenta: 0x3f8f8a,
+    },
+    // `ristretto`: web/themes.js:461-478
+    PaletteDef {
+        id: "ristretto",
+        name: "Ristretto",
+        is_light: false,
+        look_hint: ThemeLook::Pocket,
+        bg: 0x2c2525,
+        bg_dark: 0x211b1b,
+        bg_darker: 0x181414,
+        bg_light: 0x3d2f2a,
+        fg: 0xe6d9db,
+        fg_dim: 0x72696a,
+        fg_bright: 0xe6d9db,
+        accent: 0xf38d70,
+        brand: 0xfb9a77,
+        selection: 0x403e41,
+        red: 0xfd6883,
+        yellow: 0xf9cc6c,
+        green: 0xadda78,
+        cyan: 0x85dacc,
+        blue: 0xf38d70,
+        magenta: 0xa8a9eb,
+    },
+    // `solitude`: web/themes.js:511-528
+    PaletteDef {
+        id: "solitude",
+        name: "Solitude",
+        is_light: false,
+        look_hint: ThemeLook::Pocket,
+        bg: 0x101315,
+        bg_dark: 0x0c0e10,
+        bg_darker: 0x080a0b,
+        bg_light: 0x101315,
+        fg: 0xcacccc,
+        fg_dim: 0x4b4e55,
+        fg_bright: 0xa5aeb4,
+        accent: 0x798186,
+        brand: 0xc9c2b4,
+        selection: 0x343d41,
+        red: 0x565d60,
+        yellow: 0xd9dbdc,
+        green: 0x9fa5a9,
+        cyan: 0x707070,
+        blue: 0x798186,
+        magenta: 0xaeaeae,
+    },
+    // `tokyo-night`: web/themes.js:537-554
+    PaletteDef {
+        id: "tokyo-night",
+        name: "Tokyo Night",
+        is_light: false,
+        look_hint: ThemeLook::Pocket,
+        bg: 0x1a1b26,
+        bg_dark: 0x13141c,
+        bg_darker: 0x0e0e14,
+        bg_light: 0x24283b,
+        fg: 0xa9b1d6,
+        fg_dim: 0x565f89,
+        fg_bright: 0xc0caf5,
+        accent: 0x7aa2f7,
+        brand: 0xeb927b,
+        selection: 0x292e42,
+        red: 0xf7768e,
+        yellow: 0xe0af68,
+        green: 0x9ece6a,
+        cyan: 0x449dab,
+        blue: 0x7aa2f7,
+        magenta: 0xad8ee6,
+    },
+    // `vantablack`: web/themes.js:562-579
+    PaletteDef {
+        id: "vantablack",
+        name: "Vantablack",
+        is_light: false,
+        look_hint: ThemeLook::Pocket,
+        bg: 0x000000,
+        bg_dark: 0x090909,
+        bg_darker: 0x070707,
+        bg_light: 0x1a1a1a,
+        fg: 0xffffff,
+        fg_dim: 0x505050,
+        fg_bright: 0xffffff,
+        accent: 0x8d8d8d,
+        brand: 0xb9b9b9,
+        selection: 0x1a1a1a,
+        red: 0xa4a4a4,
+        yellow: 0xcecece,
+        green: 0xb6b6b6,
+        cyan: 0xb0b0b0,
+        blue: 0x8d8d8d,
+        magenta: 0x9b9b9b,
+    },
+    // `pocket-neutral-light`: web/themes.js:34-51
+    PaletteDef {
+        id: "pocket-light",
+        name: "Pocket neutral light",
         is_light: true,
         look_hint: ThemeLook::Pocket,
-        bg: 0xf1f5f6,
-        bg_dark: 0xe6eef0,
-        bg_darker: 0xdbe5e8,
+        bg: 0xf5f7fa,
+        bg_dark: 0xeceff4,
+        bg_darker: 0xe4e8ef,
         bg_light: 0xffffff,
-        fg: 0x1b2d36,
-        fg_dim: 0x5a737f,
-        fg_bright: 0x0d1b22,
-        accent: 0x25748a,
-        brand: 0x1d6c7d,
-        selection: 0xcde4eb,
-        red: 0xc4454d,
-        yellow: 0xb88423,
-        green: 0x288462,
-        cyan: 0x1d7c8c,
-        blue: 0x2b6cb0,
-        magenta: 0x6b5b95,
+        fg: 0x1b2029,
+        fg_dim: 0x5b6373,
+        fg_bright: 0x10141c,
+        accent: 0x386ab0,
+        brand: 0xcc5036,
+        selection: 0xdce4f2,
+        red: 0xc84656,
+        yellow: 0x9b6b18,
+        green: 0x357c51,
+        cyan: 0x2b787a,
+        blue: 0x386ab0,
+        magenta: 0x7b54a8,
+    },
+    // `catppuccin-latte`: web/themes.js:84-101
+    PaletteDef {
+        id: "catppuccin-latte",
+        name: "Catppuccin Latte",
+        is_light: true,
+        look_hint: ThemeLook::Pocket,
+        bg: 0xeff1f5,
+        bg_dark: 0xe3e4e8,
+        bg_darker: 0xd7d8dc,
+        bg_light: 0xdce0e8,
+        fg: 0x4c4f69,
+        fg_dim: 0x9ca0b0,
+        fg_bright: 0x4c4f69,
+        accent: 0x1e66f5,
+        brand: 0xd84e2b,
+        selection: 0xccd0da,
+        red: 0xd20f39,
+        yellow: 0xdf8e1d,
+        green: 0x40a02b,
+        cyan: 0x179299,
+        blue: 0x1e66f5,
+        magenta: 0xea76cb,
+    },
+    // `flexoki-light`: web/themes.js:159-176
+    PaletteDef {
+        id: "flexoki-light",
+        name: "Flexoki Light",
+        is_light: true,
+        look_hint: ThemeLook::Pocket,
+        bg: 0xfffcf0,
+        bg_dark: 0xf2efe4,
+        bg_darker: 0xe5e2d8,
+        bg_light: 0xe6e4d9,
+        fg: 0x100f0f,
+        fg_dim: 0x878580,
+        fg_bright: 0x100f0f,
+        accent: 0x205ea6,
+        brand: 0xd0772b,
+        selection: 0xcecdc3,
+        red: 0xd14d41,
+        yellow: 0xd0a215,
+        green: 0x879a39,
+        cyan: 0x3aa99f,
+        blue: 0x205ea6,
+        magenta: 0xce5d97,
+    },
+    // `lupine`: web/themes.js:311-328
+    PaletteDef {
+        id: "lupine",
+        name: "Lupine",
+        is_light: true,
+        look_hint: ThemeLook::Pocket,
+        bg: 0xfafafa,
+        bg_dark: 0xececec,
+        bg_darker: 0xdedede,
+        bg_light: 0xf5f5f5,
+        fg: 0x212121,
+        fg_dim: 0x757575,
+        fg_bright: 0x000000,
+        accent: 0x3264eb,
+        brand: 0x026fde,
+        selection: 0xd0d0d0,
+        red: 0xc900c4,
+        yellow: 0x026fde,
+        green: 0x4a2fd0,
+        cyan: 0x0c67de,
+        blue: 0x3264eb,
+        magenta: 0x8a4ad7,
+    },
+    // `rose-pine`: web/themes.js:486-503
+    PaletteDef {
+        id: "rose-pine-light",
+        name: "Rosé Pine",
+        is_light: true,
+        look_hint: ThemeLook::Pocket,
+        bg: 0xfaf4ed,
+        bg_dark: 0xede7e1,
+        bg_darker: 0xe1dbd5,
+        bg_light: 0xf2e9e1,
+        fg: 0x575279,
+        fg_dim: 0x9893a5,
+        fg_bright: 0x575279,
+        accent: 0x56949f,
+        brand: 0xcf8057,
+        selection: 0xdfdad9,
+        red: 0xb4637a,
+        yellow: 0xea9d34,
+        green: 0x286983,
+        cyan: 0xd7827e,
+        blue: 0x56949f,
+        magenta: 0x907aa9,
+    },
+    // `white`: web/themes.js:587-604
+    PaletteDef {
+        id: "white",
+        name: "White",
+        is_light: true,
+        look_hint: ThemeLook::Pocket,
+        bg: 0xffffff,
+        bg_dark: 0xf5f5f5,
+        bg_darker: 0xe8e8e8,
+        bg_light: 0xc0c0c0,
+        fg: 0x000000,
+        fg_dim: 0xc0c0c0,
+        fg_bright: 0x000000,
+        accent: 0x6e6e6e,
+        brand: 0x4a4a4a,
+        selection: 0xc0c0c0,
+        red: 0x2a2a2a,
+        yellow: 0x4a4a4a,
+        green: 0x3a3a3a,
+        cyan: 0x3e3e3e,
+        blue: 0x1a1a1a,
+        magenta: 0x2e2e2e,
+    },
+    // `lantern`: web/themes/lantern/colors.toml:6-25
+    PaletteDef {
+        id: "lantern",
+        name: "Lantern",
+        is_light: false,
+        look_hint: ThemeLook::Lantern,
+        bg: 0x211e1b,
+        bg_dark: 0x1b1816,
+        bg_darker: 0x171412,
+        bg_light: 0x2a2622,
+        fg: 0xddd3c4,
+        fg_dim: 0x8a8073,
+        fg_bright: 0xebe3d6,
+        accent: 0xd0a463,
+        brand: 0xd69a6a,
+        selection: 0x3a3125,
+        red: 0xd98a7c,
+        yellow: 0xd8b46a,
+        green: 0xa3b58c,
+        cyan: 0x8fb5ad,
+        blue: 0x8fa8c8,
+        magenta: 0xc49ab5,
     },
 ];
 
@@ -653,9 +925,21 @@ pub fn palette_at(index: usize) -> &'static PaletteDef {
     PALETTES.get(index).unwrap_or(&PALETTES[0])
 }
 
-/// Finds a palette index and definition by its stable string identifier.
+/// The web ids of the palettes whose desktop id is its own (`web/themes.js` key, desktop id).
+pub const WEB_PALETTE_IDS: [(&str, &str); 4] = [
+    ("pocket-neutral", "pocket-dark"),
+    ("pocket-neutral-light", "pocket-light"),
+    ("catppuccin", "catppuccin-mocha"),
+    ("rose-pine", "rose-pine-light"),
+];
+
+/// Finds a palette index and definition by its stable string identifier, or by its web id.
 pub fn palette_by_id(id: &str) -> Option<(usize, &'static PaletteDef)> {
-    let needle = id.trim();
+    let trimmed = id.trim();
+    let needle = WEB_PALETTE_IDS
+        .iter()
+        .find(|(web, _)| web.eq_ignore_ascii_case(trimmed))
+        .map_or(trimmed, |(_, desktop)| desktop);
     PALETTES
         .iter()
         .enumerate()
@@ -1663,5 +1947,157 @@ mod server_theme_tests {
         .expect("the protocol type parses the list");
         let converted: Vec<ServerTheme> = wire.iter().filter_map(ServerTheme::from_wire).collect();
         assert_eq!(converted, list());
+    }
+}
+
+#[cfg(test)]
+mod web_palette_tests {
+    use super::*;
+
+    /// The web palettes, written out from pi-pocket `397d627e` (read only): `web/themes.js` for the
+    /// first 24 and `web/themes/lantern/colors.toml` for Lantern. Each value is the CSS token that
+    /// `themeVars` (`web/theme.js:619-648`) makes, in the slot order of [`ROLES`].
+    /// Row: (desktop id, web name, light, values).
+    #[allow(clippy::type_complexity)]
+    const WEB: &[(&str, &str, bool, [u32; 16])] = &[
+            // `pocket-neutral`: web/themes.js:9-26
+            ("pocket-dark", "Pocket neutral", false, [0x14161b, 0x0f1116, 0x0a0b0f, 0x1e222a, 0xdce1ea, 0x8991a1, 0xf6f8fc, 0x7aa6e0, 0xff7a5c, 0x262d3a, 0xed7282, 0xe5b869, 0x78c896, 0x6dc4c0, 0x7aa6e0, 0xb896e8]),
+            // `catppuccin`: web/themes.js:59-76
+            ("catppuccin-mocha", "Catppuccin", false, [0x1e1e2e, 0x161622, 0x101019, 0x313244, 0xcdd6f4, 0x6c7086, 0xcdd6f4, 0x89b4fa, 0xf6b6ab, 0x45475a, 0xf38ba8, 0xf9e2af, 0xa6e3a1, 0x94e2d5, 0x89b4fa, 0xf5c2e7]),
+            // `ethereal`: web/themes.js:109-126
+            ("ethereal", "Ethereal", false, [0x060b1e, 0x040816, 0x030610, 0x131a3a, 0xffcead, 0x6d7db6, 0xffcead, 0x7d82d9, 0xeb8b54, 0x252e56, 0xed5b5a, 0xe9bb4f, 0x92a593, 0xa3bfd1, 0x7d82d9, 0xc89dc1]),
+            // `everforest`: web/themes.js:134-151
+            ("everforest", "Everforest", false, [0x2d353b, 0x21272c, 0x181d20, 0x343f44, 0xd3c6aa, 0x4f585e, 0xd3c6aa, 0x7fbbb3, 0xe09d7f, 0x3d484d, 0xe67e80, 0xdbbc7f, 0xa7c080, 0x83c092, 0x7fbbb3, 0xd699b6]),
+            // `gruvbox`: web/themes.js:184-201
+            ("gruvbox", "Gruvbox", false, [0x282828, 0x1e1e1e, 0x161616, 0x3c3836, 0xd4be98, 0x7c6f64, 0xd4be98, 0x7daea3, 0xe1875c, 0x504945, 0xea6962, 0xd8a657, 0xa9b665, 0x89b482, 0x7daea3, 0xd3869b]),
+            // `hackerman`: web/themes.js:209-226
+            ("hackerman", "Hackerman", false, [0x0b0c16, 0x080910, 0x06060c, 0x151828, 0xddf7ff, 0x6a6e95, 0xddf7ff, 0x82fb9c, 0x50f7a3, 0x1f253a, 0x50f872, 0x50f7d4, 0x4fe88f, 0x7cf8f7, 0x829dd4, 0x86a7df]),
+            // `kanagawa`: web/themes.js:235-252
+            ("kanagawa", "Kanagawa", false, [0x1f1f28, 0x17171e, 0x111116, 0x223249, 0xdcd7ba, 0x727169, 0xdcd7ba, 0xdcd7ba, 0xc17158, 0x363646, 0xc34043, 0xc0a36e, 0x76946a, 0x6a9589, 0x7e9cd8, 0x957fb8]),
+            // `last-horizon`: web/themes.js:260-277
+            ("last-horizon", "Last Horizon", false, [0x0c0b0c, 0x090809, 0x060606, 0x0c0b0c, 0xfafcfb, 0x584e51, 0xe2dddc, 0xb59790, 0x6b5e73, 0x584e51, 0xc38b7b, 0x6b5e73, 0x87a9b0, 0xa5a0b6, 0xb59790, 0xc4d8e2]),
+            // `lumon`: web/themes.js:286-303
+            ("lumon", "Lumon", false, [0x16242d, 0x101b21, 0x0b1216, 0x1b2d40, 0xd6e2ee, 0x4d86b0, 0xf2fcff, 0x8bc9eb, 0x8bc9eb, 0x243d56, 0x4d86b0, 0x6fa4c9, 0x5e95bc, 0xb4e4f6, 0x6fb8e3, 0x8bc9eb]),
+            // `matte-black`: web/themes.js:336-353
+            ("matte-black", "Matte Black", false, [0x121212, 0x0d0d0d, 0x090909, 0x1e1e1e, 0xbebebe, 0x555555, 0xbebebe, 0xe68e0d, 0xc63d3d, 0x2a2a2a, 0xd35f5f, 0xb91c1c, 0xffc107, 0xbebebe, 0xe68e0d, 0xd35f5f]),
+            // `miasma`: web/themes.js:361-378
+            ("miasma", "Miasma", false, [0x222222, 0x191919, 0x121212, 0x2c2c2c, 0xc2c2b0, 0x555555, 0xc2c2b0, 0x78824b, 0x8d6242, 0x383838, 0x685742, 0xb36d43, 0x5f875f, 0xc9a554, 0x78824b, 0xbb7744]),
+            // `nord`: web/themes.js:386-403
+            ("nord", "Nord", false, [0x2e3440, 0x222730, 0x191c23, 0x3b4252, 0xd8dee9, 0x667080, 0xd8dee9, 0x81a1c1, 0xd5967a, 0x434c5e, 0xbf616a, 0xebcb8b, 0xa3be8c, 0x88c0d0, 0x81a1c1, 0xb48ead]),
+            // `osaka-jade`: web/themes.js:411-428
+            ("osaka-jade", "Osaka Jade", false, [0x111c18, 0x0c1512, 0x090f0d, 0x23372b, 0xc1c497, 0x81b8a8, 0xf7e8b2, 0x509475, 0xa2734b, 0x32473b, 0xff5345, 0x459451, 0x549e6a, 0x2dd5b7, 0x509475, 0xd2689c]),
+            // `retro-82`: web/themes.js:436-453
+            ("retro-82", "Retro 82", false, [0x05182e, 0x031222, 0x020c17, 0x0a2540, 0xf6dcac, 0x3f8f8a, 0xf6dcac, 0xfaa968, 0xfaa968, 0x134e5a, 0xf85525, 0xe97b3c, 0x028391, 0x8cbfb8, 0x3f8f8a, 0x3f8f8a]),
+            // `ristretto`: web/themes.js:461-478
+            ("ristretto", "Ristretto", false, [0x2c2525, 0x211b1b, 0x181414, 0x3d2f2a, 0xe6d9db, 0x72696a, 0xe6d9db, 0xf38d70, 0xfb9a77, 0x403e41, 0xfd6883, 0xf9cc6c, 0xadda78, 0x85dacc, 0xf38d70, 0xa8a9eb]),
+            // `solitude`: web/themes.js:511-528
+            ("solitude", "Solitude", false, [0x101315, 0x0c0e10, 0x080a0b, 0x101315, 0xcacccc, 0x4b4e55, 0xa5aeb4, 0x798186, 0xc9c2b4, 0x343d41, 0x565d60, 0xd9dbdc, 0x9fa5a9, 0x707070, 0x798186, 0xaeaeae]),
+            // `tokyo-night`: web/themes.js:537-554
+            ("tokyo-night", "Tokyo Night", false, [0x1a1b26, 0x13141c, 0x0e0e14, 0x24283b, 0xa9b1d6, 0x565f89, 0xc0caf5, 0x7aa2f7, 0xeb927b, 0x292e42, 0xf7768e, 0xe0af68, 0x9ece6a, 0x449dab, 0x7aa2f7, 0xad8ee6]),
+            // `vantablack`: web/themes.js:562-579
+            ("vantablack", "Vantablack", false, [0x000000, 0x090909, 0x070707, 0x1a1a1a, 0xffffff, 0x505050, 0xffffff, 0x8d8d8d, 0xb9b9b9, 0x1a1a1a, 0xa4a4a4, 0xcecece, 0xb6b6b6, 0xb0b0b0, 0x8d8d8d, 0x9b9b9b]),
+            // `pocket-neutral-light`: web/themes.js:34-51
+            ("pocket-light", "Pocket neutral light", true, [0xf5f7fa, 0xeceff4, 0xe4e8ef, 0xffffff, 0x1b2029, 0x5b6373, 0x10141c, 0x386ab0, 0xcc5036, 0xdce4f2, 0xc84656, 0x9b6b18, 0x357c51, 0x2b787a, 0x386ab0, 0x7b54a8]),
+            // `catppuccin-latte`: web/themes.js:84-101
+            ("catppuccin-latte", "Catppuccin Latte", true, [0xeff1f5, 0xe3e4e8, 0xd7d8dc, 0xdce0e8, 0x4c4f69, 0x9ca0b0, 0x4c4f69, 0x1e66f5, 0xd84e2b, 0xccd0da, 0xd20f39, 0xdf8e1d, 0x40a02b, 0x179299, 0x1e66f5, 0xea76cb]),
+            // `flexoki-light`: web/themes.js:159-176
+            ("flexoki-light", "Flexoki Light", true, [0xfffcf0, 0xf2efe4, 0xe5e2d8, 0xe6e4d9, 0x100f0f, 0x878580, 0x100f0f, 0x205ea6, 0xd0772b, 0xcecdc3, 0xd14d41, 0xd0a215, 0x879a39, 0x3aa99f, 0x205ea6, 0xce5d97]),
+            // `lupine`: web/themes.js:311-328
+            ("lupine", "Lupine", true, [0xfafafa, 0xececec, 0xdedede, 0xf5f5f5, 0x212121, 0x757575, 0x000000, 0x3264eb, 0x026fde, 0xd0d0d0, 0xc900c4, 0x026fde, 0x4a2fd0, 0x0c67de, 0x3264eb, 0x8a4ad7]),
+            // `rose-pine`: web/themes.js:486-503
+            ("rose-pine-light", "Rosé Pine", true, [0xfaf4ed, 0xede7e1, 0xe1dbd5, 0xf2e9e1, 0x575279, 0x9893a5, 0x575279, 0x56949f, 0xcf8057, 0xdfdad9, 0xb4637a, 0xea9d34, 0x286983, 0xd7827e, 0x56949f, 0x907aa9]),
+            // `white`: web/themes.js:587-604
+            ("white", "White", true, [0xffffff, 0xf5f5f5, 0xe8e8e8, 0xc0c0c0, 0x000000, 0xc0c0c0, 0x000000, 0x6e6e6e, 0x4a4a4a, 0xc0c0c0, 0x2a2a2a, 0x4a4a4a, 0x3a3a3a, 0x3e3e3e, 0x1a1a1a, 0x2e2e2e]),
+            // `lantern`: web/themes/lantern/colors.toml:6-25
+            ("lantern", "Lantern", false, [0x211e1b, 0x1b1816, 0x171412, 0x2a2622, 0xddd3c4, 0x8a8073, 0xebe3d6, 0xd0a463, 0xd69a6a, 0x3a3125, 0xd98a7c, 0xd8b46a, 0xa3b58c, 0x8fb5ad, 0x8fa8c8, 0xc49ab5]),
+    ];
+
+    const ROLES: [&str; 16] = [
+        "bg", "bg_dark", "bg_darker", "bg_light", "fg", "fg_dim", "fg_bright", "accent", "brand",
+        "selection", "red", "yellow", "green", "cyan", "blue", "magenta",
+    ];
+
+    fn slots(p: &PaletteDef) -> [u32; 16] {
+        [
+            p.bg, p.bg_dark, p.bg_darker, p.bg_light, p.fg, p.fg_dim, p.fg_bright, p.accent,
+            p.brand, p.selection, p.red, p.yellow, p.green, p.cyan, p.blue, p.magenta,
+        ]
+    }
+
+    #[test]
+    fn every_builtin_palette_equals_the_web_palette_value_by_value() {
+        assert_eq!(PALETTES.len(), WEB.len(), "one built-in palette for each web palette");
+        for (pal, (id, name, light, web)) in PALETTES.iter().zip(WEB) {
+            assert_eq!(pal.id, *id, "the web order (dark, then light, then Lantern)");
+            assert_eq!(pal.name, *name, "{id}: name");
+            assert_eq!(pal.is_light, *light, "{id}: mode");
+            for (role, (got, want)) in ROLES.iter().zip(slots(pal).iter().zip(web)) {
+                assert_eq!(got, want, "{id}.{role}: desktop {got:06x}, web {want:06x}");
+            }
+            // Choosing colors keeps the look (web `chooseTheme`, `theme.js:841-852`): only Lantern
+            // names its own look.
+            let look = if *id == "lantern" { ThemeLook::Lantern } else { ThemeLook::Pocket };
+            assert_eq!(pal.look_hint, look, "{id}: look_hint");
+        }
+    }
+
+    #[test]
+    fn gruvbox_is_the_web_gruvbox_with_the_aqua_accent() {
+        let (_, gruvbox) = palette_by_id("gruvbox").unwrap();
+        assert_eq!(gruvbox.accent, 0x7daea3, "web/themes.js:184");
+        assert_eq!(gruvbox.brand, 0xe1875c, "--o-orange, web/themes.js:197");
+        assert_eq!(gruvbox.accent_hue(), AccentHue::Palette);
+        assert_eq!(gruvbox.look_hint, ThemeLook::Pocket);
+    }
+
+    #[test]
+    fn web_palette_ids_find_the_desktop_palette() {
+        for (web, desktop) in WEB_PALETTE_IDS {
+            let (idx, pal) = palette_by_id(web).unwrap_or_else(|| panic!("{web}"));
+            assert_eq!(pal.id, desktop);
+            assert_eq!(palette_by_id(desktop).map(|(i, _)| i), Some(idx));
+        }
+        for (id, ..) in WEB {
+            assert!(palette_by_id(id).is_some(), "{id}");
+        }
+        assert!(palette_by_id("no-such-palette").is_none());
+    }
+
+    #[test]
+    fn builtin_palettes_match_the_server_theme_mapping() {
+        // A built-in palette is the web palette after `themeVars`: the same mapping as a server
+        // palette (`Palette::from_theme_vars`), so the two paths agree token by token.
+        let mut lantern = HashMap::new();
+        for (key, value) in [
+            ("mode", "dark"),
+            ("accent", "#d0a463"),
+            ("selection", "#3a3125"),
+            ("background", "#211e1b"),
+            ("dark_background", "#1b1816"),
+            ("darker_background", "#171412"),
+            ("lighter_background", "#2a2622"),
+            ("foreground", "#ddd3c4"),
+            ("dark_foreground", "#8a8073"),
+            ("light_foreground", "#e2d9cb"),
+            ("bright_foreground", "#ebe3d6"),
+            ("red", "#d98a7c"),
+            ("yellow", "#d8b46a"),
+            ("orange", "#d69a6a"),
+            ("green", "#a3b58c"),
+            ("cyan", "#8fb5ad"),
+            ("blue", "#8fa8c8"),
+            ("magenta", "#c49ab5"),
+        ] {
+            lantern.insert(key.to_string(), value.to_string());
+        }
+        let builtin = Palette::from(palette_by_id("lantern").unwrap().1);
+        let mapped = Palette::from_theme_vars(
+            "lantern",
+            "Lantern",
+            &ThemeVars::from_colors(&lantern),
+            colors_mode_is_light(&lantern),
+            ThemeLook::Lantern,
+        );
+        assert_eq!(mapped, builtin);
     }
 }

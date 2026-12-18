@@ -80,11 +80,11 @@ pub(super) fn render_search_and_filters(s: &DesktopState, t: &PocketTokens, k: &
             el().px(4.0)
                 .py(0.5)
                 .radius(t.r_pill)
-                .fill(t.brand)
+                .fill(t.brand_fill)
                 .child(
                     text(tag_filter_count.to_string())
                         .font(TextStyle::new(9.5, 650.0).mono().lh(11.0))
-                        .color(t.brand_ink),
+                        .color(t.brand_fill_ink),
                 ),
         );
     }

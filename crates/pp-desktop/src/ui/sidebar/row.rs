@@ -596,15 +596,15 @@ pub(super) fn render_session_row(
                 .size(15.0, 15.0)
                 .center()
                 .radius(4.0)
-                .fill(if is_selected { t.brand } else { t.well })
-                .border(1.0, if is_selected { t.brand } else { t.hair_strong })
+                .fill(if is_selected { t.brand_fill } else { t.well })
+                .border(1.0, if is_selected { t.brand_fill } else { t.hair_strong })
                 .cursor(Cursor::Pointer)
                 .hit()
                 .on_press(move |st: &mut DesktopState| {
                     toggle_multi_select(st, sess_id);
                 })
                 .child(if is_selected {
-                    icons::svg(&icons::CHECK, 10.0, t.brand_ink)
+                    icons::svg(&icons::CHECK, 10.0, t.brand_fill_ink)
                 } else {
                     el()
                 }),

@@ -344,22 +344,22 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
         })
         .sum();
 
-    // Top π brand mark button (a rounded square in the theme accent fill, returning Home)
+    // Top π brand mark button (Pocket: a tile in the accent fill; Lantern: the π alone), returning Home
     let brand_btn = el()
         .key("rail-brand-home")
         .size(36.0, 36.0)
         .center()
         .radius(t.r_card)
-        .fill(t.brand_fill)
-        .hover_fill(t.brand_fill_hover)
+        .fill(t.mark_fill)
+        .hover_fill(t.mark_fill_hover)
         .cursor(Cursor::Pointer)
         .on_press(|s: &mut DesktopState| {
             s.run_named_action("home");
         })
         .child(
             text("π")
-                .font(TextStyle::new(22.0, 720.0).lh(24.0))
-                .color(t.brand_fill_ink)
+                .font(TextStyle::new(22.0, t.mark_weight).lh(24.0))
+                .color(t.mark_ink)
                 .a11y_hidden(),
         );
     let brand_btn = rail_button(
@@ -376,14 +376,14 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
     let dest_active = |d: RailDestination| s.app.rail_dest == d && !s.app.sidebar_folded;
 
     let sessions_badge = if needs_you > 0 {
-        Some((needs_you, t.brand_ink, t.brand))
+        Some((needs_you, t.pane, t.warn))
     } else {
         None
     };
 
     let activity_count = working + needs_you;
     let activity_badge = if activity_count > 0 {
-        Some((activity_count, t.ink_on(t.text), t.text))
+        Some((activity_count, t.count_ink, t.count_fill))
     } else {
         None
     };
@@ -466,7 +466,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
                 .map(|cid| s.design_artifacts_for(cid).len())
                 .unwrap_or(0);
             let design_badge = if design_count > 0 && !design_active {
-                Some((design_count, t.brand_ink, t.brand))
+                Some((design_count, t.count_ink, t.count_fill))
             } else {
                 None
             };

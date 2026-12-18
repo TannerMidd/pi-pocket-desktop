@@ -140,10 +140,10 @@ pub(crate) fn checkbox_box(checked: bool, _k: &Kit, t: &PocketTokens) -> El {
         .size(18.0, 18.0)
         .center()
         .radius(4.0)
-        .fill(if checked { t.brand } else { t.well })
-        .border(1.0, if checked { t.brand } else { t.hair_strong })
+        .fill(if checked { t.brand_fill } else { t.well })
+        .border(1.0, if checked { t.brand_fill } else { t.hair_strong })
         .child(if checked {
-            icons::svg(&icons::CHECK, 11.5, t.brand_ink)
+            icons::svg(&icons::CHECK, 11.5, t.brand_fill_ink)
         } else {
             el()
         })
@@ -167,11 +167,11 @@ pub(crate) fn primary_button(
         .px(12.0)
         .py(6.0)
         .radius(t.r_control)
-        .fill(t.brand)
+        .fill(t.brand_fill)
         .cursor(Cursor::Pointer)
         .hit()
         .on_press(on_press)
-        .child(text(label).font(k.ty.small_medium).color(t.brand_ink))
+        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink))
 }
 
 pub(crate) fn secondary_icon_button(

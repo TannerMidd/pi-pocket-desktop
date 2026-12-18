@@ -96,11 +96,11 @@ pub(super) fn primary_button(
         .py(6.0)
         .items_center()
         .radius(t.r_control)
-        .fill(t.brand)
+        .fill(t.brand_fill)
         .cursor(Cursor::Pointer)
         .hit()
         .on_press(on_press)
-        .child(text(label).font(k.ty.small_medium).color(t.brand_ink))
+        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink))
 }
 
 pub(super) fn primary_icon_button(
@@ -119,12 +119,12 @@ pub(super) fn primary_icon_button(
         .gap(6.0)
         .items_center()
         .radius(t.r_control)
-        .fill(t.brand)
+        .fill(t.brand_fill)
         .cursor(Cursor::Pointer)
         .hit()
         .on_press(on_press)
-        .child(icons::svg(icon, icon_size, t.brand_ink))
-        .child(text(label).font(k.ty.small_medium).color(t.brand_ink))
+        .child(icons::svg(icon, icon_size, t.brand_fill_ink))
+        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink))
 }
 
 pub(super) fn secondary_button(

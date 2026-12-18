@@ -464,8 +464,8 @@ fn artifact_open_bar(
                 .gap(5.0)
                 .items_center()
                 .radius(t.r_control)
-                .fill(t.brand)
-                .hover_fill(t.brand.alpha(0.88))
+                .fill(t.brand_fill)
+                .hover_fill(t.brand_fill_hover)
                 .cursor(Cursor::Pointer)
                 .hit()
                 .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
@@ -474,11 +474,11 @@ fn artifact_open_bar(
                             .push_notice("error", format!("Failed to open browser: {err:?}"));
                     }
                 })
-                .child(icons::svg(&icons::EXTERNAL, 12.5, t.brand_ink))
+                .child(icons::svg(&icons::EXTERNAL, 12.5, t.brand_fill_ink))
                 .child(
                     text("Open in browser")
                         .font(k.ty.small_medium)
-                        .color(t.brand_ink),
+                        .color(t.brand_fill_ink),
                 ),
         )
 }

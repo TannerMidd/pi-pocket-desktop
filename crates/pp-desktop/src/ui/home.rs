@@ -608,19 +608,19 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             .gap(8.0)
             .items_center()
             .radius(t.r_control)
-            .fill(t.brand)
-            .border(1.0, t.brand)
-            .hover_fill(t.brand.alpha(0.90))
+            .fill(t.brand_fill)
+            .border(1.0, t.brand_fill)
+            .hover_fill(t.brand_fill_hover)
             .cursor(Cursor::Pointer)
             .help("Sign in to an AI provider to unlock models")
             .on_press(|s: &mut DesktopState| {
                 s.run_named_action("providers");
             })
-            .child(icons::svg(&icons::KEY, 15.0, t.brand_ink))
+            .child(icons::svg(&icons::KEY, 15.0, t.brand_fill_ink))
             .child(
                 text("Sign in to a provider")
                     .font(TextStyle::new(13.5, 620.0).lh(18.0).tracking(-0.08))
-                    .color(t.brand_ink),
+                    .color(t.brand_fill_ink),
             )
     });
 
@@ -628,14 +628,14 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         let is_primary = !needs_provider;
         let (bg, border, hover_bg, hover_bdr, ink, folder_ink, key_ink, icon_ink) = if is_primary {
             (
-                t.brand,
-                t.brand,
-                t.brand.alpha(0.90),
-                t.brand,
-                t.brand_ink,
-                t.brand_ink.alpha(0.75),
-                t.brand_ink.alpha(0.68),
-                t.brand_ink,
+                t.brand_fill,
+                t.brand_fill,
+                t.brand_fill_hover,
+                t.brand_fill,
+                t.brand_fill_ink,
+                t.brand_fill_ink.alpha(0.75),
+                t.brand_fill_ink.alpha(0.68),
+                t.brand_fill_ink,
             )
         } else {
             (
@@ -1160,7 +1160,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         ("cyan", pal.cyan),
         ("blue", pal.blue),
         ("magenta", pal.magenta),
-        ("brand", pal.brand),
+        ("accent", pal.accent),
         ("fg", pal.fg),
     ];
 

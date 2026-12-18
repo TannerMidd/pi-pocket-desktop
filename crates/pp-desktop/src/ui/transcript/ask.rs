@@ -195,27 +195,27 @@ pub(super) fn render_ask_card(
             .py(6.0)
             .radius(t.r_control)
             .fill(if ready {
-                t.brand
+                t.brand_fill
             } else {
                 t.card_raised.alpha(0.55)
             })
-            .border(1.0, if ready { t.brand } else { t.hair })
+            .border(1.0, if ready { t.brand_fill } else { t.hair })
             .child(text(submit_label).font(k.ty.ui_medium).color(if ready {
-                t.brand_ink
+                t.brand_fill_ink
             } else {
                 t.faint
             }));
 
         if ready {
             let brand_hover = if t.is_light {
-                mix(t.brand, t.text, 0.12)
+                mix(t.brand_fill, t.text, 0.12)
             } else {
-                mix(t.brand, t.text, 0.10)
+                mix(t.brand_fill, t.text, 0.10)
             };
             let brand_press = if t.is_light {
-                mix(t.brand, t.text, 0.22)
+                mix(t.brand_fill, t.text, 0.22)
             } else {
-                mix(t.brand, t.desk, 0.14)
+                mix(t.brand_fill, t.desk, 0.14)
             };
             submit_btn = submit_btn
                 .hover_fill(brand_hover)
@@ -332,13 +332,13 @@ fn render_ask_field(
                     .size(16.0, 16.0)
                     .center()
                     .radius(4.0)
-                    .fill(if is_selected { t.brand } else { t.card })
+                    .fill(if is_selected { t.brand_fill } else { t.card })
                     .border(
                         1.2,
-                        if is_selected { t.brand } else { t.hair_strong },
+                        if is_selected { t.brand_fill } else { t.hair_strong },
                     )
                     .child(if is_selected {
-                        icons::svg(&icons::CHECK, 11.0, t.brand_ink)
+                        icons::svg(&icons::CHECK, 11.0, t.brand_fill_ink)
                     } else {
                         el()
                     })

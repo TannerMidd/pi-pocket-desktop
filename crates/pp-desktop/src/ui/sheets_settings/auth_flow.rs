@@ -60,7 +60,7 @@ fn link_btn(
     on_press: impl Fn(&mut DesktopState, &mut Tx) + 'static,
 ) -> El {
     let (fill, hover, fg, border) = if primary {
-        (t.brand, t.brand.alpha(0.88), t.brand_ink, t.brand)
+        (t.brand_fill, t.brand_fill_hover, t.brand_fill_ink, t.brand_fill)
     } else {
         (t.card, k.c.hover, t.text, t.hair_strong)
     };

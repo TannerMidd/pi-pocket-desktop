@@ -190,8 +190,8 @@ pub(crate) fn render_inline_artifact_card(
             .gap(5.0)
             .items_center()
             .radius(t.r_control)
-            .fill(t.brand)
-            .hover_fill(t.brand.alpha(0.88))
+            .fill(t.brand_fill)
+            .hover_fill(t.brand_fill_hover)
             .cursor(Cursor::Pointer)
             .hit()
             .on_press(move |st: &mut DesktopState| {
@@ -205,8 +205,8 @@ pub(crate) fn render_inline_artifact_card(
                     total_versions,
                 );
             })
-            .child(icons::svg(&icons::EYE, 13.0, t.brand_ink))
-            .child(text("Open").font(k.ty.small_medium).color(t.brand_ink));
+            .child(icons::svg(&icons::EYE, 13.0, t.brand_fill_ink))
+            .child(text("Open").font(k.ty.small_medium).color(t.brand_fill_ink));
 
         let browser_url = artifact_browser_url(&s.app.server_url, conv_id, &art.id, art.version);
         let browser_btn = row()

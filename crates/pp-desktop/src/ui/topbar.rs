@@ -1268,9 +1268,9 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         if chat_unread {
             Badge {
                 text: online_count.to_string(),
-                fg: t.brand_ink,
-                bg: t.brand,
-                border: t.brand.alpha(0.6),
+                fg: t.brand_fill_ink,
+                bg: t.brand_fill,
+                border: t.brand_fill.alpha(0.6),
             }
         } else {
             Badge {

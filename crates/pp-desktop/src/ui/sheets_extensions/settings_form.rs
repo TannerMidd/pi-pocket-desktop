@@ -289,13 +289,13 @@ fn render_setting_field(
                 .items_center()
                 .justify_start()
                 .radius(t.r_pill)
-                .fill(if effective_bool { t.brand } else { t.card })
-                .border(1.0, if effective_bool { t.brand } else { t.hair_strong })
+                .fill(if effective_bool { t.brand_fill } else { t.card })
+                .border(1.0, if effective_bool { t.brand_fill } else { t.hair_strong })
                 .child(if effective_bool { el().grow(1.0) } else { el() })
                 .child(
                     el().size(12.0, 12.0)
                         .radius(t.r_pill)
-                        .fill(if effective_bool { t.brand_ink } else { t.muted }),
+                        .fill(if effective_bool { t.brand_fill_ink } else { t.muted }),
                 );
 
             let toggle_pill = row()

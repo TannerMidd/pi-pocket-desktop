@@ -214,9 +214,9 @@ fn render_module_inspector(
             .gap(7.0)
             .items_center()
             .radius(t.r_control)
-            .fill(if is_on { t.card } else { t.brand })
-            .border(1.0, if is_on { t.hair_strong } else { t.brand })
-            .hover_fill(if is_on { k.c.hover } else { t.brand })
+            .fill(if is_on { t.card } else { t.brand_fill })
+            .border(1.0, if is_on { t.hair_strong } else { t.brand_fill })
+            .hover_fill(if is_on { k.c.hover } else { t.brand_fill_hover })
             .cursor(Cursor::Pointer)
             .hit()
             .on_press(move |st: &mut DesktopState| {
@@ -234,12 +234,12 @@ fn render_module_inspector(
             .child(if is_on {
                 el().size(7.0, 7.0).radius(t.r_pill).fill(t.ok)
             } else {
-                icons::svg(&icons::CHECK, 12.5, t.brand_ink)
+                icons::svg(&icons::CHECK, 12.5, t.brand_fill_ink)
             })
             .child(
                 text(label)
                     .font(k.ty.small_medium)
-                    .color(if is_on { t.text } else { t.brand_ink }),
+                    .color(if is_on { t.text } else { t.brand_fill_ink }),
             )
     };
 
@@ -277,7 +277,7 @@ fn render_module_inspector(
             .gap(6.0)
             .items_center()
             .radius(t.r_control)
-            .fill(t.brand)
+            .fill(t.brand_fill)
             .cursor(Cursor::Pointer)
             .hit()
             .role("button")
@@ -288,11 +288,11 @@ fn render_module_inspector(
             .on_press(|st: &mut DesktopState| {
                 crate::ext_ui::open_in_web_app(st);
             })
-            .child(icons::svg(&icons::EXTERNAL, 13.0, t.brand_ink))
+            .child(icons::svg(&icons::EXTERNAL, 13.0, t.brand_fill_ink))
             .child(
                 text(crate::ext_ui::OPEN_IN_WEB_LABEL)
                     .font(k.ty.small_medium)
-                    .color(t.brand_ink),
+                    .color(t.brand_fill_ink),
             );
 
         body = body.child(
