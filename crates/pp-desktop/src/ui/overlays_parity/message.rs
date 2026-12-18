@@ -1312,8 +1312,10 @@ mod tests {
         assert!(has_key(&rt, "msg-act-copy"));
     }
 
-    #[test]
-    fn b107b_p077_subagent_scoped_released_worktree_and_entry_kind_rules() {
+    /// Part 1 of `b107b_p077_subagent_scoped_released_worktree_and_entry_kind_rules`, in its own
+    /// frame so that its `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b107b_part_1() {
         // 1. Subagent room hides fork and resend.
         let mut sub_room = make_room(vec![
             user_entry(1, "Task"),
@@ -1326,7 +1328,12 @@ mod tests {
         assert!(!has_key(&rt, "msg-act-fork"));
         assert!(!has_key(&rt, "msg-act-resend-same"));
         assert!(!has_key(&rt, "msg-act-edit"));
+    }
 
+    /// Part 2 of `b107b_p077_subagent_scoped_released_worktree_and_entry_kind_rules`, in its own
+    /// frame so that its `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b107b_part_2() {
         // 2. Scoped user (invited to one session) hides fork and resend.
         let room = make_room(vec![
             user_entry(1, "Task"),
@@ -1337,7 +1344,12 @@ mod tests {
         let rt = run_ui(st);
         assert!(!has_key(&rt, "msg-act-fork"));
         assert!(!has_key(&rt, "msg-act-resend-same"));
+    }
 
+    /// Part 3 of `b107b_p077_subagent_scoped_released_worktree_and_entry_kind_rules`, in its own
+    /// frame so that its `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b107b_part_3() {
         // 3. Released worktree hides fork and resend and shows notice without overflow.
         let room = make_room(vec![
             user_entry(1, "Task"),
@@ -1361,15 +1373,13 @@ mod tests {
         assert!(!has_key(&rt, "msg-act-resend-same"));
         assert!(!has_key(&rt, "msg-sheet-wt-toggle"));
         assert!(has_key(&rt, "msg-sheet-wt-released"));
+    }
 
+    /// Part 4 of `b107b_p077_subagent_scoped_released_worktree_and_entry_kind_rules`, in its own
+    /// frame so that its `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b107b_part_4(room: RoomState) {
         // 4. User entry hides Fork from here, keeps Edit & Send again.
-        let room = make_room(vec![
-            user_entry(1, "Task"),
-            assistant_entry(2, "Calling tool", Some("toolUse")),
-            tool_entry(3),
-            assistant_entry(4, "Done", Some("stop")),
-            presented_user_entry(5, "Module event", false),
-        ]);
         let (mut st, _rx) = make_state(room.clone(), "owner", None, None);
         st.open_overlay(Overlay::MessageActions { entry_id: 1 });
         let rt = run_ui(st);
@@ -1377,7 +1387,12 @@ mod tests {
         assert!(has_key(&rt, "msg-act-edit"));
         assert!(has_key(&rt, "msg-act-resend-same"));
         assert!(has_key(&rt, "msg-act-resend-model"));
+    }
 
+    /// Part 5 of `b107b_p077_subagent_scoped_released_worktree_and_entry_kind_rules`, in its own
+    /// frame so that its `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b107b_part_5(room: RoomState) {
         // 5. ToolResult entry hides Fork and Resend.
         let (mut st, _rx) = make_state(room.clone(), "owner", None, None);
         st.open_overlay(Overlay::MessageActions { entry_id: 3 });
@@ -1386,14 +1401,24 @@ mod tests {
         assert!(!has_key(&rt, "msg-act-edit"));
         assert!(!has_key(&rt, "msg-act-resend-same"));
         assert!(!has_key(&rt, "msg-act-resend-model"));
+    }
 
+    /// Part 6 of `b107b_p077_subagent_scoped_released_worktree_and_entry_kind_rules`, in its own
+    /// frame so that its `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b107b_part_6(room: RoomState) {
         // 6. Unfinished toolUse assistant reply hides Fork from here, keeps Resend.
         let (mut st, _rx) = make_state(room.clone(), "owner", None, None);
         st.open_overlay(Overlay::MessageActions { entry_id: 2 });
         let rt = run_ui(st);
         assert!(!has_key(&rt, "msg-act-fork"));
         assert!(has_key(&rt, "msg-act-resend-same"));
+    }
 
+    /// Part 7 of `b107b_p077_subagent_scoped_released_worktree_and_entry_kind_rules`, in its own
+    /// frame so that its `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b107b_part_7(room: RoomState) {
         // 7. Non-prefixed module-presented user entry hides Fork and Resend.
         let (mut st, _rx) = make_state(room, "owner", None, None);
         st.open_overlay(Overlay::MessageActions { entry_id: 5 });
@@ -1402,7 +1427,12 @@ mod tests {
         assert!(!has_key(&rt, "msg-act-edit"));
         assert!(!has_key(&rt, "msg-act-resend-same"));
         assert!(!has_key(&rt, "msg-act-resend-model"));
+    }
 
+    /// Part 8 of `b107b_p077_subagent_scoped_released_worktree_and_entry_kind_rules`, in its own
+    /// frame so that its `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b107b_part_8() {
         // 8. PiP room hides Fork and Resend.
         let mut pip_room = make_room(vec![
             user_entry(1, "Hey PiP"),
@@ -1416,6 +1446,25 @@ mod tests {
         assert!(!has_key(&rt, "msg-act-edit"));
         assert!(!has_key(&rt, "msg-act-resend-same"));
         assert!(!has_key(&rt, "msg-act-resend-model"));
+    }
+
+    #[test]
+    fn b107b_p077_subagent_scoped_released_worktree_and_entry_kind_rules() {
+        b107b_part_1();
+        b107b_part_2();
+        b107b_part_3();
+        let room = make_room(vec![
+            user_entry(1, "Task"),
+            assistant_entry(2, "Calling tool", Some("toolUse")),
+            tool_entry(3),
+            assistant_entry(4, "Done", Some("stop")),
+            presented_user_entry(5, "Module event", false),
+        ]);
+        b107b_part_4(room.clone());
+        b107b_part_5(room.clone());
+        b107b_part_6(room.clone());
+        b107b_part_7(room);
+        b107b_part_8();
     }
 
     #[test]
