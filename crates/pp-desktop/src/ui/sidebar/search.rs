@@ -1,5 +1,5 @@
 use pp_protocol::types::ConversationId;
-use rune::{Color, Cursor, El, Key, KeyEvent, Span, TextStyle, Tx, el, rich, row, text};
+use rune::{Color, El, Key, KeyEvent, Span, TextStyle, Tx, el, rich, row, text};
 use rune_kit::{Kit, TextInput};
 
 use crate::app_state::{DesktopState, Overlay};
@@ -378,48 +378,64 @@ pub(super) fn render_search_and_filters(
 
         for (idx, tag) in s.app.tag_filter.iter().enumerate() {
             let tag_rm = tag.clone();
-            pills = pills.child(
-                row()
-                    .key(format!("sb-tag-flt-{idx}-{tag}"))
-                    .px(7.0)
-                    .py(2.0)
-                    .gap(4.0)
-                    .items_center()
-                    .radius(t.r_pill)
-                    .fill(t.brand_soft)
-                    .border(1.0, t.brand.alpha(0.45))
-                    .hover_fill(t.brand.alpha(0.22))
-                    .fluid()
-                    .cursor(Cursor::Pointer)
-                    .hit()
-                    .on_press(move |st: &mut DesktopState| {
-                        st.app
-                            .tag_filter
-                            .retain(|x| !x.eq_ignore_ascii_case(&tag_rm));
-                        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
-                        st.save_prefs();
-                    })
-                    .child(text(format!("#{tag}")).font(k.ty.small_medium).color(t.brand).truncate())
-                    .child(icons::svg(&icons::CLOSE, 10.0, t.brand)),
-            );
+            let tag_visual = row()
+                .key(format!("sb-tag-flt-{idx}-{tag}"))
+                .min_w(24.0)
+                .min_h(24.0)
+                .px(7.0)
+                .py(2.0)
+                .gap(4.0)
+                .items_center()
+                .radius(t.r_pill)
+                .fill(t.brand_soft)
+                .border(1.0, t.brand.alpha(0.45))
+                .hover_fill(t.brand.alpha(0.22))
+                .shrink()
+                .child(
+                    text(format!("#{tag}"))
+                        .font(k.ty.small_medium)
+                        .color(t.brand)
+                        .truncate()
+                        .fluid(),
+                )
+                .child(icons::svg(&icons::CLOSE, 10.0, t.brand).a11y_hidden());
+            pills = pills.child(sheet_button(
+                tag_visual,
+                format!("#{tag}, remove filter"),
+                false,
+                k,
+                move |st: &mut DesktopState| {
+                    st.app
+                        .tag_filter
+                        .retain(|x| !x.eq_ignore_ascii_case(&tag_rm));
+                    st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+                    st.save_prefs();
+                },
+            ));
         }
 
         if s.app.tag_filter.len() > 1 {
-            pills = pills.child(
-                el().key("sb-tag-flt-clear")
-                    .px(5.0)
-                    .py(2.0)
-                    .radius(t.r_row)
-                    .hover_fill(t.card)
-                    .cursor(Cursor::Pointer)
-                    .hit()
-                    .on_press(|st: &mut DesktopState| {
-                        st.app.tag_filter.clear();
-                        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
-                        st.save_prefs();
-                    })
-                    .child(text("Clear").font(k.ty.small).color(t.muted)),
-            );
+            let clear_visual = row()
+                .key("sb-tag-flt-clear")
+                .min_w(24.0)
+                .min_h(24.0)
+                .px(6.0)
+                .py(2.0)
+                .center()
+                .radius(t.r_row)
+                .hover_fill(t.card)
+                .child(text("Clear").font(k.ty.small).color(t.muted));
+            pills = pills.child(sheet_button(
+                clear_visual,
+                "Clear tag filters",
+                false,
+                k,
+                |st: &mut DesktopState| {
+                    st.app.tag_filter.clear();
+                    st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+                    st.save_prefs();
+                },
+            ));
         }
         Some(pills)
     } else {
@@ -816,5 +832,169 @@ mod tests {
             st.app.sidebar_search = word;
         });
         assert_no_horizontal_overflow(&rt, "sidebar-grouped-list", "p001-title-highlight");
+    }
+
+    fn a11y20_color_close(a: rune::Color, b: rune::Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn a11y20_has_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: rune::Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    color,
+                    ..
+                } if *width > 0.0 && a11y20_color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn a11y20_tab_until_key(
+        rt: &mut Runtime<DesktopState>,
+        target_key: &str,
+        clock: &mut f64,
+    ) -> bool {
+        for _ in 0..80 {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+            if rt.presented_focus_key() == Some(target_key) {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline(never)]
+    fn check_tag_pill_return_removes_one() -> Vec<String> {
+        let mut failures = Vec::new();
+        let mut rt = run_demo(|st| {
+            st.app.tag_filter = vec!["polish".to_string(), "urgent".to_string()];
+        });
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&rt.state)
+            .c
+            .border_focus;
+        let mut clock = 1.0;
+
+        assert_no_horizontal_overflow(&rt, "sidebar-active-tag-filters", "X-299 active tag pills");
+
+        let expected = [
+            ("sb-tag-flt-0-polish", "#polish, remove filter"),
+            ("sb-tag-flt-1-urgent", "#urgent, remove filter"),
+            ("sb-tag-flt-clear", "Clear tag filters"),
+        ];
+        for (key, want_name) in expected {
+            let Some(el) = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            else {
+                failures.push(format!("X-299: missing element `{key}`"));
+                continue;
+            };
+            if el.role != "button" {
+                failures.push(format!("X-299: `{key}` role must be `button`, got {:?}", el.role));
+            }
+            if !el.focusable {
+                failures.push(format!("X-299: `{key}` must be focusable (Tab stop)"));
+            }
+            let got_name = el.accessible_name.or(el.label).unwrap_or_default();
+            if got_name != want_name {
+                failures.push(format!(
+                    "X-299: `{key}` name must be {want_name:?}, got {got_name:?}"
+                ));
+            }
+            if el.rect[2] < 24.0 || el.rect[3] < 24.0 {
+                failures.push(format!(
+                    "X-299: `{key}` rect {:.1}x{:.1} is smaller than 24x24 pt",
+                    el.rect[2], el.rect[3]
+                ));
+            }
+        }
+
+        for issue in rt.a11y_audit() {
+            if issue
+                .key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("sb-tag-flt-") || k == "sidebar-active-tag-filters")
+            {
+                failures.push(format!(
+                    "X-299: a11y audit issue on {:?} ({:?}): {}",
+                    issue.key, issue.rule, issue.detail
+                ));
+            }
+        }
+
+        if !a11y20_tab_until_key(&mut rt, "sb-tag-flt-0-polish", &mut clock) {
+            failures.push("X-299: Tab did not reach `sb-tag-flt-0-polish`".into());
+        } else {
+            if !a11y20_has_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("X-299: focused `sb-tag-flt-0-polish` must paint kit focus ring".into());
+            }
+            send_key(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+            if rt.state.app.tag_filter != vec!["urgent".to_string()] {
+                failures.push(format!(
+                    "X-299: Return on `sb-tag-flt-0-polish` must remove `polish`, got {:?}",
+                    rt.state.app.tag_filter
+                ));
+            }
+        }
+
+        failures
+    }
+
+    #[inline(never)]
+    fn check_tag_clear_space_clears_all() -> Vec<String> {
+        let mut failures = Vec::new();
+        let mut rt = run_demo(|st| {
+            st.app.tag_filter = vec!["polish".to_string(), "urgent".to_string()];
+        });
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&rt.state)
+            .c
+            .border_focus;
+        let mut clock = 1.0;
+
+        if !a11y20_tab_until_key(&mut rt, "sb-tag-flt-clear", &mut clock) {
+            failures.push("X-299: Tab did not reach `sb-tag-flt-clear`".into());
+        } else {
+            if !a11y20_has_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("X-299: focused `sb-tag-flt-clear` must paint kit focus ring".into());
+            }
+            send_key(&mut rt, Key::Text(" ".into()), Mods::NONE, &mut clock);
+            if !rt.state.app.tag_filter.is_empty() {
+                failures.push(format!(
+                    "X-299: Space on `sb-tag-flt-clear` must clear all tags, got {:?}",
+                    rt.state.app.tag_filter
+                ));
+            }
+        }
+
+        failures
+    }
+
+    #[test]
+    fn a11y20_x299_tag_filter_pills_named_and_tab_stops() {
+        let mut failures = Vec::new();
+        failures.extend(check_tag_pill_return_removes_one());
+        failures.extend(check_tag_clear_space_clears_all());
+        assert!(
+            failures.is_empty(),
+            "A11Y-20 X-299 tag filter pill failures ({}):\n- {}",
+            failures.len(),
+            failures.join("\n- ")
+        );
     }
 }
