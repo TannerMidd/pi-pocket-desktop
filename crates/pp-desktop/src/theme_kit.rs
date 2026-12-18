@@ -137,9 +137,10 @@ pub struct PocketTokens {
     pub muted: Color,
     pub faint: Color,
 
-    // Brand & interactive. `brand` is the web theme accent (`--accent`; the Pocket look sets
-    // `--brand: var(--accent)`): text, glyphs, and marks. `brand_fill` is `--accent-fill`, the
-    // accent under text (the π tile, `+ New`), with `brand_fill_ink` (`--accent-ink`) on it.
+    // Brand & interactive. In the Pocket look `--brand: var(--accent)` (`web.accent`), while in
+    // the Lantern look `--brand: var(--o-orange)` (`spec.brand`, `style.css:220`). `brand_fill`
+    // is `--accent-fill`, the accent under text (the π tile, `+ New`, rune-kit primary widgets),
+    // with `brand_fill_ink` (`--accent-ink`) on it.
     pub brand: Color,
     pub brand_soft: Color,
     pub brand_ink: Color,
@@ -722,10 +723,16 @@ pub fn build_kit(spec: &PocketPaletteSpec, font_size: f32) -> Kit {
 
     // Brand, accent & status colors: enforce crisp WCAG AA legibility against `pane`
     // (especially on Light Mode so green/amber/red/brand are never neon pastel on white!).
-    let brand = if is_light {
-        ensure_contrast(web.accent, pane, 4.6, true)
+    // Web Lantern sets `--brand: var(--o-orange)` (`style.css:220`); Pocket sets `--brand: var(--accent)`.
+    let brand_src = if is_lantern {
+        color_u32(spec.brand)
     } else {
-        ensure_contrast(web.accent, pane, 4.5, false)
+        web.accent
+    };
+    let brand = if is_light {
+        ensure_contrast(brand_src, pane, 4.6, true)
+    } else {
+        ensure_contrast(brand_src, pane, 4.5, false)
     };
     let brand_fill = web.fill;
     let brand_fill_hover = web.fill_hover;
@@ -744,7 +751,6 @@ pub fn build_kit(spec: &PocketPaletteSpec, font_size: f32) -> Kit {
     let spark = ensure_contrast(magenta, pane, if is_light { 4.6 } else { 4.5 }, is_light);
 
     let link = ensure_contrast(accent, pane, if is_light { 4.6 } else { 4.5 }, is_light);
-    let accent_fill = if is_light { link } else { accent };
     let brand_soft = blend(brand.alpha(if is_light { 0.13 } else { 0.14 }));
     let brand_ink = if is_light {
         contrasting_ink(brand, text, Color::WHITE)
@@ -825,7 +831,7 @@ pub fn build_kit(spec: &PocketPaletteSpec, font_size: f32) -> Kit {
         r_pill,
     };
 
-    let seed = PaletteSeed { bg, fg: body, accent: accent_fill };
+    let seed = PaletteSeed { bg, fg: body, accent: brand_fill };
     let mut k = Kit::from_palette_focus(seed, PaletteFocus::Custom(focus_ring));
     k.dark = !is_light;
     k.glyph = rune_theme_opencode::GLYPHS;
@@ -852,9 +858,9 @@ pub fn build_kit(spec: &PocketPaletteSpec, font_size: f32) -> Kit {
     k.c.layer_03 = layer_03;
     k.c.layer_04 = layer_04;
     k.c.bg_button_neutral = card_raised;
-    k.c.bg_accent = accent_fill;
-    k.c.submit_fg = brand_ink;
-    k.c.submit_icon = brand_ink;
+    k.c.bg_accent = brand_fill;
+    k.c.submit_fg = brand_fill_ink;
+    k.c.submit_icon = brand_fill_ink;
 
     k.c.text_base = body;
     k.c.text_strong = text;
@@ -1318,12 +1324,13 @@ mod tests {
                 let at = format!("{} in the {} look", pal.id, look.label());
 
                 let hue = if spec.is_lantern {
-                    // Web base `style.css`: `--accent: var(--o-accent)`, `--accent-fill` from it.
-                    // The desktop keeps its AA floor where the raw accent is too faint on the pane.
-                    let raw = color_u32(pal.accent);
-                    if contrast_ratio(raw, t.pane) >= 4.6 {
-                        assert_eq!(t.brand, raw, "{at}: --accent");
+                    // Web base `style.css`: `--brand: var(--o-orange)` (line 220, X-124), while
+                    // `--accent` / `--accent-fill` / `--accent-ink` come from `--o-accent`.
+                    let raw_brand = color_u32(pal.brand);
+                    if contrast_ratio(raw_brand, t.pane) >= 4.6 {
+                        assert_eq!(t.brand, raw_brand, "{at}: --brand (--o-orange)");
                     }
+                    let raw = color_u32(pal.accent);
                     if !pal.is_light {
                         assert_eq!(t.brand_fill, raw, "{at}: --accent-fill");
                         if contrast_ratio(raw, color_u32(pal.bg)) >= 4.5 {
@@ -1370,10 +1377,21 @@ mod tests {
                     if grey || (lantern_light && role == "brand_fill") {
                         continue;
                     }
-                    let gap = hue_gap(hue_deg(c), want);
+                    // In Lantern look, `brand` is `--o-orange` (`pal.brand`, X-124), while
+                    // `brand_fill` keeps the theme accent hue (`pal.accent`).
+                    let target_hue = if spec.is_lantern && role == "brand" {
+                        let [_, ba, bb, _] = color_u32(pal.brand).to_oklab();
+                        if ba.hypot(bb) < 0.03 {
+                            continue;
+                        }
+                        hue_deg(color_u32(pal.brand))
+                    } else {
+                        want
+                    };
+                    let gap = hue_gap(hue_deg(c), target_hue);
                     assert!(
                         gap < 8.0,
-                        "{at}: {role} hue is {gap:.1} deg from the accent"
+                        "{at}: {role} hue is {gap:.1} deg from expected hue"
                     );
                 }
                 let brand_gap = hue_gap(hue_deg(color_u32(pal.brand)), want);
@@ -1528,10 +1546,12 @@ mod tests {
                 .find(|m| m.path.starts_with(&place.path) && m.rect[2] < 3.0 && m.rect[3] > 10.0)
                 .expect("rail mark");
             assert_eq!(mark.fill, t.brand, "{theme}: rail mark");
-            assert_ne!(
-                mark.fill, orange,
-                "{theme}: rail mark is not the brand orange"
-            );
+            if look == ThemeLook::Pocket {
+                assert_ne!(
+                    mark.fill, orange,
+                    "{theme}: rail mark is not the brand orange"
+                );
+            }
 
             // The assistant's π beside a reply.
             let pi = els
@@ -1621,7 +1641,7 @@ mod tests {
         }
         let lantern = *build_kit(&palette_spec_from_def(pal, ThemeLook::Lantern), 14.0)
             .ext::<PocketTokens>();
-        assert_eq!(lantern.brand, color_u32(0x7daea3), "Lantern: the raw --o-accent");
+        assert_eq!(lantern.brand, color_u32(pal.brand), "Lantern: --brand is --o-orange (X-124)");
         assert_eq!(lantern.brand_fill, color_u32(0x7daea3));
         assert_eq!(lantern.brand_fill_ink, color_u32(0x282828), "Lantern: --accent-ink is --bg");
     }
@@ -1743,5 +1763,149 @@ mod tests {
             .expect("switch knob");
         assert_eq!(knob.fill, t.brand_fill_ink);
         assert!(contrast_ratio(track.fill, knob.fill) >= 4.5);
+    }
+
+    #[test]
+    fn t56_x124_lantern_brand_is_o_orange_and_pocket_tokens_unchanged() {
+        // Snapshot Pocket-look tokens for 3 palettes against exact pre-change values (unchanged).
+        let pocket_snapshots: &[(&str, [Color; 10])] = &[
+            (
+                "pocket-dark",
+                [
+                    Color { r: 0.00303527, g: 0.0033465356, b: 0.0047769533, a: 1.0 }, // desk
+                    Color { r: 0.00699541, g: 0.008023192, b: 0.010960094, a: 1.0 },   // pane
+                    Color { r: 0.92158204, g: 0.9386859, b: 0.9734455, a: 1.0 },       // text
+                    Color { r: 1.0, g: 0.19283296, b: 0.10142934, a: 1.0 },            // brand
+                    Color { r: 0.00303527, g: 0.0033465356, b: 0.0047769533, a: 1.0 }, // brand_ink
+                    Color { r: 0.99649024, g: 0.17574117, b: 0.09159571, a: 1.0 },     // brand_fill
+                    Color { r: 0.00699541, g: 0.008023192, b: 0.010960094, a: 1.0 },   // brand_fill_ink
+                    Color { r: 0.99649024, g: 0.17574117, b: 0.09159571, a: 1.0 },     // mark_fill
+                    Color { r: 0.00699541, g: 0.008023192, b: 0.010960094, a: 1.0 },   // mark_ink
+                    Color { r: 0.19461781, g: 0.3813261, b: 0.74540436, a: 1.0 },      // link
+                ],
+            ),
+            (
+                "tokyo-night",
+                [
+                    Color { r: 0.004391442, g: 0.004391442, b: 0.00699541, a: 1.0 },   // desk
+                    Color { r: 0.010329823, g: 0.010960094, b: 0.019382361, a: 1.0 },  // pane
+                    Color { r: 0.5271152, g: 0.5906189, b: 0.9130987, a: 1.0 },        // text
+                    Color { r: 0.21441275, g: 0.4225613, b: 1.0, a: 1.0 },             // brand
+                    Color { r: 0.004391442, g: 0.004391442, b: 0.00699541, a: 1.0 },   // brand_ink
+                    Color { r: 0.21690154, g: 0.39508095, b: 0.99306893, a: 1.0 },     // brand_fill
+                    Color { r: 0.005791283, g: 0.008021044, b: 0.013894895, a: 1.0 },  // brand_fill_ink
+                    Color { r: 0.21690154, g: 0.39508095, b: 0.99306893, a: 1.0 },     // mark_fill
+                    Color { r: 0.005791283, g: 0.008021044, b: 0.013894895, a: 1.0 },  // mark_ink
+                    Color { r: 0.19461781, g: 0.36130688, b: 0.9301109, a: 1.0 },      // link
+                ],
+            ),
+            (
+                "catppuccin-latte",
+                [
+                    Color { r: 0.67954254, g: 0.68668544, b: 0.71569365, a: 1.0 },     // desk
+                    Color { r: 0.8631573, g: 0.87962234, b: 0.9130987, a: 1.0 },       // pane
+                    Color { r: 0.07227186, g: 0.07818743, b: 0.1412633, a: 1.0 },      // text
+                    Color { r: 0.0, g: 0.04725294, b: 0.9690739, a: 1.0 },             // brand
+                    Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },                          // brand_ink
+                    Color { r: 0.094350606, g: 0.36226562, b: 1.0, a: 1.0 },           // brand_fill
+                    Color { r: 0.0056346655, g: 0.0080855815, b: 0.013876265, a: 1.0 }, // brand_fill_ink
+                    Color { r: 0.094350606, g: 0.36226562, b: 1.0, a: 1.0 },           // mark_fill
+                    Color { r: 0.0056346655, g: 0.0080855815, b: 0.013876265, a: 1.0 }, // mark_ink
+                    Color { r: 0.010753125, g: 0.121929556, b: 0.8637149, a: 1.0 },    // link
+                ],
+            ),
+        ];
+        for (id, expected) in pocket_snapshots {
+            let (_, pal) = palette_by_id(id).unwrap();
+            let t = *build_kit(&palette_spec_from_def(pal, ThemeLook::Pocket), 14.0)
+                .ext::<PocketTokens>();
+            let actual = [
+                t.desk,
+                t.pane,
+                t.text,
+                t.brand,
+                t.brand_ink,
+                t.brand_fill,
+                t.brand_fill_ink,
+                t.mark_fill,
+                t.mark_ink,
+                t.link,
+            ];
+            assert_eq!(
+                actual, *expected,
+                "X-124: Pocket look tokens for `{id}` must remain unchanged"
+            );
+        }
+
+        // In Lantern look, t.brand comes from the palette's o_orange (`pal.brand`), AA-floored on pane.
+        for pal in pp_state::PALETTES {
+            let spec = palette_spec_from_def(pal, ThemeLook::Lantern);
+            let t = *build_kit(&spec, 14.0).ext::<PocketTokens>();
+            let raw_orange = color_u32(pal.brand);
+            let expected = ensure_contrast(
+                raw_orange,
+                t.pane,
+                if pal.is_light { 4.6 } else { 4.5 },
+                pal.is_light,
+            );
+            assert_eq!(
+                t.brand, expected,
+                "X-124 ({} Lantern): t.brand must equal palette o_orange (AA-floored when needed)",
+                pal.id
+            );
+            assert!(
+                contrast_ratio(t.brand, t.pane) >= 4.5,
+                "X-124 ({} Lantern): t.brand contrast on pane < 4.5",
+                pal.id
+            );
+        }
+
+        // Exact o_orange match on key Lantern palettes (including pocket-dark, gruvbox, tokyo-night, lantern).
+        for id in ["pocket-dark", "gruvbox", "tokyo-night", "lantern"] {
+            let (_, pal) = palette_by_id(id).unwrap();
+            let t = *build_kit(&palette_spec_from_def(pal, ThemeLook::Lantern), 14.0)
+                .ext::<PocketTokens>();
+            assert_eq!(
+                t.brand,
+                color_u32(pal.brand),
+                "X-124 ({id} Lantern): t.brand must equal exact o_orange"
+            );
+        }
+    }
+
+    #[test]
+    fn t56_x123_kit_accent_pair_uses_web_accent_fill_and_meets_aa_contrast() {
+        let mut under_aa = Vec::new();
+        for pal in pp_state::PALETTES {
+            for look in [ThemeLook::Pocket, ThemeLook::Lantern] {
+                let spec = palette_spec_from_def(pal, look);
+                let kit = build_kit(&spec, 14.0);
+                let t = *kit.ext::<PocketTokens>();
+                let at = format!("{} ({})", pal.id, look.label());
+
+                assert_eq!(
+                    kit.c.bg_accent, t.brand_fill,
+                    "X-123 {at}: kit.c.bg_accent must map to --accent-fill (t.brand_fill)"
+                );
+                assert_eq!(
+                    kit.c.submit_fg, t.brand_fill_ink,
+                    "X-123 {at}: kit.c.submit_fg must map to --accent-ink (t.brand_fill_ink)"
+                );
+                assert_eq!(
+                    kit.c.submit_icon, t.brand_fill_ink,
+                    "X-123 {at}: kit.c.submit_icon must map to --accent-ink (t.brand_fill_ink)"
+                );
+
+                let cr = contrast_ratio(kit.c.bg_accent, kit.c.submit_fg);
+                if cr < 4.5 {
+                    under_aa.push(format!("{at}: {cr:.2}"));
+                }
+            }
+        }
+        eprintln!("t56_x123 kit accent pair under 4.5:1: {under_aa:?}");
+        assert!(
+            under_aa.is_empty(),
+            "X-123: rune-kit bg_accent/submit_fg must meet >= 4.5:1 contrast in all 25 palettes: {under_aa:?}"
+        );
     }
 }

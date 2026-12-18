@@ -135,7 +135,7 @@ pub(super) fn push_session_cleanup(overlays: &mut Vec<El>, s: &DesktopState, k: 
                     .get("title")
                     .and_then(Value::as_str)
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or("Untitled session");
+                    .unwrap_or("New session");
                 let bytes = sess.get("bytes").and_then(Value::as_u64).unwrap_or(0);
                 let has_wt = sess.get("worktree").is_some_and(|w| !w.is_null());
 
@@ -321,5 +321,54 @@ pub(super) fn push_session_cleanup(overlays: &mut Vec<El>, s: &DesktopState, k: 
         card,
         close_parity_overlay,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::CleanupPlanResponse;
+    use rune::{Env, Runtime};
+    use serde_json::json;
+
+    use crate::app_state::{DesktopState, Overlay};
+
+    #[test]
+    fn t56_sd04_cleanup_untitled_session_shows_new_session() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.cleanup_plan = Some(CleanupPlanResponse {
+            sessions: vec![json!({
+                "id": 42,
+                "title": "",
+                "bytes": 1024,
+            })],
+            storage: json!({ "totalBytes": 1024 }),
+            job: None,
+            auto_cleanup: None,
+        });
+        st.open_overlay(Overlay::SessionCleanup);
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        let texts: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text)
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == "New session"),
+            "SD-04: cleanup list must show 'New session' for empty title, got {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t == "Untitled session"),
+            "SD-04: cleanup list must not show 'Untitled session'"
+        );
+    }
 }
 

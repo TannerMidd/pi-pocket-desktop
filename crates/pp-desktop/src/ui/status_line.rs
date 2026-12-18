@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
-use pp_protocol::types::{AgyRunSummary, AskSomeoneQuestion, ConversationId, UsageSnapshot};
+use pp_protocol::types::{
+    AgyRunSummary, AskSomeoneQuestion, ConversationId, GuardDisplayState, UsageSnapshot,
+};
 use pp_state::{ActiveModal, ConnectionStatus, InspectorTab, RoomState};
 use rune::{Color, Cursor, El, Icon, TextStyle, col, el, row, spacer, text};
 use rune_kit::Kit;
@@ -1013,19 +1015,15 @@ fn schedules_pill(room: &RoomState, k: &Kit, t: &PocketTokens, form: Form) -> Op
 }
 
 fn guard_pill(s: &DesktopState, k: &Kit, t: &PocketTokens, form: Form) -> Pill {
-    let (label, fg, bg, border) = if s.app.guard.enabled {
-        if s.app.guard.ready || s.app.guard.available {
-            ("guard active", t.ok, t.ok_soft, t.ok.alpha(0.35))
-        } else {
-            ("guard…", t.warn, t.warn_soft, t.warn.alpha(0.35))
-        }
-    } else {
-        (
+    let (label, fg, bg, border) = match s.app.guard.display_state() {
+        GuardDisplayState::Active => ("guard active", t.ok, t.ok_soft, t.ok.alpha(0.35)),
+        GuardDisplayState::WarmingUp => ("guard…", t.warn, t.warn_soft, t.warn.alpha(0.35)),
+        GuardDisplayState::Off => (
             "guard off",
             t.warn.alpha(0.85),
             t.warn.alpha(0.08),
             t.warn.alpha(0.28),
-        )
+        ),
     };
 
     let mut pill = Pill::new("status-guard", t)
