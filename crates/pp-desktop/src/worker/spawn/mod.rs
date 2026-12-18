@@ -55,10 +55,10 @@ struct LocalWait {
 /// worker sends it once, as `LocalStartFailed`. With a working connection (`keep`), the progress
 /// notices do not go out either: the Connect dialog shows the start.
 fn local_start_emit(
-    emit_server: Arc<dyn Fn(ServerEvent) + Send + Sync>,
+    emit_server: EmitServer,
     keep: bool,
     failure: Arc<Mutex<Option<String>>>,
-) -> Arc<dyn Fn(ServerEvent) + Send + Sync> {
+) -> EmitServer {
     Arc::new(move |ev: ServerEvent| match ev {
         ServerEvent::Disconnected { reason } => {
             if let Ok(mut slot) = failure.lock() {
@@ -1035,13 +1035,10 @@ mod connfix3_tests {
         })
     }
 
-    fn collect() -> (
-        Arc<Mutex<Vec<String>>>,
-        Arc<dyn Fn(ServerEvent) + Send + Sync>,
-    ) {
+    fn collect() -> (Arc<Mutex<Vec<String>>>, EmitServer) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let out = seen.clone();
-        let emit: Arc<dyn Fn(ServerEvent) + Send + Sync> = Arc::new(move |ev: ServerEvent| {
+        let emit: EmitServer = Arc::new(move |ev: ServerEvent| {
             out.lock().unwrap().push(format!("{ev:?}"));
         });
         (seen, emit)
