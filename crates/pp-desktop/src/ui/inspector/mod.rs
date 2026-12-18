@@ -17,6 +17,7 @@ use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
 
 use self::changes::render_changes_tab;
+pub(crate) use self::changes::revert_notice_text;
 use self::files::render_files_tab;
 use self::header::{HeaderCounts, online_presence_count, render_inspector_header, tabs_fit};
 use self::peeks::render_peeks_tab;

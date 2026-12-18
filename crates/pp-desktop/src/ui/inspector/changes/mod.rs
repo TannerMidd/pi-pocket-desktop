@@ -3,9 +3,9 @@ mod row;
 
 use std::collections::BTreeMap;
 
-use pp_protocol::types::{BranchStatus, ChangedFile, ConversationId};
+use pp_protocol::types::{BranchStatus, ChangedFile, ConversationId, PiEditedFile};
 use pp_state::{AppAction, DiffLayout, RoomState};
-use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text};
+use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 use rune_kit::diff::DiffMode;
 
@@ -15,7 +15,8 @@ use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 
 use self::diff::render_diff_area;
-use self::row::render_changed_file_row;
+use self::row::render_changed_file_row_for_state;
+pub(crate) use self::row::revert_notice_text;
 use super::widgets::{badge_pill, empty_state, icon_small_button};
 
 // ---------------------------------------------------------------------------
@@ -275,7 +276,8 @@ fn render_tree_node(
 
     for &(idx, file) in &node.files {
         let is_viewed = s.app.is_diff_viewed(cid, &file.path);
-        let file_row = render_changed_file_row(
+        let file_row = render_changed_file_row_for_state(
+            s,
             cid,
             idx,
             file,
@@ -328,6 +330,129 @@ fn select_diff_file_at(st: &mut DesktopState, cid: ConversationId, idx: usize) {
         st.diff_state.set_wrap(st.diff_wrap);
         st.bump_changes_ui();
     }
+}
+
+/// Memo key for `changes-file-strip-memo`, including pending revert state and steer permission
+/// so row buttons rebuild immediately when revert confirmations or user role change (`X-54`, `X-56`).
+fn changes_strip_memo_key(
+    s: &DesktopState,
+    cid: ConversationId,
+    room: &RoomState,
+    changed_files: &[ChangedFile],
+    viewed_count: usize,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (
+        (
+            cid,
+            changed_files.len(),
+            changed_files.first().map(|f| f.path.as_str()),
+            changed_files.last().map(|f| f.path.as_str()),
+            room.selected_diff_path.as_deref(),
+            viewed_count,
+            s.app.viewed_diffs.len(),
+            s.app.viewed_diff_keys.len(),
+        ),
+        (
+            s.app.stale_viewed_diffs.len(),
+            room.diff_patch_hashes.len(),
+            s.changes_folded_dirs.len(),
+            s.revert_pending_memo_sig(cid),
+            crate::ui::boards::can_steer(s),
+            s.changes_effective_width().min(s.inspector_pane.width()) < 340.0,
+            s.changes_ui_gen.get(),
+            s.theme_memo_key(),
+        ),
+    )
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Renders the "Pi also edited (no uncommitted change)" / "Pi wrote or edited" list from
+/// `changes.pi_only` (`web/diff.js:2204-2216`, `X-24`).
+fn render_pi_only_section(
+    s: &DesktopState,
+    has_repo: bool,
+    pi_only: &[PiEditedFile],
+    grow: bool,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let title = if has_repo {
+        "Pi also edited (no uncommitted change)"
+    } else {
+        "Pi wrote or edited"
+    };
+    let home = s.app.server_meta.home.as_deref();
+    let path_style = TextStyle::new(12.0, 500.0).mono().lh(16.0);
+
+    let mut list = col()
+        .w_full()
+        .min_w(0.0)
+        .px(8.0)
+        .py(8.0)
+        .gap(3.0)
+        .child(
+            text(title)
+                .key("changes-pi-only-title")
+                .font(k.ty.small_medium)
+                .color(t.muted)
+                .w_full()
+                .flow(),
+        );
+
+    for (idx, each) in pi_only.iter().enumerate() {
+        let display_path = pp_state::paths::short_path(&each.path, home);
+        let entry_id = each.entry_id;
+        let mut item = row()
+            .key(format!("chg-pi-only-{idx}-{}", each.entry_id))
+            .w_full()
+            .px(8.0)
+            .py(5.0)
+            .gap(8.0)
+            .items_center()
+            .radius(t.r_row)
+            .hover_fill(k.c.hover)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .label(format!("Show edit for {display_path}"))
+            .help("Jump to Pi's edit in the transcript")
+            .child(
+                text(display_path)
+                    .font(path_style)
+                    .color(t.body)
+                    .grow(1.0)
+                    .fluid()
+                    .truncate(),
+            )
+            .child(text("show").font(k.ty.small).color(t.muted));
+
+        if entry_id != 0 {
+            item = item.on_press(move |st: &mut DesktopState| {
+                st.highlighted_entry_id = Some(entry_id);
+                st.scroll_to_entry_id = Some(entry_id);
+            });
+        }
+        list = list.child(item);
+    }
+
+    let mut section = col().key("changes-pi-only").w_full().min_w(0.0).min_h(0.0);
+    if grow {
+        section = section.grow(1.0);
+    } else {
+        section = section
+            .max_h(160.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], t.hair);
+    }
+    section
+        .scroll(ScrollSpec::default())
+        .child(list)
+        .pocket_scroll_bar(k)
 }
 
 pub(crate) fn render_changes_tab(
@@ -599,29 +724,9 @@ pub(crate) fn render_changes_tab(
                 .child(refresh_btn),
         );
 
-    let strip_ver = (
-        (
-            cid,
-            changed_files.len(),
-            changed_files.first().map(|f| f.path.as_str()),
-            changed_files.last().map(|f| f.path.as_str()),
-            room.selected_diff_path.as_deref(),
-            viewed_count,
-            s.app.viewed_diffs.len(),
-            s.app.viewed_diff_keys.len(),
-        ),
-        (
-            s.app.stale_viewed_diffs.len(),
-            room.diff_patch_hashes.len(),
-            s.changes_folded_dirs.len(),
-            s.revert_pending_memo_sig(cid),
-            s.changes_effective_width().min(s.inspector_pane.width()) < 340.0,
-            s.changes_ui_gen.get(),
-            s.theme_memo_key(),
-        ),
-    );
+    let strip_ver = changes_strip_memo_key(s, cid, room, changed_files, viewed_count);
     let strip_inner = rune::memo("changes-file-strip-memo", strip_ver, || {
-        let mut strip_inner = col().w_full().px(4.0).py(6.0).gap(3.0);
+        let mut strip_inner = col().w_full().min_w(0.0).px(4.0).py(6.0).gap(3.0);
         if changed_files.is_empty() {
             strip_inner = strip_inner.child(
                 col().w_full().py(14.0).center().child(
@@ -642,6 +747,7 @@ pub(crate) fn render_changes_tab(
     let file_strip = col()
         .key("changes-file-strip")
         .w_full()
+        .min_w(0.0)
         .max_h(168.0)
         .min_h(0.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
@@ -649,9 +755,13 @@ pub(crate) fn render_changes_tab(
         .child(strip_inner)
         .pocket_scroll_bar(k);
 
-    let diff_area = render_diff_area(s, changed_files.is_empty(), k, t);
+    let has_repo = room.changes.as_ref().is_some_and(|c| c.repo.is_some());
+    let pi_only: &[PiEditedFile] = room
+        .changes
+        .as_ref()
+        .map_or(&[], |c| c.pi_only.as_slice());
 
-    col()
+    let mut root = col()
         .key("changes-tab")
         .w_full()
         .grow(1.0)
@@ -661,9 +771,21 @@ pub(crate) fn render_changes_tab(
                 tx.live_only();
             }
         })
-        .child(toolbar)
-        .child(file_strip)
-        .child(diff_area)
+        .child(toolbar);
+
+    if changed_files.is_empty() && !pi_only.is_empty() {
+        if has_repo {
+            root = root.child(file_strip);
+        }
+        root.child(render_pi_only_section(s, has_repo, pi_only, true, k, t))
+    } else {
+        let diff_area = render_diff_area(s, changed_files.is_empty(), k, t);
+        root = root.child(file_strip).child(diff_area);
+        if !pi_only.is_empty() {
+            root = root.child(render_pi_only_section(s, has_repo, pi_only, false, k, t));
+        }
+        root
+    }
 }
 
 #[cfg(test)]
@@ -1134,5 +1256,272 @@ mod tests {
                 .any(|e| !e.exiting && e.key.as_deref() == Some("chg-README.md")),
             "root-level files must remain visible when a folder is folded"
         );
+    }
+
+    #[test]
+    fn t36_x54_revert_pending_changes_strip_memo_key_and_rebuilds_from_state() {
+        let files = vec![ChangedFile {
+            path: "src/app.rs".into(),
+            kind: "modified".into(),
+            added: Some(2),
+            removed: Some(1),
+            by_pi: false,
+            ..ChangedFile::default()
+        }];
+        let (mut rt, _rx) = changes_runtime_with_files(files, None, None, (1280.0, 800.0));
+        rt.state.now_secs = 10.0;
+        rt.frame(0.016);
+        assert_eq!(element_text_inside(&rt, "revert-src/app.rs"), "Revert");
+
+        let key_before = {
+            let room = rt.state.app.rooms.get(&101).expect("room 101");
+            let files = room.changes.as_ref().map_or(&[][..], |c| c.files.as_slice());
+            super::changes_strip_memo_key(&rt.state, 101, room, files, 0)
+        };
+        let sig_before = rt.state.revert_pending_memo_sig(101);
+        // Mutate DesktopState directly (without any thread-local mirror): the strip memo key
+        // must change and the row inside `changes-file-strip-memo` must render "Undo?".
+        rt.update(|s, _| {
+            s.changes_revert_pending
+                .insert((101, "src/app.rs".into()), 10.0);
+            s.bump_changes_ui();
+        });
+        rt.frame(0.016);
+
+        let key_after = {
+            let room = rt.state.app.rooms.get(&101).expect("room 101");
+            let files = room.changes.as_ref().map_or(&[][..], |c| c.files.as_slice());
+            super::changes_strip_memo_key(&rt.state, 101, room, files, 0)
+        };
+        let sig_after = rt.state.revert_pending_memo_sig(101);
+        assert_ne!(
+            sig_before, sig_after,
+            "revert_pending_memo_sig must change when a file becomes revert-pending"
+        );
+        assert_ne!(
+            key_before, key_after,
+            "changes_strip_memo_key must change when a file becomes revert-pending"
+        );
+        assert_eq!(
+            element_text_inside(&rt, "revert-src/app.rs"),
+            "Undo?",
+            "strip row must read revert state from DesktopState without a thread-local mirror"
+        );
+
+        // Expiring past 4 s via tick_revert_pending resets the memo signature and button text.
+        rt.update(|s, tx| {
+            assert!(s.tick_revert_pending(14.5, tx));
+        });
+        rt.frame(0.016);
+        assert_eq!(rt.state.revert_pending_memo_sig(101), sig_before);
+        assert_eq!(element_text_inside(&rt, "revert-src/app.rs"), "Revert");
+    }
+
+    #[test]
+    fn t36_x54_row_and_keyboard_viewed_toggles_use_patch_hash() {
+        let patch_v1 = "diff --git a/src/lib.rs b/src/lib.rs\n\
+                        --- a/src/lib.rs\n\
+                        +++ b/src/lib.rs\n\
+                        @@ -1,2 +1,2 @@\n\
+                        -let x = 1;\n\
+                        +let x = 2;\n"
+            .to_string();
+        let patch_v2 = "diff --git a/src/lib.rs b/src/lib.rs\n\
+                        --- a/src/lib.rs\n\
+                        +++ b/src/lib.rs\n\
+                        @@ -1,2 +1,2 @@\n\
+                        -let x = 1;\n\
+                        +let x = 99;\n"
+            .to_string();
+
+        let mut rt = changes_runtime_with_patch("src/lib.rs", patch_v1, (1280.0, 800.0));
+        let key_v1 = rt
+            .state
+            .app
+            .current_diff_viewed_key(101, "src/lib.rs")
+            .expect("v1 viewed key");
+
+        // 1) Row checkbox uses AppState::toggle_diff_viewed (records patch-hashed key).
+        rt.click("chg-viewed-src/lib.rs");
+        rt.frame(0.016);
+        assert!(
+            rt.state.app.viewed_diff_keys.contains(&key_v1),
+            "row viewed toggle must record the patch-hashed key via toggle_diff_viewed"
+        );
+        assert!(rt.state.app.is_diff_viewed(101, "src/lib.rs"));
+
+        // Clicking again clears both viewed_diffs and viewed_diff_keys.
+        rt.click("chg-viewed-src/lib.rs");
+        rt.frame(0.016);
+        assert!(!rt.state.app.viewed_diff_keys.contains(&key_v1));
+        assert!(!rt.state.app.is_diff_viewed(101, "src/lib.rs"));
+
+        // 2) Keyboard `v` uses AppState::toggle_diff_viewed (records patch-hashed key).
+        let key_v = rune::KeyEvent {
+            key: rune::Key::Text("v".into()),
+            mods: rune::Mods::default(),
+        };
+        let mut handled = false;
+        rt.update(|s, tx| {
+            handled = crate::keys::on_key(s, &key_v, tx);
+        });
+        rt.frame(0.016);
+        assert!(handled, "`v` shortcut must be handled in Changes tab");
+        assert!(
+            rt.state.app.viewed_diff_keys.contains(&key_v1),
+            "keyboard `v` toggle must record the patch-hashed key via toggle_diff_viewed"
+        );
+
+        // Changing the patch invalidates the keyboard-marked viewed state.
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::Server(ServerEvent::DiffLoaded {
+                conversation_id: 101,
+                path: "src/lib.rs".into(),
+                patch: patch_v2,
+            }));
+        });
+        rt.frame(0.016);
+        assert!(
+            !rt.state.app.is_diff_viewed(101, "src/lib.rs"),
+            "patch change must invalidate viewed state set via keyboard `v`"
+        );
+    }
+
+    #[test]
+    fn t36_x94_docked_changes_reaches_900_and_auto_splits_at_1920x1080() {
+        let mut rt = changes_runtime_with_patch("src/long.rs", long_line_patch(), (1920.0, 1080.0));
+        assert_eq!(rt.state.app.diff_layout, DiffLayout::Auto);
+
+        rt.update(|s, _| {
+            s.inspector_pane.set_width(DIFF_AUTO_SPLIT_WIDTH);
+        });
+        for _ in 0..6 {
+            rt.frame(0.5);
+        }
+
+        let slot = crate::text_flow::check::rect_of(&rt, "inspector-slot");
+        assert!(
+            slot[2] >= DIFF_AUTO_SPLIT_WIDTH - 0.5,
+            "docked Changes inspector at 1920x1080 must reach >= 900 pt, got {:.1}",
+            slot[2]
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("inspector-resize")),
+            "inspector at 1920x1080 must be docked (resize gutter present)"
+        );
+        assert_eq!(
+            rt.state.diff_state.mode(),
+            DiffMode::Split,
+            "Auto layout at 900 pt docked width must show Split diff"
+        );
+        assert!(rt.state.app.diff_split);
+        assert_no_horizontal_overflow(&rt, "inspector-slot", "T-36 X-94 docked 900pt at 1920x1080");
+    }
+
+    #[test]
+    fn t36_x24_pi_only_renders_group_and_jumps_to_entry() {
+        use pp_protocol::types::PiEditedFile;
+
+        let (mut rt, _rx) = changes_runtime_with_files(Vec::new(), None, None, (1280.0, 800.0));
+        rt.update(|s, _| {
+            s.app.server_meta.home = Some("/home/tanner".into());
+            if let Some(room) = s.app.rooms.get_mut(&101)
+                && let Some(changes) = room.changes.as_mut()
+            {
+                changes.pi_only = vec![
+                    PiEditedFile {
+                        path: "/home/tanner/project/src/alpha.rs".into(),
+                        entry_id: 41,
+                    },
+                    PiEditedFile {
+                        path: "/home/tanner/project/src/beta.rs".into(),
+                        entry_id: 88,
+                    },
+                ];
+            }
+        });
+        rt.frame(0.016);
+
+        let group_text = element_text_inside(&rt, "changes-pi-only");
+        assert!(
+            group_text.contains("Pi also edited (no uncommitted change)"),
+            "repo session with pi_only must show web group title: {group_text:?}"
+        );
+        let pi_rows: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| {
+                !e.exiting
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("chg-pi-only-"))
+            })
+            .collect();
+        assert_eq!(pi_rows.len(), 2, "must render 2 pi_only rows");
+        assert!(
+            group_text.contains("~/project/src/alpha.rs")
+                && group_text.contains("~/project/src/beta.rs"),
+            "pi_only rows must shorten home paths: {group_text:?}"
+        );
+        assert!(
+            group_text.contains("show"),
+            "pi_only rows must include the 'show' label: {group_text:?}"
+        );
+
+        // Clicking a pi_only row jumps to its transcript entry.
+        rt.click("chg-pi-only-1-88");
+        rt.frame(0.016);
+        assert_eq!(rt.state.scroll_to_entry_id, Some(88));
+        assert_eq!(rt.state.highlighted_entry_id, Some(88));
+
+        // Without a git repo, title matches web: "Pi wrote or edited".
+        rt.update(|s, _| {
+            if let Some(room) = s.app.rooms.get_mut(&101)
+                && let Some(changes) = room.changes.as_mut()
+            {
+                changes.repo = None;
+            }
+        });
+        rt.frame(0.016);
+        let no_repo_text = element_text_inside(&rt, "changes-pi-only");
+        assert!(
+            no_repo_text.contains("Pi wrote or edited"),
+            "non-repo session with pi_only must show 'Pi wrote or edited': {no_repo_text:?}"
+        );
+
+        // Narrow width with a very long path and alongside uncommitted changes must not overflow.
+        rt.update(|s, _| {
+            s.inspector_pane.set_width(280.0);
+            if let Some(room) = s.app.rooms.get_mut(&101)
+                && let Some(changes) = room.changes.as_mut()
+            {
+                changes.repo = Some(RepoMeta {
+                    root: "/home/tanner/project".into(),
+                    branch: Some("main".into()),
+                    head: Some("abc1234".into()),
+                });
+                changes.files = vec![ChangedFile {
+                    path: "src/changed.rs".into(),
+                    kind: "modified".into(),
+                    added: Some(3),
+                    removed: Some(1),
+                    by_pi: true,
+                    ..ChangedFile::default()
+                }];
+                changes.pi_only[0].path =
+                    "/home/tanner/very-long-directory-without-spaces/and-another-very-long-segment/deeply_nested_file_name.rs".into();
+            }
+        });
+        for _ in 0..4 {
+            rt.frame(0.5);
+        }
+        assert!(
+            element_text_inside(&rt, "changes-pi-only")
+                .contains("Pi also edited (no uncommitted change)"),
+            "pi_only group must also render alongside uncommitted changed files"
+        );
+        assert_no_horizontal_overflow(&rt, "inspector-slot", "T-36 X-24 pi_only narrow 280pt");
     }
 }

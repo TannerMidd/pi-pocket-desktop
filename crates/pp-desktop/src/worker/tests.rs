@@ -3154,3 +3154,158 @@ async fn b111b_p026_remove_worktree_posts_payload_and_409_uncommitted_leads_to_r
 
     server.abort();
 }
+
+#[tokio::test]
+async fn t36_x56_revert_change_worker_emits_completion_notice_with_is_new() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let revert_paths: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let revert_paths_srv = revert_paths.clone();
+    let fail_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_next_srv = fail_next.clone();
+
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let revert_paths = revert_paths_srv.clone();
+            let fail_next = fail_next_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let body_text = req.split("\r\n\r\n").nth(1).unwrap_or("");
+
+                let (status, resp_body) = if first_line.contains("/changes/revert") {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body_text)
+                        && let Some(p) = v.get("path").and_then(|s| s.as_str())
+                    {
+                        revert_paths.lock().unwrap().push(p.to_string());
+                    }
+                    if fail_next.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        ("500 Internal Server Error", r#"{"error":"git checkout failed"}"#)
+                    } else {
+                        ("200 OK", r#"{"ok":true}"#)
+                    }
+                } else if first_line.contains("/changes") {
+                    ("200 OK", r#"{"repo":{"root":"/tmp/demo","branch":"main","head":"abc"},"files":[],"more":0,"piOnly":[]}"#)
+                } else {
+                    ("404 Not Found", r#"{"error":"Not found"}"#)
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+
+    let client = PocketClient::new(format!("http://{addr}"), "test-token").expect("client");
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+    let bg_map = Arc::new(Mutex::new(HashMap::new()));
+
+    // 1) Modified file (is_new: false) -> "<path> is as the last commit has it." + ChangesLoaded
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        1,
+        bg_map.clone(),
+        BackendCommand::App(AppAction::RevertChange {
+            id: 7,
+            path: "src/app.rs".into(),
+            is_new: false,
+        }),
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs1: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs1.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::Notice(n))
+                if n.level == "info" && n.message == "src/app.rs is as the last commit has it."
+        )),
+        "reverted modified file must emit web completion notice: {evs1:?}"
+    );
+    assert!(
+        evs1.iter()
+            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ChangesLoaded { conversation_id: 7, .. }))),
+        "revert must reload changes: {evs1:?}"
+    );
+
+    // 2) New file (is_new: true) -> "Deleted <path>." + ChangesLoaded
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        2,
+        bg_map.clone(),
+        BackendCommand::App(AppAction::RevertChange {
+            id: 7,
+            path: "src/new.rs".into(),
+            is_new: true,
+        }),
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs2: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs2.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::Notice(n))
+                if n.level == "info" && n.message == "Deleted src/new.rs."
+        )),
+        "deleted new file must emit web completion notice: {evs2:?}"
+    );
+
+    // 3) Server failure -> ActionError only, NO completion notice
+    fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        3,
+        bg_map,
+        BackendCommand::App(AppAction::RevertChange {
+            id: 7,
+            path: "src/fail.rs".into(),
+            is_new: false,
+        }),
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs3: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        !evs3
+            .iter()
+            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::Notice(_)))),
+        "failed revert must NOT emit a completion notice: {evs3:?}"
+    );
+    assert!(
+        evs3.iter()
+            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
+        "failed revert must emit ActionError: {evs3:?}"
+    );
+
+    assert_eq!(
+        *revert_paths.lock().unwrap(),
+        vec!["src/app.rs", "src/new.rs", "src/fail.rs"]
+    );
+    server.abort();
+}

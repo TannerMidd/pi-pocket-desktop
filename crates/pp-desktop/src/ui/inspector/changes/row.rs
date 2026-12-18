@@ -1,7 +1,4 @@
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::rc::Rc;
 
 use pp_protocol::types::{ChangedFile, ConversationId};
 use pp_state::{AppAction, InspectorTab};
@@ -22,36 +19,6 @@ pub(crate) const REVERT_CONFIRM_SECS: f64 = 4.0;
 /// Keyed wake handle for expiring armed two-step revert confirmations.
 const REVERT_WAKE_KEY: WakeKey = WakeKey::new(0x5245_5654_4346);
 
-thread_local! {
-    /// Render-side mirror of `DesktopState::changes_revert_pending` for the legacy 7-arg
-    /// [`render_changed_file_row`] called inside `changes-file-strip-memo` in `changes/mod.rs`
-    /// (owned by B1-09b). Once `changes/mod.rs` switches to [`render_changed_file_row_for_state`]
-    /// and includes [`DesktopState::revert_pending_memo_sig`] in `strip_ver`, this mirror can go.
-    static REVERT_MIRROR: RefCell<HashMap<(ConversationId, String), f64>> =
-        RefCell::new(HashMap::new());
-    static REVERT_MIRROR_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
-}
-
-fn sync_revert_mirror(pending: &HashMap<(ConversationId, String), f64>) {
-    let changed = REVERT_MIRROR.with(|slot| {
-        let mut map = slot.borrow_mut();
-        if *map == *pending {
-            false
-        } else {
-            map.clone_from(pending);
-            true
-        }
-    });
-    if changed {
-        REVERT_MIRROR_GEN.with(|g| g.set(g.get().wrapping_add(1)));
-    }
-}
-
-fn mirror_is_revert_pending(cid: ConversationId, path: &str) -> bool {
-    REVERT_MIRROR_GEN.with(rune::memo::track_generation);
-    REVERT_MIRROR.with(|slot| slot.borrow().contains_key(&(cid, path.to_string())))
-}
-
 /// Returns `true` for files that are new since the last commit (reverting them deletes the file).
 pub(crate) fn is_new_file_kind(kind: &str) -> bool {
     matches!(
@@ -66,6 +33,11 @@ pub(crate) fn is_deleted_file_kind(kind: &str) -> bool {
         kind.trim().to_ascii_lowercase().as_str(),
         "d" | "deleted" | "removed"
     )
+}
+
+/// Returns `true` for renamed files, which cannot be reverted (`web/diff.js:1399`).
+pub(crate) fn is_renamed_file_kind(kind: &str) -> bool {
+    matches!(kind.trim().to_ascii_lowercase().as_str(), "r" | "renamed")
 }
 
 /// Info notice text shown after reverting or deleting a changed file (`web/diff.js:1375-1380`).
@@ -98,7 +70,7 @@ impl DesktopState {
             .retain(|_, &mut armed_at| is_within_confirm_window(now, armed_at));
         let pruned = self.changes_revert_pending.len() != before;
         if pruned {
-            sync_revert_mirror(&self.changes_revert_pending);
+            self.bump_changes_ui();
         }
         pruned
     }
@@ -120,9 +92,6 @@ impl DesktopState {
 
     /// Advances armed revert confirmations on logical clock `now`, returning `true` when any
     /// confirmation expired so the caller can rebuild the UI.
-    ///
-    /// Wiring hook for `main.rs::poll` (outside B1-09a owned files).
-    #[allow(dead_code)]
     pub(crate) fn tick_revert_pending(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.now_secs = now;
         let changed = self.prune_expired_revert_pending();
@@ -131,9 +100,6 @@ impl DesktopState {
     }
 
     /// Compact memo signature of active pending revert confirmations for `cid`.
-    ///
-    /// Wiring hook for `changes/mod.rs` `strip_ver` (owned by B1-09b).
-    #[allow(dead_code)]
     pub(crate) fn revert_pending_memo_sig(&self, cid: ConversationId) -> u64 {
         let mut active: Vec<&str> = self
             .changes_revert_pending
@@ -150,8 +116,10 @@ impl DesktopState {
     }
 
     /// Handles a press on a changed file's Revert/Delete button:
+    /// - Viewers (`!can_steer`) cannot revert.
     /// - First press arms the confirmation for 4 s and dispatches nothing.
-    /// - Second press within 4 s dispatches [`AppAction::RevertChange`] and pushes the web notice.
+    /// - Second press within 4 s dispatches [`AppAction::RevertChange`] with `is_new` (the worker
+    ///   emits the web completion notice once the server confirms; offline demo pushes it locally).
     /// - A press after more than 4 s re-arms instead of reverting.
     pub(crate) fn press_revert_change(
         &mut self,
@@ -160,21 +128,28 @@ impl DesktopState {
         is_new: bool,
         tx: Option<&mut Tx>,
     ) -> bool {
+        if !crate::ui::boards::can_steer(self) {
+            return false;
+        }
         self.prune_expired_revert_pending();
         let key = (cid, path.to_string());
         let dispatched = if self.is_revert_pending(cid, path) {
             self.changes_revert_pending.remove(&key);
-            sync_revert_mirror(&self.changes_revert_pending);
+            self.bump_changes_ui();
+            let offline_demo = self.app.demo_mode || self.cmd_tx.is_none();
             self.dispatch(AppAction::RevertChange {
                 id: cid,
                 path: path.to_string(),
+                is_new,
             });
-            self.app
-                .push_notice("info", revert_notice_text(path, is_new));
+            if offline_demo {
+                self.app
+                    .push_notice("info", revert_notice_text(path, is_new));
+            }
             true
         } else {
             self.changes_revert_pending.insert(key, self.now_secs);
-            sync_revert_mirror(&self.changes_revert_pending);
+            self.bump_changes_ui();
             false
         };
         if let Some(tx) = tx {
@@ -201,24 +176,9 @@ impl DesktopState {
     }
 }
 
+/// Renders a changed-file row reading the pending revert state and steer permission directly
+/// from [`DesktopState`].
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_changed_file_row(
-    cid: ConversationId,
-    idx: usize,
-    file: &ChangedFile,
-    selected: bool,
-    viewed: bool,
-    k: &Kit,
-    t: &PocketTokens,
-) -> El {
-    let confirming = mirror_is_revert_pending(cid, &file.path);
-    render_changed_file_row_inner(cid, idx, file, selected, viewed, confirming, k, t)
-}
-
-/// Renders a changed-file row reading the pending revert state directly from [`DesktopState`].
-///
-/// Wiring hook for `changes/mod.rs` (owned by B1-09b).
-#[allow(dead_code, clippy::too_many_arguments)]
 pub(super) fn render_changed_file_row_for_state(
     s: &DesktopState,
     cid: ConversationId,
@@ -230,27 +190,14 @@ pub(super) fn render_changed_file_row_for_state(
     t: &PocketTokens,
 ) -> El {
     let confirming = s.is_revert_pending(cid, &file.path);
-    render_changed_file_row_inner(cid, idx, file, selected, viewed, confirming, k, t)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_changed_file_row_inner(
-    cid: ConversationId,
-    idx: usize,
-    file: &ChangedFile,
-    selected: bool,
-    viewed: bool,
-    confirming: bool,
-    k: &Kit,
-    t: &PocketTokens,
-) -> El {
+    let can_revert = crate::ui::boards::can_steer(s) && !is_renamed_file_kind(&file.kind);
     let (badge_ch, badge_fg, badge_bg) = change_kind_badge(&file.kind, t);
     let is_new = is_new_file_kind(&file.kind);
     let is_deleted = is_deleted_file_kind(&file.kind);
+    let path_for_viewed = file.path.clone();
     let path_for_diff = file.path.clone();
     let path_for_open = file.path.clone();
     let path_for_revert = file.path.clone();
-    let viewed_key = format!("{cid}:{}", file.path);
 
     let viewed_btn = row()
         .key(format!("chg-viewed-{}", file.path))
@@ -275,9 +222,15 @@ fn render_changed_file_row_inner(
             "Mark file as viewed"
         })
         .on_press(move |st: &mut DesktopState| {
-            if !st.app.viewed_diffs.remove(&viewed_key) {
-                st.app.viewed_diffs.insert(viewed_key.clone());
-            }
+            let patch = st
+                .app
+                .rooms
+                .get(&cid)
+                .filter(|r| r.selected_diff_path.as_deref() == Some(path_for_viewed.as_str()))
+                .and_then(|r| r.selected_diff_patch.clone());
+            st.app
+                .toggle_diff_viewed(cid, &path_for_viewed, patch.as_deref());
+            st.bump_changes_ui();
             st.save_prefs();
         })
         .child(if viewed {
@@ -290,7 +243,7 @@ fn render_changed_file_row_inner(
         .key(format!("chg-select-{}", file.path))
         .grow(1.0)
         .fluid()
-        .gap(6.0)
+        .gap(5.0)
         .items_center()
         .cursor(Cursor::Pointer)
         .hit()
@@ -378,95 +331,98 @@ fn render_changed_file_row_inner(
             .child(text("Open").font(k.ty.small).color(t.muted))
     });
 
-    let (revert_text, revert_a11y, revert_help) = match (is_new, confirming) {
-        (true, false) => (
-            "Delete",
-            format!("Delete new file {}", file.path),
-            "Delete this new file",
-        ),
-        (true, true) => (
-            "Delete?",
-            format!("Delete? Confirm deleting new file {}", file.path),
-            "Click again to delete this new file",
-        ),
-        (false, false) => (
-            "Revert",
-            format!("Revert {}", file.path),
-            "Undo the changes to this file",
-        ),
-        (false, true) => (
-            "Undo?",
-            format!("Undo? Confirm revert {}", file.path),
-            "Click again to throw these changes away",
-        ),
-    };
-
-    let mut revert_btn = row()
-        .key(format!("revert-{}", file.path))
-        .px(6.5)
-        .py(3.0)
-        .gap(3.5)
-        .items_center()
-        .radius(t.r_row)
-        .fill(if confirming {
-            t.err_soft
-        } else {
-            Color::TRANSPARENT
-        })
-        .border(
-            1.0,
-            if confirming {
-                t.err.alpha(0.55)
-            } else {
-                t.hair
-            },
-        )
-        .hover_fill(if confirming {
-            t.err.alpha(0.24)
-        } else {
-            t.err_soft
-        })
-        .hover_border(t.err.alpha(if confirming { 0.75 } else { 0.45 }))
-        .cursor(Cursor::Pointer)
-        .hit()
-        .role("button")
-        .focusable(true)
-        .press_on_return()
-        .label(revert_a11y)
-        .help(revert_help)
-        .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
-            st.press_revert_change(cid, &path_for_revert, is_new, Some(tx));
-        });
-
-    if !confirming {
-        let icon = if is_new {
-            &icons::TRASH
-        } else {
-            &icons::HISTORY
+    let revert_btn = can_revert.then(|| {
+        let (revert_text, revert_a11y, revert_help) = match (is_new, confirming) {
+            (true, false) => (
+                "Delete",
+                format!("Delete new file {}", file.path),
+                "Delete this new file",
+            ),
+            (true, true) => (
+                "Delete?",
+                format!("Delete? Confirm deleting new file {}", file.path),
+                "Click again to delete this new file",
+            ),
+            (false, false) => (
+                "Revert",
+                format!("Revert {}", file.path),
+                "Undo the changes to this file",
+            ),
+            (false, true) => (
+                "Undo?",
+                format!("Undo? Confirm revert {}", file.path),
+                "Click again to throw these changes away",
+            ),
         };
-        revert_btn = revert_btn.child(
-            el().key(format!("revert-icon-{}", file.path))
-                .child(icons::svg(icon, 11.5, t.muted)),
-        );
-    }
 
-    revert_btn = revert_btn.child(
-        text(revert_text)
-            .key(format!("revert-label-{}", file.path))
-            .font(if confirming {
-                k.ty.small_medium
+        let mut btn = row()
+            .key(format!("revert-{}", file.path))
+            .px(6.5)
+            .py(3.0)
+            .gap(3.5)
+            .items_center()
+            .radius(t.r_row)
+            .fill(if confirming {
+                t.err_soft
             } else {
-                k.ty.small
+                Color::TRANSPARENT
             })
-            .color(if confirming { t.err } else { t.muted }),
-    );
+            .border(
+                1.0,
+                if confirming {
+                    t.err.alpha(0.55)
+                } else {
+                    t.hair
+                },
+            )
+            .hover_fill(if confirming {
+                t.err.alpha(0.24)
+            } else {
+                t.err_soft
+            })
+            .hover_border(t.err.alpha(if confirming { 0.75 } else { 0.45 }))
+            .cursor(Cursor::Pointer)
+            .hit()
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .label(revert_a11y)
+            .help(revert_help)
+            .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+                st.press_revert_change(cid, &path_for_revert, is_new, Some(tx));
+            });
+
+        if !confirming {
+            let icon = if is_new {
+                &icons::TRASH
+            } else {
+                &icons::HISTORY
+            };
+            btn = btn.child(
+                el().key(format!("revert-icon-{}", file.path))
+                    .child(icons::svg(icon, 11.5, t.muted)),
+            );
+        }
+
+        btn.child(
+            text(revert_text)
+                .key(format!("revert-label-{}", file.path))
+                .font(if confirming {
+                    k.ty.small_medium
+                } else {
+                    k.ty.small
+                })
+                .color(if confirming { t.err } else { t.muted }),
+        )
+    });
 
     let mut row_el = row()
         .key(format!("chg-{}", file.path))
         .w_full()
-        .px(8.0)
+        .min_w(0.0)
+        .px(6.0)
         .py(5.0)
-        .gap(6.0)
+        .gap(5.0)
         .items_center()
         .radius(t.r_row)
         .fill(if selected {
@@ -490,7 +446,11 @@ fn render_changed_file_row_inner(
         row_el = row_el.child(open);
     }
 
-    row_el.child(revert_btn)
+    if let Some(revert) = revert_btn {
+        row_el = row_el.child(revert);
+    }
+
+    row_el
 }
 
 pub(super) fn change_kind_badge(kind: &str, t: &PocketTokens) -> (&'static str, Color, Color) {
@@ -516,30 +476,7 @@ mod tests {
     use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
     use crate::worker::BackendCommand;
 
-    use super::{
-        REVERT_MIRROR, REVERT_MIRROR_GEN, render_changed_file_row_for_state, sync_revert_mirror,
-    };
-
-    /// Resets the thread-local render mirror before and after each test for isolation.
-    struct MirrorGuard;
-
-    impl MirrorGuard {
-        fn new() -> Self {
-            Self::clear();
-            Self
-        }
-
-        fn clear() {
-            REVERT_MIRROR.with(|slot| slot.borrow_mut().clear());
-            REVERT_MIRROR_GEN.with(|g| g.set(g.get().wrapping_add(1)));
-        }
-    }
-
-    impl Drop for MirrorGuard {
-        fn drop(&mut self) {
-            Self::clear();
-        }
-    }
+    use super::{render_changed_file_row_for_state, revert_notice_text};
 
     fn changes_runtime(
         files: Vec<ChangedFile>,
@@ -627,7 +564,6 @@ mod tests {
 
     #[test]
     fn b109a_revert_requires_two_presses_within_four_seconds() {
-        let _guard = MirrorGuard::new();
         let files = vec![ChangedFile {
             path: "app.rs".into(),
             kind: "modified".into(),
@@ -671,7 +607,8 @@ mod tests {
             Some(&10.0)
         );
 
-        // Second press within 4 s queues RevertChange and pushes the web notice.
+        // Second press within 4 s queues RevertChange with is_new: false; the worker emits the
+        // completion notice once the server confirms (no premature optimistic notice).
         rt.state.now_secs = 12.5;
         rt.click("revert-app.rs");
         rt.frame(0.016);
@@ -679,18 +616,22 @@ mod tests {
         assert!(
             cmds.iter().any(|c| matches!(
                 c,
-                BackendCommand::App(AppAction::RevertChange { id: 101, path }) if path == "app.rs"
+                BackendCommand::App(AppAction::RevertChange {
+                    id: 101,
+                    path,
+                    is_new: false
+                }) if path == "app.rs"
             )),
-            "second press within 4 s must queue RevertChange: {cmds:?}"
+            "second press within 4 s must queue RevertChange(is_new: false): {cmds:?}"
         );
         assert!(
-            rt.state
-                .app
-                .notices
-                .iter()
-                .any(|n| n.level == "info" && n.message == "app.rs is as the last commit has it."),
-            "info notice must match web text: {:?}",
+            rt.state.app.notices.is_empty(),
+            "connected revert must wait for worker completion notice: {:?}",
             rt.state.app.notices
+        );
+        assert_eq!(
+            revert_notice_text("app.rs", false),
+            "app.rs is as the last commit has it."
         );
         assert_eq!(element_text_inside(&rt, "revert-app.rs"), "Revert");
 
@@ -719,7 +660,6 @@ mod tests {
 
     #[test]
     fn b109a_added_file_shows_delete_wording_and_notice() {
-        let _guard = MirrorGuard::new();
         let files = vec![
             ChangedFile {
                 path: "new_file.rs".into(),
@@ -768,7 +708,7 @@ mod tests {
         );
         assert_eq!(element_text_inside(&rt, "revert-new_file.rs"), "Delete?");
 
-        // Second press within 4 s queues RevertChange and pushes "Deleted <path>.".
+        // Second press within 4 s queues RevertChange with is_new: true; worker emits notice.
         rt.state.now_secs = 11.0;
         rt.click("revert-new_file.rs");
         rt.frame(0.016);
@@ -776,24 +716,24 @@ mod tests {
         assert!(
             cmds.iter().any(|c| matches!(
                 c,
-                BackendCommand::App(AppAction::RevertChange { id: 101, path }) if path == "new_file.rs"
+                BackendCommand::App(AppAction::RevertChange {
+                    id: 101,
+                    path,
+                    is_new: true
+                }) if path == "new_file.rs"
             )),
-            "second press on added file must queue RevertChange: {cmds:?}"
+            "second press on added file must queue RevertChange(is_new: true): {cmds:?}"
         );
         assert!(
-            rt.state
-                .app
-                .notices
-                .iter()
-                .any(|n| n.level == "info" && n.message == "Deleted new_file.rs."),
-            "delete notice must match web text: {:?}",
+            rt.state.app.notices.is_empty(),
+            "connected delete must wait for worker completion notice: {:?}",
             rt.state.app.notices
         );
+        assert_eq!(revert_notice_text("new_file.rs", true), "Deleted new_file.rs.");
     }
 
     #[test]
     fn b109a_open_button_opens_file_in_viewer() {
-        let _guard = MirrorGuard::new();
         let files = vec![
             ChangedFile {
                 path: "src/app.rs".into(),
@@ -851,7 +791,6 @@ mod tests {
 
     #[test]
     fn b109a_state_render_expires_pending_after_four_seconds() {
-        let _guard = MirrorGuard::new();
         fn view(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
             let file = ChangedFile {
                 path: "app.rs".into(),
@@ -900,7 +839,6 @@ mod tests {
 
     #[test]
     fn b109a_changes_rows_fit_without_horizontal_overflow() {
-        let _guard = MirrorGuard::new();
         let files = vec![
             ChangedFile {
                 path: "crates/pp-desktop/src/ui/a-very-long-directory-name-without-spaces/and-a-very-long-file-name.rs".into(),
@@ -932,11 +870,84 @@ mod tests {
         rt.update(|s, _tx| {
             s.changes_revert_pending.insert((101, p0.into()), 10.0);
             s.changes_revert_pending.insert((101, p1.into()), 10.0);
-            sync_revert_mirror(&s.changes_revert_pending);
+            s.bump_changes_ui();
         });
         rt.frame(0.016);
         assert_eq!(element_text_inside(&rt, &format!("revert-{p0}")), "Undo?");
         assert_eq!(element_text_inside(&rt, &format!("revert-{p1}")), "Delete?");
         assert_no_horizontal_overflow(&rt, "changes-file-strip", "B1-09a narrow inspector armed");
+    }
+
+    #[test]
+    fn t36_x56_viewer_and_renamed_file_hide_revert() {
+        let files = vec![
+            ChangedFile {
+                path: "modified.rs".into(),
+                kind: "modified".into(),
+                added: Some(2),
+                removed: Some(1),
+                by_pi: false,
+                ..ChangedFile::default()
+            },
+            ChangedFile {
+                path: "moved.rs".into(),
+                kind: "renamed".into(),
+                added: Some(0),
+                removed: Some(0),
+                by_pi: false,
+                ..ChangedFile::default()
+            },
+            ChangedFile {
+                path: "moved_short.rs".into(),
+                kind: "R".into(),
+                added: Some(0),
+                removed: Some(0),
+                by_pi: false,
+                ..ChangedFile::default()
+            },
+        ];
+        let (mut rt, _rx) = changes_runtime(files, 10.0);
+
+        // Owner sees Revert on modified files, never on renamed files.
+        rt.update(|s, _| {
+            s.app.user.role = "owner".into();
+        });
+        rt.frame(0.016);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("revert-modified.rs")),
+            "owner must see Revert on modified file"
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("revert-moved.rs")),
+            "renamed file must NOT show Revert"
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("revert-moved_short.rs")),
+            "renamed ('R') file must NOT show Revert"
+        );
+
+        // Viewer sees NO Revert button on any file.
+        rt.update(|s, _| {
+            s.app.user.role = "viewer".into();
+        });
+        rt.frame(0.016);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("revert-modified.rs")),
+            "viewer must NOT see Revert on modified file"
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("revert-moved.rs")),
+            "viewer must NOT see Revert on renamed file"
+        );
     }
 }
