@@ -1,11 +1,55 @@
 # Install
 
-Download your platform's file and `SHA256SUMS` from the [releases page](https://github.com/TannerMidd/pi-pocket-desktop/releases). Each file holds the app, Node.js v26.13.1, and Pi Pocket server 0.36.1. Each also holds `LICENSE` (MIT) and `THIRD-PARTY-NOTICES`, the licences of the fonts, libraries and Node.js that it ships; `install.sh` puts both in `~/.local/share/pi-pocket-desktop/`.
+Download your platform's file and `SHA256SUMS` from the [releases page](https://github.com/TannerMidd/pi-pocket-desktop/releases). Each package and archive holds the app, Node.js v26.13.1, and Pi Pocket server 0.36.1. Each also holds `LICENSE` (MIT) and `THIRD-PARTY-NOTICES`, the licences of the fonts, libraries and Node.js that it ships; `install.sh` puts both in `~/.local/share/pi-pocket-desktop/`.
 
 > [!IMPORTANT]
 > The app uses the same data folder as Pi Pocket: `~/.pi-pocket` (`%USERPROFILE%\.pi-pocket` on Windows). Make a copy of that folder before the first start.
 
 ## Linux x86_64
+
+There are 3 Linux files. Each holds the same app, Node.js and server.
+
+| File | For | Needs root |
+|---|---|---|
+| `pi-pocket-desktop-x86_64.AppImage` | Most distributions: 1 file, no install | No |
+| `pi-pocket-desktop_<version>_amd64.deb` | Debian, Ubuntu and their derivatives | Yes |
+| `pi-pocket-desktop-linux-x86_64.tar.gz` | Any distribution, with `install.sh` | No |
+
+All 3 need glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, RHEL 9 or newer), a Wayland or X11 desktop, and a Vulkan driver. Without a Vulkan driver the window uses the CPU renderer, which is slower. On an older system the app stops with `` version `GLIBC_2.35' not found ``: use a newer distribution.
+
+### AppImage
+
+```sh
+sha256sum --ignore-missing -c SHA256SUMS
+chmod +x pi-pocket-desktop-x86_64.AppImage
+./pi-pocket-desktop-x86_64.AppImage
+```
+
+In a file manager: open the file's properties, allow it to run as a program, then double-click it.
+
+The AppImage is not signed. There is no warning dialog on Linux; the only step is to make the file executable.
+
+If it stops with `Cannot mount AppImage, please check your FUSE setup.`, install the `fuse3` package (it gives `fusermount3`; Ubuntu and Debian: `sudo apt install fuse3`; Fedora: `sudo dnf install fuse3`), or start it without FUSE (it then unpacks to `/tmp` at each start):
+
+```sh
+./pi-pocket-desktop-x86_64.AppImage --appimage-extract-and-run
+```
+
+The AppImage adds no menu entry and no icon to your desktop. Keep the file where you want it (for example `~/Applications/`) and start it from there, or use a tool such as AppImageLauncher or Gear Lever to add a menu entry.
+
+The server inside the AppImage is read-only: the app cannot update it. To get a newer server, download a newer AppImage.
+
+### Debian and Ubuntu (.deb)
+
+```sh
+sha256sum --ignore-missing -c SHA256SUMS
+sudo apt install ./pi-pocket-desktop_0.1.0-alpha.1_amd64.deb
+pi-pocket-desktop
+```
+
+`apt` installs the libraries that the package needs. The app goes to `/opt/pi-pocket-desktop/`, with a link in `/usr/bin` and an entry in the application menu. The package is not signed and comes from no repository, so `apt` does not update it: install the next `.deb` the same way. The server in `/opt` belongs to root, so the app cannot update it either.
+
+### tar.gz and install.sh
 
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS
@@ -19,19 +63,49 @@ pi-pocket-desktop
 
 ## macOS
 
+macOS 13.5 or newer. Download `pi-pocket-desktop-macos-arm64.dmg` for Apple silicon (M1 or newer), or `pi-pocket-desktop-macos-x64.dmg` for Intel.
+
 ```sh
-grep ' pi-pocket-desktop-macos-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c   # or macos-x64 on Intel
-tar -xzf pi-pocket-desktop-macos-arm64.tar.gz
-xattr -dr com.apple.quarantine pi-pocket-desktop-macos-arm64
+grep ' pi-pocket-desktop-macos-arm64.dmg$' SHA256SUMS | shasum -a 256 -c     # or macos-x64.dmg
+```
+
+1. Open the `.dmg` file.
+2. Drag **Pi Pocket Desktop** to the **Applications** folder.
+3. Eject the disk image, then start **Pi Pocket Desktop** from Applications.
+
+Node.js and the Pi Pocket server are inside the app, in `Pi Pocket Desktop.app/Contents/Resources`. The licences are in the same folder: `LICENSE`, `THIRD-PARTY-NOTICES`, and `node/LICENSE`.
+
+<!-- PKG-MACOS: the owner checks these words on a Mac before the release -->
+The app is not notarized by Apple. It has only an ad-hoc signature, so macOS blocks the first start. On macOS 15 the title of the message is "“Pi Pocket Desktop” Not Opened", and the text is "Apple could not verify “Pi Pocket Desktop” is free of malware that may harm your Mac or compromise your privacy." If you trust the download:
+
+1. Click **Done**.
+2. Open **System Settings** > **Privacy & Security**.
+3. Scroll down to **Security**. Next to "“Pi Pocket Desktop” was blocked to protect your Mac.", click **Open Anyway**.
+4. In the next message, click **Open Anyway**, then enter your password or use Touch ID.
+
+macOS keeps this choice: the next starts do not ask again. On macOS 13 and 14, you can also Control-click the app in Applications, select **Open**, then select **Open** in the message.
+
+To skip these steps, remove the quarantine flag in Terminal after you copy the app:
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/Pi Pocket Desktop.app"
+```
+
+If macOS says that the app "is damaged and can't be opened", the file changed after the build. Download it again and compare its hash with `SHA256SUMS`.
+
+### macOS archive
+
+The `.tar.gz` archive holds the same files without the app bundle:
+
+```sh
+grep ' pi-pocket-desktop-macos-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c     # or macos-x64.tar.gz
+tar -xzf pi-pocket-desktop-macos-arm64.tar.gz      # or -macos-x64 on Intel
 cd pi-pocket-desktop-macos-arm64
+xattr -dr com.apple.quarantine .
 ./pi-pocket-desktop
 ```
 
-There is no installer and no `.app` yet. The app runs from the folder, from Terminal, next to its `node/` and `server/` folders.
-
-The build is not signed by a developer and not notarized. A browser marks the download as quarantined, and Gatekeeper then blocks the first start ("Apple could not verify “pi-pocket-desktop” is free of malware …"). The `xattr` line above removes that mark from the extracted folder; run it only if you trust the download. If you already saw the message, run the `xattr` line and start the app again, or open **System Settings → Privacy & Security** and click **Open Anyway** below the message about `pi-pocket-desktop`.
-
-Without a `.app`, macOS does not show the app's notifications.
+The app runs from the folder, next to its `node/` and `server/` folders. It runs from Terminal and shows no macOS notifications.
 
 ## Windows x64
 
@@ -48,12 +122,14 @@ There is no installer yet. The app runs from the folder, next to its `node` and 
 
 - **Extract to a short folder** such as `C:\PiPocketDesktop`. Some files of the bundled server have paths of up to 195 characters, so below a deep folder (for example `Downloads` with a long user name) Windows can refuse to extract them.
 - **SmartScreen:** the build is not signed. `Unblock-File` removes the download mark; run it only if you trust the file. Without it, Microsoft Defender SmartScreen can show "Windows protected your PC": select **More info**, then **Run anyway**.
-- **Visual C++ runtime:** the app needs the Microsoft Visual C++ Redistributable 2015-2022 (x64). Most PCs have it. If Windows says that `VCRUNTIME140.dll` was not found, install `vc_redist.x64.exe` from <https://aka.ms/vs/17/release/vc_redist.x64.exe>.
 - **Console window:** a console window opens with the app and shows its log. Closing it closes the app.
 
 ## Uninstall
 
-- Linux: delete `~/.local/bin/pi-pocket-desktop`, `~/.local/share/pi-pocket-desktop/`, `~/.local/share/icons/hicolor/scalable/apps/pi-pocket-desktop.svg`, and `~/.local/share/applications/pi-pocket-desktop.desktop`.
-- macOS and Windows: delete the extracted folder.
+- Linux AppImage: delete the `.AppImage` file.
+- Linux `.deb`: `sudo apt remove pi-pocket-desktop`.
+- Linux `install.sh`: delete `~/.local/bin/pi-pocket-desktop`, `~/.local/share/pi-pocket-desktop/`, `~/.local/share/icons/hicolor/scalable/apps/pi-pocket-desktop.svg`, and `~/.local/share/applications/pi-pocket-desktop.desktop`.
+- macOS: drag `/Applications/Pi Pocket Desktop.app` to the Trash, or delete the extracted folder of the archive. If `~/.local/share/pi-pocket-desktop/` exists (a server update from the app), delete it too.
+- Windows zip: delete the extracted folder.
 - Preferences: the app keeps them in `~/.config/pi-pocket-rune/prefs.json` on Linux and macOS, and in `%APPDATA%\pi-pocket-rune\prefs.json` on Windows. Delete that `pi-pocket-rune` folder too.
 - Your Pi Pocket data in `~/.pi-pocket` stays.

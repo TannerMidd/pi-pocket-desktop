@@ -11,6 +11,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Windows: link the C runtime statically, so the app needs no Visual C++ Redistributable.
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
   NODE_VERSION: "26.13.1"
 
 jobs:
@@ -80,9 +82,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends librsvg2-bin
           ./scripts/package-appimage.sh --bundle dist/pi-pocket-desktop-linux-x86_64.tar.gz \
             --out dist/pi-pocket-desktop-x86_64.AppImage
+          # The file name keeps the hyphen of the tag (0.1.0-alpha.1): GitHub renames a release
+          # asset with `~`, and SHA256SUMS would then name a file that the release does not have.
+          # The package's own Version field is 0.1.0~alpha.1 (Debian ordering).
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
           ./scripts/package-deb.sh --bundle dist/pi-pocket-desktop-linux-x86_64.tar.gz \
-            --out "dist/pi-pocket-desktop_${version/-/\~}_amd64.deb"
+            --out "dist/pi-pocket-desktop_${version}_amd64.deb"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -147,6 +152,21 @@ jobs:
         with:
           name: pi-pocket-desktop-macos-${{ matrix.arch }}
           path: dist/pi-pocket-desktop-macos-${{ matrix.arch }}.tar.gz
+
+      # The drag-to-Applications disk image: ad-hoc signed, not notarized (scripts/package-macos.sh).
+      - name: Make macOS app and disk image
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          ./scripts/package-macos.sh --bundle "dist/pi-pocket-desktop-macos-${ARCH}" --arch "$ARCH" \
+            --version "$version" --out "dist/pi-pocket-desktop-macos-${ARCH}.dmg"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pi-pocket-desktop-macos-${{ matrix.arch }}-dmg
+          path: dist/pi-pocket-desktop-macos-${{ matrix.arch }}.dmg
 
   build-windows:
     name: Windows x64 Bundle

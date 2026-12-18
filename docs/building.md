@@ -13,6 +13,7 @@
   ```
 
 - macOS: Xcode Command Line Tools. Windows: the MSVC build tools.
+- Windows: the release builds link the C runtime statically, so they need no Visual C++ Redistributable. A source build does that only when you set `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static` before `cargo build`.
 
 ## Build and run
 
@@ -25,7 +26,7 @@ cargo run -p pp-desktop -- --demo        # built-in demo data, no server
 
 A source build has no bundled Node.js or server. To start its own server, it uses Node.js 22.19 or newer on your `PATH` and a `pi-pocket` install that it finds, or it installs them. To use a server that runs already, start Pi Pocket first (`npx pi-pocket`).
 
-On Linux, `./scripts/bundle.sh` builds the release archive in `dist/`, and `./scripts/install.sh` installs a source build for your user. Both take `--help`.
+On Linux, `./scripts/bundle.sh` builds the release archive in `dist/` (it needs `patchelf` and `libatomic1` for the bundled Node.js), and `./scripts/install.sh` installs a source build for your user. Both take `--help`.
 
 ## Tests
 

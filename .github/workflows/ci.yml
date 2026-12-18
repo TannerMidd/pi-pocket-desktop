@@ -10,6 +10,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The same Windows C runtime as release.yml (static), so CI builds and tests what ships.
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
   # CI builds need no debug information: tests report file and line without it, and it is a
   # large share of the compile and link time on the Windows runner.
   CARGO_PROFILE_DEV_DEBUG: 0
