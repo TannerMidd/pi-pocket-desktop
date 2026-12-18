@@ -239,7 +239,12 @@ impl IconButton {
         w.max(34.0)
     }
 
-    fn render(self, t: &PocketTokens, on_click: impl Fn(&mut DesktopState) + 'static) -> El {
+    fn render(
+        self,
+        k: &Kit,
+        t: &PocketTokens,
+        on_click: impl Fn(&mut DesktopState) + 'static,
+    ) -> El {
         let (fill, border, fg, hover) = if self.active {
             (
                 t.brand_soft,
@@ -268,12 +273,8 @@ impl IconButton {
             .fill(fill)
             .border(1.0, border)
             .hover_fill(hover)
-            .cursor(Cursor::Pointer)
-            .role("button")
-            .label(self.name)
             .help(self.tooltip)
-            .on_press(on_click)
-            .child(icons::svg(self.glyph, 15.0, fg));
+            .child(icons::svg(self.glyph, 15.0, fg).a11y_hidden());
 
         if let Some(dot_color) = self.dot {
             btn = btn.child(
@@ -302,7 +303,9 @@ impl IconButton {
             );
         }
 
-        btn
+        // X-199: top-bar icon buttons are keyboard buttons (Tab stop, focus ring, Return and
+        // Space) so any dialog or menu they open returns focus to them on close.
+        crate::ui::sheets_settings::widgets::sheet_button(btn, self.name, false, k, on_click)
     }
 }
 
@@ -568,6 +571,7 @@ fn render_more_menu(
     rows: Vec<MoreRow>,
     room_id: ConversationId,
     anchor: &str,
+    fallback_to_composer: bool,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
@@ -592,6 +596,12 @@ fn render_more_menu(
             24.0,
             Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
         );
+    // X-203: match the T-74 overlay rule on the More menu's own modal root: when nothing had
+    // focus before it opened, return focus to the composer; with an opener, Rune's modal layer
+    // gives focus back to it.
+    if fallback_to_composer {
+        menu = menu.focus_return(super::COMPOSER_FOCUS);
+    }
 
     for item in rows {
         let slot = item.slot;
@@ -1353,7 +1363,9 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                     .position(|(s, _)| *s == slot)
                     .expect("every slot but Subagents is a button");
                 let btn = buttons.remove(pos).1;
-                btn.render(&t, move |s: &mut DesktopState| press_slot(s, slot, room_id))
+                btn.render(k, &t, move |s: &mut DesktopState| {
+                    press_slot(s, slot, room_id)
+                })
             }
         };
         right = right.child(node);
@@ -1392,7 +1404,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 badge: None,
                 dot: attention.then_some(if waiting_subagents > 0 { t.warn } else { t.brand }),
             }
-            .render(&t, move |s: &mut DesktopState| {
+            .render(k, &t, move |s: &mut DesktopState| {
                 let open = s
                     .topbar_more_menu
                     .as_ref()
@@ -1409,7 +1421,15 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             } else {
                 anchor
             };
-            more_menu = Some(render_more_menu(hidden_rows, room_id, anchor, k, &t));
+            let fallback_to_composer = !s.workspace_had_focus && s.app.active_session.is_some();
+            more_menu = Some(render_more_menu(
+                hidden_rows,
+                room_id,
+                anchor,
+                fallback_to_composer,
+                k,
+                &t,
+            ));
         }
     }
 

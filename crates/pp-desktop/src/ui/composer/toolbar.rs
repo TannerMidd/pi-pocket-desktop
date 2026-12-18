@@ -653,11 +653,7 @@ fn render_model_chip(
 
     let mut chip = row()
         .key("composer-model-chip")
-        .role("button")
-        .label(chip_label)
         .help(chip_help)
-        .cursor(Cursor::Pointer)
-        .hit()
         .items_center()
         .h(ICON_BTN_SIZE)
         .gap(form.chip_gap())
@@ -668,10 +664,6 @@ fn render_model_chip(
         .border(1.0, t.hair)
         .shrink()
         .min_w(0.0)
-        .on_press(|s: &mut DesktopState| {
-            s.model_filter_edit.clear();
-            s.open_overlay(Overlay::ModelPicker);
-        })
         .child(
             text(model_label)
                 .font(k.ty.small_medium)
@@ -686,9 +678,21 @@ fn render_model_chip(
     }
 
     if form.show_caret {
-        chip = chip.child(icons::svg(&icons::CHEVRON_DOWN, 12.0, t.muted));
+        chip = chip.child(icons::svg(&icons::CHEVRON_DOWN, 12.0, t.muted).a11y_hidden());
     }
-    chip
+
+    // X-199: the model chip is a keyboard button (Tab stop, focus ring, Return and Space)
+    // so closing ModelPicker returns focus to it instead of falling back to the composer.
+    crate::ui::sheets_settings::widgets::sheet_button(
+        chip,
+        chip_label,
+        false,
+        k,
+        |s: &mut DesktopState| {
+            s.model_filter_edit.clear();
+            s.open_overlay(Overlay::ModelPicker);
+        },
+    )
 }
 
 #[cfg(test)]
