@@ -10,6 +10,7 @@ use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
 
 use super::{
@@ -608,11 +609,12 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
     // internal tasks stay hidden unless held or errored.
     struct TaskRow {
         conv_id: ConversationId,
-        stop_conv_id: ConversationId,
+        task_conv_id: ConversationId,
         task_id: u64,
         kind: String,
         group: TaskGroup,
         session_title: String,
+        subagent: Option<String>,
         label: String,
         status: String,
     }
@@ -624,12 +626,12 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 if !is_visible_board_task(task) {
                     continue;
                 }
-                let stop_conv_id = task.conversation_id.unwrap_or(rs.id);
-                if seen_tasks.insert((stop_conv_id, task.id)) {
+                let task_conv_id = task.conversation_id.unwrap_or(rs.id);
+                if seen_tasks.insert((task_conv_id, task.id)) {
                     let group = TaskGroup::from_kind(&task.kind);
                     task_rows.push(TaskRow {
                         conv_id: rs.id,
-                        stop_conv_id,
+                        task_conv_id,
                         task_id: task.id,
                         kind: task.kind.clone(),
                         group,
@@ -638,6 +640,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                         } else {
                             rs.title.clone()
                         },
+                        subagent: task.subagent.clone(),
                         label: if task.label.trim().is_empty() {
                             task.kind.clone()
                         } else {
@@ -659,11 +662,12 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             if is_running && seen_tasks.insert((cid, task.task_id)) {
                 task_rows.push(TaskRow {
                     conv_id: cid,
-                    stop_conv_id: cid,
+                    task_conv_id: cid,
                     task_id: task.task_id,
                     kind: "pocket.background".into(),
                     group: TaskGroup::Background,
                     session_title: room.display_title().to_string(),
+                    subagent: None,
                     label: task.command.clone(),
                     status: task.status.clone(),
                 });
@@ -1037,7 +1041,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
 
             for task in group_items {
                 let cid = task.conv_id;
-                let stop_cid = task.stop_conv_id;
+                let task_cid = task.task_conv_id;
                 let tid = task.task_id;
                 let kind_stop = task.kind.clone();
                 let slug = group.slug();
@@ -1048,6 +1052,12 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 } else {
                     accent
                 };
+                let task_label_preview = strip_markdown_preview(&task.label);
+                let sub_line = match task.subagent.as_deref().filter(|s| !s.trim().is_empty()) {
+                    Some(sub) => format!("{sub} · {}", task.session_title),
+                    None => task.session_title.clone(),
+                };
+                let open_a11y = format!("{task_label_preview} — {sub_line}");
 
                 lane = lane.child(
                     row()
@@ -1062,28 +1072,31 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                         .fill(t.card)
                         .border(1.0, t.hair)
                         .hover_fill(t.card_raised)
-                        .child(
+                        .child(sheet_button(
                             col()
+                                .key(format!("running-task-open-{slug}-{cid}-{tid}"))
                                 .grow(1.0)
                                 .fluid()
                                 .gap(2.0)
-                                .cursor(Cursor::Pointer)
-                                .on_press(move |s: &mut DesktopState| s.switch_to_session(cid))
                                 .child(
-                                    text(strip_markdown_preview(&task.label))
+                                    text(&task_label_preview)
                                         .font(TextStyle::new(12.0, 520.0).mono().lh(15.0))
                                         .color(t.text)
                                         .truncate()
                                         .fluid(),
                                 )
                                 .child(
-                                    text(&task.session_title)
+                                    text(sub_line)
                                         .font(k.ty.small)
                                         .color(t.muted)
                                         .truncate()
                                         .fluid(),
                                 ),
-                        )
+                            open_a11y,
+                            false,
+                            k,
+                            move |s: &mut DesktopState| s.switch_to_session(task_cid),
+                        ))
                         .child(small_pill(
                             task.status.clone(),
                             pill_color,
@@ -1102,7 +1115,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                             k,
                             move |s: &mut DesktopState| {
                                 s.send_command(BackendCommand::StopTask {
-                                    conv_id: stop_cid,
+                                    conv_id: task_cid,
                                     kind: kind_stop.clone(),
                                     task_id: tid,
                                 });
@@ -2118,5 +2131,78 @@ mod tests {
                 "stale text `{needle}` on the board"
             );
         }
+    }
+
+    #[inline(never)]
+    fn b335c_x133_task_board(
+        conv_id: Option<u64>,
+        subagent: Option<&str>,
+    ) -> (Runtime<DesktopState>, mpsc::UnboundedReceiver<BackendCommand>) {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.workspace_board = Some(WorkspaceBoard::Running);
+        st.app.running_board = Some(RunningBoard {
+            now: 1_760_000_000_000,
+            sessions: vec![RunningBoardSession {
+                id: 101,
+                title: "Parent Session".into(),
+                busy: true,
+                approvals: 0,
+                cwd: "/repo/app".into(),
+                model: Some("faux-1".into()),
+                spent: 0.25,
+                tasks: vec![RunningBoardTask {
+                    id: 55,
+                    kind: "pocket.shell".into(),
+                    label: "!cargo test".into(),
+                    status: "running".into(),
+                    conversation_id: conv_id,
+                    subagent: subagent.map(str::to_string),
+                }],
+            }],
+            schedules: vec![],
+        });
+        let rt = run_board(st, (1280.0, 900.0));
+        drain_cmds(&mut rx);
+        (rt, rx)
+    }
+
+    #[test]
+    fn b335c_x133_task_row_opens_task_conversation() {
+        // Task belonging to a child subagent conversation opens task.conversation_id (202), not parent 101.
+        let (mut rt, mut rx) = b335c_x133_task_board(Some(202), Some("worker"));
+        rt.click("running-task-shell-101-55");
+        rt.frame(0.016);
+        let cmds = drain_cmds(&mut rx);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(202),
+            "X-133: clicking a child task row must open task.conversation_id (202), not parent 101"
+        );
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::SwitchSession(Some(202)))
+            )),
+            "X-133: clicking a child task row must dispatch SwitchSession(Some(202)), got: {cmds:?}"
+        );
+
+        // Task without conversation_id falls back to parent board session 101.
+        let (mut rt_parent, mut rx_parent) = b335c_x133_task_board(None, None);
+        rt_parent.click("running-task-shell-101-55");
+        rt_parent.frame(0.016);
+        let cmds_parent = drain_cmds(&mut rx_parent);
+        assert_eq!(
+            rt_parent.state.app.active_session,
+            Some(101),
+            "X-133: task without conversation_id must fall back to parent board session 101"
+        );
+        assert!(
+            cmds_parent.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::SwitchSession(Some(101)))
+            )),
+            "X-133: fallback task click must dispatch SwitchSession(Some(101)), got: {cmds_parent:?}"
+        );
     }
 }
