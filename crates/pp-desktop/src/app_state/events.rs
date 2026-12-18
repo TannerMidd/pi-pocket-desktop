@@ -1026,6 +1026,13 @@ impl DesktopState {
                 self.access_switch_error = Some((message.clone(), external_command));
                 self.app.push_notice("warning", message);
             }
+            BackendEvent::AccessSwitchEnded { mode: _, message } => {
+                // X-194: the panel leaves "Switching…"; the local start of the dialog goes on.
+                self.access_switching = false;
+                self.regenerate_invite_on_hello = false;
+                self.access_switch_error = Some((message.clone(), None));
+                self.app.push_notice("info", message);
+            }
             BackendEvent::MyNameSaved { name } => {
                 self.on_my_name_saved(name);
             }
