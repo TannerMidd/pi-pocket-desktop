@@ -4,8 +4,8 @@ mod body;
 
 use pp_protocol::types::{ClientEntry, EntryPresentation};
 use pp_state::RoomState;
-use rune::{El, Span, col, el, rich, row, text};
-use rune_kit::Kit;
+use rune::{Cursor, El, Span, col, el, rich, row, text};
+use rune_kit::{FocusRingMetrics, Kit, headless};
 use serde_json::Value;
 
 use crate::app_state::{DesktopState, Overlay};
@@ -85,6 +85,18 @@ fn presented_expand_key(conv_id: u64, entry_id: u64) -> String {
     format!("presented:{conv_id}:{entry_id}")
 }
 
+/// Attaches an inset keyboard focus ring inside a 1 pt bordered, `clip_rounded` card so all 4
+/// sides stay fully visible (both folded and open) and follow the card's inner corner curve.
+fn inset_card_focus_ring(el: El, card_radius: f32, k: &Kit) -> El {
+    const CARD_BORDER: f32 = 1.0;
+    let fr = k
+        .metrics
+        .focus_ring
+        .unwrap_or_else(|| FocusRingMetrics::kit(k));
+    k.focus_ring(el, fr.width, -(fr.width + CARD_BORDER))
+        .focus_ring_radius((card_radius - CARD_BORDER).max(0.0))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_presented_card(
     s: &DesktopState,
@@ -128,7 +140,6 @@ fn render_presented_card(
         .py(6.0)
         .gap(8.0)
         .items_center()
-        .expanded(opened_text)
         .hover_fill(k.c.hover)
         .help(line_text.clone())
         .child(icons::svg(chevron, 13.0, t.muted).a11y_hidden())
@@ -142,61 +153,75 @@ fn render_presented_card(
                 .truncate(),
         );
     if let Some(ref ts) = time_str {
-        head_content = head_content.child(text(ts.as_str()).font(k.ty.small).color(t.faint));
+        head_content = head_content.child(
+            text(ts.as_str())
+                .font(k.ty.small)
+                .color(t.faint)
+                .a11y_hidden(),
+        );
     }
 
     let expand_key_press = presented_expand_key(conv_id, id);
-    let head_btn = sheet_button(
-        head_content,
-        line_text,
-        false,
+    let mut head_builder = headless::Button::new(inset_card_focus_ring(
+        head_content.cursor(Cursor::Pointer).hit(),
+        t.r_card,
         k,
-        move |st: &mut DesktopState| {
-            let was_open = st.app.expanded_tools.contains(&expand_key_press)
-                || st.highlighted_entry_id == Some(id);
-            if was_open {
-                st.app.expanded_tools.remove(&expand_key_press);
-                if st.highlighted_entry_id == Some(id) {
-                    st.highlighted_entry_id = None;
-                }
-            } else {
-                st.app.expanded_tools.insert(expand_key_press.clone());
-                if is_clipped {
-                    st.send_command(BackendCommand::LoadFullEntry {
-                        id: conv_id,
-                        entry_id: id,
-                    });
-                }
+    ))
+    .label(line_text)
+    .expanded(opened_text)
+    .press_on_return(true)
+    .on_press(move |st: &mut DesktopState| {
+        let was_open = st.app.expanded_tools.contains(&expand_key_press)
+            || st.highlighted_entry_id == Some(id);
+        if was_open {
+            st.app.expanded_tools.remove(&expand_key_press);
+            if st.highlighted_entry_id == Some(id) {
+                st.highlighted_entry_id = None;
             }
-        },
-    );
-
-    let more_label = if pres.label.is_empty() {
-        "Show, fold, or hide, copy, and more".to_string()
-    } else {
-        format!("{}: show, fold, or hide, copy, and more", pres.label)
-    };
-    let more_btn = sheet_button(
-        row()
-            .key(format!("{pane_key}-presented-{id}-more"))
-            .size(34.0, 34.0)
-            .center()
-            .hover_fill(k.c.hover)
-            .help("Show, fold, or hide inputs like this; copy, and more")
-            .child(icons::svg(&icons::MORE, 14.0, t.muted).a11y_hidden()),
-        more_label,
-        false,
-        k,
-        move |st: &mut DesktopState| {
+        } else {
+            st.app.expanded_tools.insert(expand_key_press.clone());
             if is_clipped {
                 st.send_command(BackendCommand::LoadFullEntry {
                     id: conv_id,
                     entry_id: id,
                 });
             }
-            st.open_overlay(Overlay::MessageActions { entry_id: id });
-        },
-    );
+        }
+    });
+    if let Some(ts) = time_str {
+        head_builder = head_builder.description(ts);
+    }
+    let head_btn = head_builder.build();
+
+    let more_label = if pres.label.is_empty() {
+        "Show, fold, or hide, copy, and more".to_string()
+    } else {
+        format!("{}: show, fold, or hide, copy, and more", pres.label)
+    };
+    let more_visual = row()
+        .key(format!("{pane_key}-presented-{id}-more"))
+        .size(34.0, 34.0)
+        .center()
+        .hover_fill(k.c.hover)
+        .help("Show, fold, or hide inputs like this; copy, and more")
+        .child(icons::svg(&icons::MORE, 14.0, t.muted).a11y_hidden());
+    let more_btn = headless::Button::new(inset_card_focus_ring(
+        more_visual.cursor(Cursor::Pointer).hit(),
+        t.r_card,
+        k,
+    ))
+    .label(more_label)
+    .press_on_return(true)
+    .on_press(move |st: &mut DesktopState| {
+        if is_clipped {
+            st.send_command(BackendCommand::LoadFullEntry {
+                id: conv_id,
+                entry_id: id,
+            });
+        }
+        st.open_overlay(Overlay::MessageActions { entry_id: id });
+    })
+    .build();
 
     let mut bar = row()
         .key(format!("{pane_key}-presented-{id}-bar"))
@@ -1103,5 +1128,260 @@ mod tests {
                 "AY-05: {view:?} at {size:?} must have zero A11Y-5 issues, got {got:?}"
             );
         }
+    }
+
+    fn a11y28_assert_ring_inside_clip(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: rune::Color,
+        card_key: &str,
+        target_key: &str,
+        ctx: &str,
+    ) {
+        let snap = rt.frame_snapshot(clock);
+        let all = rt.elements();
+        let target_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(target_key))
+            .unwrap_or_else(|| panic!("X-338 ({ctx}): missing target `{target_key}`"));
+        let card_el = all
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(card_key))
+            .unwrap_or_else(|| panic!("X-338 ({ctx}): missing card `{card_key}`"));
+        let cr = card_el.rect;
+        let card_edges = [cr[0], cr[1], cr[0] + cr[2], cr[1] + cr[3]];
+
+        let mut scope_stack: Vec<Option<rune::RoundedBox>> = Vec::new();
+        let mut found = false;
+
+        for cmd in &snap.snapshot.commands {
+            match cmd {
+                rune::PaintCommand::PushClip(rb) => scope_stack.push(Some(*rb)),
+                rune::PaintCommand::PushTransform(_)
+                | rune::PaintCommand::PushOpacityGroup(_) => {
+                    scope_stack.push(None);
+                }
+                rune::PaintCommand::Pop => {
+                    scope_stack.pop();
+                }
+                rune::PaintCommand::Outline {
+                    element_index: Some(ei),
+                    shape,
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if *ei == target_idx
+                    && *width > 0.0
+                    && a11y5_color_close(*color, ring_color) =>
+                {
+                    found = true;
+
+                    let mut eff = [
+                        0.0f32,
+                        0.0f32,
+                        snap.snapshot.viewport[0],
+                        snap.snapshot.viewport[1],
+                    ];
+                    let mut card_clip: Option<rune::RoundedBox> = None;
+                    for rb in scope_stack.iter().flatten() {
+                        let r = rb.rect;
+                        eff[0] = eff[0].max(r[0]);
+                        eff[1] = eff[1].max(r[1]);
+                        eff[2] = eff[2].min(r[0] + r[2]);
+                        eff[3] = eff[3].min(r[1] + r[3]);
+                        if (r[0] - cr[0]).abs() <= 1.5
+                            && (r[1] - cr[1]).abs() <= 1.5
+                            && (r[2] - cr[2]).abs() <= 2.5
+                            && (r[3] - cr[3]).abs() <= 2.5
+                        {
+                            card_clip = Some(*rb);
+                        }
+                    }
+
+                    let card_clip = card_clip.unwrap_or_else(|| {
+                        panic!(
+                            "X-338 ({ctx}): card `{card_key}` must keep its rounded clip \
+                             around `{target_key}` (card rect={cr:?})"
+                        )
+                    });
+                    assert!(
+                        card_clip.radii.iter().all(|&r| r > 0.0),
+                        "X-338 ({ctx}): card `{card_key}` clip must keep rounded corners, got {:?}",
+                        card_clip.radii
+                    );
+
+                    let g = *offset + *width;
+                    let ring_l = shape.rect[0] - g;
+                    let ring_t = shape.rect[1] - g;
+                    let ring_r = shape.rect[0] + shape.rect[2] + g;
+                    let ring_b = shape.rect[1] + shape.rect[3] + g;
+
+                    let vis_left = ((ring_l + *width).min(eff[2]) - ring_l.max(eff[0])).max(0.0);
+                    let vis_right = (ring_r.min(eff[2]) - (ring_r - *width).max(eff[0])).max(0.0);
+                    let vis_top = ((ring_t + *width).min(eff[3]) - ring_t.max(eff[1])).max(0.0);
+                    let vis_bottom = (ring_b.min(eff[3]) - (ring_b - *width).max(eff[1])).max(0.0);
+
+                    eprintln!(
+                        "X-338 [{ctx}] {target_key}: width={width:.2} offset={offset:.2} \
+                         ring=[{ring_l:.2}, {ring_t:.2}, {ring_r:.2}, {ring_b:.2}] \
+                         clip=[{:.2}, {:.2}, {:.2}, {:.2}] \
+                         vis=(L={vis_left:.2}, T={vis_top:.2}, R={vis_right:.2}, B={vis_bottom:.2})",
+                        eff[0], eff[1], eff[2], eff[3]
+                    );
+
+                    let eps = 0.05;
+                    assert!(
+                        ring_l >= eff[0] - eps
+                            && ring_t >= eff[1] - eps
+                            && ring_r <= eff[2] + eps
+                            && ring_b <= eff[3] + eps,
+                        "X-338 ({ctx}): focus ring [{ring_l:.2}, {ring_t:.2}, {ring_r:.2}, {ring_b:.2}] \
+                         (width={width:.2}, offset={offset:.2}) extends outside active clip \
+                         [{:.2}, {:.2}, {:.2}, {:.2}] (visible stroke L={vis_left:.2} T={vis_top:.2} \
+                         R={vis_right:.2} B={vis_bottom:.2})",
+                        eff[0], eff[1], eff[2], eff[3]
+                    );
+                    assert!(
+                        vis_left >= *width - eps
+                            && vis_right >= *width - eps
+                            && vis_top >= *width - eps
+                            && vis_bottom >= *width - eps,
+                        "X-338 ({ctx}): focus ring must have full {width:.2} pt visible on all 4 sides \
+                         (L={vis_left:.2}, T={vis_top:.2}, R={vis_right:.2}, B={vis_bottom:.2})"
+                    );
+                    assert!(
+                        ring_l >= card_edges[0] - eps
+                            && ring_t >= card_edges[1] - eps
+                            && ring_r <= card_edges[2] + eps
+                            && ring_b <= card_edges[3] + eps,
+                        "X-338 ({ctx}): focus ring [{ring_l:.2}, {ring_t:.2}, {ring_r:.2}, {ring_b:.2}] \
+                         must lie inside card rect {card_edges:?}"
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        assert!(
+            found,
+            "X-338 ({ctx}): expected focus ring PaintCommand::Outline on `{target_key}`"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y28_check_presented_rings_not_clipped() {
+        let (st, _rx) = make_state(vec![presented_entry(
+            10,
+            "x.deploy.run",
+            "Deploy",
+            Some("prod-cluster-2026-release"),
+            "Presented payload body text for X-338.",
+            None,
+        )]);
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run(st, (1280.0, 800.0));
+        let mut clock = 1.5;
+
+        let card = "primary-presented-10";
+        let head = "primary-presented-10-head";
+        let more = "primary-presented-10-more";
+
+        assert_no_horizontal_overflow(&rt, "primary-entry-10", "X-338 folded presented card");
+        for key in [head, more] {
+            let el = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("X-338: missing `{key}`"));
+            assert_eq!(el.role, "button", "X-338: `{key}` must have role button");
+            assert!(el.focusable, "X-338: `{key}` must be focusable");
+            assert!(
+                el.rect[2] >= 24.0 && el.rect[3] >= 24.0,
+                "X-338: `{key}` must be >= 24x24 pt, got {:?}",
+                el.rect
+            );
+        }
+
+        // Record unfocused folded geometry to ensure focusing does not shift layout.
+        let card_rect_before = rect_of(&rt, card);
+        let head_rect_before = rect_of(&rt, head);
+
+        // Folded card: head ring inside clip on all 4 sides.
+        assert!(
+            a11y5_tab_to(&mut rt, head, &mut clock),
+            "X-338: Tab must reach `{head}`"
+        );
+        clock += 0.05;
+        a11y28_assert_ring_inside_clip(&mut rt, clock, ring_color, card, head, "folded head");
+        assert_eq!(rect_of(&rt, card), card_rect_before, "X-338: focusing head moved card");
+        assert_eq!(rect_of(&rt, head), head_rect_before, "X-338: focusing head moved head");
+
+        // Folded card: more ring inside clip on all 4 sides.
+        assert!(
+            a11y5_tab_to(&mut rt, more, &mut clock),
+            "X-338: Tab must reach `{more}`"
+        );
+        clock += 0.05;
+        a11y28_assert_ring_inside_clip(&mut rt, clock, ring_color, card, more, "folded more");
+
+        // Open card via Return on head: head and more rings remain inside clip on all 4 sides.
+        assert!(
+            a11y5_tab_to(&mut rt, head, &mut clock),
+            "X-338: Tab must reach `{head}` again"
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert!(
+            has_text(&rt, "Presented payload body text for X-338."),
+            "X-338: Return on `{head}` must open the presented card"
+        );
+        assert_no_horizontal_overflow(&rt, "primary-entry-10", "X-338 open presented card");
+        clock += 0.05;
+        a11y28_assert_ring_inside_clip(&mut rt, clock, ring_color, card, head, "open head");
+
+        assert!(
+            a11y5_tab_to(&mut rt, more, &mut clock),
+            "X-338: Tab must reach `{more}` when open"
+        );
+        clock += 0.05;
+        a11y28_assert_ring_inside_clip(&mut rt, clock, ring_color, card, more, "open more");
+
+        // Space on head folds the card back.
+        assert!(
+            a11y5_tab_to(&mut rt, head, &mut clock),
+            "X-338: Tab must reach `{head}` to fold back"
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(" ".into()),
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert!(
+            !has_text(&rt, "Presented payload body text for X-338."),
+            "X-338: Space on `{head}` must fold the presented card back"
+        );
+
+        let audit = rt.a11y_audit();
+        for key in [head, more] {
+            let issues: Vec<_> = audit
+                .iter()
+                .filter(|i| i.key.as_deref() == Some(key))
+                .collect();
+            assert!(
+                issues.is_empty(),
+                "X-338: `{key}` must have zero a11y_audit issues, got {issues:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a11y28_x338_presented_rings_not_clipped() {
+        a11y28_check_presented_rings_not_clipped();
     }
 }

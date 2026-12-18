@@ -1,7 +1,7 @@
 
 use pp_protocol::types::{ClientEntry, ConversationId};
 use rune::{Cursor, El, TextStyle, col, el, rich, row, text};
-use rune_kit::Kit;
+use rune_kit::{FocusRingMetrics, Kit, headless};
 use rune_kit::syntax::{Highlighter, SyntaxTheme, lang_for_path};
 use serde_json::Value;
 
@@ -116,6 +116,18 @@ fn build_highlighted_rich(code: &str, lang: Option<&str>, k: &Kit) -> El {
     rich(code, Vec::new())
 }
 
+/// Attaches an inset keyboard focus ring inside a 1 pt bordered, `clip_rounded` well so all 4
+/// sides stay fully visible (both folded and expanded) and follow the inner corner curve.
+fn inset_card_focus_ring(el: El, card_radius: f32, k: &Kit) -> El {
+    const CARD_BORDER: f32 = 1.0;
+    let fr = k
+        .metrics
+        .focus_ring
+        .unwrap_or_else(|| FocusRingMetrics::kit(k));
+    k.focus_ring(el, fr.width, -(fr.width + CARD_BORDER))
+        .focus_ring_radius((card_radius - CARD_BORDER).max(0.0))
+}
+
 fn render_fold_toggle(
     key: String,
     fold_key: String,
@@ -125,39 +137,28 @@ fn render_fold_toggle(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    let mut btn = row()
+    let mut visual = row()
         .key(key.clone())
         .items_center()
         .justify_center()
-        .cursor(Cursor::Pointer)
         .hover_fill(k.c.hover)
-        .press_fill(k.c.pressed)
-        .hit()
-        .role("button")
-        .focusable(true)
-        .press_on_return()
-        .expanded(is_expanded)
-        .label(label.clone())
-        .on_press(move |st: &mut DesktopState| {
-            if !st.app.expanded_tools.remove(&fold_key) {
-                st.app.expanded_tools.insert(fold_key.clone());
-            }
-        });
+        .press_fill(k.c.pressed);
 
-    if header_compact {
-        btn = btn
+    let ring_radius = if header_compact {
+        visual = visual
             .h(24.0)
             .min_w(24.0)
             .px(9.0)
             .radius(t.r_control)
             .child(
-                text(label)
+                text(label.clone())
                     .key(format!("{key}-label"))
                     .font(k.ty.small_medium)
                     .color(t.muted),
             );
+        t.r_control
     } else {
-        btn = btn
+        visual = visual
             .w_full()
             .min_w(0.0)
             .min_h(28.0)
@@ -166,16 +167,30 @@ fn render_fold_toggle(
             .fill(t.card)
             .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
             .child(
-                text(label)
+                text(label.clone())
                     .key(format!("{key}-label"))
                     .font(k.ty.small_medium)
                     .color(t.link)
                     .truncate()
                     .fluid(),
             );
-    }
+        t.r_row
+    };
 
-    btn
+    headless::Button::new(inset_card_focus_ring(
+        visual.cursor(Cursor::Pointer).hit(),
+        ring_radius,
+        k,
+    ))
+    .label(label)
+    .expanded(is_expanded)
+    .press_on_return(true)
+    .on_press(move |st: &mut DesktopState| {
+        if !st.app.expanded_tools.remove(&fold_key) {
+            st.app.expanded_tools.insert(fold_key.clone());
+        }
+    })
+    .build()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -912,5 +927,298 @@ mod tests {
             "write code block must sit inside a horizontal scroll container"
         );
         assert_no_horizontal_overflow(&rt, "", "b216c write long line at 900x700");
+    }
+
+    fn a11y28_color_close(a: rune::Color, b: rune::Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn a11y28_tab_to(rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64) -> bool {
+        for _ in 0..160 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+            if rt.presented_focus_key() == Some(key) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn a11y28_assert_fold_ring_inside_well_clip(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: rune::Color,
+        well_key: &str,
+        target_key: &str,
+        ctx: &str,
+    ) {
+        let snap = rt.frame_snapshot(clock);
+        let all = rt.elements();
+        let target_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(target_key))
+            .unwrap_or_else(|| panic!("X-339 ({ctx}): missing target `{target_key}`"));
+        let well_el = all
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(well_key))
+            .unwrap_or_else(|| panic!("X-339 ({ctx}): missing well `{well_key}`"));
+        let wr = well_el.rect;
+        let well_edges = [wr[0], wr[1], wr[0] + wr[2], wr[1] + wr[3]];
+
+        let mut scope_stack: Vec<Option<rune::RoundedBox>> = Vec::new();
+        let mut found = false;
+
+        for cmd in &snap.snapshot.commands {
+            match cmd {
+                rune::PaintCommand::PushClip(rb) => scope_stack.push(Some(*rb)),
+                rune::PaintCommand::PushTransform(_)
+                | rune::PaintCommand::PushOpacityGroup(_) => {
+                    scope_stack.push(None);
+                }
+                rune::PaintCommand::Pop => {
+                    scope_stack.pop();
+                }
+                rune::PaintCommand::Outline {
+                    element_index: Some(ei),
+                    shape,
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if *ei == target_idx
+                    && *width > 0.0
+                    && a11y28_color_close(*color, ring_color) =>
+                {
+                    found = true;
+
+                    let mut eff = [
+                        0.0f32,
+                        0.0f32,
+                        snap.snapshot.viewport[0],
+                        snap.snapshot.viewport[1],
+                    ];
+                    let mut well_clip: Option<rune::RoundedBox> = None;
+                    for rb in scope_stack.iter().flatten() {
+                        let r = rb.rect;
+                        eff[0] = eff[0].max(r[0]);
+                        eff[1] = eff[1].max(r[1]);
+                        eff[2] = eff[2].min(r[0] + r[2]);
+                        eff[3] = eff[3].min(r[1] + r[3]);
+                        if (r[0] - wr[0]).abs() <= 1.5
+                            && (r[1] - wr[1]).abs() <= 1.5
+                            && (r[2] - wr[2]).abs() <= 2.5
+                            && (r[3] - wr[3]).abs() <= 2.5
+                        {
+                            well_clip = Some(*rb);
+                        }
+                    }
+
+                    let well_clip = well_clip.unwrap_or_else(|| {
+                        panic!(
+                            "X-339 ({ctx}): well `{well_key}` must keep its rounded clip \
+                             around `{target_key}` (well rect={wr:?})"
+                        )
+                    });
+                    assert!(
+                        well_clip.radii.iter().all(|&r| r > 0.0),
+                        "X-339 ({ctx}): well `{well_key}` clip must keep rounded corners, got {:?}",
+                        well_clip.radii
+                    );
+
+                    let g = *offset + *width;
+                    let ring_l = shape.rect[0] - g;
+                    let ring_t = shape.rect[1] - g;
+                    let ring_r = shape.rect[0] + shape.rect[2] + g;
+                    let ring_b = shape.rect[1] + shape.rect[3] + g;
+
+                    let vis_left = ((ring_l + *width).min(eff[2]) - ring_l.max(eff[0])).max(0.0);
+                    let vis_right = (ring_r.min(eff[2]) - (ring_r - *width).max(eff[0])).max(0.0);
+                    let vis_top = ((ring_t + *width).min(eff[3]) - ring_t.max(eff[1])).max(0.0);
+                    let vis_bottom = (ring_b.min(eff[3]) - (ring_b - *width).max(eff[1])).max(0.0);
+
+                    eprintln!(
+                        "X-339 [{ctx}] {target_key}: width={width:.2} offset={offset:.2} \
+                         ring=[{ring_l:.2}, {ring_t:.2}, {ring_r:.2}, {ring_b:.2}] \
+                         clip=[{:.2}, {:.2}, {:.2}, {:.2}] \
+                         vis=(L={vis_left:.2}, T={vis_top:.2}, R={vis_right:.2}, B={vis_bottom:.2})",
+                        eff[0], eff[1], eff[2], eff[3]
+                    );
+
+                    let eps = 0.05;
+                    assert!(
+                        ring_l >= eff[0] - eps
+                            && ring_t >= eff[1] - eps
+                            && ring_r <= eff[2] + eps
+                            && ring_b <= eff[3] + eps,
+                        "X-339 ({ctx}): focus ring [{ring_l:.2}, {ring_t:.2}, {ring_r:.2}, {ring_b:.2}] \
+                         (width={width:.2}, offset={offset:.2}) extends outside active clip \
+                         [{:.2}, {:.2}, {:.2}, {:.2}] (visible stroke L={vis_left:.2} T={vis_top:.2} \
+                         R={vis_right:.2} B={vis_bottom:.2})",
+                        eff[0], eff[1], eff[2], eff[3]
+                    );
+                    assert!(
+                        vis_left >= *width - eps
+                            && vis_right >= *width - eps
+                            && vis_top >= *width - eps
+                            && vis_bottom >= *width - eps,
+                        "X-339 ({ctx}): focus ring must have full {width:.2} pt visible on all 4 sides \
+                         (L={vis_left:.2}, T={vis_top:.2}, R={vis_right:.2}, B={vis_bottom:.2})"
+                    );
+                    assert!(
+                        ring_l >= well_edges[0] - eps
+                            && ring_t >= well_edges[1] - eps
+                            && ring_r <= well_edges[2] + eps
+                            && ring_b <= well_edges[3] + eps,
+                        "X-339 ({ctx}): focus ring [{ring_l:.2}, {ring_t:.2}, {ring_r:.2}, {ring_b:.2}] \
+                         must lie inside well rect {well_edges:?}"
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        assert!(
+            found,
+            "X-339 ({ctx}): expected kit focus ring PaintCommand::Outline on `{target_key}`"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y28_check_fold_ring_not_clipped() {
+        let content = make_rust_lines(45);
+        let st = room_with_tool(
+            "c-write-45",
+            "write",
+            json!({ "path": "src/fold_ring.rs", "content": content }),
+            "Successfully wrote src/fold_ring.rs",
+            false,
+            true,
+        );
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run(st, (1000.0, 1400.0));
+        let mut clock = 2.0;
+
+        let well_key = "primary-tc-1-0-c-write-45-write";
+        let fold_key = "primary-tc-1-0-c-write-45-write-fold";
+        let fold_top_key = "primary-tc-1-0-c-write-45-write-fold-top";
+
+        // Folded state: bottom fold toggle button has kit inset ring inside well clip.
+        let fold_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(fold_key))
+            .expect("X-339: missing folded `{fold_key}`");
+        assert_eq!(fold_el.role, "button", "X-339: `{fold_key}` must be a button");
+        assert!(fold_el.focusable, "X-339: `{fold_key}` must be focusable");
+        assert_eq!(fold_el.expanded, Some(false), "X-339: folded `{fold_key}` must have expanded=false");
+        assert!(
+            fold_el.rect[2] >= 24.0 && fold_el.rect[3] >= 24.0,
+            "X-339: `{fold_key}` must be >= 24x24 pt, got {:?}",
+            fold_el.rect
+        );
+
+        assert!(
+            a11y28_tab_to(&mut rt, fold_key, &mut clock),
+            "X-339: Tab must reach `{fold_key}`"
+        );
+        clock += 0.05;
+        a11y28_assert_fold_ring_inside_well_clip(
+            &mut rt,
+            clock,
+            ring_color,
+            well_key,
+            fold_key,
+            "folded bottom toggle",
+        );
+
+        // Space expands the code well (headless::Button handles both Space and Return).
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(" ".into()),
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert!(
+            find_element_with_text(&rt.elements(), "pub fn line_45()").is_some(),
+            "X-339: Space on `{fold_key}` must expand the 45-line code well"
+        );
+
+        // Expanded state: both `{key}-fold-top` and `{key}-fold` paint inset rings inside clip.
+        assert!(
+            a11y28_tab_to(&mut rt, fold_top_key, &mut clock),
+            "X-339: Tab must reach `{fold_top_key}` when expanded"
+        );
+        let top_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(fold_top_key))
+            .expect("X-339: missing expanded `{fold_top_key}`");
+        assert_eq!(top_el.role, "button");
+        assert_eq!(top_el.expanded, Some(true));
+        assert!(
+            top_el.rect[2] >= 24.0 && top_el.rect[3] >= 24.0,
+            "X-339: `{fold_top_key}` must be >= 24x24 pt, got {:?}",
+            top_el.rect
+        );
+        clock += 0.05;
+        a11y28_assert_fold_ring_inside_well_clip(
+            &mut rt,
+            clock,
+            ring_color,
+            well_key,
+            fold_top_key,
+            "expanded top toggle",
+        );
+
+        assert!(
+            a11y28_tab_to(&mut rt, fold_key, &mut clock),
+            "X-339: Tab must reach `{fold_key}` when expanded"
+        );
+        clock += 0.05;
+        a11y28_assert_fold_ring_inside_well_clip(
+            &mut rt,
+            clock,
+            ring_color,
+            well_key,
+            fold_key,
+            "expanded bottom toggle",
+        );
+
+        // Zero a11y_audit issues on both fold toggles.
+        let audit = rt.a11y_audit();
+        for key in [fold_top_key, fold_key] {
+            let issues: Vec<_> = audit
+                .iter()
+                .filter(|i| i.key.as_deref() == Some(key))
+                .collect();
+            assert!(
+                issues.is_empty(),
+                "X-339: `{key}` must have zero a11y_audit issues, got {issues:#?}"
+            );
+        }
+
+        // Return collapses back.
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert!(
+            find_element_with_text(&rt.elements(), "pub fn line_45()").is_none(),
+            "X-339: Return on `{fold_key}` must fold the code well back"
+        );
+    }
+
+    #[test]
+    fn a11y28_x339_fold_ring_not_clipped() {
+        a11y28_check_fold_ring_not_clipped();
     }
 }
