@@ -675,7 +675,9 @@ pub struct MissingEvent {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A notification the server sends an embedder's live connection (`embedder-notify`,
+/// `pi-pocket/src/server/push.ts` `EmbedderMessage`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EmbedderNotifyEvent {
     #[serde(default)]
@@ -688,6 +690,55 @@ pub struct EmbedderNotifyEvent {
     pub tag: String,
     #[serde(default)]
     pub urgency: String,
+    /// The tool call an approval notification asks about (X-31); `None` for other kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<EmbedderApproval>,
+}
+
+/// The approval of an `embedder-notify` event (`docs/embedders.md`, "Notifications").
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbedderApproval {
+    /// The approval id (`POST /api/approvals/:id`).
+    #[serde(default)]
+    pub id: String,
+    /// Web Push's rule: the person may allow it, and the whole call fits on one short line.
+    /// Only then may a notification offer Allow; it always offers Deny.
+    #[serde(default)]
+    pub allow: bool,
+    /// The person may allow it at all.
+    #[serde(default)]
+    pub may: bool,
+    /// The whole call, never cut.
+    #[serde(default)]
+    pub call: String,
+}
+
+impl EmbedderNotifyEvent {
+    /// The session a click opens, read from a server path (`/s/12`, `/s/12?chat=1` opens its
+    /// Chat sheet). `None` for PiP (`/?pip=1`), Home (`/`), or another path.
+    pub fn session_link(&self) -> Option<NoticeLink> {
+        let url = self.url.trim();
+        let path = match url.find("://") {
+            Some(scheme) => {
+                let rest = &url[scheme + 3..];
+                rest.find('/').map_or("/", |slash| &rest[slash..])
+            }
+            None => url,
+        };
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        let digits = path
+            .strip_prefix('/')
+            .and_then(|p| p.strip_prefix("s/"))?
+            .split('/')
+            .next()?;
+        let conversation_id = digits.parse::<ConversationId>().ok()?;
+        let chat = query.split('&').any(|pair| pair == "chat=1");
+        Some(NoticeLink {
+            conversation_id,
+            sheet: chat.then(|| "chat".to_string()),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -830,5 +881,70 @@ mod tests {
                 sheet: None,
             }
         );
+    }
+
+    #[test]
+    fn b221b_x31_approval_field_parsed() {
+        // The server's `EmbedderMessage` for an approval (`src/server/alerts.ts` `push`).
+        let approval: EmbedderNotifyEvent = serde_json::from_str(
+            r#"{
+                "title": "Pi needs approval · Deploy",
+                "body": "bash: npm run deploy",
+                "url": "/s/12",
+                "tag": "approval-ap1",
+                "urgency": "high",
+                "approval": {
+                    "id": "ap1",
+                    "allow": true,
+                    "may": true,
+                    "call": "bash: npm run deploy"
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            approval.approval,
+            Some(EmbedderApproval {
+                id: "ap1".into(),
+                allow: true,
+                may: true,
+                call: "bash: npm run deploy".into(),
+            })
+        );
+        assert_eq!(
+            approval.session_link(),
+            Some(NoticeLink {
+                conversation_id: 12,
+                sheet: None,
+            })
+        );
+
+        // A long call: the person may allow it, but not from the notification.
+        let long: EmbedderNotifyEvent = serde_json::from_str(
+            r#"{"tag":"approval-ap2","approval":{"id":"ap2","allow":false,"may":true}}"#,
+        )
+        .unwrap();
+        let brief = long.approval.expect("approval");
+        assert!(!brief.allow && brief.may && brief.call.is_empty());
+
+        // Other kinds have none, and a round trip leaves the field out.
+        let done: EmbedderNotifyEvent = serde_json::from_str(
+            r#"{"title":"Pi finished · X","url":"/s/3?chat=1","tag":"done-3"}"#,
+        )
+        .unwrap();
+        assert_eq!(done.approval, None);
+        assert!(!serde_json::to_string(&done).unwrap().contains("approval"));
+        assert_eq!(
+            done.session_link(),
+            Some(NoticeLink {
+                conversation_id: 3,
+                sheet: Some("chat".into()),
+            })
+        );
+        let pip = EmbedderNotifyEvent {
+            url: "/?pip=1".into(),
+            ..Default::default()
+        };
+        assert_eq!(pip.session_link(), None);
     }
 }
