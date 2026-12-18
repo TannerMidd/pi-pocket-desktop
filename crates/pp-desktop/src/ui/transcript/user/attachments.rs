@@ -537,7 +537,6 @@ pub(crate) fn build_attachment_strip(
         return None;
     }
 
-    let is_split = pane_key == "split";
     let mut strip = row()
         .key(format!("{pane_key}-user-{entry_id}-att"))
         .w_full()
@@ -575,12 +574,7 @@ pub(crate) fn build_attachment_strip(
                 .hit()
                 .help(format!("Sent with the message: {open_path}"))
                 .on_press(move |st: &mut DesktopState| {
-                    let target_conv = if is_split {
-                        st.app.split_session.or(st.app.active_session)
-                    } else {
-                        st.app.active_session
-                    };
-                    if let Some(cid) = target_conv {
+                    if let Some(cid) = st.app.active_session {
                         st.open_file_in_viewer(cid, &open_path, None);
                     }
                 });

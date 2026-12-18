@@ -61,14 +61,6 @@ fn shell_expand_key(conv_id: Option<ConversationId>, id: u64) -> String {
     }
 }
 
-fn pane_conv_id(s: &DesktopState, pane_key: &str) -> Option<ConversationId> {
-    if pane_key == "secondary" {
-        s.app.split_session.or(s.app.active_session)
-    } else {
-        s.app.active_session
-    }
-}
-
 fn is_terminal_shell_status(status: &str) -> bool {
     matches!(
         status.trim().to_ascii_lowercase().as_str(),
@@ -774,7 +766,6 @@ fn render_output_card(spec: OutputCardSpec<'_>, k: &Kit, t: &PocketTokens) -> El
 
         if show_load {
             let expand_key = shell_expand_key(conv_id, id);
-            let pane_owned = pane_key.to_string();
             actions = actions.child(
                 action_link_btn(
                     format!("{prefix}-load"),
@@ -788,7 +779,7 @@ fn render_output_card(spec: OutputCardSpec<'_>, k: &Kit, t: &PocketTokens) -> El
                     if legacy_mirror {
                         set_legacy_shell_open(id, true);
                     }
-                    if let Some(cid) = conv_id.or_else(|| pane_conv_id(st, &pane_owned)) {
+                    if let Some(cid) = conv_id.or(st.app.active_session) {
                         st.send_command(BackendCommand::LoadFullEntry {
                             id: cid,
                             entry_id: id,
@@ -801,7 +792,6 @@ fn render_output_card(spec: OutputCardSpec<'_>, k: &Kit, t: &PocketTokens) -> El
         if show_copy {
             let copy_text = trimmed.to_string();
             let truncated = spec.truncated;
-            let pane_owned = pane_key.to_string();
             actions = actions.child(
                 action_link_btn(
                     format!("{prefix}-copy"),
@@ -813,7 +803,7 @@ fn render_output_card(spec: OutputCardSpec<'_>, k: &Kit, t: &PocketTokens) -> El
                 .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
                     tx.copy(copy_text.clone());
                     if truncated {
-                        if let Some(cid) = conv_id.or_else(|| pane_conv_id(st, &pane_owned)) {
+                        if let Some(cid) = conv_id.or(st.app.active_session) {
                             st.send_command(BackendCommand::LoadFullEntry {
                                 id: cid,
                                 entry_id: id,

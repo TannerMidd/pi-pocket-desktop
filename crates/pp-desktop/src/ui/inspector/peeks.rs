@@ -273,7 +273,6 @@ fn render_peek_card(
         );
     }
 
-    let is_split = s.app.split_session == Some(sid);
     let actions = row()
         .w_full()
         .gap(6.0)
@@ -285,19 +284,6 @@ fn render_peek_card(
             t,
             move |st: &mut DesktopState| {
                 st.select_session(sid);
-            },
-        ))
-        .child(icon_small_button(
-            &icons::SPLIT,
-            if is_split { "Close Split" } else { "Split" },
-            k,
-            t,
-            move |st: &mut DesktopState| {
-                if st.app.split_session == Some(sid) {
-                    st.app.split_session = None;
-                } else {
-                    st.app.split_session = Some(sid);
-                }
             },
         ));
 

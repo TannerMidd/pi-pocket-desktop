@@ -30,7 +30,6 @@ pub(crate) fn push_shortcuts(overlays: &mut Vec<El>, k: &Kit, t: &PocketTokens) 
         ("Alt 1..9".to_string(), "Jump to session 1–9"),
         (icons::mod_chord("N"), "New session"),
         (icons::mod_chord("B"), "Fold / expand sidebar"),
-        (icons::mod_chord("\\"), "Toggle split pane"),
     ];
     let right_items = [
         ("Alt E".to_string(), "Toggle Files / Changes"),

@@ -60,7 +60,6 @@ cargo test --workspace
 
 - `Ctrl/Cmd+K`: Command Palette (`>` actions, `@` sessions, `#` live-preview themes)
 - `Ctrl/Cmd+B`: Fold / unfold sidebar to Places Rail
-- `Ctrl/Cmd+\`: Toggle dual-pane split workspace
 - `Alt+1..9`: Jump directly to workspace sessions 1–9
 - `Alt+↑` / `Alt+↓`: Previous / next session
 - `Alt+N`: New session (folder browser & git worktree)

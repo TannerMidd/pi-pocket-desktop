@@ -37,7 +37,6 @@ pub(super) fn push_session_actions(
     let cwd = item.map(|it| it.cwd.clone()).unwrap_or_default();
     let is_archived = item.is_some_and(|it| it.is_archived());
     let is_pinned = s.app.pinned_sessions.contains(&session_id);
-    let is_split = s.app.split_session == Some(session_id);
 
     let is_unread = item.is_some_and(|it| {
         let seen = s.app.seen_at.get(&session_id).copied().unwrap_or(0);
@@ -117,27 +116,6 @@ pub(super) fn push_session_actions(
                     .pb(4.0)
                     .child(text("WORKSPACE").font(k.ty.small_medium).color(t.faint)),
             )
-            .child(sheet_action_row(
-                "sa-split",
-                &icons::SPLIT,
-                if is_split {
-                    "Close split pane"
-                } else {
-                    "Open in split pane"
-                },
-                "View side-by-side",
-                false,
-                k,
-                t,
-                move |st| {
-                    if st.app.split_session == Some(session_id) {
-                        st.app.split_session = None;
-                    } else {
-                        st.app.split_session = Some(session_id);
-                    }
-                    close_parity_overlay(st);
-                },
-            ))
             .child(sheet_action_row(
                 "sa-fork",
                 &icons::FORK,

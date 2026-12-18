@@ -258,7 +258,7 @@ fn build_primary_room() -> RoomState {
         8,
         ClientEntry::User {
             id: 8,
-            text: "Looks great! Push `feat/rune-renderer` to origin so CI picks it up, and prepare the split-pane preview.".into(),
+            text: "Looks great! Push `feat/rune-renderer` to origin so CI picks it up, and prepare the desktop preview.".into(),
             images: 0,
             from: Some("u-tanner".into()),
             files: None,
@@ -380,9 +380,9 @@ fn build_primary_room() -> RoomState {
             mode: "followUp".into(),
             by: Some("Tanner".into()),
             name: Some("Tanner".into()),
-            text: Some("Also capture a screenshot of the split-pane workspace once CI passes.".into()),
+            text: Some("Also capture a screenshot of the desktop workspace once CI passes.".into()),
             label: Some("Follow-up".into()),
-            summary: Some("Capture split-pane screenshot after CI".into()),
+            summary: Some("Capture desktop screenshot after CI".into()),
         }],
         held: Vec::new(),
         subagents: vec![
@@ -471,7 +471,7 @@ fn build_primary_room() -> RoomState {
         ],
         notes: Some(NotesEvent {
             conversation_id: 101,
-            text: "# Release Checklist — Rune Desktop\n- [x] Verify UTF-16 delta splicing on emoji & CJK\n- [x] Collapsible ActivityGroups with ANSI bash output\n- [ ] Approve `git push` & verify Linux + macOS builds\n- [ ] Review split-pane keyboard focus ring".into(),
+            text: "# Release Checklist — Rune Desktop\n- [x] Verify UTF-16 delta splicing on emoji & CJK\n- [x] Collapsible ActivityGroups with ANSI bash output\n- [ ] Approve `git push` & verify Linux + macOS builds\n- [ ] Review workspace keyboard focus ring".into(),
             rev: 4,
             by: Some("Elena".into()),
             at: Some(NOW_MS - 80_000),
@@ -1266,7 +1266,6 @@ fn populate_boards_scene(state: &mut AppState) {
     populate_home_base(state);
     state.sidebar_tab = SidebarTab::Recent;
     state.active_session = Some(101);
-    state.split_session = None;
     state.inspector = InspectorTab::None;
 
     // Spread older sessions across Yesterday and Earlier buckets for chronological Recent view.
@@ -1296,7 +1295,6 @@ fn populate_boards_scene(state: &mut AppState) {
 fn populate_ask_scene(state: &mut AppState) {
     populate_home_base(state);
     state.active_session = Some(101);
-    state.split_session = None;
     state.inspector = InspectorTab::None;
 
     state.sessions.extend(demo_linked_children_for_101());
@@ -1681,7 +1679,6 @@ fn populate_light_scene(state: &mut AppState) {
     state.look = ThemeLook::Pocket;
     state.rail_dest = RailDestination::Sessions;
     state.active_session = Some(101);
-    state.split_session = None;
     state.inspector = InspectorTab::Changes;
     state.diff_split = false;
 
@@ -1700,7 +1697,6 @@ fn populate_tools_scene(state: &mut AppState) {
     state.look = ThemeLook::Pocket;
     state.rail_dest = RailDestination::Tools;
     state.active_session = Some(101);
-    state.split_session = None;
     state.inspector = InspectorTab::None;
 
     if let Some(room) = state.rooms.get_mut(&101) {
@@ -1717,53 +1713,41 @@ fn populate_tools_scene(state: &mut AppState) {
 /// design iteration, and offline preview mode.
 ///
 /// Supported scenes: `"home"`, `"chat"`, `"diff"`, `"people"`, `"launcher"`,
-/// `"split"`, `"lantern"`, `"light"`, `"tools"`, `"connect"`, `"appearance"`, `"boards"`, `"ask"`.
+/// `"lantern"`, `"light"`, `"tools"`, `"connect"`, `"appearance"`, `"boards"`, `"ask"`.
 pub fn apply_demo_scene(state: &mut AppState, scene: &str) {
     match scene.trim().to_ascii_lowercase().as_str() {
         "home" => {
             populate_home_base(state);
             state.active_session = None;
-            state.split_session = None;
             state.inspector = InspectorTab::None;
         }
         "chat" => {
             populate_home_base(state);
             state.active_session = Some(101);
-            state.split_session = None;
             state.inspector = InspectorTab::None;
         }
         "diff" => {
             populate_home_base(state);
             state.active_session = Some(101);
-            state.split_session = None;
             state.inspector = InspectorTab::Changes;
             state.diff_split = false;
         }
         "people" => {
             populate_home_base(state);
             state.active_session = Some(101);
-            state.split_session = None;
             state.inspector = InspectorTab::People;
             state.people_tab = PeopleTab::Chat;
         }
         "launcher" => {
             populate_home_base(state);
             state.active_session = Some(101);
-            state.split_session = None;
             state.launcher_open = true;
             state.launcher_query.clear();
             state.launcher_selected = 0;
         }
-        "split" => {
-            populate_home_base(state);
-            state.active_session = Some(101);
-            state.split_session = Some(102);
-            state.inspector = InspectorTab::None;
-        }
         "lantern" => {
             populate_home_base(state);
             state.active_session = Some(101);
-            state.split_session = None;
             state.look = ThemeLook::Lantern;
             state.palette_index = palette_by_id("lantern").map_or(2, |(idx, _)| idx);
         }
@@ -1780,14 +1764,12 @@ pub fn apply_demo_scene(state: &mut AppState, scene: &str) {
             state.server_url = "http://127.0.0.1:8787".into();
             state.server_token = String::new();
             state.active_session = None;
-            state.split_session = None;
             state.inspector = InspectorTab::None;
             state.active_modal = Some(ActiveModal::Connect);
         }
         "appearance" => {
             populate_home_base(state);
             state.active_session = Some(101);
-            state.split_session = None;
             state.inspector = InspectorTab::None;
             state.active_modal = Some(ActiveModal::Appearance);
         }
@@ -1801,7 +1783,6 @@ pub fn apply_demo_scene(state: &mut AppState, scene: &str) {
             // Default fallback: rich active chat scene
             populate_home_base(state);
             state.active_session = Some(101);
-            state.split_session = None;
             state.inspector = InspectorTab::None;
         }
     }

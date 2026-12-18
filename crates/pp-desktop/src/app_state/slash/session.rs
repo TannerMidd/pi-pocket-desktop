@@ -146,10 +146,6 @@ impl DesktopState {
                 self.run_named_action("new-session");
                 true
             }
-            "split" => {
-                self.toggle_split_pane();
-                true
-            }
             "instructions" => {
                 self.run_named_action("session-instructions");
                 true

@@ -1,4 +1,4 @@
-//! Session selection, subagents, workspace boards, Find, inspector, and split pane.
+//! Session selection, subagents, workspace boards, Find, and inspector.
 
 use pp_protocol::types::{ClientEntry, ConversationId};
 use pp_state::{AppAction, InspectorTab};
@@ -9,7 +9,6 @@ use crate::worker::BackendCommand;
 use super::{DesktopState, WorkspaceBoard, has_extension_named};
 
 mod find;
-mod split_pane;
 
 impl DesktopState {
     /// Alias for [`Self::select_session`].

@@ -94,9 +94,6 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             if state.active_session == Some(missing.conversation_id) {
                 state.active_session = None;
             }
-            if state.split_session == Some(missing.conversation_id) {
-                state.split_session = None;
-            }
             let message = if missing.message.trim().is_empty() {
                 format!("Session #{} is no longer available", missing.conversation_id)
             } else {

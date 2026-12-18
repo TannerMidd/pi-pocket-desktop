@@ -596,7 +596,6 @@ pub struct AppState {
     pub sessions: Vec<SessionListItem>,
     pub sessions_rev: u64,
     pub active_session: Option<ConversationId>,
-    pub split_session: Option<ConversationId>,
     pub rooms: HashMap<ConversationId, RoomState>,
     pub peeks: HashMap<ConversationId, PeekSummary>,
 
@@ -811,7 +810,6 @@ impl Default for AppState {
             sessions: Vec::new(),
             sessions_rev: 0,
             active_session: None,
-            split_session: None,
             rooms: HashMap::new(),
             peeks: HashMap::new(),
 
@@ -1018,12 +1016,6 @@ impl AppState {
     pub fn active_room_mut(&mut self) -> Option<&mut RoomState> {
         let id = self.active_session?;
         self.rooms.get_mut(&id)
-    }
-
-    /// Returns the projected room for the secondary split pane, if any.
-    pub fn split_room(&self) -> Option<&RoomState> {
-        let id = self.split_session?;
-        self.rooms.get(&id)
     }
 
     /// Returns the `SessionListItem` metadata for the active session.

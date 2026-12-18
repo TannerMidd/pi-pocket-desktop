@@ -470,7 +470,6 @@ const SCENES: &[&str] = &[
     "diff",
     "people",
     "launcher",
-    "split",
     "lantern",
     "light",
     "tools",
