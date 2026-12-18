@@ -1,7 +1,7 @@
 
 use pp_state::AppAction;
 use rune::{Cursor, El, ScrollSpec, TextStyle, Tx, col, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
@@ -11,6 +11,7 @@ use crate::ui::overlays::new_session::folder_picker::{
     open_change_folder, push_change_folder_modal,
 };
 use crate::ui::overlays::{badge_pill, push_modal};
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 use crate::worker::BackendCommand;
 
 use super::close_parity_overlay;
@@ -89,12 +90,10 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
             crate::ui::server_compat::ServerFeature::WorktreePreview,
         )
     {
-        header = header.child(
+        header = header.child(sheet_button(
             row()
                 .key("wt-refresh-preview")
-                .role("button")
-                .label("Refresh preview")
-                .focusable(true)
+                .min_h(24.0)
                 .px(10.0)
                 .py(5.5)
                 .gap(5.5)
@@ -103,35 +102,34 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                 .fill(t.card)
                 .border(1.0, t.hair_strong)
                 .hover_fill(t.card_raised)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState| {
-                    st.send_command(BackendCommand::LoadWorktreePreview {
-                        conv_id: Some(id),
-                        cwd: None,
-                    });
-                })
-                .child(icons::svg(&icons::RELOAD, 13.0, t.muted))
+                .child(icons::svg(&icons::RELOAD, 13.0, t.muted).a11y_hidden())
                 .child(text("Refresh preview").font(k.ty.small_medium).color(t.text)),
-        );
+            "Refresh preview",
+            false,
+            k,
+            move |st: &mut DesktopState| {
+                st.send_command(BackendCommand::LoadWorktreePreview {
+                    conv_id: Some(id),
+                    cwd: None,
+                });
+            },
+        ));
     }
 
-    header = header.child(
+    header = header.child(sheet_button(
         row()
             .key("modal-close-Worktree Info")
-            .role("button")
-            .label("Close")
-            .help("Close")
-            .focusable(true)
             .size(28.0, 28.0)
             .center()
             .radius(t.r_control)
             .hover_fill(t.card_raised)
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(close_worktree_overlay)
-            .child(icons::svg(&icons::CLOSE, 14.5, t.muted)),
-    );
+            .help("Close")
+            .child(icons::svg(&icons::CLOSE, 14.5, t.muted).a11y_hidden()),
+        "Close",
+        false,
+        k,
+        close_worktree_overlay,
+    ));
 
     let mut body = col().w_full().padding(16.0).gap(12.0);
     if let Some(room) = room {
@@ -180,35 +178,35 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
             let branch_for_force = wt.branch.clone();
 
             let remove_section = if dirty {
-                let mut cancel_btn = row()
+                let mut cancel_body = row()
                     .key("wt-remove-cancel")
-                    .role("button")
-                    .label("Cancel")
+                    .min_h(24.0)
                     .px(11.0)
                     .py(6.0)
+                    .items_center()
                     .radius(t.r_control)
                     .fill(t.card)
                     .border(1.0, t.hair_strong)
-                    .hit();
-                if busy {
-                    cancel_btn = cancel_btn
-                        .disabled(true)
-                        .cursor(Cursor::Default)
-                        .child(text("Cancel").font(k.ty.small_medium).color(t.faint));
-                } else {
-                    cancel_btn = cancel_btn
-                        .focusable(true)
-                        .hover_fill(t.card_raised)
-                        .cursor(Cursor::Pointer)
-                        .on_press(close_worktree_overlay)
-                        .child(text("Cancel").font(k.ty.small_medium).color(t.text));
+                    .child(text("Cancel").font(k.ty.small_medium).color(if busy {
+                        t.faint
+                    } else {
+                        t.text
+                    }));
+                if !busy {
+                    cancel_body = cancel_body.hover_fill(t.card_raised);
                 }
+                let cancel_btn = sheet_button(
+                    cancel_body,
+                    "Cancel",
+                    busy,
+                    k,
+                    close_worktree_overlay,
+                );
 
                 let force_label = if busy { "Removing…" } else { "Remove anyway" };
-                let mut force_btn = row()
+                let mut force_body = row()
                     .key("wt-remove-force")
-                    .role("button")
-                    .label(force_label)
+                    .min_h(24.0)
                     .px(11.0)
                     .py(6.0)
                     .gap(5.5)
@@ -216,28 +214,27 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                     .radius(t.r_control)
                     .fill(t.err_soft)
                     .border(1.0, t.err.alpha(0.45))
-                    .hit();
-                if busy {
-                    force_btn = force_btn
-                        .disabled(true)
-                        .busy(true)
-                        .cursor(Cursor::Default);
-                } else {
-                    force_btn = force_btn
-                        .focusable(true)
-                        .hover_fill(t.err.alpha(0.22))
-                        .cursor(Cursor::Pointer)
-                        .on_press(move |st: &mut DesktopState| {
-                            st.worktree_remove_busy = Some((room_id, branch_for_force.clone()));
-                            st.dispatch(AppAction::RemoveWorktree {
-                                id: room_id,
-                                force: true,
-                            });
-                        });
-                }
-                force_btn = force_btn
-                    .child(icons::svg(&icons::TRASH, 13.0, t.err))
+                    .child(icons::svg(&icons::TRASH, 13.0, t.err).a11y_hidden())
                     .child(text(force_label).font(k.ty.small_medium).color(t.err));
+                if !busy {
+                    force_body = force_body.hover_fill(t.err.alpha(0.22));
+                }
+                let mut force_btn = sheet_button(
+                    force_body,
+                    force_label,
+                    busy,
+                    k,
+                    move |st: &mut DesktopState| {
+                        st.worktree_remove_busy = Some((room_id, branch_for_force.clone()));
+                        st.dispatch(AppAction::RemoveWorktree {
+                            id: room_id,
+                            force: true,
+                        });
+                    },
+                );
+                if busy {
+                    force_btn = force_btn.busy(true);
+                }
 
                 col()
                     .key("wt-remove-dirty")
@@ -275,10 +272,9 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                 } else {
                     "Remove the worktree"
                 };
-                let mut remove_btn = row()
+                let mut remove_body = row()
                     .key("wt-remove-btn")
-                    .role("button")
-                    .label(remove_label)
+                    .min_h(24.0)
                     .px(11.0)
                     .py(6.0)
                     .gap(5.5)
@@ -286,29 +282,28 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                     .radius(t.r_control)
                     .fill(t.err_soft)
                     .border(1.0, t.err.alpha(0.45))
-                    .hit();
-                if busy {
-                    remove_btn = remove_btn
-                        .disabled(true)
-                        .busy(true)
-                        .cursor(Cursor::Default);
-                } else {
-                    remove_btn = remove_btn
-                        .focusable(true)
-                        .hover_fill(t.err.alpha(0.22))
-                        .cursor(Cursor::Pointer)
-                        .on_press(move |st: &mut DesktopState| {
-                            st.worktree_remove_busy = Some((room_id, branch_for_soft.clone()));
-                            st.worktree_remove_dirty = None;
-                            st.dispatch(AppAction::RemoveWorktree {
-                                id: room_id,
-                                force: false,
-                            });
-                        });
-                }
-                remove_btn = remove_btn
-                    .child(icons::svg(&icons::TRASH, 13.0, t.err))
+                    .child(icons::svg(&icons::TRASH, 13.0, t.err).a11y_hidden())
                     .child(text(remove_label).font(k.ty.small_medium).color(t.err));
+                if !busy {
+                    remove_body = remove_body.hover_fill(t.err.alpha(0.22));
+                }
+                let mut remove_btn = sheet_button(
+                    remove_body,
+                    remove_label,
+                    busy,
+                    k,
+                    move |st: &mut DesktopState| {
+                        st.worktree_remove_busy = Some((room_id, branch_for_soft.clone()));
+                        st.worktree_remove_dirty = None;
+                        st.dispatch(AppAction::RemoveWorktree {
+                            id: room_id,
+                            force: false,
+                        });
+                    },
+                );
+                if busy {
+                    remove_btn = remove_btn.busy(true);
+                }
 
                 row()
                     .key("wt-remove-normal")
@@ -317,6 +312,34 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                     .justify_end()
                     .child(remove_btn)
             };
+
+            let copy_path_body = kit_focus_ring(
+                row()
+                    .key("wt-copy-path")
+                    .min_w(24.0)
+                    .min_h(24.0)
+                    .px(9.0)
+                    .py(4.5)
+                    .gap(5.0)
+                    .items_center()
+                    .radius(t.r_control)
+                    .fill(t.well)
+                    .border(1.0, t.hair)
+                    .hover_fill(k.c.hover)
+                    .cursor(Cursor::Pointer)
+                    .hit()
+                    .child(icons::svg(&icons::COPY, 12.0, t.muted).a11y_hidden())
+                    .child(text("Copy path").font(k.ty.small).color(t.text)),
+                k,
+            );
+            let copy_path_btn = headless::Button::new(copy_path_body)
+                .label("Copy path")
+                .press_on_return(true)
+                .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+                    tx.copy(copy_path.clone());
+                    st.app.push_notice("info", "Copied worktree path");
+                })
+                .build();
 
             body = body.child(
                 col()
@@ -334,29 +357,7 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
                             .justify_between()
                             .gap(8.0)
                             .child(badge_pill("Active Worktree", t.brand, t.brand_soft, k, t))
-                            .child(
-                                row()
-                                    .key("wt-copy-path")
-                                    .role("button")
-                                    .label("Copy path")
-                                    .focusable(true)
-                                    .px(9.0)
-                                    .py(4.5)
-                                    .gap(5.0)
-                                    .items_center()
-                                    .radius(t.r_control)
-                                    .fill(t.well)
-                                    .border(1.0, t.hair)
-                                    .hover_fill(k.c.hover)
-                                    .cursor(Cursor::Pointer)
-                                    .hit()
-                                    .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
-                                        tx.copy(copy_path.clone());
-                                        st.app.push_notice("info", "Copied worktree path");
-                                    })
-                                    .child(icons::svg(&icons::COPY, 12.0, t.muted))
-                                    .child(text("Copy path").font(k.ty.small).color(t.text)),
-                            ),
+                            .child(copy_path_btn),
                     )
                     .child(wt_kv_line("Branch", &wt.branch, k, t))
                     .child(wt_kv_line(
@@ -406,26 +407,27 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         }
 
         if released.is_none() {
-            let change_folder_btn = row()
-                .key("wt-change-folder-btn")
-                .role("button")
-                .label("Change folder…")
-                .focusable(true)
-                .px(10.0)
-                .py(5.5)
-                .gap(5.5)
-                .items_center()
-                .radius(t.r_control)
-                .fill(t.card)
-                .border(1.0, t.hair_strong)
-                .hover_fill(t.card_raised)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState| {
+            let change_folder_btn = sheet_button(
+                row()
+                    .key("wt-change-folder-btn")
+                    .min_h(24.0)
+                    .px(10.0)
+                    .py(5.5)
+                    .gap(5.5)
+                    .items_center()
+                    .radius(t.r_control)
+                    .fill(t.card)
+                    .border(1.0, t.hair_strong)
+                    .hover_fill(t.card_raised)
+                    .child(icons::svg(&icons::FOLDER, 13.0, t.muted).a11y_hidden())
+                    .child(text("Change folder…").font(k.ty.small_medium).color(t.text)),
+                "Change folder…",
+                false,
+                k,
+                move |st: &mut DesktopState| {
                     open_change_folder(st, room_id);
-                })
-                .child(icons::svg(&icons::FOLDER, 13.0, t.muted))
-                .child(text("Change folder…").font(k.ty.small_medium).color(t.text));
+                },
+            );
 
             body = body.child(
                 col()
@@ -768,6 +770,175 @@ mod b111b_tests {
             }),
             "standard checkout must show Change folder… button with role button"
         );
+    }
+
+    fn a11y19_color_close(a: rune::Color, b: rune::Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn a11y19_has_kit_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: rune::Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && a11y19_color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn a11y19_press_key(rt: &mut Runtime<DesktopState>, key: rune::Key, clock: &mut f64) {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: rune::Mods::NONE,
+        });
+        *clock += 0.25;
+        rt.frame(*clock);
+    }
+
+    fn a11y19_tab_to(
+        rt: &mut Runtime<DesktopState>,
+        target_key: &str,
+        clock: &mut f64,
+        ring_color: rune::Color,
+    ) {
+        let mut reached = false;
+        for _ in 0..48 {
+            a11y19_press_key(rt, rune::Key::Tab, clock);
+            if rt.presented_focus_key() == Some(target_key) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(
+            reached,
+            "X-301: Tab must reach `{target_key}`; last focused = {:?}",
+            rt.presented_focus_key()
+        );
+        *clock += 0.25;
+        assert!(
+            a11y19_has_kit_focus_ring(rt, *clock, ring_color),
+            "X-301: focused `{target_key}` must paint the kit focus ring"
+        );
+    }
+
+    fn a11y19_assert_button(rt: &Runtime<DesktopState>, key: &str, expected_prefix: &str) {
+        let el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("X-301: missing live element `{key}`"));
+        assert_eq!(el.role, "button", "X-301: `{key}` must expose role button");
+        assert!(el.focusable, "X-301: `{key}` must be a Tab stop");
+        assert!(
+            el.target[2] >= 24.0 && el.target[3] >= 24.0,
+            "X-301: `{key}` hit target must be >= 24x24 pt, got {}x{}",
+            el.target[2],
+            el.target[3]
+        );
+        let name = el.accessible_name.or(el.label).unwrap_or_default();
+        assert!(
+            name.starts_with(expected_prefix),
+            "X-301: `{key}` name {name:?} must start with {expected_prefix:?}"
+        );
+        let bad: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key.as_deref() == Some(key)
+                    && matches!(
+                        i.rule,
+                        rune::A11yAuditRule::UnnamedControl
+                            | rune::A11yAuditRule::LabelInNameMismatch
+                            | rune::A11yAuditRule::SmallTarget
+                            | rune::A11yAuditRule::FocusRoleMismatch
+                            | rune::A11yAuditRule::UnnamedImage
+                    )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "X-301: `{key}` must have zero a11y audit issues, got: {bad:#?}"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y19_check_worktree_close_with(close_key: rune::Key) {
+        let (mut st, _rx) = worktree_state();
+        st.worktree_remove_dirty = Some(101);
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run(st, (1000.0, 720.0));
+        let mut clock = 2.0;
+
+        a11y19_assert_button(&rt, "modal-close-Worktree Info", "Close");
+        a11y19_tab_to(&mut rt, "modal-close-Worktree Info", &mut clock, ring_color);
+        a11y19_press_key(&mut rt, close_key.clone(), &mut clock);
+        assert_eq!(
+            rt.state.overlay, None,
+            "X-301: {close_key:?} on `modal-close-Worktree Info` must close Worktree Info"
+        );
+        assert_eq!(
+            rt.state.worktree_remove_dirty, None,
+            "X-301: closing Worktree Info must clear worktree_remove_dirty"
+        );
+    }
+
+    #[test]
+    fn a11y19_x301_worktree_info_close_and_refresh() {
+        let (st, mut rx) = worktree_state();
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run(st, (1000.0, 720.0));
+        let mut clock = 2.0;
+        while rx.try_recv().is_ok() {}
+
+        a11y19_assert_button(&rt, "wt-refresh-preview", "Refresh preview");
+        a11y19_assert_button(&rt, "modal-close-Worktree Info", "Close");
+        a11y19_assert_button(&rt, "wt-copy-path", "Copy path");
+        a11y19_assert_button(&rt, "wt-remove-btn", "Remove the worktree");
+        a11y19_assert_button(&rt, "wt-change-folder-btn", "Change folder…");
+
+        // Tab to Refresh preview, verify kit focus ring, activate with Return and Space.
+        a11y19_tab_to(&mut rt, "wt-refresh-preview", &mut clock, ring_color);
+        a11y19_press_key(&mut rt, rune::Key::Enter, &mut clock);
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Ok(BackendCommand::LoadWorktreePreview {
+                    conv_id: Some(101),
+                    cwd: None
+                })
+            ),
+            "X-301: Return on `wt-refresh-preview` must dispatch LoadWorktreePreview"
+        );
+        a11y19_press_key(&mut rt, rune::Key::Text(" ".into()), &mut clock);
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Ok(BackendCommand::LoadWorktreePreview {
+                    conv_id: Some(101),
+                    cwd: None
+                })
+            ),
+            "X-301: Space on `wt-refresh-preview` must dispatch LoadWorktreePreview"
+        );
+        drop(rt);
+
+        a11y19_check_worktree_close_with(rune::Key::Enter);
+        a11y19_check_worktree_close_with(rune::Key::Text(" ".into()));
     }
 }
 

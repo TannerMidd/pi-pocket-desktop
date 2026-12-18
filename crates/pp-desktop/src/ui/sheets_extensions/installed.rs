@@ -2,13 +2,14 @@ use pp_protocol::types::{
     ExtensionModuleRow, ExtensionUiModuleInfo, ExtensionsResponse,
 };
 use pp_state::AppAction;
-use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text};
+use rune::{Color, El, ScrollSpec, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
 
 use super::widgets::{is_drop_in, resolve_selected_file, wrapped_text, icon_badge_pill, secondary_button};
 use super::inspector::render_inspector_pane;
@@ -75,10 +76,14 @@ fn render_module_list_pane(
 
     let filter_pill = |code: u8, label: &'static str| -> El {
         let active = s.ext_state_filter == code;
-        row()
+        let body = row()
             .key(format!("ext-state-filter-{code}"))
+            .min_w(24.0)
+            .min_h(24.0)
             .px(9.0)
-            .py(3.0)
+            .py(4.0)
+            .items_center()
+            .justify_center()
             .radius(t.r_pill)
             .fill(if active { t.brand_soft } else { t.card })
             .border(
@@ -90,16 +95,14 @@ fn render_module_list_pane(
                 },
             )
             .hover_fill(if active { t.brand_soft } else { k.c.hover })
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(move |st: &mut DesktopState| {
-                st.ext_state_filter = code;
-            })
             .child(
                 text(label)
                     .font(k.ty.small_medium)
                     .color(if active { t.brand } else { t.muted }),
-            )
+            );
+        sheet_toggle(body, label, None, active, k, move |st: &mut DesktopState| {
+            st.ext_state_filter = code;
+        })
     };
 
     let filter_bar = col()
@@ -286,49 +289,47 @@ fn render_unsupported_ui_notice(
     let dismiss_label = notice.dismiss_label();
     let notice_for_dismiss = notice;
 
-    let open_btn = row()
-        .key("ext-unsupported-notice-open-web")
-        .min_h(26.0)
-        .px(10.0)
-        .py(4.0)
-        .gap(5.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.brand_fill)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .role("button")
-        .focusable(true)
-        .press_on_return()
-        .label(action_label)
-        .help("Open Pi Pocket in your browser to use extension screens")
-        .on_press(|st: &mut DesktopState| {
+    let open_btn = sheet_button(
+        row()
+            .key("ext-unsupported-notice-open-web")
+            .min_h(26.0)
+            .px(10.0)
+            .py(4.0)
+            .gap(5.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.brand_fill)
+            .help("Open Pi Pocket in your browser to use extension screens")
+            .child(icons::svg(&icons::EXTERNAL, 12.5, t.brand_fill_ink).a11y_hidden())
+            .child(text(action_label).font(k.ty.small_medium).color(t.brand_fill_ink)),
+        action_label,
+        false,
+        k,
+        |st: &mut DesktopState| {
             crate::ext_ui::open_in_web_app(st);
-        })
-        .child(icons::svg(&icons::EXTERNAL, 12.5, t.brand_fill_ink))
-        .child(text(action_label).font(k.ty.small_medium).color(t.brand_fill_ink));
+        },
+    );
 
-    let dismiss_btn = row()
-        .key("ext-unsupported-notice-dismiss")
-        .min_h(26.0)
-        .px(10.0)
-        .py(4.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .hover_fill(k.c.hover)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .role("button")
-        .focusable(true)
-        .press_on_return()
-        .label(dismiss_label)
-        .help("Dismiss this notice for this server")
-        .on_press(move |st: &mut DesktopState| {
+    let dismiss_btn = sheet_button(
+        row()
+            .key("ext-unsupported-notice-dismiss")
+            .min_h(26.0)
+            .px(10.0)
+            .py(4.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.card)
+            .border(1.0, t.hair_strong)
+            .hover_fill(k.c.hover)
+            .help("Dismiss this notice for this server")
+            .child(text(dismiss_label).font(k.ty.small_medium).color(t.text)),
+        dismiss_label,
+        false,
+        k,
+        move |st: &mut DesktopState| {
             crate::ext_ui::dismiss_unsupported_notice(st, &notice_for_dismiss);
-        })
-        .child(text(dismiss_label).font(k.ty.small_medium).color(t.text));
+        },
+    );
 
     col()
         .key("ext-unsupported-ui-notice")
@@ -428,7 +429,8 @@ fn render_module_row(
                 .key(format!("ext-row-file-{}", m.file))
                 .font(k.ty.mono)
                 .color(t.faint)
-                .truncate(),
+                .truncate()
+                .a11y_hidden(),
         );
 
     if has_web_only_ui {
@@ -437,13 +439,28 @@ fn render_module_row(
                 .key(format!("ext-row-web-only-{}", m.file))
                 .font(k.ty.small)
                 .color(t.warn)
-                .truncate(),
+                .truncate()
+                .a11y_hidden(),
         );
     }
 
-    row()
+    let state_word = if m.error.is_some() {
+        "error"
+    } else if m.enabled {
+        "enabled"
+    } else {
+        "disabled"
+    };
+    let row_desc = if has_web_only_ui {
+        format!("{}, {state_word}, {}", m.file, crate::ext_ui::BROWSER_PART_LINE)
+    } else {
+        format!("{}, {state_word}", m.file)
+    };
+
+    let body = row()
         .key(format!("ext-row-{}", m.file))
         .w_full()
+        .min_h(24.0)
         .px(9.0)
         .py(7.0)
         .gap(8.0)
@@ -463,18 +480,18 @@ fn render_module_row(
             },
         )
         .hover_fill(if selected { t.brand_soft } else { k.c.hover })
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(move |st: &mut DesktopState| {
-            st.app.selected_extension_file = Some(file_cl.clone());
-            st.ext_confirm_toggle = None;
-            if has_settings {
-                st.dispatch(AppAction::LoadExtensionSettings(slug_cl.clone()));
-            }
-        })
-        .child(el().size(8.0, 8.0).radius(t.r_pill).fill(dot_color))
+        .child(el().size(8.0, 8.0).radius(t.r_pill).fill(dot_color).a11y_hidden())
         .child(labels)
-        .child(trailing)
+        .child(trailing.a11y_hidden());
+
+    sheet_button(body, display_title, false, k, move |st: &mut DesktopState| {
+        st.app.selected_extension_file = Some(file_cl.clone());
+        st.ext_confirm_toggle = None;
+        if has_settings {
+            st.dispatch(AppAction::LoadExtensionSettings(slug_cl.clone()));
+        }
+    })
+    .description(row_desc)
 }
 
 #[cfg(test)]
@@ -683,6 +700,197 @@ mod tests {
                 .iter()
                 .any(|e| !e.exiting && e.key.as_deref() == Some("ext-unsupported-ui-notice")),
             "clicking Got it must dismiss the unsupported-UI notice for this launch"
+        );
+    }
+
+    fn a11y19_color_close(a: rune::Color, b: rune::Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn a11y19_has_kit_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: rune::Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && a11y19_color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn a11y19_press_key(rt: &mut Runtime<DesktopState>, key: rune::Key, clock: &mut f64) {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: rune::Mods::NONE,
+        });
+        *clock += 0.25;
+        rt.frame(*clock);
+    }
+
+    fn a11y19_tab_to(
+        rt: &mut Runtime<DesktopState>,
+        target_key: &str,
+        clock: &mut f64,
+        ring_color: rune::Color,
+    ) {
+        let mut reached = false;
+        for _ in 0..80 {
+            a11y19_press_key(rt, rune::Key::Tab, clock);
+            if rt.presented_focus_key() == Some(target_key) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(
+            reached,
+            "X-302: Tab must reach `{target_key}`; last focused = {:?}",
+            rt.presented_focus_key()
+        );
+        *clock += 0.25;
+        assert!(
+            a11y19_has_kit_focus_ring(rt, *clock, ring_color),
+            "X-302: focused `{target_key}` must paint the kit focus ring"
+        );
+    }
+
+    fn a11y19_assert_button(
+        rt: &Runtime<DesktopState>,
+        key: &str,
+        expected_prefix: &str,
+    ) {
+        let el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("X-302: missing live element `{key}`"));
+        assert_eq!(
+            el.role, "button",
+            "X-302: `{key}` must expose role button, got {:?}",
+            el.role
+        );
+        assert!(
+            el.focusable,
+            "X-302: `{key}` must be a Tab stop (focusable = true)"
+        );
+        assert!(
+            el.target[2] >= 24.0 && el.target[3] >= 24.0,
+            "X-302: `{key}` hit target must be >= 24x24 pt, got {}x{}",
+            el.target[2],
+            el.target[3]
+        );
+        let name = el.accessible_name.or(el.label).unwrap_or_default();
+        assert!(
+            name.starts_with(expected_prefix),
+            "X-302: `{key}` accessible name {name:?} must start with {expected_prefix:?}"
+        );
+        let bad: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key.as_deref() == Some(key)
+                    && matches!(
+                        i.rule,
+                        rune::A11yAuditRule::UnnamedControl
+                            | rune::A11yAuditRule::LabelInNameMismatch
+                            | rune::A11yAuditRule::SmallTarget
+                            | rune::A11yAuditRule::FocusRoleMismatch
+                            | rune::A11yAuditRule::UnnamedImage
+                    )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "X-302: `{key}` must have zero a11y audit issues, got: {bad:#?}"
+        );
+    }
+
+    #[test]
+    fn a11y19_x302_extension_rows_and_filters_are_tab_stops() {
+        let (mut st, _rx) = extensions_state("design.ts", "owner", Some(101));
+        let mut disabled_mod = module_row("quiet-tool.ts", "Quiet Tool", "drop-in");
+        disabled_mod.enabled = false;
+        st.app
+            .extensions
+            .as_mut()
+            .unwrap()
+            .modules
+            .push(disabled_mod);
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let mut clock = 2.0;
+
+        assert_no_horizontal_overflow(&rt, "extensions-modal-card", "X-302 extensions loaded");
+
+        for (key, prefix) in [
+            ("ext-state-filter-0", "All"),
+            ("ext-state-filter-1", "On"),
+            ("ext-state-filter-2", "Off"),
+            ("ext-row-design.ts", "Design"),
+            ("ext-row-change-atlas.ts", "Change Atlas"),
+            ("ext-row-quiet-tool.ts", "Quiet Tool"),
+        ] {
+            a11y19_assert_button(&rt, key, prefix);
+        }
+
+        // Tab to Off filter pill and press Space -> filters to Off (code 2).
+        a11y19_tab_to(&mut rt, "ext-state-filter-2", &mut clock, ring_color);
+        a11y19_press_key(&mut rt, rune::Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            rt.state.ext_state_filter, 2,
+            "X-302: Space on `ext-state-filter-2` must switch filter to Off"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("ext-row-quiet-tool.ts")),
+            "X-302: Off filter must show disabled extension row"
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("ext-row-design.ts")),
+            "X-302: Off filter must hide enabled extension rows"
+        );
+
+        // Tab to the disabled extension row and open it with Return.
+        a11y19_tab_to(&mut rt, "ext-row-quiet-tool.ts", &mut clock, ring_color);
+        a11y19_press_key(&mut rt, rune::Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.app.selected_extension_file.as_deref(),
+            Some("quiet-tool.ts"),
+            "X-302: Return on `ext-row-quiet-tool.ts` must open that extension"
+        );
+
+        // Tab back to All filter pill and press Return -> restores all rows.
+        a11y19_tab_to(&mut rt, "ext-state-filter-0", &mut clock, ring_color);
+        a11y19_press_key(&mut rt, rune::Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.ext_state_filter, 0,
+            "X-302: Return on `ext-state-filter-0` must restore All filter"
+        );
+
+        // Tab to Change Atlas row and open it with Space.
+        a11y19_tab_to(&mut rt, "ext-row-change-atlas.ts", &mut clock, ring_color);
+        a11y19_press_key(&mut rt, rune::Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            rt.state.app.selected_extension_file.as_deref(),
+            Some("change-atlas.ts"),
+            "X-302: Space on `ext-row-change-atlas.ts` must open that extension"
         );
     }
 }

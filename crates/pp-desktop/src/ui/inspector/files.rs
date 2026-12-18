@@ -944,6 +944,7 @@ pub(super) fn render_files_tab(
                         let mut dir_row = row()
                             .key(dir_key(&item.path))
                             .w_full()
+                            .min_h(24.0)
                             .pl(8.0 + indent)
                             .pr(8.0)
                             .py(4.5)
