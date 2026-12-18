@@ -84,12 +84,15 @@ impl ServerInstallSource {
     }
 }
 
+/// A running launcher of this user, from `launcher-running.json`, with the owner token for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalDiscovery {
     pub url: String,
     pub token: String,
-    pub pid: Option<u32>,
-    pub alive: bool,
+    /// The launcher process that wrote `launcher-running.json`. It is alive and runs as this user.
+    pub pid: u32,
+    /// The console launcher's access mode, to show it. `None` for a server that a desktop app
+    /// started (`desktop: true`): the console's choice does not apply to it.
     pub access_mode: Option<String>,
 }
 
@@ -158,8 +161,9 @@ pub fn read_running_server(data_dir: &Path) -> Option<LauncherRunning> {
 }
 
 /// Reads `<data_dir>/launcher.json` (falling back to `<data_dir>/serve-mount.json`)
-/// to detect the Pi Pocket launcher's configured/active access mode (`local`, `lan`,
-/// `cloudflare`, `tailscale`, or `tailscale-serve`).
+/// to detect the console launcher's configured/active access mode (`local`, `lan`,
+/// `cloudflare`, `tailscale`, or `tailscale-serve`). Only to show the mode of a console server
+/// that this app did not start: never a start mode for the app's own server (SEC-01).
 pub fn read_launcher_access_mode(data_dir: &Path) -> Option<String> {
     if let Ok(raw) = std::fs::read_to_string(data_dir.join("launcher.json"))
         && let Ok(parsed) = serde_json::from_str::<LauncherSettingsFile>(&raw)
@@ -180,9 +184,12 @@ pub fn read_launcher_access_mode(data_dir: &Path) -> Option<String> {
     None
 }
 
-/// Discovers a local Pi Pocket server using `launcher-running.json` (falling back to
-/// `http://127.0.0.1:8787`), `launcher.json` access mode, and `config.json`'s `ownerToken`.
-/// Returns `None` if `config.json` / `ownerToken` cannot be read.
+/// Discovers the local Pi Pocket server of this user: the `url` of a `launcher-running.json`
+/// whose launcher is alive and runs as this user, with `config.json`'s `ownerToken`.
+///
+/// Returns `None` when the file is missing, its process is gone or belongs to another user, its
+/// `url` is empty (a socket-only server), or the token cannot be read. There is no guessed default
+/// address: the owner token goes only where this user's own launcher says (SEC-02).
 pub fn discover_local_server(data_dir: Option<&Path>) -> Option<LocalDiscovery> {
     let owned_dir;
     let dir = match data_dir {
@@ -193,37 +200,148 @@ pub fn discover_local_server(data_dir: Option<&Path>) -> Option<LocalDiscovery> 
         }
     };
 
-    let token = read_owner_token(dir).ok()?;
-    let access_mode = read_launcher_access_mode(dir);
-
-    if let Some(running) = read_running_server(dir) {
-        let url = running
-            .url
-            .filter(|u| !u.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_LOCAL_URL.to_string());
-        return Some(LocalDiscovery {
-            url,
-            token,
-            pid: Some(running.pid),
-            alive: true,
-            access_mode,
-        });
+    let running = read_running_server(dir)?;
+    if !is_pid_of_current_user(running.pid) {
+        return None;
     }
-
-    // Even if `launcher-running.json` is absent or stale, fall back to the default loopback URL
-    // so callers can still probe or spawn.
-    let stale_pid = std::fs::read_to_string(dir.join("launcher-running.json"))
-        .ok()
-        .and_then(|raw| parse_running_server_json(&raw).ok())
-        .map(|r| r.pid);
-
+    let url = running
+        .url
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())?;
+    let token = read_owner_token(dir).ok()?;
+    let access_mode = if running.desktop {
+        None
+    } else {
+        read_launcher_access_mode(dir)
+    };
     Some(LocalDiscovery {
-        url: DEFAULT_LOCAL_URL.to_string(),
+        url,
         token,
-        pid: stale_pid,
-        alive: false,
+        pid: running.pid,
         access_mode,
     })
+}
+
+/// `false` when the process runs as another user. Checked where it is cheap (Linux `/proc`);
+/// elsewhere `true`.
+fn is_pid_of_current_user(pid: u32) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (
+            std::fs::metadata(format!("/proc/{pid}")),
+            std::fs::metadata("/proc/self"),
+        ) {
+            (Ok(proc_meta), Ok(self_meta)) => proc_meta.uid() == self_meta.uid(),
+            _ => false,
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+/// `true` when `pid` is `ancestor` or a descendant of it, such as the `node` process that a
+/// `pi-pocket.cmd` shim starts. A desktop app uses it to know that `launcher-running.json` was
+/// written by the launcher it started.
+pub fn is_pid_or_descendant(pid: u32, ancestor: u32) -> bool {
+    if pid == 0 || ancestor == 0 {
+        return false;
+    }
+    let mut current = pid;
+    for _ in 0..32 {
+        if current == ancestor {
+            return true;
+        }
+        match parent_pid(current) {
+            Some(parent) if parent != 0 && parent != current => current = parent,
+            _ => return false,
+        }
+    }
+    false
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn parent_pid(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Format: `pid (comm) state ppid ...`; `comm` can hold spaces and parentheses.
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+fn parent_pid(pid: u32) -> Option<u32> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "ppid=", "-p", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+#[cfg(windows)]
+fn parent_pid(pid: u32) -> Option<u32> {
+    use std::ffi::c_void;
+
+    type Handle = *mut c_void;
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const MAX_PATH: usize = 260;
+
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; MAX_PATH],
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> Handle;
+        fn Process32FirstW(snapshot: Handle, entry: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(snapshot: Handle, entry: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(object: Handle) -> i32;
+    }
+
+    // SAFETY: plain Win32 calls on a zeroed, correctly sized entry; the snapshot is closed before
+    // return.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot.is_null() || snapshot as isize == -1 {
+            return None;
+        }
+        let mut entry: ProcessEntry32W = std::mem::zeroed();
+        entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+        let mut found = None;
+        let mut ok = Process32FirstW(snapshot, &mut entry) != 0;
+        while ok {
+            if entry.th32_process_id == pid {
+                found = Some(entry.th32_parent_process_id);
+                break;
+            }
+            ok = Process32NextW(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+        found
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn parent_pid(_pid: u32) -> Option<u32> {
+    None
 }
 
 /// Returns the directory where `pi-pocket-desktop` stores its managed Node.js runtime.
@@ -1686,26 +1804,122 @@ mod tests {
     }
 
     #[test]
-    fn discover_local_server_live_and_fallback() {
+    fn t03_sec02_discover_local_server_needs_a_live_launcher_of_this_user() {
         let dir = TempDir::new();
+        let my_pid = std::process::id();
+        let write_running = |pid: u32, url: &str, desktop: bool| {
+            fs::write(
+                dir.0.join("launcher-running.json"),
+                format!(r#"{{"version":1,"pid":{pid},"url":{url},"desktop":{desktop}}}"#),
+            )
+            .unwrap();
+        };
 
-        // Missing config.json -> None
-        assert!(discover_local_server(Some(&dir.0)).is_none());
+        write_running(my_pid, r#""http://127.0.0.1:9876""#, false);
+        assert!(
+            discover_local_server(Some(&dir.0)).is_none(),
+            "no config.json: no token"
+        );
 
         fs::write(
             dir.0.join("config.json"),
             r#"{"ownerToken":"owner-secret-token"}"#,
         )
         .unwrap();
+        fs::remove_file(dir.0.join("launcher-running.json")).unwrap();
+        assert_eq!(
+            discover_local_server(Some(&dir.0)),
+            None,
+            "no launcher-running.json: no guessed address for the owner token"
+        );
 
-        // Without launcher-running.json -> default URL, alive = false
-        let fallback = discover_local_server(Some(&dir.0)).unwrap();
-        assert_eq!(fallback.url, DEFAULT_LOCAL_URL);
-        assert_eq!(fallback.token, "owner-secret-token");
-        assert_eq!(fallback.pid, None);
-        assert!(!fallback.alive);
+        #[cfg(unix)]
+        {
+            write_running(u32::MAX - 1, r#""http://127.0.0.1:9876""#, false);
+            assert_eq!(discover_local_server(Some(&dir.0)), None, "dead pid");
+        }
 
-        // With live PID (our own PID) -> uses URL from launcher-running.json, alive = true
+        write_running(my_pid, "null", false);
+        assert_eq!(
+            discover_local_server(Some(&dir.0)),
+            None,
+            "socket-only launcher: no URL"
+        );
+
+        #[cfg(target_os = "linux")]
+        {
+            write_running(1, r#""http://127.0.0.1:9876""#, false);
+            let init_is_ours =
+                std::os::unix::fs::MetadataExt::uid(&fs::metadata("/proc/1").unwrap())
+                    == std::os::unix::fs::MetadataExt::uid(&fs::metadata("/proc/self").unwrap());
+            if !init_is_ours {
+                assert_eq!(
+                    discover_local_server(Some(&dir.0)),
+                    None,
+                    "a process of another user"
+                );
+            }
+        }
+
+        fs::write(dir.0.join("launcher.json"), r#"{"access":"lan"}"#).unwrap();
+        write_running(my_pid, r#""http://127.0.0.1:9876""#, false);
+        let console = discover_local_server(Some(&dir.0)).unwrap();
+        assert_eq!(
+            console,
+            LocalDiscovery {
+                url: "http://127.0.0.1:9876".into(),
+                token: "owner-secret-token".into(),
+                pid: my_pid,
+                access_mode: Some("lan".into()),
+            }
+        );
+
+        write_running(my_pid, r#""http://127.0.0.1:9876""#, true);
+        let desktop = discover_local_server(Some(&dir.0)).unwrap();
+        assert_eq!(
+            desktop.access_mode, None,
+            "the console's choice is not shown for a desktop-started server"
+        );
+    }
+
+    #[test]
+    fn t03_sec02_pid_or_descendant_follows_the_process_tree() {
+        let my_pid = std::process::id();
+        assert!(is_pid_or_descendant(my_pid, my_pid));
+        assert!(!is_pid_or_descendant(0, my_pid));
+        assert!(!is_pid_or_descendant(my_pid, 0));
+
+        #[cfg(unix)]
+        {
+            let mut child = std::process::Command::new("sleep")
+                .arg("30")
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap();
+            let child_pid = child.id();
+            assert!(
+                is_pid_or_descendant(child_pid, my_pid),
+                "a child descends from us"
+            );
+            assert!(
+                !is_pid_or_descendant(my_pid, child_pid),
+                "we do not descend from our child"
+            );
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    #[test]
+    fn discover_local_server_live() {
+        let dir = TempDir::new();
+        fs::write(
+            dir.0.join("config.json"),
+            r#"{"ownerToken":"owner-secret-token"}"#,
+        )
+        .unwrap();
+
+        // With live PID (our own PID) -> uses URL from launcher-running.json
         let my_pid = std::process::id();
         fs::write(
             dir.0.join("launcher-running.json"),
@@ -1722,10 +1936,9 @@ mod tests {
         let discovered = discover_local_server(Some(&dir.0)).unwrap();
         assert_eq!(discovered.url, "http://127.0.0.1:9876");
         assert_eq!(discovered.token, "owner-secret-token");
-        assert_eq!(discovered.pid, Some(my_pid));
-        assert!(discovered.alive);
+        assert_eq!(discovered.pid, my_pid);
 
-        // With a clearly dead PID -> read_running_server returns None, discover falls back
+        // With a clearly dead PID -> read_running_server returns None
         let dead_pid = u32::MAX - 1;
         fs::write(
             dir.0.join("launcher-running.json"),
@@ -1736,13 +1949,7 @@ mod tests {
         .unwrap();
 
         #[cfg(unix)]
-        {
-            assert!(read_running_server(&dir.0).is_none());
-            let stale = discover_local_server(Some(&dir.0)).unwrap();
-            assert_eq!(stale.url, DEFAULT_LOCAL_URL);
-            assert_eq!(stale.pid, Some(dead_pid));
-            assert!(!stale.alive);
-        }
+        assert!(read_running_server(&dir.0).is_none());
     }
 
     #[test]

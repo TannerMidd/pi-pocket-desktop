@@ -3,10 +3,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pp_protocol::{
-    NoticeEvent, PocketClient, ServerEvent, UpdatesStatus, access_mode_label, compat,
+    NoticeEvent, PocketClient, ProtocolError, ServerEvent, UpdatesStatus, access_mode_label,
+    compat,
     discovery::{
-        ServerInstallSource, discover_local_server, ensure_server_installed, locate_node_runtime,
-        read_server_package_version, spawn_server_from_source_with_access,
+        ServerInstallSource, discover_local_server, ensure_server_installed, is_pid_or_descendant,
+        locate_node_runtime, read_server_package_version, spawn_server_from_source_with_access,
     },
     is_valid_access_mode,
 };
@@ -32,16 +33,46 @@ pub(super) async fn shutdown_managed_child(mut child: tokio::process::Child) {
     }
 }
 
+/// Finds the running local server of this user (a live `launcher-running.json`, SEC-02) and checks
+/// that it answers as the owner's server.
 pub(super) async fn probe_local_server(
     data_dir: Option<&Path>,
 ) -> Option<(String, String, Option<String>)> {
     let found = discover_local_server(data_dir)?;
-    let probe_client = PocketClient::new(&found.url, &found.token).ok()?;
-    let probe = tokio::time::timeout(Duration::from_secs(2), probe_client.probe_info()).await;
-    if matches!(probe, Ok(Ok(_))) {
-        Some((found.url, found.token, found.access_mode))
-    } else {
-        None
+    answers_as_owner_server(&found.url, &found.token)
+        .await
+        .then_some((found.url, found.token, found.access_mode))
+}
+
+/// The server that the launcher this app started (`child_pid`) wrote to `launcher-running.json`,
+/// once it answers. A server of another launcher is not this child's server (SEC-02).
+async fn probe_spawned_server(data_dir: Option<&Path>, child_pid: u32) -> Option<(String, String)> {
+    let found = discover_local_server(data_dir)?;
+    if !is_pid_or_descendant(found.pid, child_pid) {
+        return None;
+    }
+    answers_as_owner_server(&found.url, &found.token)
+        .await
+        .then_some((found.url, found.token))
+}
+
+/// `true` when `url` answers `GET /api/pocket/info` and accepts the owner token on `GET /api/me`.
+/// A 401 or 403 means another server (another user's, or another data folder's) took the address.
+async fn answers_as_owner_server(url: &str, token: &str) -> bool {
+    let Ok(client) = PocketClient::new(url, token) else {
+        return false;
+    };
+    let timeout = Duration::from_secs(2);
+    if !matches!(
+        tokio::time::timeout(timeout, client.probe_info()).await,
+        Ok(Ok(_))
+    ) {
+        return false;
+    }
+    match tokio::time::timeout(timeout, client.get_json::<serde_json::Value>("/api/me")).await {
+        Ok(Ok(_)) => true,
+        Ok(Err(ProtocolError::Api { status, .. })) => !matches!(status, 401 | 403),
+        Ok(Err(_)) | Err(_) => false,
     }
 }
 
@@ -215,10 +246,20 @@ pub(super) async fn try_spawn_and_wait(
 
     // Poll up to 30 seconds (120 × 250ms) for the freshly started server (and any Cloudflare
     // Quick Tunnel / Tailscale Serve setup) to write config.json and answer /api/pocket/info.
+    let Some(child_pid) = child.id() else {
+        let msg = format!(
+            "Pi Pocket server ({}, {mode_label}) exited before becoming ready",
+            source.label()
+        );
+        warn!("{msg}");
+        emit_notice("error", msg.clone());
+        emit(ServerEvent::Disconnected { reason: msg });
+        return None;
+    };
     for _ in 0..120 {
         tokio::time::sleep(Duration::from_millis(250)).await;
 
-        if let Some((url, token, _)) = probe_local_server(data_dir).await {
+        if let Some((url, token)) = probe_spawned_server(data_dir, child_pid).await {
             info!(
                 url = %url,
                 source = source.label(),
@@ -336,5 +377,125 @@ mod tests {
             guard_app_owned_update_event(ServerEvent::Closing),
             ServerEvent::Closing
         ));
+    }
+
+    /// A loopback server that answers `/api/pocket/info` like Pi Pocket and `/api/me` with
+    /// `me_status`.
+    async fn spawn_mock_pocket_server(me_status: u16) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback mock server");
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let (status, body) = if first_line.starts_with("GET /api/pocket/info ") {
+                        (200, r#"{"name":"Pi Pocket","bridge":1}"#)
+                    } else if first_line.starts_with("GET /api/me ") {
+                        match me_status {
+                            200 => (200, r#"{"user":{"id":"owner","name":"Owner"}}"#),
+                            s => (s, r#"{"error":"Unauthorized"}"#),
+                        }
+                    } else {
+                        (404, r#"{"error":"Not found"}"#)
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    struct TempDataDir(PathBuf);
+
+    impl TempDataDir {
+        /// A data folder with an owner token and a `launcher-running.json` of `pid` at `url`.
+        fn with_running(pid: u32, url: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("ppd-t03-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(
+                path.join("config.json"),
+                r#"{"ownerToken":"t03-dummy-token"}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                path.join("launcher-running.json"),
+                format!(r#"{{"version":1,"pid":{pid},"url":"{url}","desktop":true}}"#),
+            )
+            .unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDataDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn t03_sec02_probe_rejects_a_server_that_refuses_the_owner_token() {
+        let my_pid = std::process::id();
+        for status in [401, 403] {
+            let (url, server) = spawn_mock_pocket_server(status).await;
+            let dir = TempDataDir::with_running(my_pid, &url);
+            assert_eq!(
+                probe_local_server(Some(&dir.0)).await,
+                None,
+                "/api/me {status}: not this user's server"
+            );
+            server.abort();
+        }
+
+        let (url, server) = spawn_mock_pocket_server(200).await;
+        let dir = TempDataDir::with_running(my_pid, &url);
+        let (found_url, _, access) = probe_local_server(Some(&dir.0))
+            .await
+            .expect("the owner's own server is accepted");
+        assert_eq!(found_url, url);
+        assert_eq!(access, None);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn t03_sec02_spawn_accepts_only_the_server_of_its_own_child() {
+        let my_pid = std::process::id();
+        let (url, server) = spawn_mock_pocket_server(200).await;
+        let dir = TempDataDir::with_running(my_pid, &url);
+
+        #[cfg(unix)]
+        {
+            let mut other = std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .expect("start a stand-in child");
+            assert_eq!(
+                probe_spawned_server(Some(&dir.0), other.id()).await,
+                None,
+                "launcher-running.json of another launcher is not the child's server"
+            );
+            let _ = other.kill();
+            let _ = other.wait();
+        }
+
+        let (found_url, _) = probe_spawned_server(Some(&dir.0), my_pid)
+            .await
+            .expect("the child's own server is accepted");
+        assert_eq!(found_url, url);
+        server.abort();
     }
 }
