@@ -95,6 +95,7 @@ impl DesktopState {
                     );
                 let activity_jobs_before =
                     crate::ui::sidebar::capture_activity_jobs_before(&self.app, &sev);
+                let files_event = crate::ui::composer::capture_files_event(&self.app, &sev);
                 let themes_listed = is_hello || matches!(sev, ServerEvent::Themes(_));
                 let memory_rev_before = self.app.memory_rev;
                 apply_server_event(&mut self.app, sev);
@@ -252,6 +253,7 @@ impl DesktopState {
                 ) {
                     self.send_command(BackendCommand::LoadRunningBoard);
                 }
+                crate::ui::composer::handle_files_event(self, files_event);
                 self.sync_peeks_subscription();
             }
             // Lanes: a package appends new items only at the end of its own lane.

@@ -28,6 +28,9 @@ use self::autocomplete::{
     active_autocomplete_option_key, handle_composer_key_preview, render_autocomplete_popup,
     sync_autocomplete_dismissal,
 };
+pub(crate) use self::autocomplete::{
+    AutocompleteFilesState, capture_files_event, handle_files_event,
+};
 use self::bars::{
     render_driver_bar, render_goal_watch_bar, render_held_bar_for_state, render_parent_bar,
     render_plan_bar, render_queued_inbox_strip_for_state, render_quote_strip,

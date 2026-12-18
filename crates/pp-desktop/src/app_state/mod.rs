@@ -528,6 +528,8 @@ pub struct DesktopState {
     pub autocomplete_hidden_mention: Option<usize>,
     /// Long-paste placeholders (P-126) and typing throttle (P-049).
     pub composer_input: Box<ComposerInputState>,
+    /// File-list refresh tracking for `@` mention autocomplete (P-137).
+    pub(crate) autocomplete_files: Box<crate::ui::composer::AutocompleteFilesState>,
     // ── lane: composer.slash ──────────────────────────────────────────
     //    composer.slash: add new items at the end of this lane.
     // ── end of composer.slash lane header ──
@@ -943,6 +945,7 @@ impl DesktopState {
             autocomplete_hide_slash: false,
             autocomplete_hidden_mention: None,
             composer_input: Box::default(),
+            autocomplete_files: Box::default(),
             // ── lane: composer.slash ──────────────────────────────────────────
             //    composer.slash: add new items at the end of this lane.
             // ── end of composer.slash lane header ──
