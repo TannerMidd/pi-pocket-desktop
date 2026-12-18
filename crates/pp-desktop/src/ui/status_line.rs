@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use pp_protocol::types::{
@@ -113,9 +114,9 @@ fn line_width(items: &[(Slot, Pill)], form: Form) -> f32 {
 // Priority: shorter forms, then whole items
 // ---------------------------------------------------------------------------
 
-/// The items of the line, in their order on it.
+/// The items of the line, in their default order on it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Slot {
+pub(crate) enum Slot {
     Connection,
     Reconnect,
     Context,
@@ -133,8 +134,101 @@ enum Slot {
     Help,
 }
 
+const LEFT_FIXED_START: &[Slot] = &[Slot::Connection, Slot::Reconnect];
+const LEFT_MOVABLE: &[Slot] = &[
+    Slot::Context,
+    Slot::Agy,
+    Slot::Ask,
+    Slot::Sandbox,
+    Slot::People,
+];
+const RIGHT_MOVABLE: &[Slot] = &[
+    Slot::Perf,
+    Slot::Cache,
+    Slot::Usage,
+    Slot::Spend,
+    Slot::Jobs,
+    Slot::Schedules,
+    Slot::Help,
+];
+const RIGHT_FIXED_END: &[Slot] = &[Slot::Guard];
+
 impl Slot {
-    fn is_left(self) -> bool {
+    /// Persistent slot id matching web `web/status-line.js` (`core:*`) or `desktop:*` for
+    /// desktop-only slots (P-116).
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Connection => "core:connection",
+            Self::Reconnect => "desktop:reconnect",
+            Self::Context => "core:context",
+            Self::Agy => "desktop:agy",
+            Self::Ask => "desktop:ask",
+            Self::Sandbox => "desktop:sandbox",
+            Self::People => "core:here",
+            Self::Perf => "core:speed",
+            Self::Cache => "core:cache",
+            Self::Usage => "core:usage",
+            Self::Spend => "core:spend",
+            Self::Jobs => "core:background",
+            Self::Schedules => "core:schedules",
+            Self::Guard => "core:guard",
+            Self::Help => "desktop:help",
+        }
+    }
+
+    /// URL-safe slug derived from [`Self::id`] for stable element keys in Appearance.
+    pub(crate) fn key_slug(self) -> &'static str {
+        match self {
+            Self::Connection => "core-connection",
+            Self::Reconnect => "desktop-reconnect",
+            Self::Context => "core-context",
+            Self::Agy => "desktop-agy",
+            Self::Ask => "desktop-ask",
+            Self::Sandbox => "desktop-sandbox",
+            Self::People => "core-here",
+            Self::Perf => "core-speed",
+            Self::Cache => "core-cache",
+            Self::Usage => "core-usage",
+            Self::Spend => "core-spend",
+            Self::Jobs => "core-background",
+            Self::Schedules => "core-schedules",
+            Self::Guard => "core-guard",
+            Self::Help => "desktop-help",
+        }
+    }
+
+    /// Human-readable item label matching web `web/status-line.js` (P-116).
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Connection => "Connection",
+            Self::Reconnect => "Reconnect",
+            Self::Context => "Context",
+            Self::Agy => "Antigravity runs",
+            Self::Ask => "Ask Someone",
+            Self::Sandbox => "Sandbox",
+            Self::People => "People here",
+            Self::Perf => "Reply speed",
+            Self::Cache => "Cache",
+            Self::Usage => "Provider usage",
+            Self::Spend => "Spend",
+            Self::Jobs => "Background tasks",
+            Self::Schedules => "Scheduled messages",
+            Self::Guard => "Lancet Guard",
+            Self::Help => "Keyboard shortcuts",
+        }
+    }
+
+    /// Secondary note shown under the item label in Appearance, if any.
+    pub(crate) fn note(self) -> Option<&'static str> {
+        match self {
+            Self::Connection => Some("Always shown"),
+            Self::Usage => Some("Owner only"),
+            Self::Guard => Some("Always shown · Ends the line"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_left(self) -> bool {
         matches!(
             self,
             Self::Connection
@@ -147,9 +241,138 @@ impl Slot {
         )
     }
 
+    /// Fixed items cannot be hidden or moved out of their anchor position (Connection + its
+    /// offline Reconnect companion at the start; Lancet Guard at the end).
+    pub(crate) fn is_fixed(self) -> bool {
+        matches!(self, Self::Connection | Self::Reconnect | Self::Guard)
+    }
+
+    /// Whether the slot gets its own row in Appearance -> Status line items.
+    /// `Reconnect` is the offline companion of `Connection` (which web renders as one pill).
+    pub(crate) fn show_in_settings(self) -> bool {
+        !matches!(self, Self::Reconnect)
+    }
+
     fn bit(self) -> u16 {
         1 << self as u16
     }
+}
+
+/// One status line slot in its resolved order and visibility (P-116).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct ArrangedSlot {
+    pub(crate) slot: Slot,
+    pub(crate) hidden: bool,
+}
+
+/// Applies `order` within one movable cluster using the web `slots.js` `reorder` semantics:
+/// named slots take the positions they held in `defaults` in the order `order` gives, while
+/// unnamed slots keep their default positions.
+fn reorder_cluster(defaults: &[Slot], order: &[String]) -> Vec<Slot> {
+    let mut named: Vec<Slot> = Vec::with_capacity(defaults.len());
+    for id in order {
+        if let Some(&slot) = defaults.iter().find(|s| s.id() == id.as_str())
+            && !named.contains(&slot)
+        {
+            named.push(slot);
+        }
+    }
+    if named.is_empty() {
+        return defaults.to_vec();
+    }
+    let mut next = 0;
+    defaults
+        .iter()
+        .map(|&slot| {
+            if named.contains(&slot) {
+                let picked = named[next];
+                next += 1;
+                picked
+            } else {
+                slot
+            }
+        })
+        .collect()
+}
+
+/// Resolves all status line slots in cluster-preserving order with fixed anchors kept in place:
+/// `Connection` (+ `Reconnect`) start the left cluster and `Guard` always ends the right cluster.
+pub(crate) fn arranged_slots(order: &[String], hidden: &BTreeSet<String>) -> Vec<ArrangedSlot> {
+    let mut out = Vec::with_capacity(15);
+    let push_one = |out: &mut Vec<ArrangedSlot>, slot: Slot| {
+        out.push(ArrangedSlot {
+            slot,
+            hidden: !slot.is_fixed() && hidden.contains(slot.id()),
+        });
+    };
+    for &slot in LEFT_FIXED_START {
+        push_one(&mut out, slot);
+    }
+    for slot in reorder_cluster(LEFT_MOVABLE, order) {
+        push_one(&mut out, slot);
+    }
+    for slot in reorder_cluster(RIGHT_MOVABLE, order) {
+        push_one(&mut out, slot);
+    }
+    for &slot in RIGHT_FIXED_END {
+        push_one(&mut out, slot);
+    }
+    out
+}
+
+/// `true` when the user has customized status line order or visibility (controls Reset visibility).
+pub(crate) fn has_custom_status_layout(order: &[String], hidden: &BTreeSet<String>) -> bool {
+    !order.is_empty() || !hidden.is_empty()
+}
+
+/// Shows or hides a non-fixed status line slot (no-op for fixed slots like Connection and Guard).
+pub(crate) fn set_status_slot_shown(hidden: &mut BTreeSet<String>, slot: Slot, shown: bool) {
+    if slot.is_fixed() {
+        return;
+    }
+    if shown {
+        hidden.remove(slot.id());
+    } else {
+        hidden.insert(slot.id().to_string());
+    }
+}
+
+/// Moves a movable status line slot by `delta` (`-1` up / earlier, `+1` down / later) within its
+/// cluster. Clears `order` if the result returns to the default order.
+pub(crate) fn move_status_slot(order: &mut Vec<String>, slot: Slot, delta: isize) {
+    if slot.is_fixed() {
+        return;
+    }
+    let mut left = reorder_cluster(LEFT_MOVABLE, order);
+    let mut right = reorder_cluster(RIGHT_MOVABLE, order);
+    let cluster = if slot.is_left() {
+        &mut left
+    } else {
+        &mut right
+    };
+    let Some(at) = cluster.iter().position(|&s| s == slot) else {
+        return;
+    };
+    let to = at as isize + delta;
+    if to < 0 || to >= cluster.len() as isize {
+        return;
+    }
+    cluster.swap(at, to as usize);
+    if left.as_slice() == LEFT_MOVABLE && right.as_slice() == RIGHT_MOVABLE {
+        order.clear();
+    } else {
+        *order = left
+            .into_iter()
+            .chain(right)
+            .map(|s| s.id().to_string())
+            .collect();
+    }
+}
+
+/// Restores default status line order and visibility.
+pub(crate) fn reset_status_slots(order: &mut Vec<String>, hidden: &mut BTreeSet<String>) {
+    order.clear();
+    hidden.clear();
 }
 
 /// A shorter form of one or more items.
@@ -471,6 +694,48 @@ fn text_width(s: &str, style: TextStyle) -> f32 {
 // Items
 // ---------------------------------------------------------------------------
 
+fn build_slot(
+    slot: Slot,
+    s: &DesktopState,
+    room: Option<&RoomState>,
+    k: &Kit,
+    t: &PocketTokens,
+    form: Form,
+) -> Option<Pill> {
+    match slot {
+        Slot::Connection => Some(connection_pill(s, k, t, form)),
+        Slot::Reconnect => reconnect_pill(s, k, t),
+        Slot::Context => room.and_then(|r| context_pill(r, k, t, form)),
+        Slot::Agy => room.and_then(|r| {
+            crate::ui::server_compat::server_feature_available(
+                s,
+                crate::ui::server_compat::ServerFeature::Antigravity,
+            )
+            .then(|| agy_pill(r.header.id, &r.agy_runs, k, t))
+            .flatten()
+        }),
+        Slot::Ask => room.and_then(|r| ask_someone_pill(r.header.id, &r.ask_someone_questions, k, t)),
+        Slot::Sandbox => room.and_then(|r| sandbox_pill(s, r, k, t, form)),
+        Slot::People => room.and_then(|r| people_pill(r, k, t, form)),
+        Slot::Perf => room.and_then(|r| {
+            format_perf_readout(r.stats.ttft_ms, r.stats.tokens_per_sec).map(|perf| {
+                Pill::new("status-perf", t).part(Part::Text(perf, k.ty.small.mono(), t.muted))
+            })
+        }),
+        Slot::Cache => room.and_then(|r| cache_readout(r, k, t)),
+        Slot::Usage => s
+            .app
+            .usage_snapshot
+            .as_ref()
+            .and_then(|snap| usage_tightest_pill(snap, k, t, form)),
+        Slot::Spend => room.and_then(|r| spend_pill(s, r, k, t)),
+        Slot::Jobs => room.and_then(|r| background_jobs_pill(s, r, k, t, form)),
+        Slot::Schedules => room.and_then(|r| schedules_pill(r, k, t, form)),
+        Slot::Guard => guard_pill(s, k, t, form),
+        Slot::Help => Some(shortcuts_button(t)),
+    }
+}
+
 fn build_items(
     s: &DesktopState,
     room: Option<&RoomState>,
@@ -479,51 +744,14 @@ fn build_items(
     form: Form,
 ) -> Vec<(Slot, Pill)> {
     let mut out: Vec<(Slot, Pill)> = Vec::new();
-    let mut add = |slot: Slot, item: Option<Pill>| {
-        if form.shows(slot)
-            && let Some(item) = item
-        {
-            out.push((slot, item));
+    for entry in arranged_slots(&s.app.status_order, &s.app.status_hidden) {
+        if entry.hidden || !form.shows(entry.slot) {
+            continue;
         }
-    };
-
-    add(Slot::Connection, Some(connection_pill(s, k, t, form)));
-    add(Slot::Reconnect, reconnect_pill(s, k, t));
-    if let Some(r) = room {
-        add(Slot::Context, context_pill(r, k, t, form));
-        add(
-            Slot::Agy,
-            crate::ui::server_compat::server_feature_available(
-                s,
-                crate::ui::server_compat::ServerFeature::Antigravity,
-            )
-            .then(|| agy_pill(r.header.id, &r.agy_runs, k, t))
-            .flatten(),
-        );
-        add(
-            Slot::Ask,
-            ask_someone_pill(r.header.id, &r.ask_someone_questions, k, t),
-        );
-        add(Slot::Sandbox, sandbox_pill(s, r, k, t, form));
-        add(Slot::People, people_pill(r, k, t, form));
-        add(
-            Slot::Perf,
-            format_perf_readout(r.stats.ttft_ms, r.stats.tokens_per_sec).map(|perf| {
-                Pill::new("status-perf", t).part(Part::Text(perf, k.ty.small.mono(), t.muted))
-            }),
-        );
-        add(Slot::Cache, cache_readout(r, k, t));
+        if let Some(item) = build_slot(entry.slot, s, room, k, t, form) {
+            out.push((entry.slot, item));
+        }
     }
-    if let Some(snap) = &s.app.usage_snapshot {
-        add(Slot::Usage, usage_tightest_pill(snap, k, t, form));
-    }
-    if let Some(r) = room {
-        add(Slot::Spend, spend_pill(s, r, k, t));
-        add(Slot::Jobs, background_jobs_pill(s, r, k, t, form));
-        add(Slot::Schedules, schedules_pill(r, k, t, form));
-    }
-    add(Slot::Guard, guard_pill(s, k, t, form));
-    add(Slot::Help, Some(shortcuts_button(t)));
     out
 }
 
@@ -2950,5 +3178,177 @@ mod tests {
         a11y16_check_busy_status_line(320.0);
         a11y16_check_tokens_and_offline_status_line();
         a11y16_check_budget_prefixes();
+    }
+
+    #[inline(never)]
+    fn b3_29d_busy_with_prefs(prefs_json: &str) -> DesktopState {
+        let mut st = busy_state();
+        let prefs: pp_state::LocalPrefs =
+            serde_json::from_str(prefs_json).expect("B3-29d test prefs JSON parses");
+        st.hydrate_from_prefs(prefs);
+        st
+    }
+
+    #[inline(never)]
+    fn b3_29d_check_hidden_wide_and_narrow() {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+
+        let prefs = r#"{"statusHidden":["core:cache","core:spend","desktop:help"]}"#;
+        let rt = run(b3_29d_busy_with_prefs(prefs), line_only, (1400.0, 120.0));
+        let shown = check_line(&rt, "B3-29d hidden 1400 pt");
+        assert_no_horizontal_overflow(&rt, BAR_KEY, "B3-29d hidden 1400 pt");
+
+        assert!(
+            !shown.contains(&Slot::Cache) && rect(&rt, "status-cache").is_none(),
+            "B3-29d: hidden core:cache must not render"
+        );
+        assert!(
+            !shown.contains(&Slot::Spend) && rect(&rt, "status-spend").is_none(),
+            "B3-29d: hidden core:spend must not render"
+        );
+        assert!(
+            !shown.contains(&Slot::Help) && rect(&rt, "status-shortcuts").is_none(),
+            "B3-29d: hidden desktop:help must not render"
+        );
+        for kept in [
+            Slot::Connection,
+            Slot::Context,
+            Slot::People,
+            Slot::Usage,
+            Slot::Jobs,
+            Slot::Schedules,
+            Slot::Guard,
+        ] {
+            assert!(
+                shown.contains(&kept),
+                "B3-29d: non-hidden slot {kept:?} must still render"
+            );
+        }
+
+        // Narrow bar still drops remaining items in MOVES priority order with zero overflow.
+        let rt_narrow = run(b3_29d_busy_with_prefs(prefs), line_only, (480.0, 120.0));
+        let narrow_shown = check_line(&rt_narrow, "B3-29d hidden 480 pt");
+        assert_no_horizontal_overflow(&rt_narrow, BAR_KEY, "B3-29d hidden 480 pt");
+        assert!(narrow_shown.contains(&Slot::Connection));
+        assert!(narrow_shown.contains(&Slot::Context));
+        assert!(!narrow_shown.contains(&Slot::Cache));
+        assert!(!narrow_shown.contains(&Slot::Spend));
+        assert!(!narrow_shown.contains(&Slot::Help));
+    }
+
+    #[test]
+    fn b3_29d_hidden_item_does_not_render() {
+        b3_29d_check_hidden_wide_and_narrow();
+    }
+
+    #[inline(never)]
+    fn b3_29d_check_cluster_order() {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+
+        // Reorder within left cluster (People before Context) and within right cluster
+        // (Schedules, Spend, Usage), plus attempt a cross-cluster swap (Spend before Context).
+        let prefs = r#"{"statusOrder":["core:spend","core:here","core:context","core:schedules","core:usage"]}"#;
+        let rt = run(b3_29d_busy_with_prefs(prefs), line_only, (1400.0, 120.0));
+        check_line(&rt, "B3-29d cluster order 1400 pt");
+        assert_no_horizontal_overflow(&rt, BAR_KEY, "B3-29d cluster order 1400 pt");
+
+        let left = rect(&rt, "status-left").expect("status-left");
+        let right = rect(&rt, "status-right").expect("status-right");
+        let conn = rect(&rt, "status-connection-pill").expect("connection pill");
+        let people = rect(&rt, "status-people").expect("people pill");
+        let ctx = rect(&rt, "status-context-meter").expect("context pill");
+        let spend = rect(&rt, "status-spend").expect("spend pill");
+        let sched = rect(&rt, "status-schedules-pill").expect("schedules pill");
+        let usage = rect(&rt, "status-usage-pill").expect("usage pill");
+
+        // Left cluster: Connection stays first; People moved ahead of Context inside status-left.
+        assert!(
+            conn[0] < people[0] && people[0] < ctx[0],
+            "B3-29d: expected connection ({}) < people ({}) < context ({})",
+            conn[0],
+            people[0],
+            ctx[0]
+        );
+        assert!(
+            people[0] + people[2] <= left[0] + left[2] + 0.5
+                && ctx[0] + ctx[2] <= left[0] + left[2] + 0.5,
+            "B3-29d: left-cluster items must remain inside status-left"
+        );
+
+        // Right cluster: Spend stays in right cluster (no cross-cluster move); Spend < Schedules < Usage.
+        assert!(
+            spend[0] >= right[0] - 0.5,
+            "B3-29d: right-cluster item core:spend ({}) must not cross into status-left (right starts at {})",
+            spend[0],
+            right[0]
+        );
+        assert!(
+            spend[0] < sched[0] && sched[0] < usage[0],
+            "B3-29d: expected spend ({}) < schedules ({}) < usage ({})",
+            spend[0],
+            sched[0],
+            usage[0]
+        );
+    }
+
+    #[test]
+    fn b3_29d_order_applies_inside_cluster() {
+        b3_29d_check_cluster_order();
+    }
+
+    #[inline(never)]
+    fn b3_29d_check_fixed_connection_and_guard() {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+
+        // Try to hide Connection and Guard, and try to move Guard to the front / Connection to the end.
+        let prefs = r#"{"statusOrder":["core:guard","desktop:help","core:spend","core:connection"],"statusHidden":["core:connection","core:guard","desktop:reconnect"]}"#;
+        let rt = run(b3_29d_busy_with_prefs(prefs), line_only, (1400.0, 120.0));
+        let shown = check_line(&rt, "B3-29d fixed slots 1400 pt");
+        assert_no_horizontal_overflow(&rt, BAR_KEY, "B3-29d fixed slots 1400 pt");
+
+        assert!(
+            shown.first() == Some(&Slot::Connection),
+            "B3-29d: Connection cannot hide and must stay first, got {shown:?}"
+        );
+        assert!(
+            shown.last() == Some(&Slot::Guard),
+            "B3-29d: Guard cannot hide and must stay last, got {shown:?}"
+        );
+
+        let conn = rect(&rt, "status-connection-pill").expect("connection pill must render");
+        let ctx = rect(&rt, "status-context-meter").expect("context pill");
+        let guard = rect(&rt, "status-guard").expect("guard pill must render");
+        let help = rect(&rt, "status-shortcuts").expect("shortcuts button");
+        let spend = rect(&rt, "status-spend").expect("spend pill");
+
+        assert!(
+            conn[0] < ctx[0],
+            "B3-29d: Connection ({}) must remain leftmost before Context ({})",
+            conn[0],
+            ctx[0]
+        );
+        assert!(
+            guard[0] > help[0] && guard[0] > spend[0],
+            "B3-29d: Guard ({}) must remain rightmost after Help ({}) and Spend ({})",
+            guard[0],
+            help[0],
+            spend[0]
+        );
+
+        // Offline state: Reconnect stays visible right beside Connection even if listed in statusHidden.
+        let mut offline = b3_29d_busy_with_prefs(prefs);
+        offline.app.connection_id = None;
+        offline.app.connection = ConnectionStatus::Disconnected;
+        let rt_off = run(offline, line_only, (1400.0, 120.0));
+        let off_shown = check_line(&rt_off, "B3-29d fixed offline 1400 pt");
+        assert!(
+            off_shown.starts_with(&[Slot::Connection, Slot::Reconnect]),
+            "B3-29d: Connection and Reconnect must stay fixed at start when offline, got {off_shown:?}"
+        );
+    }
+
+    #[test]
+    fn b3_29d_connection_cannot_hide_guard_stays_last() {
+        b3_29d_check_fixed_connection_and_guard();
     }
 }
