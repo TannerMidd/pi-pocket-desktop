@@ -9,8 +9,8 @@ use pp_protocol::types::{
     ServerEvent, TrustChoice, UploadedAttachment,
 };
 use pp_state::{
-    ActiveModal, AppAction, AppState, ConnectionStatus, LocalPrefs, PaletteDef, RoomState,
-    ThemeLook, ThinkingMode, apply_demo_scene, palette_at, palette_by_id,
+    ActiveModal, AppAction, AppState, ConnectionStatus, LocalPrefs, PaletteDef, PresentationModes,
+    RoomState, ThemeLook, ThinkingMode, apply_demo_scene, palette_at, palette_by_id,
 };
 use rune::{Image, ImageCache, Pixels, TextEdit};
 use rune_kit::diff::DiffState;
@@ -312,7 +312,7 @@ pub struct DesktopState {
 
     // Active theme identifier (including `"desktop"` for Omarchy live theme sync)
     pub theme_id: String,
-    pub presentation_mode: HashMap<String, String>,
+    pub presentation_mode: PresentationModes,
     last_synced_palette_index: usize,
 
     // Rich parity overlays
@@ -789,7 +789,7 @@ impl DesktopState {
 
         let mut st = Self {
             theme_id: palette_at(app.palette_index).id.to_string(),
-            presentation_mode: HashMap::new(),
+            presentation_mode: PresentationModes::new(),
             last_synced_palette_index: app.palette_index,
             overlay: None,
             workspace_had_focus: false,
