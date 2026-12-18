@@ -1,10 +1,11 @@
 use pp_protocol::types::{
     ConversationId, DesignArtifactSummary, DesignComment, DesignDetailResponse,
 };
-use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text};
+use rune::{Align, Color, Cursor, El, ScrollSpec, col, el, row, text};
 use rune_kit::{Kit, ScrollBar, TextArea, TextInput};
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -27,19 +28,32 @@ pub(super) fn render_comments_tab(
         inner = inner.child(
             col()
                 .w_full()
+                .min_w(0.0)
+                .px(16.0)
                 .py(36.0)
                 .center()
                 .gap(6.0)
-                .child(text("No design selected").font(k.ty.ui_medium).color(t.text))
+                .child(
+                    text("No design selected")
+                        .font(k.ty.ui_medium)
+                        .color(t.text)
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
+                )
                 .child(
                     text("Select an HTML design artifact to view or leave review comments.")
                         .font(k.ty.small)
-                        .color(t.muted),
+                        .color(t.muted)
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
                 ),
         );
         return col()
             .key("design-comments-empty-scroll")
             .w_full()
+            .min_w(0.0)
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
@@ -55,7 +69,9 @@ pub(super) fn render_comments_tab(
     // Top bar with "Send open comments to Pi"
     let mut top_bar = row()
         .w_full()
+        .min_w(0.0)
         .gap(8.0)
+        .flex_wrap()
         .items_center()
         .justify_between()
         .child(
@@ -110,6 +126,7 @@ pub(super) fn render_comments_tab(
 
     let body_input = TextArea::new(&s.design.comment_text_edit)
         .placeholder("Describe what to change on this design…")
+        .width(None)
         .max_height(96.0)
         .on_edit(|st: &mut DesktopState| &mut st.design.comment_text_edit)
         .build(k);
@@ -117,6 +134,7 @@ pub(super) fn render_comments_tab(
     let add_form = col()
         .key("design-add-comment-form")
         .w_full()
+        .min_w(0.0)
         .padding(10.0)
         .gap(7.0)
         .radius(t.r_card)
@@ -132,6 +150,7 @@ pub(super) fn render_comments_tab(
         .child(
             row()
                 .w_full()
+                .min_w(0.0)
                 .justify_end()
                 .child(small_action_btn(
                     "design-add-comment-submit",
@@ -168,19 +187,26 @@ pub(super) fn render_comments_tab(
         inner = inner.child(
             col()
                 .w_full()
+                .min_w(0.0)
+                .px(16.0)
                 .py(24.0)
                 .center()
                 .gap(4.0)
                 .child(
                     text("No comments yet")
                         .font(k.ty.ui_medium)
-                        .color(t.text),
+                        .color(t.text)
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
                 )
                 .child(
                     text("Leave feedback above, then send all open comments to Pi in one click.")
                         .font(k.ty.small)
                         .color(t.muted)
-                        .wrap(),
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
                 ),
         );
     } else {
@@ -203,6 +229,7 @@ pub(super) fn render_comments_tab(
     col()
         .key("design-comments-scroll")
         .w_full()
+        .min_w(0.0)
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
@@ -231,10 +258,18 @@ fn render_comment_card(
 
     let mut head = row()
         .w_full()
+        .min_w(0.0)
         .gap(6.0)
         .items_center()
         .flex_wrap()
-        .child(text(author).font(k.ty.small_medium).color(t.text).truncate())
+        .child(
+            text(author)
+                .font(k.ty.small_medium)
+                .color(t.text)
+                .truncate()
+                .fluid()
+                .max_w(160.0),
+        )
         .child(pill_badge(
             format!("v{}", comment.version.max(1)),
             t.muted,
@@ -245,19 +280,24 @@ fn render_comment_card(
         ));
 
     if !comment.target.selector.trim().is_empty() {
-        head = head.child(pill_badge(
-            comment.target.selector.trim(),
-            t.link,
-            t.well,
-            t.link.alpha(0.35),
-            k,
-            t,
-        ));
+        head = head.child(
+            pill_badge(
+                comment.target.selector.trim(),
+                t.link,
+                t.well,
+                t.link.alpha(0.35),
+                k,
+                t,
+            )
+            .max_w(180.0),
+        );
     }
 
     head = head.child(el().grow(1.0)).child(
         row()
+            .min_w(0.0)
             .gap(4.0)
+            .flex_wrap()
             .items_center()
             .child(small_action_btn(
                 format!("design-comment-toggle-{}", comment.id),
@@ -310,6 +350,7 @@ fn render_comment_card(
             text(&comment.text)
                 .font(k.ty.small)
                 .color(if is_resolved { t.muted } else { t.body })
-                .wrap(),
+                .w_full()
+                .flow(),
         )
 }
