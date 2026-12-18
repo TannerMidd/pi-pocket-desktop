@@ -114,9 +114,8 @@ impl PocketClient {
     }
 
     /// POST `/api/models/refresh`
-    pub async fn refresh_models(&self) -> Result<(), ProtocolError> {
-        let _: Value = self.post_json("/api/models/refresh", &EmptyBody {}).await?;
-        Ok(())
+    pub async fn refresh_models(&self) -> Result<ModelRefreshResult, ProtocolError> {
+        self.post_json("/api/models/refresh", &EmptyBody {}).await
     }
 
     /// GET `/api/custom-providers`
@@ -196,7 +195,7 @@ impl PocketClient {
 
     /// POST `/api/models/refresh`, with what the refresh found (owner only).
     pub async fn refresh_models_report(&self) -> Result<ModelRefreshResult, ProtocolError> {
-        self.post_json("/api/models/refresh", &EmptyBody {}).await
+        self.refresh_models().await
     }
 
     /// POST `/api/custom-providers` with models (owner only).
@@ -275,6 +274,26 @@ mod tests {
         assert_eq!((found.added, found.removed, found.total), (2, 1, 40));
         assert!(!found.offline);
         assert_eq!(found.errors[0].provider, "openrouter");
+        server
+            .await
+            .unwrap()
+            .assert_call("POST", "/api/models/refresh", Some(json!({})));
+    }
+
+    #[tokio::test]
+    async fn b112d_p162_refresh_models_parses_result() {
+        let (client, server) = mock(
+            r#"{"added":3,"removed":2,"total":25,"offline":true,"errors":[{"provider":"anthropic","message":"rate limited"}]}"#,
+        )
+        .await;
+        let result = client.refresh_models().await.unwrap();
+        assert_eq!(result.added, 3);
+        assert_eq!(result.removed, 2);
+        assert_eq!(result.total, 25);
+        assert!(result.offline);
+        assert_eq!(result.errors.len(), 1);
+        assert_eq!(result.errors[0].provider, "anthropic");
+        assert_eq!(result.errors[0].message, "rate limited");
         server
             .await
             .unwrap()

@@ -290,7 +290,8 @@ pub(super) async fn handle_action(
             emit(ServerEvent::SubagentModelsUpdated(list));
         }
         AppAction::RefreshModels => {
-            client.refresh_models().await?;
+            let result = client.refresh_models().await?;
+            emit(ServerEvent::Notice(model_refresh_notice(&result)));
         }
         AppAction::InstallGuardModel => {
             let resp = client.install_guard_model().await?;
@@ -738,4 +739,33 @@ pub(super) async fn handle_action(
         AppAction::Connect { .. } | AppAction::SpawnLocalServer => {}
     }
     Ok(())
+}
+
+/// Formats the `POST /api/models/refresh` result notice to match `web/model-refresh.js:24-27, 40-47`.
+pub(crate) fn model_refresh_notice(
+    result: &pp_protocol::types::ModelRefreshResult,
+) -> pp_protocol::types::NoticeEvent {
+    let counts = if result.added == 0 && result.removed == 0 {
+        format!("No model changes. {} models available.", result.total)
+    } else {
+        format!(
+            "Models refreshed: {} added, {} removed. {} models available.",
+            result.added, result.removed, result.total
+        )
+    };
+    let prefix = if result.offline {
+        "Offline: reloaded cached models and configuration. "
+    } else {
+        ""
+    };
+    let has_errors = !result.errors.is_empty();
+    let suffix = if has_errors {
+        " Some providers could not refresh. See Providers for details."
+    } else {
+        ""
+    };
+    pp_protocol::types::NoticeEvent {
+        level: if has_errors { "error" } else { "info" }.to_string(),
+        message: format!("{prefix}{counts}{suffix}"),
+    }
 }
