@@ -220,7 +220,45 @@ if ($null -eq (Get-Process -Id $started.ProcessId -ErrorAction SilentlyContinue)
     Write-Host "::warning::pi-pocket-desktop.exe ended in its first 20 seconds on the runner (no GPU?): the uninstall does not test the stop of a running app."
 }
 
-# 7. Test: silent uninstall. It stops the app, keeps the settings (a stand-in file), and removes the rest.
+# 7. Test: the in-app update (UPD). The same update-helper.ps1 that the app embeds installs this setup silently over
+# the installed, running copy, and starts the app again. The app quits itself in a real update: here its window closes.
+$alive = Get-Process -Id $started.ProcessId -ErrorAction SilentlyContinue
+$updateDir = Join-Path $work 'update-cache'
+New-Item -ItemType Directory -Path $updateDir | Out-Null
+$env:PPD_UPDATE_SETUP = $outPath
+$env:PPD_UPDATE_SHA256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $outPath).Hash.ToLowerInvariant()
+$env:PPD_UPDATE_VERSION = $v
+$env:PPD_UPDATE_DIR = $installDir
+$env:PPD_UPDATE_WAIT_PID = if ($alive) { "$($started.ProcessId)" } else { '0' }
+$env:PPD_UPDATE_LOG = Join-Path $updateDir 'update-setup.log'
+$env:PPD_UPDATE_RESULT = Join-Path $updateDir 'update-result.txt'
+$helper = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -PassThru `
+    -WorkingDirectory $updateDir -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-WindowStyle', 'Hidden', '-File', "`"$(Join-Path $PSScriptRoot 'windows\update-helper.ps1')`"")
+if ($alive) { [void]$alive.CloseMainWindow() }
+if (-not $helper.WaitForExit(300000)) { Fail 'the update helper did not end in 5 minutes' }
+$updateResult = @(Get-Content -LiteralPath $env:PPD_UPDATE_RESULT)
+Write-Host "Update result: $($updateResult -join '; ')"
+if ($updateResult -notcontains 'exit=0' -or -not (Select-String -LiteralPath $env:PPD_UPDATE_LOG -Pattern 'Installation process succeeded' -Quiet)) {
+    Get-Content -LiteralPath $env:PPD_UPDATE_LOG -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
+    Fail 'the silent update over the installed copy failed'
+}
+foreach ($rel in $required + @('pi-pocket-desktop.ico', 'stop-app.ps1', 'unins000.exe')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $installDir $rel) -PathType Leaf)) { Fail "the update left no $rel" }
+}
+if (-not (Test-Path -LiteralPath $shortcut) -or (Get-ItemProperty -LiteralPath $uninstallKey).DisplayVersion -ne $v) {
+    Fail 'the update lost the Start menu shortcut or the Installed apps entry'
+}
+$again = $null
+for ($try = 0; $try -lt 30 -and $null -eq $again; $try++) {
+    Start-Sleep -Seconds 1
+    $again = Get-CimInstance Win32_Process -Filter "Name = 'pi-pocket-desktop.exe'" |
+        Where-Object { $_.ExecutablePath -eq $installedExe -and $_.ProcessId -ne $started.ProcessId } | Select-Object -First 1
+}
+if ($null -eq $again -and $alive) { Fail 'the app did not start again after the update' }
+if ($null -eq $again) { Write-Host '::warning::the app did not start again after the update (it did not run on the runner before either).' }
+
+# 8. Test: silent uninstall. It stops the app, keeps the settings (a stand-in file), and removes the rest.
 $settingsDir = Join-Path $env:APPDATA 'pi-pocket-rune'
 $settingsMark = Join-Path $settingsDir 'package-windows-test.json'
 New-Item -ItemType Directory -Force -Path $settingsDir | Out-Null
