@@ -1551,6 +1551,7 @@ pub enum AppAction {
     RevertChange {
         id: ConversationId,
         path: String,
+        is_new: bool,
     },
     // ── lane: panels.files_browser ────────────────────────────────────
     //    panels.files_browser: add new items at the end of this lane.

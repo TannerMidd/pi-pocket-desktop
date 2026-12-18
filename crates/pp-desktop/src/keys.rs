@@ -116,10 +116,14 @@ fn toggle_selected_diff_viewed(s: &mut DesktopState) -> bool {
     let Some(path) = selected_path else {
         return false;
     };
-    let viewed_key = format!("{cid}:{path}");
-    if !s.app.viewed_diffs.remove(&viewed_key) {
-        s.app.viewed_diffs.insert(viewed_key);
-    }
+    let patch = s
+        .app
+        .rooms
+        .get(&cid)
+        .filter(|r| r.selected_diff_path.as_deref() == Some(path.as_str()))
+        .and_then(|r| r.selected_diff_patch.clone());
+    s.app.toggle_diff_viewed(cid, &path, patch.as_deref());
+    s.bump_changes_ui();
     s.save_prefs();
     true
 }

@@ -583,8 +583,13 @@ pub(super) async fn handle_action(
                 patch,
             });
         }
-        AppAction::RevertChange { id, path } => {
+        AppAction::RevertChange { id, path, is_new } => {
             client.revert_change(id, &path).await?;
+            emit(ServerEvent::Notice(pp_protocol::types::NoticeEvent {
+                level: "info".into(),
+                message: crate::ui::inspector::revert_notice_text(&path, is_new),
+                link: None,
+            }));
             let changes = client.get_changes(id).await?;
             emit(ServerEvent::ChangesLoaded {
                 conversation_id: id,
