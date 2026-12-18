@@ -1,19 +1,26 @@
-//! One Markdown builder for every place that draws server Markdown (WP-15a, package B0-07).
+//! One Markdown builder for every place that draws server Markdown (WP-15a, packages B0-07 and
+//! B1-15b).
 //!
-//! [`pocket_markdown`] gives a [`Markdown`] with the app's defaults. The caller adds a key (and
-//! `windowed`, `highlights`, … when it needs them) and calls `.build(k)`:
+//! Every screen starts with [`reply_md`] (a session's transcript, release notes, artifacts) or
+//! [`plain_md`] (where no state is at hand). Both give a [`PocketMd`], which takes the same
+//! `key`, `streaming`, … calls as [`Markdown`] and ends with `.build(k)`:
 //!
 //! ```ignore
-//! let ctx = MdCtx::new(k).on_open_file(|s, path, line, tx| s.open_file(path, line, tx));
-//! let view = pocket_markdown(md, &ctx).key(format!("{pane_key}-md-{id}")).build(k);
+//! let view = reply_md(md, s, Some(conv_id), k).key(format!("{pane_key}-md-{id}")).build(k);
 //! ```
 //!
+//! [`pocket_markdown`] is the layer below: a [`Markdown`] with the app's defaults for an
+//! [`MdCtx`].
+//!
 //! What it adds to `Markdown::new` (web reference in brackets):
-//! - Links open on a click (P-104). `http(s)`/`mailto` go to the browser (`tx.open_url`). A file
-//!   path, `/s/<id>` and `e#N` (or `#pocket-entry-N`) go to the callbacks of [`MdCtx`]. A link
-//!   that has no handler draws as plain text, so nothing offers an action that fails
-//!   [`web/ui.js` `linkedPath`, `openFile`]. Inline code that names a file opens it too
+//! - Links open on a click (P-104). `http(s)` with a host and `mailto` go to the browser
+//!   (`tx.open_url`). A file path, `/s/<id>` and `e#N` (or `#pocket-entry-N`) go to the callbacks
+//!   of [`MdCtx`]. A link that has no handler draws as plain text, so nothing offers an action that
+//!   fails [`web/ui.js` `linkedPath`, `openFile`]. Inline code that names a file opens it too
 //!   [`web/ui.js` `looksLikePath`].
+//! - A Mermaid diagram is as wide as the Markdown column (P-105). Rune turns a `flowchart LR`
+//!   top-down when it is wider than its room; with Rune's fixed 680 pt room that happened in a
+//!   column that had space for it. [`PocketMd`] reads the width of its own keyed element.
 //! - Code blocks get a bar with the language (or `text`) and a Copy button (P-102, L-030)
 //!   [`web/ui.js` `codeBlock`].
 //! - Long code lines and wide tables scroll sideways (`scroll_wide(true)`). Reason: the web app
@@ -28,17 +35,15 @@
 //! - `[src: e#N, e#M (clipped)]` citations become `e#N` links (P-107) when
 //!   [`MdCtx::citations`] is on [`web/transcript-entries.js` `linkCompactionCitations`].
 
-// Merged unused; package B1-15b uses it at every `Markdown::new` site and removes this allow.
-#![allow(dead_code)]
-
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
+use pp_protocol::types::ConversationId;
 use rune::{Color, Cursor, El, LiveRegion, TextStyle, Tx, col, el, row, text};
 use rune_kit::markdown::CodeFrame;
-use rune_kit::{Kit, Markdown};
+use rune_kit::{Kit, Markdown, MarkdownStyle};
 
-use crate::app_state::DesktopState;
+use crate::app_state::{DesktopState, has_extension_named};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 
@@ -47,6 +52,13 @@ const FILE_SCHEME: &str = "pocket-file:";
 
 /// Text longer than this is not a path (`looksLikePath`).
 const PATH_LIMIT: usize = 300;
+
+/// The diagram width follows the column in steps of this many points, rounded down, so a window
+/// resize re-runs a view with a diagram only once per step.
+const DIAGRAM_WIDTH_STEP: f32 = 8.0;
+
+/// The longest link the browser gets (Rune's own limit for `Tx::open_url`).
+const URL_LIMIT: usize = 8192;
 
 /// Opens a file of the session in the viewer: `(state, path, line, tx)`.
 pub type OpenFileFn = Rc<dyn Fn(&mut DesktopState, &str, Option<u32>, &mut Tx)>;
@@ -108,6 +120,9 @@ pub struct MdCtx {
     /// Everything the callbacks capture that can change (a session id, say). Settled blocks
     /// stay memoised until it changes.
     pub handler_key: u64,
+    /// The kit style with the diagram width set ([`Self::diagram_max_width`]); `None` keeps the
+    /// kit default.
+    style: Option<Rc<MarkdownStyle>>,
     look: CodeLook,
 }
 
@@ -122,6 +137,7 @@ impl MdCtx {
             citations: false,
             base: None,
             handler_key: 0,
+            style: None,
             look: CodeLook {
                 fill: k.c.layer_01,
                 border: k.c.border_muted,
@@ -178,6 +194,8 @@ impl MdCtx {
         self
     }
 
+    /// For a Markdown file in the viewer (`fromBase` on the web). No screen draws one yet.
+    #[allow(dead_code)]
     pub fn base(mut self, folder: impl Into<String>) -> Self {
         self.base = Some(folder.into());
         self
@@ -187,6 +205,15 @@ impl MdCtx {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         key.hash(&mut h);
         self.handler_key = h.finish();
+        self
+    }
+
+    /// The widest a Mermaid diagram draws, in points: the real width of the Markdown column
+    /// (P-105). Not a larger maximum: the diagram card would be wider than the column.
+    pub fn diagram_max_width(mut self, k: &Kit, points: f32) -> Self {
+        self.style = Some(Rc::new(
+            MarkdownStyle::from_kit(k).diagram_max_width(points),
+        ));
         self
     }
 
@@ -227,12 +254,11 @@ pub fn resolve_link(url: &str, base: Option<&str>) -> LinkTarget {
         return file_target(path);
     }
     let lower = url.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
-    {
-        return LinkTarget::Web(url.to_owned());
+    if lower.starts_with("http:") || lower.starts_with("https:") || lower.starts_with("mailto:") {
+        return web_link(url).map_or(LinkTarget::None, LinkTarget::Web);
     }
     if lower.starts_with("www.") {
-        return LinkTarget::Web(format!("https://{url}"));
+        return web_link(&format!("https://{url}")).map_or(LinkTarget::None, LinkTarget::Web);
     }
     if let Some(id) = url
         .strip_prefix("#pocket-entry-")
@@ -253,6 +279,79 @@ pub fn resolve_link(url: &str, base: Option<&str>) -> LinkTarget {
         Some(path) => file_target(&from_base(&path, base)),
         None => LinkTarget::None,
     }
+}
+
+/// `url` when the system browser may open it: `http(s)` with a valid host, or `mailto` with an
+/// address. A space, a control character, a bad `%` escape or a host that is not a name or an
+/// IP address gives `None`. `Tx::open_url` checks it again.
+fn web_link(url: &str) -> Option<String> {
+    if url.len() > URL_LIMIT
+        || url.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '\\' | '"' | '<' | '>' | '`' | '^' | '{' | '|' | '}')
+        })
+        || bad_escape(url)
+    {
+        return None;
+    }
+    let (scheme, rest) = url.split_once(':')?;
+    let ok = match scheme.to_ascii_lowercase().as_str() {
+        "http" | "https" => {
+            let after = rest.strip_prefix("//")?;
+            let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+            valid_authority(&after[..end])
+        }
+        "mailto" => {
+            let to = rest.split(['?', '#']).next().unwrap_or("");
+            !to.is_empty() && !rest.starts_with('/') && to.contains('@')
+        }
+        _ => false,
+    };
+    ok.then(|| url.to_owned())
+}
+
+/// A `%` not followed by two hex digits, or `%00`.
+fn bad_escape(url: &str) -> bool {
+    url.match_indices('%').any(|(i, _)| {
+        url.get(i + 1..i + 3)
+            .is_none_or(|h| h == "00" || !h.bytes().all(|b| b.is_ascii_hexdigit()))
+    })
+}
+
+/// `user@host:port` of a web link: a host name (letters, digits, `-`, `.`) or a bracketed IPv6
+/// address, and an optional numeric port.
+fn valid_authority(authority: &str) -> bool {
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let (host, port) = if let Some(v6) = host_port.strip_prefix('[') {
+        let Some((addr, tail)) = v6.split_once(']') else {
+            return false;
+        };
+        if addr.is_empty()
+            || !addr
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'))
+        {
+            return false;
+        }
+        (addr, tail.strip_prefix(':'))
+    } else {
+        match host_port.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (host_port, None),
+        }
+    };
+    let host_ok = host_port.starts_with('[')
+        || host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && label
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        });
+    let port_ok =
+        port.is_none_or(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()));
+    host_ok && port_ok
 }
 
 fn entry_id(s: &str) -> Option<u64> {
@@ -787,7 +886,159 @@ pub fn pocket_markdown(src: &str, ctx: &MdCtx) -> Markdown {
             .inline_math_renderer(|_, _| None)
             .math_renderer(|_, _| None);
     }
+    if let Some(style) = &ctx.style {
+        md = md.style(MarkdownStyle::clone(style));
+    }
     md
+}
+
+/// Whether the web app's `diagrams` extension is on: it draws math (P-106).
+pub fn diagrams_on(s: &DesktopState) -> bool {
+    s.app.server_meta.ui.iter().any(|m| m.module == "diagrams")
+        || has_extension_named(&s.app.server_meta.extensions, "diagrams")
+}
+
+/// The [`MdCtx`] of server Markdown. With `conv`, the text is from that session's transcript:
+/// a file link opens in its Files viewer, `e#N` and `[src: e#N]` scroll to the entry. Without
+/// it (release notes, artifacts, Pip), file and entry links draw as text. Both open `/s/<id>`
+/// and web links, and draw math when the `diagrams` extension is on.
+pub fn md_ctx(s: &DesktopState, conv: Option<ConversationId>, k: &Kit) -> MdCtx {
+    let ctx = MdCtx::new(k)
+        .math(diagrams_on(s))
+        .handler_key(conv)
+        .on_open_session(|st, id, _| open_session_link(st, id));
+    let Some(conv) = conv else {
+        return ctx;
+    };
+    ctx.citations(true)
+        .on_open_file(move |st, path, line, _| st.open_file_in_viewer(conv, path, line))
+        .on_jump_entry(move |st, id, _| {
+            if st.app.active_session != Some(conv) {
+                st.select_session(conv);
+            }
+            st.scroll_to_entry_id = Some(id);
+        })
+}
+
+/// Opens the session that a `/s/<id>` link names, when this server has it.
+fn open_session_link(st: &mut DesktopState, id: &str) {
+    match id.parse::<ConversationId>() {
+        Ok(id) if st.app.session_by_id(id).is_some() => st.select_session(id),
+        _ => st
+            .app
+            .push_notice("error", format!("Session {id} is not on this server.")),
+    }
+}
+
+/// Server Markdown with every link, the code bar, math and the column-wide diagrams (see
+/// [`md_ctx`]). Use it for each Markdown a screen draws.
+pub fn reply_md<'a>(
+    src: &'a str,
+    s: &DesktopState,
+    conv: Option<ConversationId>,
+    k: &Kit,
+) -> PocketMd<'a> {
+    PocketMd::new(src, md_ctx(s, conv, k))
+}
+
+/// [`reply_md`] where no state is at hand: web links, the code bar and column-wide diagrams;
+/// no math, and file, session and entry links draw as text.
+pub fn plain_md<'a>(src: &'a str, k: &Kit) -> PocketMd<'a> {
+    PocketMd::new(src, MdCtx::new(k))
+}
+
+/// A [`pocket_markdown`] builder with the [`Markdown`] calls the screens use. At `build` it
+/// reads the width of its own keyed element and gives it to Mermaid (P-105): a view (or a
+/// `memo`) that builds it re-runs when that width changes by a step, so the width needs no
+/// place in a memo version.
+#[must_use]
+pub struct PocketMd<'a> {
+    src: &'a str,
+    ctx: MdCtx,
+    key: Option<String>,
+    streaming: Option<bool>,
+    selectable: Option<bool>,
+    wrap_anywhere: Option<bool>,
+    windowed: Option<bool>,
+}
+
+impl<'a> PocketMd<'a> {
+    pub fn new(src: &'a str, ctx: MdCtx) -> Self {
+        PocketMd {
+            src,
+            ctx,
+            key: None,
+            streaming: None,
+            selectable: None,
+            wrap_anywhere: None,
+            windowed: None,
+        }
+    }
+
+    /// [`Markdown::key`]. A Markdown with a diagram needs it: the width is read by this key.
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    pub fn streaming(mut self, on: bool) -> Self {
+        self.streaming = Some(on);
+        self
+    }
+
+    pub fn selectable(mut self, on: bool) -> Self {
+        self.selectable = Some(on);
+        self
+    }
+
+    pub fn wrap_anywhere(mut self, on: bool) -> Self {
+        self.wrap_anywhere = Some(on);
+        self
+    }
+
+    pub fn windowed(mut self, on: bool) -> Self {
+        self.windowed = Some(on);
+        self
+    }
+
+    pub fn build(self, k: &Kit) -> El {
+        let mut ctx = self.ctx;
+        if may_have_diagram(self.src)
+            && let Some(width) = self.key.as_deref().and_then(column_width)
+        {
+            ctx = ctx.diagram_max_width(k, width);
+        }
+        let mut md = pocket_markdown(self.src, &ctx);
+        if let Some(key) = self.key {
+            md = md.key(key);
+        }
+        if let Some(on) = self.streaming {
+            md = md.streaming(on);
+        }
+        if let Some(on) = self.selectable {
+            md = md.selectable(on);
+        }
+        if let Some(on) = self.wrap_anywhere {
+            md = md.wrap_anywhere(on);
+        }
+        if let Some(on) = self.windowed {
+            md = md.windowed(on);
+        }
+        md.build(k)
+    }
+}
+
+/// Whether `src` can hold a Mermaid fence.
+fn may_have_diagram(src: &str) -> bool {
+    src.contains("mermaid")
+}
+
+/// The laid-out width of the element keyed `key`, rounded down to [`DIAGRAM_WIDTH_STEP`].
+/// `None` before its first layout (Rune runs the view again in the same frame) and outside a
+/// view.
+fn column_width(key: &str) -> Option<f32> {
+    let steps = rune::memo::layout_with(key, |r| (r[2] / DIAGRAM_WIDTH_STEP).floor() as u32)?;
+    (steps > 0).then(|| steps as f32 * DIAGRAM_WIDTH_STEP)
 }
 
 /// Opens what a pressed link names.
@@ -1245,5 +1496,349 @@ mod tests {
                 .any(|e| e.text.as_deref() == Some("math")),
             "code bar with label math"
         );
+    }
+
+    // ---- B1-15b: the app's screens use the builder (P-104, P-102, P-105, X-18) ----
+
+    use pp_protocol::types::{ClientBlock, ClientEntry};
+    use pp_state::InspectorTab;
+
+    /// The demo chat with one reply: `md` is the text of assistant entry 1 in room 101.
+    fn reply_state(md: &str) -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.inspector = InspectorTab::None;
+        assert_eq!(st.app.active_session, Some(101), "demo chat room");
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.entries.clear();
+        room.history_entries.clear();
+        room.live_blocks.clear();
+        room.live.busy = false;
+        room.live.tools.clear();
+        room.surfaces.clear();
+        room.entries.insert(
+            1,
+            ClientEntry::Assistant {
+                id: 1,
+                blocks: vec![ClientBlock::Text { text: md.into() }],
+                stop_reason: Some("stop".into()),
+                error: None,
+                model: None,
+                provider: None,
+                at: None,
+                partial: None,
+            },
+        );
+        room.order = vec![1];
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+        st
+    }
+
+    /// The whole app (`render_root`) at `viewport`.
+    fn run_app(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        rt
+    }
+
+    /// The rect of the reply's Markdown (key `…-md-1-0`).
+    fn reply_rect(rt: &Runtime<DesktopState>) -> [f32; 4] {
+        rt.elements()
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with("-md-1-0")))
+            .expect("the reply's Markdown")
+            .rect
+    }
+
+    /// The card of the diagram (role `figure`).
+    fn figure(rt: &Runtime<DesktopState>) -> [f32; 4] {
+        rt.elements()
+            .iter()
+            .find(|e| !e.exiting && e.role == "figure")
+            .expect("a diagram figure")
+            .rect
+    }
+
+    /// The box around the diagram's nodes (keys `n:A` …), as drawn before the fit scale.
+    fn nodes_box(rt: &Runtime<DesktopState>) -> [f32; 4] {
+        let nodes: Vec<[f32; 4]> = rt
+            .elements()
+            .iter()
+            .filter(|e| {
+                !e.exiting
+                    && e.role == "image"
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("n:") && !k.contains('.'))
+            })
+            .map(|e| e.rect)
+            .collect();
+        assert_eq!(nodes.len(), 5, "five nodes");
+        let x0 = nodes.iter().map(|r| r[0]).fold(f32::MAX, f32::min);
+        let y0 = nodes.iter().map(|r| r[1]).fold(f32::MAX, f32::min);
+        let x1 = nodes.iter().map(|r| r[0] + r[2]).fold(f32::MIN, f32::max);
+        let y1 = nodes.iter().map(|r| r[1] + r[3]).fold(f32::MIN, f32::max);
+        [x0, y0, x1 - x0, y1 - y0]
+    }
+
+    #[test]
+    fn b115b_p104_reply_links_open_their_targets() {
+        let src = "See [the site](https://example.com/x), [the turn](e#12), \
+                   [the plan](docs/plan.md:3) and [the other session](/s/102).";
+        let mut rt = run_app(reply_state(src), (1280.0, 800.0));
+
+        press_link(&mut rt, "https://example.com/x");
+        assert_eq!(rt.take_url_requests(), ["https://example.com/x"]);
+
+        press_link(&mut rt, "e#12");
+        assert_eq!(rt.state.scroll_to_entry_id, Some(12));
+
+        press_link(&mut rt, "docs/plan.md:3");
+        assert_eq!(rt.state.app.inspector, InspectorTab::Files);
+        assert_eq!(
+            rt.state.app.rooms[&101].selected_file_path.as_deref(),
+            Some("docs/plan.md")
+        );
+
+        press_link(&mut rt, "/s/102");
+        assert_eq!(rt.state.app.active_session, Some(102));
+        assert!(
+            rt.take_url_requests().is_empty(),
+            "no app link goes to the OS"
+        );
+    }
+
+    #[test]
+    fn b115b_p104_unsafe_links_stay_text() {
+        let src = "[a](javascript:alert(1)) [b](file:///etc/passwd) [c](https://) \
+                   [d](http:example.com) [e](/s/999999) [f](https://ok.example)";
+        let rt = run_app(reply_state(src), (1280.0, 800.0));
+        for url in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "https://",
+            "http:example.com",
+        ] {
+            assert!(rt.find(url).is_none(), "{url} must not be a link");
+        }
+        assert!(rt.find("https://ok.example").is_some());
+    }
+
+    #[test]
+    fn b115b_p104_unknown_session_link_tells_the_user() {
+        let mut rt = run_app(reply_state("[gone](/s/999999)"), (1280.0, 800.0));
+        press_link(&mut rt, "/s/999999");
+        assert_eq!(rt.state.app.active_session, Some(101));
+        assert!(
+            rt.state
+                .app
+                .notices
+                .iter()
+                .any(|n| n.message.contains("999999")),
+            "a notice names the missing session"
+        );
+    }
+
+    #[test]
+    fn b115b_p102_reply_code_has_label_and_copy() {
+        let code = "fn main() {\n    println!(\"hi\");\n}";
+        let mut rt = run_app(
+            reply_state(&format!("Here:\n\n```rust\n{code}\n```\n")),
+            (1280.0, 800.0),
+        );
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+        let els = rt.elements();
+        assert!(
+            els.iter().any(|e| e.text.as_deref() == Some("rust")),
+            "language label"
+        );
+        let copy = els
+            .iter()
+            .find(|e| e.label.as_deref() == Some("Copy rust code"))
+            .expect("Copy button");
+        let (x, y) = (
+            copy.rect[0] + copy.rect[2] / 2.0,
+            copy.rect[1] + copy.rect[3] / 2.0,
+        );
+        rt.pointer_move(x, y);
+        rt.frame(3.0);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(3.1);
+        assert_eq!(board.text().as_deref().map(String::as_str), Some(code));
+    }
+
+    #[test]
+    fn b115b_x18_wide_table_and_long_code_scroll_at_900() {
+        let head: Vec<String> = (1..=12).map(|i| format!("column {i}")).collect();
+        let cells: Vec<String> = (1..=12).map(|i| format!("value-{i}-long")).collect();
+        let long = "x".repeat(300);
+        let src = format!(
+            "| {} |\n|{}\n| {} |\n\n```js\nconst a = \"{long}\";\n```\n",
+            head.join(" | "),
+            "---|".repeat(12),
+            cells.join(" | "),
+        );
+        let rt = run_app(reply_state(&src), (900.0, 700.0));
+        let els = rt.elements();
+        let md = reply_rect(&rt);
+        let in_md = |r: [f32; 4]| r[0] >= md[0] - 0.5 && r[0] + r[2] <= md[0] + md[2] + 0.5;
+        let scrollers = els
+            .iter()
+            .filter(|e| !e.exiting && e.scroll_axes[0] && in_md(e.rect))
+            .count();
+        assert!(
+            scrollers >= 2,
+            "table and code scroll sideways: {scrollers}"
+        );
+        let code = els
+            .iter()
+            .find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("const a")))
+            .expect("code line");
+        assert!(
+            code.rect[3] < 40.0,
+            "the code line stays one line: {:?}",
+            code.rect
+        );
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "-md-1-0",
+            "900x700 table and code",
+        );
+    }
+
+    /// Five steps, left to right: about 860 pt wide drawn flat. Rune's default 680 pt room
+    /// turns it top-down (above 828 pt); a 780 pt column keeps it flat (up to 951 pt).
+    const FLOW_LR: &str = "```mermaid\nflowchart LR\n    A[Read the full brief] --> B[Make the worktree]\n    \
+        B --> C[Write all the code] --> D[Run all the tests] --> E[Send the final report]\n```\n";
+
+    /// A reply in a column 220 pt narrower than the window, built inside a `memo` whose
+    /// version never changes: the diagram width must still follow the column.
+    fn column_view(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
+        let k = build_kit_cached_for_state(s);
+        let w = cx.window_width() - 220.0;
+        col()
+            .key("page")
+            .w_full()
+            .child(col().key("column").w(w).child(rune::memo("reply", 0u8, || {
+                reply_md(FLOW_LR, s, Some(101), &k).key("reply").build(&k)
+            })))
+    }
+
+    fn column_runtime() -> Runtime<DesktopState> {
+        let st = DesktopState::new_with_demo(None, None, true);
+        let mut rt = Runtime::new(st, column_view, (1000.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.5);
+        rt
+    }
+
+    #[test]
+    fn b115b_p105_flowchart_lr_stays_left_to_right_in_780() {
+        let rt = column_runtime();
+        let md = crate::text_flow::check::rect_of(&rt, "reply");
+        let fig = figure(&rt);
+        let nodes = nodes_box(&rt);
+        eprintln!("b115b column 780: markdown {md:?} card {fig:?} nodes {nodes:?}");
+        assert!(
+            (md[2] - 780.0).abs() < 1.0,
+            "Markdown fills the column: {md:?}"
+        );
+        assert!(nodes[2] > nodes[3], "LR draws wider than tall: {nodes:?}");
+        assert!(
+            fig[0] + fig[2] <= md[0] + md[2] + 0.5,
+            "card inside the column: {fig:?}"
+        );
+    }
+
+    #[test]
+    fn b115b_p105_diagram_follows_a_narrower_column() {
+        let mut rt = column_runtime();
+        let wide = figure(&rt);
+        rt.set_viewport((640.0, 900.0), 1.0);
+        rt.frame(1.0);
+        rt.frame(1.5);
+        let md = crate::text_flow::check::rect_of(&rt, "reply");
+        let fig = figure(&rt);
+        eprintln!("b115b column 420: markdown {md:?} card {fig:?} (was {wide:?})");
+        assert!(
+            (md[2] - 420.0).abs() < 1.0,
+            "Markdown fills the column: {md:?}"
+        );
+        assert!(
+            fig[0] + fig[2] <= md[0] + md[2] + 0.5,
+            "card inside 420: {fig:?}"
+        );
+        crate::text_flow::check::assert_no_horizontal_overflow(&rt, "column", "420 column");
+    }
+
+    #[test]
+    fn b115b_p105_flowchart_lr_in_the_app_at_1280() {
+        let rt = run_app(reply_state(FLOW_LR), (1280.0, 800.0));
+        let md = reply_rect(&rt);
+        let fig = figure(&rt);
+        let nodes = nodes_box(&rt);
+        eprintln!("b115b app 1280x800: markdown {md:?} card {fig:?} nodes {nodes:?}");
+        assert!(nodes[2] > nodes[3], "LR draws wider than tall: {nodes:?}");
+        assert!(
+            fig[0] + fig[2] <= md[0] + md[2] + 0.5,
+            "card inside the reply: {fig:?}"
+        );
+    }
+
+    #[test]
+    fn b115b_p107_compaction_citation_jumps() {
+        let mut st = reply_state("x");
+        let room = st.app.rooms.get_mut(&101).unwrap();
+        room.entries.insert(
+            2,
+            ClientEntry::Compaction {
+                id: 2,
+                summary: "The plan changed.\n\nWe kept the tests [src: e#1, e#7 (clipped)].\n\nMore lines follow here."
+                    .into(),
+            },
+        );
+        room.order = vec![1, 2];
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+        st.app.expanded_tools.insert("div-2".into());
+        let mut rt = run_app(st, (1280.0, 800.0));
+        press_link(&mut rt, "#pocket-entry-7");
+        assert_eq!(rt.state.scroll_to_entry_id, Some(7));
+    }
+
+    #[test]
+    fn b115b_web_links_are_parsed_first() {
+        for bad in [
+            "https://",
+            "http:example.com",
+            "https://exa mple.com",
+            "https://.example.com",
+            "https://example.com:99x/a",
+            "https://[zz]/",
+            "mailto:",
+            "mailto://x",
+            "www.",
+            "https://example.com/%zz",
+            "https://example.com/%00",
+        ] {
+            assert_eq!(resolve_link(bad, None), LinkTarget::None, "{bad}");
+        }
+        for good in [
+            "https://example.com",
+            "http://localhost:8080/a?b=1#c",
+            "https://user@example.com/",
+            "https://[::1]:3000/",
+            "https://bücher.example/",
+            "mailto:a@b.c?subject=hi",
+        ] {
+            assert_eq!(
+                resolve_link(good, None),
+                LinkTarget::Web(good.to_owned()),
+                "{good}"
+            );
+        }
     }
 }
