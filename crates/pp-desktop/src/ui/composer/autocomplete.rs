@@ -343,11 +343,19 @@ pub(super) fn resolve_autocomplete_for_state(
     s: &DesktopState,
     room: &RoomState,
 ) -> Option<AutocompleteKind> {
-    let ac = resolve_autocomplete(
+    let mut ac = resolve_autocomplete(
         &s.composer_edit,
         room,
         &s.app.server_meta.extension_commands,
     )?;
+    if let AutocompleteKind::Slash(ref mut items) = ac
+        && !s.app.user.role.eq_ignore_ascii_case("owner")
+    {
+        items.retain(|item| item.name != "cleanup");
+        if items.is_empty() {
+            return None;
+        }
+    }
     match &ac {
         AutocompleteKind::Slash(_) if s.autocomplete_hide_slash => None,
         AutocompleteKind::File { token_range, .. }

@@ -54,6 +54,7 @@ fn is_state_managed_action(id: &str) -> bool {
             | "invite"
             | "worktree-info"
             | "trust"
+            | "cleanup"
     )
 }
 
@@ -1110,6 +1111,63 @@ mod b225b_tests {
         st.app.folder_favorites.push(long_path.into());
         st.open_launcher(">");
         st
+    }
+
+    #[inline(never)]
+    fn assert_cleanup_visibility_for_role(role: &str, expect_visible: bool) {
+        let (mut st, _rx) = make_launcher_state();
+        st.app.user.role = role.into();
+
+        for query in [">", ">cleanup", "Clean up archived", "cleanup"] {
+            let state_items = query_launcher(&st.app, query);
+            let aug_items = query_launcher_augmented(&st, query);
+            let in_state = state_items
+                .iter()
+                .any(|it| matches!(it.kind, LauncherItemKind::Action("cleanup")));
+            let in_aug = aug_items
+                .iter()
+                .any(|it| matches!(it.kind, LauncherItemKind::Action("cleanup")));
+            assert_eq!(
+                in_state, expect_visible,
+                "X-221: query_launcher({query:?}) for role={role:?} expected cleanup={expect_visible}"
+            );
+            assert_eq!(
+                in_aug, expect_visible,
+                "X-221: query_launcher_augmented({query:?}) for role={role:?} expected cleanup={expect_visible}"
+            );
+        }
+
+        // Slash autocomplete for /cleanup
+        st.composer_edit.replace_text("/cleanup");
+        let mut rt = run_rt(st, (1280.0, 820.0));
+        let slash_shown = rt
+            .elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("ac-slash-cleanup"));
+        assert_eq!(
+            slash_shown, expect_visible,
+            "X-221: /cleanup slash autocomplete for role={role:?} expected visible={expect_visible}"
+        );
+
+        // Executing /cleanup directly
+        let handled = rt.state.execute_slash_command("/cleanup");
+        assert_eq!(
+            handled, expect_visible,
+            "X-221: execute_slash_command('/cleanup') for role={role:?} expected handled={expect_visible}"
+        );
+        assert_eq!(
+            rt.state.overlay == Some(Overlay::SessionCleanup),
+            expect_visible,
+            "X-221: /cleanup overlay open for role={role:?} expected {expect_visible}"
+        );
+    }
+
+    #[test]
+    fn t99_x221_guest_has_no_cleanup_action() {
+        assert_cleanup_visibility_for_role("guest", false);
+        assert_cleanup_visibility_for_role("viewer", false);
+        assert_cleanup_visibility_for_role("editor", false);
+        assert_cleanup_visibility_for_role("owner", true);
     }
 }
 

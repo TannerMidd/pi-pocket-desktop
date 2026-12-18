@@ -1049,6 +1049,14 @@ fn launcher_action_entries(state: &AppState) -> Vec<DynamicAction> {
             "git worktree settings allow cleanup release",
             "",
         );
+        push_action(
+            &mut out,
+            "cleanup",
+            "Clean up Archived Sessions",
+            "Reclaim disk space and remove stale git worktrees",
+            "archive worktrees disk space remove",
+            "",
+        );
     }
 
     if model_refresh_available {
