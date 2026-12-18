@@ -5,7 +5,7 @@
 
 use pp_state::{AppAction, AuthFlowState};
 use rune::{Color, Cursor, El, Icon, Tx, col, el, row, text};
-use rune_kit::{Kit, TextInput};
+use rune_kit::{Kit, TextInput, headless};
 use serde_json::Value;
 
 use crate::app_state::DesktopState;
@@ -13,7 +13,9 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
-use super::widgets::{badge_pill, badge_pill_icon, primary_btn, secondary_btn};
+use super::widgets::{
+    badge_pill, badge_pill_icon, kit_focus_ring, primary_btn, secondary_btn, sheet_button,
+};
 
 /// The longest link this card gives the system browser.
 const URL_LIMIT: usize = 8192;
@@ -64,10 +66,8 @@ fn link_btn(
     } else {
         (t.card, k.c.hover, t.text, t.hair_strong)
     };
-    row()
+    let body = row()
         .key(key)
-        .role("button")
-        .label(label)
         .px(11.0)
         .py(6.0)
         .gap(6.0)
@@ -78,9 +78,13 @@ fn link_btn(
         .hover_fill(hover)
         .cursor(Cursor::Pointer)
         .hit()
+        .child(icons::svg(icon, 12.5, if primary { fg } else { t.muted }).a11y_hidden())
+        .child(text(label).font(k.ty.small_medium).color(fg));
+    headless::Button::new(kit_focus_ring(body, k))
+        .label(label)
+        .press_on_return(true)
         .on_press(on_press)
-        .child(icons::svg(icon, 12.5, if primary { fg } else { t.muted }))
-        .child(text(label).font(k.ty.small_medium).color(fg))
+        .build()
 }
 
 /// The Open button of a sign-in link: it opens only a safe `http(s)` link, and never logs it.
@@ -319,28 +323,33 @@ fn render_prompt(
                 .gap(2.0)
                 .child(text(label).font(k.ty.small_medium).color(t.text).flow());
             if let Some(about) = about {
-                item = item.child(text(about).font(k.ty.small).color(t.muted).flow());
+                item = item.child(
+                    text(about)
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .flow()
+                        .a11y_hidden(),
+                );
             }
-            block = block.child(
-                row()
-                    .key(format!("prov-auth-option-{j}"))
-                    .role("button")
-                    .label(label)
-                    .w_full()
-                    .min_w(0.0)
-                    .px(10.0)
-                    .py(8.0)
-                    .radius(t.r_row)
-                    .fill(t.card_raised)
-                    .border(1.0, t.hair)
-                    .hover_fill(k.c.hover)
-                    .cursor(Cursor::Pointer)
-                    .hit()
-                    .on_press(move |st: &mut DesktopState| {
-                        answer_prompt(st, &flow_id, &pid, value.clone());
-                    })
-                    .child(item),
-            );
+            let body = row()
+                .key(format!("prov-auth-option-{j}"))
+                .w_full()
+                .min_w(0.0)
+                .px(10.0)
+                .py(8.0)
+                .radius(t.r_row)
+                .fill(t.card_raised)
+                .border(1.0, t.hair)
+                .hover_fill(k.c.hover)
+                .child(item);
+            let mut opt_btn =
+                sheet_button(body, label, false, k, move |st: &mut DesktopState| {
+                    answer_prompt(st, &flow_id, &pid, value.clone());
+                });
+            if let Some(about) = about {
+                opt_btn = opt_btn.description(about);
+            }
+            block = block.child(opt_btn);
         }
         return block;
     }
@@ -618,6 +627,303 @@ mod tests {
                 }) if provider_id == "anthropic" && login_type == "api_key"
             )),
             "Start again must prefer loginType from done ok:false event, got: {cmds:?}"
+        );
+    }
+
+    fn t62_find_el(rt: &Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("expected element with key `{key}`"))
+    }
+
+    fn t62_key_press(rt: &mut Runtime<DesktopState>, key: rune::Key, clock: &mut f64) {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: rune::Mods::NONE,
+        });
+        *clock += 0.05;
+        rt.frame(*clock);
+    }
+
+    fn t62_has_kit_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: rune::Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && (color.r - ring_color.r).abs() < 1e-3
+                    && (color.g - ring_color.g).abs() < 1e-3
+                    && (color.b - ring_color.b).abs() < 1e-3
+                    && (color.a - ring_color.a).abs() < 1e-3
+            )
+        })
+    }
+
+    #[test]
+    fn t62_x146_signin_open_copy_and_oauth_options_tab_focus_ring_and_return() {
+        let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.user.role = "owner".to_string();
+        st.app.active_modal = Some(ActiveModal::Providers);
+        st.app.auth_flow = None;
+        st.app.providers = vec![ProviderRow {
+            id: "anthropic".into(),
+            name: "Anthropic".into(),
+            configured: false,
+            source: None,
+            label: None,
+            api_key: true,
+            oauth: Some("Sign in with Claude".into()),
+            pi_only: None,
+            about: None,
+            models: 4,
+            classifiers: 0,
+            needs_sign_in: None,
+        }];
+
+        let auth_url = "https://auth.example/oauth/authorize?client=t62";
+        let device_url = "https://device.example/verify";
+        let info_url = "https://docs.example/help";
+        for step_body in [
+            json!({
+                "flowId": "f-t62",
+                "providerId": "anthropic",
+                "providerName": "Anthropic",
+                "step": "event",
+                "event": { "type": "auth_url", "url": auth_url }
+            }),
+            json!({
+                "flowId": "f-t62",
+                "providerId": "anthropic",
+                "providerName": "Anthropic",
+                "step": "event",
+                "event": {
+                    "type": "device_code",
+                    "verificationUri": device_url,
+                    "userCode": "T62X-9999"
+                }
+            }),
+            json!({
+                "flowId": "f-t62",
+                "providerId": "anthropic",
+                "providerName": "Anthropic",
+                "step": "event",
+                "event": {
+                    "type": "info",
+                    "message": "Read the sign-in guide",
+                    "links": [{ "label": "Guide", "url": info_url }]
+                }
+            }),
+            json!({
+                "flowId": "f-t62",
+                "providerId": "anthropic",
+                "providerName": "Anthropic",
+                "step": "prompt",
+                "promptId": "p-sel",
+                "prompt": {
+                    "type": "select",
+                    "message": "Choose account",
+                    "options": [
+                        {
+                            "id": "personal",
+                            "label": "Personal account",
+                            "description": "Use your personal subscription"
+                        },
+                        {
+                            "id": "work",
+                            "label": "Work account",
+                            "description": "Use organization SSO"
+                        }
+                    ]
+                }
+            }),
+        ] {
+            let payload: AuthEventPayload =
+                serde_json::from_value(step_body).expect("valid auth payload");
+            apply_server_event(&mut st.app, ServerEvent::AuthEvent(payload));
+        }
+
+        let k_ref = crate::theme_kit::build_kit_cached_for_state(&st);
+        let t_ref = *k_ref.ext::<crate::theme_kit::PocketTokens>();
+        let focus_ring_color = k_ref.c.border_focus;
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 900.0),
+            Env::new(true, 1.0),
+        );
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+        for i in 0..4 {
+            rt.frame(i as f64 * 0.25);
+        }
+        while rx.try_recv().is_ok() {}
+
+        // Rest-state visual tokens & geometry match unmodified baseline (no focus ring at rest).
+        let open0 = t62_find_el(&rt, "prov-auth-open-0");
+        let copy0 = t62_find_el(&rt, "prov-auth-copy-0");
+        let opt0 = t62_find_el(&rt, "prov-auth-option-0");
+        assert_eq!(open0.fill, t_ref.brand_fill);
+        assert_eq!(open0.radius, t_ref.r_control);
+        assert!((open0.rect[3] - 24.5).abs() < 0.05);
+        assert_eq!(copy0.fill, t_ref.card);
+        assert_eq!(copy0.radius, t_ref.r_control);
+        assert!((copy0.rect[3] - 24.5).abs() < 0.05);
+        assert_eq!(opt0.fill, t_ref.card_raised);
+        assert_eq!(opt0.radius, t_ref.r_row);
+        assert!((opt0.rect[2] - 598.0).abs() < 0.05);
+        assert!((opt0.rect[3] - 42.0).abs() < 0.05);
+        assert!(
+            !t62_has_kit_focus_ring(&mut rt, 1.0, focus_ring_color),
+            "X-146: sign-in controls must not paint a focus ring at rest"
+        );
+
+        // All sign-in buttons and OAuth select options expose role button, name, and focusability.
+        for (key, expected_name) in [
+            ("prov-auth-open-0", "Open the sign-in page"),
+            ("prov-auth-copy-0", "Copy link"),
+            ("prov-auth-copy-code-1", "Copy code"),
+            ("prov-auth-open-2-0", "Open"),
+            ("prov-auth-option-0", "Personal account"),
+            ("prov-auth-option-1", "Work account"),
+        ] {
+            let el = t62_find_el(&rt, key);
+            assert_eq!(el.role, "button", "X-146: `{key}` must have role button");
+            assert!(el.focusable, "X-146: `{key}` must be keyboard focusable");
+            let name = el
+                .accessible_name
+                .clone()
+                .or(el.label.clone())
+                .unwrap_or_default();
+            assert_eq!(name, expected_name, "X-146: `{key}` accessible name");
+        }
+
+        // a11y audit count must strictly drop from baseline (13 -> <= 11) with zero structural
+        // issues on sign-in controls.
+        let issues = rt.a11y_audit();
+        assert!(
+            issues.len() <= 11,
+            "X-146: sign-in flow a11y issue count must drop below baseline 13 (got {}): {issues:#?}",
+            issues.len()
+        );
+        let bad_auth: Vec<_> = issues
+            .iter()
+            .filter(|i| {
+                i.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("prov-auth-"))
+                    && matches!(
+                        i.rule,
+                        rune::A11yAuditRule::UnnamedControl
+                            | rune::A11yAuditRule::FocusRoleMismatch
+                            | rune::A11yAuditRule::LabelInNameMismatch
+                            | rune::A11yAuditRule::DuplicateSiblingName
+                            | rune::A11yAuditRule::UnnamedImage
+                    )
+            })
+            .collect();
+        assert!(
+            bad_auth.is_empty(),
+            "X-146: sign-in controls must have zero structural a11y issues: {bad_auth:#?}"
+        );
+
+        // Tab reaches Open; focus ring paints; Return opens the URL.
+        let mut clock = 2.0;
+        let mut reached_open = false;
+        for _ in 0..40 {
+            t62_key_press(&mut rt, rune::Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some("prov-auth-open-0") {
+                reached_open = true;
+                break;
+            }
+        }
+        assert!(
+            reached_open,
+            "X-146: Tab must reach `prov-auth-open-0`; focus = {:?}",
+            rt.presented_focus_key()
+        );
+        assert!(
+            t62_has_kit_focus_ring(&mut rt, clock, focus_ring_color),
+            "X-146: focused `prov-auth-open-0` must paint kit focus ring"
+        );
+        t62_key_press(&mut rt, rune::Key::Enter, &mut clock);
+        assert_eq!(
+            rt.take_url_requests(),
+            [auth_url],
+            "X-146: Return on focused Open must open the sign-in URL"
+        );
+
+        // Tab reaches Copy; focus ring paints; Space copies the URL.
+        let mut reached_copy = false;
+        for _ in 0..20 {
+            t62_key_press(&mut rt, rune::Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some("prov-auth-copy-0") {
+                reached_copy = true;
+                break;
+            }
+        }
+        assert!(
+            reached_copy,
+            "X-146: Tab must reach `prov-auth-copy-0`; focus = {:?}",
+            rt.presented_focus_key()
+        );
+        assert!(
+            t62_has_kit_focus_ring(&mut rt, clock, focus_ring_color),
+            "X-146: focused `prov-auth-copy-0` must paint kit focus ring"
+        );
+        t62_key_press(&mut rt, rune::Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            board.text().as_deref().map(String::as_str),
+            Some(auth_url),
+            "X-146: Space on focused Copy must copy the sign-in URL"
+        );
+
+        // Tab reaches OAuth select option; focus ring paints; Return submits the choice.
+        let mut reached_option = false;
+        for _ in 0..30 {
+            t62_key_press(&mut rt, rune::Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some("prov-auth-option-0") {
+                reached_option = true;
+                break;
+            }
+        }
+        assert!(
+            reached_option,
+            "X-146: Tab must reach `prov-auth-option-0`; focus = {:?}",
+            rt.presented_focus_key()
+        );
+        assert!(
+            t62_has_kit_focus_ring(&mut rt, clock, focus_ring_color),
+            "X-146: focused `prov-auth-option-0` must paint kit focus ring"
+        );
+        t62_key_press(&mut rt, rune::Key::Enter, &mut clock);
+        let mut cmds = Vec::new();
+        while let Ok(c) = rx.try_recv() {
+            cmds.push(c);
+        }
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::AnswerAuthPrompt {
+                    flow_id,
+                    prompt_id,
+                    value,
+                    cancel: false,
+                }) if flow_id == "f-t62" && prompt_id == "p-sel" && value.as_deref() == Some("personal")
+            )),
+            "X-146: Return on focused OAuth option must dispatch AnswerAuthPrompt, got {cmds:?}"
         );
     }
 }
