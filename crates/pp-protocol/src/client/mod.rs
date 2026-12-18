@@ -85,6 +85,7 @@ impl PocketClient {
         let normalized = normalize_base_url(&raw)?;
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
             .build()?;
 
         Ok(Self {
@@ -138,6 +139,7 @@ impl PocketClient {
         path: &str,
         query: &[(&str, &str)],
     ) -> Result<Url, ProtocolError> {
+        check_path_segments(path)?;
         // Join path relative to base_url (preserving any base path prefix if present).
         let joined = if path.starts_with('/') {
             format!("{}{}", self.base_url, path)
@@ -192,23 +194,11 @@ impl PocketClient {
         let resp = req.send().await?;
         let status = resp.status();
         if !status.is_success() {
-            let status_code = status.as_u16();
+            if let Some(err) = redirect_error(&resp) {
+                return Err(err);
+            }
             let text = resp.text().await.unwrap_or_default();
-            let message = extract_error_message(&text)
-                .or_else(|| {
-                    let trimmed = text.trim();
-                    if trimmed.is_empty() {
-                        status.canonical_reason().map(str::to_string)
-                    } else {
-                        Some(trimmed.to_string())
-                    }
-                })
-                .unwrap_or_else(|| format!("HTTP {status_code}"));
-
-            return Err(ProtocolError::Api {
-                status: status_code,
-                message,
-            });
+            return Err(api_error(status, &text));
         }
         Ok(resp)
     }
@@ -344,11 +334,57 @@ impl PocketClient {
             .await?;
         let status = resp.status();
         if !status.is_success() {
+            if let Some(err) = redirect_error(&resp) {
+                return Err(err);
+            }
             let text = resp.text().await.unwrap_or_default();
             return Err(api_error(status, &text));
         }
         Ok(serde_json::from_slice(&resp.bytes().await?)?)
     }
+}
+
+/// The client does not follow redirects (SEC-12): a 3xx answer is an error that names the target.
+fn redirect_error(resp: &reqwest::Response) -> Option<ProtocolError> {
+    let status = resp.status();
+    if !status.is_redirection() {
+        return None;
+    }
+    let target = resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let message = match target {
+        Some(to) => format!("The server redirected the request to {to}. Redirects are not followed."),
+        None => "The server redirected the request. Redirects are not followed.".to_string(),
+    };
+    Some(ProtocolError::Api {
+        status: status.as_u16(),
+        message,
+    })
+}
+
+/// Refuses a request path with an empty, `.` or `..` segment (SEC-10). The URL parser removes dot
+/// segments (also `%2e` forms, and `\` counts as `/`), so such a path can reach another API route.
+fn check_path_segments(path: &str) -> Result<(), ProtocolError> {
+    let path_only = path.split(['?', '#']).next().unwrap_or_default();
+    let path_only = path_only.strip_prefix('/').unwrap_or(path_only);
+    for segment in path_only.split(['/', '\\']) {
+        let cleaned: String = segment
+            .chars()
+            .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+            .collect::<String>()
+            .to_ascii_lowercase()
+            .replace("%2e", ".");
+        if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+            return Err(ProtocolError::InvalidUrl(
+                "a path segment is empty, '.' or '..'".to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The error for a failed answer: the server's `error` or `message`, its text, or the status.
@@ -416,6 +452,7 @@ fn encode_approval_path(approval_id: &str) -> String {
         .join("/")
 }
 
+/// Encodes one path segment. An empty, `.` or `..` result is refused later by `build_url`.
 fn percent_encode_segment(segment: &str) -> String {
     let mut out = String::with_capacity(segment.len());
     for byte in segment.bytes() {
@@ -955,5 +992,141 @@ mod tests {
         assert!(raw_req.starts_with("POST /api/x/design/c/12/system/check HTTP/1.1\r\n"));
         assert!(raw_req.contains(r#""viewport":"mobile""#));
         assert!(raw_req.contains(r#""colorScheme":"light""#));
+    }
+
+    // T-12: SEC-10, SEC-12, ST-25.
+
+    #[test]
+    fn t12_sec10_dot_segments_are_refused() {
+        let client = PocketClient::new("http://127.0.0.1:8787", "tok").unwrap();
+        let refused = [
+            format!("/api/approvals/{}", encode_approval_path("a/../../restart")),
+            format!("/api/approvals/{}", encode_approval_path("x/./y")),
+            format!("/api/x/gallery/uninstall/{}", percent_encode_segment("..")),
+            format!("/api/x/gallery/uninstall/{}", percent_encode_segment(".")),
+            format!("/api/x/gallery/uninstall/{}", percent_encode_segment("")),
+            format!("/api/c/3/surfaces/{}/act", percent_encode_segment("")),
+            "/api/themes/%2e%2E".to_string(),
+            "/api/themes/.%2e/restart".to_string(),
+            "/api/themes/%2E.".to_string(),
+            "/api/themes\\..\\restart".to_string(),
+            "/api/themes/.\t./restart".to_string(),
+            "/api/themes/..?q=1".to_string(),
+        ];
+        for path in &refused {
+            assert!(
+                matches!(client.build_url(path, &[]), Err(ProtocolError::InvalidUrl(_))),
+                "path {path:?} must be refused"
+            );
+        }
+        let kept = [
+            ("/api/x/gallery/uninstall/file.txt", "/api/x/gallery/uninstall/file.txt"),
+            ("/api/x/gallery/uninstall/a..b", "/api/x/gallery/uninstall/a..b"),
+            ("/api/x/gallery/uninstall/...", "/api/x/gallery/uninstall/..."),
+            ("/api/approvals/call_1/0", "/api/approvals/call_1/0"),
+        ];
+        for (path, want) in kept {
+            assert_eq!(client.build_url(path, &[]).unwrap().path(), want);
+        }
+        let with_query = client
+            .build_url("/api/c/1/download", &[("path", "../x")])
+            .unwrap();
+        assert_eq!(with_query.path(), "/api/c/1/download");
+        assert_eq!(percent_encode_segment("a/b?c#d%e"), "a%2Fb%3Fc%23d%25e");
+    }
+
+    #[tokio::test]
+    async fn t12_sec10_dot_segment_id_sends_no_request() {
+        let client = PocketClient::new("http://127.0.0.1:9", "tok").unwrap();
+        let err = client
+            .respond_approval_with_values("a/../../restart", true, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ProtocolError::InvalidUrl(_)), "got {err:?}");
+    }
+
+    async fn t12_spawn_redirect_server(
+        location: &'static str,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::sync::atomic::Ordering;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = count.clone();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let n = stream.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let first = seen.fetch_add(1, Ordering::SeqCst) == 0;
+                let resp = if first {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_string()
+                };
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        (format!("http://{addr}"), count, handle)
+    }
+
+    #[tokio::test]
+    async fn t12_sec12_redirect_is_not_followed() {
+        use std::sync::atomic::Ordering;
+
+        let (base, count, server) = t12_spawn_redirect_server("/api/restart").await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let res: Result<Value, ProtocolError> = client.get_json("/api/sessions").await;
+        match res {
+            Err(ProtocolError::Api { status, message }) => {
+                assert_eq!(status, 302);
+                assert!(message.contains("/api/restart"), "message: {message}");
+            }
+            other => panic!("expected a 302 error, got {other:?}"),
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 1, "the redirect target got a request");
+
+        let res: Result<Value, ProtocolError> = client.post_json("/api/restart", &EmptyBody {}).await;
+        assert!(res.is_ok(), "a later request still works: {res:?}");
+        server.abort();
+    }
+
+    #[test]
+    fn t12_st25_final_note_is_read() {
+        let surface: SurfaceView = serde_json::from_str(
+            r#"{"id":"s1","status":"done","final":{"text":"Chose Yes"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            surface.final_note,
+            Some(serde_json::json!({ "text": "Chose Yes" }))
+        );
+        let old_name: SurfaceView =
+            serde_json::from_str(r#"{"id":"s2","status":"done","finalNote":"Done"}"#).unwrap();
+        assert_eq!(old_name.final_note, Some(serde_json::json!("Done")));
+        let out = serde_json::to_value(&surface).unwrap();
+        assert_eq!(out["final"]["text"], "Chose Yes");
     }
 }
