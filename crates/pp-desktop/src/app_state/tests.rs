@@ -3273,3 +3273,43 @@ fn t45_x116_state_saves_go_to_the_one_writer() {
     let kept = writes[0].1.scope("http://127.0.0.1:4001", "alice").unwrap();
     assert_eq!(kept.unread, vec![4], "the newest snapshot has the mark");
 }
+
+// ── T-38: demo CreateSession draft swap (X-65) ───────────────────────────────
+
+#[test]
+fn t38_x65_demo_create_session_swaps_draft() {
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    st.apply_scene("chat");
+    let old_id = st
+        .app
+        .active_session
+        .expect("demo chat scene must have an active session");
+    st.composer_edit.replace_text("draft for old demo session");
+
+    st.dispatch(AppAction::CreateSession {
+        cwd: "/tmp".into(),
+        title: Some("Fresh demo".into()),
+        worktree: false,
+    });
+
+    let new_id = st
+        .app
+        .active_session
+        .expect("demo CreateSession must activate the new session");
+    assert_ne!(new_id, old_id);
+    assert_eq!(
+        st.composer_edit.text, "",
+        "X-65: new demo session must start with an empty composer draft"
+    );
+    assert_eq!(
+        st.app.drafts.get(&old_id).map(String::as_str),
+        Some("draft for old demo session"),
+        "X-65: old demo session draft must be saved on CreateSession"
+    );
+
+    st.select_session(old_id);
+    assert_eq!(
+        st.composer_edit.text, "draft for old demo session",
+        "X-65: switching back to old demo session must restore its draft"
+    );
+}
