@@ -1337,3 +1337,159 @@ fn b117a_p100_deleted_inline_artifact_shows_notice_and_no_buttons() {
     );
     assert_no_horizontal_overflow(&rt, "", "B1-17a P-100 deleted inline artifact");
 }
+
+// ---------------------------------------------------------------------------
+// B2-19d (P-088, P-108, P-109): `!` shell entries in the transcript
+// ---------------------------------------------------------------------------
+
+fn b219d_shell_state(
+    entry: ClientEntry,
+) -> (
+    DesktopState,
+    tokio::sync::mpsc::UnboundedReceiver<crate::worker::BackendCommand>,
+) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+    st.apply_scene("chat");
+    st.app.demo_mode = false;
+    st.app.sidebar_folded = true;
+    st.app.inspector = pp_state::InspectorTab::None;
+    let eid = entry.id();
+    let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+    room.entries.clear();
+    room.live_blocks.clear();
+    room.live.busy = false;
+    room.live.tools.clear();
+    room.surfaces.clear();
+    room.approvals.clear();
+    room.entries.insert(eid, entry);
+    room.order = vec![eid];
+    room.entries_rev = room.entries_rev.wrapping_add(1);
+    (st, rx)
+}
+
+#[test]
+fn b219d_p108_shell_40_lines_folds_to_12_and_expands_on_press() {
+    let output = (1..=40)
+        .map(|n| format!("shell-line-{n:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let entry = ClientEntry::Shell {
+        id: 9001,
+        command: "seq 1 40".into(),
+        output: output.clone(),
+        status: "done".into(),
+        code: Some(0),
+        by: Some("u-alice".into()),
+        name: Some("Alice".into()),
+        context: Some(false),
+        task_id: Some(501),
+        truncated: Some(false),
+    };
+    let (st, _rx) = b219d_shell_state(entry);
+    let mut rt = run(st, (1280.0, 1400.0));
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+
+    assert!(
+        has_text(&rt, "Show all 40 lines"),
+        "P-108: 40-line shell output must offer `Show all 40 lines`"
+    );
+    let shown_before = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("primary-sh-9001-output"))
+        .and_then(|e| e.text)
+        .expect("shell output element must render");
+    assert!(
+        !shown_before.contains("shell-line-01"),
+        "P-108: folded output must hide early lines: {shown_before}"
+    );
+    assert!(
+        shown_before.contains("shell-line-29") && shown_before.contains("shell-line-40"),
+        "P-108: folded output must show the last 12 lines: {shown_before}"
+    );
+
+    rt.click("primary-sh-9001-toggle");
+    for step in 4..8 {
+        rt.frame(step as f64 * 0.5);
+    }
+
+    assert!(
+        has_text(&rt, "Show less"),
+        "P-108: expanded shell output must flip button to `Show less`"
+    );
+    let shown_after = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("primary-sh-9001-output"))
+        .and_then(|e| e.text)
+        .expect("expanded shell output element must render");
+    assert!(
+        shown_after.contains("shell-line-01") && shown_after.contains("shell-line-40"),
+        "P-108: expanded output must contain all 40 lines: {shown_after}"
+    );
+
+    rt.click("primary-sh-9001-copy");
+    for step in 8..10 {
+        rt.frame(step as f64 * 0.5);
+    }
+    assert_eq!(
+        board.text().as_deref().map(String::as_str),
+        Some(output.as_str()),
+        "P-108: Copy output puts the full output on the clipboard"
+    );
+
+    // Round-trip collapse back to 12 lines so legacy mirror is left clean.
+    rt.click("primary-sh-9001-toggle");
+    for step in 10..14 {
+        rt.frame(step as f64 * 0.5);
+    }
+    assert!(
+        has_text(&rt, "Show all 40 lines"),
+        "P-108: pressing Show less folds back to 12 lines"
+    );
+}
+
+#[test]
+fn b219d_p108_shell_500_char_line_no_overflow_at_390x844() {
+    let long_line = "x".repeat(500);
+    let entry = ClientEntry::Shell {
+        id: 9002,
+        command: format!("echo {}", "a".repeat(500)),
+        output: format!("{long_line}\nshort-tail"),
+        status: "done".into(),
+        code: Some(1),
+        by: Some("u-alice".into()),
+        name: Some("Alice".into()),
+        context: Some(false),
+        task_id: Some(502),
+        truncated: Some(true),
+    };
+    let (st, mut rx) = b219d_shell_state(entry);
+    let mut rt = run(st, (390.0, 844.0));
+
+    assert!(
+        has_key(&rt, "primary-sh-9002"),
+        "shell card must render at 390x844"
+    );
+    assert!(
+        has_text(&rt, "Load everything"),
+        "P-108: truncated shell entry must offer `Load everything`"
+    );
+    assert_no_horizontal_overflow(&rt, "primary-sh-9002", "B2-19d P-108 500-char shell at 390x844");
+
+    while rx.try_recv().is_ok() {}
+    rt.click("primary-sh-9002-load");
+    let mut loaded = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        if let crate::worker::BackendCommand::LoadFullEntry { id, entry_id } = cmd {
+            loaded.push((id, entry_id));
+        }
+    }
+    assert_eq!(
+        loaded,
+        vec![(101, 9002)],
+        "P-108: Load everything must dispatch LoadFullEntry"
+    );
+}
