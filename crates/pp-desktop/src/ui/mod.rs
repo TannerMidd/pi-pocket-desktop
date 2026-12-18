@@ -1094,6 +1094,335 @@ mod tests {
         }
     }
 
+    const SWFIX5_TABS: [(InspectorTab, &str, &str); 8] = [
+        (InspectorTab::Files, "insp-tab-Files", "Files"),
+        (InspectorTab::Changes, "insp-tab-Diff", "Diff"),
+        (InspectorTab::People, "insp-tab-People", "People"),
+        (InspectorTab::Peeks, "insp-tab-Peeks", "Peeks"),
+        (InspectorTab::Subagents, "insp-tab-Agents", "Agents"),
+        (InspectorTab::Browser, "insp-tab-Web", "Web"),
+        (InspectorTab::Pip, "insp-tab-PiP", "PiP"),
+        (InspectorTab::Design, "insp-tab-Design", "Design"),
+    ];
+
+    /// Minimum right-edge safety margin (in points) inside `inspector-tabs-strip` for the
+    /// non-scrolling layout so font-metric differences across platforms never clip a tab.
+    const SWFIX5_STRIP_MARGIN: f32 = 12.0;
+
+    fn swfix5_seed_artifacts(st: &mut DesktopState, count: usize) {
+        if let Some(room) = st.app.active_room_mut() {
+            room.artifacts = (0..count)
+                .map(|i| pp_protocol::types::SessionArtifact {
+                    id: format!("swfix5-art-{i}"),
+                    title: format!("Artifact {i}"),
+                    r#type: "html".into(),
+                    current: 1,
+                    versions: 1,
+                    size: 128,
+                    updated_at: 1,
+                    ..Default::default()
+                })
+                .collect();
+        }
+    }
+
+    fn swfix5_set_counts(
+        st: &mut DesktopState,
+        changes: usize,
+        online: usize,
+        running: usize,
+        artifacts: usize,
+    ) {
+        for sess in &mut st.app.sessions {
+            sess.busy = false;
+            sess.waiting = false;
+        }
+        if let Some(room) = st.app.active_room_mut() {
+            room.changes = Some(pp_protocol::types::ChangesResponse {
+                files: (0..changes)
+                    .map(|i| pp_protocol::types::ChangedFile {
+                        path: format!("src/file_{i}.rs"),
+                        kind: "M".into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            });
+            room.presence = (0..online)
+                .map(|i| PresencePerson {
+                    id: format!("p-{i}"),
+                    name: format!("Person {i}"),
+                    role: String::new(),
+                    tabs: 1,
+                    typing: None,
+                    away: Some(false),
+                })
+                .collect();
+            room.subagents = (0..running)
+                .map(|i| pp_protocol::types::SubagentSummary {
+                    conversation_id: (i as u64) + 9000,
+                    name: format!("agent-{i}"),
+                    busy: true,
+                    ..Default::default()
+                })
+                .collect();
+        }
+        swfix5_seed_artifacts(st, artifacts);
+    }
+
+    fn assert_swfix5_strip_fits(
+        rt: &Runtime<DesktopState>,
+        window: (f32, f32),
+        expect_artifacts: bool,
+        label: &str,
+    ) {
+        let strip = rect_of(rt, "inspector-tabs-strip");
+        let strip_right = strip[0] + strip[2];
+        let limit_right = strip_right - SWFIX5_STRIP_MARGIN + 0.5;
+        let els = rt.elements();
+
+        for &(_, tab_key, name_prefix) in &SWFIX5_TABS {
+            let el = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(tab_key))
+                .unwrap_or_else(|| panic!("{label}: missing live tab `{tab_key}`"));
+            assert_eq!(el.role, "tab", "{label}: `{tab_key}` must keep role tab");
+            assert!(el.focusable, "{label}: `{tab_key}` must stay focusable");
+            let acc = el.accessible_name.as_deref().unwrap_or_default();
+            assert!(
+                acc.starts_with(name_prefix),
+                "{label}: `{tab_key}` accessible name {acc:?} must start with {name_prefix:?}"
+            );
+            assert!(
+                el.target[2] >= 24.0 && el.target[3] >= 24.0,
+                "{label}: `{tab_key}` hit target {:?} must be at least 24x24 pt",
+                el.target
+            );
+            let right = el.rect[0] + el.rect[2];
+            assert!(
+                el.rect[0] >= strip[0] - 0.5 && right <= limit_right,
+                "{label}: `{tab_key}` rect {:?} (right {right:.2}) violates strip {strip:?} \
+                 (right {strip_right:.2}, margin >= {SWFIX5_STRIP_MARGIN} pt)",
+                el.rect
+            );
+        }
+
+        if expect_artifacts {
+            let art = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("insp-artifacts-trigger"))
+                .unwrap_or_else(|| panic!("{label}: missing live `insp-artifacts-trigger`"));
+            assert_eq!(art.role, "button", "{label}: artifacts trigger must keep role button");
+            assert!(art.focusable, "{label}: artifacts trigger must stay focusable");
+            assert!(
+                art.target[2] >= 24.0 && art.target[3] >= 24.0,
+                "{label}: artifacts trigger hit target {:?} must be at least 24x24 pt",
+                art.target
+            );
+            let art_right = art.rect[0] + art.rect[2];
+            assert!(
+                art.rect[0] >= strip[0] - 0.5 && art_right <= limit_right,
+                "{label}: `insp-artifacts-trigger` rect {:?} (right {art_right:.2}) violates \
+                 strip {strip:?} (right {strip_right:.2}, margin >= {SWFIX5_STRIP_MARGIN} pt)",
+                art.rect
+            );
+        }
+
+        let header_issues: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key.as_deref().is_some_and(|k| {
+                    k.starts_with("insp-tab-")
+                        || k == "insp-artifacts-trigger"
+                        || k == "insp-close"
+                })
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            header_issues.is_empty(),
+            "{label}: inspector header must have zero a11y audit issues, got {header_issues:#?}"
+        );
+        let slot = rect_of(rt, "inspector-slot");
+        assert!(
+            slot[0] >= 0.0 && slot[0] + slot[2] <= window.0 + 0.5,
+            "{label}: inspector-slot {slot:?} runs past the window width {}",
+            window.0
+        );
+        let close = rect_of(rt, "insp-close");
+        assert!(
+            close[0] >= slot[0] - 0.5
+                && close[0] + close[2] <= (slot[0] + slot[2]).min(window.0) + 0.5
+                && close[1] >= 0.0
+                && close[1] + close[3] <= window.1 + 0.5,
+            "{label}: insp-close {close:?} is not fully inside the window {}x{} (slot {slot:?})",
+            window.0,
+            window.1
+        );
+        assert!(
+            strip_right <= close[0] + 0.5,
+            "{label}: the tab strip {strip:?} covers insp-close {close:?}"
+        );
+        let header_overflows: Vec<String> = horizontal_overflows(rt)
+            .into_iter()
+            .filter(|o| o.within("inspector-header"))
+            .map(|o| o.to_string())
+            .collect();
+        assert!(
+            header_overflows.is_empty(),
+            "{label}: {} element(s) run past their parent inside inspector-header:\n{}",
+            header_overflows.len(),
+            header_overflows.join("\n")
+        );
+    }
+
+    #[inline(never)]
+    fn swfix5_check_demo_case(
+        window: (f32, f32),
+        tab: InspectorTab,
+        artifacts: usize,
+    ) {
+        let mut st = inspector_state(tab);
+        if artifacts > 0 {
+            swfix5_seed_artifacts(&mut st, artifacts);
+        } else if let Some(room) = st.app.active_room_mut() {
+            room.artifacts.clear();
+        }
+        st.inspector_pane.set_width(INSPECTOR_MIN_WIDTH);
+        let rt = run(st, window);
+        let label = format!("SWFIX-5 demo window={window:?} tab={tab:?} art={artifacts}");
+        assert_swfix5_strip_fits(&rt, window, artifacts > 0, &label);
+    }
+
+    #[inline(never)]
+    fn swfix5_check_counted_case(
+        window: (f32, f32),
+        tab: InspectorTab,
+        changes: usize,
+        online: usize,
+        running: usize,
+        artifacts: usize,
+    ) {
+        let mut st = inspector_state(tab);
+        swfix5_set_counts(&mut st, changes, online, running, artifacts);
+        st.inspector_pane.set_width(INSPECTOR_MIN_WIDTH);
+        let rt = run(st, window);
+        let label = format!(
+            "SWFIX-5 counted window={window:?} tab={tab:?} counts=({changes},{online},{running}) art={artifacts}"
+        );
+        assert_swfix5_strip_fits(&rt, window, artifacts > 0, &label);
+    }
+
+    /// CP-01: at the narrowest inspector width (280 pt), every tab and the artifacts trigger
+    /// stay whole inside `inspector-tabs-strip` with >= 12 pt margin, for every active tab,
+    /// across all window sizes used by L-026 plus 1440x900.
+    #[test]
+    fn swfix5_cp01_all_tabs_and_artifacts_fit_at_min_width_demo_counts() {
+        for window in [(1280.0, 800.0), (1440.0, 900.0), (1100.0, 800.0)] {
+            for &(tab, ..) in &SWFIX5_TABS {
+                swfix5_check_demo_case(window, tab, 6);
+            }
+        }
+        // Also verify with 0 artifacts at 1440x900 (no tab cut even when active tab is narrow/wide).
+        for &(tab, ..) in &SWFIX5_TABS {
+            swfix5_check_demo_case((1440.0, 900.0), tab, 0);
+        }
+    }
+
+    /// CP-01: with Agents, Diff, and People counts of 1, 12, and 123 (plus artifacts), every
+    /// tab and the artifacts trigger stay whole inside the strip with >= 12 pt margin at 280 pt.
+    #[test]
+    fn swfix5_cp01_all_tabs_and_artifacts_fit_with_large_counts() {
+        // Test each counted tab at 1, 12, and 123 at 1440x900 (280 pt inspector) with artifacts.
+        for (changes, online, running, artifacts) in [
+            (1, 12, 123, 6),
+            (12, 123, 1, 12),
+            (123, 1, 12, 123),
+        ] {
+            for tab in [InspectorTab::Changes, InspectorTab::People, InspectorTab::Subagents] {
+                swfix5_check_counted_case((1440.0, 900.0), tab, changes, online, running, artifacts);
+                swfix5_check_counted_case((1440.0, 900.0), tab, changes, online, running, 0);
+            }
+        }
+        // Test every tab active with 3-digit counts across all L-026 window sizes + 1440x900.
+        for window in [(1280.0, 800.0), (1440.0, 900.0), (1100.0, 800.0)] {
+            for &(tab, ..) in &SWFIX5_TABS {
+                swfix5_check_counted_case(window, tab, 123, 123, 123, 123);
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn swfix5_check_default_and_resize() {
+        let mut st = inspector_state(InspectorTab::Subagents);
+        swfix5_set_counts(&mut st, 3, 1, 1, 6);
+        st.inspector_pane.set_width(460.0);
+        let mut rt = run(st, (1440.0, 900.0));
+
+        // At default width (460 pt), the active tab keeps its text label + count and the
+        // artifacts trigger keeps its count badge (look unchanged at default width).
+        assert_swfix5_strip_fits(&rt, (1440.0, 900.0), true, "SWFIX-5 default 460pt");
+        let agents_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("insp-tab-Agents"))
+            .expect("insp-tab-Agents at 460pt");
+        assert_eq!(
+            agents_el.accessible_name.as_deref(),
+            Some("Agents 1"),
+            "SWFIX-5: default 460 pt width must keep active tab label + count"
+        );
+        assert!(
+            agents_el.rect[2] > 50.0,
+            "SWFIX-5: default 460 pt width must render active tab label, got width {}",
+            agents_el.rect[2]
+        );
+
+        // Live resize down to 280 pt must invalidate header memo and keep every tab + trigger whole.
+        rt.update(|s, _| s.inspector_pane.set_width(INSPECTOR_MIN_WIDTH));
+        for step in 4..8 {
+            rt.frame(step as f64 * 0.5);
+        }
+        assert_swfix5_strip_fits(&rt, (1440.0, 900.0), true, "SWFIX-5 live resize 460->280pt");
+        let strip_280 = rect_of(&rt, "inspector-tabs-strip");
+        let design_280 = rect_of(&rt, "insp-tab-Design");
+        let art_280 = rect_of(&rt, "insp-artifacts-trigger");
+        println!(
+            "SWFIX-5 280pt Agents(1) art=6: strip={strip_280:?} (right={:.2}) \
+             insp-tab-Design={design_280:?} (right={:.2}, margin={:.2}) \
+             insp-artifacts-trigger={art_280:?} (right={:.2}, margin={:.2})",
+            strip_280[0] + strip_280[2],
+            design_280[0] + design_280[2],
+            (strip_280[0] + strip_280[2]) - (design_280[0] + design_280[2]),
+            art_280[0] + art_280[2],
+            (strip_280[0] + strip_280[2]) - (art_280[0] + art_280[2]),
+        );
+
+        // Resize back to 460 pt restores the active tab label.
+        rt.update(|s, _| s.inspector_pane.set_width(460.0));
+        for step in 8..12 {
+            rt.frame(step as f64 * 0.5);
+        }
+        let agents_restored = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("insp-tab-Agents"))
+            .expect("insp-tab-Agents restored at 460pt");
+        assert!(
+            agents_restored.rect[2] > 50.0,
+            "SWFIX-5: resizing back to 460 pt must restore active tab label, got width {}",
+            agents_restored.rect[2]
+        );
+    }
+
+    /// CP-01: default width (460 pt) keeps the active tab label; live resize to 280 pt and back
+    /// invalidates the header memo cleanly.
+    #[test]
+    fn swfix5_cp01_default_width_and_live_resize() {
+        swfix5_check_default_and_resize();
+    }
+
     fn new_person() -> PresencePerson {
         PresencePerson {
             id: "p-new".into(),

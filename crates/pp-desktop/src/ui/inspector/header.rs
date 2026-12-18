@@ -76,12 +76,32 @@ const ICON_TAB_PAD_X: f32 = 4.0;
 const TAB_GAP: f32 = 3.0;
 const TAB_ICON: f32 = 12.0;
 const STRIP_GAP: f32 = 2.0;
+/// Gap between items when all 8 tabs and the artifacts trigger show icon only at narrow widths
+/// (9 * 24 + 8 * 1 = 224 pt, leaving 17 pt inside the 241 pt strip at 280 pt inspector width).
+const COMPACT_STRIP_GAP: f32 = 1.0;
+/// Right-edge margin kept inside the strip when choosing a layout with text, so small font-metric
+/// differences across Linux, macOS, and Windows never clip a tab or the artifacts trigger (CP-01).
+const STRIP_FIT_MARGIN: f32 = 12.0;
 const HEADER_PAD_X: f32 = 6.0;
 const HEADER_GAP: f32 = 3.0;
 const CLOSE_SIZE: f32 = 24.0;
 /// The smallest side of a tab: the 24 pt hit area of AY-06.
 const TAB_MIN: f32 = 24.0;
 const TABS_STRIP: &str = "inspector-tabs-strip";
+
+/// Progressive density of the inspector header tab strip (L-026, CP-01).
+///
+/// Widest first: keeps every tab's label when they fit, falls back to active-tab label plus
+/// icon-only inactive tabs (the default 460 pt look), then icon-only tabs while keeping the
+/// artifacts count badge, and finally all icon-only 24x24 pt targets with a 1 pt gap so every
+/// tab and the artifacts trigger stay whole from the 280 pt minimum inspector width up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum HeaderLayout {
+    FullLabels,
+    ActiveLabel,
+    IconTabsArtCount,
+    AllIcons,
+}
 
 fn label_style(active: bool) -> TextStyle {
     TextStyle::new(10.5, if active { 600.0 } else { 500.0 }).lh(13.0)
@@ -105,28 +125,77 @@ fn tab_width(label: &str, style: TextStyle, badge: Option<usize>) -> f32 {
     if let Some(n) = badge.filter(|&n| n > 0) {
         w += TAB_GAP + 7.0 + text_width(&n.to_string(), badge_style());
     }
-    w
+    w.max(TAB_MIN)
 }
 
-/// Whether every tab fits with its label in an inspector window `frame.width` wide. When
-/// they do not fit, the tabs that are not open show their icon only (their name and count stay
-/// in the tooltip and the accessible name), so no tab is cut at the edge of the strip (L-026):
-/// all eight then fit from the narrowest inspector (280 pt) up.
-pub(super) fn tabs_fit(open: InspectorTab, c: &HeaderCounts, frame: InspectorFrame) -> bool {
+/// The width of the artifacts trigger when it shows its icon and count badge (no "Art" text).
+fn art_count_width(count: usize) -> f32 {
+    let w = 2.0 * TAB_PAD_X
+        + 2.0
+        + TAB_ICON
+        + TAB_GAP
+        + 7.0
+        + text_width(&count.to_string(), badge_style());
+    w.max(TAB_MIN)
+}
+
+/// Picks the widest header layout that fits inside `frame.width` with at least
+/// [`STRIP_FIT_MARGIN`] pt to spare (L-026, CP-01). When text labels do not fit, tabs drop to
+/// icon-only (keeping their full name and count in their accessible name and tooltip), and at the
+/// narrowest inspector width with session artifacts present the trigger also becomes icon-only so
+/// all 8 tabs and the artifacts trigger stay reachable without clipping.
+pub(super) fn header_layout(
+    open: InspectorTab,
+    c: &HeaderCounts,
+    frame: InspectorFrame,
+) -> HeaderLayout {
     let border = if frame.overlay { 1.0 } else { 2.0 };
     let strip = frame.width - border - 2.0 * HEADER_PAD_X - HEADER_GAP - CLOSE_SIZE;
+    let budget = strip.floor() - STRIP_FIT_MARGIN;
     let specs = tab_specs(c);
-    let mut need: f32 = specs
+    let gaps = STRIP_GAP * (specs.len() as f32 - 1.0);
+
+    let mut full_need: f32 = specs
         .iter()
         .map(|(tab, _, label, badge)| {
             tab_width(label, label_style(tab_is_active(open, *tab)), *badge)
         })
         .sum();
-    need += STRIP_GAP * (specs.len() as f32 - 1.0);
+    full_need += gaps;
     if c.artifacts > 0 {
-        need += STRIP_GAP + tab_width("Art", art_style(), Some(c.artifacts));
+        full_need += STRIP_GAP + tab_width("Art", art_style(), Some(c.artifacts));
     }
-    need <= strip.floor()
+    if full_need <= budget {
+        return HeaderLayout::FullLabels;
+    }
+
+    let mut active_need: f32 = specs
+        .iter()
+        .map(|(tab, _, label, badge)| {
+            if tab_is_active(open, *tab) {
+                tab_width(label, label_style(true), *badge)
+            } else {
+                TAB_MIN
+            }
+        })
+        .sum();
+    active_need += gaps;
+    if c.artifacts > 0 {
+        active_need += STRIP_GAP + art_count_width(c.artifacts);
+    }
+    if active_need <= budget {
+        return HeaderLayout::ActiveLabel;
+    }
+
+    let mut icon_tabs_need = TAB_MIN * (specs.len() as f32) + gaps;
+    if c.artifacts > 0 {
+        icon_tabs_need += STRIP_GAP + art_count_width(c.artifacts);
+    }
+    if icon_tabs_need <= budget {
+        return HeaderLayout::IconTabsArtCount;
+    }
+
+    HeaderLayout::AllIcons
 }
 
 pub(super) fn render_inspector_header(
@@ -135,9 +204,11 @@ pub(super) fn render_inspector_header(
     k: &Kit,
     t: &PocketTokens,
     counts: &HeaderCounts,
-    full_labels: bool,
+    layout: HeaderLayout,
 ) -> El {
     let artifacts_count = counts.artifacts;
+    let full_labels = layout == HeaderLayout::FullLabels;
+    let active_label = layout == HeaderLayout::ActiveLabel;
 
     let tab_pill = |nav: &TabNav,
                     index: usize,
@@ -147,7 +218,7 @@ pub(super) fn render_inspector_header(
                     badge: Option<usize>,
                     active: bool|
      -> El {
-        let show_label = full_labels || active;
+        let show_label = full_labels || (active_label && active);
         let bg = if active {
             t.card_raised
         } else {
@@ -245,6 +316,11 @@ pub(super) fn render_inspector_header(
         },
     );
 
+    let strip_gap = if layout == HeaderLayout::AllIcons {
+        COMPACT_STRIP_GAP
+    } else {
+        STRIP_GAP
+    };
     let mut tabs_row = row()
         .key(TABS_STRIP)
         .w_full()
@@ -253,10 +329,9 @@ pub(super) fn render_inspector_header(
         .min_w(0.0)
         .clip_x()
         .scroll_x()
-        // A strip that is still too narrow (the smallest window, with artifacts) fades the
-        // tab under its edge rather than cutting a glyph in two.
+        // Fallback fade if an even narrower synthetic viewport ever clips the strip.
         .scroll_fade(ScrollFade::strength(18.0))
-        .gap(STRIP_GAP)
+        .gap(strip_gap)
         .items_center();
     tabs_row = tab_list(tabs_row, "Inspector");
     let shown: Vec<_> = tab_specs(counts)
@@ -288,16 +363,22 @@ pub(super) fn render_inspector_header(
                 .first()
                 .map(|a| (r.header.id, a.clone()))
         });
+        let show_art_count = layout != HeaderLayout::AllIcons;
         let art_name = if full_labels {
             format!("Art {artifacts_count}, session artifacts")
         } else {
             format!("{artifacts_count} session artifacts")
         };
+        let art_help = if show_art_count {
+            "Open session artifacts".to_string()
+        } else {
+            format!("Open session artifacts ({artifacts_count})")
+        };
         let art_body = row()
             .key("insp-artifacts-trigger")
             .min_w(TAB_MIN)
             .min_h(TAB_MIN)
-            .px(TAB_PAD_X)
+            .px(if show_art_count { TAB_PAD_X } else { ICON_TAB_PAD_X })
             .py(4.0)
             .gap(TAB_GAP)
             .items_center()
@@ -306,10 +387,10 @@ pub(super) fn render_inspector_header(
             .fill(t.card)
             .border(1.0, t.hair)
             .hover_fill(t.card_raised)
-            .help("Open session artifacts")
+            .help(art_help)
             .child(icons::svg(&icons::ARTIFACT, TAB_ICON, t.link).a11y_hidden())
             .children(full_labels.then(|| text("Art").font(art_style()).color(t.link)))
-            .child(
+            .children(show_art_count.then(|| {
                 el().px(3.5)
                     .py(0.5)
                     .radius(t.r_pill)
@@ -318,8 +399,8 @@ pub(super) fn render_inspector_header(
                         text(artifacts_count.to_string())
                             .font(badge_style())
                             .color(t.link),
-                    ),
-            );
+                    )
+            }));
         let ring_w = k
             .metrics
             .focus_ring
