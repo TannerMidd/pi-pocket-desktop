@@ -1,16 +1,130 @@
 //! Composer: submit, drafts, uploads, and insert.
 
+use std::collections::HashMap;
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 
+use pp_protocol::PocketClient;
 use pp_protocol::types::{Attachment, ConversationId};
 use pp_state::{AppAction, SendMode};
+use rune::TextEdit;
 
 use crate::worker::{BackendCommand, infer_mime_from_path};
 
 use super::{DesktopState, PendingAttachment};
 
+/// The composer attachments of each session (P-128).
+///
+/// It dereferences to the list of the session on screen (see [`SessionAttachments::show`]), so the
+/// composer shows and removes only the chips of that session. [`SessionAttachments::iter_mut`]
+/// walks the lists of all sessions: a local id is unique, so an upload result finds its chip after
+/// a switch to another session.
+#[derive(Debug, Default)]
+pub struct SessionAttachments {
+    lists: HashMap<ConversationId, Vec<PendingAttachment>>,
+    shown: Option<ConversationId>,
+    loose: Vec<PendingAttachment>,
+}
+
+impl SessionAttachments {
+    /// Makes `id` the session whose list the composer shows.
+    pub fn show(&mut self, id: Option<ConversationId>) {
+        self.shown = id;
+        self.loose.clear();
+        self.lists.retain(|_, list| !list.is_empty());
+    }
+
+    /// The attachments of session `id`.
+    pub fn of(&self, id: ConversationId) -> &[PendingAttachment] {
+        self.lists.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The attachments of session `id`, to change.
+    pub fn of_mut(&mut self, id: ConversationId) -> &mut Vec<PendingAttachment> {
+        self.lists.entry(id).or_default()
+    }
+
+    /// Every attachment of every session.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut PendingAttachment> {
+        self.lists
+            .values_mut()
+            .flatten()
+            .chain(self.loose.iter_mut())
+    }
+}
+
+impl Deref for SessionAttachments {
+    type Target = Vec<PendingAttachment>;
+
+    fn deref(&self) -> &Vec<PendingAttachment> {
+        self.shown
+            .and_then(|id| self.lists.get(&id))
+            .unwrap_or(&self.loose)
+    }
+}
+
+impl DerefMut for SessionAttachments {
+    fn deref_mut(&mut self) -> &mut Vec<PendingAttachment> {
+        match self.shown {
+            Some(id) => self.lists.entry(id).or_default(),
+            None => &mut self.loose,
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a SessionAttachments {
+    type Item = &'a PendingAttachment;
+    type IntoIter = std::slice::Iter<'a, PendingAttachment>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.deref().iter()
+    }
+}
+
+/// A message on its way to the server (P-121). It stays until the server accepts it, so a
+/// failed send can give back its text, quote, and attachments.
+#[derive(Debug, Clone)]
+pub struct SendingMessage {
+    pub conv_id: ConversationId,
+    /// The words the person typed, without the quote.
+    pub text: String,
+    pub quote: Option<(u64, String)>,
+    pub attachments: Vec<PendingAttachment>,
+    /// What went (words with quote, and file paths): the same message sent again keeps its
+    /// request id, so the server finds a first send that did go instead of posting a second.
+    pub fingerprint: String,
+}
+
+/// `true` when `edit` names a file with `@` (a file pill, or `@path/with.ext`), as the
+/// "Send @files along" strip of the composer.
+fn mentions_files(edit: &TextEdit) -> bool {
+    if edit.pills().any(|(_, id)| id.starts_with("file:")) {
+        return true;
+    }
+    edit.text.split_whitespace().any(|token| {
+        let cleaned = token.trim_matches(|c: char| {
+            matches!(
+                c,
+                '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '"' | '\''
+            )
+        });
+        cleaned.strip_prefix('@').is_some_and(|rest| {
+            !rest.is_empty() && !rest.contains('@') && (rest.contains('/') || rest.contains('.'))
+        })
+    })
+}
+
+fn quote_lines(quote: &str) -> String {
+    quote
+        .lines()
+        .take(4)
+        .map(|l| format!("> {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 impl DesktopState {
-    /// Queues a local file upload as a pending composer attachment.
+    /// Queues a local file upload as a pending composer attachment of session `conv_id`.
     pub fn enqueue_attachment_upload(&mut self, conv_id: ConversationId, path: PathBuf) {
         let local_id = self.next_attachment_id;
         self.next_attachment_id = self.next_attachment_id.saturating_add(1);
@@ -21,16 +135,18 @@ impl DesktopState {
             .to_string();
         let mime = infer_mime_from_path(&path).to_string();
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        self.pending_attachments.push(PendingAttachment {
-            local_id,
-            filename,
-            mime,
-            size,
-            uploading: true,
-            error: None,
-            uploaded: None,
-            preview_key: None,
-        });
+        self.pending_attachments
+            .of_mut(conv_id)
+            .push(PendingAttachment {
+                local_id,
+                filename,
+                mime,
+                size,
+                uploading: true,
+                error: None,
+                uploaded: None,
+                preview_key: None,
+            });
         self.send_command(BackendCommand::UploadAttachment {
             conv_id,
             local_id,
@@ -56,9 +172,16 @@ impl DesktopState {
         self.save_prefs();
     }
 
+    /// Loads the draft and the attachments of the session on screen into the composer.
     pub fn load_current_draft(&mut self) {
         let draft = self.app.active_draft().to_string();
         self.composer_edit.replace_text(&draft);
+        self.pending_attachments.show(self.app.active_session);
+    }
+
+    /// `true` while a message of session `id` waits for the server's answer.
+    pub fn is_sending(&self, id: ConversationId) -> bool {
+        self.sending_messages.values().any(|m| m.conv_id == id)
     }
 
     pub fn submit_composer(&mut self) {
@@ -66,17 +189,19 @@ impl DesktopState {
     }
 
     pub fn submit_composer_with_mode(&mut self, mode: SendMode) {
+        let Some(id) = self.app.active_session else {
+            return;
+        };
+        self.pending_attachments.show(Some(id));
         let raw = self.composer_edit.text.trim().to_string();
         let has_uploaded_attachments = self
             .pending_attachments
+            .of(id)
             .iter()
             .any(|a| a.uploaded.is_some());
         if raw.is_empty() && !has_uploaded_attachments {
             return;
         }
-        let Some(id) = self.app.active_session else {
-            return;
-        };
 
         // Direct shell execution (`!!cmd` hidden, `!cmd` in context)
         if let Some(cmd) = raw.strip_prefix("!!") {
@@ -113,21 +238,25 @@ impl DesktopState {
             return;
         }
 
-        // Prepend quoted passage if present
-        let final_text = if let Some((_, quote)) = self.app.quoted_entry.take() {
-            let quoted_lines: String = quote
-                .lines()
-                .take(4)
-                .map(|l| format!("> {l}"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            format!("{quoted_lines}\n\n{raw}")
-        } else {
-            raw.clone()
+        // As web `composer.js`: refuse while offline, and keep the words in the box.
+        let live = !self.app.demo_mode && self.cmd_tx.is_some();
+        if live && !self.app.connection.is_connected() {
+            self.app.push_notice(
+                "error",
+                "You appear to be offline. Your message is still in the box: send it again once the server is back.",
+            );
+            return;
+        }
+
+        let inline_files = self.composer_inline_files && mentions_files(&self.composer_edit);
+        let quote = self.app.quoted_entry.take();
+        let final_text = match &quote {
+            Some((_, q)) => format!("{}\n\n{raw}", quote_lines(q)),
+            None => raw.clone(),
         };
 
         if !raw.is_empty() {
-            self.app.sent_history.push(raw);
+            self.app.sent_history.push(raw.clone());
             if self.app.sent_history.len() > pp_state::prefs::MAX_SENT_HISTORY {
                 let excess = self.app.sent_history.len() - pp_state::prefs::MAX_SENT_HISTORY;
                 self.app.sent_history.drain(0..excess);
@@ -138,32 +267,146 @@ impl DesktopState {
         self.app.set_active_draft(String::new());
         self.save_prefs();
 
-        let attachments: Vec<Attachment> = self
-            .pending_attachments
-            .drain(..)
-            .filter_map(|p| {
-                p.uploaded.map(|u| Attachment {
-                    path: u.path,
-                    name: if u.name.is_empty() { p.filename } else { u.name },
-                    mime: if u.mime.is_empty() { p.mime } else { u.mime },
-                    size: u.size,
-                })
-            })
-            .collect();
-
-        if attachments.is_empty() {
+        if !live {
+            // Demo mode: the local fallback echoes the message.
             self.dispatch(AppAction::Submit {
                 id,
                 text: final_text,
                 mode,
             });
-        } else {
-            self.send_command(BackendCommand::SubmitWithAttachments {
-                id,
-                text: final_text,
-                mode,
-                attachments,
-            });
+            return;
         }
+
+        // Only uploaded files go; files still uploading stay for the next message.
+        let (sent, kept): (Vec<_>, Vec<_>) = std::mem::take(self.pending_attachments.of_mut(id))
+            .into_iter()
+            .partition(|p| p.uploaded.is_some());
+        *self.pending_attachments.of_mut(id) = kept;
+        let attachments: Vec<Attachment> = sent
+            .iter()
+            .filter_map(|p| {
+                p.uploaded.as_ref().map(|u| Attachment {
+                    path: u.path.clone(),
+                    name: if u.name.is_empty() {
+                        p.filename.clone()
+                    } else {
+                        u.name.clone()
+                    },
+                    mime: if u.mime.is_empty() {
+                        p.mime.clone()
+                    } else {
+                        u.mime.clone()
+                    },
+                    size: u.size,
+                })
+            })
+            .collect();
+
+        let fingerprint = format!(
+            "{final_text}\u{0}{}",
+            attachments
+                .iter()
+                .map(|a| a.path.as_str())
+                .collect::<Vec<_>>()
+                .join("\u{0}")
+        );
+        let request_id = match self.retry_requests.remove(&id) {
+            Some((kept_fingerprint, kept_id)) if kept_fingerprint == fingerprint => kept_id,
+            _ => PocketClient::new_request_id(),
+        };
+        self.sending_messages.insert(
+            request_id.clone(),
+            SendingMessage {
+                conv_id: id,
+                text: raw,
+                quote,
+                attachments: sent,
+                fingerprint,
+            },
+        );
+        self.send_command(BackendCommand::SubmitWithAttachments {
+            id,
+            text: final_text,
+            mode,
+            attachments,
+            request_id,
+            inline_files,
+        });
+    }
+
+    /// The server accepted the message `request_id`: forget its sending record.
+    pub fn submit_accepted(&mut self, conv_id: ConversationId, request_id: &str) {
+        self.sending_messages.remove(request_id);
+        if self
+            .retry_requests
+            .get(&conv_id)
+            .is_some_and(|(_, kept)| kept == request_id)
+        {
+            self.retry_requests.remove(&conv_id);
+        }
+    }
+
+    /// The message `request_id` did not go (P-121): give its words, quote, and attachments back
+    /// to the composer of its session, and keep anything typed since. Says so in a notice.
+    pub fn submit_failed(&mut self, conv_id: ConversationId, request_id: &str, error: &str) {
+        let Some(msg) = self.sending_messages.remove(request_id) else {
+            self.app
+                .push_notice("error", format!("Message not sent: {error}"));
+            return;
+        };
+        self.retry_requests
+            .insert(conv_id, (msg.fingerprint, request_id.to_string()));
+
+        let list = self.pending_attachments.of_mut(conv_id);
+        let later = std::mem::replace(list, msg.attachments);
+        list.extend(later);
+
+        let on_screen = self.app.active_session == Some(conv_id);
+        let mut words = msg.text;
+        if let Some(quote) = msg.quote {
+            if on_screen && self.app.quoted_entry.is_none() {
+                self.app.quoted_entry = Some(quote);
+            } else {
+                words = format!("{}\n\n{words}", quote_lines(&quote.1));
+            }
+        }
+
+        // A send of files only has no words to give back: its chips are back.
+        if !words.is_empty() {
+            self.restore_words(conv_id, on_screen, &words);
+        }
+        self.save_prefs();
+
+        let place = if on_screen {
+            "Your message is back in the box."
+        } else {
+            "Your message is back in the draft of its session."
+        };
+        self.app
+            .push_notice("error", format!("Message not sent: {error}. {place}"));
+    }
+
+    /// Puts `words` back in the composer of `conv_id`, above anything typed since.
+    fn restore_words(&mut self, conv_id: ConversationId, on_screen: bool, words: &str) {
+        if !on_screen {
+            let draft = match self.app.drafts.get(&conv_id) {
+                Some(d) if !d.trim().is_empty() => format!("{words}\n\n{d}"),
+                _ => words.to_string(),
+            };
+            self.app.drafts.insert(conv_id, draft);
+            return;
+        }
+        if self.composer_edit.text.trim().is_empty() {
+            self.composer_edit.replace_text(words);
+        } else {
+            // Insert above, so the caret, the selection, and the file pills of the new text stay.
+            let added = format!("{words}\n\n");
+            let (anchor, focus) = (self.composer_edit.anchor, self.composer_edit.focus);
+            self.composer_edit.set_selection(0, 0);
+            self.composer_edit.insert(&added);
+            self.composer_edit
+                .set_selection(anchor + added.len(), focus + added.len());
+        }
+        self.app.set_active_draft(self.composer_edit.text.clone());
     }
 }

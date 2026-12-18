@@ -183,6 +183,19 @@ impl DesktopState {
             BackendEvent::SwitchedToNewSession(new_id) => {
                 self.select_session(new_id);
             }
+            BackendEvent::SubmitAccepted {
+                conv_id,
+                request_id,
+            } => {
+                self.submit_accepted(conv_id, &request_id);
+            }
+            BackendEvent::SubmitFailed {
+                conv_id,
+                request_id,
+                error,
+            } => {
+                self.submit_failed(conv_id, &request_id, &error);
+            }
             // ── lane: composer.queue ──────────────────────────────────────────
             //    composer.queue: add new items at the end of this lane.
             // ── end of composer.queue lane header ──

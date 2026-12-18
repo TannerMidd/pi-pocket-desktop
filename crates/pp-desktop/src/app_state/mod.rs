@@ -33,6 +33,7 @@ mod viewer;
 mod tests;
 
 pub use agy::{AgyRunViewerState, merge_agy_steps_response};
+pub use composer::{SendingMessage, SessionAttachments};
 use agy::format_agy_diff_value;
 pub use design::{DesignBackdrop, DesignStudioState, DesignTab, DesignViewport};
 
@@ -321,7 +322,6 @@ pub struct DesktopState {
     // AskCard form drafts & composer attachments
     pub ask_drafts: HashMap<String, HashMap<String, String>>,
     pub ask_other_drafts: HashMap<String, HashMap<String, String>>,
-    pub pending_attachments: Vec<PendingAttachment>,
     pub next_attachment_id: u64,
     pub composer_inline_files: bool,
 
@@ -458,6 +458,13 @@ pub struct DesktopState {
     // ── lane: composer.send ───────────────────────────────────────────
     //    composer.send: add new items at the end of this lane.
     // ── end of composer.send lane header ──
+    /// Composer attachments of each session (P-128).
+    pub pending_attachments: SessionAttachments,
+    /// Messages on their way to the server, by request id (P-121).
+    pub sending_messages: HashMap<String, SendingMessage>,
+    /// The fingerprint and request id of the last failed send of each session: the same message
+    /// sent again keeps its id, so the server does not post it twice.
+    pub retry_requests: HashMap<ConversationId, (String, String)>,
     // ── lane: composer.queue ──────────────────────────────────────────
     //    composer.queue: add new items at the end of this lane.
     // ── end of composer.queue lane header ──
@@ -591,7 +598,6 @@ impl DesktopState {
             recent_filter_pinned: false,
             ask_drafts: HashMap::new(),
             ask_other_drafts: HashMap::new(),
-            pending_attachments: Vec::new(),
             next_attachment_id: 1,
             composer_inline_files: false,
             history_search_query: String::new(),
@@ -706,6 +712,9 @@ impl DesktopState {
             // ── lane: composer.send ───────────────────────────────────────────
             //    composer.send: add new items at the end of this lane.
             // ── end of composer.send lane header ──
+            pending_attachments: SessionAttachments::default(),
+            sending_messages: HashMap::new(),
+            retry_requests: HashMap::new(),
             // ── lane: composer.queue ──────────────────────────────────────────
             //    composer.queue: add new items at the end of this lane.
             // ── end of composer.queue lane header ──
