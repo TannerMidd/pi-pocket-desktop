@@ -1,5 +1,9 @@
-use pp_protocol::types::SessionListItem;
-use pp_state::{ConnectionStatus, RailDestination, SidebarTab, folder_color_hex};
+use std::collections::HashSet;
+
+use pp_protocol::types::{ConversationId, SessionListItem};
+use pp_state::{
+    ConnectionStatus, PaletteDef, RailDestination, SidebarTab, ThemeLook, folder_color_hex,
+};
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 
@@ -77,6 +81,234 @@ fn is_session_working(sess: &SessionListItem) -> bool {
         .unwrap_or(0)
         > 0;
     sess.busy || sess.waiting || sess.background.unwrap_or(0) > 0 || subagents_working
+}
+
+/// Summary counts of non-archived sessions matching `web/home.js:98-126`.
+struct HomeSessionCounts {
+    total: usize,
+    working: usize,
+    waiting: usize,
+    pinned_or_working: usize,
+    needs_attention: usize,
+}
+
+fn home_session_counts(s: &DesktopState) -> HomeSessionCounts {
+    let mut counts = HomeSessionCounts {
+        total: 0,
+        working: 0,
+        waiting: 0,
+        pinned_or_working: 0,
+        needs_attention: 0,
+    };
+
+    for sess in &s.app.sessions {
+        if sess.is_archived() {
+            continue;
+        }
+        counts.total += 1;
+
+        let subagents_working = sess
+            .subagents
+            .as_ref()
+            .and_then(|m| m.get("working"))
+            .copied()
+            .unwrap_or(0)
+            > 0;
+        let has_bg = sess.background.unwrap_or(0) > 0;
+        let is_waiting = sess.approval.is_some() || sess.waiting || sess.limited.is_some();
+        let is_working = sess.busy || has_bg || subagents_working;
+
+        if s.app.pinned_sessions.contains(&sess.id) || is_working || is_waiting {
+            counts.pinned_or_working += 1;
+        }
+        if sess.approval.is_some()
+            || sess.is_failed()
+            || sess.has_failed_agents()
+            || sess.limited.is_some()
+        {
+            counts.needs_attention += 1;
+        }
+        if is_waiting {
+            counts.waiting += 1;
+        } else if is_working {
+            counts.working += 1;
+        }
+    }
+
+    counts
+}
+
+fn format_user_handle(s: &DesktopState) -> String {
+    let name = s.app.user.name.trim();
+    if name.is_empty() {
+        return "you".to_string();
+    }
+    name.split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// Matches `web/home.js:180`: `"<name> (<role>)"`.
+fn format_you_fact(s: &DesktopState) -> String {
+    let name = s.app.user.name.trim();
+    let role = s.app.user.role.trim();
+    let name_part = if name.is_empty() { "?" } else { name };
+    let role_part = if role.is_empty() { "?" } else { role };
+    format!("{name_part} ({role_part})")
+}
+
+/// Matches `web/home.js:182-188`: distinguishes `off`, `failed to load`, and `Lancet Guard on`.
+fn format_guard_fact(s: &DesktopState, t: &PocketTokens) -> (String, Color) {
+    if !s.app.guard.enabled {
+        return ("off".to_string(), t.muted);
+    }
+    if !s.app.guard.available {
+        return ("failed to load".to_string(), t.err);
+    }
+    if let Some(mode) = s
+        .app
+        .guard
+        .mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        (format!("Lancet Guard on ({mode})"), t.ok)
+    } else {
+        ("Lancet Guard on".to_string(), t.ok)
+    }
+}
+
+/// Matches `web/home.js:128-134, 189`: `"<total> · <N> working · <M> waiting"` or `"Loading…"`.
+fn format_sessions_fact(s: &DesktopState, counts: &HomeSessionCounts) -> String {
+    if counts.total == 0
+        && matches!(
+            s.app.connection,
+            ConnectionStatus::Discovering | ConnectionStatus::Connecting { .. }
+        )
+    {
+        return "Loading…".to_string();
+    }
+    let mut parts = vec![counts.total.to_string()];
+    if counts.working > 0 {
+        parts.push(format!("{} working", counts.working));
+    }
+    if counts.waiting > 0 {
+        parts.push(format!("{} waiting", counts.waiting));
+    }
+    parts.join(" · ")
+}
+
+/// Matches `web/theme.js:578-588` (`lookLabel()`) for the Home `theme` fact.
+fn format_theme_fact(s: &DesktopState, pal: &PaletteDef) -> String {
+    let look = s.app.look.label();
+    if s.theme_id == "desktop" {
+        if let Some(dt) = s.app.desktop_theme.as_ref() {
+            let name = dt.name.trim();
+            if !name.is_empty() {
+                return format!("{look} · {name} (desktop)");
+            }
+        }
+        return format!("{look} · Desktop");
+    }
+    if (s.app.look == ThemeLook::Pocket && pal.id == "pocket-dark")
+        || pal.name.eq_ignore_ascii_case(look)
+    {
+        look.to_string()
+    } else {
+        format!("{look} · {}", pal.name)
+    }
+}
+
+/// Matches `web/home.js:193-195`: `"tiled windows, sidebar <open|folded>"`.
+fn format_layout_fact(s: &DesktopState) -> String {
+    let sidebar = if s.app.sidebar_folded {
+        "folded"
+    } else {
+        "open"
+    };
+    format!("tiled windows, sidebar {sidebar}")
+}
+
+/// Matches `web/home.js:207`: promote provider sign-in when the owner has no models yet.
+fn needs_provider_sign_in(s: &DesktopState) -> bool {
+    s.app.models.is_empty() && s.app.user.role.eq_ignore_ascii_case("owner")
+}
+
+/// Matches `web/home.js:139` (`canSteer() && !scoped()`): viewers and session-scoped guests
+/// cannot start new sessions.
+fn can_start_session(s: &DesktopState) -> bool {
+    !s.app.user.role.eq_ignore_ascii_case("viewer") && s.app.user.sessions.is_none()
+}
+
+/// Returns up to 9 non-archived sessions for the Home RECENT list, independent of
+/// `s.app.sidebar_search` (matching `workspaceOrder().slice(0, 9)` in `web/home.js`).
+fn home_recent_sessions(s: &DesktopState) -> Vec<&SessionListItem> {
+    let mut pinned: Vec<&SessionListItem> = Vec::new();
+    let mut needs_you: Vec<&SessionListItem> = Vec::new();
+    let mut ready_to_read: Vec<&SessionListItem> = Vec::new();
+    let mut working: Vec<&SessionListItem> = Vec::new();
+    let mut quiet: Vec<&SessionListItem> = Vec::new();
+
+    for sess in &s.app.sessions {
+        if sess.is_archived() {
+            continue;
+        }
+        if s.app.pinned_sessions.contains(&sess.id) {
+            pinned.push(sess);
+        }
+        let needs_attention = sess.approval.is_some()
+            || sess.is_failed()
+            || sess.has_failed_agents()
+            || sess.limited.is_some();
+        if needs_attention {
+            needs_you.push(sess);
+            continue;
+        }
+        if is_session_working(sess) {
+            working.push(sess);
+            continue;
+        }
+        let seen = s.app.seen_at.get(&sess.id).copied().unwrap_or(0);
+        let has_unread_finish = sess
+            .ended_at
+            .is_some_and(|ended| ended.max(sess.updated_at) > seen);
+        let has_unread_chat = sess.chat_at.is_some_and(|chat_ts| chat_ts > seen);
+        if has_unread_finish || has_unread_chat {
+            ready_to_read.push(sess);
+        } else {
+            quiet.push(sess);
+        }
+    }
+
+    let sort_desc = |v: &mut Vec<&SessionListItem>| {
+        v.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+    };
+
+    sort_desc(&mut pinned);
+    sort_desc(&mut needs_you);
+    sort_desc(&mut ready_to_read);
+    sort_desc(&mut working);
+    sort_desc(&mut quiet);
+
+    let mut ordered: Vec<&SessionListItem> = Vec::with_capacity(9);
+    let mut seen_ids: HashSet<ConversationId> = HashSet::new();
+    for bucket in [pinned, needs_you, ready_to_read, working, quiet] {
+        for sess in bucket {
+            if seen_ids.insert(sess.id) {
+                ordered.push(sess);
+                if ordered.len() == 9 {
+                    return ordered;
+                }
+            }
+        }
+    }
+    ordered
 }
 
 fn render_keycap(label: &str, t: &PocketTokens) -> El {
@@ -163,10 +395,11 @@ fn render_session_row(
 
     let mut row_el = row()
         .key(format!("home-jump-{sess_id}"))
+        .role("button")
         .w_full()
         .h(46.0)
         .px(10.0)
-        .gap(12.0)
+        .gap(10.0)
         .items_center()
         .radius(t.r_row)
         .fill(Color::TRANSPARENT)
@@ -177,7 +410,7 @@ fn render_session_row(
         })
         .child(render_status_dot(sess, folder_color, is_unread, t))
         .child(
-            el().w(108.0).shrink().min_w(0.0).child(
+            el().w(96.0).fluid().child(
                 text(folder_name)
                     .font(TextStyle::new(12.0, 440.0).mono().lh(16.0))
                     .color(t.muted)
@@ -189,8 +422,7 @@ fn render_session_row(
                 .font(TextStyle::new(14.0, 560.0).lh(19.0).tracking(-0.08))
                 .color(t.text)
                 .grow(1.0)
-                .shrink()
-                .min_w(0.0)
+                .fluid()
                 .truncate(),
         );
 
@@ -203,7 +435,7 @@ fn render_session_row(
     } else if let Some(model) = sess.model.as_deref().filter(|m| !m.trim().is_empty()) {
         let short_model = model.rsplit('/').next().unwrap_or(model);
         row_el = row_el.child(
-            el().max_w(132.0).shrink().min_w(0.0).child(
+            el().max_w(120.0).fluid().child(
                 text(short_model)
                     .font(TextStyle::new(11.5, 440.0).mono().lh(15.0))
                     .color(t.faint)
@@ -236,7 +468,8 @@ fn render_meta_kv(
     dot: Option<Color>,
     t: &PocketTokens,
 ) -> El {
-    let mut val_row = row().grow(1.0).shrink().min_w(0.0).gap(6.0).items_center();
+    let tooltip = format!("{label}: {value}");
+    let mut val_row = row().grow(1.0).fluid().gap(6.0).items_center();
     if let Some(c) = dot {
         val_row = val_row.child(el().size(6.5, 6.5).radius(t.r_pill).fill(c));
     }
@@ -245,15 +478,17 @@ fn render_meta_kv(
             .font(TextStyle::new(12.0, 460.0).lh(17.0))
             .color(value_color)
             .grow(1.0)
-            .shrink()
-            .min_w(0.0)
+            .fluid()
             .truncate(),
     );
 
     row()
+        .key(format!("home-fact-{label}"))
         .w_full()
+        .min_w(0.0)
         .gap(10.0)
         .items_center()
+        .help(tooltip)
         .child(
             el().w(62.0).child(
                 text(label)
@@ -271,8 +506,13 @@ fn render_inline_link(
     on_click: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
     el().key(key)
+        .role("button")
+        .label(label)
+        .min_w(24.0)
+        .min_h(24.0)
         .px(6.0)
-        .py(3.0)
+        .py(4.0)
+        .items_center()
         .radius(t.r_row)
         .hover_fill(t.card)
         .cursor(Cursor::Pointer)
@@ -305,6 +545,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
 
     let menu_btn = row()
         .key("home-top-menu")
+        .role("button")
+        .label("Menu")
         .h(32.0)
         .px(11.0)
         .gap(6.0)
@@ -333,7 +575,11 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .child(top_left)
         .child(menu_btn);
 
-    // 2. Top horizontal action strip: [+ New session] [Find a session or command] [Appearance]
+    // 2. Top horizontal action strip:
+    //    [Sign in to a provider (first-run)] [+ New session] [Launcher] [Appearance]
+    let needs_provider = needs_provider_sign_in(s);
+    let can_start = can_start_session(s);
+
     let default_folder = s
         .app
         .server_meta
@@ -351,47 +597,111 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .map(cwd_basename)
         .unwrap_or("workspace");
 
-    let new_session_pill = row()
-        .key("home-act-new")
-        .h(42.0)
-        .px(14.0)
-        .gap(8.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.brand)
-        .border(1.0, t.brand)
-        .hover_fill(t.brand.alpha(0.90))
-        .cursor(Cursor::Pointer)
-        .help("Start a new session (Alt+N)")
-        .on_press(|s: &mut DesktopState| {
-            s.run_named_action("new-session");
-        })
-        .child(icons::svg(&icons::PLUS, 15.0, t.brand_ink))
-        .child(
-            text("New session")
-                .font(TextStyle::new(13.5, 620.0).lh(18.0).tracking(-0.08))
-                .color(t.brand_ink),
-        )
-        .child(
-            el().max_w(110.0).shrink().min_w(0.0).child(
-                text(default_folder)
-                    .font(TextStyle::new(12.0, 480.0).mono().lh(16.0))
-                    .color(t.brand_ink.alpha(0.75))
-                    .truncate(),
-            ),
-        )
-        .child(
-            text("Alt N")
-                .font(TextStyle::new(11.0, 520.0).mono().lh(14.0))
-                .color(t.brand_ink.alpha(0.68)),
-        );
+    let sign_in_provider_btn = needs_provider.then(|| {
+        row()
+            .key("home-act-sign-in-provider")
+            .role("button")
+            .label("Sign in to a provider")
+            .h(42.0)
+            .max_w_full()
+            .px(14.0)
+            .gap(8.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.brand)
+            .border(1.0, t.brand)
+            .hover_fill(t.brand.alpha(0.90))
+            .cursor(Cursor::Pointer)
+            .help("Sign in to an AI provider to unlock models")
+            .on_press(|s: &mut DesktopState| {
+                s.run_named_action("providers");
+            })
+            .child(icons::svg(&icons::KEY, 15.0, t.brand_ink))
+            .child(
+                text("Sign in to a provider")
+                    .font(TextStyle::new(13.5, 620.0).lh(18.0).tracking(-0.08))
+                    .color(t.brand_ink),
+            )
+    });
+
+    let new_session_pill = can_start.then(|| {
+        let is_primary = !needs_provider;
+        let (bg, border, hover_bg, hover_bdr, ink, folder_ink, key_ink, icon_ink) = if is_primary {
+            (
+                t.brand,
+                t.brand,
+                t.brand.alpha(0.90),
+                t.brand,
+                t.brand_ink,
+                t.brand_ink.alpha(0.75),
+                t.brand_ink.alpha(0.68),
+                t.brand_ink,
+            )
+        } else {
+            (
+                t.card,
+                t.hair,
+                t.card_raised,
+                t.hair_strong,
+                t.text,
+                t.muted,
+                t.faint,
+                t.muted,
+            )
+        };
+        row()
+            .key("home-act-new")
+            .role("button")
+            .h(42.0)
+            .max_w_full()
+            .px(14.0)
+            .gap(8.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(bg)
+            .border(1.0, border)
+            .hover_fill(hover_bg)
+            .hover_border(hover_bdr)
+            .cursor(Cursor::Pointer)
+            .help("Start a new session (Alt+N)")
+            .on_press(|s: &mut DesktopState| {
+                s.run_named_action("new-session");
+            })
+            .child(icons::svg(&icons::PLUS, 15.0, icon_ink))
+            .child(
+                text("New session")
+                    .font(TextStyle::new(13.5, if is_primary { 620.0 } else { 540.0 }).lh(18.0).tracking(-0.08))
+                    .color(ink),
+            )
+            .child(
+                el().max_w(110.0).fluid().child(
+                    text(default_folder)
+                        .font(TextStyle::new(12.0, 480.0).mono().lh(16.0))
+                        .color(folder_ink)
+                        .truncate(),
+                ),
+            )
+            .child(
+                text("Alt N")
+                    .font(TextStyle::new(11.0, 520.0).mono().lh(14.0))
+                    .color(key_ink),
+            )
+    });
 
     let cmd_chord = icons::mod_chord("K");
+    let launcher_label = if needs_provider {
+        "Launcher"
+    } else {
+        "Find a session or command"
+    };
     let search_bar = row()
         .key("home-act-launcher")
+        .role("button")
         .grow(1.0)
         .shrink()
-        .min_w(180.0)
+        .flex_basis(if needs_provider { 170.0 } else { 220.0 })
+        .min_w(if needs_provider { 140.0 } else { 180.0 })
+        .max_w_full()
         .h(42.0)
         .px(14.0)
         .gap(9.0)
@@ -408,19 +718,21 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         })
         .child(icons::svg(&icons::SEARCH, 15.0, t.muted))
         .child(
-            text("Find a session or command")
+            text(launcher_label)
                 .font(TextStyle::new(13.5, 460.0).lh(18.0))
                 .color(t.body)
                 .grow(1.0)
-                .shrink()
-                .min_w(0.0)
+                .fluid()
                 .truncate(),
         )
         .child(render_keycap(&cmd_chord, &t));
 
     let appearance_btn = row()
         .key("home-act-appearance")
+        .role("button")
+        .label("Appearance")
         .h(42.0)
+        .max_w_full()
         .px(13.0)
         .gap(7.0)
         .items_center()
@@ -445,24 +757,25 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .color(t.text),
         );
 
-    let action_strip = row()
+    let mut action_strip = row()
         .key("home-action-strip")
         .w_full()
-        .gap(10.0)
-        .items_center()
-        .child(new_session_pill)
-        .child(search_bar)
-        .child(appearance_btn);
+        .flex_wrap()
+        .gaps(8.0, 10.0)
+        .items_center();
+    if let Some(btn) = sign_in_provider_btn {
+        action_strip = action_strip.child(btn);
+    }
+    if let Some(btn) = new_session_pill {
+        action_strip = action_strip.child(btn);
+    }
+    action_strip = action_strip.child(search_bar).child(appearance_btn);
 
     // 3. Clean borderless editorial Session Table (up to 9 sessions)
-    let total_sessions = s.app.sessions.iter().filter(|x| !x.is_archived()).count();
-    let working_sessions = s.app.working_count();
-    let pinned_or_working = s
-        .app
-        .sessions
-        .iter()
-        .filter(|x| !x.is_archived() && (s.app.pinned_sessions.contains(&x.id) || is_session_working(x)))
-        .count();
+    let counts = home_session_counts(s);
+    let total_sessions = counts.total;
+    let pinned_or_working = counts.pinned_or_working;
+    let needs_attention = counts.needs_attention;
 
     let ref_ts = s
         .app
@@ -472,21 +785,51 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .max()
         .unwrap_or(0);
 
-    let top_sessions: Vec<&SessionListItem> = s
-        .app
-        .ordered_sessions_for_shortcuts()
-        .into_iter()
-        .take(9)
-        .collect();
+    let top_sessions = home_recent_sessions(s);
 
-    let mut header_right = row().gap(14.0).items_center();
+    let mut header_right = row().flex_wrap().gaps(4.0, 12.0).items_center();
+    if needs_attention > 0 {
+        header_right = header_right.child(
+            row()
+                .key("home-needs-attention-link")
+                .role("button")
+                .min_w(24.0)
+                .min_h(24.0)
+                .gap(5.0)
+                .px(6.0)
+                .py(3.0)
+                .radius(t.r_row)
+                .items_center()
+                .hover_fill(t.card)
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut DesktopState| {
+                    s.app.rail_dest = RailDestination::Sessions;
+                    s.app.sidebar_tab = SidebarTab::Priority;
+                    s.app.sidebar_folded = false;
+                })
+                .child(
+                    text("Needs attention")
+                        .font(TextStyle::new(12.0, 520.0).lh(16.0))
+                        .color(t.warn),
+                )
+                .child(
+                    text(needs_attention.to_string())
+                        .font(TextStyle::new(11.5, 560.0).mono().lh(15.0))
+                        .color(t.warn),
+                )
+                .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.warn)),
+        );
+    }
     if pinned_or_working > 0 {
         header_right = header_right.child(
             row()
                 .key("home-pinned-working-link")
+                .role("button")
+                .min_w(24.0)
+                .min_h(24.0)
                 .gap(5.0)
                 .px(6.0)
-                .py(2.0)
+                .py(3.0)
                 .radius(t.r_row)
                 .items_center()
                 .hover_fill(t.card)
@@ -508,7 +851,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 )
                 .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint)),
         );
-    } else {
+    } else if needs_attention == 0 {
         header_right = header_right.child(
             text("Jump back in")
                 .font(TextStyle::new(12.0, 460.0).lh(16.0))
@@ -520,9 +863,12 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         header_right = header_right.child(
             row()
                 .key("home-all-sessions-link")
+                .role("button")
+                .min_w(24.0)
+                .min_h(24.0)
                 .gap(5.0)
                 .px(6.0)
-                .py(2.0)
+                .py(3.0)
                 .radius(t.r_row)
                 .items_center()
                 .hover_fill(t.card)
@@ -550,6 +896,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .key("home-recent-header")
         .w_full()
         .pb(8.0)
+        .flex_wrap()
+        .gaps(4.0, 12.0)
         .items_center()
         .justify_between()
         .child(
@@ -574,12 +922,14 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             .child(
                 text("Start a new session or connect to a Pi Pocket server to jump right in.")
                     .font(k.ty.small)
-                    .color(t.muted),
+                    .color(t.muted)
+                    .flow(),
             )
             .child(
                 row()
                     .pt(6.0)
-                    .gap(10.0)
+                    .flex_wrap()
+                    .gaps(6.0, 10.0)
                     .items_center()
                     .child(render_inline_link(
                         "home-empty-connect",
@@ -629,7 +979,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .key("home-sub-links")
         .w_full()
         .pt(8.0)
-        .gap(6.0)
+        .flex_wrap()
+        .gaps(4.0, 6.0)
         .items_center()
         .child(render_inline_link(
             "home-open-session",
@@ -665,16 +1016,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .child(sub_links);
 
     // 4. Clean borderless π Neofetch Footer (no card box, directly on pane surface)
-    let user_handle = if s.app.user.name.trim().is_empty() {
-        "operator".to_string()
-    } else {
-        s.app
-            .user
-            .name
-            .trim()
-            .to_ascii_lowercase()
-            .replace(' ', "-")
-    };
+    let user_handle = format_user_handle(s);
+    let you_str = format_you_fact(s);
 
     let version_str = s
         .app
@@ -686,22 +1029,10 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .unwrap_or_else(|| "desktop".to_string());
 
     let host_str = clean_server_host(s);
-
-    let guard_str = if s.app.guard.enabled {
-        if let Some(mode) = s.app.guard.mode.as_deref().filter(|m| !m.is_empty()) {
-            format!("active ({mode})")
-        } else {
-            "active".to_string()
-        }
-    } else {
-        "off".to_string()
-    };
-
-    let sessions_summary = if working_sessions > 0 {
-        format!("{total_sessions} · {working_sessions} working")
-    } else {
-        format!("{total_sessions}")
-    };
+    let (guard_str, guard_color) = format_guard_fact(s, &t);
+    let sessions_summary = format_sessions_fact(s, &counts);
+    let theme_str = format_theme_fact(s, pal);
+    let layout_str = format_layout_fact(s);
 
     let default_model_str = s
         .app
@@ -714,7 +1045,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
 
     let pi_glyph = el()
         .key("home-neofetch-pi")
-        .w(68.0)
+        .w(64.0)
         .pt(2.0)
         .center()
         .child(
@@ -726,9 +1057,10 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
     let identity_header = row()
         .key("home-neofetch-identity")
         .w_full()
+        .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(12.0)
+        .gaps(4.0, 10.0)
         .child(
             row()
                 .gap(0.0)
@@ -754,9 +1086,12 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .child(
             row()
                 .key("home-neofetch-conn")
+                .role("button")
+                .min_w(24.0)
+                .min_h(24.0)
                 .gap(6.0)
                 .px(7.0)
-                .py(2.0)
+                .py(4.0)
                 .radius(t.r_row)
                 .items_center()
                 .hover_fill(t.card)
@@ -773,12 +1108,29 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 ),
         );
 
-    let col1 = col()
-        .key("home-nf-col1")
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(5.0)
+    let meta_grid = el()
+        .key("home-neofetch-grid")
+        .w_full()
+        .auto_fill_columns(216.0)
+        .gaps(5.0, 16.0)
+        .child(render_meta_kv("you", you_str, t.body, None, &t))
+        .child(render_meta_kv("guard", guard_str, guard_color, None, &t))
+        .child(render_meta_kv(
+            "sessions",
+            sessions_summary,
+            t.body,
+            None,
+            &t,
+        ))
+        .child(render_meta_kv(
+            "models",
+            s.app.models.len().to_string(),
+            t.body,
+            None,
+            &t,
+        ))
+        .child(render_meta_kv("theme", theme_str, t.body, None, &t))
+        .child(render_meta_kv("layout", layout_str, t.body, None, &t))
         .child(render_meta_kv(
             "server",
             host_str,
@@ -786,55 +1138,6 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             Some(conn_color),
             &t,
         ))
-        .child(render_meta_kv(
-            "models",
-            format!("{} models", s.app.models.len()),
-            t.body,
-            None,
-            &t,
-        ))
-        .child(render_meta_kv(
-            "sessions",
-            sessions_summary,
-            t.body,
-            None,
-            &t,
-        ));
-
-    let col2 = col()
-        .key("home-nf-col2")
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(5.0)
-        .child(render_meta_kv(
-            "look",
-            s.app.look.label().to_string(),
-            t.body,
-            None,
-            &t,
-        ))
-        .child(render_meta_kv(
-            "palette",
-            pal.name.to_string(),
-            t.body,
-            None,
-            &t,
-        ))
-        .child(render_meta_kv(
-            "guard",
-            guard_str,
-            if s.app.guard.enabled { t.ok } else { t.muted },
-            None,
-            &t,
-        ));
-
-    let col3 = col()
-        .key("home-nf-col3")
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(5.0)
         .child(render_meta_kv(
             "folder",
             default_folder.to_string(),
@@ -848,27 +1151,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             t.body,
             None,
             &t,
-        ))
-        .child(render_meta_kv(
-            "layout",
-            if s.app.sidebar_folded {
-                "sidebar folded".to_string()
-            } else {
-                "sidebar open".to_string()
-            },
-            t.muted,
-            None,
-            &t,
         ));
-
-    let meta_grid = row()
-        .key("home-neofetch-grid")
-        .w_full()
-        .gap(18.0)
-        .items_start()
-        .child(col1)
-        .child(col2)
-        .child(col3);
 
     let swatches = [
         ("red", pal.red),
@@ -878,7 +1161,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         ("blue", pal.blue),
         ("magenta", pal.magenta),
         ("brand", pal.brand),
-        ("accent", pal.accent),
+        ("fg", pal.fg),
     ];
 
     let mut swatch_strip = row()
@@ -950,7 +1233,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             row()
                 .key("home-neofetch-body")
                 .w_full()
-                .gap(26.0)
+                .flex_wrap()
+                .gaps(16.0, 22.0)
                 .items_start()
                 .child(pi_glyph)
                 .child(
@@ -958,6 +1242,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                         .key("home-neofetch-meta")
                         .grow(1.0)
                         .shrink()
+                        .flex_basis(250.0)
                         .min_w(0.0)
                         .gap(10.0)
                         .child(identity_header)
@@ -990,10 +1275,334 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .items_center()
-                .px(32.0)
+                .px(24.0)
                 .pt(14.0)
                 .pb(36.0)
                 .child(content)
                 .scroll_bar(k),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{DesktopTheme, GuardStatus, ModelSummary, SessionApprovalBrief};
+    use pp_state::{ConnectionStatus, ThemeLook, palette_by_id};
+    use rune::{Env, Runtime};
+
+    use super::{
+        can_start_session, format_guard_fact, format_layout_fact, format_sessions_fact,
+        format_theme_fact, format_you_fact, home_recent_sessions, home_session_counts,
+        needs_provider_sign_in,
+    };
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+    use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
+
+    fn home_state() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st
+    }
+
+    fn run_home(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn all_texts(rt: &Runtime<DesktopState>) -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text)
+            .collect()
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    #[test]
+    fn home_responsive_layout_at_900_and_1280_has_no_overflow() {
+        for (vp, label) in [
+            ((900.0, 700.0), "L-014 home 900x700"),
+            ((1280.0, 800.0), "L-014 home 1280x800"),
+            ((1920.0, 1080.0), "L-014 home 1920x1080"),
+        ] {
+            let rt = run_home(home_state(), vp);
+            assert_no_horizontal_overflow(&rt, "home-", label);
+
+            let strip = rect_of(&rt, "home-action-strip");
+            let appearance = rect_of(&rt, "home-act-appearance");
+            assert!(
+                appearance[0] + appearance[2] <= strip[0] + strip[2] + 1.0,
+                "{label}: Appearance button {appearance:?} clips past action strip {strip:?}"
+            );
+            assert!(
+                appearance[0] + appearance[2] <= vp.0 + 1.0,
+                "{label}: Appearance button {appearance:?} clips past viewport {vp:?}"
+            );
+
+            let fact_you = rect_of(&rt, "home-fact-you");
+            let fact_guard = rect_of(&rt, "home-fact-guard");
+            let fact_layout = rect_of(&rt, "home-fact-layout");
+            assert!(
+                fact_you[2] >= 200.0 && fact_layout[2] >= 200.0,
+                "{label}: facts cells too narrow (you={fact_you:?}, layout={fact_layout:?})"
+            );
+            if vp.0 <= 900.0 {
+                // At 900x700, Appearance wraps cleanly onto a second row below New session
+                // and the facts grid stacks into a readable single-column list.
+                let new_btn = rect_of(&rt, "home-act-new");
+                assert!(
+                    appearance[1] > new_btn[1] + 10.0,
+                    "900x700: expected Appearance {appearance:?} to wrap below New session {new_btn:?}"
+                );
+                assert!(
+                    fact_guard[1] > fact_you[1] + 5.0,
+                    "900x700: expected facts grid to stack (you={fact_you:?}, guard={fact_guard:?})"
+                );
+            } else {
+                // At 1280x800+, facts grid uses 2 columns side by side.
+                assert!(
+                    (fact_guard[1] - fact_you[1]).abs() <= 1.0 && fact_guard[0] > fact_you[0] + 100.0,
+                    "{label}: expected 2-column facts grid (you={fact_you:?}, guard={fact_guard:?})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn home_recent_list_ignores_sidebar_search() {
+        let mut st = home_state();
+        let baseline_ids: Vec<u64> = home_recent_sessions(&st).iter().map(|s| s.id).collect();
+        assert!(!baseline_ids.is_empty(), "demo home must have active sessions");
+
+        st.app.sidebar_search = "no-such-session-query-xyz".to_string();
+        let filtered_ids: Vec<u64> = home_recent_sessions(&st).iter().map(|s| s.id).collect();
+        assert_eq!(
+            baseline_ids, filtered_ids,
+            "L-029: Home RECENT list must stay independent of sidebar_search"
+        );
+
+        let rt = run_home(st, (1280.0, 800.0));
+        for id in &baseline_ids {
+            assert!(
+                has_key(&rt, &format!("home-jump-{id}")),
+                "L-029: expected home-jump-{id} row to stay visible during sidebar search"
+            );
+        }
+    }
+
+    #[test]
+    fn home_promotes_sign_in_provider_when_owner_has_no_models() {
+        let mut st = home_state();
+        st.app.user.role = "owner".to_string();
+        st.app.models.clear();
+        assert!(needs_provider_sign_in(&st));
+        assert!(can_start_session(&st));
+
+        let rt = run_home(st, (1280.0, 800.0));
+        assert!(
+            has_key(&rt, "home-act-sign-in-provider"),
+            "P-038: owner with 0 models must see Sign in to a provider"
+        );
+        let sign_in = rect_of(&rt, "home-act-sign-in-provider");
+        let new_btn = rect_of(&rt, "home-act-new");
+        assert!(
+            sign_in[0] < new_btn[0],
+            "P-038: Sign in to a provider {sign_in:?} must appear before New session {new_btn:?}"
+        );
+        let texts = all_texts(&rt);
+        assert!(
+            texts.iter().any(|t| t == "Sign in to a provider"),
+            "P-038: expected Sign in to a provider button text"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Launcher"),
+            "P-038: launcher label shortens to Launcher when sign-in button is shown"
+        );
+        assert_no_horizontal_overflow(&rt, "home-", "P-038 first-run 1280x800");
+
+        // Also check first-run wraps cleanly at 900x700.
+        let mut st_narrow = home_state();
+        st_narrow.app.user.role = "owner".to_string();
+        st_narrow.app.models.clear();
+        let rt_narrow = run_home(st_narrow, (900.0, 700.0));
+        assert_no_horizontal_overflow(&rt_narrow, "home-", "P-038 first-run 900x700");
+
+        // Owner with at least one model hides Sign in to a provider.
+        let mut st_models = home_state();
+        st_models.app.user.role = "owner".to_string();
+        st_models.app.models = vec![ModelSummary {
+            provider: "anthropic".into(),
+            id: "claude-sonnet-4".into(),
+            name: "Claude Sonnet 4".into(),
+            context_window: 200_000,
+            reasoning: true,
+            images: true,
+            levels: Vec::new(),
+            scoped: None,
+            sign_in: None,
+        }];
+        assert!(!needs_provider_sign_in(&st_models));
+        let rt_models = run_home(st_models, (1280.0, 800.0));
+        assert!(!has_key(&rt_models, "home-act-sign-in-provider"));
+        assert!(
+            all_texts(&rt_models)
+                .iter()
+                .any(|t| t == "Find a session or command")
+        );
+
+        // Viewer with 0 models sees neither Sign in to a provider nor New session.
+        let mut st_viewer = home_state();
+        st_viewer.app.user.role = "viewer".to_string();
+        st_viewer.app.models.clear();
+        assert!(!needs_provider_sign_in(&st_viewer));
+        assert!(!can_start_session(&st_viewer));
+        let rt_viewer = run_home(st_viewer, (1280.0, 800.0));
+        assert!(!has_key(&rt_viewer, "home-act-sign-in-provider"));
+        assert!(!has_key(&rt_viewer, "home-act-new"));
+    }
+
+    #[test]
+    fn home_facts_block_includes_web_parity_facts() {
+        let mut st = home_state();
+        st.app.user.name = "Alex Rivera".into();
+        st.app.user.role = "owner".into();
+        assert_eq!(format_you_fact(&st), "Alex Rivera (owner)");
+
+        let k = build_kit_cached_for_state(&st);
+        let t = k.ext::<PocketTokens>();
+
+        st.app.guard = GuardStatus {
+            available: false,
+            enabled: false,
+            ..GuardStatus::default()
+        };
+        assert_eq!(format_guard_fact(&st, &t).0, "off");
+
+        st.app.guard.enabled = true;
+        st.app.guard.available = false;
+        assert_eq!(format_guard_fact(&st, &t).0, "failed to load");
+
+        st.app.guard.available = true;
+        st.app.guard.mode = None;
+        assert_eq!(format_guard_fact(&st, &t).0, "Lancet Guard on");
+
+        // Sessions fact: waiting + working + loading
+        for sess in &mut st.app.sessions {
+            sess.busy = false;
+            sess.waiting = false;
+            sess.approval = None;
+            sess.limited = None;
+            sess.background = None;
+            sess.subagents = None;
+        }
+        st.app.sessions[0].busy = true;
+        st.app.sessions[1].approval = Some(SessionApprovalBrief {
+            id: "ap1".into(),
+            conversation_id: st.app.sessions[1].id,
+            tool: "bash".into(),
+            subject: "ls".into(),
+            reason: "check".into(),
+            requested_by: None,
+            form: None,
+            at: 1,
+            count: 1,
+        });
+        let counts = home_session_counts(&st);
+        let sess_summary = format_sessions_fact(&st, &counts);
+        assert!(
+            sess_summary.contains("1 working") && sess_summary.contains("1 waiting"),
+            "P-039: expected working and waiting counts in {sess_summary:?}"
+        );
+
+        let mut st_loading = home_state();
+        st_loading.app.sessions.clear();
+        st_loading.app.connection = ConnectionStatus::Connecting {
+            url: "http://127.0.0.1:8080".into(),
+        };
+        let loading_counts = home_session_counts(&st_loading);
+        assert_eq!(format_sessions_fact(&st_loading, &loading_counts), "Loading…");
+
+        // Theme fact
+        let default_pal = palette_by_id("pocket-dark").unwrap().1;
+        st.theme_id = "pocket-dark".into();
+        st.app.look = ThemeLook::Pocket;
+        assert_eq!(format_theme_fact(&st, default_pal), "Pocket");
+
+        let tokyo = palette_by_id("tokyo-night").unwrap().1;
+        assert_eq!(format_theme_fact(&st, tokyo), "Pocket · Tokyo Night");
+
+        st.theme_id = "desktop".into();
+        st.app.desktop_theme = Some(DesktopTheme {
+            name: "Rose Pine".into(),
+            ..DesktopTheme::default()
+        });
+        assert_eq!(
+            format_theme_fact(&st, default_pal),
+            "Pocket · Rose Pine (desktop)"
+        );
+
+        // Layout fact
+        st.app.sidebar_folded = false;
+        assert_eq!(format_layout_fact(&st), "tiled windows, sidebar open");
+        st.app.sidebar_folded = true;
+        assert_eq!(format_layout_fact(&st), "tiled windows, sidebar folded");
+
+        // Rendered facts keys exist
+        let rt = run_home(st, (1280.0, 800.0));
+        for key in [
+            "home-fact-you",
+            "home-fact-guard",
+            "home-fact-sessions",
+            "home-fact-models",
+            "home-fact-theme",
+            "home-fact-layout",
+            "home-fact-server",
+            "home-fact-folder",
+            "home-fact-model",
+        ] {
+            assert!(has_key(&rt, key), "P-039: expected fact row `{key}`");
+        }
+        let texts = all_texts(&rt);
+        assert!(texts.iter().any(|x| x == "Alex Rivera (owner)"));
+        assert!(texts.iter().any(|x| x == "Lancet Guard on"));
+    }
+
+    #[test]
+    fn home_has_zero_a11y_audit_issues() {
+        for (vp, needs_prov) in [
+            ((1280.0, 800.0), false),
+            ((900.0, 700.0), false),
+            ((1280.0, 800.0), true),
+            ((900.0, 700.0), true),
+        ] {
+            let mut st = home_state();
+            if needs_prov {
+                st.app.user.role = "owner".into();
+                st.app.models.clear();
+            }
+            let rt = run_home(st, vp);
+            let home_issues: Vec<_> = rt
+                .a11y_audit()
+                .into_iter()
+                .filter(|issue| {
+                    issue
+                        .key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("home-"))
+                })
+                .collect();
+            assert!(
+                home_issues.is_empty(),
+                "Home a11y audit at {vp:?} (needs_provider={needs_prov}) failed: {home_issues:#?}"
+            );
+        }
+    }
 }
