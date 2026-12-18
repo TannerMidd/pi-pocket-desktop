@@ -30,6 +30,9 @@ use self::versions::render_versions_tab;
 /// Parses `#rgb`, `#rrggbb`, or `#rrggbbaa` CSS hex color strings into a native `rune::Color`.
 pub fn parse_hex_color(raw: &str) -> Option<Color> {
     let trimmed = raw.trim().strip_prefix('#')?;
+    if !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     match trimmed.len() {
         3 => {
             let r = u8::from_str_radix(&trimmed[0..1], 16).ok()? * 17;
@@ -475,6 +478,27 @@ mod tests {
         ] {
             s.design.tab = tab;
             let _ = render_design_studio(&s, &k);
+        }
+    }
+
+    #[test]
+    fn t24_sec13_non_ascii_hex_returns_none() {
+        for bad in [
+            "#ä12345",
+            "#12345é",
+            "#é1",
+            "#12345éa",
+            "#aéééb",
+            "#ééé\u{0}a",
+            "#😀",
+            "#😀12",
+            "#1234😀",
+            "#+12345",
+        ] {
+            assert!(
+                parse_hex_color(bad).is_none(),
+                "expected None for non-ASCII or invalid hex {bad:?}"
+            );
         }
     }
 }
