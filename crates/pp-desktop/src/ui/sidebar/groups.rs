@@ -40,6 +40,8 @@ struct SeenBefore {
     id: ConversationId,
     prev_seen: Option<u64>,
     written_seen: u64,
+    /// The session had a Mark unread mark, which this cleared (X-84).
+    was_marked: bool,
 }
 
 thread_local! {
@@ -66,13 +68,18 @@ pub(crate) fn undo_mark_all_read(st: &mut DesktopState) -> usize {
     for entry in entries {
         let current = st.app.seen_at.get(&entry.id).copied().unwrap_or(0);
         if current == entry.written_seen {
-            match entry.prev_seen {
-                Some(prev) => {
-                    st.app.seen_at.insert(entry.id, prev);
+            if entry.written_seen != entry.prev_seen.unwrap_or(0) {
+                match entry.prev_seen {
+                    Some(prev) => {
+                        st.app.seen_at.insert(entry.id, prev);
+                    }
+                    None => {
+                        st.app.seen_at.remove(&entry.id);
+                    }
                 }
-                None => {
-                    st.app.seen_at.remove(&entry.id);
-                }
+            }
+            if entry.was_marked {
+                st.app.seen_clock.set_unread(entry.id, true);
             }
             restored += 1;
         }
@@ -94,12 +101,14 @@ fn mark_group_all_read(st: &mut DesktopState, ids: &[ConversationId]) {
     for &id in ids {
         let prev_seen = st.app.seen_at.get(&id).copied();
         st.maybe_mark_seen(id);
+        let was_marked = st.app.seen_clock.set_unread(id, false);
         let written_seen = st.app.seen_at.get(&id).copied().unwrap_or(0);
-        if written_seen > prev_seen.unwrap_or(0) {
+        if written_seen > prev_seen.unwrap_or(0) || was_marked {
             snapshots.push(SeenBefore {
                 id,
                 prev_seen,
                 written_seen,
+                was_marked,
             });
             marked += 1;
         }
@@ -165,6 +174,25 @@ fn sort_bucket_desc(list: &mut [&SessionListItem]) {
     });
 }
 
+/// The Priority bucket that holds session `id`, if any.
+fn slot_in_buckets(
+    id: ConversationId,
+    needs_you: &[&SessionListItem],
+    ready_to_read: &[&SessionListItem],
+    working: &[&SessionListItem],
+    quiet: &[&SessionListItem],
+) -> Option<Slot> {
+    [
+        (Slot::Needs, needs_you),
+        (Slot::Ready, ready_to_read),
+        (Slot::Working, working),
+        (Slot::Quiet, quiet),
+    ]
+    .into_iter()
+    .find(|(_, list)| list.iter().any(|x| x.id == id))
+    .map(|(slot, _)| slot)
+}
+
 /// Applies web `priorityGroups` slot-holding (`web/sessions.js:553-565`) to the four tag-filtered
 /// Priority buckets so opening a session does not move it out of its slot until another opens.
 fn apply_priority_hold<'a>(
@@ -192,7 +220,13 @@ fn apply_priority_hold<'a>(
 
         if hold.id != open_id {
             hold.id = open_id;
-            hold.slot = open_id.and_then(|id| hold.slots_shown.get(&id).copied());
+            // X-85: a session open before the list drew it (at launch, or opened from another
+            // tab) keeps the slot it has now.
+            hold.slot = open_id.and_then(|id| {
+                hold.slots_shown.get(&id).copied().or_else(|| {
+                    slot_in_buckets(id, needs_you, ready_to_read, working, quiet)
+                })
+            });
             hold.asked = false;
         }
 
@@ -212,17 +246,7 @@ fn apply_priority_hold<'a>(
         }
 
         if let (Some(oid), Some(held_slot)) = (hold.id, hold.slot) {
-            let cur_slot = if needs_you.iter().any(|x| x.id == oid) {
-                Some(Slot::Needs)
-            } else if ready_to_read.iter().any(|x| x.id == oid) {
-                Some(Slot::Ready)
-            } else if working.iter().any(|x| x.id == oid) {
-                Some(Slot::Working)
-            } else if quiet.iter().any(|x| x.id == oid) {
-                Some(Slot::Quiet)
-            } else {
-                None
-            };
+            let cur_slot = slot_in_buckets(oid, needs_you, ready_to_read, working, quiet);
 
             if let Some(cur) = cur_slot
                 && cur != held_slot
@@ -415,8 +439,9 @@ pub(super) fn render_grouped_sessions_list(
                 let has_active_above =
                     !needs_you.is_empty() || !ready_to_read.is_empty() || !working.is_empty();
 
+                // SC-07: each badge counts the rows its group shows (web `total: rows.length`):
+                // folded linked children are not rows, and the open row counts once.
                 if !needs_you.is_empty() {
-                    let needs_count = needs_you.len();
                     let needs_rows = fold_linked_children(
                         needs_you,
                         &family,
@@ -428,7 +453,7 @@ pub(super) fn render_grouped_sessions_list(
                     list_inner = list_inner.child(render_section_header(
                         "sec-needs-you".to_string(),
                         "Needs you",
-                        needs_count,
+                        needs_rows.len(),
                         t.warn,
                         Some(t.warn),
                         t,
@@ -442,7 +467,6 @@ pub(super) fn render_grouped_sessions_list(
                     }
                 }
                 if !ready_to_read.is_empty() {
-                    let ready_count = ready_to_read.len();
                     let unread_ids: Vec<ConversationId> = ready_to_read
                         .iter()
                         .filter(|sess| priority.unread(sess))
@@ -457,7 +481,7 @@ pub(super) fn render_grouped_sessions_list(
                         filtering_tags,
                     );
                     list_inner = list_inner.child(render_ready_section_header(
-                        ready_count,
+                        ready_rows.len(),
                         unread_ids,
                         t,
                         k,
@@ -479,7 +503,6 @@ pub(super) fn render_grouped_sessions_list(
                     }
                 }
                 if !working.is_empty() {
-                    let working_count = working.len();
                     let working_rows = fold_linked_children(
                         working,
                         &family,
@@ -491,7 +514,7 @@ pub(super) fn render_grouped_sessions_list(
                     list_inner = list_inner.child(render_section_header(
                         "sec-working".to_string(),
                         "Working",
-                        working_count,
+                        working_rows.len(),
                         t.brand,
                         Some(t.brand),
                         t,
@@ -505,9 +528,10 @@ pub(super) fn render_grouped_sessions_list(
                     }
                 }
                 if !quiet.is_empty() {
-                    let quiet_count = quiet.len();
                     let quiet_open =
                         s.quiet_expanded || searching || filtering_tags || !has_active_above;
+                    // L-019: the open session stays in sight while Quiet is folded, under the
+                    // Quiet header, so it never reads as a row of the group above (SC-07).
                     let active_in_folded_quiet = if !quiet_open {
                         s.app
                             .active_session
@@ -523,23 +547,7 @@ pub(super) fn render_grouped_sessions_list(
                         searching,
                         filtering_tags,
                     );
-                    if let Some(active_sess) = active_in_folded_quiet {
-                        list_inner = list_inner.child(render_session_row_with_priority(
-                            s,
-                            active_sess,
-                            &priority,
-                            &family,
-                            &by_id,
-                            ref_now_ms,
-                            "quiet",
-                            false,
-                            false,
-                            true,
-                            false,
-                            t,
-                            k,
-                        ));
-                    }
+                    let quiet_count = quiet_rows.len();
                     let quiet_chevron = if quiet_open {
                         &icons::CHEVRON_DOWN
                     } else {
@@ -582,6 +590,23 @@ pub(super) fn render_grouped_sessions_list(
                                     ),
                             ),
                     );
+                    if let Some(active_sess) = active_in_folded_quiet {
+                        list_inner = list_inner.child(render_session_row_with_priority(
+                            s,
+                            active_sess,
+                            &priority,
+                            &family,
+                            &by_id,
+                            ref_now_ms,
+                            "quiet",
+                            false,
+                            false,
+                            true,
+                            false,
+                            t,
+                            k,
+                        ));
+                    }
                     if quiet_open {
                         let shown = quiet_rows.len().min(s.sidebar_limit);
                         for sess in quiet_rows.iter().take(shown) {
@@ -723,10 +748,10 @@ pub(super) fn render_grouped_sessions_list(
                         groups.push((sess.cwd.clone(), base, vec![sess]));
                     }
                 }
+                // SD-03: a folder's badge counts its rows, not its folded linked children.
                 let folded_groups: Vec<(String, String, usize, Vec<&SessionListItem>)> = groups
                     .into_iter()
                     .map(|(cwd, base, items)| {
-                        let group_count = items.len();
                         let rows = fold_linked_children(
                             items,
                             &family,
@@ -735,7 +760,7 @@ pub(super) fn render_grouped_sessions_list(
                             searching,
                             filtering_tags,
                         );
-                        (cwd, base, group_count, rows)
+                        (cwd, base, rows.len(), rows)
                     })
                     .collect();
                 let total_rows: usize = folded_groups.iter().map(|(_, _, _, rows)| rows.len()).sum();
@@ -1349,5 +1374,195 @@ mod tests {
         rt.click("sess-main-archived-109");
         rt.frame(4.5);
         let _ = rect_of(&rt, "sess-active-bar-archived-109");
+    }
+
+    /// The number in the badge of the section header `key`.
+    fn t41_badge(rt: &Runtime<DesktopState>, key: &str) -> usize {
+        let els = rt.elements();
+        let head = els
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("header `{key}` must be drawn"));
+        let inside = format!("{}/", head.path);
+        els.iter()
+            .filter(|e| !e.exiting && e.path.starts_with(&inside))
+            .find_map(|e| e.text.as_deref()?.parse().ok())
+            .unwrap_or_else(|| panic!("header `{key}` must show a count"))
+    }
+
+    /// The top-level session rows drawn between the header `key` and the next section header.
+    fn t41_rows_under(rt: &Runtime<DesktopState>, key: &str) -> Vec<String> {
+        let els = rt.elements();
+        let is_head = |k: &str| k.starts_with("sec-") && !k.contains("mark-all-read");
+        let in_list = |e: &&rune::ElementInfo| !e.exiting && e.path.contains("sidebar-grouped-list");
+        let mut heads: Vec<f32> = els
+            .iter()
+            .filter(in_list)
+            .filter(|e| e.key.as_deref().is_some_and(is_head))
+            .map(|e| e.rect[1])
+            .collect();
+        heads.sort_by(f32::total_cmp);
+        let top = rect_of(rt, key)[1];
+        let bottom = heads.into_iter().find(|y| *y > top + 0.5).unwrap_or(f32::MAX);
+        els.iter()
+            .filter(in_list)
+            .filter_map(|e| {
+                let k = e.key.as_deref()?;
+                (k.starts_with("sess-row-") && !k.contains("-kid-")).then_some((k, e.rect[1]))
+            })
+            .filter(|(_, y)| *y > top && *y < bottom)
+            .map(|(k, _)| k.to_string())
+            .collect()
+    }
+
+    fn t41_assert_badge_matches_rows(rt: &Runtime<DesktopState>, key: &str, label: &str) {
+        let rows = t41_rows_under(rt, key);
+        assert_eq!(
+            t41_badge(rt, key),
+            rows.len(),
+            "{label}: `{key}` badge must count the rows it shows: {rows:?}"
+        );
+    }
+
+    /// SC-07: each Priority badge counts the rows its group shows. A linked child folded under
+    /// its lead is no row, and the open read session in folded Quiet shows under the Quiet
+    /// header (not as a row of the group above). The session opened from Ready to read stays
+    /// there, counted once, while a new unread session joins it.
+    #[test]
+    fn t41_sc07_priority_badges_count_the_rows_each_group_shows() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.quiet_expanded = false;
+        let s105 = st.app.sessions.iter_mut().find(|s| s.id == 105).expect("105");
+        s105.linked_from = Some(LinkRef { id: 104 });
+        st.app.active_session = Some(106);
+
+        let mut rt = run(st, (1280.0, 800.0));
+        assert!(!has_key(&rt, "sess-row-ready-105"), "105 folds under 104");
+        for key in ["sec-needs-you", "sec-ready", "sec-working"] {
+            t41_assert_badge_matches_rows(&rt, key, "open read session in folded Quiet");
+        }
+        let quiet_head = rect_of(&rt, "sec-quiet-toggle");
+        let active = rect_of(&rt, "sess-row-quiet-106");
+        assert!(
+            active[1] > quiet_head[1],
+            "the open Quiet row {active:?} must sit under the Quiet header {quiet_head:?}"
+        );
+        assert_eq!(t41_badge(&rt, "sec-quiet-toggle"), 2, "Quiet holds 106 and 107");
+        assert_no_horizontal_overflow(&rt, "sidebar-panel", "t41-sc07-folded-quiet");
+
+        // Open 104 from Ready to read: read now, it stays there; then 107 has a new run.
+        rt.click("sess-main-ready-104");
+        rt.frame(2.5);
+        assert_eq!(rt.state.app.active_session, Some(104));
+        let s107 = rt.state.app.sessions.iter_mut().find(|s| s.id == 107).expect("107");
+        let ended = s107.ended_at.expect("107 ended") + 60_000_000;
+        s107.ended_at = Some(ended);
+        s107.updated_at = ended;
+        rt.state.app.sessions_rev = rt.state.app.sessions_rev.wrapping_add(1);
+        rt.invalidate();
+        rt.frame(3.0);
+        let ready = t41_rows_under(&rt, "sec-ready");
+        assert_eq!(ready.len(), 2, "held 104 and new 107: {ready:?}");
+        for key in ["sec-needs-you", "sec-ready", "sec-working"] {
+            t41_assert_badge_matches_rows(&rt, key, "open session held in Ready to read");
+        }
+
+        rt.click("sec-quiet-toggle");
+        rt.frame(3.5);
+        t41_assert_badge_matches_rows(&rt, "sec-quiet-toggle", "Quiet open");
+    }
+
+    /// SD-03: a folder's badge counts its rows, not the linked child folded under its lead.
+    #[test]
+    fn t41_sd03_folders_badge_excludes_a_folded_linked_child() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_tab = SidebarTab::Folders;
+        let cwd_106 = st.app.session_by_id(106).expect("106").cwd.clone();
+        let s107 = st.app.sessions.iter_mut().find(|s| s.id == 107).expect("107");
+        s107.cwd = cwd_106;
+        s107.linked_from = Some(LinkRef { id: 106 });
+
+        let rt = run(st, (1280.0, 800.0));
+        let _ = rect_of(&rt, "sess-row-folder-106");
+        assert!(!has_key(&rt, "sess-row-folder-107"), "107 folds under 106");
+        let heads: Vec<String> = rt
+            .elements()
+            .iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key.clone())
+            .filter(|k| k.starts_with("sec-folder-"))
+            .collect();
+        assert!(!heads.is_empty(), "Folders draws its groups");
+        for key in &heads {
+            t41_assert_badge_matches_rows(&rt, key, "Folders");
+        }
+        assert_no_horizontal_overflow(&rt, "sidebar-panel", "t41-sd03-folders");
+    }
+
+    /// X-85: a session open before the list drew it (at launch) keeps its slot when it is read,
+    /// until another session opens.
+    #[test]
+    fn t41_x85_session_open_at_launch_keeps_its_slot_until_another_opens() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.quiet_expanded = true;
+        st.app.active_session = Some(104);
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let _ = rect_of(&rt, "sess-row-ready-104");
+        rt.state.maybe_mark_seen(104);
+        assert!(!Priority::new(&rt.state.app).unread(rt.state.app.session_by_id(104).unwrap()));
+        rt.invalidate();
+        rt.frame(2.5);
+        let _ = rect_of(&rt, "sess-row-ready-104");
+        assert!(!has_key(&rt, "sess-row-quiet-104"), "read, yet held in Ready to read");
+        t41_assert_badge_matches_rows(&rt, "sec-ready", "held at launch");
+
+        rt.click("sess-main-ready-105");
+        rt.frame(3.0);
+        let _ = rect_of(&rt, "sess-row-quiet-104");
+        assert!(!has_key(&rt, "sess-row-ready-104"), "another opened: 104 settles in Quiet");
+    }
+
+    /// X-85: an approval answered from this window takes its session out of Needs you before
+    /// the list hears, unless more calls wait behind it (web `answeredNow`).
+    #[test]
+    fn t41_x85_answered_approval_leaves_needs_you_unless_more_wait() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        let ask = |id: u64, count: u32| SessionListItem {
+            id,
+            updated_at: 1_000 + id,
+            waiting: true,
+            approval: Some(SessionApprovalBrief {
+                id: format!("ask-{id}"),
+                conversation_id: id,
+                tool: "bash".into(),
+                subject: "ls".into(),
+                reason: String::new(),
+                requested_by: None,
+                form: None,
+                at: 1_000,
+                count,
+            }),
+            ..SessionListItem::default()
+        };
+        st.app.sessions = vec![ask(1, 1), ask(2, 2)];
+        assert_eq!(st.app.needs_you_count(), 2);
+
+        for id in [1, 2] {
+            st.dispatch(pp_state::AppAction::RespondApproval {
+                approval_id: format!("ask-{id}"),
+                allow: true,
+            });
+        }
+        let buckets = pp_state::group_sessions_priority(&st.app);
+        let needs: Vec<u64> = buckets.needs_you.iter().map(|s| s.id).collect();
+        assert_eq!(needs, vec![2], "one more call waits in 2; 1 is answered");
+        assert!(st.app.session_by_id(2).unwrap().approval.is_none(), "no stale buttons");
     }
 }
