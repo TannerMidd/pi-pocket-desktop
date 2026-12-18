@@ -1,14 +1,16 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use pp_protocol::{
-    ConversationId, NoticeEvent, PocketClient, ServerEvent, access_mode_label,
+    ConversationId, NoticeEvent, PocketClient, ServerEvent, UpdatesStatus, access_mode_label,
+    compat,
     discovery::{
-        default_data_dir, discover_local_server, ensure_server_installed, locate_node_runtime,
-        read_launcher_access_mode, spawn_server_from_source_with_access,
+        ServerInstallSource, default_data_dir, discover_local_server, ensure_server_installed,
+        locate_node_runtime, read_launcher_access_mode, read_server_package_version,
+        spawn_server_from_source_with_access,
     },
     is_valid_access_mode,
 };
@@ -133,9 +135,18 @@ pub fn spawn_backend_worker(
                     ui.wake();
                 })
             };
+            // `true` while the connected server is one this app installed (bundled or managed):
+            // its own updater must not move it outside the supported version range (X-01).
+            let server_app_owned = Arc::new(AtomicBool::new(false));
             let emit_server: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
                 let emit = emit.clone();
+                let owned = server_app_owned.clone();
                 Arc::new(move |ev: ServerEvent| {
+                    let ev = if owned.load(Ordering::Relaxed) {
+                        guard_app_owned_update_event(ev)
+                    } else {
+                        ev
+                    };
                     emit(BackendEvent::Server(ev));
                 })
             };
@@ -147,13 +158,14 @@ pub fn spawn_backend_worker(
                 Arc::new(Mutex::new(HashMap::new()));
             let mut active_client: Option<PocketClient> = None;
             let mut sse_shutdown: Option<watch::Sender<bool>> = None;
-            type BootstrapResult = Option<(tokio::process::Child, String, String)>;
+            type BootstrapResult = Option<SpawnedServer>;
             enum AccessSwitchOutcome {
                 Switched {
                     child: tokio::process::Child,
                     url: String,
                     token: String,
                     mode: String,
+                    app_owned: bool,
                 },
                 Failed {
                     mode: String,
@@ -338,8 +350,9 @@ pub fn spawn_backend_worker(
                 tokio::select! {
                     Some(bootstrap_result) = bootstrap_rx.recv() => {
                         bootstrap_task = None;
-                        if let Some((child, url, token)) = bootstrap_result {
+                        if let Some(SpawnedServer { child, url, token, app_owned }) = bootstrap_result {
                             spawned_child = Some(child);
+                            server_app_owned.store(app_owned, Ordering::Relaxed);
                             start_connection(
                                 url,
                                 token,
@@ -360,8 +373,10 @@ pub fn spawn_backend_worker(
                                 url,
                                 token,
                                 mode,
+                                app_owned,
                             } => {
                                 spawned_child = Some(child);
+                                server_app_owned.store(app_owned, Ordering::Relaxed);
                                 current_access_mode = mode.clone();
                                 start_connection(
                                     url.clone(),
@@ -431,6 +446,7 @@ pub fn spawn_backend_worker(
                                 cancel_bootstrap(&mut access_switch_task);
                                 stop_browser_frames(&mut browser_frames_task);
                                 stop_agy_polling(&mut agy_poll_task);
+                                server_app_owned.store(false, Ordering::Relaxed);
                                 start_connection(
                                     url,
                                     token,
@@ -457,6 +473,7 @@ pub fn spawn_backend_worker(
                                         });
                                     }
                                     cancel_bootstrap(&mut bootstrap_task);
+                                    server_app_owned.store(false, Ordering::Relaxed);
                                     start_connection(
                                         url,
                                         token,
@@ -535,12 +552,13 @@ pub fn spawn_backend_worker(
                                         )
                                         .await
                                         {
-                                            Some((child, url, token)) => {
+                                            Some(SpawnedServer { child, url, token, app_owned }) => {
                                                 let _ = tx.send(AccessSwitchOutcome::Switched {
                                                     child,
                                                     url,
                                                     token,
                                                     mode,
+                                                    app_owned,
                                                 });
                                             }
                                             None => {
@@ -587,12 +605,13 @@ pub fn spawn_backend_worker(
                                         )
                                         .await
                                         {
-                                            Some((child, url, token)) => {
+                                            Some(SpawnedServer { child, url, token, app_owned }) => {
                                                 let _ = tx.send(AccessSwitchOutcome::Switched {
                                                     child,
                                                     url,
                                                     token,
                                                     mode,
+                                                    app_owned,
                                                 });
                                             }
                                             None => {
@@ -698,7 +717,17 @@ pub fn spawn_backend_worker(
                                     switch_seq += 1;
                                 }
                                 let seq = switch_seq;
+                                let guard_update = server_app_owned.load(Ordering::Relaxed)
+                                    && matches!(other, BackendCommand::ApplyUpdates { .. });
                                 tokio::spawn(async move {
+                                    if guard_update
+                                        && let Some(reason) =
+                                            blocked_app_owned_update(&client, &emit_srv).await
+                                    {
+                                        warn!("{reason}");
+                                        emit_srv(ServerEvent::ActionError(reason));
+                                        return;
+                                    }
                                     execute_command(
                                         client, conn_id, tab, seq, sub_seq, bg_map, other,
                                         &emit_ev, &emit_srv,
@@ -754,13 +783,91 @@ async fn probe_local_server(
     }
 }
 
+/// A server process that this window started and now waits on.
+struct SpawnedServer {
+    child: tokio::process::Child,
+    url: String,
+    token: String,
+    /// The app installed this server (bundled or managed), so the app keeps it in the supported
+    /// version range. A global install or a dev checkout belongs to the user.
+    app_owned: bool,
+}
+
+fn is_app_owned_source(source: &ServerInstallSource) -> bool {
+    matches!(
+        source,
+        ServerInstallSource::Bundled(_) | ServerInstallSource::Managed(_)
+    )
+}
+
+/// The version a server update would install (`latest.version` of the updates status).
+fn update_target_version(status: &UpdatesStatus) -> Option<String> {
+    status
+        .latest
+        .as_ref()?
+        .get("version")?
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
+/// Why an update of an app-owned server must not run: its target is outside the supported range.
+fn app_owned_update_block_reason(status: &UpdatesStatus) -> Option<String> {
+    let target = update_target_version(status)?;
+    if compat::is_server_version_supported(&target) {
+        return None;
+    }
+    Some(format!(
+        "Pi Pocket {target} is outside the server versions this app supports ({}). \
+         Update Pi Pocket Desktop to move to it.",
+        compat::supported_label()
+    ))
+}
+
+/// Adds the block reason to the blockers of an updates status, so the Updates screen shows it and
+/// disables "Update & Restart". Other events pass unchanged.
+fn guard_app_owned_update_event(ev: ServerEvent) -> ServerEvent {
+    match ev {
+        ServerEvent::UpdatesStatusLoaded(mut status) => {
+            if let Some(reason) = app_owned_update_block_reason(&status)
+                && !status.blockers.contains(&reason)
+            {
+                status.blockers.push(reason);
+            }
+            ServerEvent::UpdatesStatusLoaded(status)
+        }
+        other => other,
+    }
+}
+
+/// Reads the updates status before an app-owned server applies an update. Returns the reason to
+/// refuse, or `None` when the update can run.
+async fn blocked_app_owned_update(
+    client: &PocketClient,
+    emit_srv: &Arc<dyn Fn(ServerEvent) + Send + Sync>,
+) -> Option<String> {
+    match client.get_updates_status().await {
+        Ok(status) => {
+            let reason = app_owned_update_block_reason(&status);
+            if reason.is_some() {
+                emit_srv(ServerEvent::UpdatesStatusLoaded(status));
+            }
+            reason
+        }
+        Err(e) => Some(format!(
+            "Could not check the server update before applying it: {e}"
+        )),
+    }
+}
+
 async fn try_spawn_and_wait(
     repo_dir: &Path,
     data_dir: Option<&Path>,
     access_mode: Option<&str>,
     ui: &AppHandle<DesktopState>,
     emit: &Arc<dyn Fn(ServerEvent) + Send + Sync>,
-) -> Option<(tokio::process::Child, String, String)> {
+) -> Option<SpawnedServer> {
     let set_discovering = || {
         ui.update(|st, _| {
             st.app.connection = ConnectionStatus::Discovering;
@@ -795,12 +902,26 @@ async fn try_spawn_and_wait(
     let node_label = locate_node_runtime()
         .map(|n| n.label())
         .unwrap_or("system");
+    let server_version = read_server_package_version(&source);
+    let version_label = server_version.as_deref().unwrap_or("unknown version");
+    let app_owned = is_app_owned_source(&source);
+    let compat_state = compat::check_server_version(server_version.as_deref());
+    if let Some(warning) = compat_state.warning() {
+        warn!(
+            source = source.label(),
+            version = version_label,
+            supported = compat::SUPPORTED_SERVER_RANGE,
+            "{warning}"
+        );
+    }
     let mode_label = access_mode
         .filter(|m| is_valid_access_mode(m))
         .map(access_mode_label)
         .unwrap_or("Local");
     info!(
         source = source.label(),
+        version = version_label,
+        tested = compat::TESTED_SERVER_VERSION,
         node = node_label,
         access = access_mode.unwrap_or("local"),
         entry = %source.entry_path().display(),
@@ -810,7 +931,7 @@ async fn try_spawn_and_wait(
     emit_notice(
         "info",
         format!(
-            "Starting Pi Pocket server ({}, {mode_label})…",
+            "Starting Pi Pocket server {version_label} ({}, {mode_label})…",
             source.label()
         ),
     );
@@ -849,7 +970,12 @@ async fn try_spawn_and_wait(
                     source.label()
                 ),
             );
-            return Some((child, url, token));
+            return Some(SpawnedServer {
+                child,
+                url,
+                token,
+                app_owned,
+            });
         }
 
         if let Ok(Some(status)) = child.try_wait() {
@@ -872,4 +998,79 @@ async fn try_spawn_and_wait(
     emit_notice("error", msg.clone());
     emit(ServerEvent::Disconnected { reason: msg });
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status_with_latest(version: Option<&str>) -> UpdatesStatus {
+        UpdatesStatus {
+            version: compat::TESTED_SERVER_VERSION.into(),
+            available: version.is_some(),
+            latest: version.map(|v| serde_json::json!({ "tag": format!("v{v}"), "version": v })),
+            ..UpdatesStatus::default()
+        }
+    }
+
+    #[test]
+    fn only_bundled_and_managed_servers_are_app_owned() {
+        let p = PathBuf::from("/x/bin/pi-pocket.js");
+        assert!(is_app_owned_source(&ServerInstallSource::Bundled(
+            p.clone()
+        )));
+        assert!(is_app_owned_source(&ServerInstallSource::Managed(
+            p.clone()
+        )));
+        assert!(!is_app_owned_source(&ServerInstallSource::GlobalBin(
+            p.clone()
+        )));
+        assert!(!is_app_owned_source(&ServerInstallSource::DevCheckout(p)));
+    }
+
+    #[test]
+    fn update_outside_the_supported_range_is_blocked() {
+        let reason = app_owned_update_block_reason(&status_with_latest(Some("99.0.0"))).unwrap();
+        assert!(reason.contains("99.0.0"), "{reason}");
+        assert!(reason.contains(&compat::supported_label()), "{reason}");
+
+        assert_eq!(
+            app_owned_update_block_reason(&status_with_latest(Some(compat::TESTED_SERVER_VERSION))),
+            None
+        );
+        assert_eq!(
+            app_owned_update_block_reason(&status_with_latest(None)),
+            None
+        );
+        let mut odd = status_with_latest(None);
+        odd.latest = Some(serde_json::json!({ "tag": "v1" }));
+        assert_eq!(app_owned_update_block_reason(&odd), None);
+    }
+
+    #[test]
+    fn guard_adds_one_blocker_to_an_out_of_range_status() {
+        let ev = ServerEvent::UpdatesStatusLoaded(status_with_latest(Some("99.0.0")));
+        let ServerEvent::UpdatesStatusLoaded(guarded) = guard_app_owned_update_event(ev) else {
+            panic!("the event kind must not change");
+        };
+        assert_eq!(guarded.blockers.len(), 1);
+        let again = guard_app_owned_update_event(ServerEvent::UpdatesStatusLoaded(guarded));
+        let ServerEvent::UpdatesStatusLoaded(again) = again else {
+            unreachable!()
+        };
+        assert_eq!(again.blockers.len(), 1, "the blocker must not repeat");
+
+        let ok = guard_app_owned_update_event(ServerEvent::UpdatesStatusLoaded(
+            status_with_latest(Some(compat::TESTED_SERVER_VERSION)),
+        ));
+        let ServerEvent::UpdatesStatusLoaded(ok) = ok else {
+            unreachable!()
+        };
+        assert!(ok.blockers.is_empty());
+
+        assert!(matches!(
+            guard_app_owned_update_event(ServerEvent::Closing),
+            ServerEvent::Closing
+        ));
+    }
 }
