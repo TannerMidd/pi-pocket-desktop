@@ -227,7 +227,11 @@ pub(super) fn render_inspector_header(
         .hit()
         .help("Close inspector")
         .on_press(|st: &mut DesktopState| {
-            st.app.inspector = InspectorTab::None;
+            // The common close path ends what the tab subscribed to (PiP, subagents, peeks, browser).
+            let open = st.app.inspector;
+            if open != InspectorTab::None {
+                st.open_inspector(open);
+            }
         })
         .child(icons::svg(&icons::CLOSE, 13.0, t.muted));
 

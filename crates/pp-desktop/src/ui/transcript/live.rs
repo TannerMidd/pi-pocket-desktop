@@ -746,22 +746,23 @@ pub(crate) fn turn_exit_dot_active(s: &DesktopState, room: &RoomState) -> bool {
 impl DesktopState {
     /// Advances live-line countdown / elapsed redraw wakes and turn-exit hand-off expiry on
     /// frame clock `now`. Schedules a 1-second wake ONLY while a countdown/elapsed timer shows.
-    ///
-    /// Wiring hook for `D:main.rs::poll` (outside B2-19b owned files).
-    #[allow(dead_code)]
+    /// Called from `poll`.
     pub(crate) fn tick_live_line(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.now_secs = now;
         let mut changed = false;
 
-        let Some(room) = self.app.active_room().cloned() else {
+        // Runs on every poll: read the active room in place, never clone it.
+        let Some((conv_id, needs_tick)) = self.app.active_room().map(|room| {
+            let now_ms = live_now_ms(self, room);
+            (room.header.id, live_needs_second_tick(room, now_ms))
+        }) else {
             tx.cancel_wake(LIVE_COUNTDOWN_WAKE_KEY);
             tx.cancel_wake(LIVE_TURN_EXIT_WAKE_KEY);
             self.live_last_tick_sec = None;
             return false;
         };
 
-        let now_ms = live_now_ms(self, &room);
-        if live_needs_second_tick(&room, now_ms) && now.is_finite() {
+        if needs_tick && now.is_finite() {
             let sec = now.floor() as i64;
             tx.wake_at_key(LIVE_COUNTDOWN_WAKE_KEY, now.floor() + 1.0);
             if self.live_last_tick_sec != Some(sec) {
@@ -776,7 +777,7 @@ impl DesktopState {
         // Advance turn-exit hand-off dot expiry (450 ms window).
         let exit_due = {
             let mut map = self.live_turn_exit.borrow_mut();
-            if let Some(slot) = map.get_mut(&room.header.id)
+            if let Some(slot) = map.get_mut(&conv_id)
                 && let Some((_, started_at)) = slot.1
             {
                 let due = started_at + TURN_EXIT_HANDOFF_SECS;

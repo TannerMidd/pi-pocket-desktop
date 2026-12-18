@@ -31,6 +31,7 @@ pub(super) async fn handle(
             emit(BackendEvent::SwitchedToNewSession(new_id));
             emit_srv(ServerEvent::Notice(pp_protocol::types::NoticeEvent {
                 level: "info".into(),
+                link: None,
                 message: "Opened the new session. The original is unchanged.".into(),
             }));
         }

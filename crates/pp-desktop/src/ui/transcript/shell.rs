@@ -1,6 +1,4 @@
-use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::rc::Rc;
 
 use pp_protocol::types::{ClientEntry, ConversationId};
 use pp_state::RoomState;
@@ -27,38 +25,8 @@ pub(crate) const SHELL_SHOWN_LINES: usize = 12;
 const LONG_COMMAND_LINES: usize = 3;
 const LONG_COMMAND_CHARS: usize = 240;
 
-thread_local! {
-    /// Render-side mirror of expanded shell entry ids for the legacy 9-arg
-    /// [`render_shell_entry`] called from unowned `ui/transcript/entry.rs`.
-    /// Once `entry.rs` switches to [`render_shell_or_command_entry`], this mirror can go.
-    static LEGACY_SHELL_OPEN: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
-    static LEGACY_SHELL_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
-}
-
-fn legacy_shell_is_open(id: u64) -> bool {
-    LEGACY_SHELL_GEN.with(rune::memo::track_generation);
-    LEGACY_SHELL_OPEN.with(|slot| slot.borrow().contains(&id))
-}
-
-fn set_legacy_shell_open(id: u64, open: bool) {
-    let changed = LEGACY_SHELL_OPEN.with(|slot| {
-        let mut set = slot.borrow_mut();
-        if open {
-            set.insert(id)
-        } else {
-            set.remove(&id)
-        }
-    });
-    if changed {
-        LEGACY_SHELL_GEN.with(|g| g.set(g.get().wrapping_add(1)));
-    }
-}
-
-fn shell_expand_key(conv_id: Option<ConversationId>, id: u64) -> String {
-    match conv_id {
-        Some(cid) => format!("shell:{cid}:{id}"),
-        None => format!("shell:legacy:{id}"),
-    }
+fn shell_expand_key(conv_id: ConversationId, id: u64) -> String {
+    format!("shell:{conv_id}:{id}")
 }
 
 fn is_terminal_shell_status(status: &str) -> bool {
@@ -87,7 +55,6 @@ fn strip_running_prefix(raw: &str) -> String {
 }
 
 /// A running `!` shell task of a conversation that has no finished entry yet (P-088).
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PendingShellRow {
     pub task_id: u64,
@@ -98,9 +65,6 @@ pub(crate) struct PendingShellRow {
 /// Collects running `!` shell tasks for `room` from `room.live.tools` and
 /// `s.app.running_board`, suppressing any task whose finished `ClientEntry::Shell`
 /// has already arrived in `room.entries`.
-///
-/// Wire into `D:ui/transcript/mod.rs` (owned by B1-19a) right next to `render_live_section`.
-#[allow(dead_code)]
 pub(crate) fn pending_shells_for_room(s: &DesktopState, room: &RoomState) -> Vec<PendingShellRow> {
     let conv_id = room.header.id;
     let finished_ids: HashSet<u64> = room
@@ -183,9 +147,6 @@ pub(crate) fn pending_shells_for_room(s: &DesktopState, room: &RoomState) -> Vec
 
 /// Renders pending `!` shell rows for `room`, each showing `"Running <cmd>…"` and a **Stop**
 /// button that dispatches [`BackendCommand::StopShell`] (P-088).
-///
-/// Ready to be called from `D:ui/transcript/mod.rs` (owned by B1-19a).
-#[allow(dead_code)]
 pub(crate) fn render_pending_shells(
     s: &DesktopState,
     room: &RoomState,
@@ -358,7 +319,6 @@ pub(crate) fn shell_meta_line(
 }
 
 /// Builds the meta line (`"<name> · not shown to Pi"`) and failure flag for an extension command entry.
-#[allow(dead_code)]
 pub(crate) fn command_meta_line(
     name: Option<&str>,
     by: Option<&str>,
@@ -408,7 +368,6 @@ fn format_shell_command(command: &str) -> String {
     }
 }
 
-#[allow(dead_code)]
 fn format_extension_command(command: &str) -> String {
     if command.starts_with('/') {
         command.to_string()
@@ -419,9 +378,6 @@ fn format_extension_command(command: &str) -> String {
 
 /// Full-parity renderer for [`ClientEntry::Shell`] and [`ClientEntry::Command`] (P-108, P-109).
 ///
-/// Ready to replace the two legacy `render_shell_entry` calls in `D:ui/transcript/entry.rs`
-/// (which is outside B2-19d's owned files; logged in `issues/INBOX.md`).
-#[allow(dead_code)]
 pub(crate) fn render_shell_or_command_entry(
     s: &DesktopState,
     room: &RoomState,
@@ -488,7 +444,7 @@ pub(crate) fn render_shell_or_command_entry(
 
 /// Renders a finished `!` / `!!` shell entry with full metadata, last-12-lines fold,
 /// Load everything, and Copy output (P-108).
-#[allow(dead_code, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_shell_card(
     s: &DesktopState,
     conv_id: ConversationId,
@@ -506,12 +462,12 @@ pub(crate) fn render_shell_card(
     t: &PocketTokens,
 ) -> El {
     let (meta, failed) = shell_meta_line(name, by, status, code, context);
-    let expand_key = shell_expand_key(Some(conv_id), id);
+    let expand_key = shell_expand_key(conv_id, id);
     let open = s.app.expanded_tools.contains(&expand_key);
     let formatted_cmd = format_shell_command(command);
     render_output_card(
         OutputCardSpec {
-            conv_id: Some(conv_id),
+            conv_id,
             id,
             formatted_cmd,
             long_command: is_long_command(command),
@@ -520,7 +476,6 @@ pub(crate) fn render_shell_card(
             output,
             truncated,
             open,
-            legacy_mirror: false,
             pane_key,
         },
         k,
@@ -530,7 +485,7 @@ pub(crate) fn render_shell_card(
 
 /// Renders an extension command card (`/cmd`, extension/runner name, `"not shown to Pi"`,
 /// last-12-lines fold, Load everything, and Copy output; P-109).
-#[allow(dead_code, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_command_card(
     s: &DesktopState,
     conv_id: ConversationId,
@@ -546,12 +501,12 @@ pub(crate) fn render_command_card(
     t: &PocketTokens,
 ) -> El {
     let (meta, failed) = command_meta_line(name, by, status);
-    let expand_key = shell_expand_key(Some(conv_id), id);
+    let expand_key = shell_expand_key(conv_id, id);
     let open = s.app.expanded_tools.contains(&expand_key);
     let formatted_cmd = format_extension_command(command);
     render_output_card(
         OutputCardSpec {
-            conv_id: Some(conv_id),
+            conv_id,
             id,
             formatted_cmd,
             long_command: is_long_command(command),
@@ -560,44 +515,6 @@ pub(crate) fn render_command_card(
             output,
             truncated,
             open,
-            legacy_mirror: false,
-            pane_key,
-        },
-        k,
-        t,
-    )
-}
-
-/// Legacy 9-argument entry point kept for unowned `D:ui/transcript/entry.rs`.
-/// Provides last-12-lines fold + Show all N lines, Load everything, Copy output,
-/// web end-state labels, and `.flow()` wrapping right away.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn render_shell_entry(
-    id: u64,
-    command: &str,
-    output: &str,
-    status: &str,
-    code: Option<i32>,
-    truncated: bool,
-    pane_key: &str,
-    k: &Kit,
-    t: &PocketTokens,
-) -> El {
-    let (meta, failed) = shell_meta_line(None, None, status, code, None);
-    let open = legacy_shell_is_open(id);
-    let formatted_cmd = format_shell_command(command);
-    render_output_card(
-        OutputCardSpec {
-            conv_id: None,
-            id,
-            formatted_cmd,
-            long_command: is_long_command(command),
-            meta,
-            failed,
-            output,
-            truncated,
-            open,
-            legacy_mirror: true,
             pane_key,
         },
         k,
@@ -606,7 +523,7 @@ pub(super) fn render_shell_entry(
 }
 
 struct OutputCardSpec<'a> {
-    conv_id: Option<ConversationId>,
+    conv_id: ConversationId,
     id: u64,
     formatted_cmd: String,
     long_command: bool,
@@ -615,7 +532,6 @@ struct OutputCardSpec<'a> {
     output: &'a str,
     truncated: bool,
     open: bool,
-    legacy_mirror: bool,
     pane_key: &'a str,
 }
 
@@ -624,7 +540,6 @@ fn render_output_card(spec: OutputCardSpec<'_>, k: &Kit, t: &PocketTokens) -> El
     let conv_id = spec.conv_id;
     let pane_key = spec.pane_key;
     let open = spec.open;
-    let legacy_mirror = spec.legacy_mirror;
     let prefix = format!("{pane_key}-sh-{id}");
 
     let trimmed = spec.output.trim_end();
@@ -757,9 +672,6 @@ fn render_output_card(spec: OutputCardSpec<'_>, k: &Kit, t: &PocketTokens) -> El
                     } else {
                         st.app.expanded_tools.remove(&expand_key);
                     }
-                    if legacy_mirror {
-                        set_legacy_shell_open(id, next_open);
-                    }
                 }),
             );
         }
@@ -776,15 +688,10 @@ fn render_output_card(spec: OutputCardSpec<'_>, k: &Kit, t: &PocketTokens) -> El
                 )
                 .on_press(move |st: &mut DesktopState| {
                     st.app.expanded_tools.insert(expand_key.clone());
-                    if legacy_mirror {
-                        set_legacy_shell_open(id, true);
-                    }
-                    if let Some(cid) = conv_id.or(st.app.active_session) {
-                        st.send_command(BackendCommand::LoadFullEntry {
-                            id: cid,
-                            entry_id: id,
-                        });
-                    }
+                    st.send_command(BackendCommand::LoadFullEntry {
+                        id: conv_id,
+                        entry_id: id,
+                    });
                 }),
             );
         }
@@ -803,12 +710,10 @@ fn render_output_card(spec: OutputCardSpec<'_>, k: &Kit, t: &PocketTokens) -> El
                 .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
                     tx.copy(copy_text.clone());
                     if truncated {
-                        if let Some(cid) = conv_id.or(st.app.active_session) {
-                            st.send_command(BackendCommand::LoadFullEntry {
-                                id: cid,
-                                entry_id: id,
-                            });
-                        }
+                        st.send_command(BackendCommand::LoadFullEntry {
+                            id: conv_id,
+                            entry_id: id,
+                        });
                         st.app.push_notice(
                             "info",
                             "Copied visible output; loading the full output…",

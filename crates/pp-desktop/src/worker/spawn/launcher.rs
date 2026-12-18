@@ -408,6 +408,7 @@ pub(super) async fn try_spawn_and_wait(
     let emit_notice = |level: &str, message: String| {
         emit(ServerEvent::Notice(NoticeEvent {
             level: level.to_string(),
+            link: None,
             message,
         }));
     };

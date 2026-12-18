@@ -3,7 +3,7 @@ mod body;
 
 
 use pp_state::RoomState;
-use rune::{Cursor, El, el, row, text};
+use rune::{Cursor, El, row, text};
 use rune_kit::Kit;
 use serde_json::Value;
 
@@ -13,7 +13,7 @@ use crate::ui::icons;
 
 use super::util::format_clock_hm;
 use super::TranscriptMetrics;
-use super::agent_cards::{parse_agent_cards, render_agent_cards};
+use super::agent_cards::{parse_agent_cards_authored, render_agent_cards};
 pub(crate) use self::attachments::{parse_attached_image_lines, render_entry_images};
 use self::attachments::{build_attachment_strip, split_attachments};
 use self::body::render_user_look_body;
@@ -38,14 +38,10 @@ pub(crate) fn render_user_entry(
     t: &PocketTokens,
 ) -> El {
     let conv_id = room.header.id;
-    let raw_key = format!("raw:{conv_id}:{id}");
-    let showing_raw = s.app.expanded_tools.contains(&raw_key);
-    let parsed_cards = parse_agent_cards(body, from);
-
-    if let Some(ref cards) = parsed_cards
-        && !showing_raw
-    {
-        return render_agent_cards(s, room, id, cards, at, pane_key, k, t);
+    // What a person typed is never a card, whatever it starts with (web `authored`).
+    let authored = room.authors.contains_key(&id.to_string());
+    if let Some(cards) = parse_agent_cards_authored(body, from, authored) {
+        return render_agent_cards(s, room, id, &cards, at, pane_key, k, t);
     }
 
     let is_multiplayer = room.clients > 1 || room.authors.len() > 1 || room.presence.len() > 1;
@@ -89,22 +85,6 @@ pub(crate) fn render_user_entry(
 
     if let Some(ref ts) = time_str {
         actions_row = actions_row.child(text(ts.as_str()).font(k.ty.small).color(t.faint));
-    }
-
-    if parsed_cards.is_some() && showing_raw {
-        let rk = raw_key.clone();
-        actions_row = actions_row.child(
-            el().key(format!("{pane_key}-user-{id}-showcard"))
-                .px(6.0)
-                .py(2.0)
-                .radius(t.r_control)
-                .hover_fill(k.c.hover)
-                .cursor(Cursor::Pointer)
-                .on_press(move |st: &mut DesktopState| {
-                    st.app.expanded_tools.remove(&rk);
-                })
-                .child(text("Show card").font(k.ty.small_medium).color(t.link)),
-        );
     }
 
     actions_row = actions_row

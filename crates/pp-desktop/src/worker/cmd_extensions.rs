@@ -98,6 +98,7 @@ pub(super) async fn handle(
             }
             emit_srv(ServerEvent::Notice(pp_protocol::types::NoticeEvent {
                 level: "info".into(),
+                link: None,
                 message: "Update started.".into(),
             }));
         }
@@ -161,6 +162,7 @@ pub(super) async fn open_in_web_app_with<F>(
                 warn!("OpenInWebApp: sign-in link request failed");
                 emit_srv(ServerEvent::Notice(pp_protocol::types::NoticeEvent {
                     level: "error".into(),
+                    link: None,
                     message: format!("Could not open web app: {}", user_facing_error(&err)),
                 }));
                 return;
@@ -176,6 +178,7 @@ pub(super) async fn open_in_web_app_with<F>(
         warn!("OpenInWebApp: server address is not http or https");
         emit_srv(ServerEvent::Notice(pp_protocol::types::NoticeEvent {
             level: "error".into(),
+            link: None,
             message: "Could not open web app: invalid server address.".into(),
         }));
         return;
@@ -186,6 +189,7 @@ pub(super) async fn open_in_web_app_with<F>(
         warn!("OpenInWebApp: browser opener failed");
         emit_srv(ServerEvent::Notice(pp_protocol::types::NoticeEvent {
             level: "error".into(),
+            link: None,
             message: err,
         }));
     }

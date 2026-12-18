@@ -48,13 +48,11 @@ thread_local! {
 }
 
 /// Whether a bulk "Mark all read" Undo snapshot is currently available.
-#[allow(dead_code)]
 pub(crate) fn has_undo_mark_read() -> bool {
     UNDO_MARK_READ.with(|cell| !cell.borrow().is_empty())
 }
 
 /// Clears any stored "Mark all read" Undo snapshot (called when its notice is dismissed).
-#[allow(dead_code)]
 pub(crate) fn clear_undo_mark_read() {
     UNDO_MARK_READ.with(|cell| cell.borrow_mut().clear());
 }
@@ -62,7 +60,6 @@ pub(crate) fn clear_undo_mark_read() {
 /// Restores seen marks changed by the last "Mark all read", leaving alone any session whose
 /// seen mark moved forward since then (web `restoreSeen`). Returns how many sessions were
 /// restored.
-#[allow(dead_code)]
 pub(crate) fn undo_mark_all_read(st: &mut DesktopState) -> usize {
     let entries = UNDO_MARK_READ.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
     let mut restored = 0usize;

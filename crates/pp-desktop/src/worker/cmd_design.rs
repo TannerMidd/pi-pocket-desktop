@@ -109,6 +109,7 @@ pub(super) async fn handle(
                 .await?;
             emit_srv(ServerEvent::Notice(NoticeEvent {
                 level: "info".into(),
+                link: None,
                 message: format!("Exported {} to {}", export.name, export.path),
             }));
             emit(BackendEvent::DesignExported {
@@ -127,6 +128,7 @@ pub(super) async fn handle(
                 .await?;
             emit_srv(ServerEvent::Notice(NoticeEvent {
                 level: "info".into(),
+                link: None,
                 message: format!("Restored v{version} as new version v{new_version}"),
             }));
             emit(BackendEvent::DesignVersionRestored {
@@ -293,6 +295,7 @@ pub(super) async fn handle(
                 .await?;
             emit_srv(ServerEvent::Notice(NoticeEvent {
                 level: "info".into(),
+                link: None,
                 message: format!(
                     "Fixed {} exact match{} → v{}",
                     made.fixed,

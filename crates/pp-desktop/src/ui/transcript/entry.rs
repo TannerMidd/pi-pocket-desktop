@@ -10,7 +10,7 @@ use crate::ui::icons;
 
 use super::assistant::render_assistant_entry;
 use super::dividers::render_divider_card;
-use super::shell::render_shell_entry;
+use super::shell::render_shell_or_command_entry;
 use super::tools::{is_clipped_value, render_standalone_tool_result};
 use super::user::render_user_entry;
 use super::TranscriptMetrics;
@@ -70,6 +70,7 @@ pub(super) fn render_entry(
             model.as_deref(),
             *at,
             is_latest,
+            true,
             room_busy,
             has_ask_someone,
             pane_key,
@@ -102,43 +103,9 @@ pub(super) fn render_entry(
             k,
             t,
         )),
-        ClientEntry::Shell {
-            id,
-            command,
-            output,
-            status,
-            code,
-            truncated,
-            ..
-        } => Some(render_shell_entry(
-            *id,
-            command,
-            output,
-            status,
-            *code,
-            truncated.unwrap_or(false),
-            pane_key,
-            k,
-            t,
-        )),
-        ClientEntry::Command {
-            id,
-            command,
-            output,
-            status,
-            truncated,
-            ..
-        } => Some(render_shell_entry(
-            *id,
-            command,
-            output,
-            status,
-            None,
-            truncated.unwrap_or(false),
-            pane_key,
-            k,
-            t,
-        )),
+        ClientEntry::Shell { .. } | ClientEntry::Command { .. } => {
+            render_shell_or_command_entry(s, room, entry, pane_key, k, t)
+        }
         ClientEntry::Compaction { id, summary } => Some(render_divider_card(
             s,
             *id,
