@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 
-use pp_protocol::types::ConversationId;
+use pp_protocol::types::{ApprovalRequest, ConversationId, SessionApprovalBrief};
 use pp_state::{AppAction, ColumnWidth, RoomState};
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 
 use crate::app_state::{DesktopState, WorkspaceBoard};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -13,9 +14,226 @@ use crate::worker::BackendCommand;
 use super::{
     TEAM_BAR_ACTIVE_LIMIT, TEAM_BAR_FINISHED_LIMIT,
     TEAM_BAR_FINISHED_WINDOW_MS, TeamItem, TeamKind, WorkState, action_chip,
-    icon_action_chip, lookup_approval_id, model_badge, peek_snippet,
+    icon_action_chip, model_badge, peek_snippet,
     reference_now_ms, strip_markdown_preview, work_state_icon,
 };
+
+/// Matches web `ALLOW_LENGTH` / `wholeOnTile` (`web/peeks.js:46, 548-549`):
+/// a call may be allowed inline only when its whole subject fits on one line.
+const TILE_ALLOW_MAX_CHARS: usize = 80;
+
+fn whole_on_tile(subject: &str) -> bool {
+    subject.chars().count() <= TILE_ALLOW_MAX_CHARS
+        && !subject.contains('\n')
+        && !subject.contains('\r')
+}
+
+/// Viewers read and chat; they never steer Pi (`canSteer` in `web/people-state.js`).
+fn can_steer(s: &DesktopState) -> bool {
+    !s.app.user.role.eq_ignore_ascii_case("viewer")
+}
+
+#[derive(Debug, Clone)]
+struct TeamApproval {
+    id: String,
+    conversation_id: ConversationId,
+    tool: String,
+    subject: String,
+    requested_by: Option<String>,
+    is_form: bool,
+    owner_only: bool,
+}
+
+impl TeamApproval {
+    fn from_request(a: &ApprovalRequest, fallback_conv_id: ConversationId) -> Self {
+        let subject = if !a.subject.is_empty() {
+            a.subject.clone()
+        } else {
+            a.command.clone().unwrap_or_default()
+        };
+        let is_form = a
+            .form
+            .as_ref()
+            .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false));
+        let conversation_id = a
+            .conversation_id
+            .filter(|&id| id != 0)
+            .unwrap_or(fallback_conv_id);
+        Self {
+            id: a.id.clone(),
+            conversation_id,
+            tool: a.tool.clone(),
+            subject,
+            requested_by: a.requested_by.clone(),
+            is_form,
+            owner_only: a.owner_only.unwrap_or(false),
+        }
+    }
+
+    fn from_brief(a: &SessionApprovalBrief, fallback_conv_id: ConversationId) -> Self {
+        let conversation_id = if a.conversation_id != 0 {
+            a.conversation_id
+        } else {
+            fallback_conv_id
+        };
+        Self {
+            id: a.id.clone(),
+            conversation_id,
+            tool: a.tool.clone(),
+            subject: a.subject.clone(),
+            requested_by: a.requested_by.clone(),
+            is_form: a.form == Some(true),
+            owner_only: false,
+        }
+    }
+
+    fn display_label(&self) -> String {
+        if !self.subject.trim().is_empty() {
+            format!("{} · {}", self.tool, self.subject)
+        } else {
+            self.tool.clone()
+        }
+    }
+
+    fn is_whole(&self) -> bool {
+        whole_on_tile(&self.subject)
+    }
+}
+
+fn lookup_team_approval(
+    s: &DesktopState,
+    room: Option<&RoomState>,
+    conv_id: ConversationId,
+) -> Option<TeamApproval> {
+    if let Some(r) = room
+        && let Some(a) = r.approvals.iter().find(|a| a.conversation_id == Some(conv_id))
+    {
+        return Some(TeamApproval::from_request(a, conv_id));
+    }
+    if let Some(target_room) = s.app.rooms.get(&conv_id)
+        && let Some(a) = target_room
+            .approvals
+            .iter()
+            .find(|a| a.conversation_id == Some(conv_id))
+            .or_else(|| target_room.approvals.first())
+    {
+        return Some(TeamApproval::from_request(a, conv_id));
+    }
+    if let Some(sess) = s.app.session_by_id(conv_id)
+        && let Some(a) = &sess.approval
+    {
+        return Some(TeamApproval::from_brief(a, conv_id));
+    }
+    if let Some(r) = room
+        && let Some(parent_sess) = s.app.session_by_id(r.header.id)
+        && let Some(a) = &parent_sess.approval
+        && a.conversation_id == conv_id
+    {
+        return Some(TeamApproval::from_brief(a, conv_id));
+    }
+    for r in s.app.rooms.values() {
+        if let Some(a) = r.approvals.iter().find(|a| a.conversation_id == Some(conv_id)) {
+            return Some(TeamApproval::from_request(a, conv_id));
+        }
+    }
+    None
+}
+
+/// Non-owners cannot allow a call triggered by their own message when `approvalRule === "others"`.
+fn is_own_approval(s: &DesktopState, approval: &TeamApproval) -> bool {
+    s.app.server_meta.approval_rule.as_deref() == Some("others")
+        && !s.app.user.role.eq_ignore_ascii_case("owner")
+        && !s.app.user.id.is_empty()
+        && approval.requested_by.as_deref() == Some(s.app.user.id.as_str())
+}
+
+fn is_owner_blocked(s: &DesktopState, approval: &TeamApproval) -> bool {
+    approval.owner_only && !s.app.user.role.eq_ignore_ascii_case("owner")
+}
+
+#[derive(Debug, Clone)]
+struct LiveJob {
+    task_id: u64,
+    command: String,
+    queued: bool,
+}
+
+fn worker_live_jobs(s: &DesktopState, conv_id: ConversationId) -> Vec<LiveJob> {
+    if let Some(r) = s.app.rooms.get(&conv_id) {
+        let jobs: Vec<LiveJob> = r
+            .background
+            .iter()
+            .filter(|t| matches!(t.status.as_str(), "running" | "starting"))
+            .map(|t| LiveJob {
+                task_id: t.task_id,
+                command: t.command.clone(),
+                queued: t.queued,
+            })
+            .collect();
+        if !jobs.is_empty() {
+            return jobs;
+        }
+    }
+    if let Some(rb) = &s.app.running_board
+        && let Some(rs) = rb.sessions.iter().find(|rs| rs.id == conv_id)
+    {
+        return rs
+            .tasks
+            .iter()
+            .filter(|t| {
+                t.kind == "pocket.background"
+                    && matches!(t.status.as_str(), "running" | "starting")
+            })
+            .map(|t| LiveJob {
+                task_id: t.id,
+                command: t.label.clone(),
+                queued: false,
+            })
+            .collect();
+    }
+    Vec::new()
+}
+
+fn worker_job_count(s: &DesktopState, conv_id: ConversationId, live_jobs: &[LiveJob]) -> usize {
+    let reported = s
+        .app
+        .session_by_id(conv_id)
+        .and_then(|sess| sess.background)
+        .unwrap_or(0) as usize;
+    live_jobs.len().max(reported)
+}
+
+fn is_item_busy(s: &DesktopState, item: &TeamItem) -> bool {
+    match item.kind {
+        TeamKind::Subagent => matches!(item.state, WorkState::Waiting | WorkState::Working),
+        TeamKind::LinkedWorker => s.app.session_by_id(item.conv_id).is_some_and(|sess| {
+            sess.busy || sess.waiting || sess.approval.is_some() || sess.limited.is_some()
+        }),
+    }
+}
+
+fn format_job_words(live_jobs: &[LiveJob], job_count: usize) -> String {
+    if live_jobs.len() == 1 && !live_jobs[0].command.trim().is_empty() {
+        format!("its job {}", live_jobs[0].command.trim())
+    } else if job_count == 1 {
+        "its 1 job".to_string()
+    } else {
+        format!("its {job_count} jobs")
+    }
+}
+
+fn open_team_target(
+    s: &mut DesktopState,
+    kind: TeamKind,
+    item_id: ConversationId,
+    target_id: ConversationId,
+) {
+    if kind == TeamKind::Subagent && target_id == item_id {
+        s.open_subagent(target_id);
+    } else {
+        s.switch_to_session(target_id);
+    }
+}
 
 // ===========================================================================
 // 1. In-Session Work / Team Bar (mounted directly above Composer)
@@ -54,14 +272,14 @@ pub(super) fn collect_team_bar_items(
             }
         }
 
-        let approval_hit = lookup_approval_id(s, Some(room), sub.conversation_id);
+        let approval_hit = lookup_team_approval(s, Some(room), sub.conversation_id);
         let snippet = if let Some(err) = sub.error.as_deref().filter(|e| !e.trim().is_empty()) {
             strip_markdown_preview(err)
-        } else if let Some((_, ref alabel)) = approval_hit {
-            strip_markdown_preview(alabel)
+        } else if let Some(ref appr) = approval_hit {
+            appr.display_label()
         } else if let Some(ab) = &sub.approval {
             if !ab.subject.trim().is_empty() {
-                strip_markdown_preview(&format!("{} · {}", ab.tool, ab.subject))
+                format!("{} · {}", ab.tool, ab.subject)
             } else {
                 ab.tool.clone()
             }
@@ -95,7 +313,7 @@ pub(super) fn collect_team_bar_items(
             runs_on: sub.runs_on.clone(),
             model_fallback: sub.model.clone(),
             snippet,
-            approval_id: approval_hit.map(|(id, _)| id),
+            approval_id: approval_hit.map(|a| a.id),
             unresolved_failure: unresolved,
             dismiss_at: ts,
             timestamp: ts,
@@ -120,12 +338,15 @@ pub(super) fn collect_team_bar_items(
             continue;
         }
 
-        let has_bg = sess.background.unwrap_or(0) > 0;
+        let live_jobs = worker_live_jobs(s, sess.id);
+        let has_bg = worker_job_count(s, sess.id, &live_jobs) > 0;
+        let has_bg_queued = sess.background_queued.unwrap_or(0) > 0
+            || live_jobs.iter().any(|job| job.queued);
         let state = if sess.approval.is_some() || sess.waiting {
             WorkState::Waiting
-        } else if sess.busy || sess.limited.is_some() || has_bg {
+        } else if sess.busy || sess.limited.is_some() {
             WorkState::Working
-        } else if sess.queued.unwrap_or(0) > 0 {
+        } else if has_bg_queued || sess.queued.unwrap_or(0) > 0 {
             WorkState::Queued
         } else if sess.is_failed() || sess.has_failed_agents() {
             WorkState::Failed
@@ -154,12 +375,14 @@ pub(super) fn collect_team_bar_items(
             }
         }
 
-        let approval_hit = lookup_approval_id(s, Some(room), sess.id);
+        let approval_hit = lookup_team_approval(s, Some(room), sess.id);
         let snippet = if let Some(fail) = sess.failure.as_deref().filter(|f| !f.trim().is_empty())
         {
             strip_markdown_preview(fail)
-        } else if let Some((_, ref alabel)) = approval_hit {
-            strip_markdown_preview(alabel)
+        } else if let Some(ref appr) = approval_hit {
+            appr.display_label()
+        } else if let Some(card) = sess.card.as_ref().filter(|c| !c.title.trim().is_empty()) {
+            format!("card: {}", strip_markdown_preview(&card.title))
         } else if let Some(step) = sess
             .step
             .as_ref()
@@ -179,7 +402,7 @@ pub(super) fn collect_team_bar_items(
             runs_on: None,
             model_fallback: sess.model.clone(),
             snippet,
-            approval_id: approval_hit.map(|(id, _)| id),
+            approval_id: approval_hit.map(|a| a.id),
             unresolved_failure: unresolved,
             dismiss_at: ts,
             timestamp: ts,
@@ -227,6 +450,7 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     let mut c_waiting = 0usize;
     let mut c_working = 0usize;
     let mut c_queued = 0usize;
+    let mut c_jobs = 0usize;
     let mut c_failed_active = 0usize;
     let mut total_spend = 0.0f64;
     let mut max_item_ts = 0u64;
@@ -237,7 +461,14 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             WorkState::Working => c_working += 1,
             WorkState::Queued => c_queued += 1,
             WorkState::Failed => c_failed_active += 1,
-            _ => {}
+            WorkState::Stopped | WorkState::Done => {
+                if it.kind == TeamKind::LinkedWorker {
+                    let jobs = worker_live_jobs(s, it.conv_id);
+                    if worker_job_count(s, it.conv_id, &jobs) > 0 {
+                        c_jobs += 1;
+                    }
+                }
+            }
         }
         total_spend += it.spend;
         max_item_ts = max_item_ts.max(it.timestamp);
@@ -384,11 +615,19 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         // Folded header (BarSummary): up to 6 clean 7px status dots + natural counts + lead snippet
         let mut dots = row().gap(4.0).items_center();
         for it in active_items.iter().take(6) {
-            dots = dots.child(
-                el().size(7.0, 7.0)
-                    .radius(t.r_pill)
-                    .fill(it.state.dot_color(&t)),
-            );
+            let dot_col = if matches!(it.state, WorkState::Stopped | WorkState::Done)
+                && it.kind == TeamKind::LinkedWorker
+            {
+                let jobs = worker_live_jobs(s, it.conv_id);
+                if worker_job_count(s, it.conv_id, &jobs) > 0 {
+                    t.brand
+                } else {
+                    it.state.dot_color(&t)
+                }
+            } else {
+                it.state.dot_color(&t)
+            };
+            dots = dots.child(el().size(7.0, 7.0).radius(t.r_pill).fill(dot_col));
         }
         if active_items.len() > 6 {
             dots = dots.child(
@@ -406,7 +645,9 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
 
         let mut count_segments: Vec<(String, Color)> = Vec::new();
         if c_waiting > 0 {
-            let lbl = if c_waiting == 1 {
+            let lbl = if !can_steer(s) {
+                format!("{c_waiting} waiting")
+            } else if c_waiting == 1 {
                 "1 waits for you".to_string()
             } else {
                 format!("{c_waiting} wait for you")
@@ -418,6 +659,14 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         }
         if c_queued > 0 {
             count_segments.push((format!("{c_queued} queued"), t.muted));
+        }
+        if c_jobs > 0 {
+            let lbl = if c_jobs == 1 {
+                "1 runs a job".to_string()
+            } else {
+                format!("{c_jobs} run jobs")
+            };
+            count_segments.push((lbl, t.brand));
         }
         if c_failed_active > 0 {
             count_segments.push((format!("{c_failed_active} failed"), t.err));
@@ -585,7 +834,7 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 if idx > 0 {
                     rows_col = rows_col.child(el().w_full().h(1.0).fill(t.hair));
                 }
-                rows_col = rows_col.child(render_team_item_row(s, item, &t, k));
+                rows_col = rows_col.child(render_team_item_row(s, room, item, &t, k));
             }
 
             let footer = if finished_items.len() > TEAM_BAR_FINISHED_LIMIT {
@@ -654,7 +903,7 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 if rendered_any {
                     rows_col = rows_col.child(el().w_full().h(1.0).fill(t.hair));
                 }
-                rows_col = rows_col.child(render_team_item_row(s, item, &t, k));
+                rows_col = rows_col.child(render_team_item_row(s, room, item, &t, k));
                 rendered_any = true;
             }
 
@@ -690,7 +939,7 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                     if rendered_any {
                         rows_col = rows_col.child(el().w_full().h(1.0).fill(t.hair));
                     }
-                    rows_col = rows_col.child(render_team_item_row(s, item, &t, k));
+                    rows_col = rows_col.child(render_team_item_row(s, room, item, &t, k));
                     rendered_any = true;
                 }
 
@@ -814,24 +1063,54 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         .child(card)
 }
 
-fn render_team_item_row(s: &DesktopState, item: &TeamItem, t: &PocketTokens, k: &Kit) -> El {
+fn render_team_item_row(
+    s: &DesktopState,
+    room: &RoomState,
+    item: &TeamItem,
+    t: &PocketTokens,
+    k: &Kit,
+) -> El {
     let item_id = item.conv_id;
     let kind = item.kind;
+    let steer = can_steer(s);
     let stop_armed = s.team_bar_stop_confirm == Some(item_id);
+
+    let approval = lookup_team_approval(s, Some(room), item_id).or_else(|| {
+        item.approval_id.as_ref().map(|aid| TeamApproval {
+            id: aid.clone(),
+            conversation_id: item_id,
+            tool: String::new(),
+            subject: item.snippet.clone(),
+            requested_by: None,
+            is_form: false,
+            owner_only: false,
+        })
+    });
+    let whole_approval = approval.as_ref().is_some_and(|a| !a.is_form && a.is_whole());
+
+    let live_jobs = if kind == TeamKind::LinkedWorker {
+        worker_live_jobs(s, item_id)
+    } else {
+        Vec::new()
+    };
+    let job_count = if kind == TeamKind::LinkedWorker {
+        worker_job_count(s, item_id, &live_jobs)
+    } else {
+        0
+    };
+    let is_busy = is_item_busy(s, item);
+    let idle_with_jobs = !is_busy && job_count > 0;
+    let stoppable = steer && (is_busy || job_count > 0);
 
     // Line 1: crisp status icon + optional fork icon + bold name + model badge + right actions
     let mut title_click = row()
         .key(format!("team-row-open-{item_id}"))
         .grow(1.0)
-        .shrink()
-        .min_w(0.0)
+        .fluid()
         .gap(6.0)
         .items_center()
         .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut DesktopState| match kind {
-            TeamKind::Subagent => s.open_subagent(item_id),
-            TeamKind::LinkedWorker => s.switch_to_session(item_id),
-        })
+        .on_press(move |s: &mut DesktopState| open_team_target(s, kind, item_id, item_id))
         .child(
             el().size(16.0, 16.0)
                 .center()
@@ -847,106 +1126,216 @@ fn render_team_item_row(s: &DesktopState, item: &TeamItem, t: &PocketTokens, k: 
             .font(TextStyle::new(12.5, 600.0).lh(16.0))
             .color(t.text)
             .truncate()
-            .shrink()
-            .min_w(0.0),
+            .fluid(),
     );
 
     if let Some((model_name, other)) = item.model_display() {
         title_click = title_click.child(model_badge(model_name, other, t));
     }
 
-    let mut actions = row().gap(5.0).items_center();
+    let mut actions = row()
+        .key(format!("team-row-actions-{item_id}"))
+        .gap(5.0)
+        .items_center();
+    let mut showed_primary_open = false;
 
-    // Inline approval Allow / Deny
-    if let Some(aid) = &item.approval_id {
-        let aid_allow = aid.clone();
-        let aid_deny = aid.clone();
-        actions = actions
-            .child(action_chip(
-                format!("team-allow-{item_id}"),
-                "Allow",
-                t.ok,
-                t.ok_soft,
-                t.ok.alpha(0.45),
-                t.ok.alpha(0.22),
+    // Inline approval controls:
+    // Allow / Deny only for a whole, non-form approval that this person may decide;
+    // otherwise Open (opening the session at the approval) plus Decline (form) or Deny (when allowed).
+    if let Some(appr) = &approval {
+        let target_cid = appr.conversation_id;
+        let aid = appr.id.clone();
+        let owner_blocked = is_owner_blocked(s, appr);
+        let own_call = is_own_approval(s, appr);
+
+        if !steer || owner_blocked {
+            actions = actions.child(action_chip(
+                format!("team-approval-open-{item_id}"),
+                "Open",
+                t.ink_on(t.brand),
+                t.brand,
+                t.brand,
+                t.brand.alpha(0.85),
                 t,
                 k,
-                move |s: &mut DesktopState| {
-                    s.send_command(BackendCommand::RespondApprovalWithValues {
-                        id: aid_allow.clone(),
-                        allow: true,
-                        values: None,
-                    });
-                },
-            ))
-            .child(action_chip(
-                format!("team-deny-{item_id}"),
-                "Deny",
-                t.err,
-                t.err_soft,
-                t.err.alpha(0.45),
-                t.err.alpha(0.22),
-                t,
-                k,
-                move |s: &mut DesktopState| {
-                    s.send_command(BackendCommand::RespondApprovalWithValues {
-                        id: aid_deny.clone(),
-                        allow: false,
-                        values: None,
-                    });
-                },
+                move |s: &mut DesktopState| open_team_target(s, kind, item_id, target_cid),
             ));
-    }
-
-    // Stop button with inline Confirm / Keep
-    if matches!(
-        item.state,
-        WorkState::Waiting | WorkState::Working | WorkState::Queued
-    ) {
-        if stop_armed {
+            showed_primary_open = true;
+        } else if appr.is_form {
             actions = actions
                 .child(action_chip(
-                    format!("team-stop-confirm-{item_id}"),
-                    "Confirm",
-                    t.ink_on(t.err),
+                    format!("team-decline-{item_id}"),
+                    "Decline",
                     t.err,
-                    t.err,
-                    t.err.alpha(0.85),
+                    t.err_soft,
+                    t.err.alpha(0.45),
+                    t.err.alpha(0.22),
                     t,
                     k,
                     move |s: &mut DesktopState| {
-                        s.team_bar_stop_confirm = None;
-                        s.dispatch(AppAction::Abort(item_id));
+                        s.send_command(BackendCommand::RespondApprovalWithValues {
+                            id: aid.clone(),
+                            allow: false,
+                            values: None,
+                        });
                     },
                 ))
                 .child(action_chip(
-                    format!("team-stop-cancel-{item_id}"),
-                    "Keep",
-                    t.muted,
-                    t.well,
-                    t.hair,
-                    t.card_raised,
+                    format!("team-approval-open-{item_id}"),
+                    "Open",
+                    t.ink_on(t.brand),
+                    t.brand,
+                    t.brand,
+                    t.brand.alpha(0.85),
                     t,
                     k,
-                    |s: &mut DesktopState| {
-                        s.team_bar_stop_confirm = None;
+                    move |s: &mut DesktopState| open_team_target(s, kind, item_id, target_cid),
+                ));
+            showed_primary_open = true;
+        } else if !appr.is_whole() || own_call {
+            actions = actions
+                .child(action_chip(
+                    format!("team-deny-{item_id}"),
+                    "Deny",
+                    t.err,
+                    t.err_soft,
+                    t.err.alpha(0.45),
+                    t.err.alpha(0.22),
+                    t,
+                    k,
+                    move |s: &mut DesktopState| {
+                        s.send_command(BackendCommand::RespondApprovalWithValues {
+                            id: aid.clone(),
+                            allow: false,
+                            values: None,
+                        });
+                    },
+                ))
+                .child(action_chip(
+                    format!("team-approval-open-{item_id}"),
+                    "Open",
+                    t.ink_on(t.brand),
+                    t.brand,
+                    t.brand,
+                    t.brand.alpha(0.85),
+                    t,
+                    k,
+                    move |s: &mut DesktopState| open_team_target(s, kind, item_id, target_cid),
+                ));
+            showed_primary_open = true;
+        } else {
+            let aid_allow = aid.clone();
+            let aid_deny = aid;
+            actions = actions
+                .child(action_chip(
+                    format!("team-allow-{item_id}"),
+                    "Allow",
+                    t.ok,
+                    t.ok_soft,
+                    t.ok.alpha(0.45),
+                    t.ok.alpha(0.22),
+                    t,
+                    k,
+                    move |s: &mut DesktopState| {
+                        s.send_command(BackendCommand::RespondApprovalWithValues {
+                            id: aid_allow.clone(),
+                            allow: true,
+                            values: None,
+                        });
+                    },
+                ))
+                .child(action_chip(
+                    format!("team-deny-{item_id}"),
+                    "Deny",
+                    t.err,
+                    t.err_soft,
+                    t.err.alpha(0.45),
+                    t.err.alpha(0.22),
+                    t,
+                    k,
+                    move |s: &mut DesktopState| {
+                        s.send_command(BackendCommand::RespondApprovalWithValues {
+                            id: aid_deny.clone(),
+                            allow: false,
+                            values: None,
+                        });
                     },
                 ));
+        }
+    } else if item.state == WorkState::Waiting {
+        let card_target = if kind == TeamKind::LinkedWorker {
+            s.app
+                .session_by_id(item_id)
+                .and_then(|sess| sess.card.as_ref())
+                .map(|c| {
+                    if c.conversation_id != 0 {
+                        c.conversation_id
+                    } else {
+                        item_id
+                    }
+                })
         } else {
+            None
+        };
+        if let Some(card_cid) = card_target {
             actions = actions.child(action_chip(
-                format!("team-stop-{item_id}"),
-                "Stop",
-                t.err,
-                Color::TRANSPARENT,
-                t.hair,
-                t.err_soft,
+                format!("team-card-open-{item_id}"),
+                "Open card",
+                t.ink_on(t.brand),
+                t.brand,
+                t.brand,
+                t.brand.alpha(0.85),
                 t,
                 k,
-                move |s: &mut DesktopState| {
-                    s.team_bar_stop_confirm = Some(item_id);
-                },
+                move |s: &mut DesktopState| s.switch_to_session(card_cid),
+            ));
+        } else {
+            actions = actions.child(action_chip(
+                format!("team-approval-open-{item_id}"),
+                "Open",
+                t.ink_on(t.brand),
+                t.brand,
+                t.brand,
+                t.brand.alpha(0.85),
+                t,
+                k,
+                move |s: &mut DesktopState| open_team_target(s, kind, item_id, item_id),
             ));
         }
+        showed_primary_open = true;
+    }
+
+    // Stop / Stop jobs button (toggles inline confirm panel below the row)
+    if stoppable {
+        let stop_label = if idle_with_jobs { "Stop jobs" } else { "Stop" };
+        let has_jobs = job_count > 0;
+        let needs_bg_load = has_jobs && live_jobs.is_empty();
+        actions = actions.child(action_chip(
+            format!("team-stop-{item_id}"),
+            stop_label,
+            t.err,
+            if stop_armed {
+                t.err_soft
+            } else {
+                Color::TRANSPARENT
+            },
+            if stop_armed { t.err.alpha(0.45) } else { t.hair },
+            t.err_soft,
+            t,
+            k,
+            move |s: &mut DesktopState| {
+                if s.team_bar_stop_confirm == Some(item_id) {
+                    s.team_bar_stop_confirm = None;
+                    s.team_bar_stop_jobs = false;
+                } else {
+                    s.team_bar_stop_confirm = Some(item_id);
+                    s.team_bar_stop_jobs = has_jobs;
+                    if needs_bg_load {
+                        s.dispatch(AppAction::LoadBackground(item_id));
+                    }
+                }
+            },
+        ));
     }
 
     // Dismiss button for unresolved failure
@@ -970,25 +1359,25 @@ fn render_team_item_row(s: &DesktopState, item: &TeamItem, t: &PocketTokens, k: 
         ));
     }
 
-    // Subtle Open action with vector arrow
-    actions = actions.child(icon_action_chip(
-        format!("team-open-btn-{item_id}"),
-        None,
-        "Open",
-        Some(&icons::ARROW_UP_RIGHT),
-        t.muted,
-        Color::TRANSPARENT,
-        Color::TRANSPARENT,
-        t.well,
-        t,
-        k,
-        move |s: &mut DesktopState| match kind {
-            TeamKind::Subagent => s.open_subagent(item_id),
-            TeamKind::LinkedWorker => s.switch_to_session(item_id),
-        },
-    ));
+    // Subtle Open action with vector arrow (omitted when a primary Open button is already shown)
+    if !showed_primary_open {
+        actions = actions.child(icon_action_chip(
+            format!("team-open-btn-{item_id}"),
+            None,
+            "Open",
+            Some(&icons::ARROW_UP_RIGHT),
+            t.muted,
+            Color::TRANSPARENT,
+            Color::TRANSPARENT,
+            t.well,
+            t,
+            k,
+            move |s: &mut DesktopState| open_team_target(s, kind, item_id, item_id),
+        ));
+    }
 
     let line_one = row()
+        .key(format!("team-row-head-{item_id}"))
         .w_full()
         .min_w(0.0)
         .gap(8.0)
@@ -1006,7 +1395,7 @@ fn render_team_item_row(s: &DesktopState, item: &TeamItem, t: &PocketTokens, k: 
         .hover_fill(t.card_raised)
         .child(line_one);
 
-    // Line 2: indented 22px cleanly under the title
+    // Line 2: indented 22px cleanly under the title (never cut for a whole inline approval)
     if !item.snippet.is_empty() {
         let snippet_color = if item.state == WorkState::Failed {
             t.err
@@ -1015,27 +1404,897 @@ fn render_team_item_row(s: &DesktopState, item: &TeamItem, t: &PocketTokens, k: 
         } else {
             t.muted
         };
+        let snippet_text = if whole_approval {
+            text(&item.snippet)
+                .font(TextStyle::new(12.0, 420.0).mono().lh(16.0))
+                .color(snippet_color)
+                .flow()
+        } else {
+            text(&item.snippet)
+                .font(TextStyle::new(12.0, 420.0).lh(16.0))
+                .color(snippet_color)
+                .truncate()
+                .fluid()
+        };
         item_col = item_col.child(
             col()
+                .key(format!("team-row-snippet-{item_id}"))
                 .w_full()
                 .min_w(0.0)
                 .pl(22.0)
                 .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut DesktopState| match kind {
-                    TeamKind::Subagent => s.open_subagent(item_id),
-                    TeamKind::LinkedWorker => s.switch_to_session(item_id),
-                })
-                .child(
-                    text(&item.snippet)
-                        .font(TextStyle::new(12.0, 420.0).lh(16.0))
-                        .color(snippet_color)
-                        .truncate()
-                        .shrink()
-                        .min_w(0.0),
-                ),
+                .on_press(move |s: &mut DesktopState| open_team_target(s, kind, item_id, item_id))
+                .child(snippet_text),
         );
     }
 
+    // Inline Stop confirm panel (question + optional "Also stop its jobs" + Keep / Stop)
+    if stop_armed && stoppable {
+        let job_words = format_job_words(&live_jobs, job_count);
+        let question = if idle_with_jobs {
+            format!("Stop {job_words}? The worker hears that you stopped it.")
+        } else if kind == TeamKind::LinkedWorker {
+            format!(
+                "Stop “{}”? Pi will be notified and won’t retry it.",
+                item.name
+            )
+        } else {
+            format!("Stop {}? Pi hears that you stopped it.", item.name)
+        };
+
+        let mut confirm_box = col()
+            .key(format!("team-stop-confirm-box-{item_id}"))
+            .w_full()
+            .min_w(0.0)
+            .mt(4.0)
+            .padding(8.0)
+            .gap(6.0)
+            .radius(t.r_row)
+            .fill(t.well)
+            .border(1.0, t.err.alpha(0.32))
+            .child(
+                text(question)
+                    .key(format!("team-stop-question-{item_id}"))
+                    .font(k.ty.small)
+                    .color(t.text)
+                    .flow(),
+            );
+
+        if !idle_with_jobs && job_count > 0 {
+            let checked = s.team_bar_stop_jobs;
+            let mut checkbox = el()
+                .key(format!("team-stop-also-jobs-box-{item_id}"))
+                .size(14.0, 14.0)
+                .mt(1.0)
+                .center()
+                .radius(3.5)
+                .fill(if checked { t.brand } else { t.card })
+                .border(1.0, if checked { t.brand } else { t.hair_strong });
+            if checked {
+                checkbox = checkbox.child(
+                    icons::svg(&icons::CHECK, 10.0, t.ink_on(t.brand))
+                        .key(format!("team-stop-also-jobs-check-{item_id}")),
+                );
+            }
+            confirm_box = confirm_box.child(
+                row()
+                    .key(format!("team-stop-also-jobs-{item_id}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .py(2.0)
+                    .gap(6.0)
+                    .items_start()
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut DesktopState| {
+                        s.team_bar_stop_jobs = !s.team_bar_stop_jobs;
+                        s.app.sessions_rev = s.app.sessions_rev.wrapping_add(1);
+                    })
+                    .child(checkbox)
+                    .child(
+                        text(format!("Also stop {job_words}"))
+                            .font(k.ty.small)
+                            .color(t.text)
+                            .flow(),
+                    ),
+            );
+        }
+
+        let confirm_label = if idle_with_jobs { "Stop jobs" } else { "Stop" };
+        let confirm_actions = row()
+            .key(format!("team-stop-actions-{item_id}"))
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .items_center()
+            .child(action_chip(
+                format!("team-stop-cancel-{item_id}"),
+                "Keep",
+                t.muted,
+                t.card,
+                t.hair,
+                t.card_raised,
+                t,
+                k,
+                |s: &mut DesktopState| {
+                    s.team_bar_stop_confirm = None;
+                    s.team_bar_stop_jobs = false;
+                },
+            ))
+            .child(icon_action_chip(
+                format!("team-stop-confirm-{item_id}"),
+                Some(&icons::STOP),
+                confirm_label,
+                None,
+                t.ink_on(t.err),
+                t.err,
+                t.err,
+                t.err.alpha(0.85),
+                t,
+                k,
+                move |s: &mut DesktopState| {
+                    let also_jobs = s.team_bar_stop_jobs;
+                    s.team_bar_stop_confirm = None;
+                    s.team_bar_stop_jobs = false;
+
+                    if !idle_with_jobs {
+                        s.dispatch(AppAction::Abort(item_id));
+                    }
+
+                    if kind == TeamKind::LinkedWorker && (idle_with_jobs || also_jobs) {
+                        let jobs_to_stop = worker_live_jobs(s, item_id);
+                        for job in jobs_to_stop {
+                            s.send_command(BackendCommand::StopTask {
+                                conv_id: item_id,
+                                kind: "pocket.background".to_string(),
+                                task_id: job.task_id,
+                            });
+                        }
+                    }
+                },
+            ));
+
+        item_col = item_col.child(confirm_box.child(confirm_actions));
+    }
+
     item_col
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{
+        ApprovalRequest, BackgroundTaskItem, ConversationId, LinkRef, SessionApprovalBrief,
+        SessionListItem, SubagentSummary,
+    };
+    use pp_state::{AppAction, RoomState};
+    use rune::{Env, Runtime};
+    use serde_json::json;
+    use tokio::sync::mpsc;
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::horizontal_overflows;
+    use crate::worker::BackendCommand;
+
+    const PARENT_ID: ConversationId = 101;
+    const NOW_MS: u64 = 1_760_000_000_000;
+
+    fn run_app(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.016);
+        }
+        rt
+    }
+
+    fn drain_cmds(rx: &mut mpsc::UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
+        let mut out = Vec::new();
+        while let Ok(c) = rx.try_recv() {
+            out.push(c);
+        }
+        out
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn element_text_inside(rt: &Runtime<DesktopState>, container_key: &str) -> String {
+        let all = rt.elements();
+        let Some(root_idx) = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(container_key))
+        else {
+            return String::new();
+        };
+        let mut parts = Vec::new();
+        for (idx, e) in all.iter().enumerate() {
+            if e.exiting {
+                continue;
+            }
+            let mut cur = Some(idx);
+            let mut inside = false;
+            while let Some(i) = cur {
+                if i == root_idx {
+                    inside = true;
+                    break;
+                }
+                cur = all[i].parent;
+            }
+            if inside && let Some(txt) = &e.text {
+                parts.push(txt.as_str());
+            }
+        }
+        parts.join(" ")
+    }
+
+    fn base_state() -> (DesktopState, mpsc::UnboundedReceiver<BackendCommand>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.active_session = Some(PARENT_ID);
+        st.app.user.id = "u-owner".into();
+        st.app.user.role = "owner".into();
+        st.team_bar_open.insert(PARENT_ID, true);
+
+        let mut parent_room = RoomState::default();
+        parent_room.header.id = PARENT_ID;
+        parent_room.header.title = "Lead session".into();
+        st.app.rooms.insert(PARENT_ID, parent_room);
+
+        st.app.sessions.push(SessionListItem {
+            id: PARENT_ID,
+            title: Some("Lead session".into()),
+            updated_at: NOW_MS,
+            ..Default::default()
+        });
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        (st, rx)
+    }
+
+    fn linked_worker(id: ConversationId, title: &str) -> SessionListItem {
+        SessionListItem {
+            id,
+            title: Some(title.into()),
+            linked_from: Some(LinkRef { id: PARENT_ID }),
+            updated_at: NOW_MS,
+            ..Default::default()
+        }
+    }
+
+    fn brief_approval(
+        id: &str,
+        conv_id: ConversationId,
+        tool: &str,
+        subject: &str,
+        form: Option<bool>,
+        requested_by: Option<&str>,
+    ) -> SessionApprovalBrief {
+        SessionApprovalBrief {
+            id: id.into(),
+            conversation_id: conv_id,
+            tool: tool.into(),
+            subject: subject.into(),
+            reason: "Needs confirmation".into(),
+            requested_by: requested_by.map(str::to_string),
+            form,
+            at: NOW_MS,
+            count: 1,
+        }
+    }
+
+    #[test]
+    fn b108b_p188_form_approval_shows_open_and_decline_no_allow() {
+        let (mut st, mut rx) = base_state();
+
+        // Worker 201 waiting on a form approval via SessionApprovalBrief
+        let mut w = linked_worker(201, "Deploy worker");
+        w.waiting = true;
+        w.busy = true;
+        w.approval = Some(brief_approval(
+            "appr-form-worker",
+            201,
+            "ask",
+            "Choose deploy target",
+            Some(true),
+            None,
+        ));
+        st.app.sessions.push(w);
+
+        // Subagent 202 waiting on a form approval via room.approvals
+        let room = st.app.rooms.get_mut(&PARENT_ID).expect("parent room");
+        room.subagents.push(SubagentSummary {
+            conversation_id: 202,
+            name: "planner".into(),
+            waiting: Some(true),
+            asked_at: Some(NOW_MS),
+            ..Default::default()
+        });
+        room.approvals.push(ApprovalRequest {
+            id: "appr-form-sub".into(),
+            conversation_id: Some(202),
+            tool: "ask".into(),
+            subject: "Pick database migration strategy".into(),
+            form: Some(json!({ "submit": "Send", "fields": [] })),
+            ..Default::default()
+        });
+
+        let mut rt = run_app(st, (1280.0, 900.0));
+        drain_cmds(&mut rx);
+
+        // Neither form approval may offer Allow
+        assert!(
+            !has_key(&rt, "team-allow-201"),
+            "form approval on worker must NOT render Allow"
+        );
+        assert!(
+            !has_key(&rt, "team-allow-202"),
+            "form approval on subagent must NOT render Allow"
+        );
+        assert!(
+            !element_text_inside(&rt, "team-row-201").contains("Allow"),
+            "worker form row must not contain Allow text"
+        );
+        assert!(
+            !element_text_inside(&rt, "team-row-202").contains("Allow"),
+            "subagent form row must not contain Allow text"
+        );
+
+        // Both must offer Open and Decline
+        assert!(
+            has_key(&rt, "team-approval-open-201"),
+            "worker form approval must render Open button"
+        );
+        assert!(
+            has_key(&rt, "team-approval-open-202"),
+            "subagent form approval must render Open button"
+        );
+        assert_eq!(
+            element_text_inside(&rt, "team-approval-open-201"),
+            "Open"
+        );
+        assert!(
+            has_key(&rt, "team-decline-201"),
+            "worker form approval must render Decline button"
+        );
+        assert!(
+            has_key(&rt, "team-decline-202"),
+            "subagent form approval must render Decline button"
+        );
+
+        // Clicking Decline sends allow: false
+        rt.click("team-decline-202");
+        rt.frame(0.016);
+        let cmds = drain_cmds(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::RespondApprovalWithValues {
+                    id,
+                    allow: false,
+                    values: None,
+                } if id == "appr-form-sub"
+            )),
+            "Decline must send allow=false for appr-form-sub, got: {cmds:?}"
+        );
+
+        // Clicking Open navigates to the session where the approval waits
+        rt.click("team-approval-open-201");
+        rt.frame(0.016);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(201),
+            "Open on form approval must switch to the worker session"
+        );
+    }
+
+    #[test]
+    fn b108b_p188_plain_whole_approval_shows_allow_and_deny() {
+        let (mut st, mut rx) = base_state();
+
+        let mut w = linked_worker(201, "Build worker");
+        w.waiting = true;
+        w.busy = true;
+        w.approval = Some(brief_approval(
+            "appr-plain",
+            201,
+            "bash",
+            "git status",
+            None,
+            None,
+        ));
+        st.app.sessions.push(w);
+
+        let mut rt = run_app(st, (1280.0, 900.0));
+        drain_cmds(&mut rx);
+
+        assert!(
+            has_key(&rt, "team-allow-201"),
+            "plain whole approval must render Allow"
+        );
+        assert!(
+            has_key(&rt, "team-deny-201"),
+            "plain whole approval must render Deny"
+        );
+        assert!(
+            !has_key(&rt, "team-approval-open-201"),
+            "plain whole approval should not show approval Open override"
+        );
+
+        rt.click("team-allow-201");
+        rt.frame(0.016);
+        let cmds = drain_cmds(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::RespondApprovalWithValues {
+                    id,
+                    allow: true,
+                    values: None,
+                } if id == "appr-plain"
+            )),
+            "Allow must send allow=true, got: {cmds:?}"
+        );
+
+        rt.click("team-deny-201");
+        rt.frame(0.016);
+        let cmds = drain_cmds(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::RespondApprovalWithValues {
+                    id,
+                    allow: false,
+                    values: None,
+                } if id == "appr-plain"
+            )),
+            "Deny must send allow=false, got: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn b108b_p188_non_whole_approval_shows_open_no_allow() {
+        let (mut st, mut rx) = base_state();
+
+        // > 80 char single-line command whose approval lives in nested subagent 301
+        let mut w1 = linked_worker(201, "Long cmd worker");
+        w1.waiting = true;
+        w1.busy = true;
+        w1.approval = Some(brief_approval(
+            "appr-long",
+            301,
+            "bash",
+            &"a".repeat(85),
+            None,
+            None,
+        ));
+        st.app.sessions.push(w1);
+
+        // Multiline command
+        let mut w2 = linked_worker(202, "Multiline worker");
+        w2.waiting = true;
+        w2.busy = true;
+        w2.approval = Some(brief_approval(
+            "appr-multi",
+            202,
+            "bash",
+            "echo first\necho second",
+            None,
+            None,
+        ));
+        st.app.sessions.push(w2);
+
+        let mut rt = run_app(st, (1280.0, 900.0));
+        drain_cmds(&mut rx);
+
+        for id in [201u64, 202u64] {
+            assert!(
+                !has_key(&rt, &format!("team-allow-{id}")),
+                "non-whole approval {id} must NOT render Allow"
+            );
+            assert!(
+                has_key(&rt, &format!("team-approval-open-{id}")),
+                "non-whole approval {id} must render Open"
+            );
+            assert!(
+                has_key(&rt, &format!("team-deny-{id}")),
+                "non-whole approval {id} must still render Deny"
+            );
+        }
+
+        // Open navigates to approval.conversation_id (301), not just the worker row id (201)
+        rt.click("team-approval-open-201");
+        rt.frame(0.016);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(301),
+            "Open must navigate to approval.conversation_id"
+        );
+    }
+
+    #[test]
+    fn b108b_p188_own_approval_and_viewer_rules() {
+        // 1) Non-owner member with approval_rule = "others" and own requested_by -> Open + Deny, NO Allow
+        let (mut st, _rx) = base_state();
+        st.app.server_meta.approval_rule = Some("others".into());
+        st.app.user.id = "u-alice".into();
+        st.app.user.role = "member".into();
+
+        let mut w = linked_worker(201, "Alice worker");
+        w.waiting = true;
+        w.busy = true;
+        w.approval = Some(brief_approval(
+            "appr-own",
+            201,
+            "bash",
+            "ls -la",
+            None,
+            Some("u-alice"),
+        ));
+        st.app.sessions.push(w);
+
+        let rt = run_app(st, (1280.0, 900.0));
+        assert!(
+            !has_key(&rt, "team-allow-201"),
+            "non-owner must NOT get Allow on own call when approval_rule=others"
+        );
+        assert!(
+            has_key(&rt, "team-approval-open-201"),
+            "own-call blocked approval must offer Open"
+        );
+        assert!(
+            has_key(&rt, "team-deny-201"),
+            "non-owner may still Deny own call"
+        );
+
+        // 2) Owner with same approval_rule = "others" and own requested_by -> gets Allow + Deny
+        let (mut st_owner, _rx2) = base_state();
+        st_owner.app.server_meta.approval_rule = Some("others".into());
+        st_owner.app.user.id = "u-alice".into();
+        st_owner.app.user.role = "owner".into();
+        let mut w_owner = linked_worker(201, "Alice worker");
+        w_owner.waiting = true;
+        w_owner.busy = true;
+        w_owner.approval = Some(brief_approval(
+            "appr-own",
+            201,
+            "bash",
+            "ls -la",
+            None,
+            Some("u-alice"),
+        ));
+        st_owner.app.sessions.push(w_owner);
+
+        let rt_owner = run_app(st_owner, (1280.0, 900.0));
+        assert!(
+            has_key(&rt_owner, "team-allow-201"),
+            "owner must still get Allow even when approval_rule=others"
+        );
+        assert!(has_key(&rt_owner, "team-deny-201"));
+
+        // 3) Viewer -> no Allow, no Deny, no Stop; only Open
+        let (mut st_viewer, _rx3) = base_state();
+        st_viewer.app.user.id = "u-bob".into();
+        st_viewer.app.user.role = "viewer".into();
+        let mut w_v = linked_worker(201, "Worker");
+        w_v.waiting = true;
+        w_v.busy = true;
+        w_v.approval = Some(brief_approval("appr-v", 201, "bash", "ls", None, None));
+        st_viewer.app.sessions.push(w_v);
+
+        let rt_viewer = run_app(st_viewer, (1280.0, 900.0));
+        assert!(!has_key(&rt_viewer, "team-allow-201"));
+        assert!(!has_key(&rt_viewer, "team-deny-201"));
+        assert!(!has_key(&rt_viewer, "team-stop-201"));
+        assert!(has_key(&rt_viewer, "team-approval-open-201"));
+
+        // 4) owner_only approval for non-owner -> Open only (no Allow, no Deny)
+        let (mut st_oo, _rx4) = base_state();
+        st_oo.app.user.id = "u-alice".into();
+        st_oo.app.user.role = "member".into();
+        let room = st_oo.app.rooms.get_mut(&PARENT_ID).expect("parent room");
+        room.subagents.push(SubagentSummary {
+            conversation_id: 205,
+            name: "admin-helper".into(),
+            waiting: Some(true),
+            asked_at: Some(NOW_MS),
+            ..Default::default()
+        });
+        room.approvals.push(ApprovalRequest {
+            id: "appr-oo".into(),
+            conversation_id: Some(205),
+            tool: "bash".into(),
+            subject: "sudo restart".into(),
+            owner_only: Some(true),
+            ..Default::default()
+        });
+        let rt_oo = run_app(st_oo, (1280.0, 900.0));
+        assert!(!has_key(&rt_oo, "team-allow-205"));
+        assert!(!has_key(&rt_oo, "team-deny-205"));
+        assert!(has_key(&rt_oo, "team-approval-open-205"));
+    }
+
+    #[test]
+    fn b108b_p189_stop_checked_sends_abort_and_stops_two_jobs() {
+        let (mut st, mut rx) = base_state();
+
+        let mut w = linked_worker(201, "Builder");
+        w.busy = true;
+        w.background = Some(2);
+        st.app.sessions.push(w);
+
+        let mut worker_room = RoomState::default();
+        worker_room.header.id = 201;
+        worker_room.background = vec![
+            BackgroundTaskItem {
+                id: "t-11".into(),
+                task_id: 11,
+                command: "cargo test".into(),
+                status: "running".into(),
+                ..Default::default()
+            },
+            BackgroundTaskItem {
+                id: "t-12".into(),
+                task_id: 12,
+                command: "npm run watch".into(),
+                status: "starting".into(),
+                ..Default::default()
+            },
+            BackgroundTaskItem {
+                id: "t-13".into(),
+                task_id: 13,
+                command: "echo finished".into(),
+                status: "done".into(),
+                ..Default::default()
+            },
+        ];
+        st.app.rooms.insert(201, worker_room);
+
+        let mut rt = run_app(st, (1280.0, 900.0));
+        drain_cmds(&mut rx);
+
+        // Row offers "Stop"
+        assert_eq!(element_text_inside(&rt, "team-stop-201"), "Stop");
+
+        // Arm confirm: checkbox "Also stop its 2 jobs" must appear and be checked by default
+        rt.click("team-stop-201");
+        rt.frame(0.016);
+        assert!(
+            has_key(&rt, "team-stop-also-jobs-201"),
+            "Stop confirm for worker with jobs must show 'Also stop its jobs' checkbox"
+        );
+        assert!(
+            rt.state.team_bar_stop_jobs,
+            "'Also stop its jobs' must be checked by default"
+        );
+        let cb_text = element_text_inside(&rt, "team-stop-also-jobs-201");
+        assert!(
+            cb_text.contains("Also stop its 2 jobs"),
+            "expected 'Also stop its 2 jobs', got: {cb_text:?}"
+        );
+
+        // Confirm with box checked -> 1 Abort + 2 StopTask (only running/starting, not done)
+        drain_cmds(&mut rx);
+        rt.click("team-stop-confirm-201");
+        rt.frame(0.016);
+        let cmds = drain_cmds(&mut rx);
+
+        let aborts = cmds
+            .iter()
+            .filter(|c| matches!(c, BackendCommand::App(AppAction::Abort(201))))
+            .count();
+        assert_eq!(aborts, 1, "expected 1 Abort(201), got: {cmds:?}");
+
+        let stopped_tasks: Vec<u64> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                BackendCommand::StopTask {
+                    conv_id: 201,
+                    kind,
+                    task_id,
+                } if kind == "pocket.background" => Some(*task_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            stopped_tasks,
+            vec![11, 12],
+            "expected 2 StopTask for live jobs 11 & 12, got: {cmds:?}"
+        );
+
+        // Arm again, uncheck box, confirm -> 1 Abort and 0 job stops
+        rt.click("team-stop-201");
+        rt.frame(0.016);
+        assert!(rt.state.team_bar_stop_jobs);
+        rt.click("team-stop-also-jobs-201");
+        rt.frame(0.016);
+        assert!(!rt.state.team_bar_stop_jobs);
+
+        drain_cmds(&mut rx);
+        rt.click("team-stop-confirm-201");
+        rt.frame(0.016);
+        let cmds2 = drain_cmds(&mut rx);
+        assert_eq!(
+            cmds2
+                .iter()
+                .filter(|c| matches!(c, BackendCommand::App(AppAction::Abort(201))))
+                .count(),
+            1,
+            "unchecked confirm must still Abort"
+        );
+        assert!(
+            !cmds2
+                .iter()
+                .any(|c| matches!(c, BackendCommand::StopTask { .. })),
+            "unchecked confirm must NOT stop background jobs: {cmds2:?}"
+        );
+
+        // Arm again and click Keep -> closes confirm, sends nothing
+        rt.click("team-stop-201");
+        rt.frame(0.016);
+        drain_cmds(&mut rx);
+        rt.click("team-stop-cancel-201");
+        rt.frame(0.016);
+        assert!(rt.state.team_bar_stop_confirm.is_none());
+        assert!(drain_cmds(&mut rx).is_empty(), "Keep must send no commands");
+    }
+
+    #[test]
+    fn b108b_p189_idle_worker_with_jobs_shows_stop_jobs_and_skips_abort() {
+        let (mut st, mut rx) = base_state();
+
+        let mut w = linked_worker(201, "Idle runner");
+        w.busy = false;
+        w.waiting = false;
+        w.background = Some(2);
+        st.app.sessions.push(w);
+
+        let mut worker_room = RoomState::default();
+        worker_room.header.id = 201;
+        worker_room.background = vec![
+            BackgroundTaskItem {
+                id: "t-21".into(),
+                task_id: 21,
+                command: "vite dev".into(),
+                status: "running".into(),
+                ..Default::default()
+            },
+            BackgroundTaskItem {
+                id: "t-22".into(),
+                task_id: 22,
+                command: "tail -f app.log".into(),
+                status: "running".into(),
+                ..Default::default()
+            },
+        ];
+        st.app.rooms.insert(201, worker_room);
+
+        let mut rt = run_app(st, (1280.0, 900.0));
+        drain_cmds(&mut rx);
+
+        // Row button says "Stop jobs", not "Stop"
+        assert_eq!(
+            element_text_inside(&rt, "team-stop-201"),
+            "Stop jobs",
+            "idle worker with background jobs must show 'Stop jobs'"
+        );
+
+        // Clicking arms confirm without "Also stop its jobs" checkbox; confirm button says "Stop jobs"
+        rt.click("team-stop-201");
+        rt.frame(0.016);
+        assert!(
+            !has_key(&rt, "team-stop-also-jobs-201"),
+            "idle worker confirm must not show redundant 'Also stop its jobs' checkbox"
+        );
+        assert_eq!(
+            element_text_inside(&rt, "team-stop-confirm-201"),
+            "Stop jobs",
+            "idle worker confirm button must say 'Stop jobs'"
+        );
+
+        // Confirming stops the 2 jobs and does NOT Abort the idle worker
+        drain_cmds(&mut rx);
+        rt.click("team-stop-confirm-201");
+        rt.frame(0.016);
+        let cmds = drain_cmds(&mut rx);
+
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::Abort(_)))),
+            "idle worker Stop jobs must NOT send Abort, got: {cmds:?}"
+        );
+        let stopped_tasks: Vec<u64> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                BackendCommand::StopTask {
+                    conv_id: 201,
+                    kind,
+                    task_id,
+                } if kind == "pocket.background" => Some(*task_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            stopped_tasks,
+            vec![21, 22],
+            "idle worker Stop jobs must stop both live jobs, got: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn b108b_layout_long_server_text_in_team_bar_never_overflows() {
+        let long_cmd = "cargo test --workspace --locked -- /mnt/games/Development/very-long-directory-without-spaces/and-another-very-long-segment/file_name_that_keeps_going.rs";
+        let whole_nospace = "x".repeat(78);
+
+        for viewport in [(1280.0, 900.0), (900.0, 700.0)] {
+            let (mut st, _rx) = base_state();
+
+            let mut w1 = linked_worker(
+                201,
+                "VeryLongWorkerTitleWithoutSpacesThatMustTruncateCleanlyInsideTeamBarRow",
+            );
+            w1.busy = true;
+            w1.background = Some(1);
+            st.app.sessions.push(w1);
+
+            let mut r1 = RoomState::default();
+            r1.header.id = 201;
+            r1.background = vec![BackgroundTaskItem {
+                id: "t-1".into(),
+                task_id: 1,
+                command: long_cmd.into(),
+                status: "running".into(),
+                ..Default::default()
+            }];
+            st.app.rooms.insert(201, r1);
+
+            let mut w2 = linked_worker(202, "Approval whole worker");
+            w2.waiting = true;
+            w2.busy = true;
+            w2.approval = Some(brief_approval(
+                "appr-whole",
+                202,
+                "bash",
+                &whole_nospace,
+                None,
+                None,
+            ));
+            st.app.sessions.push(w2);
+
+            let mut w3 = linked_worker(203, "Approval long worker");
+            w3.waiting = true;
+            w3.busy = true;
+            w3.approval = Some(brief_approval("appr-long", 203, "bash", long_cmd, None, None));
+            st.app.sessions.push(w3);
+
+            st.team_bar_stop_confirm = Some(201);
+            st.team_bar_stop_jobs = true;
+
+            let rt = run_app(st, viewport);
+            let bad: Vec<_> = horizontal_overflows(&rt)
+                .into_iter()
+                .filter(|o| o.within("team-bar"))
+                .collect();
+            if let Some(bar) = rt
+                .elements()
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("team-bar-101"))
+            {
+                eprintln!(
+                    "layout viewport={viewport:?} team-bar-101 rect={:?} overflows={}",
+                    bar.rect,
+                    bad.len()
+                );
+            }
+            assert!(
+                bad.is_empty(),
+                "team bar overflow at {viewport:?}:\n{}",
+                bad.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+        }
+    }
 }
 
