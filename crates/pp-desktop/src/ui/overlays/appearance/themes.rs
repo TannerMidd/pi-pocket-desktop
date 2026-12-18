@@ -1223,7 +1223,7 @@ mod t80_tests {
         // Type 75 characters -> must clamp to 60 characters max.
         let over_limit = "A".repeat(75);
         rt.key(KeyEvent {
-            key: Key::Text(over_limit.into()),
+            key: Key::Text(over_limit),
             mods: Mods::NONE,
         });
         rt.frame(4.5);
