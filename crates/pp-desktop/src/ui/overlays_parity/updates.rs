@@ -524,6 +524,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
     let confirm_warning_flag = needs_care && warning_confirmed;
 
     let mut body = col().w_full().min_w(0.0).padding(16.0).gap(12.0);
+    body = body.child(super::updates_app::app_update_section(s, k, t));
     if let Some(st) = status {
         // Current installation summary
         let mut summary = col()

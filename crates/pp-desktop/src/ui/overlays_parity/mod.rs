@@ -11,6 +11,7 @@ mod session_actions;
 mod tags;
 mod trust;
 mod updates;
+mod updates_app;
 mod widgets;
 mod worktree;
 

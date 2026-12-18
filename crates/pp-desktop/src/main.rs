@@ -15,6 +15,7 @@ mod quit_signals;
 mod text_flow;
 mod theme_kit;
 mod ui;
+mod updater;
 mod win_console;
 mod worker;
 #[cfg(test)]

@@ -618,6 +618,8 @@ pub struct DesktopState {
     // ── end of settings.server lane header ──
     /// Local state for the Update Pi Pocket overlay and restart polling (B1-12c).
     pub updates: crate::ui::overlays_parity::UpdatesUiState,
+    /// The update of this app itself: check, download, install (UPD).
+    pub app_update: Box<crate::updater::AppUpdateState>,
     // ── lane: settings.usage ──────────────────────────────────────────
     //    settings.usage: add new items at the end of this lane.
     // ── end of settings.usage lane header ──
@@ -1019,6 +1021,7 @@ impl DesktopState {
             //    settings.server: add new items at the end of this lane.
             // ── end of settings.server lane header ──
             updates: crate::ui::overlays_parity::UpdatesUiState::default(),
+            app_update: Box::default(),
             // ── lane: settings.usage ──────────────────────────────────────────
             //    settings.usage: add new items at the end of this lane.
             // ── end of settings.usage lane header ──
@@ -1132,6 +1135,7 @@ impl DesktopState {
 
         if !demo_mode && !cfg!(test) {
             st.hydrate_from_prefs(LocalPrefs::load());
+            st.sync_app_update_checks();
         }
         st
     }
@@ -1227,6 +1231,7 @@ impl DesktopState {
         // ── lane: settings.server ─────────────────────────────────────────
         //    settings.server: add new items at the end of this lane.
         // ── end of settings.server lane header ──
+        self.app_update.check_enabled = prefs.check_app_updates;
         // ── lane: settings.usage ──────────────────────────────────────────
         //    settings.usage: add new items at the end of this lane.
         // ── end of settings.usage lane header ──
@@ -1373,6 +1378,7 @@ impl DesktopState {
             // ── lane: settings.server ─────────────────────────────────────────
             //    settings.server: add new items at the end of this lane.
             // ── end of settings.server lane header ──
+            check_app_updates: self.app_update.check_enabled,
             // ── lane: settings.usage ──────────────────────────────────────────
             //    settings.usage: add new items at the end of this lane.
             // ── end of settings.usage lane header ──

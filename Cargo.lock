@@ -686,9 +686,13 @@ dependencies = [
 name = "pp-desktop"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "dirs",
+ "futures-util",
  "iana-time-zone",
  "pp-protocol",
  "pp-state",
+ "reqwest",
+ "ring",
  "rune",
  "rune-kit",
  "rune-notify",
