@@ -180,7 +180,7 @@ fn start_switch_in_connect(
 enum Close {
     Function,
     Escape,
-    CloseButton,
+    XButton,
 }
 
 fn close_connect(rt: &mut Runtime<DesktopState>, how: Close) {
@@ -192,7 +192,7 @@ fn close_connect(rt: &mut Runtime<DesktopState>, how: Close) {
                 mods: Mods::NONE,
             });
         }
-        Close::CloseButton => rt.click(CONNECT_CLOSE),
+        Close::XButton => rt.click(CONNECT_CLOSE),
     }
     settle(rt, 2);
     assert_eq!(rt.state.app.active_modal, None, "{how:?}: the dialog closed");
@@ -270,14 +270,14 @@ fn connfix10_sl01_close_during_access_switch_stops_it() {
 #[test]
 fn connfix10_sl01_escape_and_close_button_both_stop_it() {
     close_stops_kept_switch("lan", Close::Escape);
-    close_stops_kept_switch("lan", Close::CloseButton);
+    close_stops_kept_switch("lan", Close::XButton);
 }
 
 /// A2: every access mode of the chips stops the same way.
 #[test]
 fn connfix10_sl01_every_access_mode_stops_on_close() {
     for &(mode, _, _) in ACCESS_MODES {
-        close_stops_kept_switch(mode, Close::CloseButton);
+        close_stops_kept_switch(mode, Close::XButton);
     }
 }
 
@@ -318,7 +318,7 @@ fn end_then_close(end: BackendEvent, label: &str) {
     settle(&mut rt, 2);
     assert!(!rt.state.access_switching, "A5 {label}: the switch ended");
     assert!(!has_text(&rt, "Switching…"), "A5 {label}: {:?}", texts(&rt));
-    close_connect(&mut rt, Close::CloseButton);
+    close_connect(&mut rt, Close::XButton);
     poll(&mut rt);
     assert_eq!(
         cancels(&drain(&mut rx)),
@@ -340,7 +340,7 @@ fn close_then_switch_again() {
     deliver(&mut rt, switched("lan"));
     settle(&mut rt, 2);
     assert!(!rt.state.access_switching);
-    close_connect(&mut rt, Close::CloseButton);
+    close_connect(&mut rt, Close::XButton);
     poll(&mut rt);
     assert_eq!(cancels(&drain(&mut rx)), 0, "A5: the ended second switch is not stopped");
 }
@@ -361,7 +361,7 @@ fn connfix10_a5_every_end_of_a_switch_clears_switching() {
 fn no_working_connection_close(st: DesktopState, mut rx: UnboundedReceiver<BackendCommand>, label: &str) {
     let mut rt = view_runtime(st);
     start_switch_in_connect(&mut rt, &mut rx, "lan");
-    close_connect(&mut rt, Close::CloseButton);
+    close_connect(&mut rt, Close::XButton);
     poll(&mut rt);
     assert_eq!(cancels(&drain(&mut rx)), 0, "A4 {label}: the close stops nothing");
     assert!(rt.state.access_switching, "A4 {label}: the switch goes on");
@@ -433,7 +433,7 @@ fn connfix10_managed_server_switch_cannot_stop_and_says_nothing_of_a_stop() {
     let (st, mut rx) = on_server_a();
     let mut rt = view_runtime(st);
     start_switch_in_connect(&mut rt, &mut rx, "lan");
-    close_connect(&mut rt, Close::CloseButton);
+    close_connect(&mut rt, Close::XButton);
     poll(&mut rt);
     drain(&mut rx);
     let (answer, late_acts) = cancel_connect_during_switch("lan", false);
