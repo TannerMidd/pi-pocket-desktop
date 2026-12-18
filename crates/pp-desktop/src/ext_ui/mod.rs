@@ -55,6 +55,10 @@ pub const NATIVE_PORTS: &[NativePort] = &[
         place: "Extensions → Gallery",
     },
     NativePort {
+        module: "pocket-relay",
+        place: "Relay",
+    },
+    NativePort {
         module: "session-cleanup",
         place: "Remove & clean up",
     },
@@ -409,6 +413,7 @@ mod tests {
             "updates",
             "session-cleanup",
             "gallery",
+            "pocket-relay",
             "agent-teams",
             "diagrams",
         ] {
@@ -426,7 +431,6 @@ mod tests {
     #[test]
     fn modules_without_a_port_are_not_in_the_table() {
         for module in [
-            "pocket-relay",
             "gondolin",
             "hush",
             "pippen-voice",
@@ -461,7 +465,6 @@ mod tests {
             out,
             vec![
                 unsupported("change-atlas", "Change Atlas"),
-                unsupported("pocket-relay", "Pocket Relay"),
                 unsupported("mcp", "mcp"),
             ]
         );
@@ -527,7 +530,7 @@ mod tests {
 
         assert_eq!(
             notice.body(),
-            "Relay and Classifier Hub add screens that the desktop app cannot show. Open the web app to use them."
+            "Classifier Hub adds screens that the desktop app cannot show. Open the web app to use them."
         );
     }
 
@@ -718,5 +721,19 @@ mod tests {
             !err.contains("secret-tok-999") && !err.contains("/etc/passwd"),
             "error must not leak the URL or code: {err}"
         );
+    }
+
+    #[test]
+    fn b332a_p230_pocket_relay_has_native_port() {
+        assert!(has_native_port("pocket-relay"));
+        assert_eq!(native_port("pocket-relay").map(|p| p.place), Some("Relay"));
+
+        let modules = vec![info("pocket-relay", "Relay")];
+        assert!(unsupported_module_for(&modules, "pocket-relay").is_none());
+        assert_eq!(
+            native_port_for(&modules, "pocket-relay").map(|p| p.place),
+            Some("Relay")
+        );
+        assert!(unsupported_modules(&modules).is_empty());
     }
 }

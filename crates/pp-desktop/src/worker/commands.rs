@@ -528,6 +528,14 @@ pub enum BackendCommand {
     // ── lane: extensions.relay ────────────────────────────────────────
     //    extensions.relay: add new items at the end of this lane.
     // ── end of extensions.relay lane header ──
+    LoadRelayConnectors,
+    ToggleRelayConnector {
+        id: String,
+        input: Box<pp_protocol::types::RelayConnectorInput>,
+    },
+    DeleteRelayConnector {
+        id: String,
+    },
     // ── lane: extensions.sandbox ──────────────────────────────────────
     //    extensions.sandbox: add new items at the end of this lane.
     // ── end of extensions.sandbox lane header ──
@@ -1045,6 +1053,8 @@ impl BackendCommand {
             // ── lane: extensions.relay ────────────────────────────────────────
             //    extensions.relay: add new items at the end of this lane.
             // ── end of extensions.relay lane header ──
+            Self::LoadRelayConnectors => true,
+            Self::ToggleRelayConnector { .. } | Self::DeleteRelayConnector { .. } => false,
             // ── lane: extensions.sandbox ──────────────────────────────────────
             //    extensions.sandbox: add new items at the end of this lane.
             // ── end of extensions.sandbox lane header ──
@@ -1506,6 +1516,22 @@ pub enum BackendEvent {
     // ── lane: extensions.relay ────────────────────────────────────────
     //    extensions.relay: add new items at the end of this lane.
     // ── end of extensions.relay lane header ──
+    RelayConnectorsLoaded(pp_protocol::types::RelayConnectorsResponse),
+    RelayConnectorsFailed {
+        error: String,
+    },
+    RelayConnectorUpdated(Box<pp_protocol::types::RelayConnectorView>),
+    RelayConnectorUpdateFailed {
+        id: String,
+        error: String,
+    },
+    RelayConnectorDeleted {
+        id: String,
+    },
+    RelayConnectorDeleteFailed {
+        id: String,
+        error: String,
+    },
     // ── lane: extensions.sandbox ──────────────────────────────────────
     //    extensions.sandbox: add new items at the end of this lane.
     // ── end of extensions.sandbox lane header ──
