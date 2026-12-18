@@ -363,6 +363,7 @@ pub(super) fn append_folder_picker_sections(
                                     path: Some(fav_path.clone()),
                                     hidden: false,
                                 });
+                                maybe_reload_worktree_preview(st, &fav_path);
                             })
                             .child(icons::svg(&icons::STAR, 11.5, t.warn))
                             .child(
@@ -465,6 +466,7 @@ pub(super) fn append_folder_picker_sections(
                             path: Some(parent_path.clone()),
                             hidden: false,
                         });
+                        maybe_reload_worktree_preview(st, &parent_path);
                     })
                     .child(icons::svg(&icons::ARROW_LEFT, 12.0, t.link))
                     .child(text("..").font(k.ty.mono).color(t.link))
@@ -521,6 +523,7 @@ pub(super) fn append_folder_picker_sections(
                                         path: Some(target_path.clone()),
                                         hidden: false,
                                     });
+                                    maybe_reload_worktree_preview(st, &target_path);
                                 })
                                 .child(icons::svg(&icons::FOLDER, 12.5, t.muted))
                                 .child(
@@ -600,6 +603,12 @@ pub(super) fn append_folder_picker_sections(
     form_body
 }
 
+fn maybe_reload_worktree_preview(st: &mut DesktopState, path: &str) {
+    if st.change_folder_session.is_none() && st.app.new_session_worktree {
+        super::worktree::request_worktree_preview(st, path);
+    }
+}
+
 fn submit_create_folder(st: &mut DesktopState, base_dir: &str) {
     let raw = st
         .surface_text_edits
@@ -619,6 +628,159 @@ fn submit_create_folder(st: &mut DesktopState, base_dir: &str) {
     }
     st.app.new_session_cwd = full_path.clone();
     st.new_session_cwd_edit.replace_text(&full_path);
-    st.send_command(BackendCommand::CreateFolder { path: full_path });
+    st.send_command(BackendCommand::CreateFolder {
+        path: full_path.clone(),
+    });
+    maybe_reload_worktree_preview(st, &full_path);
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{FsBrowseResponse, FsDir};
+    use pp_state::ActiveModal;
+    use rune::{Env, Runtime};
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    fn modal_state(
+        worktree_on: bool,
+    ) -> (DesktopState, mpsc::UnboundedReceiver<BackendCommand>) {
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        let (tx, rx) = mpsc::unbounded_channel();
+        st.cmd_tx = Some(tx);
+        st.app.active_modal = Some(ActiveModal::NewSession);
+        st.app.new_session_cwd = "/home/dev/shop-web".into();
+        st.new_session_cwd_edit.replace_text("/home/dev/shop-web");
+        st.app.new_session_worktree = worktree_on;
+        st.app.folder_favorites = vec![
+            "/home/dev/shop-web".into(),
+            "/home/dev/rune-canvas".into(),
+        ];
+        st.app.fs_browse = Some(FsBrowseResponse {
+            path: "/home/dev/shop-web".into(),
+            parent: Some("/home/dev".into()),
+            home: "/home/dev".into(),
+            dirs: vec![FsDir {
+                name: "src".into(),
+                path: "/home/dev/shop-web/src".into(),
+            }],
+            recent: Vec::new(),
+        });
+        (st, rx)
+    }
+
+    fn drain_previews(rx: &mut mpsc::UnboundedReceiver<BackendCommand>) -> Vec<Option<String>> {
+        let mut out = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            if let BackendCommand::LoadWorktreePreview { conv_id, cwd } = cmd {
+                assert_eq!(conv_id, None, "new-session preview must use conv_id: None");
+                out.push(cwd);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn t59_x139_folder_picks_reload_worktree_preview_when_enabled() {
+        let (st, mut rx) = modal_state(true);
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        let _ = drain_previews(&mut rx);
+
+        // 1) Favorite pill click -> reloads preview for the picked favorite.
+        rt.click("fav-dir-pick-/home/dev/rune-canvas");
+        rt.frame(2.5);
+        assert_eq!(
+            drain_previews(&mut rx),
+            vec![Some("/home/dev/rune-canvas".to_string())],
+            "picking a favorite pill must request a worktree preview when worktree is on"
+        );
+
+        // 2) Parent row click -> reloads preview for the parent directory.
+        rt.click("fs-parent-row");
+        rt.frame(3.0);
+        assert_eq!(
+            drain_previews(&mut rx),
+            vec![Some("/home/dev".to_string())],
+            "picking the parent row must request a worktree preview when worktree is on"
+        );
+
+        // 3) Subdirectory row click -> reloads preview for the subdirectory.
+        rt.click("fs-dir-open-/home/dev/shop-web/src");
+        rt.frame(3.5);
+        assert_eq!(
+            drain_previews(&mut rx),
+            vec![Some("/home/dev/shop-web/src".to_string())],
+            "picking a subdirectory must request a worktree preview when worktree is on"
+        );
+
+        // 4) Creating a new folder -> reloads preview for the new folder.
+        rt.update(|st, _| {
+            st.surface_text_edits
+                .entry(KEY_NEW_FOLDER.to_string())
+                .or_default()
+                .replace_text("fresh-dir");
+            submit_create_folder(st, "/home/dev/shop-web");
+        });
+        assert_eq!(
+            drain_previews(&mut rx),
+            vec![Some("/home/dev/shop-web/fresh-dir".to_string())],
+            "creating a folder must request a worktree preview when worktree is on"
+        );
+    }
+
+    #[test]
+    fn t59_x139_folder_picks_skip_preview_when_off_or_changing_folder() {
+        // Worktree switch off -> no preview sent.
+        let (st, mut rx) = modal_state(false);
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        let _ = drain_previews(&mut rx);
+
+        rt.click("fav-dir-pick-/home/dev/rune-canvas");
+        rt.click("fs-parent-row");
+        rt.click("fs-dir-open-/home/dev/shop-web/src");
+        rt.update(|st, _| {
+            st.surface_text_edits
+                .entry(KEY_NEW_FOLDER.to_string())
+                .or_default()
+                .replace_text("fresh-dir");
+            submit_create_folder(st, "/home/dev/shop-web");
+        });
+        assert!(
+            drain_previews(&mut rx).is_empty(),
+            "no preview should be requested while worktree switch is off"
+        );
+
+        // Change working directory mode (even if new_session_worktree is true) -> no preview sent.
+        rt.update(|st, _| {
+            st.app.new_session_worktree = true;
+            st.change_folder_session = Some(42);
+            st.surface_text_edits
+                .entry(KEY_NEW_FOLDER.to_string())
+                .or_default()
+                .replace_text("another-dir");
+            submit_create_folder(st, "/home/dev/shop-web");
+        });
+        assert!(
+            drain_previews(&mut rx).is_empty(),
+            "change-folder mode must not request new-session worktree previews"
+        );
+    }
 }
 
