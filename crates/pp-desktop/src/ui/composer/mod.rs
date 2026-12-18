@@ -26,7 +26,7 @@ use self::autocomplete::{
     handle_composer_key_preview, render_autocomplete_popup,
 };
 use self::bars::{
-    render_driver_bar, render_goal_watch_bar, render_held_bar, render_plan_bar,
+    render_driver_bar, render_goal_watch_bar, render_held_bar, render_parent_bar, render_plan_bar,
     render_queued_inbox_strip, render_quote_strip,
 };
 use self::toolbar::render_composer_toolbar;
@@ -46,6 +46,10 @@ pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     }
 
     // 1. Stacked context bars above the composer card
+    if let Some(parent_bar) = render_parent_bar(s, room, k, &t) {
+        column = column.child(parent_bar);
+    }
+
     if let Some(plan) = &room.plan
         && plan.on
     {
