@@ -212,9 +212,15 @@ fn name_list(modules: &[UnsupportedModule]) -> String {
 /// screen. So the target is the open session (`/s/<id>`) or the start page (`/`).
 pub fn web_app_path(conversation: Option<ConversationId>) -> String {
     match conversation {
-        Some(id) => format!("/s/{id}"),
+        Some(id) => get_page(format!("/s/{id}")),
         None => "/".to_string(),
     }
+}
+
+/// A page of the web app, which the system browser loads with GET. The `get_` name gives the
+/// contract test (`pp-protocol/tests/contract.rs`) the method of the path.
+fn get_page(path: String) -> String {
+    path
 }
 
 /// The address that "Open in web app" opens in the system browser.
