@@ -15,26 +15,27 @@ pub struct LaunchConfig {
 
 impl LaunchConfig {
     pub fn from_env_and_args() -> Self {
-        let mut url = std::env::var("PI_POCKET_URL").ok().filter(|s| !s.is_empty());
-        let mut token = std::env::var("PI_POCKET_TOKEN")
-            .ok()
-            .filter(|s| !s.is_empty());
-        let mut data_dir = std::env::var("PI_POCKET_DIR")
-            .ok()
+        let args: Vec<String> = std::env::args().collect();
+        Self::from_env_and_args_with(|key| std::env::var(key).ok(), &args)
+    }
+
+    fn from_env_and_args_with(
+        env_var: impl Fn(&str) -> Option<String>,
+        args: &[String],
+    ) -> Self {
+        let mut url = env_var("PI_POCKET_URL").filter(|s| !s.is_empty());
+        let mut token = env_var("PI_POCKET_TOKEN").filter(|s| !s.is_empty());
+        let mut data_dir = env_var("PI_POCKET_DIR")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
-        let mut access_mode = std::env::var("PI_POCKET_ACCESS")
-            .ok()
-            .filter(|s| is_valid_access_mode(s));
-        let repo_dir = std::env::var("PI_POCKET_REPO")
-            .ok()
+        let mut access_mode = env_var("PI_POCKET_ACCESS").filter(|s| is_valid_access_mode(s));
+        let repo_dir = env_var("PI_POCKET_REPO")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/mnt/games/Development/pi-pocket"));
         let mut auto_spawn = true;
         let mut demo_scene = None;
 
-        let args: Vec<String> = std::env::args().collect();
         let mut i = 1;
         while i < args.len() {
             match args[i].as_str() {
@@ -90,5 +91,49 @@ impl LaunchConfig {
             access_mode,
             demo_scene,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn t00_launch_config_from_env_and_args() {
+        let no_env = |_: &str| None;
+
+        let empty_args = vec!["pi-pocket-desktop".to_string()];
+        let defaults = LaunchConfig::from_env_and_args_with(no_env, &empty_args);
+        assert_eq!(defaults.url, None);
+        assert_eq!(defaults.token, None);
+        assert_eq!(defaults.data_dir, None);
+        assert_eq!(defaults.access_mode, None);
+        assert_eq!(defaults.demo_scene, None);
+        assert!(defaults.auto_spawn);
+
+        let lan_args = vec![
+            "pi-pocket-desktop".to_string(),
+            "--access".to_string(),
+            "lan".to_string(),
+        ];
+        let lan = LaunchConfig::from_env_and_args_with(no_env, &lan_args);
+        assert_eq!(lan.access_mode.as_deref(), Some("lan"));
+        assert!(lan.auto_spawn);
+        assert_eq!(lan.url, None);
+        assert_eq!(lan.token, None);
+
+        let env_then_arg = LaunchConfig::from_env_and_args_with(
+            |key| (key == "PI_POCKET_ACCESS").then(|| "local".to_string()),
+            &lan_args,
+        );
+        assert_eq!(env_then_arg.access_mode.as_deref(), Some("lan"));
+
+        let invalid_args = vec![
+            "pi-pocket-desktop".to_string(),
+            "--access".to_string(),
+            "bogus".to_string(),
+        ];
+        let invalid = LaunchConfig::from_env_and_args_with(no_env, &invalid_args);
+        assert_eq!(invalid.access_mode, None);
     }
 }
