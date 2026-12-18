@@ -591,6 +591,21 @@ pub struct DesktopState {
     // ── lane: tools.hooks_background ──────────────────────────────────
     //    tools.hooks_background: add new items at the end of this lane.
     // ── end of tools.hooks_background lane header ──
+    /// Hooks sheet create form & inline row state (B2-28a: P-180..P-184).
+    pub hook_create_signed: bool,
+    pub hook_create_anyone: bool,
+    pub hook_create_target_pip: bool,
+    pub hook_creating: bool,
+    pub hook_fresh_id: Option<String>,
+    pub hook_fresh_rotated: bool,
+    pub hook_editing_id: Option<String>,
+    pub hook_edit_instructions: TextEdit,
+    pub hook_edit_saving_id: Option<String>,
+    pub hook_confirm_rotate_id: Option<String>,
+    pub hook_rotating_id: Option<String>,
+    pub hook_confirm_remove_id: Option<String>,
+    pub watch_confirm_anyone_id: Option<String>,
+    pub watch_confirm_remove_id: Option<String>,
     // ── lane: boards.running ──────────────────────────────────────────
     //    boards.running: add new items at the end of this lane.
     // ── end of boards.running lane header ──
@@ -904,6 +919,20 @@ impl DesktopState {
             // ── lane: tools.hooks_background ──────────────────────────────────
             //    tools.hooks_background: add new items at the end of this lane.
             // ── end of tools.hooks_background lane header ──
+            hook_create_signed: true,
+            hook_create_anyone: false,
+            hook_create_target_pip: false,
+            hook_creating: false,
+            hook_fresh_id: None,
+            hook_fresh_rotated: false,
+            hook_editing_id: None,
+            hook_edit_instructions: TextEdit::default(),
+            hook_edit_saving_id: None,
+            hook_confirm_rotate_id: None,
+            hook_rotating_id: None,
+            hook_confirm_remove_id: None,
+            watch_confirm_anyone_id: None,
+            watch_confirm_remove_id: None,
             // ── lane: boards.running ──────────────────────────────────────────
             //    boards.running: add new items at the end of this lane.
             // ── end of boards.running lane header ──

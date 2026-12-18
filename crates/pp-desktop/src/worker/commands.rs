@@ -279,6 +279,18 @@ pub enum BackendCommand {
     // ── lane: tools.hooks_background ──────────────────────────────────
     //    tools.hooks_background: add new items at the end of this lane.
     // ── end of tools.hooks_background lane header ──
+    CreateHookWith(pp_protocol::types::NewHook),
+    UpdateHookInstructions {
+        hook_id: String,
+        instructions: String,
+    },
+    RotateHookSecret {
+        hook_id: String,
+    },
+    SetRepoWatchAnyone {
+        watch_id: String,
+        anyone: bool,
+    },
     // ── lane: boards.running ──────────────────────────────────────────
     //    boards.running: add new items at the end of this lane.
     // ── end of boards.running lane header ──
@@ -803,6 +815,10 @@ impl BackendCommand {
             // ── lane: tools.hooks_background ──────────────────────────────────
             //    tools.hooks_background: add new items at the end of this lane.
             // ── end of tools.hooks_background lane header ──
+            Self::CreateHookWith(_)
+            | Self::UpdateHookInstructions { .. }
+            | Self::RotateHookSecret { .. }
+            | Self::SetRepoWatchAnyone { .. } => false,
             // ── lane: boards.running ──────────────────────────────────────────
             //    boards.running: add new items at the end of this lane.
             // ── end of boards.running lane header ──
@@ -1127,6 +1143,16 @@ pub enum BackendEvent {
     // ── lane: tools.hooks_background ──────────────────────────────────
     //    tools.hooks_background: add new items at the end of this lane.
     // ── end of tools.hooks_background lane header ──
+    HookCreated(pp_protocol::types::HookView),
+    HookCreateFailed,
+    HookUpdated(pp_protocol::types::HookView),
+    HookUpdateFailed {
+        hook_id: String,
+    },
+    HookRotated(pp_protocol::types::HookView),
+    HookRotateFailed {
+        hook_id: String,
+    },
     // ── lane: boards.running ──────────────────────────────────────────
     //    boards.running: add new items at the end of this lane.
     // ── end of boards.running lane header ──

@@ -205,6 +205,12 @@ async fn handle_command(
         // ── lane: tools.hooks_background ──────────────────────────────────
         //    tools.hooks_background: add new items at the end of this lane.
         // ── end of tools.hooks_background lane header ──
+        cmd @ (BackendCommand::CreateHookWith(_)
+        | BackendCommand::UpdateHookInstructions { .. }
+        | BackendCommand::RotateHookSecret { .. }
+        | BackendCommand::SetRepoWatchAnyone { .. }) => {
+            super::cmd_hooks::handle(client, emit, emit_srv, cmd).await?;
+        }
         // ── lane: boards.running ──────────────────────────────────────────
         //    boards.running: add new items at the end of this lane.
         // ── end of boards.running lane header ──

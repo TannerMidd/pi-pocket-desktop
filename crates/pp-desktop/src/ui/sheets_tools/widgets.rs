@@ -220,6 +220,7 @@ pub(super) fn danger_icon_button(
         .child(text(label).font(k.ty.small_medium).color(t.err))
 }
 
+#[allow(dead_code)]
 pub(super) fn disabled_button(key: &str, label: &str, k: &Kit, t: &PocketTokens) -> El {
     row()
         .key(key)
