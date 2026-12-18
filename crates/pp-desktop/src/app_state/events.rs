@@ -1205,6 +1205,18 @@ impl DesktopState {
                 self.sandbox_ui.row_busy.remove(&id);
                 self.sandbox_ui.row_errors.insert(id, error);
             }
+            BackendEvent::SandboxDiffLoaded { id, diff } => {
+                self.sandbox_ui.apply_diff_loaded(&id, *diff);
+            }
+            BackendEvent::SandboxDiffFailed { id, error } => {
+                self.sandbox_ui.apply_diff_failed(&id, error);
+            }
+            BackendEvent::SandboxApplied { id, result } => {
+                self.sandbox_ui.apply_sandbox_applied(&id, result);
+            }
+            BackendEvent::SandboxApplyFailed { id, error } => {
+                self.sandbox_ui.apply_sandbox_failed(&id, error);
+            }
             // ── lane: design ──────────────────────────────────────────────────
             //    design: add new items at the end of this lane.
             // ── end of design lane header ──

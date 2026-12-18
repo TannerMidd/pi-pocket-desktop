@@ -1,16 +1,18 @@
 use std::sync::Arc;
 
-use pp_protocol::PocketClient;
+use pp_protocol::types::NoticeEvent;
+use pp_protocol::{PocketClient, ServerEvent};
 
 use super::{BackendCommand, BackendEvent, user_facing_error};
 
-/// Runs the `BackendCommand`s of the `extensions.sandbox` lane (B3-33a: P-231).
+/// Runs the `BackendCommand`s of the `extensions.sandbox` lane (B3-33a + B3-33b: P-231).
 ///
 /// All sandbox commands have no `conv_id`, so non-passive mutations serialize in the worker's
 /// global lane (`Lane::Global`).
 pub(super) async fn handle(
     client: PocketClient,
     emit: &Arc<dyn Fn(BackendEvent) + Send + Sync>,
+    emit_srv: &Arc<dyn Fn(ServerEvent) + Send + Sync>,
     cmd: BackendCommand,
 ) -> Result<(), pp_protocol::ProtocolError> {
     match cmd {
@@ -85,6 +87,42 @@ pub(super) async fn handle(
                 return Err(err);
             }
         },
+        BackendCommand::LoadSandboxDiff { id } => match client.gondolin_sandbox_diff(&id).await {
+            Ok(diff) => {
+                emit(BackendEvent::SandboxDiffLoaded {
+                    id,
+                    diff: Box::new(diff),
+                });
+            }
+            Err(err) => {
+                emit(BackendEvent::SandboxDiffFailed {
+                    id,
+                    error: user_facing_error(&err),
+                });
+                return Err(err);
+            }
+        },
+        BackendCommand::ApplySandbox { id, request } => {
+            match client.gondolin_apply_sandbox(&id, &request).await {
+                Ok(result) => {
+                    let branch = result.branch.clone();
+                    emit(BackendEvent::SandboxApplied { id, result });
+                    emit_srv(ServerEvent::Notice(NoticeEvent {
+                        level: "info".into(),
+                        message: format!("Applied to new branch {branch}."),
+                        link: None,
+                        server_origin: super::server_origin_of(client.base_url()),
+                    }));
+                }
+                Err(err) => {
+                    emit(BackendEvent::SandboxApplyFailed {
+                        id,
+                        error: user_facing_error(&err),
+                    });
+                    return Err(err);
+                }
+            }
+        }
         _ => unreachable!("cmd_sandbox got a command of another area"),
     }
     Ok(())
@@ -416,5 +454,216 @@ mod tests {
                 .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
             "passive LoadSandboxStatus must not emit global ActionError toast"
         );
+    }
+
+    #[tokio::test]
+    async fn b333b_p231_diff_and_apply_worker_lanes_and_routes() {
+        use pp_protocol::types::GondolinApplyRequest;
+
+        assert_eq!(
+            lane_of(&BackendCommand::LoadSandboxDiff { id: "sb-1".into() }),
+            None
+        );
+        assert_eq!(
+            lane_of(&BackendCommand::ApplySandbox {
+                id: "sb-1".into(),
+                request: Box::new(GondolinApplyRequest {
+                    repo_path: Some("/src/app".into()),
+                    branch_name: Some("sandbox/sb-1".into()),
+                    commit_message: None,
+                    patch_hash: "a".repeat(64),
+                }),
+            }),
+            Some(Lane::Global)
+        );
+
+        let patch_hash = "0123456789abcdef".repeat(4);
+        let patch_hash_resp = patch_hash.clone();
+        let (url, recorded, task) = spawn_sandbox_mock(move |method, path, _body| {
+            match (method, path) {
+                ("GET", "/api/x/gondolin/sandboxes/sb-1/diff") => (
+                    "200 OK",
+                    json!({
+                        "ok": true,
+                        "patch": "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-old\n+new\n",
+                        "patchHash": patch_hash_resp,
+                        "files": [{ "path": "src/lib.rs", "added": 1, "removed": 1, "status": "modified" }],
+                        "blocked": [],
+                        "riskyFiles": [],
+                        "totalAdded": 1,
+                        "totalRemoved": 1,
+                        "sourceRepo": "/src/app"
+                    })
+                    .to_string(),
+                ),
+                ("POST", "/api/x/gondolin/sandboxes/sb-1/apply") => (
+                    "200 OK",
+                    json!({
+                        "branch": "sandbox/sb-1",
+                        "commit": "abcdef1234567890",
+                        "filesChanged": 1
+                    })
+                    .to_string(),
+                ),
+                _ => ("404 Not Found", r#"{"error":"Sandbox not found."}"#.to_string()),
+            }
+        })
+        .await;
+
+        let client = PocketClient::new(&url, "tok").expect("client");
+        let (events, emit, emit_srv) = run_emitters();
+        let bg = Arc::new(Mutex::new(HashMap::new()));
+
+        for cmd in [
+            BackendCommand::LoadSandboxDiff { id: "sb-1".into() },
+            BackendCommand::ApplySandbox {
+                id: "sb-1".into(),
+                request: Box::new(GondolinApplyRequest {
+                    repo_path: Some("/src/app".into()),
+                    branch_name: Some("sandbox/sb-1".into()),
+                    commit_message: Some("Apply sandbox patch".into()),
+                    patch_hash: patch_hash.clone(),
+                }),
+            },
+        ] {
+            execute_command(
+                client.clone(),
+                None,
+                0,
+                bg.clone(),
+                cmd,
+                &emit,
+                &emit_srv,
+            )
+            .await;
+        }
+
+        task.abort();
+
+        let calls = recorded.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            (calls[0].method.as_str(), calls[0].path.as_str()),
+            ("GET", "/api/x/gondolin/sandboxes/sb-1/diff")
+        );
+        assert_eq!(
+            (calls[1].method.as_str(), calls[1].path.as_str()),
+            ("POST", "/api/x/gondolin/sandboxes/sb-1/apply")
+        );
+        let apply_body = calls[1].body.as_ref().expect("apply JSON body");
+        assert_eq!(
+            apply_body.get("repoPath"),
+            Some(&Value::String("/src/app".into()))
+        );
+        assert_eq!(
+            apply_body.get("branchName"),
+            Some(&Value::String("sandbox/sb-1".into()))
+        );
+        assert_eq!(
+            apply_body.get("commitMessage"),
+            Some(&Value::String("Apply sandbox patch".into()))
+        );
+        assert_eq!(
+            apply_body.get("patchHash"),
+            Some(&Value::String(patch_hash))
+        );
+
+        let expected_origin = crate::worker::server_origin_of(&url);
+        let evs = events.lock().unwrap();
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            BackendEvent::SandboxDiffLoaded { id, diff } if id == "sb-1" && diff.files.len() == 1
+        )));
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            BackendEvent::SandboxApplied { id, result }
+                if id == "sb-1" && result.branch == "sandbox/sb-1" && result.files_changed == 1
+        )));
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::Notice(n))
+                if n.level == "info"
+                    && n.message == "Applied to new branch sandbox/sb-1."
+                    && n.server_origin == expected_origin
+        )));
+    }
+
+    #[tokio::test]
+    async fn b333b_p231_diff_and_apply_errors_are_readable() {
+        use pp_protocol::types::GondolinApplyRequest;
+
+        let (url, _recorded, task) = spawn_sandbox_mock(|method, path, _| match (method, path) {
+            ("GET", "/api/x/gondolin/sandboxes/sb-1/diff") => (
+                "409 Conflict",
+                r#"{"error":"Sandbox VM is busy inspecting changes."}"#.to_string(),
+            ),
+            ("POST", "/api/x/gondolin/sandboxes/sb-1/apply") => (
+                "409 Conflict",
+                r#"{"error":"Sandbox changes were modified after you opened the review."}"#
+                    .to_string(),
+            ),
+            _ => ("404 Not Found", r#"{"error":"Not found"}"#.to_string()),
+        })
+        .await;
+
+        let client = PocketClient::new(&url, "tok").expect("client");
+        let (events, emit, emit_srv) = run_emitters();
+        let bg = Arc::new(Mutex::new(HashMap::new()));
+
+        execute_command(
+            client.clone(),
+            None,
+            0,
+            bg.clone(),
+            BackendCommand::LoadSandboxDiff { id: "sb-1".into() },
+            &emit,
+            &emit_srv,
+        )
+        .await;
+
+        {
+            let evs = events.lock().unwrap();
+            assert!(evs.iter().any(|e| matches!(
+                e,
+                BackendEvent::SandboxDiffFailed { id, error }
+                    if id == "sb-1" && error == "Sandbox VM is busy inspecting changes."
+            )));
+            assert!(
+                !evs.iter()
+                    .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
+                "passive LoadSandboxDiff failure must not emit global ActionError toast"
+            );
+        }
+
+        execute_command(
+            client,
+            None,
+            0,
+            bg,
+            BackendCommand::ApplySandbox {
+                id: "sb-1".into(),
+                request: Box::new(GondolinApplyRequest {
+                    repo_path: Some("/src/app".into()),
+                    branch_name: Some("sandbox/sb-1".into()),
+                    commit_message: None,
+                    patch_hash: "a".repeat(64),
+                }),
+            },
+            &emit,
+            &emit_srv,
+        )
+        .await;
+
+        task.abort();
+
+        let evs = events.lock().unwrap();
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            BackendEvent::SandboxApplyFailed { id, error }
+                if id == "sb-1"
+                    && error == "Sandbox changes were modified after you opened the review."
+                    && !error.contains("HTTP ")
+                    && !error.contains("ProtocolError")
+        )));
     }
 }
