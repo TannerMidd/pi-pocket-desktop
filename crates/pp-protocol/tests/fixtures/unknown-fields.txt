@@ -16,13 +16,10 @@ GET_/api/c/*/background/*/output item                     P-197 background outpu
 GET_/api/c/*/background/*/output skipped                  P-197 background output live tail (skipped characters)
 GET_/api/c/*/branches (decode)                            X-03 NEW: BranchesResponse.changed is a bool, the server sends a count of changed files: the branch picker cannot load (fix in P:types, WP-03)
 GET_/api/c/*/browser viewport                             X-13 browser viewport fit
-GET_/api/c/*/changes files[].version                      P-207 viewed files kept by file version
-GET_/api/c/*/changes piOnly                               X-03 NEW: Changes panel "Pi also edited" list (files Pi wrote with no uncommitted change, web/diff.js:2204) has no ISSUES row
 GET_/api/c/*/memory limits                                X-11 memory per-scope limits
 GET_/api/c/*/memory project                               X-11 memory scope (project)
 GET_/api/fs drives                                        P-185 folder picker Windows drives
 GET_/api/running/board sessions[].prompt                  P-193 running board search (session prompt)
-GET_/api/running/board sessions[].tasks[].conversationId  P-196 stop a task by kind (its conversation)
 GET_/api/running/board sessions[].tasks[].since           P-195 running board timeline (task start)
 GET_/api/sessions [].worktreeAutoReleaseDisqualified      P-018 automatic worktree clean-up
 GET_/api/spend teams                                      X-16 spend team grouping

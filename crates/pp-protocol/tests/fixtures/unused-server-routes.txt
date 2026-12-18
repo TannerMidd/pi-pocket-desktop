@@ -24,7 +24,6 @@ POST /api/push/prefs/**                           n/a: Web Push prefs; a desktop
 POST /api/push/subscribe/**                       n/a: Web Push; the desktop uses embedder-notify events (P-047)
 POST /api/push/test/**                            n/a: Web Push; the desktop uses embedder-notify events (P-047)
 POST /api/push/unsubscribe/**                     n/a: Web Push; the desktop uses embedder-notify events (P-047)
-POST /api/sign-in-link                            P-234 Open in web app (WP-22, design note 1)
 GET /api/x/relay-triage/status                    n/a: the web app does not call it either
 ANY /                                             n/a: the web app page
 ANY /app-icon.png                                 n/a: P-260 web app icon; the desktop has its own native icon
