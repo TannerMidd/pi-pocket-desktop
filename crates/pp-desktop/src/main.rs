@@ -1,6 +1,7 @@
 mod app_state;
 mod ext_ui;
 mod keys;
+mod links;
 mod notify;
 mod prefs_writer;
 mod qr;
