@@ -156,6 +156,7 @@ fn upd_hosts_allow_only_https_github() {
         "https://api.github.com/repos/x/releases",
         "https://github.com/x/releases/download/v1/a",
         "https://objects.githubusercontent.com/abc",
+        "https://release-assets.githubusercontent.com/abc",
     ] {
         assert_eq!(Hosts::GitHub.check(ok), Ok(()), "{ok}");
     }
@@ -163,6 +164,7 @@ fn upd_hosts_allow_only_https_github() {
         "http://github.com/x",
         "https://evil.example/x",
         "https://github.com.evil.example/x",
+        "https://evil.githubusercontent.com/x",
         "https://127.0.0.1/x",
         "file:///etc/passwd",
         "not a url",

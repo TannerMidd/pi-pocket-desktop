@@ -29,9 +29,14 @@ pub(crate) const RELEASES_API_URL: &str =
 pub(crate) const RELEASES_PAGE_URL: &str = "https://github.com/TannerMidd/pi-pocket-desktop/releases";
 /// The largest file the app downloads.
 pub(crate) const MAX_DOWNLOAD_BYTES: u64 = 500 * 1024 * 1024;
-/// The hosts that the updater talks to.
-pub(crate) const ALLOWED_HOSTS: [&str; 3] =
-    ["api.github.com", "github.com", "objects.githubusercontent.com"];
+/// The hosts that the updater talks to. GitHub sends a release file from
+/// `release-assets.githubusercontent.com` now, and from `objects.githubusercontent.com` before.
+pub(crate) const ALLOWED_HOSTS: [&str; 4] = [
+    "api.github.com",
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
 
 /// How this copy of the app was installed: it decides the file to download and how to install it.
 #[derive(Debug, Clone, PartialEq, Eq)]
