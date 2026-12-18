@@ -472,6 +472,12 @@ pub struct RoomState {
     // ── lane: protocol ────────────────────────────────────────────────
     //    protocol: add new items at the end of this lane.
     // ── end of protocol lane header ──
+    /// Who allowed or denied each tool call, by call id (the view's `decisions`).
+    pub decisions: HashMap<String, pp_protocol::types::ToolDecision>,
+    /// The session each linked session's address names, for this person (the view's `linkedPeers`).
+    pub linked_peers: HashMap<String, ConversationId>,
+    /// The last version number of each deleted artifact, by id (the view's `artifactsEnded`).
+    pub artifacts_ended: HashMap<String, u64>,
 }
 
 impl RoomState {

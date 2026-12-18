@@ -133,6 +133,7 @@ pub fn apply_live_message_delta(blocks: &mut Vec<ClientBlock>, payload: &LiveMes
 
 pub(super) fn apply_view_payload(room: &mut RoomState, view: ViewPayload) {
     room.header = view.conversation;
+    let first_before = room.order.first().copied();
 
     if view.full {
         room.entries.clear();
@@ -164,6 +165,9 @@ pub(super) fn apply_view_payload(room: &mut RoomState, view: ViewPayload) {
                 room.surfaces.remove(&sid);
             }
         }
+        room.decisions = view.decisions.unwrap_or_default();
+        room.linked_peers = view.linked_peers.unwrap_or_default();
+        room.artifacts_ended = view.artifacts_ended.unwrap_or_default();
     } else {
         // Incremental frame: retain slow-changing optional fields when omitted (None).
         if let Some(v) = view.inbox {
@@ -225,6 +229,15 @@ pub(super) fn apply_view_payload(room: &mut RoomState, view: ViewPayload) {
                 room.surfaces.remove(&sid);
             }
         }
+        if let Some(v) = view.decisions {
+            room.decisions = v;
+        }
+        if let Some(v) = view.linked_peers {
+            room.linked_peers = v;
+        }
+        if let Some(v) = view.artifacts_ended {
+            room.artifacts_ended = v;
+        }
     }
 
     if !view.entries.is_empty() {
@@ -251,6 +264,14 @@ pub(super) fn apply_view_payload(room: &mut RoomState, view: ViewPayload) {
         room.order = ids;
     }
 
+    // A new first row of the order is a new context (a compaction): the history loaded before it
+    // ends at the old context, so it goes, and "Show earlier history" asks again from the new start.
+    if room.order.first().copied() != first_before {
+        room.history_entries.clear();
+        room.history_has_more = false;
+        room.history_next_before = None;
+    }
+
     if let Some(generation) = &view.live.generation {
         if let Some(msg) = &generation.message {
             apply_live_message_delta(&mut room.live_blocks, msg);
@@ -265,4 +286,260 @@ pub(super) fn apply_view_payload(room: &mut RoomState, view: ViewPayload) {
     room.clients = view.clients;
     room.viewers = view.viewers;
     room.approvals = view.approvals;
+}
+
+impl RoomState {
+    /// The session a linked session's address names, when this person may open it (`linkedPeers`).
+    pub fn linked_session(&self, address: &str) -> Option<pp_protocol::types::ConversationId> {
+        self.linked_peers.get(address).copied()
+    }
+
+    /// Who allowed or denied the tool call `call_id`, when the view names one (`decisions`).
+    pub fn decision(&self, call_id: &str) -> Option<&pp_protocol::types::ToolDecision> {
+        self.decisions.get(call_id)
+    }
+
+    /// Whether version `version` of artifact `id` was deleted (web `rich.js` `InlineArtifact`): the
+    /// artifact is listed as deleted (`artifactsEnded`) at or above that version, and `artifacts` no
+    /// longer has that version. `SessionArtifact` keeps only the count and the newest version, so a
+    /// listed artifact has the versions `current - versions + 1 ..= current`.
+    pub fn artifact_deleted(
+        &self,
+        id: &str,
+        version: u32,
+        artifacts: &[pp_protocol::types::SessionArtifact],
+    ) -> bool {
+        let Some(&ended) = self.artifacts_ended.get(id) else {
+            return false;
+        };
+        let has_version = artifacts.iter().any(|artifact| {
+            artifact.id == id
+                && version <= artifact.current
+                && (artifact.versions == 0
+                    || version > artifact.current.saturating_sub(artifact.versions))
+        });
+        u64::from(version) <= ended && !has_version
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{
+        ClientEntry, ServerEvent, SessionArtifact, SessionListItem, ViewPayload,
+    };
+    use serde_json::json;
+
+    use crate::{AppState, apply_server_event};
+
+    use super::*;
+
+    const ROOM: u64 = 7;
+
+    fn view(value: serde_json::Value) -> ServerEvent {
+        let mut value = value;
+        value["conversation"] = json!({"id": ROOM, "title": "T", "cwd": "/w"});
+        let payload: ViewPayload = serde_json::from_value(value).expect("view payload");
+        ServerEvent::View(Box::new(payload))
+    }
+
+    fn user(id: u64) -> serde_json::Value {
+        json!({"kind": "user", "id": id, "text": format!("row {id}")})
+    }
+
+    fn room(state: &AppState) -> &RoomState {
+        state.rooms.get(&ROOM).expect("room")
+    }
+
+    fn three_fields() -> serde_json::Value {
+        json!({
+            "full": true,
+            "decisions": {"call_1": {"allow": true, "by": "Ada", "userId": "u1", "at": 5}},
+            "linkedPeers": {"session-abc": 12},
+            "artifactsEnded": {"dash": 3},
+        })
+    }
+
+    #[test]
+    fn b110b_p275_full_view_keeps_decisions_linked_peers_and_artifacts_ended() {
+        let mut state = AppState::default();
+        apply_server_event(&mut state, view(three_fields()));
+        let room = room(&state);
+        let decision = room.decision("call_1").expect("decision");
+        assert!(decision.allow);
+        assert_eq!(decision.by, "Ada");
+        assert!(room.decision("call_2").is_none());
+        assert_eq!(room.linked_session("session-abc"), Some(12));
+        assert_eq!(room.linked_session("session-xyz"), None);
+        assert_eq!(room.artifacts_ended.get("dash"), Some(&3));
+    }
+
+    #[test]
+    fn b110b_p275_delta_without_the_fields_keeps_them() {
+        let mut state = AppState::default();
+        apply_server_event(&mut state, view(three_fields()));
+        apply_server_event(&mut state, view(json!({"full": false})));
+        let room = room(&state);
+        assert!(room.decision("call_1").is_some_and(|d| d.allow));
+        assert_eq!(room.linked_session("session-abc"), Some(12));
+        assert_eq!(room.artifacts_ended.get("dash"), Some(&3));
+    }
+
+    #[test]
+    fn b110b_p275_delta_with_new_decisions_replaces_them() {
+        let mut state = AppState::default();
+        apply_server_event(&mut state, view(three_fields()));
+        apply_server_event(
+            &mut state,
+            view(json!({
+                "full": false,
+                "decisions": {"call_2": {"allow": false, "by": "Lancet", "at": 9, "ask": true}},
+            })),
+        );
+        let room = room(&state);
+        assert!(
+            room.decision("call_1").is_none(),
+            "the new map replaces the old one"
+        );
+        let decision = room.decision("call_2").expect("decision");
+        assert!(!decision.allow && decision.ask);
+        assert_eq!(room.linked_session("session-abc"), Some(12));
+        assert_eq!(room.artifacts_ended.get("dash"), Some(&3));
+    }
+
+    #[test]
+    fn b110b_p275_full_view_without_the_fields_empties_them() {
+        let mut state = AppState::default();
+        apply_server_event(&mut state, view(three_fields()));
+        apply_server_event(&mut state, view(json!({"full": true})));
+        let room = room(&state);
+        assert!(room.decisions.is_empty());
+        assert!(room.linked_peers.is_empty());
+        assert!(room.artifacts_ended.is_empty());
+    }
+
+    fn artifact(id: &str, current: u32, versions: u32) -> SessionArtifact {
+        SessionArtifact {
+            id: id.into(),
+            current,
+            versions,
+            ..SessionArtifact::default()
+        }
+    }
+
+    #[test]
+    fn b110b_p275_artifact_deleted_when_its_version_is_gone() {
+        let mut state = AppState::default();
+        apply_server_event(&mut state, view(three_fields()));
+        let room = room(&state);
+        assert!(room.artifact_deleted("dash", 2, &[]));
+        assert!(room.artifact_deleted("dash", 3, &[artifact("other", 2, 2)]));
+        // Made again after the delete: its versions go on after 3, and 2 stays deleted.
+        assert!(room.artifact_deleted("dash", 2, &[artifact("dash", 4, 1)]));
+        assert!(
+            !room.artifact_deleted("dash", 4, &[]),
+            "a version above the end is not deleted"
+        );
+        assert!(
+            !room.artifact_deleted("chart", 1, &[]),
+            "an artifact never deleted"
+        );
+    }
+
+    #[test]
+    fn b110b_p275_artifact_not_deleted_while_its_version_is_listed() {
+        let mut state = AppState::default();
+        apply_server_event(&mut state, view(three_fields()));
+        let room = room(&state);
+        assert!(!room.artifact_deleted("dash", 2, &[artifact("dash", 3, 3)]));
+        assert!(!room.artifact_deleted("dash", 2, &[artifact("dash", 2, 0)]));
+    }
+
+    fn with_history(state: &mut AppState) {
+        let room = state.rooms.get_mut(&ROOM).expect("room");
+        room.history_entries = (1..=3)
+            .map(|id| serde_json::from_value::<ClientEntry>(user(id)).expect("entry"))
+            .collect();
+        room.history_has_more = true;
+        room.history_next_before = Some(1);
+    }
+
+    #[test]
+    fn b110b_t07_full_view_with_a_new_first_row_drops_the_history() {
+        let mut state = AppState::default();
+        apply_server_event(
+            &mut state,
+            view(json!({"full": true, "order": [4, 5], "entries": [user(4), user(5)]})),
+        );
+        with_history(&mut state);
+
+        // Same context again (a reconnect): the history stays.
+        apply_server_event(
+            &mut state,
+            view(json!({"full": true, "order": [4, 5, 6], "entries": [user(4), user(5), user(6)]})),
+        );
+        assert_eq!(room(&state).history_entries.len(), 3);
+
+        // A compaction: the context starts at a new row.
+        apply_server_event(
+            &mut state,
+            view(json!({"full": true, "order": [7, 8], "entries": [user(7), user(8)]})),
+        );
+        let room = room(&state);
+        assert!(room.history_entries.is_empty());
+        assert!(!room.history_has_more);
+        assert_eq!(room.history_next_before, None);
+    }
+
+    #[test]
+    fn b110b_t07_delta_with_a_new_first_row_drops_the_history() {
+        let mut state = AppState::default();
+        apply_server_event(
+            &mut state,
+            view(json!({"full": true, "order": [4, 5], "entries": [user(4), user(5)]})),
+        );
+        with_history(&mut state);
+
+        apply_server_event(
+            &mut state,
+            view(json!({"full": false, "order": [6], "orderFrom": 2, "entries": [user(6)]})),
+        );
+        assert_eq!(
+            room(&state).history_entries.len(),
+            3,
+            "an appended row keeps the history"
+        );
+
+        apply_server_event(
+            &mut state,
+            view(json!({"full": false, "order": [9], "orderFrom": 0, "entries": [user(9)]})),
+        );
+        let room = room(&state);
+        assert!(room.history_entries.is_empty());
+        assert!(!room.history_has_more);
+        assert_eq!(room.history_next_before, None);
+    }
+
+    #[test]
+    fn b110b_p276_sessions_event_keeps_card_linked_reports_and_worktree_released() {
+        let item: SessionListItem = serde_json::from_value(json!({
+            "id": 12, "title": "Worker", "cwd": "/w", "waiting": true,
+            "card": {"title": "Pick a plan", "at": 1_700_000_000_000_u64, "conversationId": 14},
+            "linkedReports": false,
+            "worktreeReleased": {"branch": "pocket/w-1", "source": "/w", "at": 1, "state": "released", "trigger": "accept"},
+        }))
+        .expect("session list item");
+        let mut state = AppState::default();
+        apply_server_event(&mut state, ServerEvent::Sessions(vec![item]));
+        let kept = &state.sessions[0];
+        assert_eq!(
+            kept.card.as_ref().map(|card| card.title.as_str()),
+            Some("Pick a plan")
+        );
+        assert_eq!(kept.linked_reports, Some(false));
+        assert!(
+            kept.worktree_released
+                .as_ref()
+                .is_some_and(|w| w.is_released())
+        );
+    }
 }
