@@ -322,6 +322,8 @@ impl Pill {
         }
     }
 
+    /// The bordered button form, 24 pt high (Reconnect, the connection pill). Every pill with
+    /// an action is a keyboard button, with this form or not (X-195).
     fn keyboard_button(mut self) -> Self {
         self.keyboard_button = true;
         self
@@ -405,36 +407,28 @@ impl Pill {
         }
         if let Some(action) = self.action {
             let press = action.press;
-            if self.keyboard_button {
-                let fr = k
-                    .metrics
-                    .focus_ring
-                    .unwrap_or_else(|| rune_kit::FocusRingMetrics::kit(k));
-                out = k.focus_ring(
-                    out.help(action.help)
-                        .cursor(Cursor::Pointer)
-                        .hit()
-                        .hover_fill(self.hover),
-                    fr.width,
-                    fr.offset,
-                );
-                for part in self.parts {
-                    out = out.child(part.into_el(&t));
-                }
-                return rune_kit::headless::Button::new(out)
-                    .label(action.label)
-                    .press_on_return(true)
-                    .on_press(move |s: &mut DesktopState| press(s))
-                    .build();
+            // X-195: every pill with an action is a keyboard button (Tab stop, focus on a
+            // press, Return and Space), so a dialog that it opens gives focus back to it.
+            let fr = k
+                .metrics
+                .focus_ring
+                .unwrap_or_else(|| rune_kit::FocusRingMetrics::kit(k));
+            out = k.focus_ring(
+                out.help(action.help)
+                    .cursor(Cursor::Pointer)
+                    .hit()
+                    .hover_fill(self.hover),
+                fr.width,
+                fr.offset,
+            );
+            for part in self.parts {
+                out = out.child(part.into_el(&t));
             }
-            out = out
-                .role("button")
+            return rune_kit::headless::Button::new(out)
                 .label(action.label)
-                .help(action.help)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .hover_fill(self.hover)
-                .on_press(move |s: &mut DesktopState| press(s));
+                .press_on_return(true)
+                .on_press(move |s: &mut DesktopState| press(s))
+                .build();
         }
         for part in self.parts {
             out = out.child(part.into_el(&t));

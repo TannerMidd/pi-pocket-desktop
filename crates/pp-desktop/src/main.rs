@@ -17,6 +17,8 @@ mod paint_keep_tests;
 #[cfg(test)]
 mod size_tests;
 #[cfg(test)]
+mod t74_tests;
+#[cfg(test)]
 mod t43_wire_tests;
 #[cfg(test)]
 mod wrap_tests;
