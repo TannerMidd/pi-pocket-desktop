@@ -433,9 +433,13 @@ fn note_workspace_focus(s: &mut DesktopState, within: bool, tx: &mut rune::Tx) {
     }
 }
 
-/// SH-02: focus left the window's content: nothing has focus.
+/// SH-02: focus left the window's content: nothing has focus. While an overlay is open, the
+/// value stays: focus goes nowhere for a moment when a menu row opens a sheet in the menu's
+/// place, and the sheet keeps the menu's opener.
 fn note_window_focus(s: &mut DesktopState, within: bool, _tx: &mut rune::Tx) {
-    if !within {
+    let overlay_open =
+        s.app.active_modal.is_some() || s.overlay.is_some() || s.app.launcher_open;
+    if !within && !overlay_open {
         s.workspace_had_focus = false;
     }
 }
