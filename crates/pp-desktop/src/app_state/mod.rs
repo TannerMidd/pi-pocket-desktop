@@ -1100,14 +1100,13 @@ impl DesktopState {
         }
     }
 
-    /// Persists current local preferences to disk (no-op in demo/headless scene mode).
+    /// Persists current local preferences to disk on the writer thread, so a press never waits
+    /// for the disk (X-98). No-op in demo/headless scene mode.
     pub fn save_prefs(&self) {
         if self.app.demo_mode || cfg!(test) {
             return;
         }
-        if let Err(err) = self.to_local_prefs().save() {
-            tracing::warn!("Failed to save local preferences: {err}");
-        }
+        crate::prefs_writer::save(self.to_local_prefs());
     }
 
     /// Selects a theme by ID (including `"desktop"` for Omarchy live theme sync),

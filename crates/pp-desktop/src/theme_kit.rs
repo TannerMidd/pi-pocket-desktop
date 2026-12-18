@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use pp_state::{Palette, PaletteDef, ThemeLook, palette_at, palette_by_id};
+use pp_state::{AccentHue, Palette, PaletteDef, ThemeLook, palette_at, palette_by_id};
 use rune::{Color, Cx, El, HelpLook, TextStyle};
 use rune_kit::{
     Kit, KitExt, PaletteFocus, PaletteSeed, Radius, ScrollBar, ScrollBarStyle, StateColors,
@@ -31,6 +31,8 @@ pub struct PocketPaletteSpec {
     pub magenta: u32,
     pub is_light: bool,
     pub is_lantern: bool,
+    /// The hue of the theme accent in the web Pocket look (SA-02).
+    pub accent_hue: AccentHue,
 }
 
 impl Default for PocketPaletteSpec {
@@ -61,6 +63,7 @@ impl PocketPaletteSpec {
             magenta: 0xb896e8,
             is_light: false,
             is_lantern: false,
+            accent_hue: AccentHue::PocketNeutral,
         }
     }
 
@@ -85,6 +88,7 @@ impl PocketPaletteSpec {
             magenta: 0x7244b8,
             is_light: true,
             is_lantern: false,
+            accent_hue: AccentHue::PocketNeutralLight,
         }
     }
 
@@ -109,6 +113,7 @@ impl PocketPaletteSpec {
             magenta: 0xb28ab8,
             is_light: false,
             is_lantern: true,
+            accent_hue: AccentHue::Palette,
         }
     }
 }
@@ -132,10 +137,15 @@ pub struct PocketTokens {
     pub muted: Color,
     pub faint: Color,
 
-    // Brand & interactive
+    // Brand & interactive. `brand` is the web theme accent (`--accent`; the Pocket look sets
+    // `--brand: var(--accent)`): text, glyphs, and marks. `brand_fill` is `--accent-fill`, the
+    // accent under text (the π tile, `+ New`), with `brand_fill_ink` (`--accent-ink`) on it.
     pub brand: Color,
     pub brand_soft: Color,
     pub brand_ink: Color,
+    pub brand_fill: Color,
+    pub brand_fill_hover: Color,
+    pub brand_fill_ink: Color,
     pub link: Color,
     pub focus_ring: Color,
 
@@ -203,6 +213,9 @@ impl KitExt for PocketTokens {
             brand: c.bg_accent,
             brand_soft: c.bg_accent.alpha(0.14),
             brand_ink: c.text_inverse,
+            brand_fill: c.bg_accent,
+            brand_fill_hover: c.bg_accent,
+            brand_fill_ink: c.text_inverse,
             link: c.text_accent,
             focus_ring: c.border_focus,
             hair: c.border_muted,
@@ -377,6 +390,72 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
     ])
 }
 
+/// The theme accent as the web app draws it (SA-02): `--accent` for text, glyphs, and marks,
+/// `--accent-fill` under text, `--accent-ink` on the fill, and `--accent-fill-hover`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WebAccent {
+    pub accent: Color,
+    pub fill: Color,
+    pub fill_hover: Color,
+    pub ink: Color,
+}
+
+/// `oklch(from <hue> l calc(c * c_scale) h)`, or with the chroma `c_abs` when it is given.
+/// Out-of-gamut channels clip, as the browser paints them (`80a9fe` for Tokyo Night's fill).
+fn oklch_from(hue: Color, l: f32, c_scale: f32, c_abs: Option<f32>) -> Color {
+    let [_, a, b, _] = hue.to_oklab();
+    let h = b.atan2(a);
+    let c = c_abs.unwrap_or((a * a + b * b).sqrt() * c_scale);
+    Color::from_oklab([l, c * h.cos(), c * h.sin(), 1.0])
+}
+
+/// The web app's theme accent for `spec`.
+///
+/// Pocket look (`web/themes/pocket/theme.css`): the hue is the palette accent, or Pocket
+/// neutral's coral ([`AccentHue`]); `--accent` and `--accent-fill` set its OKLCH lightness and
+/// chroma (lines 124-134, 153-162, 205-216, 237-249). Lantern look (web base `style.css`
+/// lines 208-211 and 356-368, not changed by `themes/lantern`): the palette accent as it is.
+pub fn web_accent(spec: &PocketPaletteSpec) -> WebAccent {
+    let accent = color_u32(spec.accent);
+    let bg = color_u32(spec.bg);
+    let body = color_u32(spec.fg);
+    let text = color_u32(spec.fg_bright);
+    if spec.is_lantern {
+        let (fill, ink) = if spec.is_light {
+            (mix(accent, body, 0.24), Color::WHITE)
+        } else {
+            (accent, bg)
+        };
+        return WebAccent {
+            accent,
+            fill,
+            fill_hover: mix(fill, text, 0.15),
+            ink,
+        };
+    }
+    let hue = color_u32(spec.accent_hue.rgb(spec.accent));
+    let pocket_ink = color_u32(0x14161b);
+    let (accent_l, accent_c, fill_l, fill_c, ink) = match (spec.accent_hue, spec.is_light) {
+        (AccentHue::PocketNeutralLight, _) => (0.52, 1.12, 0.56, 1.12, Some(Color::WHITE)),
+        (AccentHue::PocketNeutral, false) => (0.74, 1.06, 0.72, 1.04, Some(pocket_ink)),
+        (AccentHue::PocketNeutral, true) => (0.49, 1.25, 0.74, 1.0, Some(pocket_ink)),
+        (AccentHue::Palette, true) => (0.49, 1.25, 0.74, 1.0, None),
+        (AccentHue::Palette, false) => (0.76, 1.15, 0.74, 1.0, None),
+    };
+    let fill = oklch_from(hue, fill_l, fill_c, None);
+    let fill_hover = if spec.is_light {
+        mix(fill, Color::BLACK, 0.10)
+    } else {
+        mix(fill, Color::WHITE, 0.12)
+    };
+    WebAccent {
+        accent: oklch_from(hue, accent_l, accent_c, None),
+        fill,
+        fill_hover,
+        ink: ink.unwrap_or_else(|| oklch_from(hue, 0.2, 1.0, Some(0.02))),
+    }
+}
+
 /// Converts a built-in static `pp_state::PaletteDef` + `ThemeLook` into [`PocketPaletteSpec`].
 pub fn palette_spec_from_def(p: &PaletteDef, look: ThemeLook) -> PocketPaletteSpec {
     PocketPaletteSpec {
@@ -398,6 +477,7 @@ pub fn palette_spec_from_def(p: &PaletteDef, look: ThemeLook) -> PocketPaletteSp
         magenta: p.magenta,
         is_light: p.is_light,
         is_lantern: look == ThemeLook::Lantern || p.id == "lantern",
+        accent_hue: p.accent_hue(),
     }
 }
 
@@ -422,6 +502,7 @@ pub fn palette_spec_from_palette(p: &Palette, look: ThemeLook) -> PocketPaletteS
         magenta: p.magenta,
         is_light: p.is_light,
         is_lantern: look == ThemeLook::Lantern || p.id == "lantern",
+        accent_hue: p.accent_hue(),
     }
 }
 
@@ -527,7 +608,7 @@ pub fn build_kit(spec: &PocketPaletteSpec, font_size: f32) -> Kit {
     let body = color_u32(spec.fg);
     let text = color_u32(spec.fg_bright);
     let accent = color_u32(spec.accent);
-    let brand = color_u32(spec.brand);
+    let web = web_accent(spec);
     let selection = color_u32(spec.selection);
     let red = color_u32(spec.red);
     let yellow = color_u32(spec.yellow);
@@ -624,9 +705,16 @@ pub fn build_kit(spec: &PocketPaletteSpec, font_size: f32) -> Kit {
     // Brand, accent & status colors: enforce crisp WCAG AA legibility against `pane`
     // (especially on Light Mode so green/amber/red/brand are never neon pastel on white!).
     let brand = if is_light {
-        ensure_contrast(brand, pane, 4.6, true)
+        ensure_contrast(web.accent, pane, 4.6, true)
     } else {
-        ensure_contrast(brand, pane, 4.5, false)
+        ensure_contrast(web.accent, pane, 4.5, false)
+    };
+    let brand_fill = web.fill;
+    let brand_fill_hover = web.fill_hover;
+    let brand_fill_ink = if contrast_ratio(brand_fill, web.ink) >= 4.5 {
+        web.ink
+    } else {
+        contrasting_ink(brand_fill, desk, text)
     };
     let ok = ensure_contrast(green, pane, if is_light { 4.8 } else { 4.5 }, is_light);
     let ok_soft = blend(ok.alpha(if is_light { 0.12 } else { 0.14 }));
@@ -676,6 +764,9 @@ pub fn build_kit(spec: &PocketPaletteSpec, font_size: f32) -> Kit {
         brand,
         brand_soft,
         brand_ink,
+        brand_fill,
+        brand_fill_hover,
+        brand_fill_ink,
         link,
         focus_ring,
         hair,
@@ -833,7 +924,7 @@ mod tests {
         assert!(!ext.is_lantern);
         assert_eq!(ext.desk, color_u32(spec.bg_darker));
         assert_eq!(ext.pane, color_u32(spec.bg));
-        assert_eq!(ext.brand, color_u32(spec.brand));
+        assert_eq!(ext.brand, web_accent(&spec).accent);
         assert_eq!(ext.r_window, 10.0);
         assert_eq!(ext.r_card, 8.0);
         assert_eq!(ext.r_control, 7.0);
@@ -1083,5 +1174,351 @@ mod tests {
         }
         let k2 = build_kit_cached_for_state(&st);
         assert_eq!(k2.c.bg_base, color_u32(0x203040));
+    }
+
+    // ── SA-02: the theme accent, as the web app paints it ──────────────────────────────────
+
+    /// sRGB bytes of a color.
+    fn rgb8(c: Color) -> [u8; 3] {
+        let hex = c.hex();
+        let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).unwrap();
+        [byte(1), byte(3), byte(5)]
+    }
+
+    fn close(a: [u8; 3], b: [u8; 3]) -> bool {
+        a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1)
+    }
+
+    /// The browser's `oklch(from #hue l calc(c * scale) h)` (or chroma `c_abs`), in f64 and
+    /// apart from the code under test: OKLab, then the channels clip, as Chrome paints them.
+    fn css_oklch(hue: u32, l: f64, scale: f64, c_abs: Option<f64>) -> [u8; 3] {
+        let dec = |v: u32| {
+            let c = f64::from(v & 0xff) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let (r, g, b) = (dec(hue >> 16), dec(hue >> 8), dec(hue));
+        let lm = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
+        let mm = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
+        let sm = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+        let a = 1.9779984951 * lm - 2.4285922050 * mm + 0.4505937099 * sm;
+        let bb = 0.0259040371 * lm + 0.7827717662 * mm - 0.8086757660 * sm;
+        let h = bb.atan2(a);
+        let c = c_abs.unwrap_or(a.hypot(bb) * scale);
+        let (a, bb) = (c * h.cos(), c * h.sin());
+        let l_ = (l + 0.3963377774 * a + 0.2158037573 * bb).powi(3);
+        let m_ = (l - 0.1055613458 * a - 0.0638541728 * bb).powi(3);
+        let s_ = (l - 0.0894841775 * a - 1.2914855480 * bb).powi(3);
+        let enc = |x: f64| {
+            let x = x.clamp(0.0, 1.0);
+            let e = if x <= 0.0031308 {
+                12.92 * x
+            } else {
+                1.055 * x.powf(1.0 / 2.4) - 0.055
+            };
+            (e * 255.0).round() as u8
+        };
+        [
+            enc(4.0767416621 * l_ - 3.3077115913 * m_ + 0.2309699292 * s_),
+            enc(-1.2684380046 * l_ + 2.6097574011 * m_ - 0.3413193965 * s_),
+            enc(-0.0041960863 * l_ - 0.7034186147 * m_ + 1.7076147010 * s_),
+        ]
+    }
+
+    /// OKLCH hue angle in degrees.
+    fn hue_deg(c: Color) -> f32 {
+        let [_, a, b, _] = c.to_oklab();
+        b.atan2(a).to_degrees().rem_euclid(360.0)
+    }
+
+    fn hue_gap(a: f32, b: f32) -> f32 {
+        let d = (a - b).rem_euclid(360.0);
+        d.min(360.0 - d)
+    }
+
+    /// The web Pocket look (`web/themes/pocket/theme.css`): `(hue, --accent, --accent-fill,
+    /// --accent-ink)` of a built-in palette, restated from the CSS rules.
+    fn web_pocket_reference(pal: &PaletteDef) -> (u32, [u8; 3], [u8; 3], [u8; 3]) {
+        match (pal.id, pal.is_light) {
+            ("pocket-dark", _) => (
+                0xff7a5c,
+                css_oklch(0xff7a5c, 0.74, 1.06, None),
+                css_oklch(0xff7a5c, 0.72, 1.04, None),
+                [0x14, 0x16, 0x1b],
+            ),
+            ("pocket-light", _) => (
+                0xe05638,
+                css_oklch(0xe05638, 0.52, 1.12, None),
+                css_oklch(0xe05638, 0.56, 1.12, None),
+                [0xff, 0xff, 0xff],
+            ),
+            (_, light) => (
+                pal.accent,
+                css_oklch(
+                    pal.accent,
+                    if light { 0.49 } else { 0.76 },
+                    if light { 1.25 } else { 1.15 },
+                    None,
+                ),
+                css_oklch(pal.accent, 0.74, 1.0, None),
+                css_oklch(pal.accent, 0.2, 1.0, Some(0.02)),
+            ),
+        }
+    }
+
+    #[test]
+    fn every_builtin_theme_paints_its_accent_chrome_in_the_web_accent() {
+        for pal in pp_state::PALETTES {
+            for look in [ThemeLook::Pocket, ThemeLook::Lantern] {
+                let spec = palette_spec_from_def(pal, look);
+                let kit = build_kit(&spec, 14.0);
+                let t = *kit.ext::<PocketTokens>();
+                let at = format!("{} in the {} look", pal.id, look.label());
+
+                let hue = if spec.is_lantern {
+                    // Web base `style.css`: `--accent: var(--o-accent)`, `--accent-fill` from it.
+                    // The desktop keeps its AA floor where the raw accent is too faint on the pane.
+                    let raw = color_u32(pal.accent);
+                    if contrast_ratio(raw, t.pane) >= 4.6 {
+                        assert_eq!(t.brand, raw, "{at}: --accent");
+                    }
+                    if !pal.is_light {
+                        assert_eq!(t.brand_fill, raw, "{at}: --accent-fill");
+                        if contrast_ratio(raw, color_u32(pal.bg)) >= 4.5 {
+                            assert_eq!(t.brand_fill_ink, color_u32(pal.bg), "{at}: --accent-ink");
+                        }
+                    }
+                    pal.accent
+                } else {
+                    let (hue, accent, fill, ink) = web_pocket_reference(pal);
+                    assert!(
+                        close(rgb8(t.brand), accent),
+                        "{at}: brand {:?} != web --accent {accent:?}",
+                        rgb8(t.brand)
+                    );
+                    assert!(
+                        close(rgb8(t.brand_fill), fill),
+                        "{at}: fill {:?} != web --accent-fill {fill:?}",
+                        rgb8(t.brand_fill)
+                    );
+                    assert!(
+                        close(rgb8(t.brand_fill_ink), ink),
+                        "{at}: ink {:?} != web --accent-ink {ink:?}",
+                        rgb8(t.brand_fill_ink)
+                    );
+                    hue
+                };
+
+                // The hue is the theme accent of `themes.rs` (coral only for Pocket neutral).
+                let want = hue_deg(color_u32(hue));
+                // A Lantern light fill is mixed toward the body text (`color-mix(… 76%, --body)`).
+                let lantern_light = spec.is_lantern && pal.is_light;
+                for (role, c) in [("brand", t.brand), ("brand_fill", t.brand_fill)] {
+                    if lantern_light && role == "brand_fill" {
+                        continue;
+                    }
+                    let gap = hue_gap(hue_deg(c), want);
+                    assert!(
+                        gap < 8.0,
+                        "{at}: {role} hue is {gap:.1} deg from the accent"
+                    );
+                }
+                let brand_gap = hue_gap(hue_deg(color_u32(pal.brand)), want);
+                if hue == pal.accent && brand_gap > 20.0 && !lantern_light {
+                    let gap = hue_gap(hue_deg(t.brand_fill), hue_deg(color_u32(pal.brand)));
+                    assert!(
+                        gap > 14.0,
+                        "{at}: the fill still has the brand (orange) hue"
+                    );
+                }
+
+                // Text sits on the fill (`+ New`, the π tile), and the marks sit on the pane.
+                let ink_cr = contrast_ratio(t.brand_fill, t.brand_fill_ink);
+                assert!(ink_cr >= 4.5, "{at}: + New text contrast {ink_cr:.2} < 4.5");
+                let mark_cr = contrast_ratio(t.brand, t.pane);
+                assert!(
+                    mark_cr >= 4.5,
+                    "{at}: accent on the pane {mark_cr:.2} < 4.5"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn web_screenshots_pin_the_fill_of_tokyo_night_and_catppuccin_latte() {
+        // Pixels of `+ New` and the π tile in evidence/SW-A/45-… and 46-…-web-1280x800.png.
+        for (id, web_pixel) in [
+            ("tokyo-night", [0x80, 0xa9, 0xfe]),
+            ("catppuccin-latte", [0x57, 0xa2, 0xff]),
+        ] {
+            let (_, pal) = palette_by_id(id).unwrap();
+            let t = *build_kit(&palette_spec_from_def(pal, ThemeLook::Pocket), 14.0)
+                .ext::<PocketTokens>();
+            assert!(
+                close(rgb8(t.brand_fill), web_pixel),
+                "{id}: {:?}",
+                rgb8(t.brand_fill)
+            );
+        }
+    }
+
+    #[test]
+    fn accent_hue_maps_pocket_neutral_to_coral_and_every_other_palette_to_its_accent() {
+        for pal in pp_state::PALETTES {
+            let want = match pal.id {
+                "pocket-dark" => AccentHue::PocketNeutral,
+                "pocket-light" => AccentHue::PocketNeutralLight,
+                _ => AccentHue::Palette,
+            };
+            assert_eq!(pal.accent_hue(), want, "{}", pal.id);
+            assert_eq!(Palette::from(pal).accent_hue(), want, "{}", pal.id);
+        }
+        assert_eq!(
+            AccentHue::of_palette("pocket-neutral", false),
+            AccentHue::PocketNeutral
+        );
+        assert_eq!(
+            AccentHue::of_palette("pocket-neutral-light", true),
+            AccentHue::PocketNeutralLight
+        );
+        assert_eq!(AccentHue::of_palette("desktop", false), AccentHue::Palette);
+    }
+
+    /// The main window drawn headless in a theme (the chat scene, as SW-A compared it).
+    fn main_window_in(theme: &str) -> (rune::Runtime<DesktopState>, PocketTokens) {
+        let mut st = DesktopState::default();
+        st.apply_scene("chat");
+        st.select_theme_id(theme);
+        let t = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
+        let mut rt = rune::Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            rune::Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        (rt, t)
+    }
+
+    fn live(rt: &rune::Runtime<DesktopState>) -> Vec<rune::ElementInfo> {
+        rt.elements().into_iter().filter(|e| !e.exiting).collect()
+    }
+
+    fn keyed(els: &[rune::ElementInfo], key: &str) -> rune::ElementInfo {
+        els.iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .cloned()
+            .unwrap_or_else(|| panic!("no element keyed {key}"))
+    }
+
+    #[test]
+    fn main_window_paints_the_rail_mark_new_button_tile_and_pi_in_the_theme_accent() {
+        for (theme, look_name) in [("tokyo-night", "Pocket"), ("gruvbox", "Lantern")] {
+            let (rt, t) = main_window_in(theme);
+            let els = live(&rt);
+            assert_eq!(rt.state.app.look.label(), look_name, "{theme}");
+            let pal = palette_by_id(theme).unwrap().1;
+            let orange = color_u32(pal.brand);
+
+            // `+ New`: the accent fill, with the accent ink on it.
+            let new = keyed(&els, "sidebar-new-session");
+            assert_eq!(new.fill, t.brand_fill, "{theme}: + New fill");
+            assert_ne!(new.fill, orange, "{theme}: + New is not the brand orange");
+            let label = els
+                .iter()
+                .find(|e| e.path.starts_with(&new.path) && e.text.as_deref() == Some("New"))
+                .expect("+ New label");
+            assert_eq!(
+                label.text_color,
+                Some(t.brand_fill_ink),
+                "{theme}: + New text"
+            );
+            assert!(contrast_ratio(new.fill, t.brand_fill_ink) >= 4.5);
+
+            // The π tile at the top of the rail.
+            let tile = keyed(&els, "rail-brand-home");
+            assert_eq!(tile.fill, t.brand_fill, "{theme}: π tile fill");
+
+            // The active rail mark: the 2.5 pt bar beside the open place.
+            let place = els
+                .iter()
+                .find(|e| {
+                    e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("rail-dest-"))
+                        && els.iter().any(|m| {
+                            m.path.starts_with(&e.path) && m.rect[2] < 3.0 && m.fill == t.brand
+                        })
+                })
+                .unwrap_or_else(|| panic!("{theme}: no rail place shows the accent mark"));
+            let mark = els
+                .iter()
+                .find(|m| m.path.starts_with(&place.path) && m.rect[2] < 3.0 && m.rect[3] > 10.0)
+                .expect("rail mark");
+            assert_eq!(mark.fill, t.brand, "{theme}: rail mark");
+            assert_ne!(
+                mark.fill, orange,
+                "{theme}: rail mark is not the brand orange"
+            );
+
+            // The assistant's π beside a reply.
+            let pi = els
+                .iter()
+                .find(|e| e.text.as_deref() == Some("π") && e.path.contains("-asst-"))
+                .unwrap_or_else(|| panic!("{theme}: no assistant π"));
+            assert_eq!(pi.text_color, Some(t.brand), "{theme}: assistant π");
+        }
+
+        let (_, tokyo) = main_window_in("tokyo-night");
+        assert_eq!(
+            rgb8(tokyo.brand_fill),
+            [0x80, 0xa9, 0xfe],
+            "the web pixel of + New"
+        );
+    }
+
+    #[test]
+    fn a_theme_card_press_does_no_blocking_work_on_the_ui_thread() {
+        let mut st = DesktopState::default();
+        st.apply_scene("appearance");
+        let mut rt = rune::Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            rune::Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            clock += 0.5;
+            rt.frame(clock);
+        }
+        // Rune's guard (`STALL_MS`, 8 ms) reports a press whose wall time, less its own CPU
+        // time, is over 8 ms: time the thread waits for IO. Measure it the same way.
+        let mut least_blocked = f64::MAX;
+        for card in [
+            "catppuccin-latte",
+            "tokyo-night",
+            "catppuccin-latte",
+            "gruvbox",
+        ] {
+            let cpu_before = rune::thread_cpu_ns().unwrap_or(0.0);
+            let started = std::time::Instant::now();
+            rt.click(&format!("pal-card-{card}"));
+            let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let cpu_ms = (rune::thread_cpu_ns().unwrap_or(0.0) - cpu_before) / 1e6;
+            least_blocked = least_blocked.min((wall_ms - cpu_ms).max(0.0));
+            assert_eq!(rt.state.theme_id, card);
+            clock += 0.5;
+            rt.frame(clock);
+        }
+        assert!(
+            least_blocked < 8.0,
+            "a theme card press blocked the UI thread {least_blocked:.1} ms"
+        );
     }
 }

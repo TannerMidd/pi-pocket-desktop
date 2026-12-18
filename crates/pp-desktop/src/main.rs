@@ -2,6 +2,7 @@ mod app_state;
 mod ext_ui;
 mod keys;
 mod notify;
+mod prefs_writer;
 mod qr;
 mod text_flow;
 mod theme_kit;
@@ -11,6 +12,7 @@ mod worker;
 mod wrap_tests;
 
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use pp_state::{ActivityItem, TranscriptSegment, build_transcript_segments};
 use rune::{App, AppHandle, AppSpec, Tx, Waker};
@@ -156,6 +158,12 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
     let mut cmd_rx_opt = Some(cmd_rx);
 
     app.on_key_capture(on_key_capture)
+        .on_quit_cleanup(Duration::from_secs(2), |_, cleanup, _| {
+            std::thread::spawn(move || {
+                prefs_writer::flush(Duration::from_secs(2));
+                cleanup.finish();
+            });
+        })
         .init(move || {
         let is_demo = demo_scene.is_some();
         let mut st = DesktopState::new_with_demo(Some(cmd_tx.clone()), Some(ev_rx), is_demo);
