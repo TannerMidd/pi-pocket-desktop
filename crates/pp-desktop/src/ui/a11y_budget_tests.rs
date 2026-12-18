@@ -650,10 +650,10 @@ const BUDGET_A11Y_11: PkgBudget = PkgBudget {
 const BUDGET_A11Y_12: PkgBudget = PkgBudget {
     prefixes: &["ext-", "modal-close-", "sess-txt-"],
     rows: &[
-        (View::Extensions, WIDE, budget(1, 0, 0, 0, 0, 0, 6)),
-        (View::Artifacts, WIDE, budget(1, 0, 0, 0, 0, 0, 1)),
-        (View::PiSessions, WIDE, budget(1, 0, 0, 0, 0, 0, 1)),
-        (View::SessionInstructions, WIDE, budget(1, 0, 1, 0, 0, 0, 3)),
+        (View::Extensions, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::Artifacts, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::PiSessions, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::SessionInstructions, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     ],
 };
 

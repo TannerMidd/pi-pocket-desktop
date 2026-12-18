@@ -7,8 +7,9 @@ use rune_kit::{Kit, TextArea};
 use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::{primary_icon_btn, secondary_btn};
 
-use super::widgets::{modal_header, empty_modal_body, primary_icon_button, secondary_button};
+use super::widgets::{empty_modal_body, modal_header};
 
 // ---------------------------------------------------------------------------
 // 7. Multiline Session Text Modal (Instructions / CompactCustom / ResetHandoff)
@@ -121,11 +122,11 @@ pub fn render_session_text_modal(s: &DesktopState, kind: ActiveModal, k: &Kit) -
         }
     };
 
-    let cancel_btn = secondary_button("sess-txt-cancel", "Cancel", k, &t, |st| {
+    let cancel_btn = secondary_btn("sess-txt-cancel", "Cancel", k, &t, |st| {
         st.app.active_modal = None;
     });
 
-    let submit_btn = primary_icon_button(
+    let submit_btn = primary_icon_btn(
         "sess-txt-submit",
         &icons::CHECK,
         13.0,
