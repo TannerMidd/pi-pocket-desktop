@@ -4,7 +4,7 @@ use rune::{
     Color, Cursor, El, Icon, TextStyle, col,
     el, row, text,
 };
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
@@ -124,17 +124,24 @@ pub(super) fn header_icon_badge(icon: &'static Icon, color: Color, t: &PocketTok
 }
 
 pub(super) fn modal_close_button(key: &str, t: &PocketTokens) -> El {
-    row()
+    // X-200: named keyboard button with kit focus ring (Tab stop, Return and Space), matching
+    // `sheet_button` (`ui/sheets_settings/widgets.rs`) without changing callers' `(key, t)` API.
+    let content = row()
         .key(key)
         .size(28.0, 28.0)
         .center()
         .radius(t.r_control)
         .hover_fill(t.card_raised)
+        .help("Close")
         .cursor(Cursor::Pointer)
         .hit()
-        .help("Close")
+        .focus_ring(2.0, 2.0, t.focus_ring)
+        .child(icons::svg(&icons::CLOSE, 14.5, t.muted).a11y_hidden());
+    headless::Button::new(content)
+        .label("Close")
+        .press_on_return(true)
         .on_press(close_parity_overlay)
-        .child(icons::svg(&icons::CLOSE, 14.5, t.muted))
+        .build()
 }
 
 pub(super) fn parity_modal_header(

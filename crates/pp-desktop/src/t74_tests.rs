@@ -449,21 +449,10 @@ fn helper_dialog_bad_controls(modal: ActiveModal) -> Vec<String> {
         .collect()
 }
 
-/// Controls that `ui/overlays/new_session/mod.rs` builds itself, not the helpers (INBOX row).
-const NEW_SESSION_OWN_CONTROLS: [&str; 2] = ["new-session-star-cwd", "fav-dir-rm-"];
-
 #[test]
 fn t74_x189_helper_dialogs_have_no_unnamed_controls() {
     for modal in [ActiveModal::Connect, ActiveModal::Shortcuts, ActiveModal::NewSession] {
-        let bad: Vec<String> = helper_dialog_bad_controls(modal)
-            .into_iter()
-            .filter(|i| {
-                modal != ActiveModal::NewSession
-                    || !NEW_SESSION_OWN_CONTROLS
-                        .iter()
-                        .any(|k| i.contains(&format!("key: Some(\"{k}")))
-            })
-            .collect();
+        let bad = helper_dialog_bad_controls(modal);
         assert!(
             bad.is_empty(),
             "X-189: {modal:?} has {} unnamed or role-less controls: {bad:#?}",

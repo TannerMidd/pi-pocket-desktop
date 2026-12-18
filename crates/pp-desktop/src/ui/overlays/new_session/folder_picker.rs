@@ -7,6 +7,7 @@ use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
 
 use super::super::widgets::{
@@ -373,24 +374,30 @@ pub(super) fn append_folder_picker_sections(
                                     .truncate(),
                             ),
                     )
-                    .child(
-                        row()
-                            .key(format!("fav-dir-rm-{fav}"))
-                            .size(16.0, 16.0)
-                            .center()
-                            .radius(4.0)
-                            .hover_fill(k.c.hover)
-                            .cursor(Cursor::Pointer)
-                            .hit()
-                            .on_press(move |st: &mut DesktopState| {
+                    .child({
+                        // X-201: named keyboard button with kit focus ring for removing a favorite.
+                        let rm_label = format!("Remove {short} from favorites");
+                        sheet_button(
+                            row()
+                                .key(format!("fav-dir-rm-{fav}"))
+                                .size(16.0, 16.0)
+                                .center()
+                                .radius(4.0)
+                                .hover_fill(k.c.hover)
+                                .help(rm_label.clone())
+                                .child(icons::svg(&icons::CLOSE, 11.0, t.faint).a11y_hidden()),
+                            rm_label,
+                            false,
+                            k,
+                            move |st: &mut DesktopState| {
                                 st.app.folder_favorites.retain(|f| f != &fav_unstar);
                                 st.send_command(BackendCommand::SetFolderFavorite {
                                     path: fav_unstar.clone(),
                                     starred: false,
                                 });
-                            })
-                            .child(icons::svg(&icons::CLOSE, 11.0, t.faint)),
-                    ),
+                            },
+                        )
+                    }),
             );
         }
         form_body = form_body.child(
