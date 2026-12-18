@@ -22,6 +22,7 @@ use self::appearance::push_appearance;
 use self::branch_picker::push_branch_picker;
 use self::connect::push_connect;
 use self::launcher::push_launcher;
+pub(crate) use self::launcher::handle_launcher_key;
 pub(crate) use self::model_picker::push_model_picker;
 use self::new_session::push_new_session;
 use self::session_menu::push_session_menu;

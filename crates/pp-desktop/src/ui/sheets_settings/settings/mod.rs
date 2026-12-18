@@ -18,8 +18,7 @@ use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
 pub(crate) use self::default_model::apply_default_model;
-#[cfg(test)]
-use self::default_model::set_default_model_picker_open;
+pub(crate) use self::default_model::set_default_model_picker_open;
 use self::default_model::{is_default_model_picker_open, render_default_model_picker};
 use super::widgets::{modal_header, modal_shell};
 

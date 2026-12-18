@@ -2,7 +2,7 @@
 
 use pp_protocol::{NoticeEvent, ServerEvent};
 use pp_state::{
-    ActiveModal, AppAction, InspectorTab, LauncherItemKind, ThinkingMode, palette_at,
+    ActiveModal, AppAction, InspectorTab, LauncherItemKind, PeopleTab, ThinkingMode, palette_at,
     query_launcher,
 };
 
@@ -68,7 +68,49 @@ impl DesktopState {
                 self.close_launcher(false);
                 self.run_named_action(action_id);
             }
+            LauncherItemKind::NewSessionInFolder(cwd) => {
+                self.close_launcher(false);
+                self.dispatch(AppAction::CreateSession {
+                    cwd,
+                    title: None,
+                    worktree: false,
+                });
+            }
         }
+    }
+
+    /// Working directory of the open session (`agent.cwd`, else `header.cwd`, else session list).
+    pub(crate) fn active_session_cwd(&self) -> Option<String> {
+        let id = self.app.active_session?;
+        self.app
+            .rooms
+            .get(&id)
+            .map(|r| r.agent.cwd.as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.app
+                    .rooms
+                    .get(&id)
+                    .map(|r| r.header.cwd.as_str())
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                self.app
+                    .session_by_id(id)
+                    .map(|s| s.cwd.as_str())
+                    .filter(|s| !s.is_empty())
+            })
+            .map(str::to_string)
+    }
+
+    /// Shareable web URL for the open session (`<server_url>/s/<id>`).
+    pub(crate) fn active_session_link(&self) -> Option<String> {
+        let id = self.app.active_session?;
+        let base = self.app.server_url.trim().trim_end_matches('/');
+        if base.is_empty() {
+            return None;
+        }
+        Some(format!("{base}/s/{id}"))
     }
 
     pub fn run_named_action(&mut self, action_id: &str) {
@@ -90,18 +132,42 @@ impl DesktopState {
                     hidden: false,
                 });
             }
+            "new-session-here" => {
+                if let Some(cwd) = self.active_session_cwd() {
+                    self.dispatch(AppAction::CreateSession {
+                        cwd,
+                        title: None,
+                        worktree: false,
+                    });
+                }
+            }
             "appearance" => self.app.active_modal = Some(ActiveModal::Appearance),
             "connect" => {
                 self.open_connect_modal();
             }
             "model-picker" | "switch-model" => self.app.active_modal = Some(ActiveModal::ModelPicker),
+            "default-model" => {
+                self.sync_auto_compact_edit();
+                self.app.active_modal = Some(ActiveModal::Settings);
+                crate::ui::sheets_settings::set_default_model_picker_open(true);
+                self.dispatch(AppAction::LoadProviders);
+            }
             "shortcuts" => self.app.active_modal = Some(ActiveModal::Shortcuts),
             "context-info" => self.app.active_modal = Some(ActiveModal::ContextInfo),
-            "toggle-sidebar" => self.app.sidebar_folded = !self.app.sidebar_folded,
+            "toggle-sidebar" => {
+                self.app.sidebar_folded = !self.app.sidebar_folded;
+                self.save_prefs();
+            }
             "toggle-tabs" => self.app.show_session_tabs = !self.app.show_session_tabs,
             "toggle-files" | "open-files" => self.open_inspector(InspectorTab::Files),
             "toggle-changes" | "open-changes" => self.open_inspector(InspectorTab::Changes),
             "toggle-people" | "open-people" => self.open_inspector(InspectorTab::People),
+            "chat-people" => {
+                self.app.people_tab = PeopleTab::Chat;
+                if self.app.inspector != InspectorTab::People {
+                    self.open_inspector(InspectorTab::People);
+                }
+            }
             "toggle-peeks" => self.open_inspector(InspectorTab::Peeks),
             "toggle-subagents" => self.open_inspector(InspectorTab::Subagents),
             "toggle-running" => self.open_inspector(InspectorTab::Running),
@@ -111,6 +177,13 @@ impl DesktopState {
                     ThinkingMode::Folded => ThinkingMode::Open,
                     ThinkingMode::Open => ThinkingMode::Off,
                 };
+                let label = match self.app.thinking_mode {
+                    ThinkingMode::Off => "off",
+                    ThinkingMode::Folded => "folded",
+                    ThinkingMode::Open => "open",
+                };
+                self.app
+                    .push_notice("info", format!("Show thinking: {label}."));
                 self.save_prefs();
             }
             "toggle-plan" => {
@@ -123,6 +196,63 @@ impl DesktopState {
                     self.dispatch(AppAction::SetPlan {
                         id,
                         on: !currently_on,
+                    });
+                }
+            }
+            "toggle-turns" => {
+                if let Some(id) = self.app.active_session {
+                    let currently_on = self.app.active_room().is_some_and(|r| r.turns.on);
+                    self.dispatch(AppAction::TurnsAction {
+                        id,
+                        action: if currently_on { "off" } else { "on" }.to_string(),
+                    });
+                }
+            }
+            "rename-session" => {
+                if let Some(id) = self.app.active_session {
+                    self.open_overlay(Overlay::SessionActions { session_id: id });
+                }
+            }
+            "toggle-pin" => {
+                if let Some(id) = self.app.active_session {
+                    self.app.toggle_pin_session(id);
+                    self.save_prefs();
+                }
+            }
+            "mark-read" => {
+                if let Some(id) = self.app.active_session {
+                    self.maybe_mark_seen(id);
+                    if self.app.seen_clock.set_unread(id, false) {
+                        self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
+                    }
+                }
+            }
+            "mark-unread" => {
+                if let Some(id) = self.app.active_session {
+                    if self.app.seen_clock.set_unread(id, true) {
+                        self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
+                    }
+                    self.close_workspace_board();
+                    self.dispatch(AppAction::SwitchSession(None));
+                }
+            }
+            "toggle-archive" => {
+                if let Some(id) = self.app.active_session {
+                    let archived = self
+                        .app
+                        .active_room()
+                        .is_some_and(|r| r.header.archived)
+                        || self
+                            .app
+                            .session_by_id(id)
+                            .is_some_and(pp_protocol::types::SessionListItem::is_archived);
+                    if !archived {
+                        self.record_undo_archive(vec![id]);
+                    }
+                    self.dispatch(AppAction::UpdateSession {
+                        id,
+                        title: None,
+                        archived: Some(!archived),
                     });
                 }
             }
@@ -156,12 +286,56 @@ impl DesktopState {
                     self.dispatch(AppAction::LoadBranches(id));
                 }
             }
-            "settings" => {
+            "worktree-info" => {
+                self.change_folder_session = None;
+                self.open_overlay(Overlay::Worktree);
+                if let Some(id) = self.app.active_session {
+                    self.send_command(BackendCommand::LoadWorktreePreview {
+                        conv_id: Some(id),
+                        cwd: None,
+                    });
+                }
+            }
+            "change-cwd" => {
+                if let Some(id) = self.app.active_session {
+                    crate::ui::overlays::new_session::folder_picker::open_change_folder(self, id);
+                    self.open_overlay(Overlay::Worktree);
+                }
+            }
+            "watch-pr" => {
+                if let Some(id) = self.app.active_session {
+                    self.watch_pr_from_action(id, None);
+                } else {
+                    self.app
+                        .push_notice("info", "Open a session to watch its pull request");
+                }
+            }
+            "export-markdown" => {
+                if let Some(id) = self.app.active_session {
+                    self.send_command(BackendCommand::ExportMarkdown { id });
+                    self.app.active_modal = Some(ActiveModal::SessionMenu);
+                } else {
+                    self.app
+                        .push_notice("info", "Open a session to export as Markdown");
+                }
+            }
+            "settings" | "worktree-settings" => {
                 self.sync_auto_compact_edit();
                 self.app.active_modal = Some(ActiveModal::Settings);
                 self.dispatch(AppAction::LoadProviders);
             }
+            "refresh-models" => {
+                self.dispatch(AppAction::RefreshModels);
+            }
             "extensions" => {
+                self.ext_tab = 0;
+                self.app.active_modal = Some(ActiveModal::Extensions);
+                self.ext_confirm_toggle = None;
+                self.dispatch(AppAction::LoadExtensions);
+                self.dispatch(AppAction::LoadGallery { refresh: false });
+            }
+            "find-extensions" => {
+                self.ext_tab = 1;
                 self.app.active_modal = Some(ActiveModal::Extensions);
                 self.ext_confirm_toggle = None;
                 self.dispatch(AppAction::LoadExtensions);
@@ -196,7 +370,7 @@ impl DesktopState {
                     self.dispatch(AppAction::LoadBackground(id));
                 }
             }
-            "artifacts" => {
+            "artifacts" | "session-artifacts" => {
                 self.app.active_modal = Some(ActiveModal::Artifacts);
                 self.dispatch(AppAction::LoadArtifacts);
             }
@@ -258,10 +432,18 @@ impl DesktopState {
                 self.send_command(BackendCommand::ListUsers);
             }
             "subagents-board" => {
-                self.open_workspace_board(WorkspaceBoard::Subagents);
+                if self.workspace_board == Some(WorkspaceBoard::Subagents) {
+                    self.close_workspace_board();
+                } else {
+                    self.open_workspace_board(WorkspaceBoard::Subagents);
+                }
             }
             "running-board" => {
-                self.open_workspace_board(WorkspaceBoard::Running);
+                if self.workspace_board == Some(WorkspaceBoard::Running) {
+                    self.close_workspace_board();
+                } else {
+                    self.open_workspace_board(WorkspaceBoard::Running);
+                }
             }
             "updates" => {
                 self.open_overlay(Overlay::Updates);
@@ -278,6 +460,13 @@ impl DesktopState {
             }
             "trust" => {
                 self.open_overlay(Overlay::Trust);
+            }
+            "restart-server" => {
+                self.dispatch(AppAction::RestartServer);
+                self.app.push_connection_notice(
+                    "info",
+                    "Restarting. Running work continues after the restart.",
+                );
             }
             _ => {}
         }
