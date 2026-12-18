@@ -790,5 +790,6 @@ pub(crate) fn model_refresh_notice(
     pp_protocol::types::NoticeEvent {
         level: if has_errors { "error" } else { "info" }.to_string(),
         message: format!("{prefix}{counts}{suffix}"),
+        link: None,
     }
 }
