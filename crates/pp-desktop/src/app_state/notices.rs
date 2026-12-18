@@ -68,7 +68,22 @@ impl DesktopState {
                     is_dismiss_notice(&n.message),
                 )
             });
+        let dismissed_ext = self.app.notices.iter().find_map(|n| {
+            if n.id == id
+                && let Some(pp_state::UiNoticeAction::OpenInWebApp {
+                    server_origin,
+                    modules,
+                }) = &n.action
+            {
+                Some((server_origin.clone(), modules.clone()))
+            } else {
+                None
+            }
+        });
         self.app.dismiss_notice(id);
+        if let Some((server_origin, modules)) = dismissed_ext {
+            crate::ext_ui::dismiss_unsupported_modules(self, server_origin.as_deref(), &modules);
+        }
         match undo_of {
             Some((true, _)) => crate::ui::sidebar::clear_undo_mark_read(),
             Some((_, true)) => self.undo_dismiss_seen.clear(),
@@ -106,7 +121,22 @@ impl DesktopState {
 
     /// Clears all active notices and associated Undo/timer state.
     pub fn clear_all_notices(&mut self) {
+        let dismissed_ext: Vec<(Option<String>, Vec<String>)> = self
+            .app
+            .notices
+            .iter()
+            .filter_map(|n| match &n.action {
+                Some(pp_state::UiNoticeAction::OpenInWebApp {
+                    server_origin,
+                    modules,
+                }) => Some((server_origin.clone(), modules.clone())),
+                _ => None,
+            })
+            .collect();
         self.app.clear_notices();
+        for (server_origin, modules) in dismissed_ext {
+            crate::ext_ui::dismiss_unsupported_modules(self, server_origin.as_deref(), &modules);
+        }
         self.undo_archive_ids.clear();
         self.undo_dismiss_seen.clear();
         crate::ui::sidebar::clear_undo_mark_read();

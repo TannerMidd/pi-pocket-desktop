@@ -1492,6 +1492,11 @@ pub enum BackendEvent {
         conv_id: ConversationId,
         error: String,
     },
+    /// `DownloadSessionFile` finished writing `dest` on disk (X-208).
+    FileDownloaded {
+        dest: PathBuf,
+        server_origin: Option<String>,
+    },
     // ── lane: people ──────────────────────────────────────────────────
     //    people: add new items at the end of this lane.
     // ── end of people lane header ──

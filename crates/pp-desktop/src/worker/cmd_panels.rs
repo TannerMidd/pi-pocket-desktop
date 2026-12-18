@@ -76,12 +76,10 @@ pub(super) async fn handle(
             .await
             .map_err(|err| pp_protocol::ProtocolError::Io(std::io::Error::other(err)))?
             .map_err(pp_protocol::ProtocolError::Io)?;
-            emit_srv(ServerEvent::Notice(pp_protocol::types::NoticeEvent {
-                level: "info".into(),
-                link: None,
-                message: format!("Saved to {}", dest.display()),
+            emit(BackendEvent::FileDownloaded {
+                dest,
                 server_origin: super::server_origin_of(client.base_url()),
-            }));
+            });
         }
         BackendCommand::RevealSessionPath { conv_id, path } => {
             client.reveal_path(conv_id, &path).await?;
@@ -243,8 +241,12 @@ mod tests {
         let client = pp_protocol::PocketClient::new(format!("http://{addr}"), "test-token")
             .expect("client");
         let bg = Arc::new(Mutex::new(HashMap::new()));
+        let backend_events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
         let events: Arc<Mutex<Vec<pp_protocol::ServerEvent>>> = Arc::new(Mutex::new(Vec::new()));
-        let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = Arc::new(|_| {});
+        let backend_cb = backend_events.clone();
+        let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = Arc::new(move |ev| {
+            backend_cb.lock().unwrap().push(ev);
+        });
         let events_cb = events.clone();
         let emit_srv: Arc<dyn Fn(pp_protocol::ServerEvent) + Send + Sync> = Arc::new(move |ev| {
             events_cb.lock().unwrap().push(ev);
@@ -273,12 +275,14 @@ mod tests {
         assert_eq!(written, b"saved file payload\n");
         let _ = std::fs::remove_file(&dest);
         assert!(
-            events.lock().unwrap().iter().any(|ev| matches!(
+            backend_events.lock().unwrap().iter().any(|ev| matches!(
                 ev,
-                pp_protocol::ServerEvent::Notice(n)
-                    if n.level == "info" && n.message.contains("Saved to")
+                BackendEvent::FileDownloaded {
+                    dest: saved,
+                    server_origin: Some(_),
+                } if saved == &dest
             )),
-            "DownloadSessionFile must emit a Saved info notice"
+            "DownloadSessionFile must emit BackendEvent::FileDownloaded with dest and origin"
         );
 
         crate::worker::dispatch::execute_command(

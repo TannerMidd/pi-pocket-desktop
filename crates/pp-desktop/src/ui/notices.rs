@@ -1,15 +1,41 @@
 //! Floating toast notices: compact overlay inside the main column, 3-line clamp,
 //! hover pause, undo, stack clear-all, and notice link actions.
 
+use std::path::{Path, PathBuf};
+
 use pp_protocol::types::NoticeLink;
-use pp_state::{AppAction, InspectorTab};
+use pp_state::{AppAction, InspectorTab, UiNoticeAction};
 use rune::{Color, Cursor, El, TextStyle, Tx, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::kit_focus_ring;
+
+/// Formats `path` for a download notice, shortening `home` to `~` (e.g. `~/Downloads/README.md`, X-208).
+pub(crate) fn format_short_path(path: &Path, home: Option<&Path>) -> String {
+    if let Some(home) = home
+        && !home.as_os_str().is_empty()
+        && let Ok(rel) = path.strip_prefix(home)
+    {
+        if rel.as_os_str().is_empty() {
+            return "~".to_string();
+        }
+        return Path::new("~").join(rel).display().to_string();
+    }
+    path.display().to_string()
+}
+
+/// Formats `path` for display using the current user's home directory (`HOME` / `USERPROFILE`).
+pub(crate) fn short_display_path(path: &Path) -> String {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    format_short_path(path, home.as_deref())
+}
 
 /// Whether `message` is the "Marked N read." notice of the sidebar's "Mark all read" (P-005),
 /// whose Undo puts the read marks back instead of unarchiving sessions.
@@ -31,8 +57,10 @@ const TOAST_MAX_W: f32 = 420.0;
 const TOAST_MAX_LINES: usize = 3;
 /// Horizontal margin kept inside the main column on each side of the toast card.
 const TOAST_MARGIN_X: f32 = 12.0;
-/// Vertical gap below the session top bar (matches `.notices { margin: 8px 0; }` on the web).
+/// Vertical gap below the session top bar for top-anchored alert notices.
 const TOAST_TOP_GAP: f32 = 8.0;
+/// Vertical gap above the composer or status bar for bottom-anchored info notices (X-209).
+const TOAST_BOTTOM_GAP: f32 = 10.0;
 
 /// Computes the fallback `(left_inset, right_inset)` of `main-pane` in window coordinates on
 /// frame 0 before `rune::memo::layout("main-pane")` is populated.
@@ -88,6 +116,42 @@ fn notice_top_offset(s: &DesktopState, main_rect: Option<[f32; 4]>) -> f32 {
     }
 }
 
+/// Computes the distance from the bottom edge of the viewport for bottom-anchored info notices
+/// inside `main-pane`, sitting cleanly above the composer (in a chat room) or above the status
+/// bar (on Home and workspace boards) so an info notice never covers the top bar or Home's
+/// "New session" button (X-209).
+fn notice_bottom_offset(s: &DesktopState, main_rect: Option<[f32; 4]>) -> f32 {
+    let viewport_h = rune::memo::layout_with("root-workspace", |r| r[3]);
+    let in_chat = s.workspace_board.is_none() && s.app.active_room().is_some();
+
+    if in_chat
+        && let (Some(vh), Some(composer_top)) = (
+            viewport_h,
+            rune::memo::layout_with("composer-wrap", |r| r[1]),
+        )
+    {
+        return (vh - composer_top).max(0.0) + TOAST_BOTTOM_GAP;
+    }
+
+    if let (Some(vh), Some(status_top)) = (
+        viewport_h,
+        rune::memo::layout_with("status-line", |r| r[1]),
+    ) {
+        return (vh - status_top).max(0.0) + TOAST_BOTTOM_GAP;
+    }
+
+    if let (Some(vh), Some([_, my, _, mh])) = (viewport_h, main_rect) {
+        let below_main = (vh - (my + mh)).max(0.0);
+        return below_main + 1.0 + 28.0 + TOAST_BOTTOM_GAP;
+    }
+
+    if in_chat {
+        8.0 + 1.0 + 28.0 + 100.0 + TOAST_BOTTOM_GAP
+    } else {
+        8.0 + 1.0 + 28.0 + TOAST_BOTTOM_GAP
+    }
+}
+
 /// Renders the active floating toast notice inside the main column below the top bar,
 /// sized to content (240..420 pt), body clamped to 3 lines with full text in its tooltip,
 /// pauses auto-dismiss on hover, and matches `web/notices.js`.
@@ -100,12 +164,13 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
     }
 
     let t = k.ext::<PocketTokens>();
-    let (notice_id, message, level_lower, is_undo, notice_link): (
+    let (notice_id, message, level_lower, is_undo, notice_link, notice_action): (
         u64,
         String,
         String,
         bool,
         Option<NoticeLink>,
+        Option<UiNoticeAction>,
     ) = if let Some(n) = front {
         (
             n.id,
@@ -116,6 +181,7 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
                 && !is_mark_read_notice(&n.message)
                 && !is_dismiss_notice(&n.message),
             n.link.clone(),
+            n.action.clone(),
         )
     } else {
         let count = s.undo_archive_ids.len();
@@ -124,7 +190,7 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
         } else {
             format!("Archived {count} sessions")
         };
-        (0u64, msg, "info".to_string(), true, None)
+        (0u64, msg, "info".to_string(), true, None, None)
     };
 
     let is_mark_read_undo = front.is_some_and(|n| {
@@ -133,8 +199,8 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
     let is_dismiss_undo = front
         .is_some_and(|n| n.label.as_deref() == Some("Undo") && is_dismiss_notice(&n.message))
         && !s.undo_dismiss_seen.is_empty();
-    let is_open_in_web =
-        front.is_some_and(|n| n.label.as_deref() == Some(crate::ext_ui::OPEN_IN_WEB_LABEL));
+    let is_open_in_web = matches!(notice_action, Some(UiNoticeAction::OpenInWebApp { .. }))
+        || front.is_some_and(|n| n.label.as_deref() == Some(crate::ext_ui::OPEN_IN_WEB_LABEL));
     let stacked_count = s.app.notices.len();
     let (accent, border, is_alert) = if level_lower.contains("err") || level_lower == "danger" {
         (t.err, t.err.alpha(0.45), true)
@@ -204,7 +270,39 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
                 .help_when_truncated(message),
         );
 
-    if is_undo {
+    if let Some(UiNoticeAction::ShowInFolder { path }) = notice_action {
+        let body = kit_focus_ring(
+            row()
+                .key(format!("notice-show-folder-{notice_id}"))
+                .min_h(24.0)
+                .items_center()
+                .px(8.0)
+                .py(2.0)
+                .radius(t.r_pill)
+                .fill(t.brand_soft)
+                .border(1.0, t.brand.alpha(0.48))
+                .hover_fill(t.brand.alpha(0.24))
+                .cursor(Cursor::Pointer)
+                .hit()
+                .help("Show downloaded file in folder")
+                .child(text("Show in folder").font(k.ty.small_medium).color(t.brand)),
+            k,
+        );
+        top_row = top_row.child(
+            headless::Button::new(body)
+                .label("Show in folder")
+                .press_on_return(true)
+                .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+                    let result = tx.reveal_path(&path);
+                    st.dismiss_notice_by_id(notice_id);
+                    if let Err(err) = result {
+                        st.app
+                            .push_notice("error", format!("Could not open folder: {err}"));
+                    }
+                })
+                .build(),
+        );
+    } else if is_undo {
         top_row = top_row.child(
             el().key("notice-undo-archive")
                 .px(8.0)
@@ -286,8 +384,11 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
         );
     } else if is_open_in_web {
         let label = crate::ext_ui::OPEN_IN_WEB_LABEL;
-        top_row = top_row.child(
-            el().key(format!("notice-open-web-{notice_id}"))
+        let body = kit_focus_ring(
+            row()
+                .key(format!("notice-open-web-{notice_id}"))
+                .min_h(24.0)
+                .items_center()
                 .px(8.0)
                 .py(2.0)
                 .radius(t.r_pill)
@@ -296,14 +397,19 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
                 .hover_fill(t.brand.alpha(0.24))
                 .cursor(Cursor::Pointer)
                 .hit()
-                .role("button")
-                .label(label)
                 .help("Open the web app to use these extension screens")
+                .child(text(label).font(k.ty.small_medium).color(t.brand)),
+            k,
+        );
+        top_row = top_row.child(
+            headless::Button::new(body)
+                .label(label)
+                .press_on_return(true)
                 .on_press(move |st: &mut DesktopState| {
                     crate::ext_ui::open_in_web_app(st);
                     st.dismiss_notice_by_id(notice_id);
                 })
-                .child(text(label).font(k.ty.small_medium).color(t.brand)),
+                .build(),
         );
     } else if let Some(link) = notice_link {
         let action_label = if link.sheet.as_deref() == Some("chat") {
@@ -397,7 +503,30 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
         );
     }
 
-    if let Some([mx, _my, mw, _mh]) = main_rect {
+    // Info notices sit at the bottom of the main column (above the composer or status bar) so
+    // they never cover the top bar, top of the transcript, or Home's "New session" button (X-209).
+    // Warning and error alerts stay pinned below the top bar.
+    if !is_alert {
+        let bottom_offset = notice_bottom_offset(s, main_rect);
+        if let Some([mx, _my, mw, _mh]) = main_rect {
+            row()
+                .key("notices-overlay")
+                .pin(Some(mx + 1.0), None, None, Some(bottom_offset))
+                .w((mw - 2.0).max(0.0))
+                .px(TOAST_MARGIN_X)
+                .justify_center()
+                .child(card)
+        } else {
+            let (left_inset, right_inset) = fallback_main_insets(s);
+            row()
+                .key("notices-overlay")
+                .pin(Some(0.0), None, Some(0.0), Some(bottom_offset))
+                .pl(left_inset + 1.0 + TOAST_MARGIN_X)
+                .pr(right_inset + 1.0 + TOAST_MARGIN_X)
+                .justify_center()
+                .child(card)
+        }
+    } else if let Some([mx, _my, mw, _mh]) = main_rect {
         row()
             .key("notices-overlay")
             .absolute(mx + 1.0, top_offset)
@@ -635,5 +764,409 @@ mod tests {
             "{cmds:?}"
         );
         assert!(rt.state.app.notices.iter().all(|n| n.id != id));
+    }
+
+    fn t91_hello_ev(
+        connection: &str,
+        ui: Vec<pp_protocol::types::ExtensionUiModuleInfo>,
+    ) -> crate::worker::BackendEvent {
+        crate::worker::BackendEvent::Server(pp_protocol::ServerEvent::Hello(Box::new(
+            pp_protocol::types::HelloPayload {
+                connection: connection.into(),
+                user: pp_protocol::types::UserInfo::default(),
+                users: Vec::new(),
+                models: Vec::new(),
+                guard: pp_protocol::types::GuardStatus::default(),
+                server: pp_protocol::types::ServerMeta {
+                    ui,
+                    ..Default::default()
+                },
+                folder_favorites: Vec::new(),
+                themes: Vec::new(),
+            },
+        )))
+    }
+
+    fn t91_ext_info(module: &str, title: &str) -> pp_protocol::types::ExtensionUiModuleInfo {
+        pp_protocol::types::ExtensionUiModuleInfo {
+            module: module.into(),
+            title: title.into(),
+            url: format!("/x/{module}/1/index.js"),
+            tools: Vec::new(),
+        }
+    }
+
+    #[inline(never)]
+    fn t91_launch_and_dismiss(
+        origin: &str,
+        ui: Vec<pp_protocol::types::ExtensionUiModuleInfo>,
+        prefs_path: &std::path::Path,
+    ) {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.server_url = origin.into();
+        st.apply_backend_event(t91_hello_ev("conn-1", ui));
+        let id = st
+            .app
+            .notices
+            .iter()
+            .find(|n| n.label.as_deref() == Some(crate::ext_ui::OPEN_IN_WEB_LABEL))
+            .expect("first launch must show extension notice")
+            .id;
+        st.dismiss_notice_by_id(id);
+        st.to_local_prefs()
+            .save_to(prefs_path)
+            .expect("save prefs after dismiss");
+    }
+
+    #[inline(never)]
+    fn t91_restart_and_hello(
+        origin: &str,
+        ui: Vec<pp_protocol::types::ExtensionUiModuleInfo>,
+        prefs_path: &std::path::Path,
+    ) -> Vec<String> {
+        let origin = origin.to_string();
+        let prefs_path = prefs_path.to_path_buf();
+        std::thread::spawn(move || {
+            let loaded = pp_state::LocalPrefs::load_from(&prefs_path);
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+            st.hydrate_from_prefs(loaded);
+            st.app.server_url = origin;
+            st.apply_backend_event(t91_hello_ev("conn-2", ui));
+            st.app
+                .notices
+                .iter()
+                .filter(|n| n.label.as_deref() == Some(crate::ext_ui::OPEN_IN_WEB_LABEL))
+                .map(|n| n.message.clone())
+                .collect()
+        })
+        .join()
+        .expect("restart thread")
+    }
+
+    #[test]
+    fn t91_x209_dismissed_extension_notice_does_not_return_after_restart() {
+        let dir = std::env::temp_dir().join(format!("ppd-t91-x209-{}", uuid::Uuid::new_v4()));
+        let prefs_path = dir.join("prefs.json");
+        let ui = vec![t91_ext_info("t91-classifier", "Classifier Hub")];
+
+        t91_launch_and_dismiss("http://127.0.0.1:8787", ui.clone(), &prefs_path);
+
+        let same_server = t91_restart_and_hello("http://127.0.0.1:8787", ui.clone(), &prefs_path);
+        assert!(
+            same_server.is_empty(),
+            "dismissed extension notice must not return after restart on the same server: {same_server:?}"
+        );
+
+        let other_server = t91_restart_and_hello("http://127.0.0.1:9999", ui, &prefs_path);
+        assert_eq!(
+            other_server.len(),
+            1,
+            "another server must still show its own start-up notice: {other_server:?}"
+        );
+        assert!(other_server[0].contains("Classifier Hub"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t91_x209_new_module_still_notifies() {
+        let dir = std::env::temp_dir().join(format!("ppd-t91-x209-new-{}", uuid::Uuid::new_v4()));
+        let prefs_path = dir.join("prefs.json");
+        let first = vec![t91_ext_info("t91-alpha", "Alpha Screens")];
+        let later = vec![
+            t91_ext_info("t91-alpha", "Alpha Screens"),
+            t91_ext_info("t91-beta", "Beta Screens"),
+        ];
+
+        t91_launch_and_dismiss("http://127.0.0.1:8787", first, &prefs_path);
+
+        let notices = t91_restart_and_hello("http://127.0.0.1:8787", later, &prefs_path);
+        assert_eq!(
+            notices.len(),
+            1,
+            "new module must notify once after restart: {notices:?}"
+        );
+        assert!(
+            notices[0].contains("Beta Screens"),
+            "notice must name the new module: {:?}",
+            notices[0]
+        );
+        assert!(
+            !notices[0].contains("Alpha Screens"),
+            "notice must not re-name the already dismissed module: {:?}",
+            notices[0]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[inline(never)]
+    fn t91_check_home_notice_rects(viewport: (f32, f32)) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.app.push_action_notice(
+            "info",
+            "Classifier Hub adds screens that the desktop app cannot show. Open the web app to use them.",
+            crate::ext_ui::OPEN_IN_WEB_LABEL,
+        );
+        let id = st.app.notices.last().expect("pushed notice").id;
+        let rt = run(st, viewport);
+
+        let main = rect_of(&rt, "main-pane");
+        let new_btn = rect_of(&rt, "home-act-new");
+        let status = rect_of(&rt, "status-line");
+        let toast = rect_of(&rt, &format!("notice-{id}"));
+
+        let overlaps_x = toast[0] < new_btn[0] + new_btn[2] && toast[0] + toast[2] > new_btn[0];
+        let overlaps_y = toast[1] < new_btn[1] + new_btn[3] && toast[1] + toast[3] > new_btn[1];
+        assert!(
+            !(overlaps_x && overlaps_y),
+            "{viewport:?}: info notice {toast:?} must not cover Home New session button {new_btn:?}"
+        );
+        assert!(
+            toast[1] >= new_btn[1] + new_btn[3],
+            "{viewport:?}: info notice {toast:?} should sit below Home New session button {new_btn:?}"
+        );
+        assert!(
+            toast[0] >= main[0] - 0.5 && toast[0] + toast[2] <= main[0] + main[2] + 0.5,
+            "{viewport:?}: info notice {toast:?} must stay inside main-pane {main:?}"
+        );
+        assert!(
+            toast[1] + toast[3] <= status[1] + 0.5,
+            "{viewport:?}: info notice {toast:?} must stay above status-line {status:?}"
+        );
+        assert_no_horizontal_overflow(&rt, "notices-overlay", &format!("home notice {viewport:?}"));
+    }
+
+    #[inline(never)]
+    fn t91_check_chat_notice_rects(viewport: (f32, f32)) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let room_id = st.app.active_session.expect("active demo room");
+        st.app.push_action_notice(
+            "info",
+            "Classifier Hub adds screens that the desktop app cannot show. Open the web app to use them.",
+            crate::ext_ui::OPEN_IN_WEB_LABEL,
+        );
+        let id = st.app.notices.last().expect("pushed notice").id;
+        let rt = run(st, viewport);
+
+        let main = rect_of(&rt, "main-pane");
+        let topbar = rect_of(&rt, &format!("topbar-row-{room_id}"));
+        let composer = rect_of(&rt, "composer-wrap");
+        let toast = rect_of(&rt, &format!("notice-{id}"));
+
+        assert!(
+            toast[0] >= main[0] - 0.5 && toast[0] + toast[2] <= main[0] + main[2] + 0.5,
+            "{viewport:?}: chat info notice {toast:?} must stay inside main-pane {main:?}"
+        );
+        assert!(
+            toast[1] >= topbar[1] + topbar[3] + 100.0,
+            "{viewport:?}: chat info notice {toast:?} must sit near the bottom, not over topbar/top transcript {topbar:?}"
+        );
+        assert!(
+            toast[1] + toast[3] <= composer[1] + 0.5,
+            "{viewport:?}: chat info notice {toast:?} must sit above composer {composer:?}"
+        );
+        assert_no_horizontal_overflow(&rt, "notices-overlay", &format!("chat notice {viewport:?}"));
+    }
+
+    #[test]
+    fn t91_x209_notice_does_not_cover_new_session_at_800x600() {
+        t91_check_home_notice_rects((800.0, 600.0));
+        t91_check_home_notice_rects((1280.0, 800.0));
+        t91_check_chat_notice_rects((1280.0, 800.0));
+    }
+
+    #[test]
+    fn t91_x208_download_notice_short_path_and_show_in_folder() {
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let rt_io = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        let dir = std::env::temp_dir().join(format!("ppd-t91-x208-{}", uuid::Uuid::new_v4()));
+        let dest = dir.join("README.md");
+
+        let (origin, backend_events, server_events) = rt_io.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind mock server");
+            let addr = listener.local_addr().expect("local addr");
+            let origin = format!("http://{addr}");
+
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut buf = vec![0u8; 4096];
+                let _ = sock.read(&mut buf).await.expect("read");
+                let body = b"hello download\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                sock.write_all(resp.as_bytes()).await.expect("write hdr");
+                sock.write_all(body).await.expect("write body");
+            });
+
+            let client =
+                pp_protocol::PocketClient::new(origin.clone(), "test-token").expect("client");
+            let bg = Arc::new(Mutex::new(HashMap::new()));
+            let bev: Arc<Mutex<Vec<crate::worker::BackendEvent>>> =
+                Arc::new(Mutex::new(Vec::new()));
+            let sev: Arc<Mutex<Vec<pp_protocol::ServerEvent>>> = Arc::new(Mutex::new(Vec::new()));
+            let bev_cb = bev.clone();
+            let emit: Arc<dyn Fn(crate::worker::BackendEvent) + Send + Sync> =
+                Arc::new(move |ev| bev_cb.lock().unwrap().push(ev));
+            let sev_cb = sev.clone();
+            let emit_srv: Arc<dyn Fn(pp_protocol::ServerEvent) + Send + Sync> =
+                Arc::new(move |ev| sev_cb.lock().unwrap().push(ev));
+
+            crate::worker::dispatch::execute_command(
+                client,
+                None,
+                0,
+                bg,
+                crate::worker::BackendCommand::DownloadSessionFile {
+                    conv_id: 7,
+                    path: "README.md".into(),
+                    dest: dest.clone(),
+                },
+                &emit,
+                &emit_srv,
+            )
+            .await;
+            server.await.expect("mock server done");
+
+            let bev = std::mem::take(&mut *bev.lock().unwrap());
+            let sev = std::mem::take(&mut *sev.lock().unwrap());
+            (origin, bev, sev)
+        });
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = origin.clone();
+        for ev in server_events {
+            st.apply_backend_event(crate::worker::BackendEvent::Server(ev));
+        }
+        for ev in backend_events {
+            st.apply_backend_event(ev);
+        }
+
+        let notice = st
+            .app
+            .notices
+            .last()
+            .expect("download must produce a Saved notice");
+        assert!(
+            notice.message.starts_with("Saved to "),
+            "unexpected download notice message: {:?}",
+            notice.message
+        );
+        assert!(
+            notice.label.is_none(),
+            "Show in folder must use UiNoticeAction enum, not label: {:?}",
+            notice.label
+        );
+        assert_eq!(
+            notice.action,
+            Some(pp_state::UiNoticeAction::ShowInFolder { path: dest.clone() })
+        );
+        let id = notice.id;
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let btn_key = format!("notice-show-folder-{id}");
+        let has_btn = rt
+            .elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(btn_key.as_str()));
+        assert!(
+            has_btn,
+            "download notice must render a Show in folder button ({btn_key})"
+        );
+        let a11y_issues: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|issue| issue.key.as_deref() == Some(btn_key.as_str()))
+            .collect();
+        assert!(
+            a11y_issues.is_empty(),
+            "Show in folder button must pass a11y audit: {a11y_issues:#?}"
+        );
+        assert_no_horizontal_overflow(&rt, "notices-overlay", "download notice");
+
+        rt.click(&btn_key);
+        rt.frame(2.5);
+        let reqs = rt.take_path_requests();
+        assert_eq!(
+            reqs,
+            vec![rune::PathRequest {
+                path: dest.clone(),
+                action: rune::PathAction::Reveal,
+            }],
+            "Show in folder must request revealing the downloaded file"
+        );
+        assert!(
+            rt.state.app.notices.iter().all(|n| n.id != id),
+            "clicking Show in folder must dismiss the notice"
+        );
+
+        // Short path helper replaces home directory with ~ and respects component boundaries.
+        assert_eq!(
+            super::format_short_path(
+                std::path::Path::new("/home/alice/Downloads/README.md"),
+                Some(std::path::Path::new("/home/alice")),
+            ),
+            "~/Downloads/README.md"
+        );
+        assert_eq!(
+            super::format_short_path(
+                std::path::Path::new("/home/alice2/Downloads/README.md"),
+                Some(std::path::Path::new("/home/alice")),
+            ),
+            "/home/alice2/Downloads/README.md"
+        );
+        assert_eq!(
+            super::format_short_path(
+                std::path::Path::new("/tmp/other.txt"),
+                Some(std::path::Path::new("/home/alice")),
+            ),
+            "/tmp/other.txt"
+        );
+
+        // With HOME set, a download under ~/Downloads formats as "Saved to ~/Downloads/<name>"
+        // and a stale server_origin is dropped.
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            let dl_path = std::path::PathBuf::from(home).join("Downloads/report.pdf");
+            rt.state
+                .apply_backend_event(crate::worker::BackendEvent::FileDownloaded {
+                    dest: dl_path.clone(),
+                    server_origin: Some("http://127.0.0.1:9999".into()),
+                });
+            assert!(
+                rt.state.app.notices.is_empty(),
+                "stale server_origin download notice must be dropped"
+            );
+
+            rt.state
+                .apply_backend_event(crate::worker::BackendEvent::FileDownloaded {
+                    dest: dl_path.clone(),
+                    server_origin: Some(origin),
+                });
+            let short_notice = rt.state.app.notices.last().expect("short path notice");
+            assert_eq!(short_notice.message, "Saved to ~/Downloads/report.pdf");
+            assert_eq!(
+                short_notice.action,
+                Some(pp_state::UiNoticeAction::ShowInFolder { path: dl_path })
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

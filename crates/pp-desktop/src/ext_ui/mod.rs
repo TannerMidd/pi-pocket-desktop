@@ -6,8 +6,7 @@
 //! run them. It draws some built-in modules natively instead (the table `NATIVE_PORTS`). Every
 //! other module gets a notice and an "Open in web app" action.
 
-use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use pp_protocol::types::{ConversationId, ExtensionUiModuleInfo};
 
@@ -155,28 +154,138 @@ pub const BROWSER_PART_LINE: &str = "Browser part: open in the web app";
 /// Explanatory line under a module in the Extensions inspector.
 pub const MODULE_LINE: &str = "Its screens run only in the web app.";
 
-thread_local! {
-    /// Modules whose unsupported-UI notice was already dismissed during this launch.
-    static SEEN_UNSUPPORTED_MODULES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+/// Per-server-origin tracking of unsupported-extension start-up notices (X-209).
+///
+/// `dismissed` is persisted in `LocalPrefs::dismissed_extension_notices` (bare origins only).
+/// `notified_this_launch` stays in memory so a reconnect `hello` on the same server does not
+/// re-push the toast before the first one is dismissed.
+#[derive(Debug, Default)]
+pub struct ExtensionNoticeState {
+    dismissed: HashMap<String, Vec<String>>,
+    notified_this_launch: HashMap<String, Vec<String>>,
 }
 
-/// Returns the unsupported-UI notice for any modules in `modules` not yet dismissed this launch.
-pub fn unseen_unsupported_notice(modules: &[ExtensionUiModuleInfo]) -> Option<UnsupportedNotice> {
-    let unsupported = unsupported_modules(modules);
-    SEEN_UNSUPPORTED_MODULES.with(|seen| UnsupportedNotice::for_unseen(&unsupported, &seen.borrow()))
+impl ExtensionNoticeState {
+    fn origin_key(server_url: &str) -> String {
+        pp_state::normalize_origin(server_url).unwrap_or_default()
+    }
+
+    /// Loads persisted dismissed modules from `LocalPrefs::dismissed_extension_notices`.
+    pub fn load_from_prefs(&mut self, dismissed: &HashMap<String, Vec<String>>) {
+        self.dismissed.clear();
+        for (origin, modules) in dismissed {
+            if pp_state::normalize_origin(origin).as_deref() != Some(origin.as_str()) {
+                continue;
+            }
+            let cleaned: Vec<String> = modules
+                .iter()
+                .map(|m| m.trim())
+                .filter(|m| !m.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+            if !cleaned.is_empty() {
+                self.dismissed.insert(origin.clone(), cleaned);
+            }
+        }
+    }
+
+    /// Exports dismissed modules for `LocalPrefs::dismissed_extension_notices`, keeping only
+    /// bare normalized server origins so no token, path, or query reaches `prefs.json`.
+    pub fn to_prefs(&self) -> HashMap<String, Vec<String>> {
+        self.dismissed
+            .iter()
+            .filter(|(origin, modules)| {
+                !modules.is_empty()
+                    && pp_state::normalize_origin(origin).as_deref() == Some(origin.as_str())
+            })
+            .map(|(origin, modules)| (origin.clone(), modules.clone()))
+            .collect()
+    }
+
+    fn unseen_for_sheet(
+        &self,
+        server_url: &str,
+        modules: &[ExtensionUiModuleInfo],
+    ) -> Option<UnsupportedNotice> {
+        let unsupported = unsupported_modules(modules);
+        let key = Self::origin_key(server_url);
+        let dismissed = self.dismissed.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+        UnsupportedNotice::for_unseen(&unsupported, dismissed)
+    }
+
+    fn unseen_for_startup(
+        &self,
+        server_url: &str,
+        modules: &[ExtensionUiModuleInfo],
+    ) -> Option<UnsupportedNotice> {
+        let unsupported = unsupported_modules(modules);
+        let key = Self::origin_key(server_url);
+        let mut seen: Vec<String> = self.dismissed.get(&key).cloned().unwrap_or_default();
+        if let Some(notified) = self.notified_this_launch.get(&key) {
+            for name in notified {
+                if !seen.contains(name) {
+                    seen.push(name.clone());
+                }
+            }
+        }
+        UnsupportedNotice::for_unseen(&unsupported, &seen)
+    }
+
+    /// Marks the modules in `notice` as already notified during this launch for `server_url`.
+    pub fn mark_notified_this_launch(&mut self, server_url: &str, notice: &UnsupportedNotice) {
+        let key = Self::origin_key(server_url);
+        let entry = self.notified_this_launch.entry(key).or_default();
+        *entry = notice.seen_after_dismiss(entry);
+    }
+
+    /// Marks `modules` as dismissed for `server_url` (or bare origin). Returns `true` if any
+    /// new module was recorded.
+    pub fn mark_dismissed(&mut self, server_url: &str, modules: &[String]) -> bool {
+        let key = Self::origin_key(server_url);
+        let entry = self.dismissed.entry(key).or_default();
+        let mut changed = false;
+        for raw in modules {
+            let name = raw.trim();
+            if !name.is_empty() && !entry.iter().any(|existing| existing == name) {
+                entry.push(name.to_string());
+                changed = true;
+            }
+        }
+        changed
+    }
 }
 
-/// Marks the modules in `notice` as dismissed for the rest of this launch.
-pub fn mark_unsupported_notice_seen(notice: &UnsupportedNotice) {
-    SEEN_UNSUPPORTED_MODULES.with(|seen| {
-        let next = notice.seen_after_dismiss(&seen.borrow());
-        *seen.borrow_mut() = next;
-    });
+/// Returns the unsupported-UI notice for any modules not yet dismissed on the current server
+/// (used in Tools → Extensions).
+pub fn unseen_unsupported_notice(s: &DesktopState) -> Option<UnsupportedNotice> {
+    s.ext_notices
+        .unseen_for_sheet(&s.app.server_url, &s.app.server_meta.ui)
 }
 
-#[cfg(test)]
-pub fn reset_seen_unsupported_for_test() {
-    SEEN_UNSUPPORTED_MODULES.with(|seen| seen.borrow_mut().clear());
+/// Returns the start-up notice for any modules not yet dismissed or already notified this launch
+/// on the current server (X-209).
+pub fn unseen_startup_unsupported_notice(s: &DesktopState) -> Option<UnsupportedNotice> {
+    s.ext_notices
+        .unseen_for_startup(&s.app.server_url, &s.app.server_meta.ui)
+}
+
+/// Marks the modules in `notice` as dismissed for the current server and persists `LocalPrefs`.
+pub fn dismiss_unsupported_notice(s: &mut DesktopState, notice: &UnsupportedNotice) {
+    let modules: Vec<String> = notice.modules.iter().map(|m| m.module.clone()).collect();
+    dismiss_unsupported_modules(s, None, &modules);
+}
+
+/// Marks `modules` as dismissed for `server_origin` (defaulting to `s.app.server_url`) and
+/// persists `LocalPrefs` when anything changed.
+pub fn dismiss_unsupported_modules(
+    s: &mut DesktopState,
+    server_origin: Option<&str>,
+    modules: &[String],
+) {
+    let target = server_origin.unwrap_or(&s.app.server_url).to_string();
+    if s.ext_notices.mark_dismissed(&target, modules) {
+        s.save_prefs();
+    }
 }
 
 /// Dispatches `BackendCommand::OpenInWebApp` for the active session (or `/` when none is open).
