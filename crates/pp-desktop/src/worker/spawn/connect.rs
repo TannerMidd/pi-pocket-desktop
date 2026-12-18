@@ -60,6 +60,27 @@ pub(super) fn start_connection(
     }
 }
 
+/// The token for a Connect that the person submits (SD-01).
+///
+/// The key field of the Connect dialog is empty for a server that the app found by itself
+/// (`config.json`): the app never shows that token. An empty key to the origin of the open
+/// connection keeps the token of that connection, so a Connect to the same server does not
+/// send no key and break a working connection. A key that the person typed always wins.
+pub(super) fn token_for_connect(url: &str, token: String, active: Option<&PocketClient>) -> String {
+    if !token.trim().is_empty() {
+        return token;
+    }
+    let Some(client) = active else {
+        return token;
+    };
+    let origin = pp_state::normalize_origin(url);
+    if origin.is_some() && origin == pp_state::normalize_origin(client.base_url()) {
+        client.token().to_string()
+    } else {
+        token
+    }
+}
+
 /// What came of a `POST /api/switch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::worker) enum SwitchPost {
@@ -464,5 +485,45 @@ mod tests {
         resync(false, &link, &conn);
         assert!(!link.take_reconnect());
         assert_eq!(conn.lock().unwrap().as_deref(), Some("conn-1"));
+    }
+
+    #[test]
+    fn connfix_sd01_empty_key_to_the_open_origin_keeps_its_token() {
+        let active = PocketClient::new("http://127.0.0.1:8787", "disc-tok").unwrap();
+        // Same origin, other spellings: the found token stays.
+        for url in [
+            "http://127.0.0.1:8787",
+            "HTTP://127.0.0.1:8787/",
+            " http://127.0.0.1:8787 ",
+        ] {
+            assert_eq!(
+                token_for_connect(url, String::new(), Some(&active)),
+                "disc-tok",
+                "{url}"
+            );
+        }
+        assert_eq!(
+            token_for_connect("http://127.0.0.1:8787", "  ".into(), Some(&active)),
+            "disc-tok"
+        );
+        // A typed key wins.
+        assert_eq!(
+            token_for_connect("http://127.0.0.1:8787", "typed".into(), Some(&active)),
+            "typed"
+        );
+        // Another origin never gets the token of this one.
+        assert_eq!(
+            token_for_connect("http://127.0.0.1:9999", String::new(), Some(&active)),
+            ""
+        );
+        assert_eq!(
+            token_for_connect("https://127.0.0.1:8787", String::new(), Some(&active)),
+            ""
+        );
+        // No open connection: nothing to keep.
+        assert_eq!(
+            token_for_connect("http://127.0.0.1:8787", String::new(), None),
+            ""
+        );
     }
 }

@@ -1,0 +1,377 @@
+//! Readable connection text (SB-04, SC-02).
+//!
+//! The worker reports why a connection failed with the raw text of the transport (`reqwest`),
+//! which holds the internal URL and its query string. A person must never see it. This module
+//! maps that text to the words that T-09 (`user_facing_error`, TR-17) uses for the same errors,
+//! and builds the error that the Connect dialog shows for a first connection that failed.
+
+use pp_protocol::sse::AUTH_REFUSED_REASON;
+
+/// No server answers at the address (refused, no route, no such host). Same words as T-09.
+pub const CANNOT_REACH_SERVER: &str = "Cannot reach the server";
+/// The request took too long. Same words as T-09.
+pub const REQUEST_TIMED_OUT: &str = "Request timed out";
+/// Any other transport failure. Same words as T-09.
+pub const CONNECTION_FAILED: &str = "Connection to the server failed";
+/// The address is not an `http` or `https` URL with a host.
+pub const INVALID_SERVER_ADDRESS: &str = "This is not a valid server address";
+/// The server ended the event stream.
+pub const SERVER_CLOSED_CONNECTION: &str = "The server closed the connection";
+/// The event stream got no ping from the server in time.
+pub const SERVER_STOPPED_ANSWERING: &str = "The server stopped answering";
+/// The event stream broke while it was open.
+pub const CONNECTION_DROPPED: &str = "The connection to the server dropped";
+
+/// Maps the reason of a failed or dropped connection to text for a person.
+///
+/// Text that is readable already (a launcher message, `AUTH_REFUSED_REASON`) stays as it is.
+/// The result never holds a URL, a query string, or `reqwest` words. The map is idempotent.
+pub fn readable_connection_error(raw: &str) -> String {
+    let text = raw.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    if text == AUTH_REFUSED_REASON {
+        return text.to_string();
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.starts_with("invalid server url")
+        || lower.starts_with("invalid url")
+        || lower.contains("relative url without a base")
+        || lower.contains("unsupported url scheme")
+        || lower.contains("missing host in url")
+        || lower.contains("builder error")
+    {
+        return INVALID_SERVER_ADDRESS.to_string();
+    }
+    if lower.starts_with("stream closed by server") {
+        return SERVER_CLOSED_CONNECTION.to_string();
+    }
+    if lower.starts_with("stream timed out") {
+        return SERVER_STOPPED_ANSWERING.to_string();
+    }
+    if lower.starts_with("stream error") {
+        return CONNECTION_DROPPED.to_string();
+    }
+    if let Some(status) = http_status(text) {
+        return if status == 401 || status == 403 {
+            AUTH_REFUSED_REASON.to_string()
+        } else {
+            format!("Request failed (HTTP {status})")
+        };
+    }
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return REQUEST_TIMED_OUT.to_string();
+    }
+    if lower.contains("error sending request")
+        || lower.contains("http request failed")
+        || lower.contains("connection refused")
+        || lower.contains("tcp connect error")
+        || lower.contains("dns error")
+        || lower.contains("failed to lookup")
+        || lower.contains("no route to host")
+        || lower.contains("network is unreachable")
+    {
+        return CANNOT_REACH_SERVER.to_string();
+    }
+    if lower.contains("://")
+        || lower.contains("for url")
+        || lower.contains("reqwest")
+        || lower.contains("hyper")
+    {
+        return CONNECTION_FAILED.to_string();
+    }
+    text.to_string()
+}
+
+/// The HTTP status in `HTTP 502 Bad Gateway: …` (the event stream) or `… (HTTP 404) …` (the
+/// API client and T-09).
+fn http_status(text: &str) -> Option<u16> {
+    let at = if text.starts_with("HTTP ") {
+        0
+    } else {
+        text.find("(HTTP ")? + 1
+    };
+    let digits: String = text[at + 5..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    if digits.len() != 3 {
+        return None;
+    }
+    digits.parse().ok().filter(|s| (100..600).contains(s))
+}
+
+/// The host (and port) of a server address, for text: no scheme, no user or key, no path.
+pub fn server_host_label(url: &str) -> String {
+    let url = url.trim();
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if host.is_empty() {
+        url.to_string()
+    } else {
+        host.to_string()
+    }
+}
+
+/// What the Connect dialog shows when the first connection to a submitted address fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectFailure {
+    /// One line: what went wrong, with the host (`Cannot reach 127.0.0.2:9`).
+    pub title: String,
+    /// A short reason and what to do.
+    pub detail: String,
+}
+
+const CHECK_AND_RETRY: &str = "Check the address and your connection and try again.";
+
+/// Builds the Connect dialog error for `url` from a readable `reason`
+/// ([`readable_connection_error`]). The words follow the web app (`NETWORK_ERROR_MESSAGE`:
+/// "Cannot reach the server — check your connection and try again.").
+pub fn connect_failure(url: &str, reason: &str) -> ConnectFailure {
+    let reason = readable_connection_error(reason);
+    let host = server_host_label(url);
+    if reason == AUTH_REFUSED_REASON {
+        return ConnectFailure {
+            title: AUTH_REFUSED_REASON.to_string(),
+            detail: format!(
+                "{host} answered, but did not take this key. Enter the key for this server and connect again."
+            ),
+        };
+    }
+    if reason == INVALID_SERVER_ADDRESS {
+        return ConnectFailure {
+            title: INVALID_SERVER_ADDRESS.to_string(),
+            detail:
+                "Use an http:// or https:// address with a host, for example http://127.0.0.1:8787."
+                    .to_string(),
+        };
+    }
+    let detail = match reason.as_str() {
+        CANNOT_REACH_SERVER | "" => format!("No server answers at this address. {CHECK_AND_RETRY}"),
+        REQUEST_TIMED_OUT => format!("The server did not answer in time. {CHECK_AND_RETRY}"),
+        other => format!("{}. {CHECK_AND_RETRY}", other.trim_end_matches('.')),
+    };
+    ConnectFailure {
+        title: format!("Cannot reach {host}"),
+        detail,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RAW: &str = "error sending request for url \
+        (http://127.0.0.2:9/api/events?tab=196fe701&p=4&embedder=notify)";
+
+    #[test]
+    fn connfix_sc02_raw_transport_text_maps_to_t09_words() {
+        assert_eq!(readable_connection_error(RAW), CANNOT_REACH_SERVER);
+        assert_eq!(
+            readable_connection_error(&format!("HTTP request failed: {RAW}")),
+            CANNOT_REACH_SERVER
+        );
+        assert_eq!(
+            readable_connection_error("stream error: request or response body error"),
+            CONNECTION_DROPPED
+        );
+        assert_eq!(
+            readable_connection_error("stream closed by server"),
+            SERVER_CLOSED_CONNECTION
+        );
+        assert_eq!(
+            readable_connection_error("stream timed out waiting for server ping"),
+            SERVER_STOPPED_ANSWERING
+        );
+        assert_eq!(
+            readable_connection_error("HTTP 502 Bad Gateway: <html>oops</html>"),
+            "Request failed (HTTP 502)"
+        );
+        assert_eq!(
+            readable_connection_error("API error (HTTP 404): Not found"),
+            "Request failed (HTTP 404)"
+        );
+        assert_eq!(
+            readable_connection_error("HTTP 401 Unauthorized"),
+            AUTH_REFUSED_REASON
+        );
+        assert_eq!(
+            readable_connection_error(
+                "Invalid server URL: Invalid URL: 127.0.0.2:9: relative URL without a base"
+            ),
+            INVALID_SERVER_ADDRESS
+        );
+        assert_eq!(
+            readable_connection_error("something odd at https://h/api/x?y=1"),
+            CONNECTION_FAILED
+        );
+        // Readable text stays.
+        for kept in [
+            AUTH_REFUSED_REASON,
+            "The local server stopped (exit 42)",
+            "No running local Pi Pocket server found. Connect or start one.",
+        ] {
+            assert_eq!(readable_connection_error(kept), kept);
+        }
+        assert_eq!(readable_connection_error("  "), "");
+    }
+
+    #[test]
+    fn connfix_sc02_readable_text_is_idempotent() {
+        for raw in [
+            RAW,
+            "HTTP 503 Service Unavailable",
+            "stream closed by server",
+            "Invalid server URL: x",
+            "operation timed out",
+            "The local server stopped (signal 9)",
+        ] {
+            let once = readable_connection_error(raw);
+            assert_eq!(readable_connection_error(&once), once, "{raw}");
+        }
+    }
+
+    #[test]
+    fn connfix_sb04_connect_failure_names_the_host_without_key_or_path() {
+        let f = connect_failure("http://127.0.0.2:9", RAW);
+        assert_eq!(f.title, "Cannot reach 127.0.0.2:9");
+        assert!(f.detail.contains("try again"), "{}", f.detail);
+        assert!(!f.detail.contains("://"));
+
+        let f = connect_failure(
+            "https://user:secret@Pocket.example:8443/base?x=1",
+            "Request timed out",
+        );
+        assert_eq!(f.title, "Cannot reach Pocket.example:8443");
+        assert!(!f.title.contains("secret") && !f.detail.contains("secret"));
+        assert!(f.detail.starts_with("The server did not answer in time."));
+
+        let f = connect_failure("http://127.0.0.1:8787", AUTH_REFUSED_REASON);
+        assert_eq!(f.title, AUTH_REFUSED_REASON);
+
+        let f = connect_failure(
+            "127.0.0.2:9",
+            "Invalid server URL: relative URL without a base",
+        );
+        assert_eq!(f.title, INVALID_SERVER_ADDRESS);
+    }
+
+    use crate::reducer::{apply_server_event, reset_server_scope};
+    use crate::state::{ActiveModal, AppState, ConnectionStatus};
+    use pp_protocol::types::{NoticeEvent, NoticeLink, ServerEvent};
+
+    fn connected(url: &str) -> AppState {
+        let mut st = AppState::default();
+        apply_server_event(&mut st, ServerEvent::Connected { url: url.into() });
+        st
+    }
+
+    #[test]
+    fn connfix_sb04_reducer_failure_of_a_try_opens_the_dialog_and_success_closes_it() {
+        let mut st = connected("http://127.0.0.1:4001");
+        st.connect_trial = Some("http://127.0.0.2:9".into());
+        st.server_url = "http://127.0.0.2:9".into();
+        apply_server_event(
+            &mut st,
+            ServerEvent::Reconnecting {
+                attempt: 1,
+                reason: RAW.into(),
+            },
+        );
+        assert_eq!(st.active_modal, Some(ActiveModal::Connect));
+        assert_eq!(st.connect_error.as_deref(), Some(CANNOT_REACH_SERVER));
+        let ConnectionStatus::Reconnecting { reason, .. } = &st.connection else {
+            panic!("{:?}", st.connection);
+        };
+        assert_eq!(reason, CANNOT_REACH_SERVER);
+
+        apply_server_event(
+            &mut st,
+            ServerEvent::Connected {
+                url: "http://127.0.0.2:9/".into(),
+            },
+        );
+        assert_eq!(st.active_modal, None);
+        assert_eq!(st.connect_trial, None);
+        assert_eq!(st.connect_error, None);
+    }
+
+    #[test]
+    fn connfix_sb04_reducer_reconnect_without_a_try_opens_no_dialog() {
+        let mut st = connected("http://127.0.0.1:4001");
+        apply_server_event(
+            &mut st,
+            ServerEvent::Reconnecting {
+                attempt: 2,
+                reason: RAW.into(),
+            },
+        );
+        assert_eq!(st.active_modal, None);
+        assert_eq!(st.connect_error, None);
+        apply_server_event(
+            &mut st,
+            ServerEvent::Disconnected {
+                reason: format!("HTTP request failed: {RAW}"),
+            },
+        );
+        assert_eq!(st.active_modal, None);
+        assert_eq!(
+            st.connection,
+            ConnectionStatus::Error {
+                message: CANNOT_REACH_SERVER.into()
+            }
+        );
+    }
+
+    #[test]
+    fn connfix_sc01_reset_server_scope_keeps_only_connection_notices() {
+        let mut st = connected("http://127.0.0.1:4001");
+        st.push_server_notice("info", "Pi finished · Old work", None);
+        st.push_server_notice(
+            "info",
+            "Ada mentioned you",
+            Some(NoticeLink {
+                conversation_id: 7,
+                sheet: Some("chat".into()),
+            }),
+        );
+        st.push_action_notice("info", "Archived 1 session", "Undo");
+        st.push_notice("info", "Copied");
+        st.push_connection_notice("error", "The local server stopped (exit 1)");
+
+        reset_server_scope(&mut st);
+
+        let left: Vec<&str> = st.notices.iter().map(|n| n.message.as_str()).collect();
+        assert_eq!(left, vec!["The local server stopped (exit 1)"]);
+    }
+
+    #[test]
+    fn connfix_sc01_worker_notice_without_a_stream_is_a_connection_notice() {
+        let mut st = AppState {
+            connection: ConnectionStatus::Discovering,
+            ..Default::default()
+        };
+        apply_server_event(
+            &mut st,
+            ServerEvent::Notice(NoticeEvent {
+                level: "info".into(),
+                message: "Restarting Pi Pocket server in LAN mode…".into(),
+                link: None,
+            }),
+        );
+        assert!(st.notices.last().is_some_and(|n| n.connection));
+
+        let mut st = connected("http://127.0.0.1:4001");
+        apply_server_event(
+            &mut st,
+            ServerEvent::Notice(NoticeEvent {
+                level: "info".into(),
+                message: "Saved".into(),
+                link: None,
+            }),
+        );
+        assert!(st.notices.last().is_some_and(|n| !n.connection));
+    }
+}

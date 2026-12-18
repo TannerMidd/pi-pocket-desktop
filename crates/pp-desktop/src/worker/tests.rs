@@ -2302,3 +2302,47 @@ async fn t43_p088_run_shell_reloads_board_and_shows_pending_row_with_stop() {
     assert!(rt.elements().iter().any(|e| !e.exiting
         && e.text.as_deref() == Some("Running cargo check…")));
 }
+
+// ── CONN-FIX: command errors that a person sees use the T-09 words (SC-02) ───────────────
+
+#[tokio::test]
+async fn connfix_sc02_failed_send_gives_readable_error_without_url() {
+    let unreachable = closed_loopback_url().await;
+    let dead_client = PocketClient::new(&unreachable, "test-token").expect("client");
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+    execute_command(
+        dead_client,
+        Some("conn-1".into()),
+        1,
+        Arc::new(Mutex::new(HashMap::new())),
+        BackendCommand::SubmitWithAttachments {
+            id: 77,
+            text: "hello".into(),
+            mode: pp_state::SendMode::Steer,
+            attachments: Vec::new(),
+            request_id: "r-1".into(),
+            inline_files: false,
+        },
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let errors: Vec<String> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e {
+            BackendEvent::SubmitFailed { error, .. } => Some(error.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors, vec!["Cannot reach the server".to_string()]);
+}

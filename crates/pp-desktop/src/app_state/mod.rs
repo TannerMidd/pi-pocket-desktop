@@ -1330,6 +1330,7 @@ impl DesktopState {
             self.save_current_draft();
         }
         pp_state::reset_server_scope(&mut self.app);
+        self.forget_server_notices();
         self.composer_edit.replace_text("");
         self.overlay = None;
         self.decoded_images.clear();
@@ -1416,7 +1417,9 @@ impl DesktopState {
                 self.app.pending_connect_token = None;
                 self.app.server_token.clear();
                 self.app.connection = ConnectionStatus::Discovering;
-                self.app.push_notice("info", "Starting local Pi Pocket server…");
+                self.app.connect_trial = None;
+                self.app.connect_error = None;
+                self.app.push_connection_notice("info", "Starting local Pi Pocket server…");
             }
             AppAction::SwitchSession(id) => {
                 let changed = self.app.active_session != *id;

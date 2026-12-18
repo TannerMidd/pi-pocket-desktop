@@ -25,7 +25,9 @@ use super::{BackendCommand, BackendEvent, cmd_agy, cmd_panels, dispatch::execute
 use crate::app_state::DesktopState;
 use config::initial_access_mode;
 pub(super) use connect::post_switch;
-use connect::{ServerChoice, StartedServer, set_aside, start_connection, switch_session};
+use connect::{
+    ServerChoice, StartedServer, set_aside, start_connection, switch_session, token_for_connect,
+};
 use launcher::{
     AuthRecovery, AuthRefused, LauncherExit, ManagedChild, SpawnedServer, blocked_app_owned_update,
     guard_app_owned_update_event, intercept_auth_refusal, on_launcher_stopped, open_connect_sheet,
@@ -397,6 +399,8 @@ pub fn spawn_backend_worker(
                         };
                         match cmd {
                             BackendCommand::App(AppAction::Connect { url, token }) => {
+                                let token =
+                                    token_for_connect(&url, token, active_client.as_ref());
                                 cancel_bootstrap(&mut bootstrap_task);
                                 cancel_bootstrap(&mut access_switch_task);
                                 let choice = server_choice.next();

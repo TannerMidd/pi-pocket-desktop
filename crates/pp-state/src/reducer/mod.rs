@@ -1,14 +1,20 @@
 use pp_protocol::types::{ConversationId, ServerEvent, UsageSnapshot};
 use serde_json::Value;
 
-use crate::state::{AppState, ConnectionStatus, RoomState};
+use crate::state::{ActiveModal, AppState, ConnectionStatus, RoomState};
 
+mod connection;
 mod ext;
 mod paging;
 mod segments;
 mod sessions;
 mod view;
 
+pub use connection::{
+    CANNOT_REACH_SERVER, CONNECTION_DROPPED, CONNECTION_FAILED, ConnectFailure,
+    INVALID_SERVER_ADDRESS, REQUEST_TIMED_OUT, SERVER_CLOSED_CONNECTION, SERVER_STOPPED_ANSWERING,
+    connect_failure, readable_connection_error, server_host_label,
+};
 pub use paging::{
     EARLIER_CONTEXT_ROWS, HISTORY_REQUEST_KEY, apply_context_page, apply_history_page,
     earlier_anchor, loaded_from, loaded_segments, tag_history_page,
@@ -457,7 +463,12 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
                 notice.level
             };
             if !notice.message.trim().is_empty() {
-                state.push_server_notice(level, notice.message, notice.link);
+                if notice.link.is_none() && !state.connection.is_connected() {
+                    // No server stream is open: the worker tells about the connection (SC-01).
+                    state.push_connection_notice(level, notice.message);
+                } else {
+                    state.push_server_notice(level, notice.message, notice.link);
+                }
             }
         }
         ServerEvent::Notify(notify) => {
@@ -505,10 +516,22 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
                     .cloned()
                     .unwrap_or_default();
             }
+            // Any connection ends the first try of a submitted address; the try of this
+            // address closes its Connect dialog (SB-04).
+            if let Some(trial) = state.connect_trial.take() {
+                state.connect_error = None;
+                if normalize_server_url(&trial) == normalize_server_url(&url)
+                    && state.active_modal == Some(ActiveModal::Connect)
+                {
+                    state.active_modal = None;
+                }
+            }
             state.server_url = url.clone();
             state.connection = ConnectionStatus::Connected { url };
         }
         ServerEvent::Reconnecting { attempt, reason } => {
+            let reason = readable_connection_error(&reason);
+            note_connect_failure(state, &reason);
             state.connection = ConnectionStatus::Reconnecting {
                 url: state.server_url.clone(),
                 attempt,
@@ -516,9 +539,11 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             };
         }
         ServerEvent::Disconnected { reason } => {
-            if reason.trim().is_empty() {
+            let reason = readable_connection_error(&reason);
+            if reason.is_empty() {
                 state.connection = ConnectionStatus::Disconnected;
             } else {
+                note_connect_failure(state, &reason);
                 state.connection = ConnectionStatus::Error { message: reason };
             }
         }
@@ -553,6 +578,21 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
         ServerEvent::ActionError(err) => {
             state.push_notice("error", err);
         }
+    }
+}
+
+/// Notes a failure of the first connection to the address that the person submitted in the
+/// Connect dialog: the dialog shows the readable `reason`, and the first failure opens the
+/// dialog again if the person closed it. A connection that worked before has no try, and keeps
+/// its quiet retry in the status line (SB-04).
+fn note_connect_failure(state: &mut AppState, reason: &str) {
+    if state.connect_trial.is_none() {
+        return;
+    }
+    let first = state.connect_error.is_none();
+    state.connect_error = Some(reason.to_string());
+    if first {
+        state.active_modal = Some(ActiveModal::Connect);
     }
 }
 
@@ -662,9 +702,12 @@ pub fn is_other_person(state: &AppState, user_id: &str) -> bool {
 /// the server clock (`seen_clock`), so the next `hello` sets it from the new server.
 ///
 /// Keeps the connection fields (`connection`, `server_url`, `server_token`, `tab_id`,
-/// `switch_seq`), the notices, the look, and the local prefs (pins, drafts, sent history,
-/// favorite models, viewed marks, cleared work, tag filter).
+/// `switch_seq`, `connect_trial`, `connect_error`), the notices about the connection itself,
+/// the look, and the local prefs (pins, drafts, sent history, favorite models, viewed marks,
+/// cleared work, tag filter). The other notices (with their Undo and links) belonged to the old
+/// server and go (SC-01).
 pub fn reset_server_scope(state: &mut AppState) {
+    state.notices.retain(|n| n.connection);
     state.connection_id = None;
     state.users.clear();
     state.models.clear();

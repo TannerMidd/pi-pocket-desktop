@@ -352,6 +352,10 @@ pub struct UiNotice {
     /// True when triggered directly by a local user action (copy, archive, save, …).
     /// Action feedback takes front priority over queued background/server notices.
     pub user_action: bool,
+    /// True for a notice about the connection itself (a local server start, a restart, an
+    /// error of the new connection): it stays when the window switches servers. Every other
+    /// notice belongs to the server it came from and goes on a switch (SC-01).
+    pub connection: bool,
     /// Total lifetime in seconds (4.5s info/warning, 7.0s action/link, 9.0s error).
     pub life_secs: f64,
     /// Remaining lifetime in seconds (ticks down only while shown in front and not hovered).
@@ -797,6 +801,12 @@ pub struct AppState {
     /// In-flight Connect token `(normalized_origin, token)`, stored in `server_tokens` only when
     /// `ServerEvent::Connected` confirms that origin (SEC-05).
     pub pending_connect_token: Option<(String, String)>,
+    /// Address submitted in the Connect dialog whose first connection has not succeeded yet.
+    /// While it is set, a failure keeps the Connect dialog open with an error (SB-04).
+    pub connect_trial: Option<String>,
+    /// Readable reason of the last failure of `connect_trial`, shown in the Connect dialog
+    /// ([`crate::connect_failure`], SB-04).
+    pub connect_error: Option<String>,
 }
 
 impl Default for AppState {
@@ -1006,6 +1016,8 @@ impl Default for AppState {
             // ── end of protocol lane header ──
             server_tokens: HashMap::new(),
             pending_connect_token: None,
+            connect_trial: None,
+            connect_error: None,
         }
     }
 }
@@ -1098,7 +1110,7 @@ impl AppState {
     /// `notices.js`): at most 2 errors and up to `3 - errors.len()` other unlabeled notices,
     /// while preserving any labeled action notice (such as Undo).
     pub fn push_notice(&mut self, level: impl Into<String>, message: impl Into<String>) {
-        self.push_notice_inner(level, message, None, None, true);
+        self.push_notice_inner(level, message, None, None, true, false);
     }
 
     /// Pushes a UI toast notice carrying an action button label (e.g. `"Undo"`, 7.0s TTL).
@@ -1108,7 +1120,13 @@ impl AppState {
         message: impl Into<String>,
         label: impl Into<String>,
     ) {
-        self.push_notice_inner(level, message, Some(label.into()), None, true);
+        self.push_notice_inner(level, message, Some(label.into()), None, true, false);
+    }
+
+    /// Pushes a notice about the connection itself, which stays when the window switches
+    /// servers (SC-01).
+    pub fn push_connection_notice(&mut self, level: impl Into<String>, message: impl Into<String>) {
+        self.push_notice_inner(level, message, None, None, false, true);
     }
 
     /// Pushes a server/background notice (such as `"Pi finished"` or a chat mention with a link).
@@ -1119,7 +1137,7 @@ impl AppState {
         message: impl Into<String>,
         link: Option<NoticeLink>,
     ) {
-        self.push_notice_inner(level, message, None, link, false);
+        self.push_notice_inner(level, message, None, link, false, false);
     }
 
     fn push_notice_inner(
@@ -1129,6 +1147,7 @@ impl AppState {
         label: Option<String>,
         link: Option<NoticeLink>,
         user_action: bool,
+        connection: bool,
     ) {
         let level = level.into();
         let message = message.into();
@@ -1164,6 +1183,7 @@ impl AppState {
             label,
             link,
             user_action,
+            connection,
             life_secs,
             remaining_secs: life_secs,
             created_at: None,
