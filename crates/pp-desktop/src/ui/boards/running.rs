@@ -627,7 +627,8 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
         let active = win_hours == hours;
         win_seg = win_seg.child(sheet_toggle(
             el().key(format!("running-win-{label}"))
-                .h(22.0)
+                .min_w(24.0)
+                .h(24.0)
                 .px(8.0)
                 .center()
                 .radius(t.r_row)
@@ -1622,21 +1623,25 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 .key("running-tl-toggle")
                 .grow(1.0)
                 .fluid()
+                .min_h(24.0)
                 .gap(6.0)
                 .items_center()
                 .px(6.0)
                 .py(3.0)
                 .radius(t.r_row)
                 .hover_fill(t.well)
-                .child(icons::svg(
-                    if tl_expanded {
-                        &icons::CHEVRON_DOWN
-                    } else {
-                        &icons::CHEVRON_RIGHT
-                    },
-                    13.0,
-                    t.muted,
-                ))
+                .child(
+                    icons::svg(
+                        if tl_expanded {
+                            &icons::CHEVRON_DOWN
+                        } else {
+                            &icons::CHEVRON_RIGHT
+                        },
+                        13.0,
+                        t.muted,
+                    )
+                    .a11y_hidden(),
+                )
                 .child(text(tl_title).font(k.ty.ui_medium).color(t.text))
                 .child(
                     text(&tl_summary)
@@ -1646,7 +1651,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                         .grow(1.0)
                         .fluid(),
                 ),
-            format!("{tl_title}: {tl_summary}"),
+            format!("{tl_title} {tl_summary}"),
             None,
             tl_expanded,
             k,
@@ -1666,7 +1671,8 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             let active = win_hours == hours;
             tl_range_seg = tl_range_seg.child(sheet_toggle(
                 el().key(format!("running-tl-range-{label}"))
-                    .h(20.0)
+                    .min_w(24.0)
+                    .h(24.0)
                     .px(7.0)
                     .center()
                     .radius(t.r_row)
@@ -1867,7 +1873,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                         );
                     }
 
-                    let pin_box = 16.0f32;
+                    let pin_box = 24.0f32;
                     let max_pin_x = (track_w - pin_box).max(0.0);
                     for &si in &mr.sched_indices {
                         let sc = &sched_rows[si];
@@ -1911,10 +1917,10 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                                     "running-tl-pin-{}-{}-{occ_idx}",
                                     sc.conv_id, sc.sched_id
                                 ))
-                                .absolute(pin_x, 5.0)
+                                .absolute(pin_x, 1.0)
                                 .size(pin_box, pin_box)
                                 .center()
-                                .radius(8.0)
+                                .radius(12.0)
                                 .hover_fill(pin_color.alpha(0.18))
                                 .help(format!("{sc_preview} · {when_hint}"))
                                 .child(pin_dot),
@@ -2127,13 +2133,14 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                             .key("running-detail-open-session")
                             .grow(1.0)
                             .fluid()
+                            .min_h(24.0)
                             .gap(6.0)
                             .items_center()
                             .px(4.0)
                             .py(2.0)
                             .radius(t.r_row)
                             .hover_fill(t.well)
-                            .child(icons::svg(&icons::CLOCK, 14.0, t.spark))
+                            .child(icons::svg(&icons::CLOCK, 14.0, t.spark).a11y_hidden())
                             .child(
                                 text(&sc.session_title)
                                     .font(k.ty.ui_medium)
@@ -2394,14 +2401,20 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                         .fluid(),
                 );
             }
+            let session_open_label = if mr.folder.is_empty() {
+                mr.title.clone()
+            } else {
+                format!("{} {}", mr.title, mr.folder)
+            };
             let session_cell = sheet_button(
                 who_col
                     .key(format!("running-matrix-open-{cid}"))
+                    .min_h(24.0)
                     .radius(t.r_row)
                     .px(4.0)
                     .py(2.0)
                     .hover_fill(t.well),
-                mr.title.clone(),
+                session_open_label,
                 false,
                 k,
                 move |s: &mut DesktopState| s.switch_to_session(cid),
@@ -2447,7 +2460,8 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 ));
                 status_cell = status_cell.child(sheet_button(
                     el().key(format!("running-matrix-stop-{cid}"))
-                        .h(22.0)
+                        .min_w(24.0)
+                        .h(24.0)
                         .px(7.0)
                         .center()
                         .radius(t.r_row)
@@ -2514,11 +2528,17 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                     Some(sub) => format!("{sub}: {preview}"),
                     None => preview,
                 };
+                let task_btn_label = if tk.status.trim().is_empty() {
+                    label_line.clone()
+                } else {
+                    format!("{label_line} {}", tk.status)
+                };
                 detail_cell = detail_cell.child(sheet_button(
                     row()
                         .key(format!("running-matrix-task-{cid}-{task_cid}-{tid}"))
                         .w_full()
                         .min_w(0.0)
+                        .min_h(24.0)
                         .gap(6.0)
                         .items_center()
                         .px(6.0)
@@ -2541,7 +2561,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                             tk.group.accent(&t).alpha(0.35),
                             &t,
                         )),
-                    label_line.clone(),
+                    task_btn_label,
                     false,
                     k,
                     move |s: &mut DesktopState| s.switch_to_session(task_cid),
@@ -2558,6 +2578,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                     format_future_delta(sc.next, now_ms)
                 };
                 let sc_preview = strip_markdown_preview(&sc.text);
+                let sched_btn_label = format!("{sc_preview} {when_lbl}");
                 let skey = schedule_confirm_key(sc_cid, &sc.sched_id);
                 let is_selected = selected_sched.as_deref() == Some(skey.as_str());
                 detail_cell = detail_cell.child(sheet_button(
@@ -2565,6 +2586,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                         .key(format!("running-matrix-sched-{sc_cid}-{}", sc.sched_id))
                         .w_full()
                         .min_w(0.0)
+                        .min_h(24.0)
                         .gap(6.0)
                         .items_center()
                         .px(6.0)
@@ -2613,7 +2635,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                             },
                             &t,
                         )),
-                    sc_preview.clone(),
+                    sched_btn_label,
                     false,
                     k,
                     move |st: &mut DesktopState| {
@@ -2724,7 +2746,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             let can_deny = steer && !(ar.owner_only && !is_owner);
             let deny_label = if ar.is_form { "Decline" } else { "Deny" };
             let preview_line = format!("{} · {}", ar.tool, ar.subject);
-            let review_a11y = format!("{} — {preview_line}", ar.session_title);
+            let review_a11y = format!("{} {preview_line}", ar.session_title);
             let open_help = if ar.is_form {
                 "Open session to answer the question"
             } else {
@@ -2747,6 +2769,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                         .key(format!("running-appr-review-{}", ar.approval_id))
                         .grow(1.0)
                         .fluid()
+                        .min_h(24.0)
                         .gap(2.0)
                         .help(open_help)
                         .child(
@@ -2772,6 +2795,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             if can_deny {
                 appr_row = appr_row.child(sheet_button(
                     el().key(format!("running-appr-deny-{}", ar.approval_id))
+                        .min_w(24.0)
                         .h(24.0)
                         .px(8.0)
                         .center()
@@ -2796,6 +2820,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             appr_row = appr_row.child(sheet_button(
                 row()
                     .key(format!("running-appr-open-{}", ar.approval_id))
+                    .min_w(24.0)
                     .h(24.0)
                     .px(8.0)
                     .gap(4.0)
@@ -2855,12 +2880,27 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 meta_parts.push(format!("${:.2}", wr.spent));
             }
 
+            let meta_line = meta_parts.join(" · ");
+            let step_preview = strip_markdown_preview(&wr.step);
+            let mut working_name_parts: Vec<&str> = vec![wr.title.as_str()];
+            if !meta_line.is_empty() {
+                working_name_parts.push(meta_line.as_str());
+            }
+            if !step_preview.is_empty() {
+                working_name_parts.push(step_preview.as_str());
+            }
+            let working_a11y = working_name_parts.join(" ");
+
             let mut info_col = col()
+                .key(format!("running-working-open-{cid}"))
                 .grow(1.0)
                 .fluid()
+                .min_h(24.0)
                 .gap(2.0)
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut DesktopState| s.switch_to_session(cid))
+                .px(4.0)
+                .py(2.0)
+                .radius(t.r_row)
+                .hover_fill(t.well)
                 .child(
                     text(&wr.title)
                         .font(k.ty.ui_medium)
@@ -2869,21 +2909,28 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                         .fluid(),
                 )
                 .child(
-                    text(meta_parts.join(" · "))
+                    text(&meta_line)
                         .font(k.ty.small)
                         .color(t.muted)
                         .truncate()
                         .fluid(),
                 );
-            if !wr.step.is_empty() {
+            if !step_preview.is_empty() {
                 info_col = info_col.child(
-                    text(strip_markdown_preview(&wr.step))
+                    text(&step_preview)
                         .font(TextStyle::new(11.0, 480.0).mono().lh(14.0))
                         .color(t.faint)
                         .truncate()
                         .fluid(),
                 );
             }
+            let info_btn = sheet_button(
+                info_col,
+                working_a11y,
+                false,
+                k,
+                move |s: &mut DesktopState| s.switch_to_session(cid),
+            );
 
             working_lane = working_lane.child(
                 row()
@@ -2899,7 +2946,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                     .border(1.0, t.brand.alpha(0.32))
                     .hover_fill(t.card_raised)
                     .child(work_state_icon(WorkState::Working, 14.0, &t))
-                    .child(info_col)
+                    .child(info_btn)
                     .child(action_chip(
                         format!("running-stop-{cid}"),
                         "Stop",
@@ -2998,7 +3045,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                     Some(sub) => format!("{sub} · {}", task.session_title),
                     None => task.session_title.clone(),
                 };
-                let open_a11y = format!("{task_label_preview} — {sub_line}");
+                let open_a11y = format!("{task_label_preview} {sub_line}");
 
                 lane = lane.child(
                     row()
@@ -3018,6 +3065,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                                 .key(format!("running-task-open-{slug}-{cid}-{tid}"))
                                 .grow(1.0)
                                 .fluid()
+                                .min_h(24.0)
                                 .gap(2.0)
                                 .child(
                                     text(&task_label_preview)
@@ -3126,6 +3174,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
 
             let delete_btn = kit_focus_ring(
                 el().key(format!("running-sched-cancel-{cid}-{}", sc.sched_id))
+                    .min_w(24.0)
                     .h(24.0)
                     .px(8.0)
                     .center()
@@ -3160,6 +3209,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
 
             let skey_lane = schedule_confirm_key(cid, &sc.sched_id);
             let sc_lane_preview = strip_markdown_preview(&sc.text);
+            let sched_lane_a11y = format!("{sc_lane_preview} {when_txt}");
             sched_lane = sched_lane.child(
                 col()
                     .key(format!("running-sched-{cid}-{}", sc.sched_id))
@@ -3184,6 +3234,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                             .key(format!("running-sched-select-{cid}-{}", sc.sched_id))
                             .w_full()
                             .min_w(0.0)
+                            .min_h(24.0)
                             .gap(8.0)
                             .items_center()
                             .child(
@@ -3219,7 +3270,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                                 },
                                 &t,
                             )),
-                        sc_lane_preview.clone(),
+                        sched_lane_a11y,
                         false,
                         k,
                         move |st: &mut DesktopState| {
@@ -3312,6 +3363,10 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 WorkState::Done
             };
 
+            let mut recent_name_parts: Vec<String> = vec![sess.display_title().to_string()];
+            if !age.is_empty() {
+                recent_name_parts.push(age.clone());
+            }
             let mut top_row = row()
                 .w_full()
                 .min_w(0.0)
@@ -3342,6 +3397,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 .flex_wrap();
             let folder = sess.folder_basename();
             if !folder.is_empty() {
+                recent_name_parts.push(folder.to_string());
                 meta_row = meta_row.child(
                     text(folder)
                         .font(k.ty.small)
@@ -3351,36 +3407,45 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 );
             }
             if let Some(model) = sess.model.as_deref().filter(|m| !m.is_empty()) {
+                recent_name_parts.push(model.to_string());
                 meta_row = meta_row.child(model_badge(model.to_string(), false, &t));
             }
             if let Some(sp) = sess.spend.filter(|&x| x >= 0.01) {
+                let spend_str = format!("${sp:.2}");
+                recent_name_parts.push(spend_str.clone());
                 meta_row = meta_row.child(
-                    text(format!("${sp:.2}"))
+                    text(spend_str)
                         .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
                         .color(t.muted),
                 );
             }
+            let recent_a11y = recent_name_parts.join(" ");
 
-            let card = row()
-                .key(format!("running-recent-{cid}"))
-                .w_full()
-                .min_w(0.0)
-                .px(12.0)
-                .py(8.0)
-                .gap(9.0)
-                .items_center()
-                .radius(t.r_row)
-                .fill(t.card)
-                .border(1.0, t.hair)
-                .hover_fill(t.card_raised)
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut DesktopState| s.switch_to_session(cid))
-                .child(
-                    el().size(18.0, 18.0)
-                        .center()
-                        .child(work_state_icon(state, 13.5, &t)),
-                )
-                .child(col().grow(1.0).fluid().gap(3.0).child(top_row).child(meta_row));
+            let card = sheet_button(
+                row()
+                    .key(format!("running-recent-{cid}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .min_h(24.0)
+                    .px(12.0)
+                    .py(8.0)
+                    .gap(9.0)
+                    .items_center()
+                    .radius(t.r_row)
+                    .fill(t.card)
+                    .border(1.0, t.hair)
+                    .hover_fill(t.card_raised)
+                    .child(
+                        el().size(18.0, 18.0)
+                            .center()
+                            .child(work_state_icon(state, 13.5, &t)),
+                    )
+                    .child(col().grow(1.0).fluid().gap(3.0).child(top_row).child(meta_row)),
+                recent_a11y,
+                false,
+                k,
+                move |s: &mut DesktopState| s.switch_to_session(cid),
+            );
 
             recent_lane = recent_lane.child(card);
         }
@@ -4883,5 +4948,469 @@ mod tests {
             "X-286: resizing Running board 1280 -> 800 -> 1280 must emit zero unkeyed sibling shift warnings, got:\n{}",
             shift_warnings.join("\n")
         );
+    }
+}
+
+#[cfg(test)]
+mod a11y11_tests {
+    use pp_protocol::types::{
+        RunningBoard, RunningBoardSession, RunningBoardTask, SessionApprovalBrief, SessionListItem,
+        SessionStep,
+    };
+    use pp_state::ConnectionStatus;
+    use rune::{A11yAuditRule, Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+    use serde_json::json;
+
+    use crate::app_state::{DesktopState, WorkspaceBoard};
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+    use crate::theme_kit::build_kit_cached_for_state;
+    use crate::ui::a11y_budget_tests::{View, measure_prefixes};
+
+    const WIDE: (f32, f32) = (1280.0, 800.0);
+    const SMALL: (f32, f32) = (800.0, 600.0);
+    const A11Y11_RUNNING_PREFIXES: &[&str] = &[
+        "running-tl-",
+        "running-matrix-",
+        "running-appr-review-",
+        "running-win-",
+        "running-working-",
+    ];
+
+    fn demo_running_state() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.user.id = "u-me".into();
+        st.app.user.role = "owner".into();
+        st.workspace_board = Some(WorkspaceBoard::Running);
+        st
+    }
+
+    fn rich_running_state() -> DesktopState {
+        let now = 1_760_000_000_000u64;
+        let mut st = demo_running_state();
+        st.app.rooms.clear();
+        st.app.sessions = vec![
+            SessionListItem {
+                id: 401,
+                title: Some("Deploy API".into()),
+                cwd: "/repo/api-service".into(),
+                busy: true,
+                model: Some("claude-sonnet-4-6".into()),
+                spend: Some(0.42),
+                step: Some(SessionStep {
+                    text: "Running integration tests".into(),
+                    at: now - 5_000,
+                    eta: None,
+                }),
+                approval: Some(SessionApprovalBrief {
+                    id: "appr-401".into(),
+                    conversation_id: 401,
+                    tool: "bash".into(),
+                    subject: "cargo test --workspace".into(),
+                    reason: "Run tests".into(),
+                    requested_by: None,
+                    form: None,
+                    at: now - 2_000,
+                    count: 1,
+                }),
+                updated_at: now - 1_000,
+                ..Default::default()
+            },
+            SessionListItem {
+                id: 402,
+                title: Some("Nightly Report".into()),
+                cwd: "/repo/reporting".into(),
+                busy: false,
+                model: Some("claude-sonnet-4-6".into()),
+                spend: Some(0.15),
+                ended_at: Some(now - 600_000),
+                updated_at: now - 600_000,
+                ..Default::default()
+            },
+        ];
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        st.app.running_board = Some(RunningBoard {
+            now,
+            sessions: vec![RunningBoardSession {
+                id: 401,
+                title: "Deploy API".into(),
+                busy: true,
+                approvals: 1,
+                cwd: "/repo/api-service".into(),
+                model: Some("claude-sonnet-4-6".into()),
+                spent: 0.42,
+                tasks: vec![RunningBoardTask {
+                    id: 9,
+                    kind: "pocket.shell".into(),
+                    label: "cargo test --locked".into(),
+                    status: "running".into(),
+                    subagent: None,
+                    ..RunningBoardTask::default()
+                }],
+            }],
+            schedules: vec![json!({
+                "id": "sched-402",
+                "conversationId": 402,
+                "title": "Nightly Report",
+                "sessionCwd": "/repo/reporting",
+                "text": "Summarize CI runs",
+                "next": now + 3_600_000,
+                "upcoming": [now + 3_600_000],
+                "repeat": "daily",
+                "zone": "UTC",
+                "runs": 2,
+                "skipped": 0,
+                "paused": false
+            })],
+        });
+        super::set_timeline_expanded(&mut st, true);
+        super::toggle_selected_schedule(&mut st, "402:sched-402".into(), 402);
+        st
+    }
+
+    fn run_rt(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 1..=6 {
+            rt.frame(f64::from(step) * 0.25);
+        }
+        rt
+    }
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn has_focus_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring_color: Color) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn tab_walk_keys(rt: &mut Runtime<DesktopState>, clock: &mut f64, label: &str) -> Vec<String> {
+        let mut stops = Vec::new();
+        let mut first: Option<String> = None;
+        for step in 0..400usize {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+            let Some(focused) = rt.elements().into_iter().find(|e| !e.exiting && e.focused) else {
+                continue;
+            };
+            let id = focused.key.unwrap_or(focused.path);
+            if step > 0 && first.as_deref() == Some(id.as_str()) {
+                break;
+            }
+            if first.is_none() {
+                first = Some(id.clone());
+            }
+            stops.push(id);
+        }
+        assert!(
+            stops.len() < 400,
+            "A11Y-11 [{label}]: Tab walk did not cycle within 400 presses"
+        );
+        let board_stops: Vec<&str> = stops
+            .iter()
+            .map(String::as_str)
+            .filter(|k| k.starts_with("running-"))
+            .collect();
+        println!(
+            "A11Y-11 [{label}] Tab stop count: {} (board stops: {} -> {:?})",
+            stops.len(),
+            board_stops.len(),
+            board_stops
+        );
+        stops
+    }
+
+    #[inline(never)]
+    fn assert_demo_running_names_and_raw() {
+        for size in [WIDE, SMALL] {
+            let counts = measure_prefixes(View::RunningBoard, size, A11Y11_RUNNING_PREFIXES);
+            assert_eq!(
+                counts.label_in_name, 0,
+                "A11Y-11 RunningBoard {size:?} LabelInNameMismatch must be 0, got {counts:?}"
+            );
+            assert_eq!(
+                counts.raw_hit_no_focus, 0,
+                "A11Y-11 RunningBoard {size:?} raw_hit_no_focus must be 0, got {counts:?}"
+            );
+        }
+    }
+
+    #[inline(never)]
+    fn assert_rich_running_names_and_focus() {
+        let rt = run_rt(rich_running_state(), WIDE);
+        let issues: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    A11yAuditRule::LabelInNameMismatch
+                        | A11yAuditRule::UnnamedControl
+                        | A11yAuditRule::FocusRoleMismatch
+                ) && i
+                    .key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("running-"))
+            })
+            .collect();
+        assert!(
+            issues.is_empty(),
+            "A11Y-11 rich Running board must have 0 name/role issues on running-*, got:\n{issues:#?}"
+        );
+
+        let els = rt.elements();
+        for (key, expected_prefix) in [
+            ("running-tl-toggle", "Coming up "),
+            ("running-matrix-open-401", "Deploy API api-service"),
+            (
+                "running-appr-review-appr-401",
+                "Deploy API bash · cargo test --workspace",
+            ),
+            ("running-working-open-401", "Deploy API "),
+            (
+                "running-task-open-shell-401-9",
+                "cargo test --locked Deploy API",
+            ),
+            (
+                "running-matrix-task-401-401-9",
+                "cargo test --locked running",
+            ),
+            ("running-matrix-sched-402-sched-402", "Summarize CI runs "),
+            ("running-sched-select-402-sched-402", "Summarize CI runs "),
+            ("running-recent-402", "Nightly Report "),
+        ] {
+            let el = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("A11Y-11: expected `{key}` in rich Running board"));
+            assert!(el.focusable, "A11Y-11: `{key}` must be focusable");
+            let name = el
+                .accessible_name
+                .as_deref()
+                .or(el.label.as_deref())
+                .unwrap_or("");
+            assert!(
+                name.starts_with(expected_prefix),
+                "A11Y-11: `{key}` name {name:?} must start with {expected_prefix:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a11y11_running_names_start_with_visible_text() {
+        assert_demo_running_names_and_raw();
+        assert_rich_running_names_and_focus();
+    }
+
+    #[inline(never)]
+    fn assert_demo_running_targets_24pt() {
+        for size in [WIDE, SMALL] {
+            let counts = measure_prefixes(View::RunningBoard, size, A11Y11_RUNNING_PREFIXES);
+            assert_eq!(
+                counts.small_target, 0,
+                "A11Y-11 RunningBoard {size:?} SmallTarget must be 0, got {counts:?}"
+            );
+        }
+    }
+
+    #[inline(never)]
+    fn assert_rich_running_targets_and_overflow(viewport: (f32, f32), tag: &str) {
+        let rt = run_rt(rich_running_state(), viewport);
+        assert_no_horizontal_overflow(&rt, "workspace-board-running", tag);
+
+        let small: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.rule == A11yAuditRule::SmallTarget
+                    && i.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("running-"))
+            })
+            .collect();
+        assert!(
+            small.is_empty(),
+            "A11Y-11 [{tag}] SmallTarget issues on running-* must be 0, got:\n{small:#?}"
+        );
+
+        for key in [
+            "running-win-24h",
+            "running-win-3d",
+            "running-win-7d",
+            "running-tl-toggle",
+            "running-tl-range-24h",
+            "running-tl-range-3d",
+            "running-tl-range-7d",
+            "running-tl-pin-402-sched-402-0",
+            "running-detail-open-session",
+            "running-matrix-open-401",
+            "running-matrix-stop-401",
+            "running-matrix-task-401-401-9",
+            "running-matrix-sched-402-sched-402",
+            "running-appr-review-appr-401",
+            "running-working-open-401",
+            "running-recent-402",
+        ] {
+            let r = rect_of(&rt, key);
+            assert!(
+                r[2] >= 24.0 && r[3] >= 24.0,
+                "A11Y-11 [{tag}]: `{key}` target {r:?} must be at least 24x24 pt"
+            );
+        }
+    }
+
+    #[test]
+    fn a11y11_running_targets_24pt() {
+        assert_demo_running_targets_24pt();
+        assert_rich_running_targets_and_overflow(WIDE, "a11y11-running-wide");
+        assert_rich_running_targets_and_overflow(SMALL, "a11y11-running-small");
+    }
+
+    fn tab_until(rt: &mut Runtime<DesktopState>, clock: &mut f64, target_key: &str) {
+        for _ in 0..400usize {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+            if rt
+                .elements()
+                .iter()
+                .any(|e| !e.exiting && e.focused && e.key.as_deref() == Some(target_key))
+            {
+                return;
+            }
+        }
+        panic!("A11Y-11: Tab did not reach `{target_key}` within 400 presses");
+    }
+
+    #[inline(never)]
+    fn assert_running_tab_walk_and_keys() {
+        let st = demo_running_state();
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run_rt(st, WIDE);
+        let mut clock = 2.0;
+
+        let wide_stops = tab_walk_keys(&mut rt, &mut clock, "running-1280x800");
+        for expected in [
+            "running-win-24h",
+            "running-win-3d",
+            "running-win-7d",
+            "running-tl-toggle",
+            "running-tl-range-24h",
+            "running-tl-range-3d",
+            "running-tl-range-7d",
+        ] {
+            assert!(
+                wide_stops.iter().any(|k| k == expected),
+                "A11Y-11 wide Tab walk must reach `{expected}`, got: {wide_stops:?}"
+            );
+        }
+        assert!(
+            wide_stops.iter().any(|k| k.starts_with("running-matrix-open-")),
+            "A11Y-11 wide Tab walk must reach running-matrix-open-*"
+        );
+        assert!(
+            wide_stops.iter().any(|k| k.starts_with("running-matrix-stop-")),
+            "A11Y-11 wide Tab walk must reach running-matrix-stop-*"
+        );
+        assert!(
+            wide_stops.iter().any(|k| k.starts_with("running-appr-review-")),
+            "A11Y-11 wide Tab walk must reach running-appr-review-*"
+        );
+        assert!(
+            wide_stops.iter().any(|k| k.starts_with("running-working-open-")),
+            "A11Y-11 wide Tab walk must reach running-working-open-*"
+        );
+        assert!(
+            wide_stops.iter().any(|k| k.starts_with("running-recent-")),
+            "A11Y-11 wide Tab walk must reach running-recent-*"
+        );
+
+        // Tab to running-win-3d, verify ring, and activate with Return.
+        tab_until(&mut rt, &mut clock, "running-win-3d");
+        assert!(
+            has_focus_ring(&mut rt, clock + 0.05, ring_color),
+            "A11Y-11: focused running-win-3d must draw the kit focus ring"
+        );
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::NONE,
+        });
+        clock += 0.1;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.running_board_window_hours, 72,
+            "A11Y-11: Return on running-win-3d must switch window to 72h"
+        );
+
+        // Tab to running-tl-range-7d, verify ring, and activate with Space.
+        tab_until(&mut rt, &mut clock, "running-tl-range-7d");
+        assert!(
+            has_focus_ring(&mut rt, clock + 0.05, ring_color),
+            "A11Y-11: focused running-tl-range-7d must draw the kit focus ring"
+        );
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::NONE,
+        });
+        clock += 0.1;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.running_board_window_hours, 168,
+            "A11Y-11: Space on running-tl-range-7d must switch window to 168h"
+        );
+
+        // Tab to running-working-open-101 and verify it draws the kit focus ring.
+        tab_until(&mut rt, &mut clock, "running-working-open-101");
+        assert!(
+            has_focus_ring(&mut rt, clock + 0.05, ring_color),
+            "A11Y-11: focused running-working-open-101 must draw the kit focus ring"
+        );
+
+        // Resize to 800x600 and verify Tab walk still reaches the controls cleanly.
+        rt.set_viewport(SMALL, 1.0);
+        for _ in 0..4 {
+            clock += 0.05;
+            rt.frame(clock);
+        }
+        let small_stops = tab_walk_keys(&mut rt, &mut clock, "running-800x600");
+        assert!(
+            small_stops.iter().any(|k| k == "running-tl-toggle")
+                && small_stops.iter().any(|k| k == "running-win-24h")
+                && small_stops.iter().any(|k| k.starts_with("running-working-open-")),
+            "A11Y-11 800x600 Tab walk must still reach Running board controls"
+        );
+    }
+
+    #[test]
+    fn a11y11_running_tab_walk_and_keyboard_activation() {
+        assert_running_tab_walk_and_keys();
     }
 }

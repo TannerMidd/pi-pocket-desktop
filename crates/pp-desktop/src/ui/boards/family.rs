@@ -389,6 +389,7 @@ pub(super) fn render_family_board(
         let active = scope == item_scope;
         let pill_body = row()
             .key(format!("family-scope-{key_suffix}"))
+            .min_w(24.0)
             .h(26.0)
             .px(10.0)
             .gap(5.5)
@@ -417,7 +418,7 @@ pub(super) fn render_family_board(
 
         scope_row = scope_row.child(sheet_toggle(
             pill_body,
-            format!("{label} ({count})"),
+            format!("{label} {count}"),
             None,
             active,
             k,
@@ -818,6 +819,7 @@ fn render_filter_select(
                 .key(format!("family-filter-opt-{}", opt.as_str()))
                 .w_full()
                 .min_w(0.0)
+                .min_h(24.0)
                 .items_center()
                 .gap(8.0)
                 .px(9.0)
@@ -859,7 +861,7 @@ fn render_filter_select(
 
             menu = menu.child(sheet_toggle(
                 item_body,
-                format!("{} ({count})", opt.label()),
+                format!("{} {count}", opt.label()),
                 None,
                 is_active,
                 k,
@@ -976,6 +978,7 @@ fn render_sort_select(
                 .key(format!("family-sort-opt-{}", opt.as_str()))
                 .w_full()
                 .min_w(0.0)
+                .min_h(24.0)
                 .items_center()
                 .gap(8.0)
                 .px(9.0)
@@ -1120,6 +1123,21 @@ fn render_index_row(
         );
     }
 
+    let mut row_name_parts: Vec<String> = vec![sess.display_title().to_string()];
+    if is_pinned {
+        row_name_parts.push("Pinned".to_string());
+    }
+    if !subtitle.is_empty() {
+        row_name_parts.push(subtitle.clone());
+    }
+    if let Some(model) = sess.model.as_deref().filter(|m| !m.is_empty()) {
+        row_name_parts.push(model.to_string());
+    }
+    if !age.is_empty() {
+        row_name_parts.push(age.clone());
+    }
+    let row_label = row_name_parts.join(" ");
+
     let mut text_col = col()
         .key(format!("family-item-text-{cid}"))
         .fluid()
@@ -1140,6 +1158,7 @@ fn render_index_row(
         .key(format!("family-item-{cid}"))
         .w_full()
         .min_w(0.0)
+        .min_h(24.0)
         .px(13.0)
         .py(9.0)
         .gap(10.0)
@@ -1174,7 +1193,6 @@ fn render_index_row(
             .a11y_hidden(),
     );
 
-    let row_label = sess.display_title().to_string();
     sheet_button(item_row, row_label, false, k, move |st: &mut DesktopState| {
         reset_session_index(st);
         st.switch_to_session(cid);
@@ -1920,5 +1938,280 @@ mod tests {
     fn t116_x253_index_resets_after_escape() {
         t116_escape_resets_session_index();
         t116_sidebar_switch_resets_session_index();
+    }
+}
+
+#[cfg(test)]
+mod a11y11_tests {
+    use pp_state::ConnectionStatus;
+    use pp_state::family::IndexScope;
+    use rune::{A11yAuditRule, Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+
+    use super::{IndexMenu, session_index_mut};
+    use crate::app_state::{DesktopState, WorkspaceBoard};
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+    use crate::theme_kit::build_kit_cached_for_state;
+    use crate::ui::a11y_budget_tests::{View, measure_prefixes};
+
+    const WIDE: (f32, f32) = (1280.0, 800.0);
+    const SMALL: (f32, f32) = (800.0, 600.0);
+    const A11Y11_FAMILY_PREFIXES: &[&str] = &["family-scope-"];
+
+    fn demo_family_state(scope: Option<IndexScope>) -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.user.id = "u-me".into();
+        st.app.user.role = "owner".into();
+        let first_session = st.app.sessions.first().map_or(101, |s| s.id);
+        st.workspace_board = Some(WorkspaceBoard::Family {
+            root_id: first_session,
+            filter: String::new(),
+            page: 0,
+        });
+        if let Some(sc) = scope {
+            session_index_mut(&mut st).set_scope(sc, first_session);
+        }
+        st
+    }
+
+    fn run_rt(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 1..=6 {
+            rt.frame(f64::from(step) * 0.25);
+        }
+        rt
+    }
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn has_focus_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring_color: Color) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn tab_walk_keys(rt: &mut Runtime<DesktopState>, clock: &mut f64, label: &str) -> Vec<String> {
+        let mut stops = Vec::new();
+        let mut first: Option<String> = None;
+        for step in 0..400usize {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+            let Some(focused) = rt.elements().into_iter().find(|e| !e.exiting && e.focused) else {
+                continue;
+            };
+            let id = focused.key.unwrap_or(focused.path);
+            if step > 0 && first.as_deref() == Some(id.as_str()) {
+                break;
+            }
+            if first.is_none() {
+                first = Some(id.clone());
+            }
+            stops.push(id);
+        }
+        assert!(
+            stops.len() < 400,
+            "A11Y-11 [{label}]: Tab walk did not cycle within 400 presses"
+        );
+        let board_stops: Vec<&str> = stops
+            .iter()
+            .map(String::as_str)
+            .filter(|k| k.starts_with("family-"))
+            .collect();
+        println!(
+            "A11Y-11 [{label}] Tab stop count: {} (board stops: {} -> {:?})",
+            stops.len(),
+            board_stops.len(),
+            board_stops
+        );
+        stops
+    }
+
+    #[inline(never)]
+    fn assert_session_index_budget_and_scopes() {
+        let counts = measure_prefixes(View::SessionIndex, WIDE, A11Y11_FAMILY_PREFIXES);
+        assert_eq!(
+            counts.label_in_name, 0,
+            "A11Y-11 SessionIndex LabelInNameMismatch must be 0, got {counts:?}"
+        );
+        assert_eq!(
+            counts.small_target, 0,
+            "A11Y-11 SessionIndex SmallTarget must be 0, got {counts:?}"
+        );
+        assert_eq!(
+            counts.raw_hit_no_focus, 0,
+            "A11Y-11 SessionIndex raw_hit_no_focus must be 0, got {counts:?}"
+        );
+
+        let rt = run_rt(demo_family_state(Some(IndexScope::All)), WIDE);
+        assert_no_horizontal_overflow(&rt, "workspace-board-family-101", "a11y11-family-wide");
+
+        let issues: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    A11yAuditRule::LabelInNameMismatch
+                        | A11yAuditRule::SmallTarget
+                        | A11yAuditRule::UnnamedControl
+                        | A11yAuditRule::FocusRoleMismatch
+                ) && i.key.as_deref().is_some_and(|k| k.starts_with("family-"))
+            })
+            .collect();
+        assert!(
+            issues.is_empty(),
+            "A11Y-11 SessionIndex All scope must have 0 a11y issues on family-*, got:\n{issues:#?}"
+        );
+
+        let els = rt.elements();
+        for (key, prefix) in [
+            ("family-scope-all", "All sessions "),
+            ("family-scope-attention", "Needs attention "),
+            ("family-scope-work", "Pinned & working "),
+            ("family-scope-family", "Linked family "),
+        ] {
+            let el = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("A11Y-11: missing `{key}`"));
+            assert!(el.focusable, "A11Y-11: `{key}` must be focusable");
+            let name = el
+                .accessible_name
+                .as_deref()
+                .or(el.label.as_deref())
+                .unwrap_or("");
+            assert!(
+                name.starts_with(prefix) && !name.contains('('),
+                "A11Y-11: `{key}` name {name:?} must start with {prefix:?} without parens"
+            );
+            let r = rect_of(&rt, key);
+            assert!(
+                r[2] >= 24.0 && r[3] >= 24.0,
+                "A11Y-11: `{key}` target {r:?} must be at least 24x24 pt"
+            );
+        }
+    }
+
+    #[inline(never)]
+    fn assert_family_filter_menu_names_and_sizes() {
+        let mut st = demo_family_state(Some(IndexScope::All));
+        session_index_mut(&mut st).open_menu = Some(IndexMenu::Filter);
+        let rt = run_rt(st, WIDE);
+        let issues: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    A11yAuditRule::LabelInNameMismatch | A11yAuditRule::SmallTarget
+                ) && i
+                    .key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("family-filter-opt-"))
+            })
+            .collect();
+        assert!(
+            issues.is_empty(),
+            "A11Y-11 Filter menu options must have 0 LabelInName/SmallTarget issues, got:\n{issues:#?}"
+        );
+    }
+
+    #[inline(never)]
+    fn assert_family_scopes_tab_and_keyboard() {
+        let st = demo_family_state(None);
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run_rt(st, SMALL);
+        let mut clock = 2.0;
+
+        let stops = tab_walk_keys(&mut rt, &mut clock, "family-800x600");
+        for key in [
+            "family-scope-all",
+            "family-scope-attention",
+            "family-scope-work",
+            "family-scope-family",
+        ] {
+            assert!(
+                stops.iter().any(|k| k == key),
+                "A11Y-11 Session Index Tab walk must reach `{key}`, got: {stops:?}"
+            );
+        }
+
+        // Focus family-scope-all, verify focus ring, activate with Return.
+        rt.update(|_, tx| tx.focus("family-scope-all", true));
+        clock += 0.05;
+        rt.frame(clock);
+        assert!(
+            has_focus_ring(&mut rt, clock + 0.05, ring_color),
+            "A11Y-11: focused family-scope-all must draw the kit focus ring"
+        );
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::NONE,
+        });
+        clock += 0.1;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state
+                .session_index
+                .as_deref()
+                .and_then(|idx| idx.scope),
+            Some(IndexScope::All),
+            "A11Y-11: Return on family-scope-all must select All scope"
+        );
+
+        // Focus family-scope-work, verify focus ring, activate with Space.
+        rt.update(|_, tx| tx.focus("family-scope-work", true));
+        clock += 0.05;
+        rt.frame(clock);
+        assert!(
+            has_focus_ring(&mut rt, clock + 0.05, ring_color),
+            "A11Y-11: focused family-scope-work must draw the kit focus ring"
+        );
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::NONE,
+        });
+        clock += 0.1;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state
+                .session_index
+                .as_deref()
+                .and_then(|idx| idx.scope),
+            Some(IndexScope::Work),
+            "A11Y-11: Space on family-scope-work must select Work scope"
+        );
+    }
+
+    #[test]
+    fn a11y11_family_scope_and_row_names_start_with_visible_text() {
+        assert_session_index_budget_and_scopes();
+        assert_family_filter_menu_names_and_sizes();
+        assert_family_scopes_tab_and_keyboard();
     }
 }
