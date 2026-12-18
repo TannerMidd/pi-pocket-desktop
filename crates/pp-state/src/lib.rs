@@ -103,7 +103,8 @@ mod tests {
                     },
                 ],
             },
-        );
+        )
+        .expect("the delta fits");
         assert_eq!(blocks.len(), 2);
 
         // Incremental delta on block 1 using UTF-16 offset 6
@@ -116,7 +117,8 @@ mod tests {
                     text: "world!".into(),
                 }],
             },
-        );
+        )
+        .expect("the delta fits");
         assert_eq!(blocks.len(), 2);
         assert_eq!(
             blocks[0],
@@ -154,7 +156,8 @@ mod tests {
                     },
                 ],
             },
-        );
+        )
+        .expect("the delta fits");
         assert_eq!(blocks.len(), 2);
         assert_eq!(
             blocks[0],
