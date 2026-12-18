@@ -24,8 +24,8 @@ use self::list::{
 };
 use super::auth_flow::render_auth_flow_card;
 use super::widgets::{
-    badge_pill, compact_btn, compact_icon_btn, modal_header, modal_shell, section_card,
-    segment_item, segmented_container,
+    badge_pill, compact_btn, compact_icon_btn, compact_icon_btn_disabled, modal_header, modal_shell,
+    section_card, segment_item, segmented_container,
 };
 
 // ---------------------------------------------------------------------------
@@ -45,7 +45,7 @@ pub fn render_providers_modal(s: &DesktopState, k: &Kit) -> El {
     let header_actions = row()
         .gap(6.0)
         .items_center()
-        .child(compact_icon_btn(
+        .child(compact_icon_btn_disabled(
             "prov-refresh-models",
             &icons::RELOAD,
             13.0,
@@ -54,6 +54,7 @@ pub fn render_providers_modal(s: &DesktopState, k: &Kit) -> El {
             } else {
                 "Refresh models"
             },
+            s.provider_refresh_loading,
             k,
             &t,
             |st: &mut DesktopState| {
