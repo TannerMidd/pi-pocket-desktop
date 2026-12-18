@@ -619,9 +619,9 @@ mod b225b_tests {
         st.app.demo_mode = false;
         st.app.server_url = "http://127.0.0.1:4242".into();
         st.app.connection_id = Some("conn-b225b".into());
-        st.app.user.id = "u-tanner".into();
+        st.app.user.id = "u-jordan".into();
         st.app.user.role = "owner".into();
-        st.app.server_meta.home = Some("/home/tanner".into());
+        st.app.server_meta.home = Some("/home/user".into());
         st.app.server_meta.supervised = true;
         st.app.server_meta.pip = true;
         st.app.server_meta.worktrees_enabled = true;
@@ -639,8 +639,8 @@ mod b225b_tests {
             .extra
             .insert("refreshModels".into(), json!(true));
         st.app.folder_favorites = vec![
-            "/home/tanner/src/alpha".into(),
-            "/home/tanner/work/alpha".into(),
+            "/home/user/src/alpha".into(),
+            "/home/user/work/alpha".into(),
         ];
         let (tx, rx) = mpsc::unbounded_channel();
         st.cmd_tx = Some(tx);
@@ -786,7 +786,7 @@ mod b225b_tests {
             cmds.iter().any(|c| matches!(
                 c,
                 BackendCommand::App(AppAction::CreateSession { cwd, title: None, worktree: false })
-                    if cwd == "/mnt/games/Development/pi-pocket-rune"
+                    if cwd == "/home/user/Development/pi-pocket-rune"
             )),
             "new-session-here must dispatch CreateSession in active cwd; got {cmds:?}"
         );
@@ -796,15 +796,15 @@ mod b225b_tests {
         let items = query_launcher_augmented(&st, ">work/alpha");
         let fav_idx = items
             .iter()
-            .position(|i| matches!(&i.kind, LauncherItemKind::NewSessionInFolder(p) if p == "/home/tanner/work/alpha"))
-            .expect("expected favorite folder item for /home/tanner/work/alpha");
+            .position(|i| matches!(&i.kind, LauncherItemKind::NewSessionInFolder(p) if p == "/home/user/work/alpha"))
+            .expect("expected favorite folder item for /home/user/work/alpha");
         st.execute_launcher_item(fav_idx);
         let cmds = drain(&mut rx);
         assert!(
             cmds.iter().any(|c| matches!(
                 c,
                 BackendCommand::App(AppAction::CreateSession { cwd, title: None, worktree: false })
-                    if cwd == "/home/tanner/work/alpha"
+                    if cwd == "/home/user/work/alpha"
             )),
             "New session in <favorite> must dispatch CreateSession for favorite path; got {cmds:?}"
         );
@@ -1007,7 +1007,7 @@ mod b225b_tests {
     fn b225b_p031_launcher_rows_have_option_role_accessible_name_keyboard_and_no_overflow() {
         let (mut st, mut rx) = make_launcher_state();
         // Add a very long session title and long favorite folder path to stress truncation
-        let long_path = "/home/tanner/very/deeply/nested/workspace/directory/with-a-very-long-repository-name-for-overflow-testing";
+        let long_path = "/home/user/very/deeply/nested/workspace/directory/with-a-very-long-repository-name-for-overflow-testing";
         st.app.folder_favorites.push(long_path.into());
         st.app.sessions.push(SessionListItem {
             id: 999,
@@ -1167,7 +1167,7 @@ mod b225b_tests {
 
     fn make_launcher_state_with_long_items() -> DesktopState {
         let (mut st, _rx) = make_launcher_state();
-        let long_path = "/home/tanner/very/deeply/nested/workspace/directory/with-a-very-long-repository-name-for-overflow-testing";
+        let long_path = "/home/user/very/deeply/nested/workspace/directory/with-a-very-long-repository-name-for-overflow-testing";
         st.app.folder_favorites.push(long_path.into());
         st.open_launcher(">");
         st

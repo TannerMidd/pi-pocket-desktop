@@ -542,12 +542,12 @@ mod b111b_tests {
         let mut room = RoomState::default();
         room.header.id = 101;
         room.header.title = "Worktree polish".into();
-        room.header.cwd = "/home/tanner/worktrees/feat-polish".into();
-        room.agent.cwd = "/home/tanner/worktrees/feat-polish".into();
+        room.header.cwd = "/home/user/worktrees/feat-polish".into();
+        room.agent.cwd = "/home/user/worktrees/feat-polish".into();
         room.header.worktree = Some(SessionWorktree {
-            path: Some("/home/tanner/worktrees/feat-polish".into()),
+            path: Some("/home/user/worktrees/feat-polish".into()),
             branch: "feat/worktree-polish".into(),
-            source: "/home/tanner/dev/pi-pocket".into(),
+            source: "/home/user/dev/pi-pocket".into(),
         });
         st.app.rooms.insert(101, room);
         st.open_overlay(Overlay::Worktree);
@@ -647,12 +647,12 @@ mod b111b_tests {
             BackendCommand::App(AppAction::BrowseFs { .. })
         ));
         rt.state.app.fs_browse = Some(FsBrowseResponse {
-            path: "/home/tanner/dev".into(),
-            parent: Some("/home/tanner".into()),
-            home: "/home/tanner".into(),
+            path: "/home/user/dev".into(),
+            parent: Some("/home/user".into()),
+            home: "/home/user".into(),
             dirs: vec![FsDir {
                 name: "other-project".into(),
-                path: "/home/tanner/dev/other-project".into(),
+                path: "/home/user/dev/other-project".into(),
             }],
             recent: Vec::new(),
         });
@@ -660,7 +660,7 @@ mod b111b_tests {
         rt.frame(4.5);
         assert_no_horizontal_overflow(&rt, "change-folder", "change folder modal");
 
-        rt.try_click("fs-dir-open-/home/tanner/dev/other-project")
+        rt.try_click("fs-dir-open-/home/user/dev/other-project")
             .expect("pick directory in change folder mode");
         rt.frame(5.0);
         let _ = rx.try_recv(); // BrowseFs for picked folder
@@ -676,9 +676,9 @@ mod b111b_tests {
                     model: None,
                     thinking_level: None,
                     cwd: Some(ref p),
-                }) if p == "/home/tanner/dev/other-project"
+                }) if p == "/home/user/dev/other-project"
             ),
-            "expected Configure {{ cwd: Some(\"/home/tanner/dev/other-project\") }}, got {cfg_cmd:?}"
+            "expected Configure {{ cwd: Some(\"/home/user/dev/other-project\") }}, got {cfg_cmd:?}"
         );
         assert_eq!(rt.state.overlay, None);
         assert_eq!(rt.state.change_folder_session, None);
@@ -688,7 +688,7 @@ mod b111b_tests {
     fn b111b_worktree_sheet_800x600_long_text_released_and_standard_checkout() {
         let long_branch = format!("feat/{}", "very-long-unbroken-branch-segment-".repeat(4));
         let long_path = format!(
-            "/mnt/games/Development/{}/workspace",
+            "/home/user/Development/{}/workspace",
             "extremely-long-unbroken-folder-name".repeat(3)
         );
         let (mut st, _rx) = worktree_state();

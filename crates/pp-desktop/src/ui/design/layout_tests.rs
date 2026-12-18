@@ -348,7 +348,7 @@ fn design_studio_populated_and_long_server_text_fit_420pt_and_320pt() {
                             "Tighten hero heading contrast and spacing around {LONG_TOKEN}"
                         ),
                         by: "u1".into(),
-                        by_name: "Tanner Middleton Reviewer Name".into(),
+                        by_name: "Jordan Hallworth Reviewer Name".into(),
                         at: 1000,
                         resolved: None,
                         target: DesignCommentTarget {

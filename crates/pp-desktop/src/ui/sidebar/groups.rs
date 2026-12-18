@@ -1393,7 +1393,7 @@ mod tests {
         let chat_ts = s105.updated_at + 10_000;
         s105.chat_at = Some(chat_ts);
         s105.chat_by = Some("other-user".into());
-        s105.cwd = "/mnt/games/Development/a-very-long-workspace-folder-name".into();
+        s105.cwd = "/home/user/Development/a-very-long-workspace-folder-name".into();
         st.app.seen_at.insert(105, chat_ts - 5_000);
 
         // Session 106: already read, then renamed (`updated_at > seen_at >= ended_at`).
@@ -1733,7 +1733,7 @@ mod tests {
         st.app.sessions.push(SessionListItem {
             id: 108,
             title: Some("Child with failure".into()),
-            cwd: "/mnt/games/Development/pi-pocket-rune".into(),
+            cwd: "/home/user/Development/pi-pocket-rune".into(),
             created_at: newest - 1_000,
             updated_at: newest - 1_000,
             ended_at: Some(newest - 1_000),
@@ -1746,7 +1746,7 @@ mod tests {
         st.app.sessions.push(SessionListItem {
             id: 109,
             title: Some("Archived check".into()),
-            cwd: "/mnt/games/Development/pi-pocket-rune".into(),
+            cwd: "/home/user/Development/pi-pocket-rune".into(),
             created_at: newest - 2_000,
             updated_at: newest - 2_000,
             archived: Some(true),
@@ -2086,7 +2086,7 @@ mod tests {
         let mk = |id: u64, title: &str, ts: u64| SessionListItem {
             id,
             title: Some(title.into()),
-            cwd: "/home/tanner/Development/pi-pocket".into(),
+            cwd: "/home/user/Development/pi-pocket".into(),
             created_at: ts,
             updated_at: ts,
             ended_at: Some(ts),
@@ -2155,7 +2155,7 @@ mod tests {
         let mk = |id: u64, title: &str, ts: u64| SessionListItem {
             id,
             title: Some(title.into()),
-            cwd: "/home/tanner/Development/pi-pocket".into(),
+            cwd: "/home/user/Development/pi-pocket".into(),
             created_at: ts,
             updated_at: ts,
             ended_at: Some(ts),
@@ -2354,7 +2354,7 @@ mod tests {
         st.app.sessions = vec![SessionListItem {
             id: 42,
             title: Some("Quiet session".into()),
-            cwd: "/home/tanner/Development/pi-pocket".into(),
+            cwd: "/home/user/Development/pi-pocket".into(),
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
             ended_at: Some(1_700_000_000_000),

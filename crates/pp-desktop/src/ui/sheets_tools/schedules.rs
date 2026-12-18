@@ -2241,7 +2241,7 @@ mod b227b_tests {
         let tz = TzData::from_fixed_offset(-6 * 3600);
         let next_today = zoned_to_unix_ms(2026, 12, 17, 14, 0, &tz).unwrap();
         let mut long_item = sample_schedule("s1", next_today, None);
-        long_item.text = "Check /mnt/games/Development/a-very-long-unbreakable-path-segment-that-must-wrap-cleanly-inside-the-schedule-card/deploy.sh".into();
+        long_item.text = "Check /home/user/Development/a-very-long-unbreakable-path-segment-that-must-wrap-cleanly-inside-the-schedule-card/deploy.sh".into();
         long_item.held = Some("spend limit reached for /a/very/long/unbreakable/session/identifier".into());
 
         let (st, _rx) = live_schedules_state(vec![long_item]);

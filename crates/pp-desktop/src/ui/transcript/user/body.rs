@@ -50,7 +50,7 @@ fn person_color(id: &str, spec: &PocketPaletteSpec) -> Color {
     colors[(hash_of(id) as usize) % colors.len()]
 }
 
-/// Avatar initials matching `web/avatar.js` `initials` (`"Tanner - Mac"` -> `"TM"`, `"alex"` -> `"AL"`).
+/// Avatar initials matching `web/avatar.js` `initials` (`"Jordan - Mac"` -> `"JM"`, `"alex"` -> `"AL"`).
 fn author_initials(name: &str) -> String {
     let words: Vec<&str> = name
         .trim()
@@ -1534,7 +1534,7 @@ mod tests {
 
     #[test]
     fn b218b_parsers_cover_edge_cases() {
-        assert_eq!(author_initials("Tanner - Mac"), "TM");
+        assert_eq!(author_initials("Jordan - Mac"), "JM");
         assert_eq!(author_initials("alex"), "AL");
         assert_eq!(author_initials(""), "?");
 

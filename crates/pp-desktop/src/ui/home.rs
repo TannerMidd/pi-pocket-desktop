@@ -1969,7 +1969,7 @@ mod tests {
                 .find(|e| {
                     !e.exiting
                         && e.path.starts_with(&ident.path)
-                        && e.text.as_deref() == Some("tanner")
+                        && e.text.as_deref() == Some("jordan")
                 })
                 .expect("owner handle text");
             assert_eq!(

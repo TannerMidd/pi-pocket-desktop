@@ -480,8 +480,8 @@ mod tests {
         room.inbox = vec![InboxItem {
             id: 401,
             mode: mode.into(),
-            by: Some("u-tanner".into()),
-            name: Some("Tanner".into()),
+            by: Some("u-jordan".into()),
+            name: Some("Jordan".into()),
             text: Some("Check the build output".into()),
             label: None,
             summary: None,
@@ -628,8 +628,8 @@ mod tests {
         room.inbox = vec![InboxItem {
             id: 401,
             mode: "followUp".into(),
-            by: Some("u-tanner".into()),
-            name: Some("Tanner".into()),
+            by: Some("u-jordan".into()),
+            name: Some("Jordan".into()),
             text: Some(
                 "A very long queued message that must truncate cleanly at narrow widths without pushing buttons out"
                     .into(),
@@ -671,7 +671,7 @@ mod tests {
                 InboxItem {
                     id: 501,
                     mode: "steer".into(),
-                    by: Some("u-tanner".into()),
+                    by: Some("u-jordan".into()),
                     name: Some("Owner".into()),
                     text: Some("[from: Owner] SW-B queued msg 1".into()),
                     label: None,
@@ -743,7 +743,7 @@ mod tests {
         room.inbox = vec![InboxItem {
             id: 501,
             mode: "steer".into(),
-            by: Some("u-tanner".into()),
+            by: Some("u-jordan".into()),
             name: Some("Owner".into()),
             text: Some("[from: Owner] SW-B queued msg 1".into()),
             label: None,
@@ -783,7 +783,7 @@ mod tests {
         room.inbox = vec![InboxItem {
             id: 601,
             mode: "followUp".into(),
-            by: Some("u-tanner".into()),
+            by: Some("u-jordan".into()),
             name: Some("Owner".into()),
             text: Some("[from: Owner] queued msg".into()),
             label: None,
@@ -1188,7 +1188,7 @@ mod tests {
         let room = st.app.rooms.get_mut(&101).expect("demo room 101");
         room.plan = Some(pp_protocol::types::PlanState {
             on: true,
-            by: Some("Tanner".into()),
+            by: Some("Jordan".into()),
             at: None,
         });
         let ring_color = build_kit_cached_for_state(&st).c.border_focus;
@@ -1352,8 +1352,8 @@ mod tests {
         room.inbox = vec![InboxItem {
             id: 801,
             mode: "followUp".into(),
-            by: Some("u-tanner".into()),
-            name: Some("Tanner".into()),
+            by: Some("u-jordan".into()),
+            name: Some("Jordan".into()),
             text: Some("Narrow width check with queued message and plan bar".into()),
             label: None,
             summary: None,

@@ -94,8 +94,8 @@ mod tests {
             assert!(palette_by_id(id).is_some(), "missing palette {id}");
         }
 
-        let c1 = folder_color_hex("/mnt/games/Development/pi-pocket-rune");
-        let c2 = folder_color_hex("/mnt/games/Development/pi-pocket-rune/");
+        let c1 = folder_color_hex("/home/user/Development/pi-pocket-rune");
+        let c2 = folder_color_hex("/home/user/Development/pi-pocket-rune/");
         assert_eq!(c1, c2);
         assert_eq!(SendMode::Steer.as_api_str(), "steer");
         assert_eq!(SendMode::FollowUp.as_api_str(), "followUp");
@@ -233,7 +233,7 @@ mod tests {
             agent: AgentConfigView::default(),
             stats: ConversationStats::default(),
             clients: 1,
-            viewers: vec!["Tanner".into()],
+            viewers: vec!["Jordan".into()],
             approvals: Vec::new(),
             inbox: Some(vec![InboxItem {
                 id: 9,
@@ -275,7 +275,7 @@ mod tests {
             pins: Some(vec![PinItem {
                 entry_id: Some(2),
                 chat_id: None,
-                by: Some("Tanner".into()),
+                by: Some("Jordan".into()),
                 at: None,
             }]),
             turns: None,
@@ -339,7 +339,7 @@ mod tests {
                 ..ConversationStats::default()
             },
             clients: 2,
-            viewers: vec!["Tanner".into(), "Elena".into()],
+            viewers: vec!["Jordan".into(), "Elena".into()],
             approvals: Vec::new(),
             inbox: None,
             held: None,

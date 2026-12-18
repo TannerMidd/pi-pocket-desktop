@@ -345,7 +345,7 @@ mod tests {
         };
         st.app.connection_id = Some("conn-1".to_string());
         st.app.user.id = "u1".to_string();
-        st.app.user.name = "Tanner".to_string();
+        st.app.user.name = "Jordan".to_string();
         st.app.user.role = "owner".to_string();
         st.sync_account_name_from_state();
         st.app.rail_dest = RailDestination::Account;

@@ -2271,7 +2271,7 @@ mod tests {
 
     #[test]
     fn b108b_layout_long_server_text_in_team_bar_never_overflows() {
-        let long_cmd = "cargo test --workspace --locked -- /mnt/games/Development/very-long-directory-without-spaces/and-another-very-long-segment/file_name_that_keeps_going.rs";
+        let long_cmd = "cargo test --workspace --locked -- /home/user/Development/very-long-directory-without-spaces/and-another-very-long-segment/file_name_that_keeps_going.rs";
         let whole_nospace = "x".repeat(78);
 
         for viewport in [(1280.0, 900.0), (900.0, 700.0)] {
