@@ -63,19 +63,9 @@ pub(super) async fn handle(
             path,
             dest,
         } => {
-            let bytes = client.download_session_file(conv_id, &path).await?;
-            let dest_for_write = dest.clone();
-            tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-                if let Some(parent) = dest_for_write.parent()
-                    && !parent.as_os_str().is_empty()
-                {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::write(&dest_for_write, &bytes)
-            })
-            .await
-            .map_err(|err| pp_protocol::ProtocolError::Io(std::io::Error::other(err)))?
-            .map_err(pp_protocol::ProtocolError::Io)?;
+            client
+                .download_session_file_to_path(conv_id, &path, &dest)
+                .await?;
             emit(BackendEvent::FileDownloaded {
                 dest,
                 server_origin: super::server_origin_of(client.base_url()),
@@ -312,5 +302,183 @@ mod tests {
             "RevealSessionPath must call reveal_path: {:?}",
             reqs[1]
         );
+    }
+
+    #[tokio::test]
+    async fn t119_x263_download_streams_and_cleans_partial_on_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "ppd-t119-x263-panels-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let dest = dir.join("big.bin");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock server");
+        let addr = listener.local_addr().expect("local addr");
+        let drop_midstream = Arc::new(tokio::sync::Notify::new());
+        let drop_srv = drop_midstream.clone();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 65536\r\nConnection: close\r\n\r\n";
+                sock.write_all(head.as_bytes()).await.expect("write head");
+                let first_half = vec![b'A'; 32768];
+                sock.write_all(&first_half).await.expect("write first half");
+                sock.flush().await.expect("flush first half");
+                drop_srv.notified().await;
+                drop(sock);
+            }
+        });
+
+        let client = pp_protocol::PocketClient::new(format!("http://{addr}"), "test-token")
+            .expect("client");
+        let bg = Arc::new(Mutex::new(HashMap::new()));
+        let backend_events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let srv_events: Arc<Mutex<Vec<pp_protocol::ServerEvent>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let backend_cb = backend_events.clone();
+        let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = Arc::new(move |ev| {
+            backend_cb.lock().unwrap().push(ev);
+        });
+        let srv_cb = srv_events.clone();
+        let emit_srv: Arc<dyn Fn(pp_protocol::ServerEvent) + Send + Sync> = Arc::new(move |ev| {
+            srv_cb.lock().unwrap().push(ev);
+        });
+
+        // 1. Mid-stream disconnect: must have streamed to a temp file in `dir`, then cleaned it up.
+        let dl_task = tokio::spawn({
+            let client = client.clone();
+            let bg = bg.clone();
+            let dest = dest.clone();
+            let emit = emit.clone();
+            let emit_srv = emit_srv.clone();
+            async move {
+                crate::worker::dispatch::execute_command(
+                    client,
+                    None,
+                    0,
+                    bg,
+                    BackendCommand::DownloadSessionFile {
+                        conv_id: 7,
+                        path: "exports/big.bin".into(),
+                        dest,
+                    },
+                    &emit,
+                    &emit_srv,
+                )
+                .await;
+            }
+        });
+
+        let mut saw_temp_file = false;
+        for _ in 0..150 {
+            if dl_task.is_finished() {
+                break;
+            }
+            let entries: Vec<_> = std::fs::read_dir(&dir)
+                .expect("read dir")
+                .filter_map(Result::ok)
+                .collect();
+            if entries.iter().any(|entry| {
+                entry.path() != dest && entry.metadata().is_ok_and(|meta| meta.len() > 0)
+            }) {
+                assert!(
+                    !dest.exists(),
+                    "final destination must not exist before the stream finishes"
+                );
+                saw_temp_file = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        drop_midstream.notify_one();
+        dl_task.await.expect("download task done");
+
+        let leftover: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read dir after error")
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .collect();
+        assert!(
+            saw_temp_file,
+            "X-263: DownloadSessionFile must stream chunks to a temp file in the destination folder"
+        );
+        assert!(
+            leftover.is_empty(),
+            "X-263: failed download must leave no partial or temp file, found {leftover:?}"
+        );
+        assert!(
+            backend_events.lock().unwrap().is_empty(),
+            "failed download must not emit FileDownloaded"
+        );
+        assert!(
+            srv_events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|ev| matches!(ev, pp_protocol::ServerEvent::ActionError(_))),
+            "failed download must emit ActionError"
+        );
+
+        // 2. Existing destination file must remain intact if a replacement download fails mid-stream.
+        std::fs::write(&dest, b"original-content").expect("seed existing dest");
+        let dl_task = tokio::spawn({
+            let client = client.clone();
+            let bg = bg.clone();
+            let dest = dest.clone();
+            let emit = emit.clone();
+            let emit_srv = emit_srv.clone();
+            async move {
+                crate::worker::dispatch::execute_command(
+                    client,
+                    None,
+                    0,
+                    bg,
+                    BackendCommand::DownloadSessionFile {
+                        conv_id: 7,
+                        path: "exports/big.bin".into(),
+                        dest,
+                    },
+                    &emit,
+                    &emit_srv,
+                )
+                .await;
+            }
+        });
+        for _ in 0..150 {
+            if dl_task.is_finished() {
+                break;
+            }
+            let has_temp = std::fs::read_dir(&dir)
+                .expect("read dir")
+                .filter_map(Result::ok)
+                .any(|e| e.path() != dest && e.metadata().is_ok_and(|m| m.len() > 0));
+            if has_temp {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        drop_midstream.notify_one();
+        dl_task.await.expect("second download task done");
+        server.await.expect("mock server done");
+
+        assert_eq!(
+            std::fs::read(&dest).expect("existing dest preserved"),
+            b"original-content"
+        );
+        let remaining: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(remaining, vec![dest]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
