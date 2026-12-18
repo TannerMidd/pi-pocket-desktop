@@ -1,0 +1,145 @@
+use pp_protocol::types::DesignResolvedToken;
+use rune::{Color, Cursor, El, Icon, TextStyle, el, row, text};
+use rune_kit::Kit;
+
+use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
+use crate::theme_kit::PocketTokens;
+use crate::ui::icons;
+
+pub(super) fn token_color_hex<'a>(token: &'a DesignResolvedToken, mode: Option<&str>) -> Option<&'a str> {
+    let mv = mode
+        .and_then(|m| token.modes.get(m))
+        .or_else(|| token.modes.values().next())?;
+    mv.hex
+        .as_deref()
+        .filter(|s| s.trim().starts_with('#'))
+        .or_else(|| {
+            let css = mv.css.trim();
+            css.starts_with('#').then_some(css)
+        })
+        .or_else(|| {
+            mv.literal
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| s.starts_with('#'))
+        })
+        .or_else(|| {
+            mv.value
+                .as_str()
+                .map(str::trim)
+                .filter(|s| s.starts_with('#'))
+        })
+}
+
+pub(super) fn token_display_value(token: &DesignResolvedToken, mode: Option<&str>) -> String {
+    let Some(mv) = mode
+        .and_then(|m| token.modes.get(m))
+        .or_else(|| token.modes.values().next())
+    else {
+        return String::new();
+    };
+    if !mv.css.trim().is_empty() {
+        mv.css.trim().to_string()
+    } else if let Some(lit) = mv.literal.as_deref().filter(|s| !s.trim().is_empty()) {
+        lit.trim().to_string()
+    } else if let Some(hex) = mv.hex.as_deref().filter(|s| !s.trim().is_empty()) {
+        hex.trim().to_string()
+    } else if let Some(s) = mv.value.as_str() {
+        s.to_string()
+    } else if !mv.value.is_null() {
+        mv.value.to_string()
+    } else {
+        String::new()
+    }
+}
+
+pub(super) fn format_timestamp_short(ms: u64) -> String {
+    if ms == 0 {
+        return String::new();
+    }
+    let secs = ms / 1000;
+    let mins = (secs / 60) % 60;
+    let hours = (secs / 3600) % 24;
+    format!("{hours:02}:{mins:02} UTC")
+}
+
+pub(super) fn pill_badge(label: impl Into<String>, fg: Color, bg: Color, border: Color, k: &Kit, t: &PocketTokens) -> El {
+    el().px(6.0)
+        .py(1.5)
+        .radius(t.r_pill)
+        .fill(bg)
+        .border(1.0, border)
+        .fluid()
+        .child(
+            text(label.into())
+                .font(TextStyle::new(10.0, 600.0).lh(12.0))
+                .color(fg)
+                .truncate(),
+        )
+        .font(k.ty.small)
+}
+
+pub(super) fn small_action_btn(
+    key: impl Into<String>,
+    icon: &'static Icon,
+    label: &str,
+    primary: bool,
+    k: &Kit,
+    t: &PocketTokens,
+    on_click: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let (fill, border, hover, fg, icon_fg) = if primary {
+        (t.brand, t.brand, t.brand.alpha(0.88), t.brand_ink, t.brand_ink)
+    } else {
+        (t.card, t.hair_strong, t.card_raised, t.text, t.muted)
+    };
+    row()
+        .key(key.into())
+        .h(26.0)
+        .px(8.5)
+        .gap(5.0)
+        .items_center()
+        .radius(t.r_control)
+        .fill(fill)
+        .border(1.0, border)
+        .hover_fill(hover)
+        .cursor(Cursor::Pointer)
+        .hit()
+        .on_press(on_click)
+        .child(icons::svg(icon, 12.5, icon_fg))
+        .child(text(label).font(k.ty.small_medium).color(fg))
+}
+
+pub(super) fn seg_btn(
+    key: impl Into<String>,
+    label: &str,
+    active: bool,
+    k: &Kit,
+    t: &PocketTokens,
+    on_click: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    el().key(key.into())
+        .h(24.0)
+        .px(8.0)
+        .center()
+        .radius(t.r_control)
+        .fill(if active { t.brand_soft } else { Color::TRANSPARENT })
+        .border(
+            1.0,
+            if active {
+                t.brand.alpha(0.45)
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .hover_fill(if active { t.brand_soft } else { t.card_raised })
+        .cursor(Cursor::Pointer)
+        .hit()
+        .on_press(on_click)
+        .child(
+            text(label)
+                .font(if active { k.ty.small_medium } else { k.ty.small })
+                .color(if active { t.brand } else { t.muted }),
+        )
+}
