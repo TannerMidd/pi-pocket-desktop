@@ -7,14 +7,14 @@ use rune::{
     Color, Cursor, El, ScrollSpec, SurfaceFit, Tx, col,
     el, row, text,
 };
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 use serde_json::{Value, json};
 
 use crate::app_state::{DesktopState, Overlay};
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::account::render_avatar_circle;
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
 use crate::worker::BackendCommand;
 
 use crate::ui::overlays::{
@@ -149,26 +149,37 @@ pub(crate) fn render_access_mode_panel(
                         .min_w(0.0)
                         .child(text(access_url).font(k.ty.mono).color(t.text).truncate()),
                 )
-                .child(
-                    row()
-                        .key(format!("{key_prefix}-copy-url"))
-                        .px(7.0)
-                        .py(3.0)
-                        .gap(4.0)
-                        .items_center()
-                        .radius(t.r_control)
-                        .fill(t.card)
-                        .border(1.0, t.hair)
-                        .hover_fill(k.c.hover)
-                        .cursor(Cursor::Pointer)
-                        .hit()
+                .child({
+                    let copy_body = kit_focus_ring(
+                        row()
+                            .key(format!("{key_prefix}-copy-url"))
+                            .min_w(24.0)
+                            .min_h(24.0)
+                            .px(8.0)
+                            .py(4.0)
+                            .gap(4.0)
+                            .items_center()
+                            .justify_center()
+                            .radius(t.r_control)
+                            .fill(t.card)
+                            .border(1.0, t.hair)
+                            .hover_fill(k.c.hover)
+                            .help("Copy server access URL")
+                            .cursor(Cursor::Pointer)
+                            .hit()
+                            .child(icons::svg(&icons::COPY, 11.0, t.muted).a11y_hidden())
+                            .child(text("Copy").font(k.ty.small).color(t.text)),
+                        k,
+                    );
+                    headless::Button::new(copy_body)
+                        .label("Copy server access URL")
+                        .press_on_return(true)
                         .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
                             tx.copy(url_copy.clone());
                             st.app.push_notice("info", "Copied server access URL");
                         })
-                        .child(icons::svg(&icons::COPY, 11.0, t.muted))
-                        .child(text("Copy").font(k.ty.small).color(t.text)),
-                ),
+                        .build()
+                }),
         );
     }
 
@@ -1196,6 +1207,149 @@ mod t135_tests {
             "X-294: Invite sheet must have zero critical a11y audit issues, got: {bad_a11y:#?}"
         );
         assert_no_horizontal_overflow(&rt, "invite-", "T-135 invite sheet");
+    }
+
+    fn a11y19_color_close(a: rune::Color, b: rune::Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn a11y19_has_kit_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: rune::Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && a11y19_color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn a11y19_press_key(rt: &mut Runtime<DesktopState>, key: rune::Key, clock: &mut f64) {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: rune::Mods::NONE,
+        });
+        *clock += 0.25;
+        rt.frame(*clock);
+    }
+
+    #[inline(never)]
+    fn a11y19_check_copy_url(in_connect: bool, activate: rune::Key) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = pp_state::ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.user.id = "u-me".into();
+        st.app.user.role = "owner".into();
+        st.app.server_meta.access = Some(pp_protocol::types::ServerAccessInfo {
+            mode: "cloudflare".into(),
+            url: Some("https://pocket-access.example.test".into()),
+        });
+        st.app.active_invite = None;
+        if in_connect {
+            st.overlay = None;
+            st.app.active_modal = Some(pp_state::ActiveModal::Connect);
+        } else {
+            st.app.active_modal = None;
+            st.overlay = Some(Overlay::Invite);
+        }
+        let key = if in_connect {
+            "connect-access-copy-url"
+        } else {
+            "invite-access-copy-url"
+        };
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        settle(&mut rt, &mut clock);
+
+        let el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("X-305: missing `{key}` element"));
+        assert_eq!(el.role, "button", "X-305: `{key}` must expose role button");
+        assert!(el.focusable, "X-305: `{key}` must be a Tab stop");
+        assert!(
+            el.target[2] >= 24.0 && el.target[3] >= 24.0,
+            "X-305: `{key}` hit target must be >= 24x24 pt, got {}x{}",
+            el.target[2],
+            el.target[3]
+        );
+        let name = el.accessible_name.or(el.label).unwrap_or_default();
+        assert!(
+            name.starts_with("Copy"),
+            "X-305: `{key}` accessible name {name:?} must start with \"Copy\""
+        );
+        let bad: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some(key))
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "X-305: `{key}` must have zero a11y audit issues, got {bad:#?}"
+        );
+
+        let mut reached = false;
+        for _ in 0..64 {
+            a11y19_press_key(&mut rt, rune::Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some(key) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(
+            reached,
+            "X-305: Tab must reach `{key}`; last focused = {:?}",
+            rt.presented_focus_key()
+        );
+        clock += 0.25;
+        assert!(
+            a11y19_has_kit_focus_ring(&mut rt, clock, ring_color),
+            "X-305: focused `{key}` must paint the kit focus ring"
+        );
+
+        rt.state.app.notices.clear();
+        a11y19_press_key(&mut rt, activate.clone(), &mut clock);
+        assert!(
+            rt.state
+                .app
+                .notices
+                .iter()
+                .any(|n| n.message.contains("Copied server access URL")),
+            "X-305: {activate:?} on `{key}` must copy URL and push notice, got {:?}",
+            rt.state.app.notices
+        );
+    }
+
+    #[test]
+    fn a11y19_x305_copy_url_is_tab_stop_24pt() {
+        a11y19_check_copy_url(false, rune::Key::Enter);
+        a11y19_check_copy_url(true, rune::Key::Text(" ".into()));
     }
 }
 

@@ -3,9 +3,9 @@ use pp_protocol::types::{
 };
 use pp_state::{InspectorTab, RoomState};
 use rune::{
-    Color, Cursor, El, Icon, ScrollFade, TextStyle, col, el, row, text,
+    Color, El, Icon, ScrollFade, TextStyle, col, el, row, text,
 };
-use rune_kit::Kit;
+use rune_kit::{FocusRingMetrics, Kit};
 
 use crate::app_state::{ArtifactViewerState, DesktopState, Overlay};
 use crate::theme_kit::PocketTokens;
@@ -288,53 +288,60 @@ pub(super) fn render_inspector_header(
                 .first()
                 .map(|a| (r.header.id, a.clone()))
         });
+        let art_name = if full_labels {
+            format!("Art {artifacts_count}, session artifacts")
+        } else {
+            format!("{artifacts_count} session artifacts")
+        };
+        let art_body = row()
+            .key("insp-artifacts-trigger")
+            .min_w(TAB_MIN)
+            .min_h(TAB_MIN)
+            .px(TAB_PAD_X)
+            .py(4.0)
+            .gap(TAB_GAP)
+            .items_center()
+            .justify_center()
+            .radius(t.r_control)
+            .fill(t.card)
+            .border(1.0, t.hair)
+            .hover_fill(t.card_raised)
+            .help("Open session artifacts")
+            .child(icons::svg(&icons::ARTIFACT, TAB_ICON, t.link).a11y_hidden())
+            .children(full_labels.then(|| text("Art").font(art_style()).color(t.link)))
+            .child(
+                el().px(3.5)
+                    .py(0.5)
+                    .radius(t.r_pill)
+                    .fill(t.well)
+                    .child(
+                        text(artifacts_count.to_string())
+                            .font(badge_style())
+                            .color(t.link),
+                    ),
+            );
+        let ring_w = k
+            .metrics
+            .focus_ring
+            .unwrap_or_else(|| FocusRingMetrics::kit(k))
+            .width;
+        let art_trigger = sheet_button(art_body, art_name, false, k, move |st: &mut DesktopState| {
+            if artifacts_count == 1
+                && let Some((cid, ref art)) = first_art
+            {
+                open_session_artifact_viewer(st, cid, art);
+            } else {
+                st.run_named_action("artifacts");
+            }
+        })
+        .focus_ring(ring_w, -ring_w, k.c.border_focus);
         tabs_row = tabs_row.child(
             col()
                 .key("insp-artifacts-wrap")
                 .items_center()
                 .gap(2.0)
-                .child(
-                    row()
-                        .key("insp-artifacts-trigger")
-                        .px(TAB_PAD_X)
-                        .py(4.0)
-                        .gap(TAB_GAP)
-                        .items_center()
-                        .radius(t.r_control)
-                        .fill(t.card)
-                        .border(1.0, t.hair)
-                        .hover_fill(t.card_raised)
-                        .cursor(Cursor::Pointer)
-                        .hit()
-                        .help("Open session artifacts")
-                        .on_press(move |st: &mut DesktopState| {
-                            if artifacts_count == 1
-                                && let Some((cid, ref art)) = first_art
-                            {
-                                open_session_artifact_viewer(st, cid, art);
-                            } else {
-                                st.run_named_action("artifacts");
-                            }
-                        })
-                        .child(icons::svg(&icons::ARTIFACT, TAB_ICON, t.link))
-                        .children(
-                            full_labels
-                                .then(|| text("Art").font(art_style()).color(t.link)),
-                        )
-                        .label(format!("Artifacts ({artifacts_count})"))
-                        .child(
-                            el().px(3.5)
-                                .py(0.5)
-                                .radius(t.r_pill)
-                                .fill(t.well)
-                                .child(
-                                    text(artifacts_count.to_string())
-                                        .font(badge_style())
-                                        .color(t.link),
-                                ),
-                        ),
-                )
-                .child(el().w(16.0).h(2.0)),
+                .child(art_trigger)
+                .child(el().w(16.0).h(2.0).a11y_hidden()),
         );
     }
 
@@ -645,5 +652,118 @@ mod a11y6_tests {
                 "AY-06: the inspector header of {view:?} must have no a11y issue"
             );
         }
+    }
+
+    fn demo_artifact(id: &str, title: &str) -> pp_protocol::types::SessionArtifact {
+        pp_protocol::types::SessionArtifact {
+            id: id.into(),
+            title: title.into(),
+            r#type: "html".into(),
+            kind: None,
+            group: None,
+            current: 1,
+            versions: 1,
+            version_list: Vec::new(),
+            size: 128,
+            updated_at: 1,
+        }
+    }
+
+    #[inline(never)]
+    fn a11y19_check_artifacts_trigger_narrow() {
+        let mut st = inspector_state(InspectorTab::Files);
+        let cid = st.app.active_session.expect("active session");
+        st.app
+            .rooms
+            .get_mut(&cid)
+            .unwrap()
+            .artifacts
+            .push(demo_artifact("art-1", "Chart"));
+        st.app
+            .rooms
+            .get_mut(&cid)
+            .unwrap()
+            .artifacts
+            .push(demo_artifact("art-2", "Notes"));
+        st.inspector_pane.set_width(280.0);
+        let rig = Rig::new(st, (1440.0, 900.0));
+        let el = rig.live("insp-artifacts-trigger");
+        assert_eq!(el.role, "button", "X-303: narrow `insp-artifacts-trigger` must be a button");
+        assert!(el.focusable, "X-303: narrow `insp-artifacts-trigger` must be focusable");
+        assert!(
+            el.target[2] >= 24.0 && el.target[3] >= 24.0,
+            "X-303: narrow `insp-artifacts-trigger` hit area {:?} must be >= 24x24 pt",
+            el.target
+        );
+        let bad: Vec<String> = rig
+            .rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("insp-artifacts-trigger"))
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "X-303: narrow `insp-artifacts-trigger` must have zero a11y audit issues, got {bad:#?}"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y19_check_artifacts_trigger_activate(activate: Key) {
+        let mut st = inspector_state(InspectorTab::Files);
+        let cid = st.app.active_session.expect("active session");
+        st.app.rooms.get_mut(&cid).unwrap().artifacts = vec![
+            demo_artifact("art-1", "Chart"),
+            demo_artifact("art-2", "Notes"),
+        ];
+        // Wide inspector so full labels ("Art 2") show.
+        st.inspector_pane.set_width(720.0);
+        let mut rig = Rig::new(st, (1680.0, 900.0));
+
+        let el = rig.live("insp-artifacts-trigger");
+        assert_eq!(el.role, "button", "X-303: `insp-artifacts-trigger` must have role button");
+        assert!(el.focusable, "X-303: `insp-artifacts-trigger` must be a Tab stop");
+        assert!(
+            el.target[2] >= 24.0 && el.target[3] >= 24.0,
+            "X-303: `insp-artifacts-trigger` hit area {:?} must be >= 24x24 pt",
+            el.target
+        );
+        let acc = el.accessible_name.clone().unwrap_or_default();
+        assert_eq!(
+            acc, "Art 2, session artifacts",
+            "X-303: `insp-artifacts-trigger` name must be \"Art 2, session artifacts\""
+        );
+        let bad: Vec<String> = rig
+            .rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("insp-artifacts-trigger"))
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "X-303: `insp-artifacts-trigger` must have zero a11y audit issues, got {bad:#?}"
+        );
+
+        rig.tab_to(TABS[7].0, 400);
+        rig.key(Key::Tab);
+        assert_eq!(
+            rig.focus().as_deref(),
+            Some("insp-artifacts-trigger"),
+            "X-303: Tab after the last inspector tab must land on `insp-artifacts-trigger`"
+        );
+        rig.key(activate.clone());
+        assert_eq!(
+            rig.rt.state.app.active_modal,
+            Some(pp_state::ActiveModal::Artifacts),
+            "X-303: {activate:?} on `insp-artifacts-trigger` with 2 artifacts must open Artifacts modal"
+        );
+    }
+
+    #[test]
+    fn a11y19_x303_artifacts_trigger_named_and_tab_stop() {
+        a11y19_check_artifacts_trigger_activate(Key::Enter);
+        a11y19_check_artifacts_trigger_activate(Key::Text(" ".into()));
+        a11y19_check_artifacts_trigger_narrow();
     }
 }
