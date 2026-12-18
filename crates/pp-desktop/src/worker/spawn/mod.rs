@@ -1685,6 +1685,7 @@ mod connfix4_tests {
     }
 
     /// A process that stands in for a started server: it runs until its input closes.
+    #[cfg(unix)]
     fn stand_in_child() -> tokio::process::Child {
         tokio::process::Command::new("cat")
             .stdin(std::process::Stdio::piped())
@@ -1697,6 +1698,7 @@ mod connfix4_tests {
     /// X-170: with a working remote connection, the access switch ends nothing of it while the
     /// local server starts: the event stream and the client stay, and no event of the start
     /// reaches the window. The server that answers comes back for the switch.
+    #[cfg(unix)]
     #[tokio::test]
     async fn connfix4_x170_access_switch_keeps_remote_until_local_answers() {
         let (sd_tx, sd_rx) = watch::channel(false);
@@ -1813,11 +1815,15 @@ mod connfix4_tests {
         assert_eq!(message, "Failed to start Pi Pocket server in LAN mode.");
     }
 
+    #[cfg(unix)]
     const LOCAL_URL: &str = "http://127.0.0.1:8787";
+    #[cfg(unix)]
     const SERVER_B: &str = "http://127.0.0.1:4002";
+    #[cfg(unix)]
     const LAN_TIMEOUT: &str = "Timed out waiting for Pi Pocket server (LAN) to start";
 
     /// `true` while the process `pid` runs (a stopped and reaped process has no `/proc` entry).
+    #[cfg(unix)]
     fn runs(pid: u32) -> bool {
         std::path::Path::new(&format!("/proc/{pid}")).exists()
     }
@@ -1826,6 +1832,7 @@ mod connfix4_tests {
     /// Connect after the local start). An access switch keeps B: the old local server stops, the
     /// new one starts with no event to the window, and the switch comes back with `keep`, so the
     /// worker leaves B only now. A connection to the managed server keeps the present restart.
+    #[cfg(unix)]
     #[tokio::test]
     async fn connfix5_x193_switch_with_managed_child_keeps_remote_until_local_answers() {
         assert!(
@@ -1884,6 +1891,7 @@ mod connfix4_tests {
     /// X-193: a failed restart with a working connection to B ends nothing of B: no
     /// `Disconnected`, no notice, and one readable access error that says B stays. With no such
     /// connection, the present restart stays (its notices and its hint).
+    #[cfg(unix)]
     #[tokio::test]
     async fn connfix5_x193_failed_restart_stays_on_remote() {
         let (seen, emit) = collect();

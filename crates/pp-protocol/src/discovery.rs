@@ -1891,6 +1891,7 @@ mod tests {
 
     /// Writes a temporary script cleanly (`File::create`, `write_all`, `sync_all`, drop handle)
     /// before marking it executable so no write handle stays open when a test spawns it (X-169).
+    #[cfg(unix)]
     fn write_executable_script(path: &Path, body: &str) {
         use std::io::Write;
         if let Some(parent) = path.parent() {
@@ -1901,7 +1902,6 @@ mod tests {
             file.write_all(body.as_bytes()).unwrap();
             file.sync_all().unwrap();
         }
-        #[cfg(unix)]
         make_executable(path);
     }
 
@@ -2100,7 +2100,9 @@ mod tests {
                 Some(OsString::from("/xdg/data")),
                 Some(PathBuf::from("/home/alice")),
             ),
-            PathBuf::from("/xdg/data/pi-pocket-desktop/server")
+            PathBuf::from("/xdg/data")
+                .join("pi-pocket-desktop")
+                .join("server")
         );
 
         // Missing/empty XDG_DATA_HOME falls back to ~/.local/share/pi-pocket-desktop/server
@@ -2110,7 +2112,11 @@ mod tests {
                 Some(OsString::new()),
                 Some(PathBuf::from("/home/alice")),
             ),
-            PathBuf::from("/home/alice/.local/share/pi-pocket-desktop/server")
+            PathBuf::from("/home/alice")
+                .join(".local")
+                .join("share")
+                .join("pi-pocket-desktop")
+                .join("server")
         );
 
         // Public wrapper always returns a non-empty path
@@ -2312,7 +2318,9 @@ mod tests {
                 Some(OsString::from("/xdg/data")),
                 Some(PathBuf::from("/home/alice")),
             ),
-            PathBuf::from("/xdg/data/pi-pocket-desktop/node")
+            PathBuf::from("/xdg/data")
+                .join("pi-pocket-desktop")
+                .join("node")
         );
 
         assert_eq!(
@@ -2321,7 +2329,11 @@ mod tests {
                 Some(OsString::new()),
                 Some(PathBuf::from("/home/alice")),
             ),
-            PathBuf::from("/home/alice/.local/share/pi-pocket-desktop/node")
+            PathBuf::from("/home/alice")
+                .join(".local")
+                .join("share")
+                .join("pi-pocket-desktop")
+                .join("node")
         );
 
         assert!(!managed_node_dir().as_os_str().is_empty());
@@ -2349,11 +2361,7 @@ mod tests {
             .is_some_and(|(major, minor, _)| is_node_version_supported(major, minor))
     }
 
-    #[cfg(not(unix))]
-    fn node_validator_for_test(path: &Path) -> bool {
-        is_supported_node_binary(path)
-    }
-
+    #[cfg(unix)]
     fn run_locate_node_runtime_strict_priority_order() {
         let root = TempDir::new();
         let exe_dir = root.0.join("app").join("bin");
@@ -2455,6 +2463,7 @@ mod tests {
         assert_eq!(found.node_path(), bundled_direct_node.as_path());
     }
 
+    #[cfg(unix)]
     #[test]
     fn locate_node_runtime_strict_priority_order() {
         run_locate_node_runtime_strict_priority_order();
@@ -2593,15 +2602,16 @@ mod tests {
 
     #[test]
     fn server_launch_extra_args_includes_valid_access_mode() {
-        let data = Path::new("/tmp/pp-data");
-        let args = server_launch_extra_args(Some(data), Some(9000), Some("cloudflare"));
+        let data = Path::new("/tmp").join("pp-data");
+        let data_str = data.to_string_lossy().into_owned();
+        let args = server_launch_extra_args(Some(&data), Some(9000), Some("cloudflare"));
         let strs: Vec<String> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert_eq!(
             strs,
-            vec!["--access", "cloudflare", "--data", "/tmp/pp-data", "--port", "9000"]
+            vec!["--access", "cloudflare", "--data", data_str.as_str(), "--port", "9000"]
         );
 
         let invalid = server_launch_extra_args(None, None, Some("bogus"));
@@ -2650,7 +2660,8 @@ mod tests {
 
     #[test]
     fn managed_install_command_pins_the_tested_version() {
-        let dir = PathBuf::from("/managed/server");
+        let dir = Path::new("/managed").join("server");
+        let dir_str = dir.to_string_lossy().into_owned();
         let args: Vec<String> = managed_npm_install_args(&dir)
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
@@ -2661,7 +2672,7 @@ mod tests {
                 "install",
                 "--global",
                 "--prefix",
-                "/managed/server",
+                dir_str.as_str(),
                 "--no-audit",
                 "--no-fund",
                 "--omit=dev",
@@ -2670,7 +2681,9 @@ mod tests {
         );
         assert!(!args.iter().any(|a| a.contains("latest")));
 
-        let clone: Vec<String> = pinned_git_clone_args(Path::new("/managed/server/repo"))
+        let repo = dir.join("repo");
+        let repo_str = repo.to_string_lossy().into_owned();
+        let clone: Vec<String> = pinned_git_clone_args(&repo)
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
@@ -2684,7 +2697,7 @@ mod tests {
                 "--branch",
                 tag.as_str(),
                 GITHUB_REPO_URL,
-                "/managed/server/repo",
+                repo_str.as_str(),
             ]
         );
     }
@@ -3161,9 +3174,6 @@ mod tests {
 
     #[tokio::test]
     async fn t23_sec08_spawn_has_no_token_in_args_or_env() {
-        const SECRET_TOKEN: &str = "t23-env-secret-owner-token";
-        const SECRET_URL: &str = "http://127.0.0.1:19876";
-
         // Extra CLI args passed to the spawned launcher must never include `--token`.
         let extra = server_launch_extra_args(
             Some(Path::new("/tmp/pp-t23-data")),
@@ -3181,6 +3191,8 @@ mod tests {
 
         #[cfg(unix)]
         {
+            const SECRET_TOKEN: &str = "t23-env-secret-owner-token";
+            const SECRET_URL: &str = "http://127.0.0.1:19876";
             // Re-exec this single test in an isolated child process with PI_POCKET_TOKEN and
             // PI_POCKET_URL set in its OS environment (no unsafe process-global env mutation).
             if std::env::var_os("PPD_T23_SPAWN_CHILD").is_none() {

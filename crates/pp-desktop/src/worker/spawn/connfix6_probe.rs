@@ -7,12 +7,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::sync::watch;
 
+#[cfg(unix)]
 use super::connect::{StartedServer, set_aside};
+#[cfg(unix)]
 use super::launcher::shutdown_managed_child;
+#[cfg(unix)]
 use super::start_guard::ServerStops;
-use super::{
-    AccessSwitchRun, BackendEvent, begin_local_start, keeps_other_connection, stopped_server_url,
-};
+use super::{AccessSwitchRun, BackendEvent, begin_local_start};
+#[cfg(unix)]
+use super::{keeps_other_connection, stopped_server_url};
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -78,6 +81,7 @@ pub(crate) fn local_start_during_switch(switch_keeps: bool, keep: bool) -> Local
 }
 
 /// The decision of an access switch about a typed Connect (X-207).
+#[cfg(unix)]
 pub(crate) struct SetAsideSwitch {
     /// The worker kept the process of the stale start.
     pub(crate) kept_process: bool,
@@ -88,6 +92,7 @@ pub(crate) struct SetAsideSwitch {
 /// A stale local start left a server at `set_aside_url` (TR-18 `Keep`); the worker watches no
 /// other server. The person typed a Connect to `connection_url`, which works. Then the person
 /// presses an access chip: the decision of the switch, as the worker loop makes it.
+#[cfg(unix)]
 pub(crate) fn switch_after_typed_connect(set_aside_url: &str, connection_url: &str) -> SetAsideSwitch {
     runtime().block_on(async move {
         let child = tokio::process::Command::new("cat")

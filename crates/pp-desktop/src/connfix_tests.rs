@@ -2021,7 +2021,9 @@ fn t68_x162_late_notice_of_old_server_is_dropped_after_switch() {
 // Connect to that address is a connection to the managed server, so an access switch takes the
 // present restart, not the kept flow that stops the server under the connection first.
 
-use crate::worker::connfix6_probe::{local_start_during_switch, switch_after_typed_connect};
+use crate::worker::connfix6_probe::local_start_during_switch;
+#[cfg(unix)]
+use crate::worker::connfix6_probe::switch_after_typed_connect;
 
 /// X-206, the worker half: for each kind of switch and of local start, the switch stops at the
 /// local start and says so once; only the local start starts a server.
@@ -2082,6 +2084,7 @@ fn connfix6_x206_switching_ends_when_local_start_wins() {
 /// X-207: a typed Connect to the address of a set-aside server process is a connection to the
 /// managed server: the access switch does not keep it while it stops that server first. A typed
 /// Connect to another server keeps the X-193 rule.
+#[cfg(unix)]
 #[test]
 fn connfix6_x207_typed_connect_to_set_aside_server_is_kept() {
     let to_it = switch_after_typed_connect(LOCAL, "http://127.0.0.1:8787/");
