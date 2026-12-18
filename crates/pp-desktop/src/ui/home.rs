@@ -212,9 +212,9 @@ fn format_theme_fact(s: &DesktopState, pal: &PaletteDef) -> String {
         }
         return format!("{look} · Desktop");
     }
-    if s.app.look == ThemeLook::Pocket && pal.id == "pocket-dark" {
-        look.to_string()
-    } else if pal.name.eq_ignore_ascii_case(look) {
+    if (s.app.look == ThemeLook::Pocket && pal.id == "pocket-dark")
+        || pal.name.eq_ignore_ascii_case(look)
+    {
         look.to_string()
     } else {
         format!("{look} · {}", pal.name)
