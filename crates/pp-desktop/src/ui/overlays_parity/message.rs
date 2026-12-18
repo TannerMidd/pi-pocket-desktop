@@ -5,7 +5,7 @@ use pp_protocol::types::{
 };
 use pp_state::{ActiveModal, AppAction, RoomState};
 use rune::{
-    Cursor, El, ScrollSpec, TextEdit, Tx, col, row, text,
+    AutoComplete, Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, row, text,
 };
 use rune_kit::{Kit, TextArea, TextInput, headless};
 
@@ -29,6 +29,35 @@ use super::{EDIT_PREFIX, KEY_MSG_MODEL, close_parity_overlay};
 // ===========================================================================
 
 const ATTACHMENTS_HEADING: &str = "\n\nAttached files (saved on the server):\n";
+
+const SCOPE_RESEND_MODEL: &str = "message_sheet_resend_model";
+const KEY_RESEND_SELECTED: &str = "selected";
+
+fn resend_model_row_key(provider: &str, id: &str) -> String {
+    format!("resend-model-{provider}-{id}")
+}
+
+fn resend_model_selected(s: &DesktopState) -> usize {
+    s.surface_pending
+        .get(SCOPE_RESEND_MODEL)
+        .and_then(|m| m.get(KEY_RESEND_SELECTED))
+        .and_then(serde_json::Value::as_u64)
+        .map_or(0, |n| n as usize)
+}
+
+fn set_resend_model_selected(st: &mut DesktopState, idx: usize) {
+    st.surface_pending
+        .entry(SCOPE_RESEND_MODEL.to_string())
+        .or_default()
+        .insert(
+            KEY_RESEND_SELECTED.to_string(),
+            serde_json::Value::from(idx as u64),
+        );
+}
+
+fn clear_resend_model_selected(st: &mut DesktopState) {
+    st.surface_pending.remove(SCOPE_RESEND_MODEL);
+}
 
 fn is_entry_clipped(entry: &ClientEntry) -> bool {
     match entry {
@@ -658,22 +687,6 @@ pub(super) fn push_message_actions(
             .unwrap_or(&fallback_edit);
         let init_q = s.message_sheet_model_query.clone();
 
-        let search = TextInput::new(edit_ref)
-            .placeholder("Filter models to resend with…")
-            .width(None)
-            .autofocus()
-            .on_edit(move |st: &mut DesktopState| {
-                st.surface_text_edits
-                    .entry(KEY_MSG_MODEL.to_string())
-                    .or_insert_with(|| TextEdit::new(&init_q))
-            })
-            .on_change(|st: &mut DesktopState, _tx: &mut Tx| {
-                if let Some(ed) = st.surface_text_edits.get(KEY_MSG_MODEL) {
-                    st.message_sheet_model_query = ed.text.clone();
-                }
-            })
-            .build(k);
-
         let mut matching: Vec<&ModelSummary> = s
             .app
             .models
@@ -689,8 +702,100 @@ pub(super) fn push_message_actions(
             let fav_key = format!("{}/{}", m.provider, m.id);
             !s.app.favorite_models.contains(&fav_key)
         });
+        matching.truncate(60);
 
-        let mut model_rows = col().w_full().padding(6.0).gap(3.0);
+        let selected_idx = if matching.is_empty() {
+            0
+        } else {
+            resend_model_selected(s).min(matching.len() - 1)
+        };
+        let visible_models: Vec<(String, String)> = matching
+            .iter()
+            .map(|m| (m.provider.clone(), m.id.clone()))
+            .collect();
+        let visible_for_submit = visible_models.clone();
+        // X-304: the filter field keeps the focus and names the active option (A11Y-15 pattern).
+        let active_option = visible_models
+            .get(selected_idx)
+            .map(|(prov, mid)| resend_model_row_key(prov, mid));
+
+        let search = TextInput::new(edit_ref)
+            .placeholder("Filter models to resend with…")
+            .width(None)
+            .autofocus()
+            .auto_complete(AutoComplete::List)
+            .active_descendant(active_option)
+            .on_edit(move |st: &mut DesktopState| {
+                st.surface_text_edits
+                    .entry(KEY_MSG_MODEL.to_string())
+                    .or_insert_with(|| TextEdit::new(&init_q))
+            })
+            .on_change(|st: &mut DesktopState, _tx: &mut Tx| {
+                if let Some(ed) = st.surface_text_edits.get(KEY_MSG_MODEL) {
+                    st.message_sheet_model_query = ed.text.clone();
+                }
+                set_resend_model_selected(st, 0);
+            })
+            .on_submit(move |st: &mut DesktopState, _tx: &mut Tx| {
+                let idx = resend_model_selected(st);
+                if let Some((prov, mid)) = visible_for_submit
+                    .get(idx)
+                    .or_else(|| visible_for_submit.first())
+                {
+                    let wt = st.message_sheet_worktree;
+                    st.send_command(BackendCommand::ResendEntry {
+                        id: cid,
+                        entry_id: prompt_id,
+                        text: None,
+                        model: Some((prov.clone(), mid.clone())),
+                        worktree: wt,
+                    });
+                    clear_resend_model_selected(st);
+                    close_parity_overlay(st);
+                }
+            })
+            .on_key_preview(move |st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
+                let len = visible_models.len();
+                match ev.key {
+                    Key::Down if !ev.mods.alt => {
+                        if len > 0 {
+                            let next = (resend_model_selected(st).min(len - 1) + 1) % len;
+                            set_resend_model_selected(st, next);
+                            let (prov, mid) = &visible_models[next];
+                            tx.scroll_into_view_in(
+                                "msg-sheet-models-scroll",
+                                resend_model_row_key(prov, mid),
+                            );
+                        }
+                        true
+                    }
+                    Key::Up if !ev.mods.alt => {
+                        if len > 0 {
+                            let next = match resend_model_selected(st).min(len - 1) {
+                                0 => len - 1,
+                                i => i - 1,
+                            };
+                            set_resend_model_selected(st, next);
+                            let (prov, mid) = &visible_models[next];
+                            tx.scroll_into_view_in(
+                                "msg-sheet-models-scroll",
+                                resend_model_row_key(prov, mid),
+                            );
+                        }
+                        true
+                    }
+                    _ => false,
+                }
+            })
+            .build(k);
+
+        let mut model_rows = col()
+            .key("msg-sheet-models-list")
+            .role("listbox")
+            .label("Models to resend with")
+            .w_full()
+            .padding(6.0)
+            .gap(3.0);
         if matching.is_empty() {
             model_rows = model_rows.child(empty_state_box(
                 "No matching models",
@@ -699,7 +804,8 @@ pub(super) fn push_message_actions(
                 t,
             ));
         } else {
-            for m in matching.into_iter().take(60) {
+            for (idx, m) in matching.into_iter().enumerate() {
+                let is_sel = idx == selected_idx;
                 let prov = m.provider.clone();
                 let mid = m.id.clone();
                 let is_fav = s
@@ -708,16 +814,27 @@ pub(super) fn push_message_actions(
                     .contains(&format!("{}/{}", m.provider, m.id));
                 model_rows = model_rows.child(
                     row()
-                        .key(format!("resend-model-{}-{}", m.provider, m.id))
+                        .key(resend_model_row_key(&m.provider, &m.id))
                         .w_full()
                         .px(10.0)
                         .py(7.0)
                         .gap(8.0)
                         .items_center()
                         .radius(t.r_row)
-                        .hover_fill(k.c.hover)
+                        .fill(if is_sel { t.brand_soft } else { Color::TRANSPARENT })
+                        .border(
+                            1.0,
+                            if is_sel {
+                                t.brand.alpha(0.45)
+                            } else {
+                                Color::TRANSPARENT
+                            },
+                        )
+                        .hover_fill(if is_sel { t.brand_soft } else { k.c.hover })
                         .cursor(Cursor::Pointer)
                         .hit()
+                        .role("option")
+                        .a11y_selected(is_sel)
                         .on_press(move |st: &mut DesktopState| {
                             let wt = st.message_sheet_worktree;
                             st.send_command(BackendCommand::ResendEntry {
@@ -727,13 +844,17 @@ pub(super) fn push_message_actions(
                                 model: Some((prov.clone(), mid.clone())),
                                 worktree: wt,
                             });
+                            clear_resend_model_selected(st);
                             close_parity_overlay(st);
                         })
-                        .child(if is_fav {
-                            icons::svg(&icons::STAR, 13.5, t.warn)
-                        } else {
-                            icons::svg(&icons::SPARKLE, 13.0, t.faint)
-                        })
+                        .child(
+                            if is_fav {
+                                icons::svg(&icons::STAR, 13.5, t.warn)
+                            } else {
+                                icons::svg(&icons::SPARKLE, 13.0, t.faint)
+                            }
+                            .a11y_hidden(),
+                        )
                         .child(
                             col()
                                 .grow(1.0)
@@ -772,6 +893,7 @@ pub(super) fn push_message_actions(
                             t,
                             |st| {
                                 st.message_sheet_model_picker = false;
+                                clear_resend_model_selected(st);
                             },
                         )),
                 )
@@ -1854,6 +1976,212 @@ mod tests {
         t122_reload_and_evict_oldest(&cap_path, &reload_path, expected_after_cap);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn a11y20_active_descendant(rt: &Runtime<DesktopState>) -> Option<String> {
+        fn find(node: &serde_json::Value) -> Option<String> {
+            let focused = node
+                .get("states")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|s| s.iter().any(|v| v.as_str() == Some("focused")));
+            if focused {
+                return node
+                    .get("activeDescendant")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+            }
+            node.get("children")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|kids| kids.iter().find_map(find))
+        }
+        let tree: serde_json::Value =
+            serde_json::from_str(&rt.accessibility_json().to_string()).expect("valid a11y json");
+        find(&tree)
+    }
+
+    fn a11y20_has_state(rt: &Runtime<DesktopState>, key: &str, state: &str) -> bool {
+        fn find(node: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
+            if node.get("key").and_then(serde_json::Value::as_str) == Some(key) {
+                return Some(node.clone());
+            }
+            node.get("children")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|kids| kids.iter().find_map(|c| find(c, key)))
+        }
+        let tree: serde_json::Value =
+            serde_json::from_str(&rt.accessibility_json().to_string()).expect("valid a11y json");
+        find(&tree, key).is_some_and(|n| {
+            n.get("states")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|s| s.iter().any(|v| v.as_str() == Some(state)))
+        })
+    }
+
+    #[test]
+    fn a11y20_x304_resend_model_listbox_keys() {
+        let room = make_room(vec![
+            user_entry(1, "Explain the borrow checker"),
+            assistant_entry(4, "Here is the final answer.", Some("stop")),
+        ]);
+        let (mut st, mut rx) = make_state(room, "owner", None, None);
+        st.app.models.push(ModelSummary {
+            provider: "openai".into(),
+            id: "gpt-5".into(),
+            name: "GPT-5".into(),
+            context_window: 128_000,
+            reasoning: true,
+            images: true,
+            levels: vec![],
+            scoped: None,
+            sign_in: None,
+        });
+        st.app.models.push(ModelSummary {
+            provider: "google".into(),
+            id: "gemini-2-5-pro".into(),
+            name: "Gemini 2.5 Pro".into(),
+            context_window: 1_000_000,
+            reasoning: true,
+            images: true,
+            levels: vec![],
+            scoped: None,
+            sign_in: None,
+        });
+        st.open_overlay(Overlay::MessageActions { entry_id: 4 });
+        let mut rt = run_ui(st);
+        let mut clock = 0.4;
+
+        rt.click("msg-act-resend-model");
+        for _ in 0..4 {
+            clock += 0.1;
+            rt.frame(clock);
+        }
+
+        let rows = [
+            ("resend-model-anthropic-claude-opus-4-6", "Claude Opus 4.6"),
+            ("resend-model-openai-gpt-5", "GPT-5"),
+            ("resend-model-google-gemini-2-5-pro", "Gemini 2.5 Pro"),
+        ];
+
+        let list = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("msg-sheet-models-list"))
+            .expect("X-304: `msg-sheet-models-list` listbox must render");
+        assert_eq!(list.role, "listbox", "X-304: model list must have role `listbox`");
+        assert!(
+            list.accessible_name
+                .as_deref()
+                .is_some_and(|n| !n.trim().is_empty()),
+            "X-304: model listbox must have a name"
+        );
+
+        for (key, visible_prefix) in rows {
+            let row_el = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("X-304: missing row `{key}`"));
+            assert_eq!(row_el.role, "option", "X-304: `{key}` must have role `option`");
+            assert!(
+                row_el
+                    .accessible_name
+                    .as_deref()
+                    .is_some_and(|n| n.starts_with(visible_prefix)),
+                "X-304: `{key}` name {:?} must start with {visible_prefix:?}",
+                row_el.accessible_name
+            );
+        }
+
+        let audit_issues: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("resend-model-") || k == "msg-sheet-models-list")
+            })
+            .collect();
+        assert!(
+            audit_issues.is_empty(),
+            "X-304: resend model list must have zero a11y audit issues: {audit_issues:#?}"
+        );
+
+        let field = rt.presented_focus_key().map(str::to_owned);
+        assert!(field.is_some(), "X-304: filter field must be focused");
+        assert_eq!(
+            a11y20_active_descendant(&rt).as_deref(),
+            Some(rows[0].0),
+            "X-304: focused filter field must name the first model as activeDescendant"
+        );
+        assert!(
+            a11y20_has_state(&rt, rows[0].0, "selected"),
+            "X-304: first model must be selected"
+        );
+        assert!(
+            a11y20_has_state(&rt, rows[1].0, "unselected"),
+            "X-304: second model must be unselected"
+        );
+
+        for (key, want) in [
+            (rune::Key::Down, 1usize),
+            (rune::Key::Down, 2),
+            (rune::Key::Up, 1),
+            (rune::Key::Up, 0),
+            (rune::Key::Up, 2),
+        ] {
+            rt.key(rune::KeyEvent {
+                key: key.clone(),
+                mods: rune::Mods::NONE,
+            });
+            for _ in 0..3 {
+                clock += 0.1;
+                rt.frame(clock);
+            }
+            assert_eq!(
+                rt.presented_focus_key().map(str::to_owned),
+                field,
+                "X-304: {key:?} must keep focus in the filter field"
+            );
+            assert_eq!(
+                a11y20_active_descendant(&rt).as_deref(),
+                Some(rows[want].0),
+                "X-304: {key:?} must select `{}`",
+                rows[want].0
+            );
+            assert!(
+                a11y20_has_state(&rt, rows[want].0, "selected"),
+                "X-304: `{}` must be selected after {key:?}",
+                rows[want].0
+            );
+        }
+
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        for _ in 0..3 {
+            clock += 0.1;
+            rt.frame(clock);
+        }
+
+        let cmds = drain_cmds(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::ResendEntry {
+                    id: 101,
+                    entry_id: 1,
+                    text: None,
+                    model: Some((prov, mid)),
+                    worktree: false,
+                } if prov == "google" && mid == "gemini-2-5-pro"
+            )),
+            "X-304: Return must resend with the active option (google/gemini-2-5-pro), got {cmds:?}"
+        );
+        assert!(
+            rt.state.overlay.is_none(),
+            "X-304: Return must close the message actions overlay"
+        );
     }
 }
 
