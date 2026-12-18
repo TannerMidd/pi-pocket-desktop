@@ -63,7 +63,7 @@ pub(super) async fn handle(
             path,
             dest,
         } => {
-            let bytes = client.fetch_session_file_bytes(conv_id, &path).await?;
+            let bytes = client.download_session_file(conv_id, &path).await?;
             let dest_for_write = dest.clone();
             tokio::task::spawn_blocking(move || -> std::io::Result<()> {
                 if let Some(parent) = dest_for_write.parent()
@@ -298,8 +298,8 @@ mod tests {
         let reqs = seen.lock().unwrap();
         assert_eq!(reqs.len(), 2);
         assert!(
-            reqs[0].starts_with("GET ") && reqs[0].contains("c/7/file"),
-            "DownloadSessionFile must call fetch_session_file_bytes: {:?}",
+            reqs[0].starts_with("GET ") && reqs[0].contains("c/7/download"),
+            "DownloadSessionFile must call download_session_file (the image route refuses text): {:?}",
             reqs[0]
         );
         assert!(

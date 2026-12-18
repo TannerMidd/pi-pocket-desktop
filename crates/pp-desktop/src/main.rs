@@ -1,5 +1,6 @@
 mod app_state;
 mod ext_ui;
+mod file_dialogs;
 mod keys;
 mod links;
 mod notify;
@@ -280,6 +281,7 @@ fn main() {
         .try_init();
 
     let cfg = LaunchConfig::from_env_and_args();
+    file_dialogs::start_probe();
     build_app(cfg).run();
 }
 

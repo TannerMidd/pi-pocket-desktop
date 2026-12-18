@@ -305,7 +305,18 @@ pub(super) fn render_composer_toolbar(
                 .radius(8.0)
                 .fill(Color::TRANSPARENT)
                 .hover_fill(t.card_raised)
-                .on_press(move |_s: &mut DesktopState, tx: &mut Tx| {
+                .on_press(move |s: &mut DesktopState, tx: &mut Tx| {
+                    // SI-02: with no file chooser, say so and ask for no dialog.
+                    if crate::file_dialogs::chooser_available() == Some(false) {
+                        s.app.push_notice(
+                            "error",
+                            format!(
+                                "{} Drag files into the message box instead.",
+                                crate::file_dialogs::NO_CHOOSER_NOTICE
+                            ),
+                        );
+                        return;
+                    }
                     tx.open_files(
                         FileDialogOptions {
                             title: "Attach files".into(),
@@ -320,17 +331,17 @@ pub(super) fn render_composer_toolbar(
                             Ok(None) => {}
                             Err(err) => {
                                 let raw = err.to_string();
-                                let reason = raw.trim().trim_end_matches('.');
-                                let reason = if reason.is_empty() {
-                                    "unknown error"
+                                let first = if crate::file_dialogs::is_no_chooser_error(&raw) {
+                                    crate::file_dialogs::NO_CHOOSER_NOTICE.to_string()
                                 } else {
-                                    reason
+                                    crate::file_dialogs::refusal_notice(
+                                        "Cannot open the file dialog",
+                                        &raw,
+                                    )
                                 };
                                 s.app.push_notice(
                                     "error",
-                                    format!(
-                                        "Cannot open the file dialog: {reason}. Drag files into the message box instead."
-                                    ),
+                                    format!("{first} Drag files into the message box instead."),
                                 );
                             }
                         },
