@@ -45,7 +45,7 @@ use rune::{
 };
 use rune_kit::markdown::CodeFrame;
 use rune_kit::syntax::{Highlighter, SyntaxTheme};
-use rune_kit::{Kit, Markdown, MarkdownStyle};
+use rune_kit::{FocusRingMetrics, Kit, Markdown, MarkdownStyle, headless};
 
 use crate::app_state::{DesktopState, Overlay, has_extension_named};
 use crate::text_flow::TextFlow;
@@ -93,6 +93,9 @@ struct CodeLook {
     syntax: SyntaxTheme,
     radius: f32,
     button_radius: f32,
+    focus_ring_color: Color,
+    focus_ring_width: f32,
+    focus_ring_offset: f32,
 }
 
 impl Hash for CodeLook {
@@ -106,6 +109,7 @@ impl Hash for CodeLook {
             self.link,
             self.code_text,
             self.syntax,
+            self.focus_ring_color,
         )
             .hash(h);
         for f in [self.label_font, self.button_font, self.code_font] {
@@ -116,7 +120,13 @@ impl Hash for CodeLook {
             )
                 .hash(h);
         }
-        (self.radius.to_bits(), self.button_radius.to_bits()).hash(h);
+        (
+            self.radius.to_bits(),
+            self.button_radius.to_bits(),
+            self.focus_ring_width.to_bits(),
+            self.focus_ring_offset.to_bits(),
+        )
+            .hash(h);
     }
 }
 
@@ -205,6 +215,10 @@ pub struct MdCtx {
 impl MdCtx {
     pub fn new(k: &Kit) -> MdCtx {
         let t = k.ext::<PocketTokens>().into_owned();
+        let fr = k
+            .metrics
+            .focus_ring
+            .unwrap_or_else(|| FocusRingMetrics::kit(k));
         MdCtx {
             on_open_file: None,
             on_open_session: None,
@@ -241,6 +255,9 @@ impl MdCtx {
                 syntax: SyntaxTheme::from_kit(k),
                 radius: t.r_card,
                 button_radius: t.r_control,
+                focus_ring_color: k.c.border_focus,
+                focus_ring_width: fr.width,
+                focus_ring_offset: fr.offset,
             },
             code_state: CodeBarState::default(),
         }
@@ -918,11 +935,14 @@ fn code_frame(look: CodeLook, state: &CodeBarState, card: El, c: &CodeFrame<'_>)
 
     let copy_block_id = block_id.clone();
     let copy_text = if is_copied { "Copied" } else { "Copy" };
+    let copy_label = if is_copied {
+        format!("Copied {label} code")
+    } else {
+        format!("Copy {label} code")
+    };
     let copy_color = if is_copied { look.link } else { look.muted };
-    let copy = row()
+    let copy_body = row()
         .key("copy")
-        .role("button")
-        .label(format!("Copy {label} code"))
         .help("Copy the code")
         .h(24.0)
         .min_w(24.0)
@@ -932,6 +952,15 @@ fn code_frame(look: CodeLook, state: &CodeBarState, card: El, c: &CodeFrame<'_>)
         .hover_fill(look.hover)
         .cursor(Cursor::Pointer)
         .hit()
+        .focus_ring(
+            look.focus_ring_width,
+            look.focus_ring_offset,
+            look.focus_ring_color,
+        )
+        .child(text(copy_text).font(look.button_font).color(copy_color));
+    let copy = headless::Button::new(copy_body)
+        .label(copy_label)
+        .press_on_return(true)
         .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
             tx.copy(source.clone());
             tx.announce("Copied", LiveRegion::Polite);
@@ -939,7 +968,7 @@ fn code_frame(look: CodeLook, state: &CodeBarState, card: El, c: &CodeFrame<'_>)
             st.code_copied = Some((copy_block_id.clone(), until));
             tx.wake_at_key(CODE_COPY_WAKE_KEY, until);
         })
-        .child(text(copy_text).font(look.button_font).color(copy_color));
+        .build();
 
     let mut head = row()
         .key("head")
@@ -3388,5 +3417,116 @@ mod tests {
     fn t100_x228_citation_loads_history_and_highlights() {
         t100_x228_inline_entry_link_loads_history_and_highlights();
         t100_x228_compaction_citation_loaded_and_unloaded();
+    }
+
+    #[inline(never)]
+    fn a11y25_sm06_check_code_copy_in_code_frame() {
+        let code = "fn answer() -> u32 {\n    42\n}";
+        let mut st = reply_state(&format!("Here is the fix:\n\n```rust\n{code}\n```\n"));
+        st.app.demo_mode = false;
+        st.now_secs = 20.0;
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = run_app(st, (1280.0, 800.0));
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+
+        let copy_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                !e.exiting
+                    && e.key.as_deref() == Some("copy")
+                    && e.label.as_deref() == Some("Copy rust code")
+            })
+            .expect("SM-06: fenced code block must render a `copy` button");
+        assert_eq!(copy_el.role, "button", "SM-06: code `copy` must be role=button");
+        assert!(
+            copy_el.focusable,
+            "SM-06: code block `copy` button in code_frame must be focusable (Tab stop)"
+        );
+        assert!(
+            copy_el.target[2] >= 24.0 && copy_el.target[3] >= 24.0,
+            "SM-06: code `copy` must be >= 24x24 pt, got {}x{}",
+            copy_el.target[2],
+            copy_el.target[3]
+        );
+
+        let mut clock = 1.0;
+        let mut steps = 0usize;
+        let mut reached = false;
+        for step in 1..=400 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.05;
+            rt.frame(clock);
+            if rt.presented_focus_key() == Some("copy") {
+                steps = step;
+                reached = true;
+                break;
+            }
+        }
+        eprintln!(
+            "a11y25_sm06_code_copy_focusable_in_code_frame: reached `copy` in {steps} Tab steps"
+        );
+        assert!(
+            reached,
+            "SM-06: Tab must reach code block `copy` button within 400 steps (last focus: {:?})",
+            rt.presented_focus_key()
+        );
+
+        clock += 0.25;
+        let snap = rt.frame_snapshot(clock);
+        let has_ring = snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && (color.r - ring_color.r).abs() < 0.02
+                    && (color.g - ring_color.g).abs() < 0.02
+                    && (color.b - ring_color.b).abs() < 0.02
+            )
+        });
+        assert!(
+            has_ring,
+            "SM-06: focused code block `copy` button must paint the kit focus ring"
+        );
+
+        // Press Return to copy the code block.
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(
+            board.text().as_deref().map(String::as_str),
+            Some(code),
+            "SM-06: Return on focused code `copy` must copy code to clipboard"
+        );
+
+        // Confirm zero LabelInNameMismatch or other audit issues on `copy` even in Copied state.
+        let bad: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("copy"))
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "SM-06: code `copy` button must have zero a11y audit issues after copying, got {bad:#?}"
+        );
+    }
+
+    #[test]
+    fn a11y25_sm06_code_copy_focusable_in_code_frame() {
+        a11y25_sm06_check_code_copy_in_code_frame();
     }
 }
