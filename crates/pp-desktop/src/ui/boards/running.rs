@@ -2408,6 +2408,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             );
 
             let mut status_cell = row()
+                .key(format!("running-matrix-row-{cid}-status"))
                 .w_full()
                 .min_w(0.0)
                 .gaps(4.0, 5.0)
@@ -2490,7 +2491,11 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 ));
             }
 
-            let mut detail_cell = col().grow(1.0).fluid().gap(4.0);
+            let mut detail_cell = col()
+                .key(format!("running-matrix-row-{cid}-detail"))
+                .grow(1.0)
+                .fluid()
+                .gap(4.0);
             if !mr.step.is_empty() {
                 detail_cell = detail_cell.child(
                     text(strip_markdown_preview(&mr.step))
@@ -2634,19 +2639,15 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             }
 
             let row_border = if lit { t.brand.alpha(0.55) } else { t.hair };
-            let matrix_row_el = if narrow_matrix {
+            let matrix_row_body = if narrow_matrix {
                 col()
-                    .key(format!("running-matrix-row-{cid}"))
+                    .key(format!("running-matrix-row-{cid}-narrow"))
                     .w_full()
                     .min_w(0.0)
-                    .px(12.0)
-                    .py(10.0)
                     .gap(6.0)
-                    .radius(t.r_card)
-                    .fill(t.card)
-                    .border(1.0, row_border)
                     .child(
                         row()
+                            .key(format!("running-matrix-row-{cid}-narrow-head"))
                             .w_full()
                             .min_w(0.0)
                             .gap(8.0)
@@ -2658,20 +2659,39 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                     .child(detail_cell)
             } else {
                 row()
-                    .key(format!("running-matrix-row-{cid}"))
+                    .key(format!("running-matrix-row-{cid}-wide"))
                     .w_full()
                     .min_w(0.0)
-                    .px(12.0)
-                    .py(10.0)
                     .gap(12.0)
                     .items_start()
-                    .radius(t.r_card)
-                    .fill(t.card)
-                    .border(1.0, row_border)
-                    .child(col().w(210.0).shrink().min_w(0.0).child(session_cell))
-                    .child(col().w(120.0).shrink().min_w(0.0).child(status_cell))
+                    .child(
+                        col()
+                            .key(format!("running-matrix-row-{cid}-wide-session"))
+                            .w(210.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .child(session_cell),
+                    )
+                    .child(
+                        col()
+                            .key(format!("running-matrix-row-{cid}-wide-status"))
+                            .w(120.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .child(status_cell),
+                    )
                     .child(detail_cell)
             };
+            let matrix_row_el = col()
+                .key(format!("running-matrix-row-{cid}"))
+                .w_full()
+                .min_w(0.0)
+                .px(12.0)
+                .py(10.0)
+                .radius(t.r_card)
+                .fill(t.card)
+                .border(1.0, row_border)
+                .child(matrix_row_body);
             matrix_sec = matrix_sec.child(matrix_row_el);
         }
     }
@@ -4712,6 +4732,156 @@ mod tests {
             rt_sub.state.app.active_session,
             Some(202),
             "T-114 (SK-A04): pressing the approval row must open the approval's own conversation (202)"
+        );
+    }
+
+    #[inline(never)]
+    fn t129_x286_matrix_board() -> DesktopState {
+        use pp_protocol::types::{SessionApprovalBrief, SessionStep};
+
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        st.app.sidebar_folded = false;
+        st.sidebar_pane.set_width(280.0);
+        st.workspace_board = Some(WorkspaceBoard::Running);
+        let now = 1_760_000_000_000u64;
+        st.app.running_board = Some(RunningBoard {
+            now,
+            sessions: vec![
+                RunningBoardSession {
+                    id: 306,
+                    title: "Guard Approval Check".into(),
+                    busy: false,
+                    approvals: 1,
+                    cwd: "/repo/guard".into(),
+                    model: Some("faux-1".into()),
+                    spent: 0.18,
+                    tasks: vec![],
+                },
+                RunningBoardSession {
+                    id: 324,
+                    title: "Live Job Check".into(),
+                    busy: true,
+                    approvals: 0,
+                    cwd: "/repo/analytics-api".into(),
+                    model: Some("faux-2".into()),
+                    spent: 0.42,
+                    tasks: vec![RunningBoardTask {
+                        id: 41,
+                        kind: "pocket.shell".into(),
+                        label: "!cargo check".into(),
+                        status: "running".into(),
+                        conversation_id: Some(324),
+                        subagent: None,
+                    }],
+                },
+            ],
+            schedules: vec![],
+        });
+        st.app.sessions = vec![
+            SessionListItem {
+                id: 306,
+                title: Some("Guard Approval Check".into()),
+                cwd: "/repo/guard".into(),
+                waiting: true,
+                step: Some(SessionStep {
+                    text: "Waiting on bash approval".into(),
+                    at: now - 2_000,
+                    eta: None,
+                }),
+                approval: Some(SessionApprovalBrief {
+                    id: "appr-306".into(),
+                    conversation_id: 306,
+                    tool: "bash".into(),
+                    subject: "ls -l ./pocket.sqlite".into(),
+                    reason: "Inspect database".into(),
+                    requested_by: None,
+                    form: None,
+                    at: now - 1_000,
+                    count: 1,
+                }),
+                updated_at: now - 1_000,
+                ..Default::default()
+            },
+            SessionListItem {
+                id: 324,
+                title: Some("Live Job Check".into()),
+                cwd: "/repo/analytics-api".into(),
+                busy: true,
+                step: Some(SessionStep {
+                    text: "Running cargo test".into(),
+                    at: now - 1_500,
+                    eta: None,
+                }),
+                updated_at: now - 1_000,
+                ..Default::default()
+            },
+        ];
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        st
+    }
+
+    #[test]
+    fn t129_x286_matrix_resize_no_unkeyed_shift() {
+        let mut rt = Runtime::new(
+            t129_x286_matrix_board(),
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        rt.enable_key_warnings();
+
+        let mut clock = 0.0;
+        let mut shift_warnings: Vec<String> = Vec::new();
+        let mut pump = |rt: &mut Runtime<DesktopState>, clock: &mut f64, label: &str| {
+            for _ in 0..4 {
+                *clock += 0.05;
+                rt.frame(*clock);
+                if let Some(ws) = rt.key_warnings() {
+                    for w in ws {
+                        shift_warnings.push(format!("{label}: {w}"));
+                    }
+                }
+            }
+        };
+
+        // 1) Wide: 1280x800 (narrow_matrix == false).
+        pump(&mut rt, &mut clock, "wide-1280");
+        assert!(
+            has_key(&rt, "running-matrix-head"),
+            "X-286 setup: wide 1280x800 must render running-matrix-head"
+        );
+        assert!(
+            has_key(&rt, "running-matrix-row-306") && has_key(&rt, "running-matrix-row-324"),
+            "X-286 setup: both matrix rows must render at 1280x800"
+        );
+        assert_no_horizontal_overflow(&rt, "workspace-board-running", "x286-wide-1280");
+
+        // 2) Narrow: 800x600 (narrow_matrix == true).
+        rt.set_viewport((800.0, 600.0), 1.0);
+        pump(&mut rt, &mut clock, "narrow-800");
+        assert!(
+            !has_key(&rt, "running-matrix-head"),
+            "X-286 setup: narrow 800x600 must switch to narrow_matrix (hide running-matrix-head)"
+        );
+        assert!(
+            has_key(&rt, "running-matrix-row-306") && has_key(&rt, "running-matrix-row-324"),
+            "X-286: both matrix rows must stay rendered at 800x600"
+        );
+        assert_no_horizontal_overflow(&rt, "workspace-board-running", "x286-narrow-800");
+
+        // 3) Back to wide: 1280x800 (narrow_matrix == false).
+        rt.set_viewport((1280.0, 800.0), 1.0);
+        pump(&mut rt, &mut clock, "wide-again-1280");
+        assert!(
+            has_key(&rt, "running-matrix-head"),
+            "X-286: resizing back to 1280x800 must restore running-matrix-head"
+        );
+        assert_no_horizontal_overflow(&rt, "workspace-board-running", "x286-wide-again-1280");
+
+        assert!(
+            shift_warnings.is_empty(),
+            "X-286: resizing Running board 1280 -> 800 -> 1280 must emit zero unkeyed sibling shift warnings, got:\n{}",
+            shift_warnings.join("\n")
         );
     }
 }
