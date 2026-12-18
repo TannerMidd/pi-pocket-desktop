@@ -58,7 +58,7 @@ fn session_tile_status_color(
     match mark {
         SessionMark::Waiting => (t.warn, true),
         SessionMark::Limited => (t.warn, false),
-        SessionMark::Working => (t.brand, true),
+        SessionMark::Working => (folder_color, true),
         SessionMark::Failed => (t.err, true),
         SessionMark::FailedSeen => (t.err.alpha(0.65), false),
         SessionMark::Fresh => (folder_color, true),
@@ -283,7 +283,9 @@ fn render_folded_session_tile(
     let (dot_color, filled_dot) = session_tile_status_color(mark, folder_color, t);
     let sess_id = sess.id;
 
-    let status_dot = if mark == SessionMark::Limited {
+    let status_dot = if mark == SessionMark::Working {
+        crate::ui::topbar::working_quadrant_mark(8.0, folder_color)
+    } else if mark == SessionMark::Limited {
         el().size(7.0, 7.0)
             .radius(t.r_pill)
             .fill(Color::TRANSPARENT)
@@ -929,5 +931,161 @@ mod tests {
             .find(|e| e.label.as_deref().is_some_and(|l| l.starts_with("Sessions")))
             .expect("Sessions button");
         assert_eq!(sessions.label.as_deref(), Some("Sessions (2)"), "the call and the failure");
+    }
+
+    #[inline(never)]
+    fn a11y26_x332_check_rail_working_mark(palette_id: &str) {
+        use pp_protocol::types::SessionListItem;
+        use pp_state::{SeenClock, folder_color_hex, palette_by_id};
+        use rune::{Color, PaintCommand};
+
+        use crate::theme_kit::color_u32;
+
+        const NOW: u64 = 1_800_000_000_000;
+
+        let color_close = |a: Color, b: Color| {
+            (a.r - b.r).abs() < 0.02
+                && (a.g - b.g).abs() < 0.02
+                && (a.b - b.b).abs() < 0.02
+                && (a.a - b.a).abs() < 0.02
+        };
+
+        let mut st = DesktopState::default();
+        let (pal_idx, _) = palette_by_id(palette_id).expect("built-in palette");
+        st.app.palette_index = pal_idx;
+        st.theme_id = palette_id.into();
+        st.app.sidebar_folded = true;
+        let t = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
+
+        let (cwd, folder) = [
+            "/work/blue-service",
+            "/work/green-api",
+            "/work/violet-lab",
+            "/work/teal-ui",
+        ]
+        .into_iter()
+        .map(|cand| (cand, color_u32(folder_color_hex(cand))))
+        .find(|(_, c)| !color_close(*c, t.brand))
+        .expect("folder cwd with color distinct from t.brand");
+
+        st.app.sessions = vec![SessionListItem {
+            id: 901,
+            title: Some("Running build".into()),
+            cwd: cwd.into(),
+            busy: true,
+            updated_at: NOW - 1_000,
+            ..SessionListItem::default()
+        }];
+        st.app.seen_clock = SeenClock {
+            since: Some(NOW - 40_000),
+            offset_ms: Some(NOW as i64 - pp_state::priority::local_now_ms() as i64),
+            ..SeenClock::default()
+        };
+
+        let mut rt = run(st);
+        let all = rt.elements();
+        let tile_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("rail-folded-sess-901"))
+            .expect("X-332: folded rail session tile must render");
+        let children: Vec<usize> = all
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !e.exiting && e.parent == Some(tile_idx))
+            .map(|(i, _)| i)
+            .collect();
+        let dot_idx = *children
+            .last()
+            .expect("X-332: folded rail tile must have a status mark child");
+
+        let is_descendant = |mut idx: usize, anc: usize| -> bool {
+            if idx == anc {
+                return true;
+            }
+            while let Some(p) = all[idx].parent {
+                if p == anc {
+                    return true;
+                }
+                idx = p;
+            }
+            false
+        };
+
+        let fills_at = |rt: &mut Runtime<DesktopState>, clock: f64| -> Vec<([f32; 4], Color)> {
+            let snap = rt.frame_snapshot(clock);
+            snap.snapshot
+                .commands
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    PaintCommand::Fill {
+                        element_index: Some(idx),
+                        shape,
+                        color,
+                        ..
+                    } if *idx < all.len()
+                        && !all[*idx].exiting
+                        && is_descendant(*idx, dot_idx)
+                        && color.a > 0.01 =>
+                    {
+                        Some((shape.rect, *color))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let at_t0 = fills_at(&mut rt, 0.0);
+        assert!(
+            !at_t0
+                .iter()
+                .any(|(_, c)| color_close(*c, t.brand) || color_close(*c, t.brand_soft)),
+            "X-332 ({palette_id}): rail Working mark must not use t.brand; got {at_t0:?}"
+        );
+        assert_eq!(
+            at_t0.len(),
+            4,
+            "X-332 ({palette_id}): rail Working mark must paint 4 folder-colored quadrants; got {at_t0:?}"
+        );
+        let lit_t0: Vec<[f32; 4]> = at_t0
+            .iter()
+            .filter(|(_, c)| color_close(*c, folder))
+            .map(|(r, _)| *r)
+            .collect();
+        let dim_t0 = at_t0
+            .iter()
+            .filter(|(_, c)| color_close(*c, folder.alpha(0.28)))
+            .count();
+        assert_eq!(
+            lit_t0.len(),
+            1,
+            "X-332 ({palette_id}): rail Working mark must have 1 lit folder-color quadrant; got {at_t0:?}"
+        );
+        assert_eq!(
+            dim_t0, 3,
+            "X-332 ({palette_id}): rail Working mark must have 3 dimmed folder-color quadrants; got {at_t0:?}"
+        );
+
+        let at_t1 = fills_at(&mut rt, 0.4);
+        let lit_t1: Vec<[f32; 4]> = at_t1
+            .iter()
+            .filter(|(_, c)| color_close(*c, folder))
+            .map(|(r, _)| *r)
+            .collect();
+        assert_eq!(lit_t1.len(), 1);
+        assert_ne!(
+            lit_t0[0], lit_t1[0],
+            "X-332 ({palette_id}): rail Working quadrant spinner must advance after 0.4 s"
+        );
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "rail-folded-sess-901",
+            "X-332 folded rail tile",
+        );
+    }
+
+    #[test]
+    fn a11y26_x332_rail_working_mark_uses_folder_color() {
+        a11y26_x332_check_rail_working_mark("pocket-dark");
+        a11y26_x332_check_rail_working_mark("pocket-light");
     }
 }
