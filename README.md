@@ -29,8 +29,6 @@ A native desktop app for [Pi Pocket](https://github.com/TannerMidd/pi-pocket), w
   <img src="docs/images/agents.png" alt="The Agents panel beside the transcript: 4 running sessions, each with Stop and Open, and buttons for the full board and the Running board." width="85%">
 </p>
 
-Not in this alpha: voice, the Design canvas editing tools, and the extension page address.
-
 ## Install
 
 Download your file and `SHA256SUMS` from the [releases page](https://github.com/TannerMidd/pi-pocket-desktop/releases). Each file includes Node.js and the Pi Pocket server.
@@ -86,11 +84,28 @@ cargo run --release -p pp-desktop
 
 ## Status
 
-- Version `v0.1.0-alpha.1`.
-- Tested: more than 1,600 automatic tests on CI (Linux, macOS on Apple silicon, Windows), and live checks of the Linux app with real pointer and keyboard input on Wayland.
-- Not tested: real GPUs and HiDPI screens, X11, real GTK or KDE file dialogs and notifications, the Cloudflare tunnel, and any run on macOS or Windows.
-- Known: about 85 small defects and parity gaps, most of them keyboard and layout details. On Windows, the folder picker cannot select drive letters or network paths.
-- Defects: [open an issue](https://github.com/TannerMidd/pi-pocket-desktop/issues) with your OS, desktop, GPU, and screen scale.
+Alpha, version `v0.1.0-alpha.1`. Linux x86_64 is tested live. The macOS and Windows builds pass their tests on CI; no person has run them yet. Not tested: real GPUs and HiDPI screens, X11, and the Cloudflare tunnel.
+
+Feature parity with the Pi Pocket web app (`pi-pocket@0.36.1`, measured 2026-12-18): **90 %**. It is counted from a list of the web app's features taken from its code (478 features); a partial feature counts half. Defects are not in the figure.
+
+| Area | Parity |
+|---|---:|
+| Models and providers | 100 % |
+| Inspector panels | 100 % |
+| Composer | 96 % |
+| Transcript and approvals | 94 % |
+| Settings, account, people | 93 % |
+| Linked sessions and agents | 93 % |
+| App shell, launcher, shortcuts | 92 % |
+| Sessions and sidebar | 90 % |
+| Extensions | 68 % |
+| Looks and themes | 65 % |
+| Design canvas | 50 % |
+| Voice | 0 % |
+
+Not in the alpha: voice, the Design canvas editing tools, and third-party extension pages. What is missing in each area, and the method: [docs/parity.md](docs/parity.md).
+
+Report defects in an [issue](https://github.com/TannerMidd/pi-pocket-desktop/issues) with your OS, desktop, GPU, and screen scale.
 
 ## License
 
