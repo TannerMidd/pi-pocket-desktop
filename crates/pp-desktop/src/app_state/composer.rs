@@ -408,11 +408,30 @@ pub(crate) fn mentions_files(edit: &TextEdit) -> bool {
     })
 }
 
+/// Text selected in one reply, for its Reply pill (P-117, `web/quote-reply.js` `selected`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplySelection {
+    pub conv_id: ConversationId,
+    pub entry_id: u64,
+    /// The key of the reply block the selection starts in: the pill floats over it.
+    pub anchor: String,
+    /// The key of the transcript scroll view: the pill stays inside it.
+    pub bounds: String,
+    pub text: String,
+}
+
+/// The longest passage a quote keeps, in characters (`web/quote-text.js` `QUOTE_MAX`).
+const QUOTE_MAX: usize = 1500;
+
+/// A passage as quote lines, all of them (P-138, `web/quote-text.js` `quoteLines`).
 fn quote_lines(quote: &str) -> String {
-    quote
-        .lines()
-        .take(4)
-        .map(|l| format!("> {l}"))
+    let text = quote.trim().replace("\r\n", "\n").replace('\r', "\n");
+    let cut = match text.char_indices().nth(QUOTE_MAX) {
+        Some((at, _)) => format!("{}…", text[..at].trim_end()),
+        None => text,
+    };
+    cut.split('\n')
+        .map(|l| if l.is_empty() { ">".to_string() } else { format!("> {l}") })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -780,6 +799,10 @@ impl DesktopState {
             return;
         }
         let expanded = self.composer_input.expand(id, &raw);
+        if self.app.quoted_entry_of(id).is_some() && expanded.starts_with(['/', '!']) {
+            self.app.push_notice("info", "A quote cannot go with a command. Remove the quotes to run it.");
+            return;
+        }
 
         // Direct shell execution (`!!cmd` hidden, `!cmd` in context)
         if let Some(cmd) = expanded.strip_prefix("!!") {

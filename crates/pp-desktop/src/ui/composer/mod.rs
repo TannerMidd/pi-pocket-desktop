@@ -125,6 +125,7 @@ pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
 
     // 3. Main floating composer card
     column = column.child(render_composer_card(s, room, k, &t));
+    bars::add_reply_pill(&mut column, s, room_id, k, &t);
 
     col()
         .key("composer-wrap")
