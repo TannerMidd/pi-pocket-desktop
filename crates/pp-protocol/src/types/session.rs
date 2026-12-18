@@ -86,11 +86,11 @@ pub struct GuardStatus {
     pub extra: HashMap<String, Value>,
 }
 
-/// Unified Lancet Guard display state shared by the status line and Server Settings (SE-04).
+/// Unified Lancet Guard display state shared by the status line and Server Settings (SE-04, X-311).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuardDisplayState {
     Active,
-    WarmingUp,
+    Failed,
     Off,
 }
 
@@ -101,7 +101,7 @@ impl GuardStatus {
             if self.ready || self.available {
                 GuardDisplayState::Active
             } else {
-                GuardDisplayState::WarmingUp
+                GuardDisplayState::Failed
             }
         } else {
             GuardDisplayState::Off
@@ -669,7 +669,7 @@ mod t56_tests {
         g.enabled = true;
         g.available = false;
         g.ready = false;
-        assert_eq!(g.display_state(), GuardDisplayState::WarmingUp);
+        assert_eq!(g.display_state(), GuardDisplayState::Failed);
 
         g.available = true;
         assert_eq!(g.display_state(), GuardDisplayState::Active);

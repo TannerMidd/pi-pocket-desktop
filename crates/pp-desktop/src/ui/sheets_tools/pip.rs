@@ -14,8 +14,8 @@ use crate::ui::icons;
 use crate::ui::markdown::reply_md;
 use crate::ui::overlays::THINKING_LEVELS;
 use crate::ui::sheets_settings::widgets::{
-    badge_pill, choice_pill, compact_btn, compact_icon_btn, danger_compact_icon_btn,
-    format_tokens, primary_icon_btn, secondary_btn, sheet_button, sheet_toggle,
+    badge_pill, choice_pill, compact_btn, danger_compact_icon_btn, format_tokens,
+    primary_icon_btn, secondary_btn, secondary_icon_btn, sheet_button, sheet_toggle,
 };
 use crate::worker::BackendCommand;
 
@@ -788,7 +788,7 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
                 },
             ));
     } else {
-        status_bar = status_bar.child(compact_icon_btn(
+        status_bar = status_bar.child(secondary_icon_btn(
             "pip-start-btn",
             &icons::SPARKLE,
             13.0,
@@ -1032,6 +1032,13 @@ fn submit_pip_prompt(st: &mut DesktopState) {
         .or_else(|| st.app.pip_room.as_ref().map(|r| r.header.id).filter(|&id| id > 0));
 
     if let Some(focus) = parse_pip_compact(&prompt) {
+        if st.pip_quote.is_some() {
+            st.app.push_notice(
+                "info",
+                "A quote cannot go with a command. Remove the quote to run it.",
+            );
+            return;
+        }
         if let Some(id) = pip_id {
             st.pip_edit.clear();
             match focus {
@@ -2096,6 +2103,155 @@ mod tests {
         t134_x297_quoted_send_failure_and_retry();
         t134_x297_plain_send_failure_and_concurrent_typing();
         t134_x297_failure_preserves_newer_quote_and_respects_scope_change();
+    }
+
+    #[inline(never)]
+    fn t140_x312_refuses_compact_with_quote_when_ready() {
+        let (mut st, mut rx) = pip_state();
+        drain(&mut rx);
+        st.ask_pip_about("important passage", Some(SESSION_ID));
+        st.pip_edit.replace_text("/compact focus on errors");
+        let expected_quote = crate::app_state::PipQuote {
+            text: "important passage".to_string(),
+            session: Some(SESSION_ID),
+        };
+
+        super::submit_pip_prompt(&mut st);
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.is_empty(),
+            "T-140 X-312: /compact with a PiP quote must not dispatch any command, got {cmds:?}"
+        );
+        assert_eq!(
+            st.pip_edit.text, "/compact focus on errors",
+            "T-140 X-312: refused /compact must keep the words in PiP's box"
+        );
+        assert_eq!(
+            st.pip_quote.as_deref(),
+            Some(&expected_quote),
+            "T-140 X-312: refused /compact must keep the PiP quote"
+        );
+        let notice = st
+            .app
+            .notices
+            .last()
+            .expect("T-140 X-312: refusing /compact with a quote must push an info notice");
+        assert_eq!(notice.level, "info");
+        assert_eq!(
+            notice.message,
+            "A quote cannot go with a command. Remove the quote to run it."
+        );
+
+        // Bare `/compact` is refused the same way.
+        st.app.notices.clear();
+        st.pip_edit.replace_text("/compact");
+        super::submit_pip_prompt(&mut st);
+        assert!(
+            drain(&mut rx).is_empty(),
+            "T-140 X-312: bare /compact with a PiP quote must not dispatch any command"
+        );
+        assert_eq!(st.pip_edit.text, "/compact");
+        assert_eq!(st.pip_quote.as_deref(), Some(&expected_quote));
+        let notice = st
+            .app
+            .notices
+            .last()
+            .expect("T-140 X-312: bare /compact with a quote must push an info notice");
+        assert_eq!(notice.level, "info");
+        assert_eq!(
+            notice.message,
+            "A quote cannot go with a command. Remove the quote to run it."
+        );
+
+        // Removing the quote lets `/compact` run.
+        st.pip_quote = None;
+        super::submit_pip_prompt(&mut st);
+        let cmds = drain(&mut rx);
+        assert!(
+            st.pip_edit.text.is_empty(),
+            "T-140 X-312: /compact without a quote should clear PiP's box"
+        );
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::Compact(id)) if *id == PIP_ID)),
+            "T-140 X-312: /compact without a quote should dispatch Compact, got {cmds:?}"
+        );
+    }
+
+    #[inline(never)]
+    fn t140_x312_refuses_compact_with_quote_when_offline() {
+        let (mut st, mut rx) = pip_state();
+        drain(&mut rx);
+        st.app.pip_status = None;
+        st.app.pip_room = None;
+        st.ask_pip_about("offline passage", Some(SESSION_ID));
+        st.pip_edit.replace_text("/compact");
+
+        super::submit_pip_prompt(&mut st);
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.is_empty(),
+            "T-140 X-312: offline /compact with a quote must refuse before TogglePip, got {cmds:?}"
+        );
+        assert_eq!(st.pip_edit.text, "/compact");
+        assert!(st.pip_quote.is_some());
+        let notice = st
+            .app
+            .notices
+            .last()
+            .expect("T-140 X-312: offline /compact with quote must push info notice");
+        assert_eq!(notice.level, "info");
+        assert_eq!(
+            notice.message,
+            "A quote cannot go with a command. Remove the quote to run it."
+        );
+    }
+
+    #[test]
+    fn t140_x312_pip_command_with_quote_is_refused() {
+        t140_x312_refuses_compact_with_quote_when_ready();
+        t140_x312_refuses_compact_with_quote_when_offline();
+    }
+
+    #[test]
+    fn t140_pip_start_btn_24pt() {
+        let (mut st, mut rx) = pip_state();
+        st.app.pip_status = None;
+        st.app.pip_room = None;
+        st.app.inspector = InspectorTab::Pip;
+        let mut rt = run(st, VIEW);
+        drain(&mut rx);
+
+        let btn = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("pip-start-btn"))
+            .expect("T-140: offline PiP panel must render pip-start-btn");
+        assert_eq!(btn.role, "button", "T-140: pip-start-btn must be a button");
+        assert!(btn.focusable, "T-140: pip-start-btn must be focusable");
+        assert!(
+            btn.target[2] >= 24.0 && btn.target[3] >= 24.0,
+            "T-140: pip-start-btn hit target must be at least 24x24 pt, got {:.1}x{:.1}",
+            btn.target[2],
+            btn.target[3]
+        );
+        let small_issue = rt.a11y_audit().into_iter().find(|i| {
+            i.rule == rune::A11yAuditRule::SmallTarget && i.key.as_deref() == Some("pip-start-btn")
+        });
+        assert!(
+            small_issue.is_none(),
+            "T-140: pip-start-btn must not trigger SmallTarget audit: {small_issue:?}"
+        );
+        assert_no_horizontal_overflow(&rt, "pip-inspector", "T-140 pip-start-btn offline");
+
+        rt.click("pip-start-btn");
+        settle(&mut rt, 3.0);
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::TogglePip(true)))),
+            "T-140: clicking pip-start-btn must dispatch TogglePip(true), got {cmds:?}"
+        );
     }
 }
 
