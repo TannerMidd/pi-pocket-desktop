@@ -136,7 +136,8 @@ fn conversation_of(cmd: &BackendCommand) -> Option<ConversationId> {
         | B::EditQueued { conv_id, .. }
         | B::EditHeld { conv_id, .. }
         | B::RetryLimit { conv_id }
-        | B::StopWorkerBackgroundJobs { conv_id } => Some(*conv_id),
+        | B::StopWorkerBackgroundJobs { conv_id }
+        | B::EditMemory { conv_id, .. } => Some(*conv_id),
         B::CreateInvite { session, .. } => *session,
         _ => None,
     }

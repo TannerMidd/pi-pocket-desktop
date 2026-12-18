@@ -14,6 +14,7 @@ pub(crate) use self::background::BackgroundSheetState;
 pub use self::background::render_background_modal;
 pub use self::browser::render_browser_inspector;
 pub use self::hooks::render_hooks_modal;
+pub(crate) use self::memory::MemorySheetState;
 pub use self::memory::render_memory_modal;
 pub use self::pi_sessions::render_pi_sessions_modal;
 pub use self::pip::render_pip_inspector;

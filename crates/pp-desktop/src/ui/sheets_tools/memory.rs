@@ -1,18 +1,292 @@
-use pp_protocol::types::{
-    ConversationId, MemoryLesson,
-};
+use pp_protocol::types::{ConversationId, MemoryLesson, MemoryLimits, MemoryView};
 use pp_state::AppAction;
-use rune::{
-    Cursor, El, ScrollSpec, Tx, col,
-    el, row, text,
-};
-use rune_kit::{Kit, ScrollBar, TextInput};
+use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune_kit::{Kit, TextArea, TextInput};
 
 use crate::app_state::DesktopState;
-use crate::theme_kit::PocketTokens;
+use crate::text_flow::TextFlow;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::{
+    badge_pill, compact_icon_btn, compact_icon_btn_disabled, danger_compact_icon_btn, modal_header,
+    primary_icon_btn, secondary_icon_btn, sheet_button, sheet_toggle,
+};
+use crate::worker::BackendCommand;
 
-use super::widgets::{modal_header, empty_modal_body, badge_pill, primary_icon_button, secondary_icon_button, danger_icon_button};
+use super::widgets::empty_modal_body;
+
+// ---------------------------------------------------------------------------
+// State for the Memory & Lessons Sheet (B2-27a: P-173, P-174, P-175, X-11)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum MemoryScopeFilter {
+    #[default]
+    All,
+    Project,
+    Everywhere,
+    Session,
+}
+
+impl MemoryScopeFilter {
+    fn as_scope_str(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::Project => Some("project"),
+            Self::Everywhere => Some("everywhere"),
+            Self::Session => Some("session"),
+        }
+    }
+
+    fn matches(self, lesson: &MemoryLesson) -> bool {
+        match self.as_scope_str() {
+            None => true,
+            Some(scope) => lesson.scope == scope,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MemorySheetState {
+    /// Active scope filter in the Memory sheet (X-11).
+    pub filter: MemoryScopeFilter,
+    /// Owner-only toggle for the "Pending (all sessions)" view (`?pending=all`, P-175).
+    pub pending_all: bool,
+    /// Lesson currently open in the inline editor: `(conv_id, lesson_id)` (P-173).
+    pub editing: Option<(ConversationId, String)>,
+    /// Inline editor text buffer (P-173).
+    pub edit_buf: TextEdit,
+    /// True while `BackendCommand::EditMemory` is in flight (P-173).
+    pub edit_saving: bool,
+    /// User-facing inline error if saving an edit failed (P-173).
+    pub edit_error: Option<String>,
+    /// Lesson currently armed for two-tap Remove confirmation: `(conv_id, lesson_id)` (P-174).
+    pub confirm_remove: Option<(ConversationId, String)>,
+}
+
+impl MemorySheetState {
+    pub(crate) fn is_editing(&self, conv_id: ConversationId, lesson_id: &str) -> bool {
+        self.editing
+            .as_ref()
+            .is_some_and(|(cid, lid)| *cid == conv_id && lid == lesson_id)
+    }
+
+    pub(crate) fn start_edit(&mut self, conv_id: ConversationId, lesson_id: &str, text: &str) {
+        self.confirm_remove = None;
+        self.editing = Some((conv_id, lesson_id.to_string()));
+        self.edit_buf.clear();
+        self.edit_buf.insert(text);
+        self.edit_saving = false;
+        self.edit_error = None;
+    }
+
+    pub(crate) fn cancel_edit(&mut self) {
+        self.editing = None;
+        self.edit_saving = false;
+        self.edit_error = None;
+    }
+
+    pub(crate) fn is_remove_armed(&self, conv_id: ConversationId, lesson_id: &str) -> bool {
+        self.confirm_remove
+            .as_ref()
+            .is_some_and(|(cid, lid)| *cid == conv_id && lid == lesson_id)
+    }
+
+    pub(crate) fn arm_remove(&mut self, conv_id: ConversationId, lesson_id: &str) {
+        if self.is_editing(conv_id, lesson_id) {
+            self.cancel_edit();
+        }
+        self.confirm_remove = Some((conv_id, lesson_id.to_string()));
+    }
+
+    pub(crate) fn clear_remove_confirm(&mut self) {
+        self.confirm_remove = None;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn is_owner(
+    s: &DesktopState,
+    active_mem: Option<&MemoryView>,
+    shown_mem: Option<&MemoryView>,
+) -> bool {
+    if !s.app.user.role.trim().is_empty() {
+        s.app.user.role.eq_ignore_ascii_case("owner")
+    } else {
+        shown_mem.or(active_mem).is_some_and(|m| m.owner)
+    }
+}
+
+/// Resolves the conversation id to query for `GET /api/c/:id/memory?pending=all`.
+///
+/// The server requires the owner's private PiP conversation id for `pending=all`; when no PiP
+/// session is known (for example in unit tests or before PiP is reported), falls back to the
+/// active session id.
+pub(crate) fn pending_all_target(
+    s: &DesktopState,
+    active_cid: ConversationId,
+) -> ConversationId {
+    if let Some(pip_id) = s.app.pip_status.as_ref().map(|p| p.id) {
+        return pip_id;
+    }
+    if s.app
+        .rooms
+        .get(&active_cid)
+        .and_then(|r| r.header.pip)
+        == Some(true)
+    {
+        return active_cid;
+    }
+    if let Some(pip_id) = s
+        .app
+        .rooms
+        .values()
+        .find(|r| r.header.pip == Some(true))
+        .map(|r| r.header.id)
+    {
+        return pip_id;
+    }
+    active_cid
+}
+
+fn kept_in_scope(lessons: &[MemoryLesson], scope: &str) -> usize {
+    lessons
+        .iter()
+        .filter(|l| l.scope == scope && !l.pending)
+        .count()
+}
+
+fn pending_in_scope(lessons: &[MemoryLesson], scope: &str) -> usize {
+    lessons
+        .iter()
+        .filter(|l| l.scope == scope && (l.pending || l.proposal.is_some()))
+        .count()
+}
+
+fn limit_for_scope(limits: Option<&MemoryLimits>, scope: &str) -> Option<u32> {
+    let limits = limits?;
+    match scope {
+        "project" => limits.project,
+        "everywhere" => limits.everywhere,
+        "session" => limits.session,
+        _ => None,
+    }
+}
+
+fn scope_display_name(scope: &str, has_project: bool) -> &'static str {
+    match scope {
+        "project" => "This project",
+        "everywhere" => "Everywhere",
+        "session" => {
+            if has_project {
+                "This session"
+            } else {
+                "PiP only"
+            }
+        }
+        _ => "This project",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_chip(
+    key: impl Into<String>,
+    label: &str,
+    count_badge: &str,
+    pending_badge: Option<String>,
+    a11y_label: String,
+    active: bool,
+    k: &Kit,
+    t: &PocketTokens,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let mut body = row()
+        .key(key.into())
+        .px(9.0)
+        .py(4.0)
+        .gap(5.0)
+        .items_center()
+        .radius(t.r_pill)
+        .fill(if active { t.brand_soft } else { t.well })
+        .border(
+            1.0,
+            if active {
+                t.brand.alpha(0.5)
+            } else {
+                t.hair
+            },
+        )
+        .hover_fill(if active { t.brand_soft } else { k.c.hover })
+        .child(
+            text(label)
+                .font(k.ty.small_medium)
+                .color(if active { t.brand } else { t.body }),
+        )
+        .child(
+            text(count_badge)
+                .font(k.ty.small)
+                .color(if active { t.brand } else { t.muted }),
+        );
+
+    if let Some(pend) = pending_badge {
+        body = body.child(
+            text(pend)
+                .font(k.ty.small_medium)
+                .color(t.warn),
+        );
+    }
+
+    sheet_toggle(body, a11y_label, None, active, k, on_press)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn primary_sheet_btn(
+    key: impl Into<String>,
+    icon: &'static rune::Icon,
+    icon_size: f32,
+    label: &str,
+    disabled: bool,
+    k: &Kit,
+    t: &PocketTokens,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let body = row()
+        .key(key.into())
+        .px(11.0)
+        .py(5.0)
+        .gap(5.0)
+        .items_center()
+        .radius(t.r_control)
+        .fill(t.brand_fill)
+        .child(icons::svg(icon, icon_size, t.brand_fill_ink).a11y_hidden())
+        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink));
+    sheet_button(body, label, disabled, k, on_press)
+}
+
+fn confirm_danger_btn(
+    key: impl Into<String>,
+    label: &str,
+    k: &Kit,
+    t: &PocketTokens,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let body = row()
+        .key(key.into())
+        .px(9.0)
+        .py(4.0)
+        .gap(5.0)
+        .items_center()
+        .radius(t.r_control)
+        .fill(t.err)
+        .border(1.0, t.err)
+        .hover_fill(t.err.alpha(0.88))
+        .child(icons::svg(&icons::TRASH, 12.0, Color::WHITE).a11y_hidden())
+        .child(text(label).font(k.ty.small_medium).color(Color::WHITE));
+    sheet_button(body, label, false, k, on_press)
+}
 
 // ---------------------------------------------------------------------------
 // 1. Memory & Lessons Modal
@@ -24,7 +298,15 @@ pub fn render_memory_modal(s: &DesktopState, k: &Kit) -> El {
         return col()
             .key("memory-modal-empty")
             .w_full()
-            .child(modal_header(&icons::BOOK, "Memory & Lessons", None, k, &t))
+            .child(modal_header(
+                "memory",
+                &icons::BOOK,
+                "Memory & Lessons",
+                None,
+                None,
+                k,
+                &t,
+            ))
             .child(empty_modal_body(
                 "No active session",
                 "Open a session to view, add, or approve memory lessons.",
@@ -34,125 +316,603 @@ pub fn render_memory_modal(s: &DesktopState, k: &Kit) -> El {
     };
 
     let cid = room.header.id;
-    let mem = room.memory.as_ref();
-    let lessons_count = mem.map_or(0, |m| m.lessons.len());
-    let pending_all = mem.and_then(|m| m.pending_all).unwrap_or(false);
-    let subtitle = format!("{} · {} lessons", room.display_title(), lessons_count);
+    let is_pip_room = room.header.pip == Some(true);
+    let pending_cid = pending_all_target(s, cid);
+    let active_mem = room.memory.as_ref();
+    let pending_mem = s.app.rooms.get(&pending_cid).and_then(|r| r.memory.as_ref());
 
-    let header = modal_header(&icons::BOOK, "Memory & Lessons", Some(&subtitle), k, &t);
+    let owner = is_owner(s, active_mem, pending_mem);
+    let viewer = s.app.user.role.eq_ignore_ascii_case("viewer");
+    let show_pending_all = owner && s.memory_ui.pending_all;
 
-    // Add lesson form
-    let scope_pill = |scope: &'static str, label: &'static str| -> El {
-        let active = s.memory_scope == scope;
-        row()
-            .key(format!("mem-scope-{scope}"))
-            .px(9.0)
-            .py(4.0)
-            .radius(t.r_pill)
-            .fill(if active { t.brand_soft } else { t.card })
-            .border(1.0, if active { t.brand.alpha(0.5) } else { t.hair })
-            .hover_fill(if active { t.brand_soft } else { k.c.hover })
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(move |st: &mut DesktopState| {
-                st.memory_scope = scope.to_string();
-            })
-            .child(text(label).font(k.ty.small_medium).color(if active {
-                t.brand
-            } else {
-                t.muted
-            }))
+    let load_cid = if show_pending_all { pending_cid } else { cid };
+    let mem = if show_pending_all {
+        pending_mem
+    } else {
+        active_mem
     };
 
-    let input = TextInput::new(&s.memory_new_edit)
-        .placeholder("Add a lesson or preference for Pi to remember…")
-        .width(None)
-        .autofocus()
-        .on_edit(|st: &mut DesktopState| &mut st.memory_new_edit)
-        .on_submit(move |st: &mut DesktopState, _tx: &mut Tx| {
-            submit_new_memory(st, cid);
-        })
-        .build(k);
+    let title = if show_pending_all {
+        "Pending memories"
+    } else {
+        "Memory & Lessons"
+    };
 
-    let add_btn = primary_icon_button("mem-add-btn", &icons::PLUS, 13.5, "Add", k, &t, move |st| {
-        submit_new_memory(st, cid);
-    });
+    let subtitle = if show_pending_all {
+        match mem.filter(|m| m.pending_all == Some(true)) {
+            Some(view) => format!("All sessions · {} waiting", view.lessons.len()),
+            None => "All sessions".to_string(),
+        }
+    } else {
+        let count = mem
+            .filter(|m| m.pending_all != Some(true))
+            .map_or(0, |m| m.lessons.len());
+        let proj = mem
+            .and_then(|m| m.project.as_ref())
+            .map(|p| p.name.as_str())
+            .filter(|n| !n.trim().is_empty());
+        if let Some(proj_name) = proj {
+            format!("{} · {} lessons", proj_name, count)
+        } else {
+            format!("{} · {} lessons", room.display_title(), count)
+        }
+    };
 
-    let refresh_btn = secondary_icon_button(
+    let refresh_btn = compact_icon_btn(
         "mem-refresh-btn",
         &icons::RELOAD,
-        13.5,
+        12.5,
         "Refresh",
         k,
         &t,
         move |st| {
             st.dispatch(AppAction::LoadMemory {
-                id: cid,
-                pending_all,
+                id: load_cid,
+                pending_all: show_pending_all,
             });
         },
     );
 
-    let form = col()
-        .key("mem-add-form")
+    let header = modal_header(
+        "memory",
+        &icons::BOOK,
+        title,
+        Some(&subtitle),
+        Some(refresh_btn),
+        k,
+        &t,
+    );
+
+    // Derive scopes & limits for the normal (non-pending-all) view
+    let normal_mem = if show_pending_all {
+        None
+    } else {
+        mem.filter(|m| m.pending_all != Some(true))
+    };
+    let limits = normal_mem.and_then(|m| m.limits.as_ref());
+    let lessons_slice: &[MemoryLesson] = normal_mem.map_or(&[], |m| m.lessons.as_slice());
+
+    let has_project = !is_pip_room
+        || normal_mem.is_some_and(|m| {
+            m.project.is_some() || m.lessons.iter().any(|l| l.scope == "project")
+        });
+    let has_session_scope = normal_mem.is_none_or(|m| {
+        m.limits.as_ref().is_none_or(|l| l.session.is_some())
+            || m.lessons.iter().any(|l| l.scope == "session")
+    });
+
+    // Effective scope filter (clamp if project/session scope does not apply)
+    let active_filter = match s.memory_ui.filter {
+        MemoryScopeFilter::Project if !has_project => MemoryScopeFilter::All,
+        MemoryScopeFilter::Session if !has_session_scope => MemoryScopeFilter::All,
+        other => other,
+    };
+
+    // Effective target scope for the Add form
+    let effective_add_scope: &'static str = match s.memory_scope.as_str() {
+        "project" if has_project => "project",
+        "session" if has_session_scope => "session",
+        "everywhere" => "everywhere",
+        _ if has_project => "project",
+        _ => "everywhere",
+    };
+
+    // View & scope filter bar
+    let mut toolbar = row()
+        .key("mem-toolbar")
         .w_full()
+        .min_w(0.0)
         .px(16.0)
-        .py(12.0)
-        .gap(8.0)
+        .py(8.0)
+        .gap(6.0)
+        .flex_wrap()
+        .items_center()
         .fill(t.card)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .items_center()
-                .child(el().key("mem-input-slot").grow(1.0).min_w(0.0).child(input))
-                .child(add_btn),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .items_center()
-                .child(text("Scope").font(k.ty.small).color(t.muted))
-                .child(scope_pill("project", "Project"))
-                .child(scope_pill("everywhere", "Everywhere"))
-                .child(scope_pill("session", "Session"))
-                .child(el().grow(1.0))
-                .child(refresh_btn),
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair);
+
+    if !show_pending_all {
+        let total_all = lessons_slice.len();
+        toolbar = toolbar.child(filter_chip(
+            "mem-filter-all",
+            "All",
+            &total_all.to_string(),
+            None,
+            format!("All scopes, {total_all} lessons"),
+            active_filter == MemoryScopeFilter::All,
+            k,
+            &t,
+            |st| {
+                st.memory_ui.filter = MemoryScopeFilter::All;
+                st.memory_ui.clear_remove_confirm();
+            },
+        ));
+
+        if has_project {
+            let kept = kept_in_scope(lessons_slice, "project");
+            let pend = if owner {
+                pending_in_scope(lessons_slice, "project")
+            } else {
+                0
+            };
+            let lim = limit_for_scope(limits, "project");
+            let count_str = match lim {
+                Some(max) => format!("{kept}/{max}"),
+                None => kept.to_string(),
+            };
+            let a11y = match lim {
+                Some(max) => format!("This project, {kept} of {max} lessons"),
+                None => format!("This project, {kept} lessons"),
+            };
+            toolbar = toolbar.child(filter_chip(
+                "mem-filter-project",
+                "This project",
+                &count_str,
+                (pend > 0).then(|| format!("+{pend}")),
+                a11y,
+                active_filter == MemoryScopeFilter::Project,
+                k,
+                &t,
+                |st| {
+                    st.memory_ui.filter = MemoryScopeFilter::Project;
+                    st.memory_scope = "project".to_string();
+                    st.memory_ui.clear_remove_confirm();
+                },
+            ));
+        }
+
+        {
+            let kept = kept_in_scope(lessons_slice, "everywhere");
+            let pend = if owner {
+                pending_in_scope(lessons_slice, "everywhere")
+            } else {
+                0
+            };
+            let lim = limit_for_scope(limits, "everywhere");
+            let count_str = match lim {
+                Some(max) => format!("{kept}/{max}"),
+                None => kept.to_string(),
+            };
+            let a11y = match lim {
+                Some(max) => format!("Everywhere, {kept} of {max} lessons"),
+                None => format!("Everywhere, {kept} lessons"),
+            };
+            toolbar = toolbar.child(filter_chip(
+                "mem-filter-everywhere",
+                "Everywhere",
+                &count_str,
+                (pend > 0).then(|| format!("+{pend}")),
+                a11y,
+                active_filter == MemoryScopeFilter::Everywhere,
+                k,
+                &t,
+                |st| {
+                    st.memory_ui.filter = MemoryScopeFilter::Everywhere;
+                    st.memory_scope = "everywhere".to_string();
+                    st.memory_ui.clear_remove_confirm();
+                },
+            ));
+        }
+
+        if has_session_scope {
+            let kept = kept_in_scope(lessons_slice, "session");
+            let pend = if owner {
+                pending_in_scope(lessons_slice, "session")
+            } else {
+                0
+            };
+            let lim = limit_for_scope(limits, "session");
+            let session_lbl = scope_display_name("session", has_project);
+            let count_str = match lim {
+                Some(max) => format!("{kept}/{max}"),
+                None => kept.to_string(),
+            };
+            let a11y = match lim {
+                Some(max) => format!("{session_lbl}, {kept} of {max} lessons"),
+                None => format!("{session_lbl}, {kept} lessons"),
+            };
+            toolbar = toolbar.child(filter_chip(
+                "mem-filter-session",
+                session_lbl,
+                &count_str,
+                (pend > 0).then(|| format!("+{pend}")),
+                a11y,
+                active_filter == MemoryScopeFilter::Session,
+                k,
+                &t,
+                |st| {
+                    st.memory_ui.filter = MemoryScopeFilter::Session;
+                    st.memory_scope = "session".to_string();
+                    st.memory_ui.clear_remove_confirm();
+                },
+            ));
+        }
+    }
+
+    if owner {
+        let next_pending = !show_pending_all;
+        let next_target = if next_pending { pending_cid } else { cid };
+        let toggle_body = row()
+            .key("mem-pending-all-toggle")
+            .px(9.0)
+            .py(4.0)
+            .gap(5.0)
+            .items_center()
+            .radius(t.r_pill)
+            .fill(if show_pending_all {
+                t.warn_soft
+            } else {
+                t.well
+            })
+            .border(
+                1.0,
+                if show_pending_all {
+                    t.warn.alpha(0.55)
+                } else {
+                    t.hair
+                },
+            )
+            .hover_fill(if show_pending_all {
+                t.warn_soft
+            } else {
+                k.c.hover
+            })
+            .child(
+                icons::svg(
+                    &icons::EYE,
+                    12.0,
+                    if show_pending_all { t.warn } else { t.muted },
+                )
+                .a11y_hidden(),
+            )
+            .child(
+                text("Pending (all sessions)")
+                    .font(k.ty.small_medium)
+                    .color(if show_pending_all { t.warn } else { t.body }),
+            );
+
+        toolbar = toolbar.child(sheet_toggle(
+            toggle_body,
+            "Pending (all sessions)",
+            Some("Review pending lessons across every project and session"),
+            show_pending_all,
+            k,
+            move |st| {
+                st.memory_ui.pending_all = next_pending;
+                st.memory_ui.cancel_edit();
+                st.memory_ui.clear_remove_confirm();
+                st.dispatch(AppAction::LoadMemory {
+                    id: next_target,
+                    pending_all: next_pending,
+                });
+            },
+        ));
+    }
+
+    // Add lesson form (only when not in pending-all view and user can write)
+    let can_write = !show_pending_all
+        && !viewer
+        && normal_mem.is_none_or(|m| m.can_write);
+
+    let add_form = if can_write {
+        let kept_for_add = kept_in_scope(lessons_slice, effective_add_scope);
+        let limit_for_add = limit_for_scope(limits, effective_add_scope);
+        let add_full = limit_for_add.is_some_and(|max| kept_for_add >= max as usize);
+        let add_empty = s.memory_new_edit.text.trim().is_empty();
+        let max_text = limits.and_then(|l| l.text);
+        let char_count = s.memory_new_edit.text.chars().count();
+
+        let scope_pill = |scope: &'static str, label: &'static str| -> El {
+            let active = effective_add_scope == scope;
+            let body = row()
+                .key(format!("mem-scope-{scope}"))
+                .px(9.0)
+                .py(4.0)
+                .radius(t.r_pill)
+                .fill(if active { t.brand_soft } else { t.card })
+                .border(
+                    1.0,
+                    if active {
+                        t.brand.alpha(0.5)
+                    } else {
+                        t.hair
+                    },
+                )
+                .hover_fill(if active { t.brand_soft } else { k.c.hover })
+                .child(
+                    text(label)
+                        .font(k.ty.small_medium)
+                        .color(if active { t.brand } else { t.muted }),
+                );
+            sheet_toggle(
+                body,
+                format!("Save to {label}"),
+                None,
+                active,
+                k,
+                move |st: &mut DesktopState| {
+                    st.memory_scope = scope.to_string();
+                },
+            )
+        };
+
+        let mut input_builder = TextInput::new(&s.memory_new_edit)
+            .placeholder("Add a lesson or preference for Pi to remember…")
+            .width(None)
+            .on_edit(|st: &mut DesktopState| &mut st.memory_new_edit)
+            .on_submit(move |st: &mut DesktopState, _tx: &mut Tx| {
+                if !add_full {
+                    submit_new_memory(st, cid, effective_add_scope);
+                }
+            });
+        if s.memory_ui.editing.is_none() {
+            input_builder = input_builder.autofocus();
+        }
+        let input = input_builder.build(k);
+
+        let add_btn = primary_sheet_btn(
+            "mem-add-btn",
+            &icons::PLUS,
+            13.5,
+            "Add",
+            add_full || add_empty,
+            k,
+            &t,
+            move |st| {
+                submit_new_memory(st, cid, effective_add_scope);
+            },
         );
 
+        let mut scope_row = row()
+            .key("mem-add-scope-row")
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .flex_wrap()
+            .items_center()
+            .child(text("Scope").font(k.ty.small).color(t.muted));
+        if has_project {
+            scope_row = scope_row.child(scope_pill("project", "Project"));
+        }
+        scope_row = scope_row.child(scope_pill("everywhere", "Everywhere"));
+        if has_session_scope {
+            scope_row = scope_row.child(scope_pill(
+                "session",
+                if has_project { "Session" } else { "PiP only" },
+            ));
+        }
+
+        let capacity_note = if add_full {
+            let max = limit_for_add.unwrap_or(0);
+            Some((
+                format!("Full: {kept_for_add} of {max}. Remove one to add another."),
+                t.warn,
+            ))
+        } else if let Some(max) = limit_for_add {
+            let name = scope_display_name(effective_add_scope, has_project);
+            Some((format!("{name} · {kept_for_add} of {max}"), t.muted))
+        } else {
+            None
+        };
+
+        let mut form_col = col()
+            .key("mem-add-form")
+            .w_full()
+            .min_w(0.0)
+            .px(16.0)
+            .py(12.0)
+            .gap(8.0)
+            .fill(t.card)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
+            .child(
+                row()
+                    .key("mem-add-input-row")
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .items_center()
+                    .child(el().key("mem-input-slot").grow(1.0).min_w(0.0).child(input))
+                    .child(add_btn),
+            )
+            .child(scope_row);
+
+        if capacity_note.is_some() || (max_text.is_some() && char_count > 0) {
+            let mut meta_row = row()
+                .key("mem-add-meta")
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .flex_wrap()
+                .items_center();
+            if let Some((note, col_fg)) = capacity_note {
+                meta_row = meta_row.child(
+                    text(note)
+                        .key("mem-capacity-note")
+                        .font(k.ty.small)
+                        .color(col_fg)
+                        .flow(),
+                );
+            }
+            if let Some(max_chars) = max_text
+                && char_count > 0
+            {
+                let over = char_count > max_chars as usize;
+                meta_row = meta_row.child(
+                    text(format!("{char_count} / {max_chars}"))
+                        .font(k.ty.small)
+                        .color(if over { t.err } else { t.muted }),
+                );
+            }
+            form_col = form_col.child(meta_row);
+        }
+
+        Some(form_col)
+    } else {
+        None
+    };
+
     // Scrollable list of lessons
-    let mut list_inner = col().w_full().padding(14.0).gap(8.0);
-    match mem {
-        None => {
-            list_inner = list_inner.child(
-                col().w_full().py(32.0).center().child(
-                    text("Loading memory lessons…")
-                        .font(k.ty.small)
-                        .color(t.muted),
-                ),
-            );
+    let mut list_inner = col()
+        .key("mem-lessons-list")
+        .w_full()
+        .min_w(0.0)
+        .padding(14.0)
+        .gap(8.0);
+    if show_pending_all {
+        list_inner = list_inner.child(
+            text("Pending memories across all projects and sessions. Unapproved memories are not used.")
+                .key("mem-pending-all-note")
+                .font(k.ty.small)
+                .color(t.muted)
+                .flow(),
+        );
+        match mem.filter(|m| m.pending_all == Some(true)) {
+            None => {
+                list_inner = list_inner.child(
+                    col()
+                        .key("mem-pending-loading")
+                        .w_full()
+                        .py(32.0)
+                        .center()
+                        .child(
+                            text("Loading pending memories…")
+                                .font(k.ty.small)
+                                .color(t.muted),
+                        ),
+                );
+            }
+            Some(view) if view.lessons.is_empty() => {
+                list_inner = list_inner.child(
+                    col()
+                        .key("mem-pending-empty")
+                        .w_full()
+                        .py(32.0)
+                        .center()
+                        .child(
+                            text("No memories wait for approval.")
+                                .font(k.ty.small)
+                                .color(t.muted),
+                        ),
+                );
+            }
+            Some(view) => {
+                list_inner = list_inner.child(
+                    text(format!("To approve · {}", view.lessons.len()))
+                        .key("mem-pending-all-heading")
+                        .font(k.ty.small_medium)
+                        .color(t.warn),
+                );
+                for lesson in &view.lessons {
+                    list_inner = list_inner.child(render_memory_lesson_card(
+                        s,
+                        pending_cid,
+                        lesson,
+                        owner,
+                        false,
+                        true,
+                        view.limits.as_ref(),
+                        k,
+                        &t,
+                    ));
+                }
+            }
         }
-        Some(view) if view.lessons.is_empty() => {
-            list_inner = list_inner.child(
-                col().w_full().py(32.0).center().child(
-                    text("No saved lessons yet. Add one above to guide Pi across turns.")
-                        .font(k.ty.small)
-                        .color(t.muted),
-                ),
-            );
-        }
-        Some(view) => {
-            for (idx, lesson) in view.lessons.iter().enumerate() {
-                list_inner = list_inner.child(render_memory_lesson_card(
-                    cid,
-                    idx,
-                    lesson,
-                    pending_all,
-                    k,
-                    &t,
-                ));
+    } else {
+        match normal_mem {
+            None => {
+                list_inner = list_inner.child(
+                    col()
+                        .key("mem-loading")
+                        .w_full()
+                        .py(32.0)
+                        .center()
+                        .child(
+                            text("Loading memory lessons…")
+                                .font(k.ty.small)
+                                .color(t.muted),
+                        ),
+                );
+            }
+            Some(view) => {
+                // Scope heading with per-scope count & limit from the server
+                let scope_heading = build_scope_heading(
+                    active_filter,
+                    view,
+                    has_project,
+                    has_session_scope,
+                );
+                list_inner = list_inner.child(
+                    text(scope_heading)
+                        .key("mem-scope-heading")
+                        .font(k.ty.small_medium)
+                        .color(t.muted)
+                        .flow(),
+                );
+
+                let filtered: Vec<&MemoryLesson> = view
+                    .lessons
+                    .iter()
+                    .filter(|l| active_filter.matches(l))
+                    .collect();
+
+                if filtered.is_empty() {
+                    let empty_msg = if view.lessons.is_empty() {
+                        if can_write {
+                            "No saved lessons yet. Add one above to guide Pi across turns."
+                        } else {
+                            "No saved lessons yet."
+                        }
+                    } else {
+                        "No lessons in this scope."
+                    };
+                    list_inner = list_inner.child(
+                        col()
+                            .key("mem-empty")
+                            .w_full()
+                            .min_w(0.0)
+                            .py(28.0)
+                            .center()
+                            .child(
+                                text(empty_msg)
+                                    .font(k.ty.small)
+                                    .color(t.muted)
+                                    .flow(),
+                            ),
+                    );
+                } else {
+                    for lesson in filtered {
+                        list_inner = list_inner.child(render_memory_lesson_card(
+                            s,
+                            cid,
+                            lesson,
+                            owner,
+                            can_write,
+                            false,
+                            view.limits.as_ref(),
+                            k,
+                            &t,
+                        ));
+                    }
+                }
             }
         }
     }
@@ -160,46 +920,152 @@ pub fn render_memory_modal(s: &DesktopState, k: &Kit) -> El {
     let scroll_list = col()
         .key("mem-lessons-scroll")
         .w_full()
-        .h(420.0)
+        .min_w(0.0)
+        .max_h(380.0)
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(list_inner)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
-    col()
+    let mut card = col()
         .key("memory-modal-card")
         .w_full()
+        .min_w(0.0)
         .min_h(0.0)
         .child(header)
-        .child(form)
-        .child(scroll_list)
+        .child(toolbar);
+
+    if let Some(form) = add_form {
+        card = card.child(form);
+    }
+
+    card.child(scroll_list)
 }
 
-fn submit_new_memory(st: &mut DesktopState, cid: ConversationId) {
+fn build_scope_heading(
+    filter: MemoryScopeFilter,
+    view: &MemoryView,
+    has_project: bool,
+    has_session_scope: bool,
+) -> String {
+    let limits = view.limits.as_ref();
+    let lessons = &view.lessons;
+    match filter {
+        MemoryScopeFilter::All => {
+            let mut parts = Vec::new();
+            if has_project {
+                let kept = kept_in_scope(lessons, "project");
+                if let Some(max) = limit_for_scope(limits, "project") {
+                    parts.push(format!("This project {kept} of {max}"));
+                } else {
+                    parts.push(format!("This project {kept}"));
+                }
+            }
+            {
+                let kept = kept_in_scope(lessons, "everywhere");
+                if let Some(max) = limit_for_scope(limits, "everywhere") {
+                    parts.push(format!("Everywhere {kept} of {max}"));
+                } else {
+                    parts.push(format!("Everywhere {kept}"));
+                }
+            }
+            if has_session_scope {
+                let kept = kept_in_scope(lessons, "session");
+                let lbl = scope_display_name("session", has_project);
+                if let Some(max) = limit_for_scope(limits, "session") {
+                    parts.push(format!("{lbl} {kept} of {max}"));
+                } else {
+                    parts.push(format!("{lbl} {kept}"));
+                }
+            }
+            parts.join(" · ")
+        }
+        MemoryScopeFilter::Project => {
+            let kept = kept_in_scope(lessons, "project");
+            let proj = view
+                .project
+                .as_ref()
+                .map(|p| p.name.as_str())
+                .filter(|n| !n.trim().is_empty());
+            let head = match proj {
+                Some(name) => format!("This project: {name}"),
+                None => "This project".to_string(),
+            };
+            match limit_for_scope(limits, "project") {
+                Some(max) => format!("{head} · {kept} of {max}"),
+                None => format!("{head} · {kept} lessons"),
+            }
+        }
+        MemoryScopeFilter::Everywhere => {
+            let kept = kept_in_scope(lessons, "everywhere");
+            match limit_for_scope(limits, "everywhere") {
+                Some(max) => format!("Everywhere · {kept} of {max}"),
+                None => format!("Everywhere · {kept} lessons"),
+            }
+        }
+        MemoryScopeFilter::Session => {
+            let kept = kept_in_scope(lessons, "session");
+            let lbl = scope_display_name("session", has_project);
+            match limit_for_scope(limits, "session") {
+                Some(max) => format!("{lbl} · {kept} of {max}"),
+                None => format!("{lbl} · {kept} lessons"),
+            }
+        }
+    }
+}
+
+fn submit_new_memory(st: &mut DesktopState, cid: ConversationId, scope: &str) {
     let text = st.memory_new_edit.text.trim().to_string();
     if text.is_empty() {
         return;
     }
-    let scope = st.memory_scope.clone();
     st.memory_new_edit.clear();
     st.dispatch(AppAction::AddMemory {
         id: cid,
         text,
-        scope,
+        scope: scope.to_string(),
     });
 }
 
-fn render_memory_lesson_card(
+fn submit_edit_memory(
+    st: &mut DesktopState,
     cid: ConversationId,
-    idx: usize,
-    lesson: &MemoryLesson,
+    lesson_id: String,
     pending_all: bool,
+) {
+    if st.memory_ui.edit_saving {
+        return;
+    }
+    let text = st.memory_ui.edit_buf.text.trim().to_string();
+    if text.is_empty() {
+        return;
+    }
+    st.memory_ui.edit_saving = true;
+    st.memory_ui.edit_error = None;
+    st.send_command(BackendCommand::EditMemory {
+        conv_id: cid,
+        lesson_id,
+        text,
+        pending_all,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_memory_lesson_card(
+    s: &DesktopState,
+    cid: ConversationId,
+    lesson: &MemoryLesson,
+    owner: bool,
+    can_write: bool,
+    pending_all: bool,
+    limits: Option<&MemoryLimits>,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
     let scope_label = match (lesson.scope.as_str(), lesson.project_name.as_deref()) {
         ("project", Some(proj)) if !proj.is_empty() => format!("project · {proj}"),
+        ("session", Some(proj)) if !proj.is_empty() => format!("session · {proj}"),
         (other, _) if !other.is_empty() => other.to_string(),
         _ => "project".to_string(),
     };
@@ -219,42 +1085,112 @@ fn render_memory_lesson_card(
             .map(|n| (format!("by {}", n.trim()), t.muted))
     };
 
-    let lesson_id_rm = lesson.id.clone();
-    let remove_btn = danger_icon_button(
-        &format!("mem-rm-{idx}-{}", lesson.id),
-        &icons::TRASH,
-        13.0,
-        "Remove",
-        k,
-        t,
-        move |st| {
-            st.dispatch(AppAction::RemoveMemory {
-                id: cid,
-                lesson_id: lesson_id_rm.clone(),
-            });
-        },
-    );
+    let is_editing = s.memory_ui.is_editing(cid, &lesson.id);
+    let is_armed = s.memory_ui.is_remove_armed(cid, &lesson.id);
+    let can_edit = can_write && !pending_all;
+    let can_remove = can_edit && !(owner && lesson.pending);
 
-    let mut top = row().w_full().gap(6.0).items_center().child(badge_pill(
-        &scope_label,
-        scope_fg,
-        scope_bg,
-        k,
-        t,
-    ));
+    let mut meta = row()
+        .key(format!("mem-card-meta-{}", lesson.id))
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(6.0)
+        .flex_wrap()
+        .items_center()
+        .child(badge_pill(&scope_label, scope_fg, scope_bg, k, t));
 
     if let Some((auth_txt, auth_col)) = author_label {
-        top = top.child(text(auth_txt).font(k.ty.small).color(auth_col).truncate());
+        meta = meta.child(
+            text(auth_txt)
+                .font(k.ty.small)
+                .color(auth_col)
+                .truncate()
+                .fluid(),
+        );
     }
 
     if lesson.pending {
-        top = top.child(badge_pill("Pending", t.warn, t.warn_soft, k, t));
+        meta = meta.child(badge_pill("Pending", t.warn, t.warn_soft, k, t));
     }
 
-    top = top.child(el().grow(1.0)).child(remove_btn);
+    let mut top = row()
+        .key(format!("mem-card-top-{}", lesson.id))
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .flex_wrap()
+        .items_center()
+        .child(meta);
+
+    if can_edit && !is_editing {
+        let mut actions = row()
+            .key(format!("mem-card-actions-{}", lesson.id))
+            .gap(6.0)
+            .items_center();
+
+        let lid_edit = lesson.id.clone();
+        let initial_text = lesson.text.clone();
+        actions = actions.child(compact_icon_btn(
+            format!("mem-edit-{}", lesson.id),
+            &icons::EDIT,
+            12.0,
+            "Edit",
+            k,
+            t,
+            move |st| {
+                st.memory_ui.start_edit(cid, &lid_edit, &initial_text);
+            },
+        ));
+
+        if can_remove {
+            if is_armed {
+                actions = actions.child(compact_icon_btn(
+                    format!("mem-rm-cancel-{}", lesson.id),
+                    &icons::CLOSE,
+                    12.0,
+                    "Cancel",
+                    k,
+                    t,
+                    |st| {
+                        st.memory_ui.clear_remove_confirm();
+                    },
+                ));
+
+                let lid_rm = lesson.id.clone();
+                actions = actions.child(confirm_danger_btn(
+                    format!("mem-rm-{}", lesson.id),
+                    "Remove?",
+                    k,
+                    t,
+                    move |st| {
+                        st.memory_ui.clear_remove_confirm();
+                        st.dispatch(AppAction::RemoveMemory {
+                            id: cid,
+                            lesson_id: lid_rm.clone(),
+                        });
+                    },
+                ));
+            } else {
+                let lid_arm = lesson.id.clone();
+                actions = actions.child(danger_compact_icon_btn(
+                    format!("mem-rm-{}", lesson.id),
+                    &icons::TRASH,
+                    12.5,
+                    "Remove",
+                    k,
+                    t,
+                    move |st| {
+                        st.memory_ui.arm_remove(cid, &lid_arm);
+                    },
+                ));
+            }
+        }
+
+        top = top.child(actions);
+    }
 
     let mut card = col()
-        .key(format!("mem-card-{idx}-{}", lesson.id))
+        .key(format!("mem-card-{}", lesson.id))
         .w_full()
         .min_w(0.0)
         .padding(12.0)
@@ -265,17 +1201,124 @@ fn render_memory_lesson_card(
             1.0,
             if lesson.pending || lesson.proposal.is_some() {
                 t.warn.alpha(0.5)
+            } else if is_editing {
+                t.brand.alpha(0.55)
             } else {
                 t.hair_strong
             },
         )
-        .child(top)
-        .child(
+        .child(top);
+
+    if is_editing {
+        let is_saving = s.memory_ui.edit_saving;
+        let trimmed_empty = s.memory_ui.edit_buf.text.trim().is_empty();
+        let max_text = limits.and_then(|l| l.text);
+        let char_count = s.memory_ui.edit_buf.text.chars().count();
+
+        let lid_submit = lesson.id.clone();
+        let lid_save = lesson.id.clone();
+        let area = TextArea::new(&s.memory_ui.edit_buf)
+            .placeholder("Edit lesson text…")
+            .width(None)
+            .rows(3)
+            .autofocus()
+            .on_edit(|st: &mut DesktopState| &mut st.memory_ui.edit_buf)
+            .on_key_preview(|st: &mut DesktopState, ev: &KeyEvent, _tx: &mut Tx| {
+                if ev.key == Key::Escape && !st.memory_ui.edit_saving {
+                    st.memory_ui.cancel_edit();
+                    return true;
+                }
+                false
+            })
+            .on_submit(move |st: &mut DesktopState, _tx: &mut Tx| {
+                submit_edit_memory(st, cid, lid_submit.clone(), pending_all);
+            })
+            .build(k);
+
+        let cancel_btn = compact_icon_btn_disabled(
+            format!("mem-edit-cancel-{}", lesson.id),
+            &icons::CLOSE,
+            12.0,
+            "Cancel",
+            is_saving,
+            k,
+            t,
+            |st| {
+                st.memory_ui.cancel_edit();
+            },
+        );
+        let save_btn = primary_sheet_btn(
+            format!("mem-edit-save-{}", lesson.id),
+            &icons::CHECK,
+            12.5,
+            if is_saving { "Saving…" } else { "Save" },
+            is_saving || trimmed_empty,
+            k,
+            t,
+            move |st| {
+                submit_edit_memory(st, cid, lid_save.clone(), pending_all);
+            },
+        );
+
+        let mut edit_foot = row()
+            .key(format!("mem-edit-foot-{}", lesson.id))
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .flex_wrap()
+            .items_center();
+
+        if let Some(max_chars) = max_text {
+            let over = char_count > max_chars as usize;
+            edit_foot = edit_foot.child(
+                text(format!("{char_count} / {max_chars}"))
+                    .font(k.ty.small)
+                    .color(if over { t.err } else { t.muted }),
+            );
+        }
+
+        edit_foot = edit_foot
+            .child(el().grow(1.0))
+            .child(cancel_btn)
+            .child(save_btn);
+
+        let mut edit_box = col()
+            .key(format!("mem-edit-box-{}", lesson.id))
+            .w_full()
+            .min_w(0.0)
+            .padding(10.0)
+            .gap(8.0)
+            .radius(8.0)
+            .fill(t.well)
+            .border(1.0, t.hair)
+            .child(
+                el().key(format!("mem-edit-slot-{}", lesson.id))
+                    .w_full()
+                    .min_w(0.0)
+                    .child(area),
+            );
+
+        if let Some(err) = s.memory_ui.edit_error.as_deref() {
+            edit_box = edit_box.child(
+                text(err)
+                    .key(format!("mem-edit-err-{}", lesson.id))
+                    .font(k.ty.small)
+                    .color(t.err)
+                    .flow(),
+            );
+        }
+
+        edit_box = edit_box.child(edit_foot);
+        card = card.child(edit_box);
+    } else {
+        card = card.child(
             col()
+                .key(format!("mem-card-body-{}", lesson.id))
                 .w_full()
                 .min_w(0.0)
-                .child(text(&lesson.text).font(k.ty.ui).color(t.body).wrap()),
+                .child(text(&lesson.text).font(k.ty.ui).color(t.body).flow()),
         );
+    }
 
     if lesson.pending || lesson.proposal.is_some() {
         let proposal = lesson.proposal.as_ref();
@@ -289,43 +1332,8 @@ fn render_memory_lesson_card(
             "Pending approval before Pi applies this lesson".to_string()
         };
 
-        let lid_approve = lesson.id.clone();
-        let lid_discard = lesson.id.clone();
-        let approve_btn = primary_icon_button(
-            &format!("mem-approve-{idx}-{}", lesson.id),
-            &icons::CHECK,
-            12.5,
-            "Approve",
-            k,
-            t,
-            move |st| {
-                st.dispatch(AppAction::ApproveMemory {
-                    id: cid,
-                    lesson_id: lid_approve.clone(),
-                    text: prop_text.clone(),
-                    forget: prop_forget,
-                    pending_all,
-                });
-            },
-        );
-        let discard_btn = secondary_icon_button(
-            &format!("mem-discard-{idx}-{}", lesson.id),
-            &icons::CLOSE,
-            12.5,
-            "Discard",
-            k,
-            t,
-            move |st| {
-                st.dispatch(AppAction::DiscardMemory {
-                    id: cid,
-                    lesson_id: lid_discard.clone(),
-                    pending_all,
-                });
-            },
-        );
-
-        let proposal_banner = col()
-            .key(format!("mem-prop-{idx}-{}", lesson.id))
+        let mut proposal_banner = col()
+            .key(format!("mem-prop-{}", lesson.id))
             .w_full()
             .min_w(0.0)
             .padding(9.0)
@@ -337,18 +1345,726 @@ fn render_memory_lesson_card(
                 col()
                     .w_full()
                     .min_w(0.0)
-                    .child(text(banner_msg).font(k.ty.small).color(t.text).wrap()),
-            )
-            .child(
+                    .child(text(banner_msg).font(k.ty.small).color(t.text).flow()),
+            );
+
+        if owner {
+            let approve_text = if lesson.pending {
+                Some(lesson.text.clone())
+            } else if prop_forget == Some(true) {
+                None
+            } else {
+                prop_text.clone()
+            };
+            let approve_forget = if lesson.pending { None } else { prop_forget };
+
+            let lid_approve = lesson.id.clone();
+            let lid_discard = lesson.id.clone();
+            let approve_btn = primary_icon_btn(
+                format!("mem-approve-{}", lesson.id),
+                &icons::CHECK,
+                12.5,
+                "Approve",
+                k,
+                t,
+                move |st| {
+                    st.dispatch(AppAction::ApproveMemory {
+                        id: cid,
+                        lesson_id: lid_approve.clone(),
+                        text: approve_text.clone(),
+                        forget: approve_forget,
+                        pending_all,
+                    });
+                },
+            );
+            let discard_btn = secondary_icon_btn(
+                format!("mem-discard-{}", lesson.id),
+                &icons::CLOSE,
+                12.5,
+                "Discard",
+                k,
+                t,
+                move |st| {
+                    st.dispatch(AppAction::DiscardMemory {
+                        id: cid,
+                        lesson_id: lid_discard.clone(),
+                        pending_all,
+                    });
+                },
+            );
+
+            proposal_banner = proposal_banner.child(
                 row()
+                    .w_full()
+                    .min_w(0.0)
                     .gap(8.0)
+                    .flex_wrap()
                     .items_center()
                     .child(approve_btn)
                     .child(discard_btn),
             );
+        } else {
+            proposal_banner = proposal_banner.child(
+                text("Waiting for owner approval.")
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .flow(),
+            );
+        }
+
         card = card.child(proposal_banner);
     }
 
     card
 }
 
+#[cfg(test)]
+mod b227a_tests {
+    use pp_protocol::types::{
+        MemoryLesson, MemoryLimits, MemoryProject, MemoryProposal, MemoryView, PipStatus,
+    };
+    use pp_state::{ActiveModal, AppAction};
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+    use tokio::sync::mpsc;
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+    use crate::worker::{BackendCommand, BackendEvent};
+
+    const VIEW: (f32, f32) = (1280.0, 800.0);
+    const NARROW_VIEW: (f32, f32) = (720.0, 600.0);
+
+    fn run(st: DesktopState, view: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, view, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn settle(rt: &mut Runtime<DesktopState>, from: f64) {
+        for step in 1..=4 {
+            rt.frame(from + step as f64 * 0.25);
+        }
+    }
+
+    fn click_key(rt: &mut Runtime<DesktopState>, key: &str, clock: f64) {
+        let r = rect_of(rt, key);
+        assert!(
+            r[2] > 0.0 && r[3] > 0.0,
+            "`{key}` must have non-zero rect: {r:?}"
+        );
+        rt.click(key);
+        settle(rt, clock);
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .into_iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn all_texts(rt: &Runtime<DesktopState>) -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text)
+            .collect()
+    }
+
+    fn find_el(rt: &Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("expected element with key `{key}`"))
+    }
+
+    fn drain_cmds(rx: &mut mpsc::UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
+        let mut out = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            out.push(cmd);
+        }
+        out
+    }
+
+    fn sample_lesson(id: &str, scope: &str, text: &str, pending: bool) -> MemoryLesson {
+        MemoryLesson {
+            id: id.to_string(),
+            text: text.to_string(),
+            scope: scope.to_string(),
+            project_name: (scope == "project").then(|| "pi-pocket".to_string()),
+            by_pi: false,
+            by_name: Some("Tanner".to_string()),
+            pending,
+            proposal: None,
+        }
+    }
+
+    fn memory_state(
+        role: &str,
+        view: MemoryView,
+    ) -> (DesktopState, mpsc::UnboundedReceiver<BackendCommand>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.user.role = role.to_string();
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.memory = Some(view);
+        st.app.active_modal = Some(ActiveModal::Memory);
+        (st, rx)
+    }
+
+    #[test]
+    fn b227a_p173_inline_edit_save_cancel_and_escape() {
+        let view = MemoryView {
+            pending_all: None,
+            project: Some(MemoryProject {
+                name: "pi-pocket".into(),
+            }),
+            owner: true,
+            can_write: true,
+            lessons: vec![sample_lesson("l1", "project", "Run cargo test", false)],
+            limits: Some(MemoryLimits {
+                project: Some(40),
+                everywhere: Some(30),
+                session: Some(20),
+                text: Some(300),
+            }),
+        };
+        let (st, mut rx) = memory_state("owner", view);
+        let mut rt = run(st, VIEW);
+        let _ = drain_cmds(&mut rx);
+
+        // Open inline editor via Edit button
+        click_key(&mut rt, "mem-edit-l1", 2.0);
+        assert!(has_key(&rt, "mem-edit-box-l1"), "inline edit box must open");
+        assert!(has_key(&rt, "mem-edit-save-l1"), "Save button must show");
+        assert!(has_key(&rt, "mem-edit-cancel-l1"), "Cancel button must show");
+        assert_eq!(rt.state.memory_ui.edit_buf.text, "Run cargo test");
+
+        // Cancel closes without sending EditMemory
+        click_key(&mut rt, "mem-edit-cancel-l1", 3.5);
+        assert!(!has_key(&rt, "mem-edit-box-l1"));
+        assert!(drain_cmds(&mut rx).is_empty());
+
+        // Re-open, press Escape -> closes inline editor without closing the modal
+        click_key(&mut rt, "mem-edit-l1", 5.0);
+        assert!(has_key(&rt, "mem-edit-box-l1"));
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::NONE,
+        });
+        settle(&mut rt, 6.0);
+        assert!(
+            !has_key(&rt, "mem-edit-box-l1"),
+            "Escape must close inline edit box"
+        );
+        assert_eq!(
+            rt.state.app.active_modal,
+            Some(ActiveModal::Memory),
+            "Escape in inline editor must keep Memory modal open"
+        );
+
+        // Re-open, edit text, click Save -> dispatches BackendCommand::EditMemory
+        click_key(&mut rt, "mem-edit-l1", 7.5);
+        rt.update(|s, _| {
+            s.memory_ui.edit_buf.clear();
+            s.memory_ui.edit_buf.insert("Run cargo nextest");
+        });
+        settle(&mut rt, 8.5);
+        click_key(&mut rt, "mem-edit-save-l1", 10.0);
+
+        let cmds = drain_cmds(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::EditMemory {
+                    conv_id: 101,
+                    lesson_id,
+                    text,
+                    pending_all: false,
+                } if lesson_id == "l1" && text == "Run cargo nextest"
+            )),
+            "Save must dispatch BackendCommand::EditMemory, got: {cmds:?}"
+        );
+
+        // Failure event surfaces inline error and keeps editor open
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::MemoryEditFailed {
+                conv_id: 101,
+                lesson_id: "l1".into(),
+                error: "Lesson changed since you looked.".into(),
+            });
+        });
+        settle(&mut rt, 11.5);
+        assert!(has_key(&rt, "mem-edit-box-l1"));
+        assert!(has_key(&rt, "mem-edit-err-l1"));
+        assert!(!rt.state.memory_ui.edit_saving);
+
+        // Success event closes editor and updates lesson text in place
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::MemoryEdited {
+                conv_id: 101,
+                lesson: sample_lesson("l1", "project", "Run cargo nextest", false),
+            });
+        });
+        settle(&mut rt, 13.0);
+        assert!(!has_key(&rt, "mem-edit-box-l1"));
+        assert!(
+            all_texts(&rt).iter().any(|t| t == "Run cargo nextest"),
+            "updated lesson text must render"
+        );
+    }
+
+    #[test]
+    fn b227a_p174_remove_requires_two_taps_and_cancel_disarms() {
+        let view = MemoryView {
+            owner: true,
+            can_write: true,
+            lessons: vec![sample_lesson("l1", "project", "Keep tests fast", false)],
+            ..MemoryView::default()
+        };
+        let (st, mut rx) = memory_state("owner", view);
+        let mut rt = run(st, VIEW);
+        let _ = drain_cmds(&mut rx);
+
+        // First tap on Remove must NOT remove: it shows "Remove?" and Cancel.
+        click_key(&mut rt, "mem-rm-l1", 2.0);
+        let cmds_after_first = drain_cmds(&mut rx);
+        assert!(
+            cmds_after_first.is_empty(),
+            "first tap on Remove must not dispatch RemoveMemory, got: {cmds_after_first:?}"
+        );
+        assert!(
+            all_texts(&rt).iter().any(|t| t == "Remove?"),
+            "first tap must show 'Remove?'"
+        );
+        assert!(
+            has_key(&rt, "mem-rm-cancel-l1"),
+            "first tap must show Cancel button"
+        );
+
+        // Cancel disarms without removing
+        click_key(&mut rt, "mem-rm-cancel-l1", 3.5);
+        assert!(drain_cmds(&mut rx).is_empty());
+        assert!(!has_key(&rt, "mem-rm-cancel-l1"));
+        assert!(!all_texts(&rt).iter().any(|t| t == "Remove?"));
+
+        // Tap once to arm, tap second time to remove
+        click_key(&mut rt, "mem-rm-l1", 5.0);
+        assert!(drain_cmds(&mut rx).is_empty());
+        assert!(all_texts(&rt).iter().any(|t| t == "Remove?"));
+
+        click_key(&mut rt, "mem-rm-l1", 6.5);
+        let cmds_after_second = drain_cmds(&mut rx);
+        assert!(
+            cmds_after_second.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::RemoveMemory {
+                    id: 101,
+                    lesson_id,
+                }) if lesson_id == "l1"
+            )),
+            "second tap on Remove? must dispatch RemoveMemory, got: {cmds_after_second:?}"
+        );
+        assert!(rt.state.memory_ui.confirm_remove.is_none());
+    }
+
+    #[test]
+    fn b227a_p175_owner_sees_pending_all_switch_and_viewer_does_not() {
+        // Viewer does NOT see Pending (all sessions) switch, Add form, Edit, or Remove
+        let viewer_view = MemoryView {
+            owner: false,
+            can_write: false,
+            lessons: vec![sample_lesson("l1", "project", "Visible lesson", false)],
+            ..MemoryView::default()
+        };
+        let (st_viewer, _rx_v) = memory_state("viewer", viewer_view);
+        let rt_viewer = run(st_viewer, VIEW);
+        assert!(
+            !has_key(&rt_viewer, "mem-pending-all-toggle"),
+            "viewer must not see Pending (all sessions) switch"
+        );
+        assert!(!has_key(&rt_viewer, "mem-add-form"));
+        assert!(!has_key(&rt_viewer, "mem-edit-l1"));
+        assert!(!has_key(&rt_viewer, "mem-rm-l1"));
+
+        // Member also does NOT see Pending (all sessions) switch
+        let member_view = MemoryView {
+            owner: false,
+            can_write: true,
+            lessons: vec![sample_lesson("l1", "project", "Visible lesson", false)],
+            ..MemoryView::default()
+        };
+        let (st_member, _rx_m) = memory_state("member", member_view);
+        let rt_member = run(st_member, VIEW);
+        assert!(
+            !has_key(&rt_member, "mem-pending-all-toggle"),
+            "non-owner member must not see Pending (all sessions) switch"
+        );
+
+        // Owner sees Pending (all sessions) switch; toggling loads with pending_all: true on PiP
+        let owner_view = MemoryView {
+            owner: true,
+            can_write: true,
+            lessons: vec![sample_lesson("l1", "project", "Normal lesson", false)],
+            ..MemoryView::default()
+        };
+        let (mut st_owner, mut rx_o) = memory_state("owner", owner_view);
+        st_owner.app.pip_status = Some(PipStatus {
+            id: 999,
+            busy: false,
+            ended_at: None,
+        });
+        let mut rt_owner = run(st_owner, VIEW);
+        let _ = drain_cmds(&mut rx_o);
+
+        assert!(
+            has_key(&rt_owner, "mem-pending-all-toggle"),
+            "owner must see Pending (all sessions) switch"
+        );
+
+        click_key(&mut rt_owner, "mem-pending-all-toggle", 2.0);
+        let cmds = drain_cmds(&mut rx_o);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::LoadMemory {
+                    id: 999,
+                    pending_all: true,
+                })
+            )),
+            "toggling Pending (all sessions) must dispatch LoadMemory with pending_all: true on PiP id, got: {cmds:?}"
+        );
+
+        // Feed pending-all view into PiP room 999
+        rt_owner.update(|s, _| {
+            s.app.rooms.entry(999).or_default().memory = Some(MemoryView {
+                pending_all: Some(true),
+                project: None,
+                owner: true,
+                can_write: false,
+                lessons: vec![sample_lesson("p1", "project", "Cross-project pending", true)],
+                limits: None,
+            });
+        });
+        settle(&mut rt_owner, 3.5);
+
+        assert!(has_key(&rt_owner, "mem-pending-all-heading"));
+        assert!(has_key(&rt_owner, "mem-approve-p1"));
+        assert!(has_key(&rt_owner, "mem-discard-p1"));
+        assert!(!has_key(&rt_owner, "mem-add-form"));
+        assert!(!has_key(&rt_owner, "mem-edit-p1"));
+
+        click_key(&mut rt_owner, "mem-approve-p1", 5.0);
+        let approve_cmds = drain_cmds(&mut rx_o);
+        assert!(
+            approve_cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::ApproveMemory {
+                    id: 999,
+                    lesson_id,
+                    text: Some(txt),
+                    forget: None,
+                    pending_all: true,
+                }) if lesson_id == "p1" && txt == "Cross-project pending"
+            )),
+            "Approve in Pending (all) must target PiP with pending_all: true and lesson text, got: {approve_cmds:?}"
+        );
+    }
+
+    #[test]
+    fn b227a_x11_scope_filter_per_scope_counts_limits_and_full_guard() {
+        let view = MemoryView {
+            pending_all: None,
+            project: Some(MemoryProject {
+                name: "pi-pocket".into(),
+            }),
+            owner: true,
+            can_write: true,
+            lessons: vec![
+                sample_lesson("p1", "project", "Project lesson 1", false),
+                sample_lesson("p2", "project", "Project lesson 2", false),
+                sample_lesson("p3", "project", "Pending project lesson", true),
+                sample_lesson("e1", "everywhere", "Everywhere lesson", false),
+                sample_lesson("s1", "session", "Session lesson", false),
+            ],
+            limits: Some(MemoryLimits {
+                project: Some(2),
+                everywhere: Some(30),
+                session: Some(20),
+                text: Some(300),
+            }),
+        };
+        let (st, _rx) = memory_state("owner", view);
+        let mut rt = run(st, VIEW);
+
+        // Initial "All" filter shows all 5 cards and per-scope counts/limits
+        for key in [
+            "mem-card-p1",
+            "mem-card-p2",
+            "mem-card-p3",
+            "mem-card-e1",
+            "mem-card-s1",
+        ] {
+            assert!(has_key(&rt, key), "All view must render {key}");
+        }
+        let texts = all_texts(&rt);
+        assert!(texts.iter().any(|t| t == "2/2"), "project count/limit 2/2");
+        assert!(texts.iter().any(|t| t == "1/30"), "everywhere count/limit 1/30");
+        assert!(texts.iter().any(|t| t == "1/20"), "session count/limit 1/20");
+
+        // Filter to This project -> only project cards show, and Full guard warns (2 of 2)
+        click_key(&mut rt, "mem-filter-project", 2.0);
+        assert!(has_key(&rt, "mem-card-p1"));
+        assert!(has_key(&rt, "mem-card-p2"));
+        assert!(has_key(&rt, "mem-card-p3"));
+        assert!(!has_key(&rt, "mem-card-e1"));
+        assert!(!has_key(&rt, "mem-card-s1"));
+        let proj_texts = all_texts(&rt);
+        assert!(
+            proj_texts
+                .iter()
+                .any(|t| t.contains("This project: pi-pocket") && t.contains("2 of 2")),
+            "project heading must show project name and limit, got: {proj_texts:?}"
+        );
+        assert!(
+            proj_texts.iter().any(|t| t.contains("Full: 2 of 2")),
+            "full project scope must show Full warning, got: {proj_texts:?}"
+        );
+
+        // Filter to Everywhere -> only e1 shows
+        click_key(&mut rt, "mem-filter-everywhere", 3.5);
+        assert!(has_key(&rt, "mem-card-e1"));
+        assert!(!has_key(&rt, "mem-card-p1"));
+        assert!(!has_key(&rt, "mem-card-s1"));
+        assert!(
+            all_texts(&rt).iter().any(|t| t == "Everywhere · 1 of 30"),
+            "everywhere heading must show 1 of 30"
+        );
+
+        // Filter to This session -> only s1 shows
+        click_key(&mut rt, "mem-filter-session", 5.0);
+        assert!(has_key(&rt, "mem-card-s1"));
+        assert!(!has_key(&rt, "mem-card-p1"));
+        assert!(!has_key(&rt, "mem-card-e1"));
+        assert!(
+            all_texts(&rt).iter().any(|t| t == "This session · 1 of 20"),
+            "session heading must show 1 of 20"
+        );
+
+        // Back to All -> all 5 cards show
+        click_key(&mut rt, "mem-filter-all", 6.5);
+        assert!(has_key(&rt, "mem-card-p1"));
+        assert!(has_key(&rt, "mem-card-e1"));
+        assert!(has_key(&rt, "mem-card-s1"));
+    }
+
+    #[test]
+    fn b227a_a11y_and_no_horizontal_overflow_narrow_and_long_text() {
+        let long_word = "supercalifragilisticexpialidocious_unbroken_token_for_wrapping_check_0123456789";
+        let view = MemoryView {
+            pending_all: None,
+            project: Some(MemoryProject {
+                name: format!("very-long-project-{long_word}"),
+            }),
+            owner: true,
+            can_write: true,
+            lessons: vec![
+                MemoryLesson {
+                    id: "l1".into(),
+                    text: format!("Lesson text with {long_word} and another {long_word}"),
+                    scope: "project".into(),
+                    project_name: Some(format!("proj-{long_word}")),
+                    by_pi: false,
+                    by_name: Some(format!("Author {long_word}")),
+                    pending: false,
+                    proposal: Some(MemoryProposal {
+                        text: Some(format!("Proposed replacement {long_word}")),
+                        forget: None,
+                        by_pi: true,
+                        by_name: None,
+                    }),
+                },
+                sample_lesson("l2", "everywhere", "Second lesson for edit state", false),
+            ],
+            limits: Some(MemoryLimits {
+                project: Some(40),
+                everywhere: Some(30),
+                session: Some(20),
+                text: Some(300),
+            }),
+        };
+
+        let (mut st, _rx) = memory_state("owner", view);
+        st.memory_ui.start_edit(101, "l2", "Second lesson for edit state");
+        st.memory_ui.arm_remove(101, "l1");
+        let mut rt = run(st, NARROW_VIEW);
+        assert_no_horizontal_overflow(&rt, "memory-modal-card", "memory sheet narrow");
+
+        // Verify a11y roles, accessible names, and focusability on every control
+        for key in [
+            "mem-refresh-btn",
+            "mem-filter-all",
+            "mem-filter-project",
+            "mem-filter-everywhere",
+            "mem-filter-session",
+            "mem-pending-all-toggle",
+            "mem-scope-project",
+            "mem-scope-everywhere",
+            "mem-scope-session",
+            "mem-edit-l1",
+            "mem-rm-l1",
+            "mem-rm-cancel-l1",
+            "mem-approve-l1",
+            "mem-discard-l1",
+            "mem-edit-cancel-l2",
+            "mem-edit-save-l2",
+        ] {
+            let el = find_el(&rt, key);
+            assert_eq!(el.role, "button", "`{key}` must have button role");
+            let name = el
+                .accessible_name
+                .clone()
+                .or(el.label.clone())
+                .unwrap_or_default();
+            assert!(
+                !name.trim().is_empty(),
+                "`{key}` must have non-empty accessible name"
+            );
+            assert!(el.focusable, "`{key}` must be keyboard focusable");
+        }
+
+        // Also check with inline error displayed
+        rt.update(|s, _| {
+            s.memory_ui.edit_error = Some(format!("Error: {long_word}"));
+        });
+        settle(&mut rt, 3.0);
+        assert_no_horizontal_overflow(&rt, "memory-modal-card", "memory sheet with edit error");
+    }
+
+    #[test]
+    fn b227a_keyboard_tab_focus_ring_return_and_space() {
+        use crate::theme_kit::build_kit_cached_for_state;
+        use rune::{Color, PaintCommand};
+
+        fn color_close(a: Color, b: Color) -> bool {
+            (a.r - b.r).abs() < 1e-3
+                && (a.g - b.g).abs() < 1e-3
+                && (a.b - b.b).abs() < 1e-3
+                && (a.a - b.a).abs() < 1e-3
+        }
+
+        fn key_press(rt: &mut Runtime<DesktopState>, key: Key, clock: &mut f64) {
+            rt.key(KeyEvent {
+                key,
+                mods: Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+        }
+
+        fn has_kit_focus_ring(
+            rt: &mut Runtime<DesktopState>,
+            clock: f64,
+            ring_color: Color,
+        ) -> bool {
+            let snap = rt.frame_snapshot(clock);
+            snap.snapshot.commands.iter().any(|cmd| {
+                matches!(
+                    cmd,
+                    PaintCommand::Outline {
+                        width,
+                        offset,
+                        color,
+                        ..
+                    } if (*width - 2.0).abs() < 0.05
+                        && (*offset - 2.0).abs() < 0.05
+                        && color_close(*color, ring_color)
+                )
+            })
+        }
+
+        let view = MemoryView {
+            owner: true,
+            can_write: true,
+            lessons: vec![
+                sample_lesson("l1", "project", "Project rule", false),
+                sample_lesson("l2", "everywhere", "Everywhere rule", false),
+            ],
+            limits: Some(MemoryLimits {
+                project: Some(40),
+                everywhere: Some(30),
+                session: Some(20),
+                text: Some(300),
+            }),
+            ..MemoryView::default()
+        };
+        let (st, mut rx) = memory_state("owner", view);
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run(st, VIEW);
+        let _ = drain_cmds(&mut rx);
+
+        let mut clock = 2.0;
+
+        // 1) Tab to `mem-filter-everywhere`, verify kit focus ring, press Space -> filters to Everywhere
+        let mut reached = false;
+        for _ in 0..40 {
+            key_press(&mut rt, Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some("mem-filter-everywhere") {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab must reach mem-filter-everywhere");
+        assert!(
+            has_kit_focus_ring(&mut rt, clock, ring_color),
+            "Tab-focused mem-filter-everywhere must paint kit focus ring"
+        );
+        key_press(&mut rt, Key::Text(" ".into()), &mut clock);
+        settle(&mut rt, clock);
+        clock += 1.2;
+        assert_eq!(rt.state.memory_ui.filter, super::MemoryScopeFilter::Everywhere);
+        assert!(has_key(&rt, "mem-card-l2"));
+        assert!(!has_key(&rt, "mem-card-l1"));
+
+        // 2) Tab to `mem-rm-l2`, verify kit focus ring, press Return -> arms Remove? (does not remove yet)
+        reached = false;
+        for _ in 0..40 {
+            key_press(&mut rt, Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some("mem-rm-l2") {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab must reach mem-rm-l2");
+        assert!(
+            has_kit_focus_ring(&mut rt, clock, ring_color),
+            "Tab-focused mem-rm-l2 must paint kit focus ring"
+        );
+        key_press(&mut rt, Key::Enter, &mut clock);
+        settle(&mut rt, clock);
+        clock += 1.2;
+        assert!(
+            drain_cmds(&mut rx).is_empty(),
+            "first Return on Remove must only arm Remove?"
+        );
+        assert!(rt.state.memory_ui.is_remove_armed(101, "l2"));
+
+        // 3) Second Return on `mem-rm-l2` (now "Remove?") dispatches RemoveMemory
+        key_press(&mut rt, Key::Enter, &mut clock);
+        settle(&mut rt, clock);
+        let cmds = drain_cmds(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::RemoveMemory {
+                    id: 101,
+                    lesson_id,
+                }) if lesson_id == "l2"
+            )),
+            "second Return on Remove? must dispatch RemoveMemory, got: {cmds:?}"
+        );
+    }
+}

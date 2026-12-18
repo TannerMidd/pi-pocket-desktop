@@ -18,6 +18,7 @@ mod cmd_extensions;
 mod cmd_goal;
 mod cmd_hooks;
 mod cmd_limits;
+mod cmd_memory;
 mod cmd_panels;
 mod cmd_providers;
 mod cmd_queue;
