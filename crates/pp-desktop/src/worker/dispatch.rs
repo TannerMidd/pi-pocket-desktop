@@ -108,6 +108,9 @@ async fn handle_command(
         cmd @ BackendCommand::StopShell { .. } => {
             cmd_shell::handle(client, emit_srv, cmd).await?;
         }
+        cmd @ (BackendCommand::LoadTrust { .. } | BackendCommand::SetTrust { .. }) => {
+            super::cmd_trust::handle(client, emit, cmd).await?;
+        }
         // ── lane: composer.send ───────────────────────────────────────────
         //    composer.send: add new items at the end of this lane.
         // ── end of composer.send lane header ──

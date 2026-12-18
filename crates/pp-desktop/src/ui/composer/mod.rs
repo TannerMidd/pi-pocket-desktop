@@ -3,6 +3,7 @@ mod autocomplete;
 mod bars;
 mod mode;
 mod toolbar;
+mod trust_bar;
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -32,6 +33,7 @@ use self::bars::{
     render_plan_bar, render_queued_inbox_strip_for_state, render_quote_strip,
 };
 use self::toolbar::render_composer_toolbar;
+use self::trust_bar::render_trust_bar;
 
 thread_local! {
     /// Scopes [`dismiss_icon_button`] to a disabled state while rendering quote and attachment
@@ -88,6 +90,10 @@ pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             k,
             &t,
         ));
+    }
+
+    if let Some(trust_bar) = render_trust_bar(s, room, k, &t) {
+        column = column.child(trust_bar);
     }
 
     if !room.held.is_empty() {

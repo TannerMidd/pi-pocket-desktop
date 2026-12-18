@@ -387,17 +387,3 @@ pub(super) fn summary_stat_tile(
         .child(text(label).font(k.ty.small).color(t.muted).truncate())
         .child(text(value).font(k.ty.ui_medium).color(color).truncate())
 }
-
-pub(super) fn kv_line(label: &str, value: &str, k: &Kit, t: &PocketTokens) -> El {
-    row()
-        .w_full()
-        .gap(8.0)
-        .items_start()
-        .child(text(label).font(k.ty.small_medium).color(t.muted).w(68.0))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .child(text(value).font(k.ty.mono).color(t.body).wrap()),
-        )
-}

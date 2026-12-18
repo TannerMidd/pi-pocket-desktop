@@ -5,7 +5,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::mpsc;
 
 use pp_protocol::types::{
-    CleanupPlanResponse, ClientBlock, ClientEntry, ConversationId, ServerEvent, UploadedAttachment,
+    CleanupPlanResponse, ClientBlock, ClientEntry, ConversationId, NamedSkill, ProjectTrust,
+    ServerEvent, TrustChoice, UploadedAttachment,
 };
 use pp_state::{
     ActiveModal, AppAction, AppState, ConnectionStatus, LocalPrefs, PaletteDef, RoomState,
@@ -476,6 +477,14 @@ pub struct DesktopState {
     // ── lane: conversation ────────────────────────────────────────────
     //    conversation: add new items at the end of this lane.
     // ── end of conversation lane header ──
+    /// Project folders whose trust bar was dismissed with "Not now" for this tab (P-050).
+    pub trust_deferred_folders: HashSet<String>,
+    /// Last `cwd` per conversation for which `LoadTrust` was requested so repeated views skip refetching (P-050).
+    pub trust_requested_for: HashMap<ConversationId, String>,
+    /// Inline load error for the Project Trust sheet, keyed by conversation id `(cwd, message)` (P-050).
+    pub trust_load_error: HashMap<ConversationId, (String, String)>,
+    /// Conversation currently saving a `SetTrust` decision (prevents duplicate submits, P-050).
+    pub trust_saving: Option<ConversationId>,
     // ── lane: composer.send ───────────────────────────────────────────
     //    composer.send: add new items at the end of this lane.
     // ── end of composer.send lane header ──
@@ -809,6 +818,10 @@ impl DesktopState {
             // ── lane: conversation ────────────────────────────────────────────
             //    conversation: add new items at the end of this lane.
             // ── end of conversation lane header ──
+            trust_deferred_folders: HashSet::new(),
+            trust_requested_for: HashMap::new(),
+            trust_load_error: HashMap::new(),
+            trust_saving: None,
             // ── lane: composer.send ───────────────────────────────────────────
             //    composer.send: add new items at the end of this lane.
             // ── end of composer.send lane header ──
@@ -1842,6 +1855,11 @@ impl DesktopState {
                 self.send_command(BackendCommand::StartAgyPolling { conv_id, run_id });
             }
         }
+        if matches!(self.overlay, Some(Overlay::Trust))
+            && let Some(cid) = self.app.active_session
+        {
+            self.maybe_load_trust(cid, true);
+        }
     }
 
     pub fn sync_extension_setting_edits(&mut self, slug: &str) {
@@ -1921,4 +1939,142 @@ impl DesktopState {
         self.sync_diff_state();
         self.load_current_draft();
     }
+
+    /// Requests `GET /api/c/:id/trust` when the owner is viewing a live session whose current
+    /// folder has not been loaded yet (or when `force` is true, as when opening `/trust`).
+    pub fn maybe_load_trust(&mut self, conv_id: ConversationId, force: bool) {
+        if self.cmd_tx.is_none() || self.app.demo_mode {
+            return;
+        }
+        let Some(room) = self.app.rooms.get(&conv_id) else {
+            return;
+        };
+        if !trust_available(self, room) {
+            return;
+        }
+        let cwd = effective_room_cwd(room);
+        if cwd.is_empty() {
+            return;
+        }
+        let already_known = !force
+            && (self
+                .trust_requested_for
+                .get(&conv_id)
+                .is_some_and(|prev| prev == cwd)
+                || room
+                    .project_trust
+                    .as_ref()
+                    .is_some_and(|(for_cwd, _)| for_cwd == cwd));
+        if already_known {
+            return;
+        }
+        self.trust_requested_for.insert(conv_id, cwd.to_string());
+        self.trust_load_error.remove(&conv_id);
+        self.send_command(BackendCommand::LoadTrust { id: conv_id });
+    }
+
+    /// Submits an owner trust choice (`POST /api/c/:id/trust`) unless a save is already in flight.
+    pub fn set_project_trust(&mut self, conv_id: ConversationId, choice: TrustChoice) {
+        if self.trust_saving == Some(conv_id) {
+            return;
+        }
+        self.trust_saving = Some(conv_id);
+        self.send_command(BackendCommand::SetTrust {
+            id: conv_id,
+            choice,
+        });
+    }
+
+    /// Hides the trust bar for `folder` in this window/tab until restart ("Not now", P-050).
+    pub fn defer_project_trust(&mut self, folder: String) {
+        self.trust_deferred_folders.insert(folder);
+    }
+}
+
+/// Active working directory of `room` (`agent.cwd` when present, else `header.cwd`).
+pub(crate) fn effective_room_cwd(room: &RoomState) -> &str {
+    if !room.agent.cwd.is_empty() {
+        room.agent.cwd.as_str()
+    } else {
+        room.header.cwd.as_str()
+    }
+}
+
+/// Whether `conv_id`'s worktree has been released (checked on both room header and session list).
+pub(crate) fn is_worktree_released(s: &DesktopState, conv_id: ConversationId) -> bool {
+    s.app
+        .rooms
+        .get(&conv_id)
+        .is_some_and(|r| r.header.worktree_released.is_some())
+        || s.app
+            .session_by_id(conv_id)
+            .is_some_and(|sess| sess.worktree_released.is_some())
+}
+
+/// Only the owner decides project trust, and not after a worktree has been released (`web/trust.js:17`).
+pub(crate) fn trust_available(s: &DesktopState, room: &RoomState) -> bool {
+    s.app.user.role.eq_ignore_ascii_case("owner") && !is_worktree_released(s, room.header.id)
+}
+
+/// Loaded [`ProjectTrust`] for `room`, only when it matches `room`'s current folder (`web/trust.js:37`).
+pub(crate) fn current_trust(room: &RoomState) -> Option<&ProjectTrust> {
+    let cwd = effective_room_cwd(room);
+    if cwd.is_empty() {
+        return None;
+    }
+    room.project_trust
+        .as_ref()
+        .and_then(|(for_cwd, info)| (for_cwd == cwd).then_some(info))
+}
+
+/// Formats skill names as `"deploy, review, and 3 more"` (`web/trust.js:78`).
+pub(crate) fn format_skill_names(skills: &[NamedSkill], most: usize) -> String {
+    if skills.len() <= most {
+        return skills
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+    }
+    let head = skills[..most]
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{head}, and {} more", skills.len() - most)
+}
+
+/// Formats the confirmation toast after `POST /api/c/:id/trust` (`web/trust.js:109-129`).
+pub(crate) fn format_trust_notice(
+    choice: TrustChoice,
+    info: &ProjectTrust,
+    home: Option<&str>,
+) -> String {
+    if !info.trusted {
+        return "Not trusted: project model defaults and its own skills stay off. /trust changes that."
+            .to_string();
+    }
+    let where_str = if choice == TrustChoice::TrustParent {
+        let parent = info.parent.as_deref().unwrap_or(&info.folder);
+        format!(
+            "{} and the folders in it",
+            pp_state::paths::short_path(parent, home)
+        )
+    } else {
+        "this project".to_string()
+    };
+    let skills = if !info.skills.is_empty() {
+        format!(
+            " Pi has its skills from now on: {}.",
+            format_skill_names(&info.skills, 3)
+        )
+    } else {
+        String::new()
+    };
+    let defaults = if info.settings {
+        " Project model defaults apply only to later new sessions; this session will not change."
+    } else {
+        ""
+    };
+    format!("Trusted {where_str}.{skills}{defaults}")
 }

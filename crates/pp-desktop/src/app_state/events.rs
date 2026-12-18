@@ -77,6 +77,9 @@ impl DesktopState {
                     }
                     self.agy_runs_requested.clear();
                     self.ask_someone_requested.clear();
+                    self.trust_requested_for.clear();
+                    self.trust_load_error.clear();
+                    self.trust_saving = None;
                     if !self.access_switching
                         && let Some(mode) = self
                             .app
@@ -99,6 +102,7 @@ impl DesktopState {
                     }
                     if let Some(cid) = self.app.active_session {
                         self.maybe_load_room_extensions(cid, true);
+                        self.maybe_load_trust(cid, false);
                     }
                     if self.app.connection_id.is_some()
                         && self.app.connection_id != prev_connection_id
@@ -139,6 +143,7 @@ impl DesktopState {
                     if !self.app.demo_mode {
                         self.prefetch_visible_entry_images(cid);
                         self.maybe_load_room_extensions(cid, false);
+                        self.maybe_load_trust(cid, false);
                         if self.app.inspector == InspectorTab::Design {
                             self.maybe_reload_design_artifacts(cid);
                         }
@@ -290,6 +295,84 @@ impl DesktopState {
                 self.exported_markdown_preview = Some(markdown);
                 self.app
                     .push_notice("info", "Exported transcript as Markdown");
+            }
+            BackendEvent::TrustLoaded { conv_id, trust } => {
+                let current_cwd = self
+                    .app
+                    .rooms
+                    .get(&conv_id)
+                    .map(super::effective_room_cwd)
+                    .unwrap_or("")
+                    .to_string();
+                let stale = !current_cwd.is_empty()
+                    && self
+                        .trust_requested_for
+                        .get(&conv_id)
+                        .is_some_and(|req| req != &current_cwd);
+                if !stale {
+                    self.trust_load_error.remove(&conv_id);
+                    let room = self.app.rooms.entry(conv_id).or_default();
+                    let key_cwd = if current_cwd.is_empty() {
+                        trust.folder.clone()
+                    } else {
+                        current_cwd
+                    };
+                    room.project_trust = Some((key_cwd, trust));
+                }
+            }
+            BackendEvent::TrustLoadFailed { conv_id, error } => {
+                let cwd = self
+                    .app
+                    .rooms
+                    .get(&conv_id)
+                    .map(super::effective_room_cwd)
+                    .unwrap_or("")
+                    .to_string();
+                self.trust_load_error.insert(conv_id, (cwd, error));
+            }
+            BackendEvent::TrustUpdated {
+                conv_id,
+                choice,
+                trust,
+            } => {
+                if self.trust_saving == Some(conv_id) {
+                    self.trust_saving = None;
+                }
+                self.trust_load_error.remove(&conv_id);
+                self.trust_deferred_folders.remove(&trust.folder);
+
+                let current_cwd = self
+                    .app
+                    .rooms
+                    .get(&conv_id)
+                    .map(super::effective_room_cwd)
+                    .unwrap_or("")
+                    .to_string();
+                let key_cwd = if current_cwd.is_empty() {
+                    trust.folder.clone()
+                } else {
+                    current_cwd
+                };
+                let notice = super::format_trust_notice(
+                    choice,
+                    &trust,
+                    self.app.server_meta.home.as_deref(),
+                );
+                let room = self.app.rooms.entry(conv_id).or_default();
+                room.project_trust = Some((key_cwd, trust));
+                if !self.app.demo_mode {
+                    self.dispatch(AppAction::LoadPrompts(conv_id));
+                }
+                if self.overlay == Some(Overlay::Trust) && self.app.active_session == Some(conv_id)
+                {
+                    self.overlay = None;
+                }
+                self.app.push_notice("info", notice);
+            }
+            BackendEvent::TrustUpdateFailed { conv_id } => {
+                if self.trust_saving == Some(conv_id) {
+                    self.trust_saving = None;
+                }
             }
             // ── lane: composer.send ───────────────────────────────────────────
             //    composer.send: add new items at the end of this lane.
