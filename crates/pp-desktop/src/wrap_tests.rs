@@ -2219,7 +2219,7 @@ fn t22_sec05_connect_clears_token_on_origin_change_and_submits_empty() {
 
     let mut dispatched = Vec::new();
     while let Ok(cmd) = cmd_rx.try_recv() {
-        if let BackendCommand::App(AppAction::Connect { url, token }) = cmd {
+        if let BackendCommand::TryConnect { url, token } = cmd {
             dispatched.push((url, token));
         }
     }
@@ -2287,7 +2287,7 @@ fn t22_sec05_connect_keeps_token_for_same_origin_other_path() {
 
     let mut dispatched = Vec::new();
     while let Ok(cmd) = cmd_rx.try_recv() {
-        if let BackendCommand::App(AppAction::Connect { url, token }) = cmd {
+        if let BackendCommand::TryConnect { url, token } = cmd {
             dispatched.push((url, token));
         }
     }
@@ -2328,7 +2328,7 @@ fn t22_sec05_connect_click_submit_and_narrow_hint_layout() {
 
     let mut dispatched = Vec::new();
     while let Ok(cmd) = cmd_rx.try_recv() {
-        if let BackendCommand::App(AppAction::Connect { url, token }) = cmd {
+        if let BackendCommand::TryConnect { url, token } = cmd {
             dispatched.push((url, token));
         }
     }

@@ -134,14 +134,24 @@ fn submit_in_dialog(rt: &mut Runtime<DesktopState>, url: &str) {
     settle(rt, 3);
 }
 
-fn sent_connect(rx: &mut UnboundedReceiver<BackendCommand>, url: &str) -> bool {
+/// `true` when the window asked the worker to try `url` (SF-01, SH-01: every Connect of the
+/// dialog asks the address first).
+fn sent_try(rx: &mut UnboundedReceiver<BackendCommand>, url: &str) -> bool {
     let mut found = false;
     while let Ok(cmd) = rx.try_recv() {
-        if let BackendCommand::App(pp_state::AppAction::Connect { url: u, .. }) = cmd {
+        if let BackendCommand::TryConnect { url: u, .. } = cmd {
             found |= u == url;
         }
     }
     found
+}
+
+/// The worker's answer to a try of `url` that failed (`ConnectProbeFailed`).
+fn probe_failed(url: &str, reason: &str) -> BackendEvent {
+    BackendEvent::ConnectProbeFailed {
+        url: url.into(),
+        reason: reason.into(),
+    }
 }
 
 // ── SB-04 ────────────────────────────────────────────────────────────────────────────────────
@@ -151,24 +161,15 @@ fn connfix_sb04_unreachable_submit_keeps_dialog_open_with_readable_error() {
     let (st, mut rx) = on_server_a_offline();
     let mut rt = view_runtime(st, (1280.0, 800.0));
     submit_in_dialog(&mut rt, UNREACHABLE);
-    assert!(
-        sent_connect(&mut rx, UNREACHABLE),
-        "Connect goes to the worker"
-    );
+    assert!(sent_try(&mut rx, UNREACHABLE), "the try goes to the worker");
     assert_eq!(
         rt.state.app.active_modal,
         Some(ActiveModal::Connect),
         "SB-04: the dialog stays open while the first connection is under way"
     );
 
-    // The worker's event stream fails to connect.
-    deliver(
-        &mut rt,
-        server(ServerEvent::Reconnecting {
-            attempt: 1,
-            reason: RAW_CONNECT_ERROR.into(),
-        }),
-    );
+    // The worker's try of the address fails.
+    deliver(&mut rt, probe_failed(UNREACHABLE, RAW_CONNECT_ERROR));
     settle(&mut rt, 3);
 
     assert_eq!(
@@ -187,7 +188,7 @@ fn connfix_sb04_unreachable_submit_keeps_dialog_open_with_readable_error() {
         "the address stays"
     );
 
-    // More retries do not change it.
+    // A retry of the old server does not change it.
     deliver(
         &mut rt,
         server(ServerEvent::Reconnecting {
@@ -199,7 +200,12 @@ fn connfix_sb04_unreachable_submit_keeps_dialog_open_with_readable_error() {
     assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
     assert!(has_text(&rt, "Cannot reach 127.0.0.2:9"));
 
-    // The server comes up: the first connection succeeds and the dialog closes.
+    // The server comes up and the person tries again: the first connection succeeds and the
+    // dialog closes.
+    rt.click("connect-submit");
+    settle(&mut rt, 2);
+    assert!(sent_try(&mut rx, UNREACHABLE));
+    deliver(&mut rt, started(UNREACHABLE, ""));
     deliver(
         &mut rt,
         server(ServerEvent::Connected {
@@ -219,6 +225,8 @@ fn connfix_sb04_failure_opens_a_closed_dialog_again_once() {
     let (st, _rx) = on_server_a_offline();
     let mut rt = view_runtime(st, (1280.0, 800.0));
     submit_in_dialog(&mut rt, UNREACHABLE);
+    // The address answered the try: the worker starts its connection (SF-01, SH-01).
+    deliver(&mut rt, started(UNREACHABLE, ""));
     // The person closes the dialog while it connects.
     rt.update(|s, _tx| s.app.active_modal = None);
     settle(&mut rt, 1);
@@ -281,10 +289,10 @@ fn connfix_sb04_long_host_error_wraps_inside_the_dialog_at_900x700() {
     submit_in_dialog(&mut rt, &url);
     deliver(
         &mut rt,
-        server(ServerEvent::Reconnecting {
-            attempt: 1,
-            reason: format!("error sending request for url ({url}/api/events?tab=x&p=4)"),
-        }),
+        probe_failed(
+            &url,
+            &format!("error sending request for url ({url}/api/events?tab=x&p=4)"),
+        ),
     );
     settle(&mut rt, 4);
     assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
@@ -491,9 +499,7 @@ fn connfix_sb04_refused_key_keeps_the_dialog_with_the_t09_words() {
     submit_in_dialog(&mut rt, "http://127.0.0.1:4002");
     deliver(
         &mut rt,
-        server(ServerEvent::Disconnected {
-            reason: pp_protocol::sse::AUTH_REFUSED_REASON.into(),
-        }),
+        probe_failed("http://127.0.0.1:4002", pp_protocol::sse::AUTH_REFUSED_REASON),
     );
     settle(&mut rt, 3);
     assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
@@ -510,13 +516,7 @@ fn connfix_sb04_resubmit_after_error_starts_a_new_try() {
     let (st, mut rx) = on_server_a_offline();
     let mut rt = view_runtime(st, (1280.0, 800.0));
     submit_in_dialog(&mut rt, UNREACHABLE);
-    deliver(
-        &mut rt,
-        server(ServerEvent::Reconnecting {
-            attempt: 1,
-            reason: RAW_CONNECT_ERROR.into(),
-        }),
-    );
+    deliver(&mut rt, probe_failed(UNREACHABLE, RAW_CONNECT_ERROR));
     settle(&mut rt, 2);
     assert!(has_text(&rt, "Cannot reach 127.0.0.2:9"));
 
@@ -527,13 +527,14 @@ fn connfix_sb04_resubmit_after_error_starts_a_new_try() {
     });
     rt.click("connect-submit");
     settle(&mut rt, 2);
-    assert!(sent_connect(&mut rx, "http://127.0.0.1:4005"));
+    assert!(sent_try(&mut rx, "http://127.0.0.1:4005"));
     assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
     assert!(
         !has_text(&rt, "Cannot reach"),
         "the old error goes on a new submit"
     );
     assert!(has_text(&rt, "Connecting to"), "{:?}", texts(&rt));
+    deliver(&mut rt, started("http://127.0.0.1:4005", ""));
     deliver(
         &mut rt,
         server(ServerEvent::Connected {
@@ -920,41 +921,23 @@ fn connfix2_sf01_closing_the_dialog_ends_the_try_and_keeps_a() {
     assert!(rt.state.app.sessions.iter().any(|s| s.id == 7));
 }
 
-/// SF-01 (4): with no working connection (A dropped), the present behavior stays: the Connect
-/// goes at once, and the dialog keeps the error. A guard: it passes on the old code too.
+/// SF-01 (4): with no working connection (A dropped), a Connect asks the new address first too
+/// (SH-01, CONN-FIX-4). The error shows in the dialog; nothing connects to the address.
 #[test]
-fn connfix2_sf01_no_working_connection_keeps_the_present_behavior() {
+fn connfix2_sf01_no_working_connection_asks_the_address_first() {
     let (st, mut rx) = on_server_a_offline();
     let mut rt = view_runtime(st, (1280.0, 800.0));
     submit_in_dialog(&mut rt, UNREACHABLE);
     let cmds = drain(&mut rx);
-    assert_eq!(connects(&cmds), vec![UNREACHABLE.to_string()]);
-    assert!(tries(&cmds).is_empty());
-    assert!(!rt.state.app.connect_keeps_current);
+    assert!(connects(&cmds).is_empty(), "SH-01: no direct Connect: {cmds:?}");
+    assert_eq!(tries(&cmds).len(), 1);
+    assert!(rt.state.app.connect_keeps_current);
 
-    deliver(&mut rt, started(UNREACHABLE, ""));
-    deliver(
-        &mut rt,
-        server(ServerEvent::Reconnecting {
-            attempt: 1,
-            reason: RAW_CONNECT_ERROR.into(),
-        }),
-    );
+    deliver(&mut rt, probe_failed(UNREACHABLE, RAW_CONNECT_ERROR));
     settle(&mut rt, 3);
     assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
     assert!(has_text(&rt, "Cannot reach 127.0.0.2:9"), "{:?}", texts(&rt));
-
-    // Closed after the error: the address that never worked opens the dialog once only.
-    rt.update(|s, _tx| s.app.active_modal = None);
-    deliver(
-        &mut rt,
-        server(ServerEvent::Reconnecting {
-            attempt: 2,
-            reason: RAW_CONNECT_ERROR.into(),
-        }),
-    );
-    settle(&mut rt, 2);
-    assert_eq!(rt.state.app.active_modal, None);
+    assert_no_raw_transport_text(&rt, "SH-01 dialog error");
 }
 
 /// X-131: after a Connect to another server and before the worker starts the new connection, a
@@ -1393,5 +1376,303 @@ fn connfix3_x161_no_working_connection_keeps_the_present_behavior() {
             .iter()
             .any(|n| n.message.contains("Timed out waiting")),
         "the error notice of the present behavior shows"
+    );
+}
+
+// ── CONN-FIX-4 ───────────────────────────────────────────────────────────────────────────────
+//
+// SH-01: with no working connection, a Connect asks the new address once, too. A failure
+// shows in the dialog; no event stream starts for the address, and a close of the dialog
+// leaves the app as it was (offline, with the retry of the old address).
+//
+// X-170: an access switch with a working remote connection keeps it until the new local server
+// answers (worker: `worker/spawn/mod.rs` `connfix4_tests`). An access error ends the wait of a
+// local start in the dialog.
+//
+// SH-02: the Connect dialog gives focus back to the control that opens it.
+
+const HOST_UNREACHABLE: &str = "127.0.0.2";
+
+/// Fails when a text on screen names the bad address.
+fn assert_no_bad_address(rt: &Runtime<DesktopState>, label: &str) {
+    for t in texts(rt) {
+        assert!(
+            !t.contains(HOST_UNREACHABLE),
+            "{label}: the screen names the bad address: {t:?}"
+        );
+    }
+}
+
+#[test]
+fn connfix4_sh01_offline_failed_connect_starts_no_retry_loop() {
+    let (st, mut rx) = on_server_a_offline();
+    let mut rt = view_runtime(st, (1280.0, 800.0));
+    submit_in_dialog(&mut rt, UNREACHABLE);
+    let cmds = drain(&mut rx);
+    assert!(
+        connects(&cmds).is_empty(),
+        "SH-01: no direct Connect, so no event stream retries the address: {cmds:?}"
+    );
+    assert_eq!(tries(&cmds).len(), 1, "one try of the address");
+    assert!(
+        matches!(&rt.state.app.connection, ConnectionStatus::Reconnecting { url, .. } if url == SERVER_A),
+        "SH-01: the status stays on A while the try waits: {:?}",
+        rt.state.app.connection
+    );
+    assert_eq!(rt.state.app.server_url, SERVER_A);
+
+    deliver(&mut rt, probe_failed(UNREACHABLE, RAW_CONNECT_ERROR));
+    settle(&mut rt, 3);
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
+    assert!(has_text(&rt, "Cannot reach 127.0.0.2:9"), "{:?}", texts(&rt));
+
+    // Escape closes the dialog: the try ends in the worker, and the app is as before.
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: rune::Mods::NONE,
+    });
+    settle(&mut rt, 2);
+    rt.update(|s, _tx| {
+        s.drain_events();
+    });
+    settle(&mut rt, 2);
+    assert_eq!(rt.state.app.active_modal, None, "Escape closes the dialog");
+    let cmds = drain(&mut rx);
+    assert!(
+        cmds.iter().any(|c| matches!(c, BackendCommand::CancelConnect)),
+        "SH-01: the worker is told to end the try: {cmds:?}"
+    );
+    assert!(connects(&cmds).is_empty() && tries(&cmds).is_empty(), "{cmds:?}");
+    assert!(!rt.state.app.connect_keeps_current);
+    assert_eq!(rt.state.app.connect_trial, None);
+
+    // The retry of A goes on in the status line; nothing names the bad address.
+    deliver(
+        &mut rt,
+        server(ServerEvent::Reconnecting {
+            attempt: 3,
+            reason: "stream closed by server".into(),
+        }),
+    );
+    settle(&mut rt, 3);
+    assert!(
+        matches!(&rt.state.app.connection, ConnectionStatus::Reconnecting { url, attempt: 3, .. } if url == SERVER_A),
+        "SH-01: the old address retries, not the bad one: {:?}",
+        rt.state.app.connection
+    );
+    assert_eq!(rt.state.app.server_url, SERVER_A);
+    assert_eq!(rt.state.app.active_modal, None, "no dialog opens again");
+    assert!(has_text(&rt, "Reconnecting"), "{:?}", texts(&rt));
+    assert_no_bad_address(&rt, "SH-01 after close");
+}
+
+/// Opens the Connect dialog on server A and presses the access chip of `mode`.
+fn press_access_chip(rt: &mut Runtime<DesktopState>, mode: &str) {
+    if rt.state.app.active_modal != Some(ActiveModal::Connect) {
+        rt.update(|s, _tx| s.run_named_action("connect"));
+        settle(rt, 2);
+    }
+    rt.click(&format!("connect-access-mode-{mode}"));
+    settle(rt, 3);
+}
+
+fn access_switches(cmds: &[BackendCommand]) -> Vec<String> {
+    cmds.iter()
+        .filter_map(|cmd| match cmd {
+            BackendCommand::SwitchAccessMode { mode } => Some(mode.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+const LAN_FAILED: &str = "Failed to start Pi Pocket server in LAN mode. Timed out waiting for Pi \
+    Pocket server (LAN) to start. The current server stays connected.";
+
+/// The window half of X-170: while the worker starts the local server in the new mode, A stays;
+/// a failure shows in the access panel and A stays; an answer switches.
+#[test]
+fn connfix4_x170_failed_access_switch_stays_on_remote_in_the_window() {
+    let (st, mut rx) = on_server_a_with_a_session();
+    let mut rt = view_runtime(st, (900.0, 700.0));
+    drain(&mut rx);
+    press_access_chip(&mut rt, "lan");
+    assert_eq!(access_switches(&drain(&mut rx)), vec!["lan".to_string()]);
+    assert_still_on_a(&rt, "X-170 while the server starts");
+    assert!(has_text(&rt, "Switching…"), "{:?}", texts(&rt));
+
+    deliver(
+        &mut rt,
+        BackendEvent::AccessModeError {
+            mode: "lan".into(),
+            message: LAN_FAILED.into(),
+            external_command: None,
+        },
+    );
+    settle(&mut rt, 3);
+    assert_still_on_a(&rt, "X-170 after the failure");
+    assert!(!rt.state.access_switching);
+    assert!(has_text(&rt, "The current server stays connected"), "{:?}", texts(&rt));
+    assert_no_raw_transport_text(&rt, "X-170 access error");
+    assert_no_horizontal_overflow(&rt, "", "X-170 access error at 900x700");
+
+    // A second press that works: the worker switches only when the server answers.
+    press_access_chip(&mut rt, "lan");
+    assert_eq!(access_switches(&drain(&mut rx)), vec!["lan".to_string()]);
+    assert_still_on_a(&rt, "X-170 while the second start runs");
+    deliver(&mut rt, started(LOCAL, "tok-local"));
+    deliver(&mut rt, server(ServerEvent::Connected { url: LOCAL.into() }));
+    deliver(&mut rt, hello("alice"));
+    deliver(
+        &mut rt,
+        BackendEvent::AccessModeSwitched {
+            mode: "lan".into(),
+            url: Some(LOCAL.into()),
+            message: "Server access switched to LAN".into(),
+        },
+    );
+    settle(&mut rt, 3);
+    let app = &rt.state.app;
+    assert_eq!(app.connection, ConnectionStatus::Connected { url: LOCAL.into() });
+    assert!(app.sessions.is_empty(), "the switch forgets A's sessions");
+    assert!(!rt.state.access_switching);
+    assert_eq!(rt.state.access_mode, "lan");
+}
+
+#[test]
+fn connfix4_x170_access_error_clears_starting_text() {
+    let (st, mut rx) = on_server_a_with_a_session();
+    let mut rt = view_runtime(st, (900.0, 700.0));
+    drain(&mut rx);
+    start_local_in_dialog(&mut rt);
+    assert!(rt.state.local_start_try);
+    assert!(has_text(&rt, "Starting the local Pi Pocket server"));
+
+    // An access chip while the local start waits: the worker ends that start and starts the
+    // server in the new mode.
+    press_access_chip(&mut rt, "lan");
+    let cmds = drain(&mut rx);
+    assert_eq!(access_switches(&cmds), vec!["lan".to_string()]);
+    assert_still_on_a(&rt, "X-170 during the start");
+
+    deliver(
+        &mut rt,
+        BackendEvent::AccessModeError {
+            mode: "lan".into(),
+            message: LAN_FAILED.into(),
+            external_command: None,
+        },
+    );
+    settle(&mut rt, 3);
+    assert!(
+        !has_text(&rt, "Starting the local Pi Pocket server"),
+        "X-170: the dialog leaves the start text after the error: {:?}",
+        texts(&rt)
+    );
+    assert!(!rt.state.local_start_try && !rt.state.app.connect_keeps_current);
+    assert!(
+        has_text(&rt, "Failed to start Pi Pocket server in LAN mode"),
+        "the dialog shows the error: {:?}",
+        texts(&rt)
+    );
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
+    assert!(
+        has_text(&rt, "Connected to http://127.0.0.1:4001"),
+        "the dialog shows A again: {:?}",
+        texts(&rt)
+    );
+    assert_still_on_a(&rt, "X-170 after the access error");
+    assert_no_horizontal_overflow(&rt, "", "X-170 access error after a local start at 900x700");
+
+    // A close of the dialog now ends no try: nothing waits.
+    rt.update(|s, _tx| crate::ui::overlays::close_active_modal(s));
+    rt.update(|s, _tx| {
+        s.drain_events();
+    });
+    settle(&mut rt, 2);
+    let cmds = drain(&mut rx);
+    assert!(
+        !cmds.iter().any(|c| matches!(c, BackendCommand::CancelConnect)),
+        "{cmds:?}"
+    );
+    assert_still_on_a(&rt, "X-170 after close");
+}
+
+#[test]
+fn connfix4_sh02_connect_close_returns_focus_to_opener() {
+    use rune::{Key, KeyEvent, Mods};
+
+    let (st, _rx) = on_server_a_with_a_session();
+    let mut rt = view_runtime(st, (1280.0, 800.0));
+    let mut clock = 1.0;
+    let mut frames = |rt: &mut Runtime<DesktopState>, n: usize| {
+        for _ in 0..n {
+            clock += 0.1;
+            rt.frame(clock);
+        }
+    };
+    let escape = KeyEvent {
+        key: Key::Escape,
+        mods: Mods::NONE,
+    };
+
+    // Pointer: a click on the pill opens the dialog; Escape closes it.
+    rt.click("status-connection-pill");
+    frames(&mut rt, 4);
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
+    assert_ne!(rt.presented_focus_key(), Some("status-connection-pill"));
+    rt.key(escape.clone());
+    frames(&mut rt, 6);
+    assert_eq!(rt.state.app.active_modal, None);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("status-connection-pill"),
+        "SH-02: Escape gives focus back to the opener"
+    );
+
+    // Keyboard: Return on the focused pill opens the dialog again; Escape gives focus back.
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::NONE,
+    });
+    frames(&mut rt, 4);
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
+    rt.key(escape);
+    frames(&mut rt, 6);
+    assert_eq!(rt.state.app.active_modal, None);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("status-connection-pill"),
+        "SH-02: focus goes back to the opener after a keyboard open too"
+    );
+
+    // Text typed now goes into no field (in SW-H it went into the sidebar search).
+    rt.key(KeyEvent {
+        key: Key::Text("abc".into()),
+        mods: Mods::NONE,
+    });
+    frames(&mut rt, 1);
+    assert!(
+        !texts(&rt).iter().any(|t| t == "abc"),
+        "SH-02: typed text lands in no field: {:?}",
+        texts(&rt)
+    );
+
+    // An opener that takes no focus on a press (the Home link): focus goes to the pill, not
+    // nowhere.
+    let (st, _rx) = on_server_a();
+    let mut rt = view_runtime(st, (1280.0, 800.0));
+    rt.click("home-empty-connect");
+    settle(&mut rt, 4);
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::NONE,
+    });
+    settle(&mut rt, 6);
+    assert_eq!(rt.state.app.active_modal, None);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("status-connection-pill"),
+        "SH-02: focus_return gives the dialog a place to give focus back to"
     );
 }

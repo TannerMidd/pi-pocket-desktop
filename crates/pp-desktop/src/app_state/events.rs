@@ -1002,6 +1002,10 @@ impl DesktopState {
             } => {
                 self.access_switching = false;
                 self.regenerate_invite_on_hello = false;
+                // X-170: an access switch ended the local start that the dialog waited for.
+                if std::mem::take(&mut self.local_start_try) {
+                    self.app.connect_keeps_current = false;
+                }
                 self.access_switch_error = Some((message.clone(), external_command));
                 self.app.push_notice("warning", message);
             }

@@ -2,6 +2,7 @@ mod config;
 mod connect;
 mod launcher;
 mod order;
+mod start_guard;
 
 pub use config::LaunchConfig;
 #[cfg(test)]
@@ -79,6 +80,96 @@ fn local_start_failure(failure: &Mutex<Option<String>>) -> String {
         .unwrap_or_else(|| "The local Pi Pocket server did not start.".to_string())
 }
 
+/// What a restart or start of the local server in another access mode gave.
+enum AccessSwitch {
+    Switched {
+        child: tokio::process::Child,
+        url: String,
+        token: String,
+        mode: String,
+        app_owned: bool,
+        /// A working connection stayed while the server started (X-170).
+        keep: bool,
+    },
+    Failed {
+        mode: String,
+        message: String,
+        external_command: Option<String>,
+    },
+}
+
+/// Ends the working connection for the start of another server, unless it stays until the new
+/// server answers (`keep`, X-170, the SF-01 rule). Returns `true` when it ended.
+fn leave_connection(
+    keep: bool,
+    sse_shutdown: &mut Option<watch::Sender<bool>>,
+    active_client: &mut Option<PocketClient>,
+) -> bool {
+    if keep {
+        return false;
+    }
+    if let Some(sd) = sse_shutdown.take() {
+        let _ = sd.send(true);
+    }
+    *active_client = None;
+    true
+}
+
+/// Starts a local server in access `mode` when no local server runs (X-170). `start` runs the
+/// start with the emitter that it gets. With a working connection (`keep`), no event of the
+/// start ends it or shows as an error notice: a failure gives one readable message, which says
+/// that the current server stays connected.
+async fn start_in_access_mode<F, Fut>(
+    start: F,
+    mode: String,
+    keep: bool,
+    emit_server: EmitServer,
+) -> AccessSwitch
+where
+    F: FnOnce(EmitServer) -> Fut,
+    Fut: std::future::Future<Output = Option<SpawnedServer>>,
+{
+    let failure = Arc::new(Mutex::new(None));
+    let start_emit = if keep {
+        local_start_emit(emit_server, true, failure.clone())
+    } else {
+        emit_server
+    };
+    match start(start_emit).await {
+        Some(SpawnedServer { child, url, token, app_owned }) => AccessSwitch::Switched {
+            child,
+            url,
+            token,
+            mode,
+            app_owned,
+            keep,
+        },
+        None => {
+            let label = access_mode_label(&mode);
+            let message = if keep {
+                let reason = local_start_failure(&failure);
+                let reason = if reason.contains("://") {
+                    pp_state::readable_connection_error(&reason)
+                } else {
+                    reason.trim().to_string()
+                };
+                let stop = if reason.ends_with(['.', '!', '?']) { "" } else { "." };
+                format!(
+                    "Failed to start Pi Pocket server in {label} mode. {reason}{stop} \
+                     The current server stays connected."
+                )
+            } else {
+                format!("Failed to start Pi Pocket server in {label} mode.")
+            };
+            AccessSwitch::Failed {
+                mode,
+                message,
+                external_command: None,
+            }
+        }
+    }
+}
+
 /// Spawns the background Tokio runtime thread that drives SSE streaming and HTTP actions.
 pub fn spawn_backend_worker(
     cfg: LaunchConfig,
@@ -127,20 +218,6 @@ pub fn spawn_backend_worker(
             // Each start result carries the number of its server choice (TR-18).
             type BootstrapResult = (u64, Option<SpawnedServer>);
             type AccessSwitchOutcome = (u64, AccessSwitch);
-            enum AccessSwitch {
-                Switched {
-                    child: tokio::process::Child,
-                    url: String,
-                    token: String,
-                    mode: String,
-                    app_owned: bool,
-                },
-                Failed {
-                    mode: String,
-                    message: String,
-                    external_command: Option<String>,
-                },
-            }
             let mut browser_frames_task: Option<(watch::Sender<bool>, tokio::task::JoinHandle<()>)> =
                 None;
             let mut agy_poll_task: Option<(watch::Sender<bool>, tokio::task::JoinHandle<()>)> =
@@ -159,6 +236,8 @@ pub fn spawn_backend_worker(
             let (access_switch_tx, mut access_switch_rx) =
                 tokio_mpsc::unbounded_channel::<AccessSwitchOutcome>();
             let mut access_switch_task: Option<tokio::task::JoinHandle<()>> = None;
+            // The mode of an access switch that keeps the working connection (X-170).
+            let mut access_keep: Option<String> = None;
             let mut switch_seq: u64 = 0;
             let mut subscription_seqs = cmd_panels::SubscriptionSeqs::default();
             let mut desktop_theme_polling = false;
@@ -235,6 +314,27 @@ pub fn spawn_backend_worker(
                 }
             };
 
+            // Ends an access switch that keeps the working connection (X-170) when the person
+            // chooses another server or cancels the start. The window learns it, so its access
+            // panel does not wait on.
+            macro_rules! stop_kept_access_switch {
+                () => {{
+                    if let Some(mode) = access_keep.take()
+                        && access_switch_task.is_some()
+                    {
+                        cancel_bootstrap(&mut access_switch_task);
+                        emit(BackendEvent::AccessModeError {
+                            message: format!(
+                                "The switch to {} access stopped. The current server stays connected.",
+                                access_mode_label(&mode)
+                            ),
+                            mode,
+                            external_command: None,
+                        });
+                    }
+                }};
+            }
+
             let launch_bootstrap = |slot: &mut Option<tokio::task::JoinHandle<()>>,
                                     repo_dir: Option<PathBuf>,
                                     data_dir: Option<PathBuf>,
@@ -251,6 +351,7 @@ pub fn spawn_backend_worker(
                         repo_dir.as_deref(),
                         data_dir.as_deref(),
                         Some(access_mode.as_str()),
+                        false,
                         &ui_handle,
                         &emit_srv,
                     )
@@ -350,6 +451,7 @@ pub fn spawn_backend_worker(
                             continue;
                         }
                         access_switch_task = None;
+                        access_keep = None;
                         match switch_outcome {
                             AccessSwitch::Switched {
                                 child,
@@ -357,17 +459,25 @@ pub fn spawn_backend_worker(
                                 token,
                                 mode,
                                 app_owned,
+                                keep,
                             } => {
+                                // X-170: the working connection ends only now that the new
+                                // server answers.
+                                let choice = if keep { server_choice.next() } else { number };
+                                if keep {
+                                    stop_browser_frames(&mut browser_frames_task);
+                                    stop_agy_polling(&mut agy_poll_task);
+                                }
                                 if let Some(prev) = watched_launcher.replace(watch_managed_child(
                                     child,
-                                    number,
+                                    choice,
                                     launcher_exit_tx.clone(),
                                 )) {
                                     tokio::spawn(prev.shutdown());
                                 }
                                 server_app_owned.store(app_owned, Ordering::Relaxed);
                                 current_access_mode = mode.clone();
-                                connect_to!(url.clone(), token, number, true, true);
+                                connect_to!(url.clone(), token, choice, true, true);
                                 emit(BackendEvent::AccessModeSwitched {
                                     mode: mode.clone(),
                                     url: Some(url),
@@ -563,11 +673,13 @@ pub fn spawn_backend_worker(
                                 let token =
                                     token_for_connect(&url, token, active_client.as_ref());
                                 local_wait = None;
+                                stop_kept_access_switch!();
                                 attempts.try_connect(url, token, probe_tx.clone());
                             }
                             BackendCommand::CancelConnect => {
                                 attempts.cancel();
                                 local_wait = None;
+                                stop_kept_access_switch!();
                             }
                             BackendCommand::App(AppAction::SpawnLocalServer) => {
                                 attempts.cancel();
@@ -649,6 +761,7 @@ pub fn spawn_backend_worker(
                                             repo_dir.as_deref(),
                                             data_dir.as_deref(),
                                             Some(access_mode.as_str()),
+                                            keep,
                                             &ui_handle,
                                             &start_emit,
                                         )
@@ -669,10 +782,14 @@ pub fn spawn_backend_worker(
                                     });
                                     continue;
                                 }
-                                current_access_mode = mode.clone();
+                                let previous_mode =
+                                    std::mem::replace(&mut current_access_mode, mode.clone());
                                 attempts.cancel();
+                                local_wait = None;
+                                local_running = None;
                                 cancel_bootstrap(&mut bootstrap_task);
                                 cancel_bootstrap(&mut access_switch_task);
+                                access_keep = None;
 
                                 if let Some(old_child) =
                                     take_any_child(&mut watched_launcher, &mut spawned_child)
@@ -704,6 +821,7 @@ pub fn spawn_backend_worker(
                                             repo_dir.as_deref(),
                                             data_dir.as_deref(),
                                             Some(mode.as_str()),
+                                            false,
                                             &ui_handle,
                                             &emit_srv,
                                         )
@@ -716,6 +834,7 @@ pub fn spawn_backend_worker(
                                                     token,
                                                     mode,
                                                     app_owned,
+                                                    keep: false,
                                                 }));
                                             }
                                             None => {
@@ -739,50 +858,47 @@ pub fn spawn_backend_worker(
                                 } else if cfg.url.is_none()
                                     && probe_local_server(cfg.data_dir.as_deref()).await.is_none()
                                 {
-                                    // No local server currently running — start a managed server in the requested mode.
-                                    stop_browser_frames(&mut browser_frames_task);
-                                    stop_agy_polling(&mut agy_poll_task);
-                                    if let Some(sd) = sse_shutdown.take() {
-                                        let _ = sd.send(true);
+                                    // No local server runs: start one in the chosen mode. A working
+                                    // connection stays until it answers (X-170, the SF-01 rule).
+                                    let keep = active_client.is_some()
+                                        && shared_connection_id
+                                            .lock()
+                                            .is_ok_and(|g| g.is_some());
+                                    if keep {
+                                        current_access_mode = previous_mode;
+                                        access_keep = Some(mode.clone());
+                                    } else {
+                                        stop_browser_frames(&mut browser_frames_task);
+                                        stop_agy_polling(&mut agy_poll_task);
                                     }
-                                    active_client = None;
+                                    leave_connection(keep, &mut sse_shutdown, &mut active_client);
 
                                     let repo_dir = cfg.repo_dir.clone();
                                     let data_dir = cfg.data_dir.clone();
                                     let ui_handle = ui.clone();
                                     let emit_srv = emit_server.clone();
                                     let tx = access_switch_tx.clone();
-                                    let number = server_choice.next();
+                                    let number = if keep {
+                                        server_choice.current()
+                                    } else {
+                                        server_choice.next()
+                                    };
+                                    let start_mode = mode.clone();
                                     access_switch_task = Some(tokio::spawn(async move {
-                                        match try_spawn_and_wait(
-                                            repo_dir.as_deref(),
-                                            data_dir.as_deref(),
-                                            Some(mode.as_str()),
-                                            &ui_handle,
-                                            &emit_srv,
-                                        )
-                                        .await
-                                        {
-                                            Some(SpawnedServer { child, url, token, app_owned }) => {
-                                                let _ = tx.send((number, AccessSwitch::Switched {
-                                                    child,
-                                                    url,
-                                                    token,
-                                                    mode,
-                                                    app_owned,
-                                                }));
-                                            }
-                                            None => {
-                                                let _ = tx.send((number, AccessSwitch::Failed {
-                                                    mode: mode.clone(),
-                                                    message: format!(
-                                                        "Failed to start Pi Pocket server in {} mode.",
-                                                        access_mode_label(&mode)
-                                                    ),
-                                                    external_command: None,
-                                                }));
-                                            }
-                                        }
+                                        let start = |emit: EmitServer| async move {
+                                            try_spawn_and_wait(
+                                                repo_dir.as_deref(),
+                                                data_dir.as_deref(),
+                                                Some(start_mode.as_str()),
+                                                keep,
+                                                &ui_handle,
+                                                &emit,
+                                            )
+                                            .await
+                                        };
+                                        let outcome =
+                                            start_in_access_mode(start, mode, keep, emit_srv).await;
+                                        let _ = tx.send((number, outcome));
                                     }));
                                 } else {
                                     let cli_cmd = format!("pi-pocket --access {mode}");
@@ -1087,5 +1203,167 @@ mod connfix3_tests {
             local_start_failure(&Mutex::new(None)),
             "The local Pi Pocket server did not start."
         );
+    }
+}
+
+#[cfg(test)]
+mod connfix4_tests {
+    use super::*;
+
+    fn collect() -> (Arc<Mutex<Vec<String>>>, EmitServer) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let out = seen.clone();
+        let emit: EmitServer = Arc::new(move |ev: ServerEvent| {
+            out.lock().unwrap().push(format!("{ev:?}"));
+        });
+        (seen, emit)
+    }
+
+    fn progress(emit: &EmitServer) {
+        emit(ServerEvent::Notice(NoticeEvent {
+            level: "info".into(),
+            link: None,
+            message: "Starting Pi Pocket server 1.0 (bundled, LAN)…".into(),
+        }));
+    }
+
+    fn fail(emit: &EmitServer, reason: &str) {
+        emit(ServerEvent::Notice(NoticeEvent {
+            level: "error".into(),
+            link: None,
+            message: reason.into(),
+        }));
+        emit(ServerEvent::Disconnected {
+            reason: reason.into(),
+        });
+    }
+
+    /// A process that stands in for a started server: it runs until its input closes.
+    fn stand_in_child() -> tokio::process::Child {
+        tokio::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("cat starts")
+    }
+
+    /// X-170: with a working remote connection, the access switch ends nothing of it while the
+    /// local server starts: the event stream and the client stay, and no event of the start
+    /// reaches the window. The server that answers comes back for the switch.
+    #[tokio::test]
+    async fn connfix4_x170_access_switch_keeps_remote_until_local_answers() {
+        let (sd_tx, sd_rx) = watch::channel(false);
+        let mut sse_shutdown = Some(sd_tx);
+        let mut active_client = Some(PocketClient::new("http://127.0.0.1:4001", "tok-a").unwrap());
+        assert!(!leave_connection(true, &mut sse_shutdown, &mut active_client));
+        assert!(sse_shutdown.is_some(), "X-170: the event stream of A stays");
+        assert!(!*sd_rx.borrow(), "X-170: the stream of A gets no stop");
+        assert!(active_client.is_some(), "X-170: the client of A stays");
+
+        let (seen, emit) = collect();
+        let outcome = start_in_access_mode(
+            |emit: EmitServer| async move {
+                progress(&emit);
+                Some(SpawnedServer {
+                    child: stand_in_child(),
+                    url: "http://127.0.0.1:8787".into(),
+                    token: "tok-local".into(),
+                    app_owned: true,
+                })
+            },
+            "lan".into(),
+            true,
+            emit,
+        )
+        .await;
+        let AccessSwitch::Switched { url, mode, keep, .. } = outcome else {
+            panic!("the server answered: a switch");
+        };
+        assert_eq!((url.as_str(), mode.as_str(), keep), ("http://127.0.0.1:8787", "lan", true));
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "X-170: no notice of the start while A works: {:?}",
+            seen.lock().unwrap()
+        );
+
+        // With no working connection, the present behavior stays: the connection ends at once.
+        assert!(leave_connection(false, &mut sse_shutdown, &mut active_client));
+        assert!(sse_shutdown.is_none() && active_client.is_none());
+        assert!(*sd_rx.borrow(), "the stream gets its stop");
+    }
+
+    /// X-170: a failed start with a working connection sends no `Disconnected` and no error
+    /// notice (A stays); the access error says why, in words for a person.
+    #[tokio::test]
+    async fn connfix4_x170_failed_access_switch_stays_on_remote() {
+        let (seen, emit) = collect();
+        let outcome = start_in_access_mode(
+            |emit: EmitServer| async move {
+                progress(&emit);
+                fail(&emit, "Timed out waiting for Pi Pocket server (LAN) to start");
+                None
+            },
+            "lan".into(),
+            true,
+            emit,
+        )
+        .await;
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "X-170: no Disconnected and no notice reach the window: {:?}",
+            seen.lock().unwrap()
+        );
+        let AccessSwitch::Failed { mode, message, .. } = outcome else {
+            panic!("the start failed");
+        };
+        assert_eq!(mode, "lan");
+        assert_eq!(
+            message,
+            "Failed to start Pi Pocket server in LAN mode. Timed out waiting for Pi Pocket \
+             server (LAN) to start. The current server stays connected."
+        );
+
+        // A raw transport error (a failed download names its address) becomes readable.
+        let (_seen, emit) = collect();
+        let outcome = start_in_access_mode(
+            |emit: EmitServer| async move {
+                fail(
+                    &emit,
+                    "error sending request for url (https://registry.example/pi-pocket.tgz)",
+                );
+                None
+            },
+            "lan".into(),
+            true,
+            emit,
+        )
+        .await;
+        let AccessSwitch::Failed { message, .. } = outcome else {
+            panic!("the start failed");
+        };
+        assert!(
+            !message.contains("://") && !message.contains("error sending request"),
+            "{message}"
+        );
+        assert!(message.ends_with("The current server stays connected."), "{message}");
+
+        // With no working connection, the events go out as before.
+        let (seen, emit) = collect();
+        let outcome = start_in_access_mode(
+            |emit: EmitServer| async move {
+                fail(&emit, "Timed out waiting for Pi Pocket server (LAN) to start");
+                None
+            },
+            "lan".into(),
+            false,
+            emit,
+        )
+        .await;
+        assert_eq!(seen.lock().unwrap().len(), 2, "the notice and the Disconnected go out");
+        let AccessSwitch::Failed { message, .. } = outcome else {
+            panic!("the start failed");
+        };
+        assert_eq!(message, "Failed to start Pi Pocket server in LAN mode.");
     }
 }

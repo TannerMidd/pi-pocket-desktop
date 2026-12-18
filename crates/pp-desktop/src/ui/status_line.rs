@@ -662,6 +662,7 @@ fn connection_pill(s: &DesktopState, k: &Kit, t: &PocketTokens, form: Form) -> P
         .button(name, help, |s: &mut DesktopState| {
             s.run_named_action("connect")
         })
+        .keyboard_button()
         .px(6.0)
         .gap(6.0)
         .hover(k.c.hover)
