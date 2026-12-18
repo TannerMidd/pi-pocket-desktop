@@ -505,6 +505,10 @@ pub struct DesktopState {
     pub image_fetch_failed: HashSet<String>,
     /// Image keys already auto-requested during row rendering (interior-mutable so `&DesktopState` views deduplicate).
     pub(crate) image_auto_requested: std::sync::Mutex<HashSet<String>>,
+    /// Active transient "Copied" code-bar label `(block_id, expires_at_secs)` (X-30, 1.2 s).
+    pub code_copied: Option<(String, f64)>,
+    /// Long code blocks (> 30 lines) expanded by the user, keyed by block id (X-30).
+    pub code_expanded: HashSet<String>,
     // ── lane: transcript.tools ────────────────────────────────────────
     //    transcript.tools: add new items at the end of this lane.
     // ── end of transcript.tools lane header ──
@@ -815,6 +819,8 @@ impl DesktopState {
             // ── end of transcript.view lane header ──
             image_fetch_failed: HashSet::new(),
             image_auto_requested: std::sync::Mutex::new(HashSet::new()),
+            code_copied: None,
+            code_expanded: HashSet::new(),
             // ── lane: transcript.tools ────────────────────────────────────────
             //    transcript.tools: add new items at the end of this lane.
             // ── end of transcript.tools lane header ──
@@ -1242,6 +1248,20 @@ impl DesktopState {
         let theme = PocketTheme::from_state(self);
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         theme.stamp.hash(&mut hasher);
+        if let Some((id, until)) = &self.code_copied
+            && self.now_secs < *until
+        {
+            id.hash(&mut hasher);
+        }
+        if !self.code_expanded.is_empty() {
+            let mut xor = 0u64;
+            for id in &self.code_expanded {
+                let mut ih = std::collections::hash_map::DefaultHasher::new();
+                id.hash(&mut ih);
+                xor ^= ih.finish();
+            }
+            (self.code_expanded.len(), xor).hash(&mut hasher);
+        }
         let stamp_hash = hasher.finish();
         let density = match self.app.density {
             pp_state::Density::Comfortable => 0,
@@ -1286,6 +1306,16 @@ impl DesktopState {
     /// Drains all pending [`BackendEvent`]s from the background Tokio worker in one frame.
     pub fn drain_events(&mut self) -> bool {
         let mut changed = false;
+
+        // Expire transient code-bar "Copied" feedback (X-30, 1.2 s).
+        if self
+            .code_copied
+            .as_ref()
+            .is_some_and(|(_, until)| self.now_secs >= *until)
+        {
+            self.code_copied = None;
+            changed = true;
+        }
 
         // Keep `theme_id` & persisted prefs in sync if legacy UI directly mutated `app.palette_index`.
         if self.app.palette_index != self.last_synced_palette_index {
