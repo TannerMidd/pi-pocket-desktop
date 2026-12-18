@@ -20,6 +20,7 @@ use self::changes::render_changes_tab;
 use self::files::render_files_tab;
 use self::header::{HeaderCounts, online_presence_count, render_inspector_header, tabs_fit};
 use self::peeks::render_peeks_tab;
+pub(crate) use self::peeks::peek_candidate_ids;
 use self::people::render_people_tab;
 use self::subagents::render_subagents_tab;
 
