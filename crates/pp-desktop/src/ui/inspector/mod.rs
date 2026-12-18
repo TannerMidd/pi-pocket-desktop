@@ -19,7 +19,9 @@ use crate::theme_kit::PocketTokens;
 use self::changes::render_changes_tab;
 pub(crate) use self::changes::revert_notice_text;
 use self::files::render_files_tab;
-use self::header::{HeaderCounts, online_presence_count, render_inspector_header, tabs_fit};
+use self::header::{
+    HeaderCounts, HeaderLayout, header_layout, online_presence_count, render_inspector_header,
+};
 use self::peeks::render_peeks_tab;
 pub(crate) use self::peeks::peek_candidate_ids;
 use self::people::render_people_tab;
@@ -35,12 +37,12 @@ pub struct InspectorFrame {
     pub overlay: bool,
 }
 
-/// What the inspector header shows besides the open tab: whether the tabs keep their labels
-/// in `frame`, and the counts on the tabs. A memo around the inspector keys on it.
-pub fn header_version(s: &DesktopState, frame: InspectorFrame) -> (bool, [usize; 4]) {
+/// What the inspector header shows besides the open tab: which density layout fits in `frame`,
+/// and the counts on the tabs. A memo around the inspector keys on it.
+pub fn header_version(s: &DesktopState, frame: InspectorFrame) -> (u8, [usize; 4]) {
     let c = HeaderCounts::of(s, s.app.active_room());
     (
-        tabs_fit(s.app.inspector, &c, frame),
+        header_layout(s.app.inspector, &c, frame) as u8,
         [c.changes, c.online, c.artifacts, c.running],
     )
 }
@@ -61,17 +63,17 @@ pub fn render_inspector(s: &DesktopState, k: &Kit, frame: InspectorFrame) -> El 
             r.artifacts.len(),
         )
     });
-    // The header reads only whether its tabs fit with their labels, not the width itself.
-    let full_labels = tabs_fit(s.app.inspector, &counts, frame);
+    // The header reads only which density layout fits, not the pixel width itself.
+    let layout: HeaderLayout = header_layout(s.app.inspector, &counts, frame);
     let header_ver = (
         s.app.inspector as u8,
         counts.running,
         header_room_sig,
-        full_labels,
+        layout,
         theme_key,
     );
     let header = rune::memo("inspector-header", header_ver, || {
-        render_inspector_header(s, room, k, &t, &counts, full_labels)
+        render_inspector_header(s, room, k, &t, &counts, layout)
     });
     let body = match s.app.inspector {
         InspectorTab::Files => render_files_tab(s, room, k, &t),
