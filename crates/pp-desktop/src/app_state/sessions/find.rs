@@ -15,16 +15,14 @@ impl DesktopState {
         }
         self.find_selected_idx = 0;
         self.open_overlay(Overlay::Find);
-        if let Some(room) = self.app.rooms.get(&id)
-            && let Some(&first_id) = room.order.first()
-            && first_id > 1
+        if let Some(before) = self.app.rooms.get(&id).and_then(pp_state::earlier_anchor)
             && !self.find_loading_history
         {
             self.find_loading_history = true;
             self.send_command(BackendCommand::LoadEarlierContext {
                 id,
-                before: first_id,
-                from: Some(200),
+                before,
+                rows: Some(200),
             });
         }
     }

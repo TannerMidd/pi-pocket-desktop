@@ -18,8 +18,8 @@ use pp_protocol::types::{
     ClientEntry, ConversationId,
 };
 use pp_state::{
-    ActivityItem, ColumnWidth, Density, RoomState, TranscriptSegment, build_transcript_segments,
-    folder_color_hex,
+    ActivityItem, ColumnWidth, Density, EARLIER_CONTEXT_ROWS, RoomState, TranscriptSegment,
+    earlier_anchor, folder_color_hex, loaded_segments,
 };
 use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
@@ -299,26 +299,41 @@ fn render_transcript_segments_col(
         .min_w(0.0)
         .gap(metrics.turn_gap);
 
-    let segments = build_transcript_segments(room);
+    let segments = loaded_segments(room);
     let total_segments = segments.len();
     let skip_count = total_segments.saturating_sub(s.transcript_limit);
+    let context_anchor = earlier_anchor(room);
     let first_id = room.order.first().copied();
     let first_is_boundary = first_id
         .and_then(|id| room.entries.get(&id))
         .is_some_and(|e| matches!(e, ClientEntry::Compaction { .. } | ClientEntry::Reset { .. }));
-    let has_earlier_context = first_id.is_some_and(|id| id > 1);
-    let can_show_earlier =
-        skip_count > 0 || has_earlier_context || room.history_has_more || first_is_boundary;
+    // History rows the active context has draw once, from the context (web `transcript.js:72-74`).
+    let history_rows: Vec<&ClientEntry> = room
+        .history_entries
+        .iter()
+        .filter(|entry| !room.entries.contains_key(&entry.id()))
+        .collect();
+    let history_before = if room.history_entries.is_empty() {
+        first_id
+    } else {
+        room.history_next_before
+            .or_else(|| room.history_entries.iter().map(ClientEntry::id).min())
+    };
+    let can_load_history = if room.history_entries.is_empty() {
+        first_is_boundary
+    } else {
+        room.history_has_more
+    };
+    let can_show_earlier = skip_count > 0 || context_anchor.is_some() || can_load_history;
 
     if can_show_earlier {
         let label = if skip_count > 0 {
             format!("Show earlier turns ({skip_count} hidden)")
-        } else if first_is_boundary || room.history_has_more {
-            "Show earlier history".to_string()
-        } else {
+        } else if context_anchor.is_some() {
             "Show earlier".to_string()
+        } else {
+            "Show earlier history".to_string()
         };
-        let next_before = room.history_next_before.or(first_id);
         seg_col = seg_col.child(
             row()
                 .key(format!("{pane_key}-show-earlier"))
@@ -336,18 +351,19 @@ fn render_transcript_segments_col(
                         .on_press(move |st: &mut DesktopState| {
                             if skip_count > 0 {
                                 st.transcript_limit = st.transcript_limit.saturating_add(40);
-                            } else if has_earlier_context && !first_is_boundary {
-                                if let Some(before) = first_id {
-                                    st.send_command(BackendCommand::LoadEarlierContext {
-                                        id: conv_id,
-                                        before,
-                                        from: None,
-                                    });
-                                }
+                            } else if let Some(before) = context_anchor {
+                                // The rows that load show at once, as the web shows them.
+                                st.transcript_limit =
+                                    st.transcript_limit.max(total_segments).saturating_add(40);
+                                st.send_command(BackendCommand::LoadEarlierContext {
+                                    id: conv_id,
+                                    before,
+                                    rows: Some(EARLIER_CONTEXT_ROWS),
+                                });
                             } else {
                                 st.send_command(BackendCommand::LoadEarlierHistory {
                                     id: conv_id,
-                                    before: next_before,
+                                    before: history_before,
                                     around: None,
                                     until: None,
                                 });
@@ -359,8 +375,8 @@ fn render_transcript_segments_col(
     }
 
     // Render pre-compaction history entries above a clear divider when loaded
-    if !room.history_entries.is_empty() {
-        for hist_entry in &room.history_entries {
+    if !history_rows.is_empty() {
+        for hist_entry in history_rows {
             let eid = hist_entry.id();
             let is_highlighted = s.highlighted_entry_id == Some(eid);
             let img_sig = entry_image_state_sig(s, conv_id, hist_entry);
@@ -372,11 +388,6 @@ fn render_transcript_segments_col(
                 img_sig,
                 theme_key,
             );
-            let entry_key = if room.entries.contains_key(&eid) {
-                format!("{pane_key}-hist-wrap-{eid}")
-            } else {
-                format!("{pane_key}-entry-{eid}")
-            };
             seg_col = seg_col.child(rune::memo(
                 format!("{pane_key}-memo-hist-{eid}"),
                 memo_ver,
@@ -402,7 +413,7 @@ fn render_transcript_segments_col(
                     );
                     col().w_full().min_w(0.0).child(
                         col()
-                            .key(entry_key)
+                            .key(format!("{pane_key}-entry-{eid}"))
                             .w_full()
                             .min_w(0.0)
                             .child(wrapped),

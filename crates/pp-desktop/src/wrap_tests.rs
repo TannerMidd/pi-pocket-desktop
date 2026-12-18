@@ -588,3 +588,115 @@ fn long_variants() -> Vec<(String, DesktopState)> {
     }
     out
 }
+
+fn t07_user(id: u64, text: &str) -> ClientEntry {
+    ClientEntry::User {
+        id,
+        text: text.to_string(),
+        images: 0,
+        from: None,
+        files: None,
+        at: None,
+        presentation: None,
+    }
+}
+
+/// Chat scene, live (not demo) so commands reach `rx`; active room 101 with `order` and `entries`.
+fn t07_paging_state(
+    order: Vec<u64>,
+    entries: Vec<ClientEntry>,
+) -> (
+    DesktopState,
+    tokio::sync::mpsc::UnboundedReceiver<crate::worker::BackendCommand>,
+) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+    st.apply_scene("chat");
+    st.app.demo_mode = false;
+    st.transcript_limit = 1000;
+    let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+    room.entries.clear();
+    room.entry_revs.clear();
+    room.live_blocks.clear();
+    room.live.busy = false;
+    room.live.tools.clear();
+    room.surfaces.clear();
+    room.approvals.clear();
+    room.history_entries.clear();
+    room.history_has_more = false;
+    room.history_next_before = None;
+    room.order = order;
+    for entry in entries {
+        room.entries.insert(entry.id(), entry);
+    }
+    room.entries_rev = room.entries_rev.wrapping_add(1);
+    (st, rx)
+}
+
+fn t07_count_text(rt: &Runtime<DesktopState>, needle: &str) -> usize {
+    rt.elements()
+        .iter()
+        .filter(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(needle)))
+        .count()
+}
+
+#[test]
+fn t07_st02_show_earlier_asks_before_the_first_loaded_row() {
+    let entries = (121..=200)
+        .map(|id| t07_user(id, &format!("row {id}")))
+        .collect();
+    let (st, mut rx) = t07_paging_state((1..=200).collect(), entries);
+    // A window tall enough for all 80 rows, so the button above them is on screen.
+    let mut rt = run(st, (1280.0, 12000.0));
+    assert!(
+        has_text(&rt, "Show earlier"),
+        "the Show earlier button must render"
+    );
+    while rx.try_recv().is_ok() {}
+
+    if let Err(err) = rt.try_click("primary-show-earlier-btn") {
+        panic!("{err}");
+    }
+    let mut sent = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        if let crate::worker::BackendCommand::LoadEarlierContext { id, before, rows } = cmd {
+            sent.push((id, before, rows));
+        }
+    }
+    assert_eq!(
+        sent,
+        vec![(101, 121, Some(pp_state::EARLIER_CONTEXT_ROWS))],
+        "Show earlier must anchor at order[loaded_from], not order[0]"
+    );
+}
+
+#[test]
+fn t07_st02_stray_entry_above_a_gap_does_not_draw() {
+    let mut entries: Vec<ClientEntry> = (6..=10)
+        .map(|id| t07_user(id, &format!("T07 tail row {id}")))
+        .collect();
+    entries.push(t07_user(2, "T07 stray row above the gap"));
+    let (st, _rx) = t07_paging_state((1..=10).collect(), entries);
+    let rt = run(st, (1280.0, 900.0));
+    assert_eq!(t07_count_text(&rt, "T07 tail row 6"), 1);
+    assert_eq!(t07_count_text(&rt, "T07 stray row above the gap"), 0);
+}
+
+#[test]
+fn t07_st10_history_row_the_context_has_draws_once() {
+    let entries = vec![
+        t07_user(10, "T07 kept row in both"),
+        t07_user(11, "T07 context row"),
+    ];
+    let (mut st, _rx) = t07_paging_state(vec![10, 11], entries);
+    let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+    room.history_entries = vec![
+        t07_user(8, "T07 history only row"),
+        t07_user(10, "T07 kept row in both"),
+    ];
+    let rt = run(st, (1280.0, 900.0));
+    assert_eq!(t07_count_text(&rt, "T07 kept row in both"), 1);
+    assert_eq!(t07_count_text(&rt, "T07 history only row"), 1);
+    assert_eq!(t07_count_text(&rt, "T07 context row"), 1);
+    assert_no_horizontal_overflow(&rt, "primary-entry-8", "T-07 history row");
+}

@@ -618,3 +618,98 @@ fn t01_tr09_switched_echo_keeps_session_and_draft() {
     assert_eq!(st.composer_edit.text, "draft A");
     assert_eq!(st.app.switch_seq, 5);
 }
+
+fn t07_user(id: u64) -> ClientEntry {
+    ClientEntry::User {
+        id,
+        text: format!("row {id}"),
+        images: 0,
+        from: None,
+        files: None,
+        at: None,
+        presentation: None,
+    }
+}
+
+/// Active room 42: the whole order `1..=200`, entries of the newest 80 rows (`121..=200`).
+fn t07_paged_state() -> (DesktopState, tokio_mpsc::UnboundedReceiver<BackendCommand>) {
+    let (tx, rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    let mut room = RoomState::default();
+    room.header.id = 42;
+    room.order = (1..=200).collect();
+    for id in 121..=200 {
+        room.entries.insert(id, t07_user(id));
+    }
+    st.app.rooms.insert(42, room);
+    st.app.active_session = Some(42);
+    (st, rx)
+}
+
+fn t07_context_requests(
+    rx: &mut tokio_mpsc::UnboundedReceiver<BackendCommand>,
+) -> Vec<(u64, u64, Option<u32>)> {
+    let mut out = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        if let BackendCommand::LoadEarlierContext { id, before, rows } = cmd {
+            out.push((id, before, rows));
+        }
+    }
+    out
+}
+
+#[test]
+fn t07_st02_open_find_anchors_at_first_loaded_row() {
+    let (mut st, mut rx) = t07_paged_state();
+    st.open_find("");
+    assert_eq!(t07_context_requests(&mut rx), vec![(42, 121, Some(200))]);
+    assert!(st.find_loading_history);
+
+    // With every row loaded there is nothing earlier to ask for.
+    let (mut st, mut rx) = t07_paged_state();
+    let room = st.app.rooms.get_mut(&42).expect("room 42");
+    for id in 1..=120 {
+        room.entries.insert(id, t07_user(id));
+    }
+    st.open_find("");
+    assert!(t07_context_requests(&mut rx).is_empty());
+    assert!(!st.find_loading_history);
+}
+
+#[test]
+fn t07_st02_context_page_joins_without_changing_the_order() {
+    let (mut st, _rx) = t07_paged_state();
+    let mut entries: Vec<ClientEntry> = (61..=120).map(t07_user).collect();
+    entries.push(t07_user(5000));
+    st.apply_backend_event(BackendEvent::ContextPageLoaded {
+        conv_id: 42,
+        before: 121,
+        entries,
+    });
+    let room = st.app.rooms.get(&42).expect("room 42");
+    assert_eq!(room.order, (1..=200).collect::<Vec<_>>());
+    assert!(!room.entries.contains_key(&5000), "an id outside the order must not join");
+    assert_eq!(pp_state::loaded_from(room), 60);
+    assert_eq!(pp_state::earlier_anchor(room), Some(61));
+}
+
+#[test]
+fn t07_st02_context_page_with_old_anchor_changes_nothing() {
+    let (mut st, _rx) = t07_paged_state();
+    st.find_loading_history = true;
+    let before_rev = st.app.rooms[&42].entries_rev;
+    st.apply_backend_event(BackendEvent::ContextPageLoaded {
+        conv_id: 42,
+        before: 150,
+        entries: (100..=149).map(t07_user).collect(),
+    });
+    let room = st.app.rooms.get(&42).expect("room 42");
+    assert_eq!(room.entries.len(), 80);
+    assert_eq!(room.order, (1..=200).collect::<Vec<_>>());
+    assert_eq!(room.entries_rev, before_rev);
+    assert_eq!(pp_state::loaded_from(room), 120);
+    assert!(
+        !st.find_loading_history,
+        "a stale page still ends the Find load"
+    );
+}

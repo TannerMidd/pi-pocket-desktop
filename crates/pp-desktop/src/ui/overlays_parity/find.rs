@@ -231,7 +231,7 @@ pub(super) fn push_find(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &P
             k,
             t,
             move |st: &mut DesktopState| {
-                let (first_id, hist_before) = st
+                let (anchor, first_id, hist_before) = st
                     .app
                     .rooms
                     .get(&cid)
@@ -240,15 +240,15 @@ pub(super) fn push_find(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &P
                         let hb = r.history_next_before.or_else(|| {
                             r.history_entries.iter().map(ClientEntry::id).min()
                         });
-                        (first, hb)
+                        (pp_state::earlier_anchor(r), first, hb)
                     })
-                    .unwrap_or((0, None));
-                st.find_loading_history = true;
-                if first_id > 1 {
+                    .unwrap_or((None, 0, None));
+                if let Some(before) = anchor {
+                    st.find_loading_history = true;
                     st.send_command(BackendCommand::LoadEarlierContext {
                         id: cid,
-                        before: first_id,
-                        from: Some(200),
+                        before,
+                        rows: Some(200),
                     });
                 }
                 st.send_command(BackendCommand::LoadEarlierHistory {
