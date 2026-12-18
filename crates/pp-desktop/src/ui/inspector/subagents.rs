@@ -5,11 +5,11 @@ use pp_state::{AppAction, InspectorTab, RoomState};
 use rune::{
     Cursor, El, ScrollSpec, TextStyle, col, el, row, text,
 };
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, WorkspaceBoard};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
@@ -262,7 +262,7 @@ pub(super) fn render_subagents_tab(
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(content)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         )
 }
 

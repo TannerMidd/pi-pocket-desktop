@@ -5,11 +5,11 @@ use pp_state::{
     folder_color_hex,
 };
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, el, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketTokens, color_u32};
+use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::icons;
 
 fn cwd_basename(path: &str) -> &str {
@@ -1364,7 +1364,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .pt(14.0)
                 .pb(36.0)
                 .child(content)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         )
 }
 

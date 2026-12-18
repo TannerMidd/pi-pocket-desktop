@@ -6,11 +6,11 @@ use pp_state::{AppAction, RoomState};
 use rune::{
     Color, Cursor, El, Icon, Key, KeyEvent, ScrollSpec, Span, Tx, col, el, rich, row, text,
 };
-use rune_kit::{Kit, ScrollBar, TextInput};
+use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 
@@ -1173,9 +1173,9 @@ pub(super) fn render_files_tab(
         file_list
             .h(184.0)
             .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-            .scroll_bar(k)
+            .pocket_scroll_bar(k)
     } else {
-        file_list.grow(1.0).scroll_bar(k)
+        file_list.grow(1.0).pocket_scroll_bar(k)
     };
 
     let mut root = col()

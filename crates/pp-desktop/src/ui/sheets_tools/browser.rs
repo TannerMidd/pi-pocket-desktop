@@ -10,12 +10,12 @@ use rune::{
     Color, Cursor, Drag, El, Icon, Key, KeyEvent, Phase, PointerEvent, ScrollSpec, SurfaceFit,
     SurfacePlace, TextEdit, Tx, WheelEvent, col, el, row, text,
 };
-use rune_kit::{Kit, ScrollBar, TextInput};
+use rune_kit::{Kit, TextInput};
 use serde_json::json;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
 use crate::worker::BackendCommand;
@@ -372,7 +372,7 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
         .min_h(120.0)
         .scroll(ScrollSpec::default())
         .child(console_inner)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     col()
         .key("browser-inspector")

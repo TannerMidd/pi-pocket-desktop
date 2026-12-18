@@ -4,11 +4,11 @@ use pp_protocol::types::{ConversationId, SubagentBoardEntry, SubagentRunsOn};
 use pp_state::family::FamilyIndex;
 use pp_state::AppAction;
 use rune::{Color, Cursor, El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
-use rune_kit::{Kit, ScrollBar, TextInput};
+use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
@@ -1410,7 +1410,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(body_content)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     col()
         .key("workspace-board-subagents")

@@ -7,11 +7,11 @@ use rune::{
     Color, Cursor, El, ScrollSpec, SurfaceFit, Tx, col,
     el, row, text,
 };
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 use serde_json::{Value, json};
 
 use crate::app_state::{DesktopState, Overlay};
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::account::render_avatar_circle;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
@@ -780,7 +780,7 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
             .min_h(0.0)
             .scroll(ScrollSpec::default())
             .child(body)
-            .scroll_bar(k),
+            .pocket_scroll_bar(k),
     );
 
     push_modal(
@@ -957,7 +957,7 @@ pub(super) fn push_people(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
             .min_h(0.0)
             .scroll(ScrollSpec::default())
             .child(list_inner)
-            .scroll_bar(k),
+            .pocket_scroll_bar(k),
     );
 
     push_modal(

@@ -1,11 +1,11 @@
 
 use pp_state::AppAction;
 use rune::{Cursor, El, ScrollSpec, TextStyle, Tx, col, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::overlays::new_session::folder_picker::{
     open_change_folder, push_change_folder_modal,
@@ -496,7 +496,7 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
             .min_h(0.0)
             .scroll(ScrollSpec::default())
             .child(body)
-            .scroll_bar(k),
+            .pocket_scroll_bar(k),
     );
 
     push_modal(

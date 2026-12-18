@@ -4,11 +4,11 @@ use rune::{
     Cursor, El, ScrollSpec, Tx, col,
     el, row, text,
 };
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 use serde_json::{Value, json};
 
 use crate::app_state::DesktopState;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
@@ -392,7 +392,7 @@ pub(super) fn push_ask_someone(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
             .min_h(0.0)
             .scroll(ScrollSpec::default())
             .child(body)
-            .scroll_bar(k),
+            .pocket_scroll_bar(k),
     );
 
     push_modal(

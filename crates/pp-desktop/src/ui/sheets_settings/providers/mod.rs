@@ -10,11 +10,11 @@ use std::collections::HashSet;
 use pp_protocol::types::ModelRefreshResult;
 use pp_state::AppAction;
 use rune::{Cursor, El, ScrollSpec, col, el, row, text};
-use rune_kit::{Kit, ScrollBar, TextInput, headless};
+use rune_kit::{Kit, TextInput, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 
 pub use self::custom::CustomProviderFormState;
@@ -169,7 +169,7 @@ pub fn render_providers_modal(s: &DesktopState, k: &Kit) -> El {
     let scroll_body = scroll_body
         .scroll(ScrollSpec::default())
         .child(scroll_inner)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     let card = col()
         .w_full()

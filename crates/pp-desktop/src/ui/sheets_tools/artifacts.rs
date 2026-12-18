@@ -3,10 +3,10 @@ use std::collections::HashMap;
 use pp_protocol::types::{ArtifactOverviewEntry, ConversationId, SessionListItem};
 use pp_state::{AppAction, folder_color_hex, format_bytes, paths::short_path};
 use rune::{Cursor, El, ScrollSpec, col, el, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 
 use crate::app_state::{ArtifactViewerState, DesktopState, Overlay};
-use crate::theme_kit::{PocketTokens, color_u32};
+use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
@@ -147,7 +147,7 @@ pub fn render_artifacts_modal(s: &DesktopState, k: &Kit) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(list_inner)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     col()
         .key("artifacts-modal-card")

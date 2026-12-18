@@ -9,11 +9,11 @@ use rune::{
     Color, Cursor, El, Key, KeyEvent, ScrollSpec, Shadow, TextEdit, col, row, spacer, text,
 };
 use rune_kit::{
-    Badge, BadgeVariant, Kit, ScrollBar,
+    Badge, BadgeVariant, Kit,
 };
 
 use crate::app_state::DesktopState;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::worker::BackendCommand;
 
 use super::has_blocking_attachments;
@@ -979,7 +979,7 @@ pub(super) fn render_autocomplete_popup(
         .max_h(260.0)
         .scroll(ScrollSpec::default())
         .child(list_el)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     Some(
         col()

@@ -6,11 +6,11 @@ use pp_state::{AppAction, PeopleTab, RoomState};
 use rune::{
     Color, Cursor, El, ScrollSpec, TextStyle, Tx, col, el, row, text,
 };
-use rune_kit::{Kit, ScrollBar, TextArea, TextInput};
+use rune_kit::{Kit, TextArea, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 
 use super::widgets::{
@@ -448,7 +448,7 @@ fn render_people_chat(
                 .min_h(0.0)
                 .scroll(ScrollSpec { stick_bottom: true })
                 .child(messages)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         );
 
     if let Some((entry_id, ref excerpt)) = s.app.people_quote {
@@ -584,7 +584,7 @@ fn render_people_notes(
                 .padding(10.0)
                 .scroll(ScrollSpec::default())
                 .child(area)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         )
 }
 
@@ -610,7 +610,7 @@ fn render_people_pins(room: &RoomState, cid: ConversationId, k: &Kit, t: &Pocket
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(list)
-        .scroll_bar(k)
+        .pocket_scroll_bar(k)
 }
 
 fn render_pin_card(

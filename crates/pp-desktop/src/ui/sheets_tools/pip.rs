@@ -5,11 +5,11 @@ use pp_protocol::types::{
 };
 use pp_state::{AppAction, InspectorTab, RoomState, SendMode};
 use rune::{El, Icon, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Kit, ScrollBar, TextInput};
+use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::markdown::reply_md;
 use crate::ui::overlays::THINKING_LEVELS;
@@ -540,7 +540,7 @@ fn render_pip_model_picker(
         .max_h(190.0)
         .scroll(ScrollSpec::default())
         .child(list_col)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     card.child(header).child(list_scroll)
 }
@@ -872,7 +872,7 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(feed_inner)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     // Waiting (queued) PiP messages owned by this person (P-212)
     let my_id = s.app.user.id.as_str();

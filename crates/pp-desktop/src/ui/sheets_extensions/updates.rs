@@ -3,11 +3,11 @@ use pp_protocol::types::{
 };
 use pp_state::AppAction;
 use rune::{Color, El, ScrollSpec, col, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 use serde_json::Value;
 
 use crate::app_state::DesktopState;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 
 use super::widgets::{wrapped_text, badge_pill, primary_icon_button, secondary_button, secondary_icon_button};
@@ -93,7 +93,7 @@ pub(super) fn render_updates_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) ->
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(inner)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         )
 }
 
@@ -398,7 +398,7 @@ fn render_update_diff_panel(
                 .border(1.0, t.hair)
                 .scroll(ScrollSpec::default())
                 .child(lines_col)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         )
 }
 

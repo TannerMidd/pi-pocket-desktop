@@ -4,11 +4,11 @@ use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::family::{FamilyIndex, IndexFilter, IndexScope, index_scope_counts};
 use pp_state::{Priority, SidebarTab};
 use rune::{Color, Cursor, El, Icon, ScrollSpec, TextEdit, TextStyle, col, el, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, WorkspaceBoard};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::boards::SessionIndexState;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::sheet_button;
@@ -337,7 +337,7 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(list_inner)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     let mut page = col()
         .key("sidebar-sessions-page")

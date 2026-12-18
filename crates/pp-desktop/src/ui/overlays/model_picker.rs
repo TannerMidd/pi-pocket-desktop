@@ -3,11 +3,11 @@ use std::collections::HashSet;
 use pp_protocol::types::{ModelRef, ModelSummary, UsageProvider, UsageSnapshot, UsageWindow};
 use pp_state::AppAction;
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Kit, ScrollBar, TextInput};
+use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::apply_default_model;
 use crate::ui::sheets_settings::widgets::{
@@ -1155,7 +1155,7 @@ pub(crate) fn push_model_picker(
             .min_h(0.0)
             .scroll(ScrollSpec::default())
             .child(list_inner)
-            .scroll_bar(k),
+            .pocket_scroll_bar(k),
     );
 
     let is_owner = s.app.user.role.eq_ignore_ascii_case("owner");

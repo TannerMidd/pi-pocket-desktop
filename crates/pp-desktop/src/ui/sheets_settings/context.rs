@@ -1,9 +1,9 @@
 use pp_state::AppAction;
 use rune::{El, ScrollSpec, col, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 
 use super::widgets::{modal_shell, modal_header, metric_tile, progress_bar, badge_pill, primary_icon_btn, secondary_btn, secondary_icon_btn, format_tokens};
@@ -244,7 +244,7 @@ pub fn render_context_info_enhanced(s: &DesktopState, k: &Kit) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(body)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     let card = col()
         .w_full()

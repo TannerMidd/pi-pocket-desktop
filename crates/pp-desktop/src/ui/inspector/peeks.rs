@@ -1,11 +1,11 @@
 use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::AppAction;
 use rune::{Color, Cursor, El, Icon, ScrollSpec, col, el, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::boards::{can_steer, is_own_call, whole_on_tile};
 use crate::ui::icons;
 
@@ -110,7 +110,7 @@ pub(super) fn render_peeks_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) -> E
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(list)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         )
 }
 

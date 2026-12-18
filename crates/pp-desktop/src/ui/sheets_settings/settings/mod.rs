@@ -11,10 +11,10 @@ mod worktrees;
 mod b112d_tests;
 
 use rune::{El, ScrollSpec, col, el};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
 
@@ -75,7 +75,7 @@ pub fn render_settings_modal(s: &DesktopState, k: &Kit) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(content)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     let card = col()
         .w_full()

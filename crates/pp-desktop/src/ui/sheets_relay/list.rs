@@ -7,11 +7,11 @@ use pp_protocol::types::{
     RelayConnectorInput, RelayConnectorStatus, RelayConnectorView, RelayConnectorsResponse,
 };
 use rune::{Color, El, ScrollSpec, col, el, row, text};
-use rune_kit::{Kit, ScrollBar, headless};
+use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{
     compact_btn, compact_icon_btn, danger_compact_icon_btn, modal_header, primary_icon_btn,
@@ -681,7 +681,7 @@ pub(super) fn render_relay_list_modal(s: &DesktopState, k: &Kit) -> El {
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(body_inner)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         )
 }
 

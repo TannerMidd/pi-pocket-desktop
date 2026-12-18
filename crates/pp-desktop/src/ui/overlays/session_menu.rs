@@ -1,8 +1,8 @@
 use rune::{Cursor, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Kit, ScrollBar, headless};
+use rune_kit::{Kit, headless};
 
 use crate::app_state::{DesktopState, has_extension_named, is_worktree_released};
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::boards::can_steer;
 use crate::ui::icons;
 use crate::ui::server_compat::{ServerFeature, server_feature_available};
@@ -720,7 +720,7 @@ pub(super) fn push_session_menu(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
             .min_h(0.0)
             .scroll(ScrollSpec::default())
             .child(scroll_inner)
-            .scroll_bar(k),
+            .pocket_scroll_bar(k),
     );
     if let (Some(first), Some(last)) = (first_row_key, last_row_key) {
         card = card.on_key(move |_st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {

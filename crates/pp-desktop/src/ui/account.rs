@@ -7,11 +7,11 @@ use rune::{
     Color, Cursor, El, FileDialogOptions, Icon, ScrollSpec, SurfaceFit, TextEdit, TextStyle, Tx,
     col, el, row, text,
 };
-use rune_kit::{Kit, ScrollBar, TextInput, headless};
+use rune_kit::{Kit, TextInput, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketTokens, color_u32};
+use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 use crate::ui::sidebar::{ToolTrailing, render_sidebar_section_label, render_tool_row};
@@ -973,7 +973,7 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(body_inner)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     col()
         .key("sidebar-account-page")

@@ -1,13 +1,13 @@
 use pp_protocol::types::{ProjectTrust, TrustChoice};
 use pp_state::paths::short_path;
 use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app_state::{
     DesktopState, current_trust, effective_room_cwd, format_skill_names, trust_available,
 };
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::overlays::{badge_pill, push_modal};
 
@@ -431,7 +431,7 @@ pub(super) fn push_trust(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &
             .min_h(0.0)
             .scroll(ScrollSpec::default())
             .child(body)
-            .scroll_bar(k),
+            .pocket_scroll_bar(k),
     );
 
     push_modal(

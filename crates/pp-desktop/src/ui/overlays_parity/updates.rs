@@ -1,12 +1,12 @@
 use pp_protocol::compat::{self, ServerCompat};
 use pp_protocol::types::UpdatesStatus;
 use rune::{Cursor, El, Icon, ScrollSpec, Tx, WakeKey, col, el, row, text};
-use rune_kit::{FocusRingMetrics, Kit, ScrollBar, headless};
+use rune_kit::{FocusRingMetrics, Kit, headless};
 use serde_json::Value;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::markdown::reply_md;
 use crate::ui::overlays::{checkbox_box, push_modal};
@@ -1190,7 +1190,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(body)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         )
         .child(footer);
 
