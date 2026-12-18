@@ -302,7 +302,7 @@ fn agy_viewer_state() -> DesktopState {
             { "status": "in_progress", "title": long_sentence("Plan item") },
         ] }),
     ];
-    st.agy_run_viewer = Some(AgyRunViewerState {
+    st.agy_run_viewer = Some(Box::new(AgyRunViewerState {
         conv_id: 101,
         run_id: "run-1".into(),
         steps: Some(
@@ -312,7 +312,7 @@ fn agy_viewer_state() -> DesktopState {
         raw_mode: false,
         raw_output: None,
         steer_draft: String::new(),
-    });
+    }));
     st.open_overlay(Overlay::AgyRunView);
     st.agy_expanded_steps.insert("t1".into());
     st.agy_expanded_steps.insert("t3".into());

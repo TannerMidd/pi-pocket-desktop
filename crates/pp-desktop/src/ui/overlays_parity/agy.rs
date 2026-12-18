@@ -195,14 +195,14 @@ fn render_agy_run_card(
         k,
         t,
         move |st| {
-            st.agy_run_viewer = Some(AgyRunViewerState {
+            st.agy_run_viewer = Some(Box::new(AgyRunViewerState {
                 conv_id,
                 run_id: run_id_open.clone(),
                 steps: None,
                 raw_mode: false,
                 raw_output: None,
                 steer_draft: String::new(),
-            });
+            }));
             st.open_overlay(Overlay::AgyRunView);
         },
     ));

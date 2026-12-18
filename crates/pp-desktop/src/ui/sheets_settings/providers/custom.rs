@@ -150,8 +150,8 @@ fn row_model_ids(cp: &CustomProviderRow) -> Vec<String> {
 
 /// Populates the inline custom provider form from an existing row for editing (P-171).
 fn begin_edit_custom_provider(st: &mut DesktopState, cp: &CustomProviderRow) {
-    st.custom_prov_name_edit = TextEdit::new(&cp.name);
-    st.custom_prov_url_edit = TextEdit::new(&cp.base_url);
+    *st.custom_prov_name_edit = TextEdit::new(&cp.name);
+    *st.custom_prov_url_edit = TextEdit::new(&cp.base_url);
     st.custom_prov_key_edit.clear();
     st.custom_prov.reset_form();
     st.custom_prov.editing_id = Some(cp.id.clone());
@@ -1171,9 +1171,9 @@ mod b212b_tests {
     #[test]
     fn b212b_p169_p170_discover_manual_model_order_and_create() {
         let (mut st, mut rx) = custom_providers_state(Vec::new());
-        st.custom_prov_name_edit = TextEdit::new("Local vLLM");
-        st.custom_prov_url_edit = TextEdit::new("http://gpu:8000/v1");
-        st.custom_prov_key_edit = TextEdit::new("sk-local");
+        *st.custom_prov_name_edit = TextEdit::new("Local vLLM");
+        *st.custom_prov_url_edit = TextEdit::new("http://gpu:8000/v1");
+        *st.custom_prov_key_edit = TextEdit::new("sk-local");
         let mut rt = run(st);
         while rx.try_recv().is_ok() {}
         scroll_to_bottom(&mut rt, 2.0);
@@ -1297,7 +1297,7 @@ mod b212b_tests {
 
         // Edit name, uncheck qwen, add mistral, and save -> UpdateCustomProvider.
         rt.update(|st, _| {
-            st.custom_prov_name_edit = TextEdit::new("Lab GPU");
+            *st.custom_prov_name_edit = TextEdit::new("Lab GPU");
             st.custom_prov.toggle_model("qwen");
             st.custom_prov.manual_model_edit = TextEdit::new("mistral");
             st.custom_prov.add_typed_models();

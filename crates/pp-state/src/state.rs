@@ -598,7 +598,7 @@ pub struct AppState {
     pub users: Vec<PersonSummary>,
     pub models: Vec<ModelSummary>,
     pub guard: GuardStatus,
-    pub server_meta: ServerMeta,
+    pub server_meta: Box<ServerMeta>,
     pub folder_favorites: Vec<String>,
     pub usage_summary: Option<String>,
 
@@ -677,11 +677,11 @@ pub struct AppState {
     pub subagents_board: Vec<SubagentBoardEntry>,
     pub pi_sessions: Vec<PiCliSessionItem>,
     pub pip_status: Option<PipStatus>,
-    pub pip_room: Option<RoomState>,
+    pub pip_room: Option<Box<RoomState>>,
     // 100% Web Parity state
     pub desktop_theme: Option<DesktopTheme>,
     pub session_tags: HashMap<ConversationId, Vec<String>>,
-    pub updates_status: Option<UpdatesStatus>,
+    pub updates_status: Option<Box<UpdatesStatus>>,
     pub shares: HashMap<ConversationId, SharesResponse>,
     pub active_invite: Option<InviteResponse>,
     pub favorite_models: HashSet<String>,
@@ -847,7 +847,7 @@ impl Default for AppState {
             users: Vec::new(),
             models: Vec::new(),
             guard: GuardStatus::default(),
-            server_meta: ServerMeta::default(),
+            server_meta: Box::default(),
             folder_favorites: Vec::new(),
             usage_summary: None,
 

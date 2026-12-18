@@ -913,7 +913,7 @@ fn render_hook_row(
                 move |st| {
                     clear_row_confirms(st);
                     st.hook_editing_id = Some(hid_edit.clone());
-                    st.hook_edit_instructions = TextEdit::new(&cur_instr);
+                    *st.hook_edit_instructions = TextEdit::new(&cur_instr);
                 },
             ));
         }

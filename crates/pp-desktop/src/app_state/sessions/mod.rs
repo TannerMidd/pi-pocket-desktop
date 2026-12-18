@@ -378,7 +378,7 @@ impl DesktopState {
         } else {
             DiffMode::Unified
         });
-        self.diff_state = ds;
+        *self.diff_state = ds;
         self.diff_cache_key = Some(key);
     }
 }

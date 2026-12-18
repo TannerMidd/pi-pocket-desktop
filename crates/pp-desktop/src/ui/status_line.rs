@@ -775,14 +775,14 @@ fn agy_pill(
     let mut pill = Pill::new("status-agy-pill", t)
         .button(label.clone(), help, move |s: &mut DesktopState| {
             if let Some(run_id) = direct_run_id.clone() {
-                s.agy_run_viewer = Some(AgyRunViewerState {
+                s.agy_run_viewer = Some(Box::new(AgyRunViewerState {
                     conv_id: room_id,
                     run_id: run_id.clone(),
                     steps: None,
                     raw_mode: false,
                     raw_output: None,
                     steer_draft: String::new(),
-                });
+                }));
                 s.open_overlay(Overlay::AgyRunView);
                 s.send_command(BackendCommand::LoadAgySteps {
                     conv_id: room_id,

@@ -305,7 +305,7 @@ pub struct ActiveResizeGuide {
 }
 
 pub struct DesktopState {
-    pub app: AppState,
+    pub app: Box<AppState>,
 
     // Active theme identifier (including `"desktop"` for Omarchy live theme sync)
     pub theme_id: String,
@@ -359,7 +359,7 @@ pub struct DesktopState {
     pub lightbox_title: String,
     pub artifact_viewer: Option<ArtifactViewerState>,
     pub artifact_contents: HashMap<String, String>,
-    pub agy_run_viewer: Option<AgyRunViewerState>,
+    pub agy_run_viewer: Option<Box<AgyRunViewerState>>,
     pub agy_expanded_steps: HashSet<String>,
     pub agy_step_diffs: HashMap<String, String>,
     pub agy_stop_armed: bool,
@@ -390,49 +390,49 @@ pub struct DesktopState {
     pub last_seen_sent: HashMap<ConversationId, u64>,
 
     // Interactive Rune text editors
-    pub composer_edit: TextEdit,
-    pub sidebar_search_edit: TextEdit,
-    pub launcher_edit: TextEdit,
-    pub chat_edit: TextEdit,
-    pub notes_edit: TextEdit,
-    pub connect_url_edit: TextEdit,
-    pub connect_token_edit: TextEdit,
-    pub new_session_title_edit: TextEdit,
-    pub new_session_cwd_edit: TextEdit,
-    pub model_filter_edit: TextEdit,
-    pub file_filter_edit: TextEdit,
+    pub composer_edit: Box<TextEdit>,
+    pub sidebar_search_edit: Box<TextEdit>,
+    pub launcher_edit: Box<TextEdit>,
+    pub chat_edit: Box<TextEdit>,
+    pub notes_edit: Box<TextEdit>,
+    pub connect_url_edit: Box<TextEdit>,
+    pub connect_token_edit: Box<TextEdit>,
+    pub new_session_title_edit: Box<TextEdit>,
+    pub new_session_cwd_edit: Box<TextEdit>,
+    pub model_filter_edit: Box<TextEdit>,
+    pub file_filter_edit: Box<TextEdit>,
 
     // Full Feature Parity editors & sheet state
-    pub auto_compact_edit: TextEdit,
-    pub instructions_edit: TextEdit,
-    pub compact_instructions_edit: TextEdit,
-    pub reset_handoff_edit: TextEdit,
-    pub auth_prompt_edit: TextEdit,
-    pub custom_prov_name_edit: TextEdit,
-    pub custom_prov_url_edit: TextEdit,
-    pub custom_prov_key_edit: TextEdit,
-    pub budget_edit: TextEdit,
-    pub ext_search_edit: TextEdit,
+    pub auto_compact_edit: Box<TextEdit>,
+    pub instructions_edit: Box<TextEdit>,
+    pub compact_instructions_edit: Box<TextEdit>,
+    pub reset_handoff_edit: Box<TextEdit>,
+    pub auth_prompt_edit: Box<TextEdit>,
+    pub custom_prov_name_edit: Box<TextEdit>,
+    pub custom_prov_url_edit: Box<TextEdit>,
+    pub custom_prov_key_edit: Box<TextEdit>,
+    pub budget_edit: Box<TextEdit>,
+    pub ext_search_edit: Box<TextEdit>,
     pub ext_tab: u8,
     pub ext_state_filter: u8,
     pub ext_setting_edits: HashMap<String, TextEdit>,
     pub ext_setting_drafts: HashMap<String, HashMap<String, serde_json::Value>>,
     pub ext_confirm_toggle: Option<(String, bool, String)>,
-    pub memory_new_edit: TextEdit,
+    pub memory_new_edit: Box<TextEdit>,
     pub memory_scope: String,
-    pub schedule_when_edit: TextEdit,
+    pub schedule_when_edit: Box<TextEdit>,
     pub schedule_compact_before: bool,
-    pub hook_name_edit: TextEdit,
-    pub hook_instructions_edit: TextEdit,
-    pub pi_sessions_search_edit: TextEdit,
-    pub browser_url_edit: TextEdit,
-    pub pip_edit: TextEdit,
+    pub hook_name_edit: Box<TextEdit>,
+    pub hook_instructions_edit: Box<TextEdit>,
+    pub pi_sessions_search_edit: Box<TextEdit>,
+    pub browser_url_edit: Box<TextEdit>,
+    pub pip_edit: Box<TextEdit>,
     pub surface_pending: HashMap<String, HashMap<String, serde_json::Value>>,
     pub surface_text_edits: HashMap<String, TextEdit>,
     pub surface_confirm: Option<(String, String, u64, String)>,
 
     // Native Design Studio state (`InspectorTab::Design`)
-    pub design: DesignStudioState,
+    pub design: Box<DesignStudioState>,
 
     // Resizable shell panes
     pub sidebar_pane: PaneState,
@@ -440,7 +440,7 @@ pub struct DesktopState {
     pub active_resize: Option<ActiveResizeGuide>,
 
     // Cached diff viewer state (kept in sync with active room's selected_diff_patch)
-    pub diff_state: DiffState,
+    pub diff_state: Box<DiffState>,
     pub diff_cache_key: Option<(ConversationId, String, usize, bool)>,
 
     // Composer autocomplete popup selection
@@ -519,7 +519,7 @@ pub struct DesktopState {
     /// Byte start offset of the `@` file-mention token dismissed by Escape (SB-01).
     pub autocomplete_hidden_mention: Option<usize>,
     /// Long-paste placeholders (P-126) and typing throttle (P-049).
-    pub composer_input: ComposerInputState,
+    pub composer_input: Box<ComposerInputState>,
     // ── lane: composer.slash ──────────────────────────────────────────
     //    composer.slash: add new items at the end of this lane.
     // ── end of composer.slash lane header ──
@@ -569,9 +569,9 @@ pub struct DesktopState {
     //    settings.providers: add new items at the end of this lane.
     // ── end of settings.providers lane header ──
     /// Search query for the Providers sheet (X-78).
-    pub providers_search_edit: TextEdit,
+    pub providers_search_edit: Box<TextEdit>,
     /// Search query for the Subagent models chooser in Providers (X-78).
-    pub providers_subagent_search_edit: TextEdit,
+    pub providers_subagent_search_edit: Box<TextEdit>,
     /// Filter for Subagent models in Providers: 0 = All models, 1 = Allowed (X-78).
     pub providers_subagent_filter: u8,
     /// True while `POST /api/models/refresh` is in flight (X-117).
@@ -583,7 +583,7 @@ pub struct DesktopState {
     /// Last per-provider refresh errors keyed by lowercased provider id or name (X-117).
     pub provider_refresh_errors: HashMap<String, String>,
     /// Custom provider add/edit form, model discovery, and remove confirmation (P-169..P-171, X-08).
-    pub custom_prov: crate::ui::sheets_settings::CustomProviderFormState,
+    pub custom_prov: Box<crate::ui::sheets_settings::CustomProviderFormState>,
     // ── lane: settings.server ─────────────────────────────────────────
     //    settings.server: add new items at the end of this lane.
     // ── end of settings.server lane header ──
@@ -612,7 +612,7 @@ pub struct DesktopState {
     pub hook_fresh_id: Option<String>,
     pub hook_fresh_rotated: bool,
     pub hook_editing_id: Option<String>,
-    pub hook_edit_instructions: TextEdit,
+    pub hook_edit_instructions: Box<TextEdit>,
     pub hook_edit_saving_id: Option<String>,
     pub hook_confirm_rotate_id: Option<String>,
     pub hook_rotating_id: Option<String>,
@@ -620,7 +620,7 @@ pub struct DesktopState {
     pub watch_confirm_anyone_id: Option<String>,
     pub watch_confirm_remove_id: Option<String>,
     /// Background sheet live-tail output, auto-follow, and job status paging state (B2-28b: P-197, P-198).
-    pub(crate) background_ui: crate::ui::sheets_tools::BackgroundSheetState,
+    pub(crate) background_ui: Box<crate::ui::sheets_tools::BackgroundSheetState>,
     // ── lane: boards.running ──────────────────────────────────────────
     //    boards.running: add new items at the end of this lane.
     // ── end of boards.running lane header ──
@@ -827,49 +827,49 @@ impl DesktopState {
             notice_active_deadline: None,
             exported_markdown_preview: None,
             last_seen_sent: HashMap::new(),
-            connect_url_edit: TextEdit::new(&app.server_url),
-            connect_token_edit: TextEdit::default(),
-            new_session_title_edit: TextEdit::default(),
-            new_session_cwd_edit: TextEdit::default(),
-            composer_edit: TextEdit::default(),
-            sidebar_search_edit: TextEdit::default(),
-            launcher_edit: TextEdit::default(),
-            chat_edit: TextEdit::default(),
-            notes_edit: TextEdit::default(),
-            model_filter_edit: TextEdit::default(),
-            file_filter_edit: TextEdit::default(),
-            auto_compact_edit: TextEdit::default(),
-            instructions_edit: TextEdit::default(),
-            compact_instructions_edit: TextEdit::default(),
-            reset_handoff_edit: TextEdit::default(),
-            auth_prompt_edit: TextEdit::default(),
-            custom_prov_name_edit: TextEdit::default(),
-            custom_prov_url_edit: TextEdit::default(),
-            custom_prov_key_edit: TextEdit::default(),
-            budget_edit: TextEdit::default(),
-            ext_search_edit: TextEdit::default(),
+            connect_url_edit: Box::new(TextEdit::new(&app.server_url)),
+            connect_token_edit: Box::default(),
+            new_session_title_edit: Box::default(),
+            new_session_cwd_edit: Box::default(),
+            composer_edit: Box::default(),
+            sidebar_search_edit: Box::default(),
+            launcher_edit: Box::default(),
+            chat_edit: Box::default(),
+            notes_edit: Box::default(),
+            model_filter_edit: Box::default(),
+            file_filter_edit: Box::default(),
+            auto_compact_edit: Box::default(),
+            instructions_edit: Box::default(),
+            compact_instructions_edit: Box::default(),
+            reset_handoff_edit: Box::default(),
+            auth_prompt_edit: Box::default(),
+            custom_prov_name_edit: Box::default(),
+            custom_prov_url_edit: Box::default(),
+            custom_prov_key_edit: Box::default(),
+            budget_edit: Box::default(),
+            ext_search_edit: Box::default(),
             ext_tab: 0,
             ext_state_filter: 0,
             ext_setting_edits: HashMap::new(),
             ext_setting_drafts: HashMap::new(),
             ext_confirm_toggle: None,
-            memory_new_edit: TextEdit::default(),
+            memory_new_edit: Box::default(),
             memory_scope: "project".to_string(),
-            schedule_when_edit: TextEdit::default(),
+            schedule_when_edit: Box::default(),
             schedule_compact_before: false,
-            hook_name_edit: TextEdit::default(),
-            hook_instructions_edit: TextEdit::default(),
-            pi_sessions_search_edit: TextEdit::default(),
-            browser_url_edit: TextEdit::default(),
-            pip_edit: TextEdit::default(),
+            hook_name_edit: Box::default(),
+            hook_instructions_edit: Box::default(),
+            pi_sessions_search_edit: Box::default(),
+            browser_url_edit: Box::default(),
+            pip_edit: Box::default(),
             surface_pending: HashMap::new(),
             surface_text_edits: HashMap::new(),
             surface_confirm: None,
-            design: DesignStudioState::default(),
+            design: Box::default(),
             sidebar_pane: PaneState::new(300.0).range(220.0, 480.0),
             inspector_pane: PaneState::new(460.0).range(280.0, 960.0),
             active_resize: None,
-            diff_state: DiffState::new(Vec::new()),
+            diff_state: Box::new(DiffState::new(Vec::new())),
             diff_cache_key: None,
             autocomplete_idx: 0,
             quiet_expanded: false,
@@ -878,7 +878,7 @@ impl DesktopState {
             cmd_tx,
             event_rx,
             now_secs: 0.0,
-            app,
+            app: Box::new(app),
             // Lanes: a package appends new items only at the end of its own lane.
             // ── lane: sessions.list ───────────────────────────────────────────
             //    sessions.list: add new items at the end of this lane.
@@ -919,7 +919,7 @@ impl DesktopState {
             // ── end of composer.input lane header ──
             autocomplete_hide_slash: false,
             autocomplete_hidden_mention: None,
-            composer_input: ComposerInputState::default(),
+            composer_input: Box::default(),
             // ── lane: composer.slash ──────────────────────────────────────────
             //    composer.slash: add new items at the end of this lane.
             // ── end of composer.slash lane header ──
@@ -951,14 +951,14 @@ impl DesktopState {
             // ── lane: settings.providers ──────────────────────────────────────
             //    settings.providers: add new items at the end of this lane.
             // ── end of settings.providers lane header ──
-            providers_search_edit: TextEdit::default(),
-            providers_subagent_search_edit: TextEdit::default(),
+            providers_search_edit: Box::default(),
+            providers_subagent_search_edit: Box::default(),
             providers_subagent_filter: 0,
             provider_refresh_loading: false,
             provider_refresh_result: None,
             provider_refresh_error: None,
             provider_refresh_errors: HashMap::new(),
-            custom_prov: crate::ui::sheets_settings::CustomProviderFormState::default(),
+            custom_prov: Box::default(),
             // ── lane: settings.server ─────────────────────────────────────────
             //    settings.server: add new items at the end of this lane.
             // ── end of settings.server lane header ──
@@ -982,14 +982,14 @@ impl DesktopState {
             hook_fresh_id: None,
             hook_fresh_rotated: false,
             hook_editing_id: None,
-            hook_edit_instructions: TextEdit::default(),
+            hook_edit_instructions: Box::default(),
             hook_edit_saving_id: None,
             hook_confirm_rotate_id: None,
             hook_rotating_id: None,
             hook_confirm_remove_id: None,
             watch_confirm_anyone_id: None,
             watch_confirm_remove_id: None,
-            background_ui: crate::ui::sheets_tools::BackgroundSheetState::default(),
+            background_ui: Box::default(),
             // ── lane: boards.running ──────────────────────────────────────────
             //    boards.running: add new items at the end of this lane.
             // ── end of boards.running lane header ──
@@ -1590,7 +1590,7 @@ impl DesktopState {
         self.surface_pending.clear();
         self.surface_text_edits.clear();
         self.surface_confirm = None;
-        self.design = DesignStudioState::default();
+        *self.design = DesignStudioState::default();
         self.diff_cache_key = None;
         self.diff_selected_idx = 0;
         self.pending_attachments = SessionAttachments::default();

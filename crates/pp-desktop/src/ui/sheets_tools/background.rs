@@ -1247,14 +1247,14 @@ fn render_bg_task_row(
             t,
             move |st| {
                 st.app.active_modal = None;
-                st.agy_run_viewer = Some(AgyRunViewerState {
+                st.agy_run_viewer = Some(Box::new(AgyRunViewerState {
                     conv_id: cid,
                     run_id: agy_run_id.clone(),
                     steps: None,
                     raw_mode: false,
                     raw_output: None,
                     steer_draft: String::new(),
-                });
+                }));
                 st.open_overlay(Overlay::AgyRunView);
                 st.send_command(BackendCommand::LoadAgySteps {
                     conv_id: cid,

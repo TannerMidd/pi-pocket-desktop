@@ -889,7 +889,7 @@ fn populate_home_base(state: &mut AppState) {
         extra: HashMap::new(),
     };
 
-    state.server_meta = ServerMeta {
+    *state.server_meta = ServerMeta {
         pocket_version: Some("0.14.2".into()),
         supervised: true,
         started_at: Some(NOW_MS - 7_200_000),
