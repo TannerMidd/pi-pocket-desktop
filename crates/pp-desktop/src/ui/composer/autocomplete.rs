@@ -36,6 +36,56 @@ pub(super) struct SlashCandidate {
     badge: Option<&'static str>,
 }
 
+pub(super) fn sync_autocomplete_dismissal(s: &mut DesktopState) {
+    let text = s.composer_edit.text.as_str();
+    if !text.starts_with('/') || text == "/" {
+        s.autocomplete_hide_slash = false;
+    }
+    let trailing_at_start = find_trailing_at_token(&s.composer_edit).map(|(r, _)| r.start);
+    if s.autocomplete_hidden_mention.is_some()
+        && s.autocomplete_hidden_mention != trailing_at_start
+    {
+        s.autocomplete_hidden_mention = None;
+    }
+}
+
+pub(super) fn resolve_autocomplete_for_state(
+    s: &DesktopState,
+    room: &RoomState,
+) -> Option<AutocompleteKind> {
+    let ac = resolve_autocomplete(
+        &s.composer_edit,
+        room,
+        &s.app.server_meta.extension_commands,
+    )?;
+    match &ac {
+        AutocompleteKind::Slash(_) if s.autocomplete_hide_slash => None,
+        AutocompleteKind::File { token_range, .. }
+            if s.autocomplete_hidden_mention == Some(token_range.start) =>
+        {
+            None
+        }
+        _ => Some(ac),
+    }
+}
+
+pub(super) fn active_autocomplete_option_key(
+    s: &DesktopState,
+    room: &RoomState,
+) -> Option<String> {
+    let ac = resolve_autocomplete_for_state(s, room)?;
+    match ac {
+        AutocompleteKind::Slash(items) => {
+            let active = s.autocomplete_idx.min(items.len().checked_sub(1)?);
+            Some(format!("ac-slash-{}", items[active].name))
+        }
+        AutocompleteKind::File { files, .. } => {
+            let active = s.autocomplete_idx.min(files.len().checked_sub(1)?);
+            Some(format!("ac-file-{active}"))
+        }
+    }
+}
+
 pub(super) fn resolve_autocomplete(
     edit: &TextEdit,
     room: &RoomState,
@@ -248,6 +298,8 @@ fn file_match_score(path: &str, q_lower: &str) -> Option<i32> {
 }
 
 fn apply_slash_candidate(s: &mut DesktopState, cmd: &SlashCandidate) {
+    s.autocomplete_hide_slash = false;
+    s.autocomplete_hidden_mention = None;
     if cmd.args_hint.trim().is_empty() {
         s.composer_edit.replace_text(format!("/{}", cmd.name));
         s.autocomplete_idx = 0;
@@ -267,6 +319,7 @@ fn apply_file_candidate(s: &mut DesktopState, token_range: Range<usize>, path: &
     s.composer_edit.insert(" ");
     s.save_current_draft();
     s.autocomplete_idx = 0;
+    s.autocomplete_hidden_mention = None;
 }
 
 pub(super) fn handle_composer_key_preview(s: &mut DesktopState, ev: &KeyEvent) -> bool {
@@ -320,7 +373,7 @@ pub(super) fn handle_composer_key_preview(s: &mut DesktopState, ev: &KeyEvent) -
     let Some(room) = s.app.active_room() else {
         return false;
     };
-    let Some(ac) = resolve_autocomplete(&s.composer_edit, room, &s.app.server_meta.extension_commands) else {
+    let Some(ac) = resolve_autocomplete_for_state(s, room) else {
         return false;
     };
 
@@ -333,6 +386,18 @@ pub(super) fn handle_composer_key_preview(s: &mut DesktopState, ev: &KeyEvent) -
     }
 
     match ev.key {
+        Key::Escape if !ev.mods.primary() && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift => {
+            match ac {
+                AutocompleteKind::Slash(_) => {
+                    s.autocomplete_hide_slash = true;
+                }
+                AutocompleteKind::File { token_range, .. } => {
+                    s.autocomplete_hidden_mention = Some(token_range.start);
+                }
+            }
+            s.autocomplete_idx = 0;
+            true
+        }
         Key::Down => {
             s.autocomplete_idx = (s.autocomplete_idx + 1) % count;
             true
@@ -375,7 +440,7 @@ pub(super) fn render_autocomplete_popup(
     k: &Kit,
     t: &PocketTokens,
 ) -> Option<El> {
-    let ac = resolve_autocomplete(&s.composer_edit, room, &s.app.server_meta.extension_commands)?;
+    let ac = resolve_autocomplete_for_state(s, room)?;
     let shadow = Shadow {
         x: 0.0,
         y: -4.0,
@@ -393,7 +458,12 @@ pub(super) fn render_autocomplete_popup(
     let (title, list_el) = match ac {
         AutocompleteKind::Slash(items) => {
             let active = s.autocomplete_idx.min(items.len().saturating_sub(1));
-            let mut rows = col().key("ac-slash-rows").w_full().gap(2.0);
+            let mut rows = col()
+                .key("ac-slash-rows")
+                .role("listbox")
+                .label("Slash commands")
+                .w_full()
+                .gap(2.0);
             for (idx, item) in items.into_iter().enumerate() {
                 let selected = idx == active;
                 let cmd_clone = item.clone();
@@ -401,6 +471,7 @@ pub(super) fn render_autocomplete_popup(
                 let mut row_el = row()
                     .key(format!("ac-slash-{}", item.name))
                     .role("option")
+                    .a11y_selected(selected)
                     .w_full()
                     .items_center()
                     .gap(8.0)
@@ -454,7 +525,12 @@ pub(super) fn render_autocomplete_popup(
         }
         AutocompleteKind::File { token_range, files } => {
             let active = s.autocomplete_idx.min(files.len().saturating_sub(1));
-            let mut rows = col().key("ac-file-rows").w_full().gap(2.0);
+            let mut rows = col()
+                .key("ac-file-rows")
+                .role("listbox")
+                .label("Attach workspace file")
+                .w_full()
+                .gap(2.0);
             for (idx, path) in files.into_iter().enumerate() {
                 let selected = idx == active;
                 let path_clone = path.clone();
@@ -467,6 +543,7 @@ pub(super) fn render_autocomplete_popup(
                 let mut row_el = row()
                     .key(format!("ac-file-{idx}"))
                     .role("option")
+                    .a11y_selected(selected)
                     .w_full()
                     .items_center()
                     .gap(8.0)
@@ -545,4 +622,236 @@ pub(super) fn render_autocomplete_popup(
             )
             .child(scrollable_list),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    use crate::app_state::DesktopState;
+    use crate::worker::LaunchConfig;
+
+    fn chat_runtime() -> Runtime<DesktopState> {
+        let cfg = LaunchConfig {
+            url: None,
+            token: None,
+            data_dir: None,
+            repo_dir: std::path::PathBuf::from("/mnt/games/Development/pi-pocket"),
+            auto_spawn: false,
+            access_mode: None,
+            demo_scene: Some("chat".into()),
+        };
+        let mut rt = crate::build_app(cfg).headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        // Ensure active room has files so `@` produces popup rows, and is idle for blur test.
+        rt.update(|s, _| {
+            if let Some(room) = s.app.active_room_mut() {
+                room.live.busy = false;
+                if room.files.is_empty() {
+                    room.files = vec![
+                        "README.md".into(),
+                        "Cargo.toml".into(),
+                        "src/main.rs".into(),
+                        "src/lib.rs".into(),
+                        "docs/guide.md".into(),
+                        "package.json".into(),
+                    ];
+                }
+            }
+        });
+        rt.frame(0.016);
+        rt
+    }
+
+    fn focus_composer(rt: &mut Runtime<DesktopState>) {
+        let placeholder = if rt.state.app.active_room().is_some_and(|r| r.is_busy()) {
+            "Steer or queue a follow-up…"
+        } else {
+            "Ask Pi anything…"
+        };
+        rt.click_by_role_in("composer-card", "textbox", placeholder);
+        rt.frame(0.032);
+        assert!(
+            rt.state.composer_edit.focused,
+            "composer textarea must be focused"
+        );
+    }
+
+    fn popup_open(rt: &Runtime<DesktopState>) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("composer-autocomplete-popup"))
+    }
+
+    fn popup_a11y_issues(rt: &Runtime<DesktopState>, prefix: &str) -> Vec<String> {
+        rt.a11y_audit()
+            .into_iter()
+            .filter(|issue| {
+                matches!(
+                    issue.rule.as_str(),
+                    "focus-role-mismatch" | "unnamed-control" | "duplicate-sibling-name"
+                ) && issue.key.as_deref().is_some_and(|k| {
+                    k.starts_with(prefix) || k == "composer-autocomplete-popup"
+                })
+            })
+            .map(|issue| format!("{issue:?}"))
+            .collect()
+    }
+
+    #[test]
+    fn sb01_escape_closes_at_popup_keeps_focus_and_fixes_a11y() {
+        let mut rt = chat_runtime();
+        focus_composer(&mut rt);
+
+        rt.key(KeyEvent {
+            key: Key::Text("@".into()),
+            mods: Mods::NONE,
+        });
+        rt.frame(0.048);
+        assert!(popup_open(&rt), "`@` must open autocomplete popup");
+
+        let issues = popup_a11y_issues(&rt, "ac-file-");
+        assert!(
+            issues.is_empty(),
+            "`@` popup rows must have 0 role/name a11y issues, got {}: {issues:?}",
+            issues.len()
+        );
+
+        // First Escape dismisses popup and keeps focus in composer.
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::NONE,
+        });
+        rt.frame(0.064);
+        assert!(
+            !popup_open(&rt),
+            "Escape with `@` popup open must close the popup"
+        );
+        assert!(
+            rt.state.composer_edit.focused,
+            "Escape closing `@` popup must keep focus in the composer"
+        );
+
+        // Typing continues into the focused composer and does not immediately re-open the hidden `@`.
+        rt.key(KeyEvent {
+            key: Key::Text("a".into()),
+            mods: Mods::NONE,
+        });
+        rt.frame(0.080);
+        assert_eq!(rt.state.composer_edit.text, "@a");
+        assert!(
+            !popup_open(&rt),
+            "typing onto a dismissed `@` mention must keep popup closed"
+        );
+
+        // Second Escape (popup already closed) does what Escape did before (blurs idle composer).
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::NONE,
+        });
+        rt.frame(0.096);
+        assert!(
+            !rt.state.composer_edit.focused,
+            "second Escape with popup closed must blur idle composer as before"
+        );
+    }
+
+    #[test]
+    fn sb01_escape_closes_slash_popup_keeps_focus_and_fixes_a11y() {
+        let mut rt = chat_runtime();
+        // Make room busy so we also verify first Escape does not arm double-Esc abort,
+        // while second Escape does.
+        rt.update(|s, _| {
+            if let Some(room) = s.app.active_room_mut() {
+                room.live.busy = true;
+            }
+        });
+        rt.frame(0.032);
+        focus_composer(&mut rt);
+
+        rt.key(KeyEvent {
+            key: Key::Text("/".into()),
+            mods: Mods::NONE,
+        });
+        rt.frame(0.048);
+        assert!(popup_open(&rt), "`/` must open slash autocomplete popup");
+
+        let issues = popup_a11y_issues(&rt, "ac-slash-");
+        assert!(
+            issues.is_empty(),
+            "`/` popup rows must have 0 role/name a11y issues, got {}: {issues:?}",
+            issues.len()
+        );
+
+        // First Escape dismisses slash popup, keeps focus, and does NOT arm double-Esc abort.
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::NONE,
+        });
+        rt.frame(0.064);
+        assert!(
+            !popup_open(&rt),
+            "Escape with `/` popup open must close the popup"
+        );
+        assert!(
+            rt.state.composer_edit.focused,
+            "Escape closing `/` popup must keep focus in the composer"
+        );
+        assert!(
+            rt.state.app.esc_pressed_at.is_none(),
+            "first Escape closing `/` popup must not arm double-Esc abort"
+        );
+
+        // Typing onto the dismissed `/` keeps it hidden; deleting back to `/` re-opens it.
+        rt.key(KeyEvent {
+            key: Key::Text("m".into()),
+            mods: Mods::NONE,
+        });
+        rt.frame(0.080);
+        assert_eq!(rt.state.composer_edit.text, "/m");
+        assert!(
+            !popup_open(&rt),
+            "typing after dismissing `/` must keep popup hidden"
+        );
+        rt.key(KeyEvent {
+            key: Key::Backspace,
+            mods: Mods::NONE,
+        });
+        rt.frame(0.096);
+        assert_eq!(rt.state.composer_edit.text, "/");
+        assert!(
+            popup_open(&rt),
+            "deleting back to `/` must allow slash popup to re-open"
+        );
+
+        // Dismiss again, then second Escape does what Escape did before (blurs composer).
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::NONE,
+        });
+        rt.frame(0.112);
+        assert!(!popup_open(&rt));
+        assert!(rt.state.composer_edit.focused);
+
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::NONE,
+        });
+        rt.frame(0.128);
+        assert!(
+            !rt.state.composer_edit.focused,
+            "second Escape with popup closed must blur composer as before"
+        );
+
+        // Next Escape with composer unfocused while busy arms double-Esc abort.
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::NONE,
+        });
+        rt.frame(0.144);
+        assert!(
+            rt.state.app.esc_pressed_at.is_some(),
+            "Escape after composer blurs while busy must arm double-Esc abort"
+        );
+    }
 }

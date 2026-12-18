@@ -8,7 +8,10 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::worker::BackendCommand;
 
-use super::super::{dismiss_icon_button, mode_badge, parse_send_mode, single_line_preview};
+use super::super::{
+    dismiss_icon_button, mode_badge, parse_send_mode, queue_author_label, single_line_preview,
+    strip_from_prefix,
+};
 
 fn matches_me(s: &DesktopState, who: &str) -> bool {
     let who = who.trim();
@@ -135,7 +138,8 @@ pub(crate) fn render_held_bar_for_state(
         let key_for_edit = item.key.clone();
         let key_for_drop = item.key.clone();
         let mode = parse_send_mode(&item.mode);
-        let preview = single_line_preview(&item.text, "(empty)");
+        let preview = single_line_preview(strip_from_prefix(&item.text), "(empty)");
+        let author = queue_author_label(s, item.by.as_deref(), None);
         let can_edit = is_own_held_item(s, room_id, item);
 
         let mut item_row = row()
@@ -147,15 +151,26 @@ pub(crate) fn render_held_bar_for_state(
             .py(3.0)
             .radius(t.r_row)
             .fill(t.well)
-            .child(mode_badge(mode, k, t))
-            .child(
-                text(preview)
-                    .font(k.ty.text_xsmall)
-                    .color(t.body)
-                    .truncate()
-                    .grow(1.0)
-                    .fluid(),
+            .child(mode_badge(mode, k, t));
+
+        if let Some(author) = author {
+            item_row = item_row.child(
+                text(author)
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .max_w(96.0)
+                    .truncate(),
             );
+        }
+
+        item_row = item_row.child(
+            text(preview)
+                .font(k.ty.text_xsmall)
+                .color(t.body)
+                .truncate()
+                .grow(1.0)
+                .fluid(),
+        );
 
         if can_edit {
             item_row = item_row.child(
@@ -376,6 +391,111 @@ mod tests {
                 .iter()
                 .any(|e| !e.exiting && e.key.as_deref() == Some("held-edit-theirs")),
             "composer must hide Edit for another user's held item"
+        );
+    }
+
+    #[test]
+    fn sb03_held_bar_strips_from_prefix_shows_author_and_fits_narrow() {
+        let make_state = || {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("chat");
+            st.app.users.push(pp_protocol::types::PersonSummary {
+                id: "u-alex".into(),
+                name: "Alex Rivera".into(),
+                role: "member".into(),
+                avatar: None,
+                online: true,
+                last_seen: None,
+                sessions: None,
+            });
+            let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+            room.held = vec![
+                HeldItem {
+                    key: "held-own".into(),
+                    mode: "followUp".into(),
+                    by: Some("u-tanner".into()),
+                    text: "[from: Owner] SW-B held msg 1".into(),
+                },
+                HeldItem {
+                    key: "held-other".into(),
+                    mode: "steer".into(),
+                    by: Some("u-alex".into()),
+                    text: "[from: Alex Rivera] Held by Alex".into(),
+                },
+            ];
+            st
+        };
+
+        let row_text = |rt: &Runtime<DesktopState>, key: &str| -> String {
+            let all = rt.elements();
+            let Some((idx, _)) = all
+                .iter()
+                .enumerate()
+                .find(|(_, e)| !e.exiting && e.key.as_deref() == Some(key))
+            else {
+                return String::new();
+            };
+            all.iter()
+                .filter(|e| !e.exiting && e.parent == Some(idx))
+                .filter_map(|e| e.text.as_deref())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        for width in [640.0, 360.0] {
+            let mut rt = Runtime::new(make_state(), composer_view, (width, 400.0), Env::new(true, 1.0));
+            for step in 0..4 {
+                rt.frame(step as f64 * 0.5);
+            }
+            let own_row = row_text(&rt, "held-item-held-own");
+            let other_row = row_text(&rt, "held-item-held-other");
+            assert!(
+                !own_row.contains("[from:"),
+                "held own row must strip [from: ...] prefix: {own_row:?}"
+            );
+            assert!(
+                own_row.contains("SW-B held msg 1"),
+                "held own row must keep message body: {own_row:?}"
+            );
+            assert!(
+                own_row.contains("· you"),
+                "held own row must show web author label `· you`: {own_row:?}"
+            );
+            assert!(
+                !other_row.contains("[from:"),
+                "held other row must strip [from: ...] prefix: {other_row:?}"
+            );
+            assert!(
+                other_row.contains("Held by Alex"),
+                "held other row must keep message body: {other_row:?}"
+            );
+            assert!(
+                other_row.contains("· Alex Rivera"),
+                "held other row must show web author label `· Alex Rivera`: {other_row:?}"
+            );
+            assert_no_horizontal_overflow(
+                &rt,
+                "composer-held-bar",
+                &format!("held bar with author at {width}"),
+            );
+        }
+    }
+
+    #[test]
+    fn sb03_edit_held_strips_from_prefix() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.held = vec![HeldItem {
+            key: "held-own".into(),
+            mode: "followUp".into(),
+            by: Some("u-tanner".into()),
+            text: "[from: Owner] SW-B held msg 1".into(),
+        }];
+        st.edit_held_message(101, "held-own");
+        assert_eq!(
+            st.composer_edit.text, "SW-B held msg 1",
+            "Edit on held message must not leave [from: Owner] prefix in composer"
         );
     }
 }

@@ -11,7 +11,7 @@ use pp_state::{
     ColumnWidth, RoomState, SendMode,
 };
 use rune::{
-    Color, Cursor, El, KeyEvent, Shadow,
+    AutoComplete, Color, Cursor, El, KeyEvent, Shadow,
     Tx, col, el, row, text,
 };
 use rune_kit::{
@@ -24,7 +24,8 @@ use crate::ui::icons;
 
 use self::attachments::{render_inline_files_strip, render_pending_attachments_row};
 use self::autocomplete::{
-    handle_composer_key_preview, render_autocomplete_popup,
+    active_autocomplete_option_key, handle_composer_key_preview, render_autocomplete_popup,
+    sync_autocomplete_dismissal,
 };
 use self::bars::{
     render_driver_bar, render_goal_watch_bar, render_held_bar_for_state, render_parent_bar,
@@ -103,9 +104,9 @@ pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         ));
     }
 
-    if let Some((entry_id, ref excerpt)) = s.app.quoted_entry {
+    if let Some((entry_id, excerpt)) = s.app.quoted_entry_of(room_id) {
         column = column.child(with_dismiss_disabled(sending, || {
-            render_quote_strip(entry_id, excerpt, k, &t)
+            render_quote_strip(room_id, *entry_id, excerpt, k, &t)
         }));
     }
 
@@ -243,12 +244,15 @@ fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketT
         "Ask Pi anything…"
     };
 
+    let active_ac_option = active_autocomplete_option_key(s, room);
     let editor = TextArea::new(&s.composer_edit)
         .width(None)
         .auto_grow(1, 8)
         .plain()
         .read_only(sending)
         .placeholder(placeholder)
+        .auto_complete(AutoComplete::List)
+        .active_descendant(active_ac_option.as_deref())
         .on_key_preview(move |s: &mut DesktopState, ev: &KeyEvent, _tx: &mut Tx| {
             if s.is_sending(room_id) {
                 return false;
@@ -259,6 +263,7 @@ fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketT
         .on_change(|s: &mut DesktopState, _tx: &mut Tx| {
             s.save_current_draft();
             s.autocomplete_idx = 0;
+            sync_autocomplete_dismissal(s);
         })
         .on_submit(move |s: &mut DesktopState, _tx: &mut Tx| {
             if !s.is_sending(room_id) && !has_blocking_attachments(s) {
@@ -390,6 +395,48 @@ pub(super) fn dismiss_icon_button(
     }
 }
 
+/// Strips the server's multi-user sender prefix (`FROM = /^\[from: [^\]\n]{1,60}\] /`,
+/// `web/composer-bars.js:184`) from the start of `raw`.
+pub(super) fn strip_from_prefix(raw: &str) -> &str {
+    let Some(rest) = raw.strip_prefix("[from: ") else {
+        return raw;
+    };
+    let Some(close) = rest.find(']') else {
+        return raw;
+    };
+    let name = &rest[..close];
+    let char_len = name.chars().count();
+    if !(1..=60).contains(&char_len) || name.contains('\n') {
+        return raw;
+    }
+    rest[close + 1..].strip_prefix(' ').unwrap_or(raw)
+}
+
+/// Formats the author suffix (`"· you"` or `"· Name"`) for queued and held bars,
+/// matching `queuedBy` (`web/composer.js:1994-1999`) and `heldBy` (`web/composer-bars.js:297-302`).
+pub(super) fn queue_author_label(
+    s: &DesktopState,
+    by: Option<&str>,
+    fallback_name: Option<&str>,
+) -> Option<String> {
+    let by = by.map(str::trim).filter(|b| !b.is_empty())?;
+    let is_me = (!s.app.user.id.is_empty() && by == s.app.user.id)
+        || (!s.app.user.name.is_empty() && by.eq_ignore_ascii_case(&s.app.user.name));
+    if is_me {
+        return Some("· you".to_string());
+    }
+    let name = s
+        .app
+        .users
+        .iter()
+        .find(|u| u.id == by)
+        .map(|u| u.name.as_str())
+        .filter(|n| !n.trim().is_empty())
+        .or_else(|| fallback_name.map(str::trim).filter(|n| !n.is_empty()))
+        .unwrap_or("someone");
+    Some(format!("· {name}"))
+}
+
 pub(super) fn single_line_preview(raw: &str, fallback: &str) -> String {
     let collapsed: String = raw
         .split_whitespace()
@@ -409,5 +456,42 @@ pub(super) fn truncate_chars(s: &str, max_chars: usize) -> String {
         format!("{head}…")
     } else {
         head
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_from_prefix;
+
+    #[test]
+    fn sb03_strip_from_prefix_matches_web_regex() {
+        assert_eq!(strip_from_prefix("[from: Owner] Hello"), "Hello");
+        assert_eq!(
+            strip_from_prefix("[from: Alex Rivera] check tests"),
+            "check tests"
+        );
+        assert_eq!(strip_from_prefix("[from: Owner] "), "");
+        assert_eq!(
+            strip_from_prefix("[from: Owner] [from: Other] nested"),
+            "[from: Other] nested"
+        );
+        // Edge cases that must NOT match `^\[from: [^\]\n]{1,60}\] `:
+        assert_eq!(strip_from_prefix("[from: ] empty"), "[from: ] empty");
+        assert_eq!(
+            strip_from_prefix("[from: Owner]nospace"),
+            "[from: Owner]nospace"
+        );
+        assert_eq!(
+            strip_from_prefix("[from: a\nb] newline"),
+            "[from: a\nb] newline"
+        );
+        assert_eq!(
+            strip_from_prefix("prefix [from: Owner] mid"),
+            "prefix [from: Owner] mid"
+        );
+        let sixty = format!("[from: {}] ok", "a".repeat(60));
+        assert_eq!(strip_from_prefix(&sixty), "ok");
+        let sixty_one = format!("[from: {}] too long", "a".repeat(61));
+        assert_eq!(strip_from_prefix(&sixty_one), sixty_one);
     }
 }

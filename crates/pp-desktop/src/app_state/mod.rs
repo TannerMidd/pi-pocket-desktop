@@ -476,6 +476,10 @@ pub struct DesktopState {
     // ── lane: composer.input ──────────────────────────────────────────
     //    composer.input: add new items at the end of this lane.
     // ── end of composer.input lane header ──
+    /// Whether Escape hid the `/` slash-command popup for the current command draft (SB-01).
+    pub autocomplete_hide_slash: bool,
+    /// Byte start offset of the `@` file-mention token dismissed by Escape (SB-01).
+    pub autocomplete_hidden_mention: Option<usize>,
     // ── lane: composer.slash ──────────────────────────────────────────
     //    composer.slash: add new items at the end of this lane.
     // ── end of composer.slash lane header ──
@@ -760,6 +764,8 @@ impl DesktopState {
             // ── lane: composer.input ──────────────────────────────────────────
             //    composer.input: add new items at the end of this lane.
             // ── end of composer.input lane header ──
+            autocomplete_hide_slash: false,
+            autocomplete_hidden_mention: None,
             // ── lane: composer.slash ──────────────────────────────────────────
             //    composer.slash: add new items at the end of this lane.
             // ── end of composer.slash lane header ──
@@ -1351,6 +1357,9 @@ impl DesktopState {
         self.retry_requests.clear();
         self.changes_revert_pending.clear();
         self.queue_interrupt_pending = None;
+        self.autocomplete_idx = 0;
+        self.autocomplete_hide_slash = false;
+        self.autocomplete_hidden_mention = None;
     }
 
     /// Sends an `AppAction` to the background worker and applies responsive optimistic updates.

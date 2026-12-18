@@ -615,7 +615,7 @@ pub struct AppState {
     pub drafts: HashMap<ConversationId, String>,
     pub sent_history: Vec<String>,
     pub history_idx: Option<usize>,
-    pub quoted_entry: Option<(u64, String)>,
+    pub quoted_entries: HashMap<ConversationId, (u64, String)>,
     pub people_quote: Option<(u64, String)>,
 
     pub expanded_tools: HashSet<String>,
@@ -833,7 +833,7 @@ impl Default for AppState {
             drafts: HashMap::new(),
             sent_history: Vec::new(),
             history_idx: None,
-            quoted_entry: None,
+            quoted_entries: HashMap::new(),
             people_quote: None,
 
             expanded_tools: HashSet::new(),
@@ -1209,6 +1209,34 @@ impl AppState {
                 self.drafts.insert(id, text);
             }
         }
+    }
+
+    /// Returns the active quote `(entry_id, excerpt)` for session `id`, if any.
+    pub fn quoted_entry_of(&self, id: ConversationId) -> Option<&(u64, String)> {
+        self.quoted_entries.get(&id)
+    }
+
+    /// Returns the active quote `(entry_id, excerpt)` for the active session, if any.
+    pub fn active_quoted_entry(&self) -> Option<&(u64, String)> {
+        self.active_session
+            .and_then(|id| self.quoted_entries.get(&id))
+    }
+
+    /// Sets or clears the active quote for session `id`.
+    pub fn set_quoted_entry(&mut self, id: ConversationId, quote: Option<(u64, String)>) {
+        match quote {
+            Some(q) => {
+                self.quoted_entries.insert(id, q);
+            }
+            None => {
+                self.quoted_entries.remove(&id);
+            }
+        }
+    }
+
+    /// Removes and returns the active quote for session `id`, if any.
+    pub fn take_quoted_entry(&mut self, id: ConversationId) -> Option<(u64, String)> {
+        self.quoted_entries.remove(&id)
     }
 
     /// Marks a session as read up to its latest known activity timestamp.

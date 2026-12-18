@@ -879,7 +879,7 @@ fn b107a_p121_failed_send_of_other_session_goes_to_its_draft() {
     let (mut st, mut rx) = b107a_connected(1);
     st.enqueue_attachment_upload(1, std::path::PathBuf::from("/nonexistent/a.txt"));
     b107a_upload_done(&mut st, 1, 1, "uploads/1/a.txt");
-    st.app.quoted_entry = Some((7, "quoted line".into()));
+    st.app.set_quoted_entry(1, Some((7, "quoted line".into())));
     st.composer_edit.replace_text("hello");
     st.submit_composer();
     let sends = b107a_sends(&mut rx);
@@ -899,13 +899,23 @@ fn b107a_p121_failed_send_of_other_session_goes_to_its_draft() {
     });
     assert_eq!(st.composer_edit.text, "", "session 2's box is not touched");
     assert!(st.pending_attachments.is_empty());
+    assert!(
+        st.app.quoted_entry_of(2).is_none(),
+        "session 2 must not receive session 1's quote"
+    );
+    assert_eq!(st.app.drafts.get(&1).map(String::as_str), Some("hello"));
     assert_eq!(
-        st.app.drafts.get(&1).map(String::as_str),
-        Some("> quoted line\n\nhello")
+        st.app.quoted_entry_of(1),
+        Some(&(7, "quoted line".to_string())),
+        "session 1 gets its quote back"
     );
 
     st.select_session(1);
-    assert_eq!(st.composer_edit.text, "> quoted line\n\nhello");
+    assert_eq!(st.composer_edit.text, "hello");
+    assert_eq!(
+        st.app.active_quoted_entry(),
+        Some(&(7, "quoted line".to_string()))
+    );
     assert_eq!(
         st.pending_attachments.len(),
         1,
@@ -964,13 +974,13 @@ fn b107a_p121_offline_send_is_refused_and_text_stays() {
         attempt: 2,
         reason: "stream closed".into(),
     };
-    st.app.quoted_entry = Some((7, "quoted line".into()));
+    st.app.set_quoted_entry(1, Some((7, "quoted line".into())));
     st.composer_edit.replace_text("hello");
     st.submit_composer();
 
     assert!(b107a_sends(&mut rx).is_empty(), "no Submit is queued");
     assert_eq!(st.composer_edit.text, "hello");
-    assert!(st.app.quoted_entry.is_some(), "the quote stays");
+    assert!(st.app.quoted_entry_of(1).is_some(), "the quote stays");
     let notice = st.app.notices.last().expect("a notice");
     assert_eq!(notice.level, "error");
     assert!(notice.message.contains("offline"), "{}", notice.message);

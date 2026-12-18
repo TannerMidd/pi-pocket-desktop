@@ -180,6 +180,9 @@ impl DesktopState {
         let draft = self.app.active_draft().to_string();
         self.composer_edit.replace_text(&draft);
         self.pending_attachments.show(self.app.active_session);
+        self.autocomplete_idx = 0;
+        self.autocomplete_hide_slash = false;
+        self.autocomplete_hidden_mention = None;
         self.reset_interrupt_if_idle();
     }
 
@@ -372,7 +375,7 @@ impl DesktopState {
         }
 
         let inline_files = self.composer_inline_files && mentions_files(&self.composer_edit);
-        let quote = self.app.quoted_entry.take();
+        let quote = self.app.take_quoted_entry(id);
         let final_text = match &quote {
             Some((_, q)) => format!("{}\n\n{raw}", quote_lines(q)),
             None => raw.clone(),
@@ -387,6 +390,9 @@ impl DesktopState {
         }
         self.app.history_idx = None;
         self.composer_edit.clear();
+        self.autocomplete_idx = 0;
+        self.autocomplete_hide_slash = false;
+        self.autocomplete_hidden_mention = None;
         self.app.set_active_draft(String::new());
         self.save_prefs();
 
@@ -490,8 +496,8 @@ impl DesktopState {
         let on_screen = self.app.active_session == Some(conv_id);
         let mut words = msg.text;
         if let Some(quote) = msg.quote {
-            if on_screen && self.app.quoted_entry.is_none() {
-                self.app.quoted_entry = Some(quote);
+            if self.app.quoted_entry_of(conv_id).is_none() {
+                self.app.set_quoted_entry(conv_id, Some(quote));
             } else {
                 words = format!("{}\n\n{words}", quote_lines(&quote.1));
             }

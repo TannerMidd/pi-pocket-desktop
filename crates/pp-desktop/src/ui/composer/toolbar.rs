@@ -972,7 +972,8 @@ mod tests {
         let request_id = request_id.expect("expected SubmitWithAttachments command");
 
         // Present a quote and a pending ready attachment to verify remove buttons are disabled.
-        st.app.quoted_entry = Some((7, "quoted line".into()));
+        st.app
+            .set_quoted_entry(101, Some((7, "quoted line".into())));
         st.pending_attachments.of_mut(101).push(PendingAttachment {
             local_id: 99,
             filename: "later.txt".into(),
@@ -1035,7 +1036,7 @@ mod tests {
         let _ = rt.try_click("composer-send-btn");
         rt.frame(2.5);
         assert!(
-            rt.state.app.quoted_entry.is_some(),
+            rt.state.app.quoted_entry_of(101).is_some(),
             "disabled quote dismiss must not clear quote while sending"
         );
         assert_eq!(
