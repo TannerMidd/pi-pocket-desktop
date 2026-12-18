@@ -2673,3 +2673,315 @@ mod tests {
     }
 }
 
+
+/// A11Y-3 (AY-03): the select checkboxes and the inner controls of a sidebar row are named
+/// keyboard controls with a hit area of at least 24x24 pt.
+#[cfg(test)]
+mod a11y3_tests {
+    use pp_protocol::types::{LinkRef, SessionListItem};
+    use pp_state::SidebarTab;
+    use rune::{Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+    use serde_json::Value;
+
+    use crate::app_state::{DesktopState, Overlay};
+    use crate::theme_kit::build_kit_cached_for_state;
+    use crate::ui::a11y_budget_tests::{Counts, View, measure_prefixes};
+
+    const NOW: u64 = 1_700_000_000_000;
+
+    fn run(st: DesktopState) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        rt
+    }
+
+    fn quiet_session(id: u64, title: &str, age: u64) -> SessionListItem {
+        let ts = NOW - age;
+        SessionListItem {
+            id,
+            title: Some(title.into()),
+            cwd: "/work/shop-web".into(),
+            created_at: ts - 500,
+            updated_at: ts,
+            ended_at: Some(ts),
+            ..SessionListItem::default()
+        }
+    }
+
+    fn base_state(sessions: Vec<SessionListItem>) -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.app.demo_mode = false;
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.quiet_expanded = true;
+        st.app.active_session = None;
+        st.app.pinned_sessions.clear();
+        st.app.multi_selected.clear();
+        st.app.seen_at.clear();
+        for sess in &sessions {
+            st.app.seen_at.insert(sess.id, NOW);
+        }
+        st.app.sessions = sessions;
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        st
+    }
+
+    fn el(rt: &Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("expected element `{key}`"))
+    }
+
+    fn name_of(e: &rune::ElementInfo) -> String {
+        e.accessible_name
+            .clone()
+            .or_else(|| e.label.clone())
+            .unwrap_or_default()
+    }
+
+    fn issues_of(rt: &Runtime<DesktopState>, prefix: &str) -> Vec<String> {
+        rt.a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with(prefix)))
+            .map(|i| format!("{:?} on {:?}: {}", i.rule, i.key, i.detail))
+            .collect()
+    }
+
+    fn a11y_node<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
+        if node.get("key").and_then(Value::as_str) == Some(key) {
+            return Some(node);
+        }
+        node.get("children")
+            .and_then(Value::as_array)
+            .and_then(|kids| kids.iter().find_map(|c| a11y_node(c, key)))
+    }
+
+    fn reports_checked(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        let tree: Value =
+            serde_json::from_str(&rt.accessibility_json().to_string()).expect("a11y json");
+        let node = a11y_node(&tree, key).unwrap_or_else(|| panic!("`{key}` in the a11y tree"));
+        node["states"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|v| v.as_str() == Some("checked")))
+    }
+
+    fn press(rt: &mut Runtime<DesktopState>, key: Key, mods: Mods, clock: &mut f64) {
+        rt.key(KeyEvent { key, mods });
+        *clock += 0.05;
+        rt.frame(*clock);
+    }
+
+    fn focus(rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64) {
+        let key = key.to_string();
+        rt.update(move |_, tx| tx.focus(key, true));
+        *clock += 0.05;
+        rt.frame(*clock);
+    }
+
+    fn space() -> Key {
+        Key::Text(" ".into())
+    }
+
+    fn close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 1e-3
+            && (a.g - b.g).abs() < 1e-3
+            && (a.b - b.b).abs() < 1e-3
+            && (a.a - b.a).abs() < 1e-3
+    }
+
+    fn paints_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring: Color) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline { width, offset, color, .. }
+                    if (*width - 2.0).abs() < 0.05
+                        && (*offset - 2.0).abs() < 0.05
+                        && close(*color, ring)
+            )
+        })
+    }
+
+    /// A keyboard button or checkbox: the role, a name that starts with `name`, a Tab stop, and
+    /// a hit area of at least 24x24 pt.
+    fn assert_control(rt: &Runtime<DesktopState>, key: &str, role: &str, name: &str) {
+        let e = el(rt, key);
+        assert_eq!(e.role, role, "AY-03: `{key}` must have role {role}");
+        assert!(e.focusable, "AY-03: `{key}` must be a Tab stop");
+        let got = name_of(&e);
+        assert!(
+            got.starts_with(name),
+            "AY-03: `{key}` name {got:?} must start with {name:?}"
+        );
+        assert!(
+            e.rect[2] >= 23.9 && e.rect[3] >= 23.9,
+            "AY-03: `{key}` hit area {:?} must be at least 24x24 pt",
+            e.rect
+        );
+    }
+
+    #[inline(never)]
+    fn select_mode_checkboxes() {
+        let mut st = base_state(vec![
+            quiet_session(301, "Fix the parser", 1_000),
+            quiet_session(302, "Write release notes", 2_000),
+            quiet_session(303, "Tidy the sidebar", 3_000),
+        ]);
+        st.app.multi_selected.insert(301);
+        let ring = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run(st);
+
+        for (id, title, checked) in [
+            (301, "Fix the parser", true),
+            (302, "Write release notes", false),
+            (303, "Tidy the sidebar", false),
+        ] {
+            let key = format!("sess-chk-quiet-{id}");
+            assert_control(&rt, &key, "checkbox", &format!("Select {title}"));
+            assert_eq!(
+                reports_checked(&rt, &key),
+                checked,
+                "AY-03: `{key}` must report checked = {checked}"
+            );
+        }
+        let issues = issues_of(&rt, "sess-chk-");
+        assert!(issues.is_empty(), "AY-03: select checkboxes must have no a11y issue: {issues:?}");
+
+        // Tab goes from a row to its checkbox; Space and Return toggle it and open nothing.
+        let mut clock = 2.5;
+        focus(&mut rt, "sess-main-quiet-302", &mut clock);
+        press(&mut rt, Key::Tab, Mods::NONE, &mut clock);
+        assert_eq!(rt.presented_focus_key(), Some("sess-chk-quiet-302"));
+        assert!(paints_ring(&mut rt, clock, ring), "AY-03: a focused checkbox paints the kit ring");
+        press(&mut rt, space(), Mods::NONE, &mut clock);
+        assert!(rt.state.app.multi_selected.contains(&302), "Space must check 302");
+        assert!(reports_checked(&rt, "sess-chk-quiet-302"));
+        press(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert!(!rt.state.app.multi_selected.contains(&302), "Return must uncheck 302");
+        assert_eq!(rt.state.app.active_session, None, "a checkbox key opens no session");
+        assert!(rt.state.app.multi_selected.contains(&301), "301 stays selected");
+    }
+
+    #[test]
+    fn a11y3_select_checkboxes_named() {
+        select_mode_checkboxes();
+        let got = measure_prefixes(View::SidebarSelect, (1280.0, 800.0), &["sess-chk-"]);
+        assert_eq!(got, Counts::default(), "AY-03: select view `sess-chk-*` counts");
+    }
+
+    fn family_state() -> DesktopState {
+        let mut tagged = quiet_session(401, "Ship the parser", 1_000);
+        tagged.cwd = "/work/parser".into();
+        let mut child = quiet_session(402, "Parser helper", 2_000);
+        child.cwd = "/work/parser".into();
+        child.linked_from = Some(LinkRef { id: 401 });
+        let mut st = base_state(vec![tagged, child, quiet_session(403, "Next row", 3_000)]);
+        st.app
+            .session_tags
+            .insert(401, vec!["alpha".into(), "b".into()]);
+        st
+    }
+
+    #[inline(never)]
+    fn row_inner_controls() {
+        let st = family_state();
+        let ring = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run(st);
+
+        assert_control(&rt, "sess-fam-pill-quiet-401", "button", "1 linked session");
+        assert_eq!(el(&rt, "sess-fam-pill-quiet-401").expanded, Some(false));
+        assert_control(&rt, "sess-more-quiet-401", "button", "Session actions");
+        assert_control(&rt, "sess-tag-quiet-401-0", "button", "alpha");
+        assert_control(&rt, "sess-tag-quiet-401-1", "button", "b");
+        for prefix in ["sess-fam-", "sess-more-", "sess-tag-"] {
+            let issues = issues_of(&rt, prefix);
+            assert!(issues.is_empty(), "AY-03: `{prefix}*` must have no a11y issue: {issues:?}");
+        }
+
+        // The Tab order: the row, then its inner controls, then the next row.
+        let mut clock = 2.5;
+        focus(&mut rt, "sess-main-quiet-401", &mut clock);
+        for want in [
+            "sess-fam-pill-quiet-401",
+            "sess-more-quiet-401",
+            "sess-tag-quiet-401-0",
+            "sess-tag-quiet-401-1",
+            "sess-main-quiet-403",
+        ] {
+            press(&mut rt, Key::Tab, Mods::NONE, &mut clock);
+            assert_eq!(rt.presented_focus_key(), Some(want), "AY-03: Tab order of a row");
+        }
+
+        // Return on the family pill expands the family; Space folds it. No session opens.
+        focus(&mut rt, "sess-fam-pill-quiet-401", &mut clock);
+        assert!(paints_ring(&mut rt, clock, ring), "AY-03: the family pill paints the kit ring");
+        press(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert!(rt.state.app.expanded_families.contains(&401), "Return expands 401");
+        assert_eq!(el(&rt, "sess-fam-pill-quiet-401").expanded, Some(true));
+        press(&mut rt, space(), Mods::NONE, &mut clock);
+        assert!(!rt.state.app.expanded_families.contains(&401), "Space folds 401");
+        assert_eq!(rt.state.app.active_session, None, "the pill opens no session");
+
+        // The More button shows while it has focus, and Return opens the row menu.
+        focus(&mut rt, "sess-more-quiet-401", &mut clock);
+        for _ in 0..6 {
+            clock += 0.1;
+            rt.frame(clock);
+        }
+        let more = el(&rt, "sess-more-quiet-401");
+        assert!(more.opacity > 0.9, "AY-03: a focused More button must show: {}", more.opacity);
+        assert!(paints_ring(&mut rt, clock, ring), "AY-03: More paints the kit ring");
+        press(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert_eq!(
+            rt.state.overlay,
+            Some(Overlay::SessionActions { session_id: 401 }),
+            "Return on More opens the row menu"
+        );
+        assert_eq!(rt.state.app.active_session, None, "More opens no session");
+        rt.state.overlay = None;
+        rt.invalidate();
+        clock += 0.1;
+        rt.frame(clock);
+
+        // Space on a tag chip filters by the tag.
+        focus(&mut rt, "sess-tag-quiet-401-0", &mut clock);
+        assert!(paints_ring(&mut rt, clock, ring), "AY-03: a tag chip paints the kit ring");
+        press(&mut rt, space(), Mods::NONE, &mut clock);
+        assert!(
+            rt.state.app.tag_filter.iter().any(|t| t == "alpha"),
+            "Space on a tag chip filters by it"
+        );
+        assert_eq!(rt.state.app.active_session, None, "a tag chip opens no session");
+    }
+
+    #[inline(never)]
+    fn archived_unarchive_button() {
+        let mut gone = quiet_session(501, "Old work", 1_000);
+        gone.archived = Some(true);
+        let mut st = base_state(vec![gone]);
+        st.app.sidebar_tab = SidebarTab::Archived;
+        let rt = run(st);
+        assert_control(&rt, "sess-unarchive-archived-501", "button", "Unarchive");
+    }
+
+    #[test]
+    fn a11y3_row_inner_controls_are_tab_stops() {
+        row_inner_controls();
+        archived_unarchive_button();
+        let prefixes = ["sess-more-", "sess-fam-", "sess-tag-"];
+        for (view, size) in [
+            (View::Home, (1280.0, 800.0)),
+            (View::Home, (800.0, 600.0)),
+            (View::Session, (1280.0, 800.0)),
+            (View::TeamBar, (1280.0, 800.0)),
+        ] {
+            let got = measure_prefixes(view, size, &prefixes);
+            assert_eq!(got, Counts::default(), "AY-03: {view:?} {size:?} row control counts");
+        }
+    }
+}
