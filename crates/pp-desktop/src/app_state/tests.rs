@@ -2511,3 +2511,146 @@ fn b111a_p050_slash_trust_opens_sheet_and_auto_loads_per_cwd() {
         "changed-cwd View must dispatch LoadTrust: {changed_cwd_cmds:?}"
     );
 }
+
+#[test]
+fn b324c_p140_two_servers_same_conversation_id_keep_separate_drafts() {
+    let (tx, _rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+
+    // Connect to Server A as Alice and write a draft for conversation 7.
+    st.dispatch(AppAction::Connect {
+        url: "http://127.0.0.1:4001".into(),
+        token: "tok-a".into(),
+    });
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4001".into(),
+    }));
+    st.take_backend_event(t18_hello("u-alice"));
+    st.select_session(7);
+    st.composer_edit.replace_text("draft on server A");
+    st.save_current_draft();
+
+    // Connect to Server B as Alice and open conversation 7: must NOT show Server A's draft.
+    st.dispatch(AppAction::Connect {
+        url: "http://127.0.0.1:4002".into(),
+        token: "tok-b".into(),
+    });
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4002".into(),
+    }));
+    st.take_backend_event(t18_hello("u-alice"));
+    st.select_session(7);
+    assert_eq!(
+        st.composer_edit.text, "",
+        "P-140: server B conversation 7 must not inherit server A's draft"
+    );
+
+    // Write a separate draft on Server B for conversation 7.
+    st.composer_edit.replace_text("draft on server B");
+    st.save_current_draft();
+
+    // Return to Server A as Alice: conversation 7 still has Server A's draft.
+    st.dispatch(AppAction::Connect {
+        url: "http://127.0.0.1:4001".into(),
+        token: "tok-a".into(),
+    });
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4001".into(),
+    }));
+    st.take_backend_event(t18_hello("u-alice"));
+    st.select_session(7);
+    assert_eq!(
+        st.composer_edit.text, "draft on server A",
+        "P-140: server A conversation 7 must keep its own draft"
+    );
+
+    // Same server A, different person Bob: must NOT see Alice's draft.
+    st.take_backend_event(t18_hello("u-bob"));
+    st.select_session(7);
+    assert_eq!(
+        st.composer_edit.text, "",
+        "P-140: another person on server A must not see Alice's draft"
+    );
+    st.composer_edit.replace_text("bob draft on server A");
+    st.save_current_draft();
+
+    // Back to Server B as Alice: Server B's draft is still intact.
+    st.dispatch(AppAction::Connect {
+        url: "http://127.0.0.1:4002".into(),
+        token: "tok-b".into(),
+    });
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4002".into(),
+    }));
+    st.take_backend_event(t18_hello("u-alice"));
+    st.select_session(7);
+    assert_eq!(
+        st.composer_edit.text, "draft on server B",
+        "P-140: server B conversation 7 must keep its own draft"
+    );
+}
+
+#[test]
+fn b324c_p140_legacy_drafts_migrate_once_to_current_server_only() {
+    let (tx, _rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+
+    let mut legacy = pp_state::LocalPrefs::default();
+    legacy.drafts.insert(7, "migrated legacy draft".into());
+    st.hydrate_from_prefs(legacy);
+
+    // Before Hello arrives, to_local_prefs still preserves unmigrated legacy drafts.
+    assert_eq!(
+        st.to_local_prefs().drafts.get(&7).map(String::as_str),
+        Some("migrated legacy draft")
+    );
+
+    // First server (Server A as Alice) connects and sends Hello: claims legacy drafts once.
+    st.dispatch(AppAction::Connect {
+        url: "http://127.0.0.1:4001".into(),
+        token: "tok-a".into(),
+    });
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4001".into(),
+    }));
+    st.take_backend_event(t18_hello("u-alice"));
+
+    st.select_session(7);
+    assert_eq!(
+        st.composer_edit.text, "migrated legacy draft",
+        "P-140: current server must receive one-time migrated legacy draft"
+    );
+
+    // Second server (Server B as Alice): legacy migration must NOT repeat.
+    st.dispatch(AppAction::Connect {
+        url: "http://127.0.0.1:4002".into(),
+        token: "tok-b".into(),
+    });
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4002".into(),
+    }));
+    st.take_backend_event(t18_hello("u-alice"));
+
+    st.select_session(7);
+    assert_eq!(
+        st.composer_edit.text, "",
+        "P-140: second server must not receive migrated legacy drafts"
+    );
+    assert!(
+        st.to_local_prefs().drafts.is_empty(),
+        "P-140: server B prefs snapshot must not export server A's drafts"
+    );
+
+    // Back to Server A as Alice: migrated draft is still there.
+    st.dispatch(AppAction::Connect {
+        url: "http://127.0.0.1:4001".into(),
+        token: "tok-a".into(),
+    });
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4001".into(),
+    }));
+    st.take_backend_event(t18_hello("u-alice"));
+
+    st.select_session(7);
+    assert_eq!(st.composer_edit.text, "migrated legacy draft");
+}
