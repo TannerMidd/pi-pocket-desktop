@@ -1983,6 +1983,43 @@ mod tests {
         assert!(contrast_ratio(track.fill, knob.fill) >= 4.5);
     }
 
+    /// The largest difference per linear-light channel between a computed color and a snapshot
+    /// recorded on another system. The OKLab and OKLCH paths call `cbrt`, `powf`, `atan2`, `sin`
+    /// and `cos`, and each system's math library rounds their last bit in its own way: MSVC's
+    /// gives up to 5e-7 more or less than glibc's (CIFIX-4, CI run 4). The smallest visible step,
+    /// 1 of 255 in sRGB near black, is 1 / 255 / 12.92 = 3.0e-4 in linear light, 30 times more.
+    const SNAPSHOT_COLOR_TOLERANCE: f32 = 1e-5;
+
+    /// Asserts that 2 lists of computed colors are equal to [`SNAPSHOT_COLOR_TOLERANCE`].
+    #[track_caller]
+    fn assert_colors_close(actual: &[Color], expected: &[Color], what: &str) {
+        let close = |a: f32, b: f32| (a - b).abs() <= SNAPSHOT_COLOR_TOLERANCE;
+        assert!(
+            actual.len() == expected.len()
+                && actual.iter().zip(expected).all(|(a, e)| {
+                    close(a.r, e.r) && close(a.g, e.g) && close(a.b, e.b) && close(a.a, e.a)
+                }),
+            "{what} (tolerance {SNAPSHOT_COLOR_TOLERANCE} per channel)\n  left: {actual:?}\n right: {expected:?}"
+        );
+    }
+
+    #[test]
+    fn cifix4_assert_colors_close_rejects_a_visible_step() {
+        let snapshot = [Color { r: 0.5, g: 0.002, b: 0.9, a: 1.0 }];
+        assert_colors_close(
+            &[Color { r: 0.500_000_5, g: 0.002, b: 0.899_999_5, a: 1.0 }],
+            &snapshot,
+            "a last-bit difference of the math library",
+        );
+        let step = 1.0 / 255.0 / 12.92;
+        let moved = [Color { r: 0.5, g: 0.002 + step, b: 0.9, a: 1.0 }];
+        assert!(
+            std::panic::catch_unwind(|| assert_colors_close(&moved, &snapshot, "a visible step"))
+                .is_err(),
+            "1 sRGB step near black must fail the snapshot comparison"
+        );
+    }
+
     #[test]
     fn t56_x124_lantern_brand_is_o_orange_and_pocket_tokens_unchanged() {
         // Snapshot Pocket-look tokens for 3 palettes against exact pre-change values (unchanged).
@@ -2049,9 +2086,10 @@ mod tests {
                 t.mark_ink,
                 t.link,
             ];
-            assert_eq!(
-                actual, *expected,
-                "X-124: Pocket look tokens for `{id}` must remain unchanged"
+            assert_colors_close(
+                &actual,
+                expected,
+                &format!("X-124: Pocket look tokens for `{id}` must remain unchanged"),
             );
         }
 

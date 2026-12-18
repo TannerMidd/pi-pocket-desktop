@@ -371,8 +371,18 @@ mod tests {
             }
         });
 
+        // CIFIX-4: the size comes from `fs::metadata`, which opens the file. On Windows,
+        // `DirEntry::metadata` gives the size from the directory listing (`FindNextFileW`), and
+        // NTFS updates that size only when the writer closes the file: it stays 0 while the
+        // download writes. The name is the temp-file pattern of `stream_response_to_file`.
+        let is_streaming_temp = |path: &std::path::Path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(".pp-download-") && name.ends_with(".part"))
+                && std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0)
+        };
         let mut saw_temp_file = false;
-        for _ in 0..150 {
+        for _ in 0..500 {
             if dl_task.is_finished() {
                 break;
             }
@@ -380,10 +390,7 @@ mod tests {
                 .expect("read dir")
                 .filter_map(Result::ok)
                 .collect();
-            if entries
-                .iter()
-                .any(|entry| entry.metadata().is_ok_and(|meta| meta.len() > 0))
-            {
+            if entries.iter().any(|entry| is_streaming_temp(&entry.path())) {
                 assert!(
                     !dir.join("bundle-v1.zip").exists() && !dir.join("bundle-v1.html").exists(),
                     "final artifact file must not exist before the stream finishes"
