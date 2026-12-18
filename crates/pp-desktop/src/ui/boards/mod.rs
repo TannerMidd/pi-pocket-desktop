@@ -316,40 +316,48 @@ pub(super) fn peek_snippet(s: &DesktopState, conv_id: ConversationId) -> Option<
     None
 }
 
+/// The kept room of `conv_id`, only when it is the open room (X-236). A room that the person left
+/// gets no views: its approvals, jobs and schedules are stale, and T-15 can drop it. The boards
+/// read those rows from the global session list, the running board and the subagents board, as
+/// the web does; the open room adds detail.
+pub(super) fn open_room(s: &DesktopState, conv_id: ConversationId) -> Option<&RoomState> {
+    if s.app.active_session != Some(conv_id) {
+        return None;
+    }
+    s.app.rooms.get(&conv_id)
+}
+
+fn approval_label(tool: &str, subject: &str) -> String {
+    if !subject.trim().is_empty() {
+        format!("{tool} · {subject}")
+    } else {
+        tool.to_string()
+    }
+}
+
+/// The approval that subagent or session `conv_id` of `parent_id` waits on, as (id, label): from
+/// the open room, else from the session list (its own row, or the oldest call of its parent,
+/// web `team-bar.js` `subagentCall`). Never from a room that the person left (X-236).
 pub(super) fn lookup_approval_id(
     s: &DesktopState,
-    room: Option<&RoomState>,
+    parent_id: ConversationId,
     conv_id: ConversationId,
 ) -> Option<(String, String)> {
-    if let Some(r) = room
+    if let Some(r) = open_room(s, parent_id)
         && let Some(a) = r.approvals.iter().find(|a| a.conversation_id == Some(conv_id))
     {
-        let label = if !a.subject.trim().is_empty() {
-            format!("{} · {}", a.tool, a.subject)
-        } else {
-            a.tool.clone()
-        };
-        return Some((a.id.clone(), label));
+        return Some((a.id.clone(), approval_label(&a.tool, &a.subject)));
     }
     if let Some(sess) = s.app.session_by_id(conv_id)
         && let Some(a) = &sess.approval
     {
-        let label = if !a.subject.trim().is_empty() {
-            format!("{} · {}", a.tool, a.subject)
-        } else {
-            a.tool.clone()
-        };
-        return Some((a.id.clone(), label));
+        return Some((a.id.clone(), approval_label(&a.tool, &a.subject)));
     }
-    for r in s.app.rooms.values() {
-        if let Some(a) = r.approvals.iter().find(|a| a.conversation_id == Some(conv_id)) {
-            let label = if !a.subject.trim().is_empty() {
-                format!("{} · {}", a.tool, a.subject)
-            } else {
-                a.tool.clone()
-            };
-            return Some((a.id.clone(), label));
-        }
+    if let Some(parent) = s.app.session_by_id(parent_id)
+        && let Some(a) = &parent.approval
+        && a.conversation_id == conv_id
+    {
+        return Some((a.id.clone(), approval_label(&a.tool, &a.subject)));
     }
     None
 }

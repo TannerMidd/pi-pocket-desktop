@@ -15,7 +15,7 @@ use crate::worker::BackendCommand;
 use super::{
     SUBAGENTS_CELL_LIMIT, SUBAGENTS_SEARCH_KEY,
     SUBAGENTS_TILE_LIMIT, WorkState, action_chip,
-    icon_action_chip, is_board_expanded, lookup_approval_id, model_badge, small_pill, strip_markdown_preview, toggle_board_expanded, work_state_icon,
+    icon_action_chip, is_board_expanded, lookup_approval_id, model_badge, open_room, small_pill, strip_markdown_preview, toggle_board_expanded, work_state_icon,
 };
 
 // ---------------------------------------------------------------------------
@@ -97,7 +97,7 @@ fn collect_subagents_board_items(s: &DesktopState) -> Vec<BoardAgent> {
             return;
         }
         let (parent_id, parent_title, parent_folder) = resolve_parent(entry.id, sub_id);
-        let approval_hit = lookup_approval_id(s, s.app.rooms.get(&parent_id), sub_id);
+        let approval_hit = lookup_approval_id(s, parent_id, sub_id);
         let approval_label = approval_hit.as_ref().map(|(_, l)| l.clone()).or_else(|| {
             entry.approval.as_ref().map(|ab| {
                 if !ab.subject.trim().is_empty() {
@@ -134,14 +134,17 @@ fn collect_subagents_board_items(s: &DesktopState) -> Vec<BoardAgent> {
         push_entry(entry, &mut out, &mut seen);
     }
 
-    // Also include any loaded room.subagents not yet in s.app.subagents_board
-    for (&pid, room) in &s.app.rooms {
+    // Also include the subagents of the open room not yet in s.app.subagents_board. A room that
+    // the person left is stale (X-236): its subagents come from the board only.
+    if let Some(pid) = s.app.active_session
+        && let Some(room) = open_room(s, pid)
+    {
         for sub in &room.subagents {
             if !seen.insert(sub.conversation_id) {
                 continue;
             }
             let (parent_id, parent_title, parent_folder) = resolve_parent(pid, sub.conversation_id);
-            let approval_hit = lookup_approval_id(s, Some(room), sub.conversation_id);
+            let approval_hit = lookup_approval_id(s, parent_id, sub.conversation_id);
             let approval_label = approval_hit.as_ref().map(|(_, l)| l.clone()).or_else(|| {
                 sub.approval.as_ref().map(|ab| {
                     if !ab.subject.trim().is_empty() {
@@ -1663,5 +1666,167 @@ mod tests {
         assert_rect_inside(close, header, "narrow: Close inside header");
         assert_no_horizontal_overflow(&rt, "workspace-board-subagents", "L-006 narrow stress");
     }
-}
 
+    fn t107_has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn t107_has_text(rt: &Runtime<DesktopState>, needle: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(needle)))
+    }
+
+    /// Shows room `conv` as the person does: it becomes the active session, then its view comes
+    /// (T-15 notes the rooms that the person left on each view).
+    fn t107_show(st: &mut DesktopState, conv: u64, mut view: serde_json::Value) {
+        view["conversation"] = serde_json::json!({"id": conv, "title": "T", "cwd": "/w"});
+        let payload: pp_protocol::types::ViewPayload =
+            serde_json::from_value(view).expect("view payload");
+        st.app.active_session = Some(conv);
+        pp_state::apply_server_event(
+            &mut st.app,
+            pp_protocol::ServerEvent::View(Box::new(payload)),
+        );
+    }
+
+    /// The subagents board with subagent 9002 of session 101 waiting on a call. The person
+    /// works in session 300 now; session 101 is a left room.
+    fn t107_board_state() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        st.open_workspace_board(WorkspaceBoard::Subagents);
+        st.app.sessions = [101u64, 300]
+            .into_iter()
+            .map(|id| pp_protocol::types::SessionListItem {
+                id,
+                title: Some(format!("Session {id}")),
+                updated_at: 1_797_536_400_000,
+                ..Default::default()
+            })
+            .collect();
+        st.app.subagents_board = vec![SubagentBoardEntry {
+            id: 101,
+            conversation_id: 9002,
+            name: "approval-runner".into(),
+            busy: true,
+            waiting: Some(true),
+            asked_at: Some(1_797_536_460_000),
+            approval: Some(SubagentApprovalBrief {
+                tool: "bash".into(),
+                subject: "cargo test".into(),
+            }),
+            ..Default::default()
+        }];
+        st
+    }
+
+    /// X-236: room 101 that the person left holds an old call of subagent 9002 and an old
+    /// subagent 9500. The session list has no call: it was answered elsewhere. The board offers
+    /// no Allow for the old call and shows no subagent from the left room.
+    #[test]
+    fn t107_x236_subagents_board_reads_no_left_room() {
+        let mut st = t107_board_state();
+        let mut left = pp_state::RoomState::default();
+        left.header.id = 101;
+        left.approvals.push(ApprovalRequest {
+            id: "appr-old".into(),
+            conversation_id: Some(9002),
+            tool: "bash".into(),
+            subject: "cargo test".into(),
+            ..ApprovalRequest::default()
+        });
+        left.subagents.push(pp_protocol::types::SubagentSummary {
+            conversation_id: 9500,
+            name: "stale-agent".into(),
+            busy: true,
+            asked_at: Some(1_797_536_460_000),
+            ..Default::default()
+        });
+        st.app.rooms.insert(101, left);
+        let mut open = pp_state::RoomState::default();
+        open.header.id = 300;
+        st.app.rooms.insert(300, open);
+        st.app.active_session = Some(300);
+
+        let rt = run_board(st, (1280.0, 900.0));
+        assert!(t107_has_text(&rt, "approval-runner"), "the board row shows");
+        assert!(
+            !t107_has_key(&rt, "sub-att-allow-9002") && !t107_has_key(&rt, "sub-att-deny-9002"),
+            "an answered call must not offer Allow or Deny"
+        );
+        assert!(
+            !t107_has_text(&rt, "stale-agent"),
+            "a subagent of a left room must not show"
+        );
+    }
+
+    /// X-236 after T-15: left room 101 holds more than 16 MB, so it goes when room 300 shows. The
+    /// call of its subagent 9002 stays on the board from the session list (the oldest call of
+    /// session 101, web `team-bar.js` `subagentCall`), and Allow answers it.
+    #[test]
+    fn t107_x236_evicted_room_keeps_board_row() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = t107_board_state();
+        st.cmd_tx = Some(tx);
+        t107_show(
+            &mut st,
+            101,
+            serde_json::json!({
+                "full": true,
+                "order": [1],
+                // More than the 16 MB that T-15 keeps for the rooms that the person left.
+                "entries": [{"kind": "user", "id": 1, "text": "x".repeat(16_100_000)}],
+                "approvals": [{
+                    "id": "appr-9002",
+                    "conversationId": 9002,
+                    "tool": "bash",
+                    "subject": "cargo test",
+                }],
+            }),
+        );
+        t107_show(
+            &mut st,
+            300,
+            serde_json::json!({
+                "full": true,
+                "order": [1],
+                "entries": [{"kind": "user", "id": 1, "text": "hi"}],
+            }),
+        );
+        assert!(
+            !st.app.rooms.contains_key(&101),
+            "T-15 must drop left room 101 (over 16 MB)"
+        );
+        st.app.sessions[0].approval = Some(pp_protocol::types::SessionApprovalBrief {
+            id: "appr-9002".into(),
+            conversation_id: 9002,
+            tool: "bash".into(),
+            subject: "cargo test".into(),
+            reason: "Needs confirmation".into(),
+            requested_by: None,
+            form: None,
+            at: 1_797_536_460_000,
+            count: 1,
+        });
+
+        let mut rt = run_board(st, (1280.0, 900.0));
+        while rx.try_recv().is_ok() {}
+        assert!(
+            t107_has_key(&rt, "sub-att-allow-9002"),
+            "the waiting call must keep its Allow after its room went"
+        );
+        rt.click("sub-att-allow-9002");
+        rt.frame(2.5);
+        let mut answered = false;
+        while let Ok(cmd) = rx.try_recv() {
+            answered |= matches!(
+                cmd,
+                crate::worker::BackendCommand::RespondApprovalWithValues { ref id, allow: true, .. }
+                    if id == "appr-9002"
+            );
+        }
+        assert!(answered, "Allow must answer appr-9002");
+    }
+}
