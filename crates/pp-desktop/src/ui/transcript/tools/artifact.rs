@@ -1294,6 +1294,7 @@ mod tests {
                     pending,
                     proposal,
                 }],
+                ..MemoryView::default()
             });
             st
         };
@@ -1379,6 +1380,7 @@ mod tests {
                         pending: false,
                         proposal: None,
                     }],
+                    ..MemoryView::default()
                 },
             }));
         });
@@ -1632,6 +1634,7 @@ mod tests {
                     by_name: None,
                 }),
             }],
+            ..MemoryView::default()
         });
         let mut rt_f = run(st_forget, (960.0, 700.0));
         let els_f = rt_f.elements();
@@ -1698,6 +1701,7 @@ mod tests {
             owner: true,
             can_write: true,
             lessons: Vec::new(),
+            ..MemoryView::default()
         });
         let rt_go = run(st_gone_owner, (960.0, 700.0));
         assert!(find_by_text_contains(&rt_go.elements(), "No longer in memory.").is_some());
@@ -1717,6 +1721,7 @@ mod tests {
             owner: false,
             can_write: false,
             lessons: Vec::new(),
+            ..MemoryView::default()
         });
         let rt_gv = run(st_gone_viewer, (960.0, 700.0));
         assert!(find_by_text_contains(&rt_gv.elements(), "No longer in memory.").is_none());
