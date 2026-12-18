@@ -12,6 +12,12 @@ impl DesktopState {
     pub fn apply_backend_event(&mut self, ev: BackendEvent) {
         match ev {
             BackendEvent::Server(sev) => {
+                // L-018, P-047: one rule for the OS notification and the notice in the app.
+                if let ServerEvent::Notify(notify) = &sev
+                    && !self.on_embedder_notify(notify)
+                {
+                    return;
+                }
                 let is_hello = matches!(sev, ServerEvent::Hello(_));
                 let history_loaded = match &sev {
                     ServerEvent::HistoryLoaded {

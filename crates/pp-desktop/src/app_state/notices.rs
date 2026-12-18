@@ -1,11 +1,14 @@
-//! Floating notices (toasts): undo, hover, dismiss, and expiry.
+//! Floating notices (toasts): undo, hover, dismiss, and expiry; and the OS notifications of the
+//! server's `embedder-notify` events, which follow the same rule (L-018, P-047).
 
-use pp_protocol::types::{ConversationId, NoticeLink};
-use pp_state::{InspectorTab, PeopleTab};
+use pp_protocol::types::{ConversationId, EmbedderNotifyEvent, NoticeLink};
+use pp_state::{AppAction, InspectorTab, PeopleTab};
 use rune::{Tx, WakeKey};
 
 use super::DesktopState;
+use crate::notify::{ClickTarget, NotifyClick, NotifyEvent};
 use crate::ui::topbar::notices::{is_dismiss_notice, is_mark_read_notice};
+use crate::worker::BackendCommand;
 
 impl DesktopState {
     /// Keyed wake handle for auto-dismissing the active floating toast notice.
@@ -151,6 +154,115 @@ impl DesktopState {
                 self.open_inspector(InspectorTab::Changes);
             }
             _ => {}
+        }
+    }
+
+    /// Runs an `embedder-notify` event through the rules of the OS notifications, and posts it
+    /// when they allow (P-047). Returns whether it is news: only then does the reducer show it as
+    /// a notice. An event of an archived session, or about something that happened before this
+    /// app first connected to the server, shows nowhere (L-018).
+    pub(crate) fn on_embedder_notify(&mut self, notify: &EmbedderNotifyEvent) -> bool {
+        self.sync_notify_clock();
+        let local = pp_state::priority::local_now_ms();
+        let now = self.app.seen_clock.server_now(local).unwrap_or(local);
+        let event = NotifyEvent::from_embedder(notify, now).with_sessions(&self.app.sessions);
+        self.notify.handle(&event, self.window_focused).is_news()
+    }
+
+    /// The OS notifications follow the server clock of the session list: they start at the first
+    /// `hello` (`seen_clock.since`), and start over on another server.
+    fn sync_notify_clock(&mut self) {
+        let since = self.app.seen_clock.since;
+        if since == self.notify.connected_at() {
+            return;
+        }
+        match (since, self.notify.connected_at()) {
+            (Some(at), None) => self.notify.connected(at),
+            (Some(at), Some(_)) => self.notify.server_changed(at),
+            (None, _) => self.notify.disconnected(),
+        }
+    }
+
+    /// Keeps the OS notifications in step with the app, once per `poll`: takes back what the
+    /// person sees now (the open session, while the window has focus), answered approvals, and
+    /// archived sessions; and tells the server whether the window is in view.
+    pub fn tick_notify(&mut self) {
+        self.sync_notify_clock();
+        if self.notify_sessions_rev != self.app.sessions_rev {
+            self.notify_sessions_rev = self.app.sessions_rev;
+            self.notify.sweep(&self.app.sessions);
+        }
+        if self.window_focused
+            && self.workspace_board.is_none()
+            && let Some(cid) = self.app.active_session
+        {
+            self.notify.withdraw_conversation(cid);
+        }
+        self.report_visibility();
+    }
+
+    /// The window gained or lost focus (`App::on_focus`).
+    pub fn set_window_focused(&mut self, focused: bool) {
+        self.window_focused = focused;
+        self.tick_notify();
+    }
+
+    /// Tells the server whether this window is in view, once for each connection and change
+    /// (web `reportVisibility`, `store.js`): the server shows the person away, and sends
+    /// notifications only to a tab that is not in view (P-046). As the web, only a server with
+    /// collaboration (`collab` 2) hears it.
+    fn report_visibility(&mut self) {
+        let Some(connection) = self.app.connection_id.clone() else {
+            self.visibility_sent = None;
+            return;
+        };
+        let collab = self
+            .app
+            .server_meta
+            .extra
+            .get("collab")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+            >= 2;
+        let visible = self.window_focused;
+        if !collab
+            || self
+                .visibility_sent
+                .as_ref()
+                .is_some_and(|(sent_to, sent)| *sent_to == connection && *sent == visible)
+        {
+            return;
+        }
+        self.visibility_sent = Some((connection, visible));
+        self.send_command(BackendCommand::SetVisibility {
+            tab: self.app.tab_id.clone(),
+            visible,
+        });
+    }
+
+    /// A click on one of the app's OS notifications (P-047): Allow or Deny answers its approval
+    /// (X-31); a click on the notification itself opens what it is about.
+    pub fn on_notify_click(&mut self, click: NotifyClick) {
+        // The system took the notification away.
+        self.notify.withdraw(&click.id);
+        if let Some((approval_id, allow)) = click.answer() {
+            self.dispatch(AppAction::RespondApproval { approval_id, allow });
+            return;
+        }
+        match click.target() {
+            ClickTarget::Session { id, chat } => self.open_notice_link(
+                0,
+                NoticeLink {
+                    conversation_id: id,
+                    sheet: chat.then(|| "chat".to_string()),
+                },
+            ),
+            ClickTarget::Pip => {
+                if self.app.inspector != InspectorTab::Pip {
+                    self.open_inspector(InspectorTab::Pip);
+                }
+            }
+            ClickTarget::Home => {}
         }
     }
 

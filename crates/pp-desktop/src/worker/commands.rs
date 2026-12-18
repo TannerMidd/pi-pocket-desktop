@@ -27,6 +27,12 @@ pub enum BackendCommand {
     MarkSeen {
         items: Vec<(ConversationId, u64)>,
     },
+    /// Tells the server whether this window is in view (`POST /api/visibility`, P-046): the
+    /// server shows the person away, and sends notifications only while it is not.
+    SetVisibility {
+        tab: String,
+        visible: bool,
+    },
     // ── lane: sessions.actions ────────────────────────────────────────
     //    sessions.actions: add new items at the end of this lane.
     // ── end of sessions.actions lane header ──
@@ -778,7 +784,7 @@ impl BackendCommand {
             // ── lane: sessions.list ───────────────────────────────────────────
             //    sessions.list: add new items at the end of this lane.
             // ── end of sessions.list lane header ──
-            Self::MarkSeen { .. } => true,
+            Self::MarkSeen { .. } | Self::SetVisibility { .. } => true,
             // ── lane: sessions.actions ────────────────────────────────────────
             //    sessions.actions: add new items at the end of this lane.
             // ── end of sessions.actions lane header ──
