@@ -217,6 +217,7 @@ where
         level: "info".into(),
         link: None,
         message: format!("Restarting Pi Pocket server in {label} mode…"),
+        server_origin: None,
     }));
     old_child.shutdown().await;
     match start(emit_server).await {
@@ -866,6 +867,7 @@ pub fn spawn_backend_worker(
                                         link: None,
                                         message: "Local Pi Pocket server is already starting…"
                                             .into(),
+                                        server_origin: None,
                                     }));
                                 } else {
                                     if !keep {
@@ -1209,7 +1211,7 @@ pub(super) struct ConnectionScope {
 impl ConnectionScope {
     pub(super) fn new(base: Emit, app_owned: Arc<AtomicBool>) -> Self {
         let current = Arc::new(Mutex::new(0));
-        let (emit, emit_server) = Self::emits(&current, 0, &base, &app_owned);
+        let (emit, emit_server) = Self::emits(&current, 0, None, &base, &app_owned);
         Self {
             current,
             base,
@@ -1228,8 +1230,9 @@ impl ConnectionScope {
             *current += 1;
             *current
         };
+        let origin = super::server_origin_of(url);
         (self.emit, self.emit_server) =
-            Self::emits(&self.current, number, &self.base, &self.app_owned);
+            Self::emits(&self.current, number, origin, &self.base, &self.app_owned);
         let other = self.url.as_deref().is_some_and(|before| {
             pp_state::normalize_server_url(before) != pp_state::normalize_server_url(url)
         });
@@ -1240,6 +1243,7 @@ impl ConnectionScope {
     fn emits(
         current: &Arc<Mutex<u64>>,
         number: u64,
+        origin: Option<String>,
         base: &Emit,
         app_owned: &Arc<AtomicBool>,
     ) -> (Emit, EmitServer) {
@@ -1257,6 +1261,7 @@ impl ConnectionScope {
             let emit = emit.clone();
             let owned = app_owned.clone();
             Arc::new(move |ev: ServerEvent| {
+                let ev = super::tag_server_notice(ev, &origin);
                 let ev = if owned.load(Ordering::Relaxed) {
                     guard_app_owned_update_event(ev)
                 } else {
@@ -1278,6 +1283,7 @@ mod connfix3_tests {
             level: level.into(),
             link: None,
             message: message.into(),
+            server_origin: None,
         })
     }
 
@@ -1353,6 +1359,7 @@ mod connfix4_tests {
             level: "info".into(),
             link: None,
             message: "Starting Pi Pocket server 1.0 (bundled, LAN)…".into(),
+            server_origin: None,
         }));
     }
 
@@ -1361,6 +1368,7 @@ mod connfix4_tests {
             level: "error".into(),
             link: None,
             message: reason.into(),
+            server_origin: None,
         }));
         emit(ServerEvent::Disconnected {
             reason: reason.into(),
@@ -1675,5 +1683,77 @@ mod connfix4_tests {
         run.finish();
         assert!(run.stop(SwitchStop::OtherChoice).is_none());
         assert!(run.stop(SwitchStop::ConnectDialog).is_none());
+    }
+
+    /// X-162: `ConnectionScope` tags server notices with the normalized origin of its connection
+    /// (covering both SSE notices and worker command notices), while leaving pre-connection
+    /// notices untagged.
+    #[test]
+    fn t68_x162_connection_scope_tags_server_notices_with_origin() {
+        let seen: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let base: Emit = {
+            let seen = seen.clone();
+            Arc::new(move |ev| seen.lock().unwrap().push(ev))
+        };
+        let mut scope = ConnectionScope::new(base, Arc::new(AtomicBool::new(false)));
+
+        // Before `begin`, there is no server origin: notice stays untagged.
+        (scope.emit_server)(ServerEvent::Notice(NoticeEvent {
+            level: "info".into(),
+            message: "Starting local server…".into(),
+            link: None,
+            server_origin: None,
+        }));
+
+        // After `begin`, notices through `scope.emit_server` get the server's normalized origin.
+        scope.begin("HTTP://127.0.0.1:4001/some/path");
+        let emit_a = scope.emit_server.clone();
+        emit_a(ServerEvent::Notice(NoticeEvent {
+            level: "info".into(),
+            message: "Pi finished · Work on A".into(),
+            link: None,
+            server_origin: None,
+        }));
+
+        // Switching scope drops further emits of A and tags notices of B with B's origin.
+        assert!(scope.begin("http://127.0.0.1:4002/"));
+        emit_a(ServerEvent::Notice(NoticeEvent {
+            level: "info".into(),
+            message: "Stale emit of A".into(),
+            link: None,
+            server_origin: None,
+        }));
+        (scope.emit_server)(ServerEvent::Notice(NoticeEvent {
+            level: "info".into(),
+            message: "Pi finished · Work on B".into(),
+            link: None,
+            server_origin: None,
+        }));
+
+        let origins: Vec<(String, Option<String>)> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|ev| match ev {
+                BackendEvent::Server(ServerEvent::Notice(n)) => {
+                    Some((n.message.clone(), n.server_origin.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            origins,
+            vec![
+                ("Starting local server…".into(), None),
+                (
+                    "Pi finished · Work on A".into(),
+                    Some("http://127.0.0.1:4001".into())
+                ),
+                (
+                    "Pi finished · Work on B".into(),
+                    Some("http://127.0.0.1:4002".into())
+                ),
+            ]
+        );
     }
 }

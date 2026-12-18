@@ -46,6 +46,28 @@ pub(crate) use cmd_artifacts::default_downloads_dir;
 pub use commands::{BackendCommand, BackendEvent, HiddenToken};
 pub use spawn::{LaunchConfig, spawn_backend_worker};
 
+/// Normalized server origin for tagging server-scoped worker notices (X-162).
+pub(crate) fn server_origin_of(url: &str) -> Option<String> {
+    pp_state::normalize_origin(url).or_else(|| {
+        let normalized = pp_state::normalize_server_url(url);
+        (!normalized.is_empty()).then_some(normalized)
+    })
+}
+
+/// Tags an untagged `ServerEvent::Notice` with `origin` when `origin` is `Some` (X-162).
+pub(crate) fn tag_server_notice(
+    mut ev: pp_protocol::ServerEvent,
+    origin: &Option<String>,
+) -> pp_protocol::ServerEvent {
+    if let pp_protocol::ServerEvent::Notice(notice) = &mut ev
+        && notice.server_origin.is_none()
+        && let Some(server_origin) = origin
+    {
+        notice.server_origin = Some(server_origin.clone());
+    }
+    ev
+}
+
 fn user_facing_error(err: &pp_protocol::ProtocolError) -> String {
     match err {
         pp_protocol::ProtocolError::Api { message, .. }

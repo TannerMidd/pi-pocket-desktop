@@ -80,6 +80,7 @@ pub(super) async fn handle(
                 level: "info".into(),
                 link: None,
                 message: format!("Saved to {}", dest.display()),
+                server_origin: super::server_origin_of(client.base_url()),
             }));
         }
         BackendCommand::RevealSessionPath { conv_id, path } => {

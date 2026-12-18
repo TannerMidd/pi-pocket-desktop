@@ -103,6 +103,7 @@ async fn apply_updates(
                 level: "info".into(),
                 link: None,
                 message: notice_msg,
+                server_origin: super::server_origin_of(client.base_url()),
             }));
         }
         Err(err) => {
@@ -370,6 +371,7 @@ pub(crate) async fn update_managed_server_with<F, Fut>(
         level: "info".into(),
         link: None,
         message: notice,
+        server_origin: None,
     }));
 }
 

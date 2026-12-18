@@ -669,7 +669,7 @@ pub struct NoticeLink {
     pub sheet: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoticeEvent {
     #[serde(default)]
@@ -679,6 +679,10 @@ pub struct NoticeEvent {
     /// Where the notice leads (a chat mention: the session and its Chat sheet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<NoticeLink>,
+    /// Normalized server origin for a notice belonging to one server (X-162).
+    /// `None` for connection/launcher notices (SC-01) and raw wire payloads before scoping.
+    #[serde(skip)]
+    pub server_origin: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

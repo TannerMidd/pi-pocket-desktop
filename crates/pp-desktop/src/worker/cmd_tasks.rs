@@ -65,6 +65,7 @@ pub(super) async fn handle(
                     level: "info".into(),
                     link: None,
                     message: stopped_jobs_words(stopped),
+                    server_origin: super::server_origin_of(client.base_url()),
                 }));
             }
             match client.get_running_board().await {

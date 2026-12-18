@@ -362,6 +362,7 @@ fn notice(message: &str, link: Option<NoticeLink>) -> BackendEvent {
         level: "info".into(),
         message: message.into(),
         link,
+        server_origin: None,
     }))
 }
 
@@ -480,6 +481,7 @@ fn connfix_sc01_switch_keeps_the_notice_about_the_new_connection() {
         level: "error".into(),
         message: "Pi Pocket server did not start in time; retrying".into(),
         link: None,
+        server_origin: None,
     })));
     st.take_backend_event(server(ServerEvent::Connected {
         url: "http://127.0.0.1:4003".into(),
@@ -961,6 +963,7 @@ fn connfix2_x131_late_notice_of_the_old_server_does_not_show() {
         level: "error".into(),
         message: "Pi Pocket server did not start in time; retrying".into(),
         link: None,
+        server_origin: None,
     })));
     st.take_backend_event(server(ServerEvent::Connected {
         url: "http://127.0.0.1:4002".into(),
@@ -1813,4 +1816,196 @@ fn connfix5_x194_cancelled_switch_clears_switching_in_the_window() {
     x194_connect_try_stops_the_switch();
     x194_kept_local_start_stops_the_switch();
     x194_local_start_with_no_connection_stops_the_switch();
+}
+
+// ── T-68 (X-162) ─────────────────────────────────────────────────────────────────────────────
+//
+// X-162: a worker command notice carries the origin of the server it ran on, so a notice that
+// arrives while A reconnects during a Connect try is cleared on the switch to B, and a late
+// notice of A arriving after the switch is dropped.
+
+/// Runs a real worker command (`SetGoal`) against a loopback mock server A and returns
+/// `(server_a_url, notice_event)` emitted by the worker.
+fn x162_worker_notice_from_server_a() -> (String, BackendEvent) {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use pp_protocol::PocketClient;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock server A");
+        let addr = listener.local_addr().expect("mock addr");
+        let url_a = format!("http://{addr}");
+        let server_task = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let body = "{}";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let client = PocketClient::new(&url_a, "tok-a").expect("client A");
+        let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+            let events = events.clone();
+            Arc::new(move |ev| {
+                events.lock().unwrap().push(ev);
+            })
+        };
+        let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+            let emit = emit.clone();
+            Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+        };
+        crate::worker::dispatch::execute_command(
+            client,
+            Some("conn-a".into()),
+            1,
+            Arc::new(Mutex::new(HashMap::new())),
+            BackendCommand::SetGoal {
+                id: 7,
+                command: "cargo test".into(),
+                request_id: None,
+            },
+            &emit,
+            &emit_srv,
+        )
+        .await;
+        server_task.abort();
+
+        let captured = events.lock().unwrap();
+        let notice_ev = captured
+            .iter()
+            .find(|ev| matches!(ev, BackendEvent::Server(ServerEvent::Notice(_))))
+            .expect("worker command must emit a Notice")
+            .clone();
+        (url_a, notice_ev)
+    })
+}
+
+/// Scenario 1 (X-162): while A reconnects during a Connect try to B, an in-flight command notice
+/// of A arrives. It is NOT promoted to a connection notice, so the switch to B clears it.
+#[inline(never)]
+fn x162_reconnecting_notice_of_a_is_cleared_on_switch_to_b(url_a: &str, notice_a: BackendEvent) {
+    let (tx, mut rx) = unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.take_backend_event(server(ServerEvent::Connected { url: url_a.into() }));
+    st.take_backend_event(hello("alice"));
+    let mut rt = view_runtime(st, (1280.0, 800.0));
+
+    // User tries to connect to server B while A works (SF-01: A stays until B answers).
+    submit_in_dialog(&mut rt, SERVER_B);
+    assert!(sent_try(&mut rx, SERVER_B));
+    assert!(rt.state.app.connect_keeps_current);
+
+    // Server A's stream drops while B's probe is in flight.
+    deliver(
+        &mut rt,
+        server(ServerEvent::Reconnecting {
+            attempt: 1,
+            reason: "stream closed by server".into(),
+        }),
+    );
+    settle(&mut rt, 1);
+    assert!(!rt.state.app.connection.is_connected());
+
+    // In-flight command on A finishes and delivers its worker notice while A is Reconnecting.
+    deliver(&mut rt, notice_a);
+    settle(&mut rt, 2);
+    assert!(
+        rt.state
+            .app
+            .notices
+            .iter()
+            .any(|n| n.message.contains("cargo test") && !n.connection),
+        "X-162: notice of A while A reconnects must stay server-scoped, not a connection notice: {:?}",
+        rt.state.app.notices
+    );
+
+    // Server B answers: the window switches to B and drops A's notices.
+    deliver(&mut rt, started(SERVER_B, "tok-b"));
+    deliver(&mut rt, server(ServerEvent::Connected { url: SERVER_B.into() }));
+    deliver(&mut rt, hello("bob"));
+    settle(&mut rt, 3);
+
+    let left: Vec<&str> = rt
+        .state
+        .app
+        .notices
+        .iter()
+        .map(|n| n.message.as_str())
+        .collect();
+    assert!(
+        left.is_empty(),
+        "X-162: late notice of server A survived the switch to B: {left:?}"
+    );
+    assert!(
+        !has_text(&rt, "cargo test"),
+        "X-162: late notice of server A still rendered after switch to B: {:?}",
+        texts(&rt)
+    );
+}
+
+/// Scenario 2 (X-162): after the window switches to B (while B is Connecting and after B is
+/// Connected), a late tagged notice of A is dropped immediately; an untagged connection notice
+/// still survives the switch (SC-01).
+#[inline(never)]
+fn x162_late_notice_of_a_after_switch_to_b_is_dropped(url_a: &str, notice_a: BackendEvent) {
+    let (tx, _rx) = unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.take_backend_event(server(ServerEvent::Connected { url: url_a.into() }));
+    st.take_backend_event(hello("alice"));
+
+    // Switch to B begins (`Connecting` to B).
+    st.try_connect(SERVER_B.into(), "tok-b".into());
+    st.take_backend_event(started(SERVER_B, "tok-b"));
+    assert!(!st.app.connection.is_connected());
+
+    // Late notice of A arrives while B is still Connecting: must be dropped, not saved as a
+    // connection notice.
+    st.take_backend_event(notice_a.clone());
+    assert!(
+        st.app.notices.is_empty(),
+        "X-162: late notice of A while Connecting to B must be dropped: {:?}",
+        st.app.notices
+    );
+
+    // A genuine connection notice (no server origin) while Connecting to B still survives.
+    st.take_backend_event(notice(
+        "Pi Pocket server did not start in time; retrying",
+        None,
+    ));
+    st.take_backend_event(server(ServerEvent::Connected { url: SERVER_B.into() }));
+    st.take_backend_event(hello("bob"));
+
+    // Late notice of A arriving after B is Connected is also dropped.
+    st.take_backend_event(notice_a);
+
+    let left: Vec<&str> = st.app.notices.iter().map(|n| n.message.as_str()).collect();
+    assert_eq!(
+        left,
+        vec!["Pi Pocket server did not start in time; retrying"],
+        "X-162: only the connection notice should remain on B"
+    );
+}
+
+#[test]
+fn t68_x162_late_notice_of_old_server_is_dropped_after_switch() {
+    let (url_a, notice_a) = x162_worker_notice_from_server_a();
+    x162_reconnecting_notice_of_a_is_cleared_on_switch_to_b(&url_a, notice_a.clone());
+    x162_late_notice_of_a_after_switch_to_b_is_dropped(&url_a, notice_a);
 }

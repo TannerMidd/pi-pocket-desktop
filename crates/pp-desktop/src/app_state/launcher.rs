@@ -690,6 +690,7 @@ impl DesktopState {
             level: "error".into(),
             link: None,
             message: reason.clone(),
+            server_origin: None,
         })));
         self.apply_backend_event(BackendEvent::Server(ServerEvent::Disconnected { reason }));
     }

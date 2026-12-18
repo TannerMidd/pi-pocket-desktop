@@ -42,6 +42,7 @@ pub(super) async fn handle(
                 level: "info".into(),
                 link: None,
                 message: format!("Saved artifact to {}", saved_path.display()),
+                server_origin: super::server_origin_of(client.base_url()),
             }));
         }
         other => unreachable!("cmd_artifacts got a command of another area: {other:?}"),

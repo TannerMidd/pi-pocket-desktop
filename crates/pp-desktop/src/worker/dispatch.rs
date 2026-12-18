@@ -28,6 +28,13 @@ pub(crate) async fn execute_command(
     emit_srv: &Arc<dyn Fn(ServerEvent) + Send + Sync>,
 ) {
     let passive = cmd.is_passive();
+    let origin = super::server_origin_of(client.base_url());
+    let tagged_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit_srv = emit_srv.clone();
+        Arc::new(move |ev: ServerEvent| {
+            emit_srv(super::tag_server_notice(ev, &origin));
+        })
+    };
     if let Err(err) = handle_command(
         client,
         conn_id,
@@ -35,7 +42,7 @@ pub(crate) async fn execute_command(
         bg_attempt_ids,
         cmd,
         emit,
-        emit_srv,
+        &tagged_srv,
     )
     .await
     {
@@ -43,7 +50,7 @@ pub(crate) async fn execute_command(
             warn!("Passive backend command failed: {err}");
         } else {
             warn!("Backend command failed: {err}");
-            emit_srv(ServerEvent::ActionError(user_facing_error(&err)));
+            tagged_srv(ServerEvent::ActionError(user_facing_error(&err)));
         }
     }
 }

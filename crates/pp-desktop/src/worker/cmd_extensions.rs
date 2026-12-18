@@ -145,6 +145,7 @@ pub(super) async fn open_in_web_app_with<F>(
                     level: "error".into(),
                     link: None,
                     message: format!("Could not open web app: {}", user_facing_error(&err)),
+                    server_origin: super::server_origin_of(client.base_url()),
                 }));
                 return;
             }
@@ -161,6 +162,7 @@ pub(super) async fn open_in_web_app_with<F>(
             level: "error".into(),
             link: None,
             message: "Could not open web app: invalid server address.".into(),
+            server_origin: super::server_origin_of(client.base_url()),
         }));
         return;
     };
@@ -172,6 +174,7 @@ pub(super) async fn open_in_web_app_with<F>(
             level: "error".into(),
             link: None,
             message: err,
+            server_origin: super::server_origin_of(client.base_url()),
         }));
     }
 }
