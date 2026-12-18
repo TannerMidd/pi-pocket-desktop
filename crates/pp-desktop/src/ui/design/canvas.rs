@@ -305,17 +305,39 @@ pub(super) fn render_canvas_tab(
         };
 
         let viewport_content = if let Some(img) = img_opt {
-            el().key(format!("design-preview-img-{expected_key}"))
+            col()
+                .key(format!("design-preview-img-{expected_key}"))
                 .w_full()
-                .h(frame_h)
-                .padding(10.0)
-                .fill(canvas_bg)
+                .min_w(0.0)
                 .child(
                     el().w_full()
-                        .h_full()
-                        .radius(t.r_row)
-                        .border(1.0, t.hair_strong)
-                        .pixels_fit(img.pixels(), SurfaceFit::Fit),
+                        .h(frame_h)
+                        .padding(10.0)
+                        .fill(canvas_bg)
+                        .child(
+                            el().w_full()
+                                .h_full()
+                                .radius(t.r_row)
+                                .border(1.0, t.hair_strong)
+                                .pixels_fit(img.pixels(), SurfaceFit::Fit),
+                        ),
+                )
+                .child(
+                    col()
+                        .key("design-preview-caption")
+                        .w_full()
+                        .min_w(0.0)
+                        .px(10.0)
+                        .py(6.0)
+                        .fill(t.card)
+                        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+                        .child(
+                            text("Static picture. Open in Browser to scroll, click and run it.")
+                                .font(k.ty.small)
+                                .color(t.muted)
+                                .w_full()
+                                .flow(),
+                        ),
                 )
         } else if s.design.preview_loading {
             col()
