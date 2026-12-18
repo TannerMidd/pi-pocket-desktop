@@ -1243,6 +1243,7 @@ impl BoxedMd {
         (*self.0).build(k)
     }
 
+    #[allow(dead_code)]
     #[inline(never)]
     fn into_inner(self) -> Markdown {
         #[cfg(test)]
@@ -1286,6 +1287,7 @@ fn pocket_markdown_boxed(src: &str, ctx: &MdCtx) -> BoxedMd {
 
 /// Server Markdown with the app's links, code bar, wide-content scrolling and math rule.
 /// Add a key and call `.build(k)`.
+#[allow(dead_code)]
 pub fn pocket_markdown(src: &str, ctx: &MdCtx) -> Markdown {
     pocket_markdown_boxed(src, ctx).into_inner()
 }
