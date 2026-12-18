@@ -830,6 +830,7 @@ mod tests {
                     text: "ok\n".into(),
                     from: 0,
                     to: 3,
+                    ..Default::default()
                 },
             },
         );

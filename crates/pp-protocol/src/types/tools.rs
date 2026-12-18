@@ -129,6 +129,10 @@ pub struct BackgroundOutputResponse {
     pub from: u64,
     #[serde(default)]
     pub to: u64,
+    #[serde(default)]
+    pub skipped: u64,
+    #[serde(default)]
+    pub item: Option<BackgroundTaskItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
