@@ -241,6 +241,7 @@ pub enum ActiveModal {
     Background,
     Artifacts,
     Hooks,
+    Relay,
     PiSessions,
     SessionInstructions,
     CompactCustom,

@@ -261,6 +261,19 @@ pub fn render_overlays(s: &DesktopState, k: &Kit) -> Vec<El> {
                     close_active_modal,
                 );
             }
+            ActiveModal::Relay => {
+                let card = crate::ui::sheets_relay::render_relay_modal(s, k);
+                push_modal(
+                    &mut overlays,
+                    "relay",
+                    680.0,
+                    620.0,
+                    false,
+                    &t,
+                    card,
+                    close_active_modal,
+                );
+            }
             ActiveModal::PiSessions => {
                 let card = crate::ui::sheets_tools::render_pi_sessions_modal(s, k);
                 push_modal(

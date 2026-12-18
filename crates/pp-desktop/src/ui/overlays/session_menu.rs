@@ -37,6 +37,8 @@ struct MenuAccess {
     triggers_available: bool,
     pip_available: bool,
     watch_pr_available: bool,
+    relay_available: bool,
+    relay_hint: Option<crate::ui::sheets_relay::RelayMenuHint>,
 }
 
 impl MenuAccess {
@@ -105,6 +107,8 @@ impl MenuAccess {
         let triggers_available = extension_available(s, "triggers");
         let pip_available = s.app.server_meta.pip;
         let watch_pr_available = watch_pr_menu_available(s);
+        let relay_available = crate::ui::sheets_relay::relay_available(s);
+        let relay_hint = s.relay_ui.menu_hint();
 
         Self {
             has_session,
@@ -127,6 +131,8 @@ impl MenuAccess {
             triggers_available,
             pip_available,
             watch_pr_available,
+            relay_available,
+            relay_hint,
         }
     }
 }
@@ -142,6 +148,9 @@ enum MenuRowSpec {
         on: bool,
         desc: String,
     },
+    Relay {
+        hint: Option<crate::ui::sheets_relay::RelayMenuHint>,
+    },
 }
 
 impl MenuRowSpec {
@@ -150,6 +159,7 @@ impl MenuRowSpec {
             Self::Action { action_id, .. } => format!("smenu-act-{action_id}"),
             Self::CopyLink => "smenu-act-copy-link".to_string(),
             Self::TakeTurns { .. } => "smenu-act-toggle-turns".to_string(),
+            Self::Relay { .. } => "smenu-act-relay".to_string(),
         }
     }
 }
@@ -463,6 +473,11 @@ fn build_app_rows(access: &MenuAccess) -> Vec<MenuRowSpec> {
             "Hooks & Watches",
             "Webhooks & repository triggers",
         );
+    }
+    if access.relay_available {
+        rows.push(MenuRowSpec::Relay {
+            hint: access.relay_hint.clone(),
+        });
     }
     if access.is_owner {
         push_act(
@@ -856,6 +871,17 @@ fn render_menu_row(spec: &MenuRowSpec, nav: RowNav, k: &Kit, t: &PocketTokens) -
                     }
                 },
             )
+        }
+        MenuRowSpec::Relay { hint } => {
+            let desc = "Discord, Telegram, Slack, Matrix, RSS & HTTP";
+            let trailing =
+                crate::ui::sheets_relay::render_relay_menu_trailing(hint.as_ref(), k, t);
+            let content = menu_row_content("Relay", desc, trailing, k, t).key(spec.key());
+            sheet_button(content, "Relay", false, k, |st: &mut DesktopState| {
+                st.app.active_modal = None;
+                run_parity_or_named_action(st, "relay");
+            })
+            .description(desc)
         }
         MenuRowSpec::TakeTurns { on, desc } => {
             let on_state = *on;

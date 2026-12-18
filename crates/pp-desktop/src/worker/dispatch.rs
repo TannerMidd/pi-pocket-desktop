@@ -349,6 +349,11 @@ async fn handle_command(
         // ── lane: extensions.relay ────────────────────────────────────────
         //    extensions.relay: add new items at the end of this lane.
         // ── end of extensions.relay lane header ──
+        cmd @ (BackendCommand::LoadRelayConnectors
+        | BackendCommand::ToggleRelayConnector { .. }
+        | BackendCommand::DeleteRelayConnector { .. }) => {
+            super::cmd_relay::handle(client, emit, cmd).await?;
+        }
         // ── lane: extensions.sandbox ──────────────────────────────────────
         //    extensions.sandbox: add new items at the end of this lane.
         // ── end of extensions.sandbox lane header ──
