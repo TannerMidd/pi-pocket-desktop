@@ -69,8 +69,8 @@ async fn answers_as_owner_server(url: &str, token: &str) -> bool {
     ) {
         return false;
     }
-    match tokio::time::timeout(timeout, client.get_json::<serde_json::Value>("/api/me")).await {
-        Ok(Ok(_)) => true,
+    match tokio::time::timeout(timeout, client.me()).await {
+        Ok(Ok(_) | Err(ProtocolError::Json(_))) => true,
         Ok(Err(ProtocolError::Api { status, .. })) => !matches!(status, 401 | 403),
         Ok(Err(_)) | Err(_) => false,
     }
