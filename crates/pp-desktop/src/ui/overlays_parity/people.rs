@@ -14,7 +14,7 @@ use crate::app_state::{DesktopState, Overlay};
 use crate::theme_kit::PocketTokens;
 use crate::ui::account::render_avatar_circle;
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::sheet_toggle;
+use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
 use crate::worker::BackendCommand;
 
 use crate::ui::overlays::{
@@ -237,6 +237,55 @@ pub(crate) fn render_access_mode_panel(
     }
 
     panel
+}
+
+fn invite_switch_button(
+    key: &'static str,
+    label: &'static str,
+    primary: bool,
+    disabled: bool,
+    k: &Kit,
+    t: &PocketTokens,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let mut body = if primary {
+        row()
+            .key(key)
+            .px(11.0)
+            .py(6.0)
+            .gap(5.5)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.brand_fill)
+            .child(icons::svg(&icons::GLOBE, 13.0, t.brand_fill_ink).a11y_hidden())
+            .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink))
+    } else {
+        row()
+            .key(key)
+            .px(10.0)
+            .py(5.5)
+            .gap(5.5)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.card)
+            .border(1.0, t.hair_strong)
+            .child(icons::svg(&icons::GLOBE, 13.0, t.muted).a11y_hidden())
+            .child(text(label).font(k.ty.small_medium).color(t.text))
+    };
+    if !disabled {
+        body = body.hover_fill(if primary {
+            t.brand_fill_hover
+        } else {
+            t.card_raised
+        });
+    }
+    let btn = sheet_button(body, label, disabled, k, on_press);
+    if disabled {
+        btn.description("A switch is running")
+            .help("A switch is running")
+    } else {
+        btn
+    }
 }
 
 pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketTokens) {
@@ -597,6 +646,7 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
             .child(top_section);
 
         if inv.local {
+            let switching = s.access_switching;
             inv_card = inv_card.child(
                 col()
                     .key("invite-local-warning")
@@ -630,21 +680,31 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                             .gap(8.0)
                             .flex_wrap()
                             .items_center()
-                            .child(icon_secondary_button(
-                                &icons::GLOBE,
+                            .child(invite_switch_button(
+                                "invite-switch-lan",
                                 "Switch to LAN",
+                                false,
+                                switching,
                                 k,
                                 t,
                                 |st| {
+                                    if st.access_switching {
+                                        return;
+                                    }
                                     st.request_access_mode_switch("lan", true);
                                 },
                             ))
-                            .child(icon_primary_button(
-                                &icons::GLOBE,
+                            .child(invite_switch_button(
+                                "invite-switch-cloudflare",
                                 "Switch to Cloudflare",
+                                true,
+                                switching,
                                 k,
                                 t,
                                 |st| {
+                                    if st.access_switching {
+                                        return;
+                                    }
                                     st.request_access_mode_switch("cloudflare", true);
                                 },
                             )),
@@ -910,5 +970,229 @@ pub(super) fn push_people(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
         card,
         close_parity_overlay,
     );
+}
+
+#[cfg(test)]
+mod t135_tests {
+    use pp_protocol::types::InviteResponse;
+    use pp_state::ConnectionStatus;
+    use rune::{A11yAuditRule, Env, Runtime};
+    use serde_json::Value;
+    use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    use crate::app_state::{DesktopState, Overlay};
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::worker::{BackendCommand, BackendEvent};
+
+    const VIEW: (f32, f32) = (1280.0, 800.0);
+
+    #[inline(never)]
+    fn invite_local_state() -> (DesktopState, UnboundedReceiver<BackendCommand>) {
+        let (tx, rx) = unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = "http://127.0.0.1:8787".into();
+        st.app.connection = ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.connection_id = Some("conn-1".into());
+        st.app.user.id = "u-owner".into();
+        st.app.user.role = "owner".into();
+        st.access_mode = "local".into();
+        st.app.active_invite = Some(InviteResponse {
+            code: "1234567890".into(),
+            minutes: 60,
+            url: "http://127.0.0.1:8787/join/1234567890".into(),
+            local: true,
+            svg: None,
+            ..InviteResponse::default()
+        });
+        st.overlay = Some(Overlay::Invite);
+        (st, rx)
+    }
+
+    fn settle(rt: &mut Runtime<DesktopState>, clock: &mut f64) {
+        for _ in 0..4 {
+            *clock += 0.25;
+            rt.frame(*clock);
+        }
+    }
+
+    fn is_descendant_of(all: &[rune::ElementInfo], mut idx: usize, anc: usize) -> bool {
+        if idx == anc {
+            return true;
+        }
+        while let Some(p) = all[idx].parent {
+            if p == anc {
+                return true;
+            }
+            idx = p;
+        }
+        false
+    }
+
+    fn find_invite_switch_button(rt: &Runtime<DesktopState>, label: &str) -> rune::ElementInfo {
+        let all = rt.elements();
+        let warn_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("invite-local-warning"))
+            .expect("invite-local-warning rendered");
+        all.iter()
+            .enumerate()
+            .find(|(idx, e)| {
+                !e.exiting
+                    && e.role == "button"
+                    && is_descendant_of(&all, *idx, warn_idx)
+                    && e.accessible_name.as_deref().or(e.label.as_deref()) == Some(label)
+            })
+            .map(|(_, e)| e.clone())
+            .unwrap_or_else(|| panic!("expected Invite switch button `{label}`"))
+    }
+
+    fn find_a11y_button<'a>(node: &'a Value, name: &str) -> Option<&'a Value> {
+        if node.get("role").and_then(Value::as_str) == Some("button")
+            && node.get("name").and_then(Value::as_str) == Some(name)
+        {
+            return Some(node);
+        }
+        node.get("children")
+            .and_then(Value::as_array)
+            .and_then(|kids| kids.iter().find_map(|c| find_a11y_button(c, name)))
+    }
+
+    fn drain_access_switches(rx: &mut UnboundedReceiver<BackendCommand>) -> Vec<String> {
+        let mut modes = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            if let BackendCommand::SwitchAccessMode { mode } = cmd {
+                modes.push(mode);
+            }
+        }
+        modes
+    }
+
+    #[test]
+    fn t135_x294_invite_switch_disabled_while_switching() {
+        let (st, mut rx) = invite_local_state();
+        let mut rt = Runtime::new(st, crate::ui::render_root, VIEW, Env::new(true, 1.0));
+        let mut clock = 0.0;
+        settle(&mut rt, &mut clock);
+        let _ = drain_access_switches(&mut rx);
+
+        // Before a switch starts, both buttons are enabled, focusable, and carry no busy reason.
+        for label in ["Switch to LAN", "Switch to Cloudflare"] {
+            let btn = find_invite_switch_button(&rt, label);
+            assert!(!btn.disabled, "X-294: `{label}` must be enabled before switching");
+            assert!(btn.focusable, "X-294: `{label}` must be focusable before switching");
+            assert_ne!(
+                btn.help.as_deref(),
+                Some("A switch is running"),
+                "X-294: `{label}` must not show busy reason before switching"
+            );
+        }
+
+        // Start a switch via "Switch to LAN".
+        rt.click_by_role_in("invite-local-warning", "button", "Switch to LAN");
+        settle(&mut rt, &mut clock);
+        assert_eq!(
+            drain_access_switches(&mut rx),
+            vec!["lan".to_string()],
+            "X-294: pressing Switch to LAN must start a LAN switch"
+        );
+        assert!(rt.state.access_switching, "X-294: access_switching must be true");
+        assert_eq!(rt.state.access_mode, "lan");
+        assert!(
+            !rt.state.access_switch_from_connect,
+            "CONN-FIX-10: switch started from Invite sheet must keep access_switch_from_connect = false"
+        );
+
+        // While the switch runs, both buttons must be disabled with reason "A switch is running".
+        let a11y: Value = serde_json::from_str(&rt.accessibility_json().to_string())
+            .expect("valid accessibility json");
+        for label in ["Switch to LAN", "Switch to Cloudflare"] {
+            let btn = find_invite_switch_button(&rt, label);
+            assert!(
+                btn.disabled,
+                "X-294: `{label}` must be disabled while access_switching is true"
+            );
+            assert!(
+                !btn.focusable,
+                "X-294: disabled `{label}` must not be keyboard focusable"
+            );
+            assert_eq!(
+                btn.help.as_deref(),
+                Some("A switch is running"),
+                "X-294: disabled `{label}` must expose tooltip reason"
+            );
+            let node = find_a11y_button(&a11y, label)
+                .unwrap_or_else(|| panic!("X-294: `{label}` missing from a11y tree"));
+            assert_eq!(
+                node.get("description").and_then(Value::as_str),
+                Some("A switch is running"),
+                "X-294: disabled `{label}` must expose accessible description"
+            );
+        }
+
+        // Pressing either button while switching must not replace or emit another switch.
+        rt.click_by_role_in("invite-local-warning", "button", "Switch to Cloudflare");
+        rt.click_by_role_in("invite-local-warning", "button", "Switch to LAN");
+        settle(&mut rt, &mut clock);
+        assert!(
+            drain_access_switches(&mut rx).is_empty(),
+            "X-294: pressing Invite switch buttons during a running switch must not send a second SwitchAccessMode"
+        );
+        assert_eq!(
+            rt.state.access_mode, "lan",
+            "X-294: running LAN switch must remain active"
+        );
+        assert!(rt.state.access_switching);
+
+        // Once the switch finishes, both buttons re-enable and work again.
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::AccessSwitchEnded {
+                mode: "lan".into(),
+                message: "Switch stopped".into(),
+            });
+        });
+        settle(&mut rt, &mut clock);
+        assert!(!rt.state.access_switching);
+        for label in ["Switch to LAN", "Switch to Cloudflare"] {
+            let btn = find_invite_switch_button(&rt, label);
+            assert!(!btn.disabled, "X-294: `{label}` must re-enable after switch ends");
+            assert!(btn.focusable, "X-294: `{label}` must be focusable after switch ends");
+            assert!(
+                btn.help.is_none(),
+                "X-294: `{label}` must clear busy tooltip after switch ends"
+            );
+        }
+
+        rt.click_by_role_in("invite-local-warning", "button", "Switch to Cloudflare");
+        settle(&mut rt, &mut clock);
+        assert_eq!(
+            drain_access_switches(&mut rx),
+            vec!["cloudflare".to_string()],
+            "X-294: Switch to Cloudflare must work once the previous switch ends"
+        );
+        assert!(!rt.state.access_switch_from_connect);
+
+        let bad_a11y: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    A11yAuditRule::UnnamedControl
+                        | A11yAuditRule::FocusRoleMismatch
+                        | A11yAuditRule::LabelInNameMismatch
+                )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad_a11y.is_empty(),
+            "X-294: Invite sheet must have zero critical a11y audit issues, got: {bad_a11y:#?}"
+        );
+        assert_no_horizontal_overflow(&rt, "invite-", "T-135 invite sheet");
+    }
 }
 
