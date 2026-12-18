@@ -7,7 +7,7 @@ use pp_state::{ActiveModal, AppAction, RoomState};
 use rune::{
     Cursor, El, ScrollSpec, TextEdit, Tx, col, row, text,
 };
-use rune_kit::{Kit, TextArea, TextInput};
+use rune_kit::{Kit, TextArea, TextInput, headless};
 
 use crate::app_state::{DesktopState, full_entry_markdown};
 use crate::text_flow::TextFlow;
@@ -18,7 +18,7 @@ use crate::worker::BackendCommand;
 use crate::ui::overlays::{
     badge_pill, checkbox_box, push_modal,
 };
-use crate::ui::sheets_settings::widgets::{segment_item, segmented_container};
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, segment_item, segmented_container};
 
 use super::find::entry_searchable_text;
 use super::widgets::{overlay_edit_text, truncate_chars, collapse_whitespace, worktree_preview_banner, empty_state_box, parity_modal_header, icon_primary_button, icon_secondary_button, sheet_action_row};
@@ -484,24 +484,19 @@ pub(super) fn push_message_actions(
             .radius(t.r_card)
             .fill(t.card)
             .border(1.0, if wt_on { t.brand.alpha(0.45) } else { t.hair })
-            .child(
-                row()
+            .child({
+                // AY-15: a named switch with its on and off state (web `role="switch"`).
+                let visual = row()
+                    .key("msg-sheet-wt-toggle-switch")
                     .grow(1.0)
                     .min_w(0.0)
+                    .min_h(24.0)
                     .gap(10.0)
                     .items_center()
+                    .radius(t.r_row)
                     .cursor(Cursor::Pointer)
                     .hit()
-                    .on_press(move |st: &mut DesktopState| {
-                        st.message_sheet_worktree = !st.message_sheet_worktree;
-                        if st.message_sheet_worktree {
-                            st.send_command(BackendCommand::LoadWorktreePreview {
-                                conv_id: Some(cid),
-                                cwd: None,
-                            });
-                        }
-                    })
-                    .child(checkbox_box(wt_on, k, t))
+                    .child(checkbox_box(wt_on, k, t).a11y_hidden())
                     .child(
                         col()
                             .grow(1.0)
@@ -516,10 +511,25 @@ pub(super) fn push_message_actions(
                                 text("Isolate the branched session on its own worktree checkout.")
                                     .font(k.ty.small)
                                     .color(t.muted)
-                                    .flow(),
+                                    .flow()
+                                    .a11y_hidden(),
                             ),
-                    ),
-            )
+                    );
+                headless::Switch::new(wt_on, kit_focus_ring(visual, k))
+                    .label("Fork / resend into a new git worktree")
+                    .description("Isolate the branched session on its own worktree checkout.")
+                    .press_on_return(true)
+                    .on_toggle(move |st: &mut DesktopState| {
+                        st.message_sheet_worktree = !st.message_sheet_worktree;
+                        if st.message_sheet_worktree {
+                            st.send_command(BackendCommand::LoadWorktreePreview {
+                                conv_id: Some(cid),
+                                cwd: None,
+                            });
+                        }
+                    })
+                    .build()
+            })
             .child(icon_secondary_button(
                 &icons::BRANCH,
                 "Check",
@@ -887,38 +897,45 @@ pub(super) fn push_message_actions(
             ));
         }
 
+        // AY-15: a keyboard button (Tab stop, focus ring, Return and Space), as the other rows.
+        let copy_visual = row()
+            .key("msg-act-copy")
+            .w_full()
+            .px(12.0)
+            .py(8.0)
+            .gap(10.0)
+            .items_center()
+            .radius(8.0)
+            .hover_fill(t.card_raised)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .child(icons::svg(&icons::COPY, 15.0, t.muted).a11y_hidden())
+            .child(
+                text("Copy full text")
+                    .font(k.ty.ui_medium)
+                    .color(t.text)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(
+                text("Copy raw Markdown")
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .a11y_hidden(),
+            )
+            .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint).a11y_hidden());
         actions = actions.child(
-            row()
-                .key("msg-act-copy")
-                .w_full()
-                .px(12.0)
-                .py(8.0)
-                .gap(10.0)
-                .items_center()
-                .radius(8.0)
-                .hover_fill(t.card_raised)
-                .cursor(Cursor::Pointer)
-                .hit()
+            headless::Button::new(kit_focus_ring(copy_visual, k))
+                .label("Copy full text")
+                .description("Copy raw Markdown")
+                .press_on_return(true)
                 .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
                     tx.copy(full_md_copy.clone());
                     st.app.push_notice("info", "Copied full entry text");
                     close_parity_overlay(st);
                 })
-                .child(icons::svg(&icons::COPY, 15.0, t.muted))
-                .child(
-                    text("Copy full text")
-                        .font(k.ty.ui_medium)
-                        .color(t.text)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate(),
-                )
-                .child(
-                    text("Copy raw Markdown")
-                        .font(k.ty.small)
-                        .color(t.muted),
-                )
-                .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint)),
+                .build(),
         );
 
         if clipped {

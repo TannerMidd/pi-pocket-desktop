@@ -686,12 +686,12 @@ const BUDGET_A11Y_15: PkgBudget = PkgBudget {
         "new-session-worktree-toggle",
     ],
     rows: &[
-        (View::NewSession, WIDE, budget(0, 0, 0, 0, 0, 0, 1)),
-        (View::NewSession, SMALL, budget(0, 0, 0, 0, 0, 0, 1)),
-        (View::Find, WIDE, budget(0, 0, 0, 8, 0, 0, 0)),
-        (View::MessageMenu, WIDE, budget(0, 0, 0, 0, 0, 0, 2)),
-        (View::BranchPicker, WIDE, budget(0, 0, 0, 0, 0, 0, 3)),
-        (View::Connect, WIDE, budget(0, 0, 5, 0, 0, 0, 1)),
+        (View::NewSession, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::NewSession, SMALL, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::Find, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::MessageMenu, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::BranchPicker, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::Connect, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     ],
 };
 

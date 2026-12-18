@@ -1,6 +1,8 @@
 use pp_protocol::types::{BranchStatus, BranchUpstream, BranchesResponse, ConversationId};
 use pp_state::{AppAction, RoomState};
-use rune::{Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{
+    AutoComplete, Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text,
+};
 use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
@@ -289,6 +291,30 @@ fn move_selection(st: &mut DesktopState, delta: isize) {
     set_selected(st, next);
 }
 
+fn branch_row_key(row_item: &BranchRow) -> String {
+    match row_item {
+        BranchRow::Local { name, .. } => format!("branch-local-{name}"),
+        BranchRow::Remote { name, .. } => format!("branch-remote-{name}"),
+        BranchRow::Create { .. } => "branch-create".to_string(),
+    }
+}
+
+/// The key of the active row: the search field names it as its active option (AY-15).
+fn active_row_key(s: &DesktopState) -> Option<String> {
+    let branches = s.app.active_room()?.branches.as_ref()?;
+    let rows = build_rows(branches, search_query(s));
+    let last = rows.len().checked_sub(1)?;
+    Some(branch_row_key(&rows[selected_index(s).min(last)]))
+}
+
+/// Moves the active row and scrolls the list so it shows.
+fn move_and_reveal(st: &mut DesktopState, delta: isize, tx: &mut Tx) {
+    move_selection(st, delta);
+    if let Some(key) = active_row_key(st) {
+        tx.scroll_into_view_in("branch-picker-scroll", key);
+    }
+}
+
 fn submit_selected_branch(st: &mut DesktopState) {
     let Some(room) = st.app.active_room() else {
         return;
@@ -346,6 +372,8 @@ pub(super) fn push_branch_picker(
         .placeholder("Switch to or make a branch")
         .width(None)
         .autofocus()
+        .auto_complete(AutoComplete::List)
+        .active_descendant(active_row_key(s))
         .on_edit(|st: &mut DesktopState| {
             st.surface_text_edits
                 .entry(KEY_BRANCH_SEARCH.to_string())
@@ -357,13 +385,13 @@ pub(super) fn push_branch_picker(
         .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
             submit_selected_branch(st);
         })
-        .on_key_preview(|st: &mut DesktopState, ev: &KeyEvent, _tx: &mut Tx| match ev.key {
+        .on_key_preview(|st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| match ev.key {
             Key::Down if !ev.mods.alt => {
-                move_selection(st, 1);
+                move_and_reveal(st, 1, tx);
                 true
             }
             Key::Up if !ev.mods.alt => {
-                move_selection(st, -1);
+                move_and_reveal(st, -1, tx);
                 true
             }
             Key::Escape => {
@@ -385,7 +413,14 @@ pub(super) fn push_branch_picker(
         .child(icons::svg(&icons::SEARCH, 15.0, t.muted))
         .child(el().grow(1.0).fluid().child(search_input));
 
-    let mut list_inner = col().w_full().padding(10.0).gap(4.0);
+    // AY-15: a listbox whose active option the search field names (web `branch-options`).
+    let mut list_inner = col()
+        .key("branch-picker-list")
+        .role("listbox")
+        .label("Branches")
+        .w_full()
+        .padding(10.0)
+        .gap(4.0);
     match (cid, branches) {
         (Some(id), Some(br)) => {
             let rows = build_rows(br, &query);
@@ -587,11 +622,7 @@ fn render_branch_row(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    let row_key = match row_item {
-        BranchRow::Local { name, .. } => format!("branch-local-{name}"),
-        BranchRow::Remote { name, .. } => format!("branch-remote-{name}"),
-        BranchRow::Create { .. } => "branch-create".to_string(),
-    };
+    let row_key = branch_row_key(row_item);
 
     let is_current = matches!(row_item, BranchRow::Local { current: true, .. });
 
@@ -617,6 +648,8 @@ fn render_branch_row(
         .hover_fill(hover)
         .cursor(Cursor::Pointer)
         .hit()
+        .role("option")
+        .a11y_selected(is_selected)
         .on_press(move |st: &mut DesktopState| {
             activate_row(st, cid, row_cl.clone(), blocked);
         });

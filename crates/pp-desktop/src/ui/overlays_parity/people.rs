@@ -88,7 +88,10 @@ pub(crate) fn render_access_mode_panel(
                 let regen = regenerate_invite_on_switch && st.app.active_invite.is_some();
                 st.request_access_mode_switch(id_owned.clone(), regen);
             },
-        ));
+        )
+        // AY-15: a hit area of at least 24x24 pt.
+        .min_h(24.0)
+        .items_center());
     }
 
     let mut panel = col()

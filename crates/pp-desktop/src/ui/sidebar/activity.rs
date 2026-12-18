@@ -5,12 +5,13 @@ use pp_protocol::types::{
 };
 use pp_state::family::FamilyIndex;
 use pp_state::{AppState, RailDestination, RoomState, group_sessions_priority};
-use rune::{Color, Cursor, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, WorkspaceBoard};
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
 
 use super::row::render_session_row_with_family;
@@ -505,7 +506,15 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
         ))
         .child(render_stat_tile("Failed", failed_count, t.err, t, k));
 
-    // Sleek borderless quick-launch Workspace Board rows
+    let subagents_subtitle = if subagents_active > 0 {
+        format!("{subagents_active} active across workspace")
+    } else {
+        "Monitor, steer & dismiss subagents".to_string()
+    };
+    let running_subtitle = running_board_subtitle(s.app.running_board.as_ref());
+
+    // Sleek borderless quick-launch Workspace Board rows. AY-15: keyboard buttons (Tab stop,
+    // focus ring, Return and Space).
     let board_rows = col()
         .key("activity-board-cards")
         .w_full()
@@ -513,7 +522,7 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
         .pb(8.0)
         .gap(2.0)
         .child(render_sidebar_section_label("BOARDS", false, t))
-        .child(
+        .child(sheet_button(
             row()
                 .key("activity-board-subagents")
                 .w_full()
@@ -528,12 +537,7 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                     Color::TRANSPARENT
                 })
                 .hover_fill(t.card_raised)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(|st: &mut DesktopState| {
-                    st.open_workspace_board(WorkspaceBoard::Subagents);
-                })
-                .child(el().w(18.0).center().child(icons::svg(
+                .child(el().w(18.0).center().a11y_hidden().child(icons::svg(
                     &icons::LAYERS,
                     15.0,
                     if subagents_board_open {
@@ -559,27 +563,33 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                                 .truncate(),
                         )
                         .child(
-                            text(if subagents_active > 0 {
-                                format!("{subagents_active} active across workspace")
-                            } else {
-                                "Monitor, steer & dismiss subagents".to_string()
-                            })
-                            .font(TextStyle::new(11.0, 420.0).lh(14.5))
-                            .color(t.muted)
-                            .truncate(),
+                            text(subagents_subtitle.as_str())
+                                .font(TextStyle::new(11.0, 420.0).lh(14.5))
+                                .color(t.muted)
+                                .truncate()
+                                .a11y_hidden(),
                         ),
                 )
-                .child(icons::svg(
-                    &icons::ARROW_UP_RIGHT,
-                    13.0,
-                    if subagents_board_open {
-                        t.brand
-                    } else {
-                        t.faint
-                    },
-                )),
-        )
-        .child(
+                .child(
+                    icons::svg(
+                        &icons::ARROW_UP_RIGHT,
+                        13.0,
+                        if subagents_board_open {
+                            t.brand
+                        } else {
+                            t.faint
+                        },
+                    )
+                    .a11y_hidden(),
+                ),
+            "Subagents Board",
+            false,
+            k,
+            |st: &mut DesktopState| {
+                st.open_workspace_board(WorkspaceBoard::Subagents);
+            },
+        ).description(subagents_subtitle))
+        .child(sheet_button(
             row()
                 .key("activity-board-running")
                 .w_full()
@@ -594,12 +604,7 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                     Color::TRANSPARENT
                 })
                 .hover_fill(t.card_raised)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(|st: &mut DesktopState| {
-                    st.open_workspace_board(WorkspaceBoard::Running);
-                })
-                .child(el().w(18.0).center().child(icons::svg(
+                .child(el().w(18.0).center().a11y_hidden().child(icons::svg(
                     &icons::PULSE,
                     15.0,
                     if running_board_open { t.brand } else { t.muted },
@@ -617,18 +622,28 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                                 .truncate(),
                         )
                         .child(
-                            text(running_board_subtitle(s.app.running_board.as_ref()))
+                            text(running_subtitle.as_str())
                                 .font(TextStyle::new(11.0, 420.0).lh(14.5))
                                 .color(t.muted)
-                                .truncate(),
+                                .truncate()
+                                .a11y_hidden(),
                         ),
                 )
-                .child(icons::svg(
-                    &icons::ARROW_UP_RIGHT,
-                    13.0,
-                    if running_board_open { t.brand } else { t.faint },
-                )),
-        );
+                .child(
+                    icons::svg(
+                        &icons::ARROW_UP_RIGHT,
+                        13.0,
+                        if running_board_open { t.brand } else { t.faint },
+                    )
+                    .a11y_hidden(),
+                ),
+            "Running Board",
+            false,
+            k,
+            |st: &mut DesktopState| {
+                st.open_workspace_board(WorkspaceBoard::Running);
+            },
+        ).description(running_subtitle));
 
     let mut body_inner = col().w_full().px(8.0).py(8.0).gap(4.0);
 
