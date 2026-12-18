@@ -8,7 +8,7 @@ use rune::{
 };
 use rune_kit::{Kit, ScrollBar};
 
-use crate::app_state::DesktopState;
+use crate::app_state::{ArtifactViewerState, DesktopState, Overlay};
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::markdown::reply_md;
@@ -25,7 +25,7 @@ use super::close_parity_overlay;
 // 5. Overlay::ArtifactViewer
 // ===========================================================================
 
-fn normalize_artifact_kind(raw: &str) -> &'static str {
+pub(crate) fn normalize_artifact_kind(raw: &str) -> &'static str {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("markdown") || lower == "md" {
         "MARKDOWN"
@@ -36,6 +36,75 @@ fn normalize_artifact_kind(raw: &str) -> &'static str {
     } else {
         "TEXT"
     }
+}
+
+fn percent_encode_artifact_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Builds the browser address for a specific artifact version, matching the viewer bar and
+/// Pi Pocket Web's `/a/:conversationId/:id/:version` route.
+pub(crate) fn artifact_browser_url(
+    server_url: &str,
+    conv_id: ConversationId,
+    artifact_id: &str,
+    version: u32,
+) -> String {
+    let server_base = server_url.trim_end_matches('/');
+    let encoded_id = percent_encode_artifact_segment(artifact_id);
+    let ver = version.max(1);
+    format!("{server_base}/a/{conv_id}/{encoded_id}/{ver}")
+}
+
+/// Opens the native Artifact Viewer overlay for the given conversation, artifact id, and version,
+/// reusing cached content when present and requesting fresh content + shares from the server.
+pub(crate) fn open_artifact_in_viewer(
+    st: &mut DesktopState,
+    conv_id: ConversationId,
+    artifact_id: String,
+    title: String,
+    artifact_type: String,
+    version: u32,
+    versions: u32,
+) {
+    let ver = version.max(1);
+    let ver_str = ver.to_string();
+    let cache_key = format!("{conv_id}:{artifact_id}:{ver_str}");
+    let cached = st.artifact_contents.get(&cache_key).cloned();
+    let display_title = if title.trim().is_empty() {
+        artifact_id.clone()
+    } else {
+        title
+    };
+    st.artifact_viewer = Some(ArtifactViewerState {
+        conv_id,
+        artifact_id: artifact_id.clone(),
+        title: display_title,
+        artifact_type,
+        version: ver,
+        versions: versions.max(ver),
+        content: cached.clone(),
+        loading: cached.is_none(),
+        share_open: false,
+        share_hours: Some(24),
+        share_follow_newest: true,
+    });
+    st.send_command(BackendCommand::LoadArtifactContent {
+        conv_id,
+        artifact_id,
+        version: ver_str,
+    });
+    st.send_command(BackendCommand::LoadShares { conv_id });
+    st.app.active_modal = None;
+    st.open_overlay(Overlay::ArtifactViewer);
 }
 
 pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketTokens) {
@@ -219,8 +288,7 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
         );
     }
 
-    let server_base = s.app.server_url.trim_end_matches('/');
-    let browser_url = format!("{server_base}/a/{conv_id}/{art_id}/{version}");
+    let browser_url = artifact_browser_url(&s.app.server_url, conv_id, &art_id, version);
 
     let body = if share_open {
         render_artifact_share_panel(s, viewer, conv_id, &art_id, version, k, t)

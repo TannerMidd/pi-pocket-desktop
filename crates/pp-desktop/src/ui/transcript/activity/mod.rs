@@ -14,6 +14,9 @@ use crate::theme_kit::{PocketTokens, mix};
 use crate::ui::icons;
 
 use super::TranscriptMetrics;
+use super::inline_artifact::{
+    InlineArtifactRef, published as published_inline_artifact, render_inline_artifact_card,
+};
 use super::tools::{is_clipped_value, render_standalone_tool_result, render_tool_card};
 use self::summary::format_activity_summary;
 pub(crate) use self::thinking::render_thinking_item;
@@ -88,10 +91,19 @@ pub(crate) fn render_activity_group(
         .child(text(summary_text).font(k.ty.small_medium).color(t.muted))
         .child(icons::svg(chevron_icon, 12.0, t.faint));
 
-    // Render inline `ui` Pocket Surfaces directly at their tool-call anchor (matching Web `InlineRow`),
-    // even when surrounding tool activity is folded.
-    let mut inline_surfaces: Vec<&pp_protocol::types::SurfaceView> = Vec::new();
+    // Render inline `ui` Pocket Surfaces and `artifact` (`inline: true`) cards directly at their
+    // tool-call anchor (matching Web `InlineRow`), even when surrounding tool activity is folded.
+    enum InlineCard<'a> {
+        Surface(&'a pp_protocol::types::SurfaceView),
+        Artifact(InlineArtifactRef),
+    }
+
+    let mut inline_cards: Vec<InlineCard<'_>> = Vec::new();
     for item in items {
+        if let Some(art) = published_inline_artifact(item) {
+            inline_cards.push(InlineCard::Artifact(art));
+            continue;
+        }
         if let ActivityItem::Tool {
             call_id,
             name,
@@ -105,7 +117,7 @@ pub(crate) fn render_activity_group(
                 .values()
                 .find(|sv| !sv.call_id.is_empty() && sv.call_id == *call_id)
         {
-            inline_surfaces.push(surface);
+            inline_cards.push(InlineCard::Surface(surface));
         }
     }
 
@@ -116,14 +128,28 @@ pub(crate) fn render_activity_group(
         .gap(metrics.block_gap)
         .child(header_pill);
 
-    for surface in &inline_surfaces {
-        group_col = group_col.child(crate::ui::surfaces::render_surface_card(
-            s,
-            room.header.id,
-            surface,
-            pane_key,
-            k,
-        ));
+    for card in &inline_cards {
+        match card {
+            InlineCard::Surface(surface) => {
+                group_col = group_col.child(crate::ui::surfaces::render_surface_card(
+                    s,
+                    room.header.id,
+                    surface,
+                    pane_key,
+                    k,
+                ));
+            }
+            InlineCard::Artifact(art) => {
+                group_col = group_col.child(render_inline_artifact_card(
+                    s,
+                    room.header.id,
+                    art,
+                    pane_key,
+                    k,
+                    t,
+                ));
+            }
+        }
     }
 
     if is_expanded {

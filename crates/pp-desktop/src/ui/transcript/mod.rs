@@ -5,6 +5,7 @@ mod ask;
 mod assistant;
 mod dividers;
 mod entry;
+mod inline_artifact;
 mod live;
 mod shell;
 mod tools;
