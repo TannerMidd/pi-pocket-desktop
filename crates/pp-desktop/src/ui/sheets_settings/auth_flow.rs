@@ -17,32 +17,14 @@ use super::widgets::{
     badge_pill, badge_pill_icon, kit_focus_ring, primary_btn, secondary_btn, sheet_button,
 };
 
-/// The longest link this card gives the system browser.
-const URL_LIMIT: usize = 8192;
-
-/// `raw` when the system browser may open it: `http` or `https`, a host, and no user name or
-/// password. Anything else stays text. `Tx::open_url_redacted` checks it again.
+/// `raw` when the system browser may open it: `http` or `https`, a valid host, no user name or
+/// password, and no backslash, validated with `url::Url` via [`crate::links`]. Anything else stays
+/// text. `Tx::open_url_redacted` checks it again.
 pub(crate) fn auth_web_url(raw: &str) -> Option<String> {
-    let url = raw.trim();
-    if url.is_empty()
-        || url.len() > URL_LIMIT
-        || url
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
-    {
+    if raw.contains('\\') {
         return None;
     }
-    let (scheme, rest) = url.split_once(':')?;
-    if !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")) {
-        return None;
-    }
-    let after = rest.strip_prefix("//")?;
-    let end = after.find(['/', '?', '#']).unwrap_or(after.len());
-    let authority = &after[..end];
-    if authority.is_empty() || authority.starts_with(':') || authority.contains('@') {
-        return None;
-    }
-    Some(url.to_string())
+    crate::links::safe_web_url(raw).map(String::from)
 }
 
 fn str_field<'a>(v: &'a Value, names: &[&str]) -> Option<&'a str> {
@@ -925,5 +907,72 @@ mod tests {
             )),
             "X-146: Return on focused OAuth option must dispatch AnswerAuthPrompt, got {cmds:?}"
         );
+    }
+
+    #[test]
+    fn t29_x63_markdown_and_auth_links_use_the_shared_helper() {
+        use super::auth_web_url;
+        use crate::ui::markdown::{LinkTarget, resolve_link};
+
+        // Good Markdown links keep the exact same results as before.
+        for (raw, want) in [
+            ("https://example.com/a", "https://example.com/a"),
+            ("HTTP://x.org", "HTTP://x.org"),
+            (
+                "http://localhost:8080/a?b=1#c",
+                "http://localhost:8080/a?b=1#c",
+            ),
+            ("https://[::1]:3000/", "https://[::1]:3000/"),
+            ("https://b\u{00fc}cher.example/", "https://b\u{00fc}cher.example/"),
+            ("mailto:a@b.c?subject=hi", "mailto:a@b.c?subject=hi"),
+            ("www.example.com", "https://www.example.com"),
+        ] {
+            assert_eq!(
+                resolve_link(raw, None),
+                LinkTarget::Web(want.to_string()),
+                "markdown good link {raw:?}"
+            );
+        }
+
+        // Good OAuth links keep working as before.
+        for good in [
+            "https://auth.example/oauth/authorize?client=t62",
+            "http://127.0.0.1:8787/callback",
+            "https://github.com/login/device",
+        ] {
+            assert_eq!(
+                auth_web_url(good).as_deref(),
+                Some(good),
+                "auth good link {good:?}"
+            );
+        }
+        assert!(
+            auth_web_url("HTTPS://Auth.Example:8443/authorize?x=1").is_some(),
+            "uppercase HTTPS auth link must be accepted"
+        );
+
+        // Invalid links that the old hand parsers accepted are now refused by url::Url.
+        for bad_md in ["https://example.com:99999/a", "https://[::1::2]/"] {
+            assert_eq!(
+                resolve_link(bad_md, None),
+                LinkTarget::None,
+                "markdown must refuse {bad_md:?}"
+            );
+        }
+        for bad_auth in [
+            "https://example.com:99999/auth",
+            "https://[not-ipv6]/auth",
+            "https://.example.com/auth",
+            "https://example.com/%zz",
+            "https://user:pass@auth.example/oauth",
+            "https://good.example\\.evil.example/",
+            "https://auth.example/a\x00b",
+        ] {
+            assert_eq!(
+                auth_web_url(bad_auth),
+                None,
+                "auth_web_url must refuse {bad_auth:?}"
+            );
+        }
     }
 }

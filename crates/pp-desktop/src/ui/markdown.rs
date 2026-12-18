@@ -61,9 +61,6 @@ const PATH_LIMIT: usize = 300;
 /// so a window resize re-runs a view with a diagram or table only once per step.
 const DIAGRAM_WIDTH_STEP: f32 = 8.0;
 
-/// The longest link the browser gets (Rune's own limit for `Tx::open_url`).
-const URL_LIMIT: usize = 8192;
-
 /// Duration the code bar's Copy button displays `"Copied"` after a press (X-30, `web/ui.js:1006`).
 const CODE_COPY_SECS: f64 = 1.2;
 
@@ -405,76 +402,9 @@ pub fn resolve_link(url: &str, base: Option<&str>) -> LinkTarget {
 }
 
 /// `url` when the system browser may open it: `http(s)` with a valid host, or `mailto` with an
-/// address. A space, a control character, a bad `%` escape or a host that is not a name or an
-/// IP address gives `None`. `Tx::open_url` checks it again.
+/// address, validated with `url::Url` via [`crate::links`]. `Tx::open_url` checks it again.
 fn web_link(url: &str) -> Option<String> {
-    if url.len() > URL_LIMIT
-        || url.chars().any(|c| {
-            c.is_whitespace()
-                || c.is_control()
-                || matches!(c, '\\' | '"' | '<' | '>' | '`' | '^' | '{' | '|' | '}')
-        })
-        || bad_escape(url)
-    {
-        return None;
-    }
-    let (scheme, rest) = url.split_once(':')?;
-    let ok = match scheme.to_ascii_lowercase().as_str() {
-        "http" | "https" => {
-            let after = rest.strip_prefix("//")?;
-            let end = after.find(['/', '?', '#']).unwrap_or(after.len());
-            valid_authority(&after[..end])
-        }
-        "mailto" => {
-            let to = rest.split(['?', '#']).next().unwrap_or("");
-            !to.is_empty() && !rest.starts_with('/') && to.contains('@')
-        }
-        _ => false,
-    };
-    ok.then(|| url.to_owned())
-}
-
-/// A `%` not followed by two hex digits, or `%00`.
-fn bad_escape(url: &str) -> bool {
-    url.match_indices('%').any(|(i, _)| {
-        url.get(i + 1..i + 3)
-            .is_none_or(|h| h == "00" || !h.bytes().all(|b| b.is_ascii_hexdigit()))
-    })
-}
-
-/// `user@host:port` of a web link: a host name (letters, digits, `-`, `.`) or a bracketed IPv6
-/// address, and an optional numeric port.
-fn valid_authority(authority: &str) -> bool {
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let (host, port) = if let Some(v6) = host_port.strip_prefix('[') {
-        let Some((addr, tail)) = v6.split_once(']') else {
-            return false;
-        };
-        if addr.is_empty()
-            || !addr
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'))
-        {
-            return false;
-        }
-        (addr, tail.strip_prefix(':'))
-    } else {
-        match host_port.rsplit_once(':') {
-            Some((h, p)) => (h, Some(p)),
-            None => (host_port, None),
-        }
-    };
-    let host_ok = host_port.starts_with('[')
-        || host.split('.').all(|label| {
-            !label.is_empty()
-                && !label.starts_with('-')
-                && label
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
-        });
-    let port_ok =
-        port.is_none_or(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()));
-    host_ok && port_ok
+    crate::links::parse_markdown_web_url(url).map(|_| url.to_owned())
 }
 
 fn entry_id(s: &str) -> Option<u64> {

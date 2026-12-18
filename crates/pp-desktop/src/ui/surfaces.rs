@@ -1836,13 +1836,15 @@ fn is_truthy(val: &Value) -> bool {
 }
 
 fn extract_https_host(raw: &str) -> Option<(String, String)> {
-    let trimmed = raw.trim();
-    let rest = trimmed.strip_prefix("https://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    if authority.is_empty() || authority.contains('@') {
+    let url = crate::links::safe_web_url(raw)?;
+    if url.scheme() != "https" {
         return None;
     }
-    Some((trimmed.to_string(), authority.to_string()))
+    let host = crate::links::host_label(&url);
+    if host.is_empty() {
+        return None;
+    }
+    Some((url.into(), host))
 }
 
 fn checkbox_glyph(checked: bool, enabled: bool, _k: &Kit, t: &PocketTokens) -> El {
@@ -2253,5 +2255,185 @@ mod tests {
         );
         assert_eq!(who_word("anyone", ""), "someone else");
         assert_eq!(who_word("owner", "Sam"), "the owner");
+    }
+
+    fn link_card(components: Vec<(&str, Value)>) -> SurfaceView {
+        let mut s = fixture(&all(true));
+        s.components = components
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        s.fallbacks.clear();
+        s
+    }
+
+    #[test]
+    fn t29_sec14_user_info_and_http_are_refused_for_cards() {
+        for bad in [
+            "http://example.com/docs",
+            "HTTP://example.com/docs",
+            "https://user:pass@example.com/docs",
+            "https://user@example.com/docs",
+            "https://:pass@example.com/docs",
+            "https://@example.com/docs",
+            "https://example.com/a\x00b",
+            "https://example.com/a\tb",
+            "https://example.com:99999/docs",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+        ] {
+            assert_eq!(extract_https_host(bad), None, "must refuse {bad:?}");
+        }
+
+        assert_eq!(
+            extract_https_host("HTTPS://Example.COM/docs"),
+            Some((
+                "https://example.com/docs".to_string(),
+                "example.com".to_string()
+            )),
+            "uppercase HTTPS must parse and normalize"
+        );
+
+        let card = link_card(vec![
+            (
+                "root",
+                json!({
+                    "type": "Column",
+                    "children": ["btn_http", "btn_userinfo", "btn_upper", "img_http", "img_userinfo"]
+                }),
+            ),
+            (
+                "btn_http",
+                json!({
+                    "type": "Button",
+                    "label": "Plain HTTP",
+                    "action": { "open": { "url": "http://example.com/docs" } }
+                }),
+            ),
+            (
+                "btn_userinfo",
+                json!({
+                    "type": "Button",
+                    "label": "Creds",
+                    "action": { "open": { "url": "https://u:p@example.com/docs" } }
+                }),
+            ),
+            (
+                "btn_upper",
+                json!({
+                    "type": "Button",
+                    "label": "Upper",
+                    "action": { "open": { "url": "HTTPS://Example.COM/docs" } }
+                }),
+            ),
+            (
+                "img_http",
+                json!({
+                    "type": "Image",
+                    "url": "http://example.com/pic.png",
+                    "alt": "HTTP image"
+                }),
+            ),
+            (
+                "img_userinfo",
+                json!({
+                    "type": "Image",
+                    "url": "https://u:p@example.com/pic.png",
+                    "alt": "Creds image"
+                }),
+            ),
+        ]);
+        let mut rt = run(card, 900.0);
+
+        assert!(find(&rt, "btn_http-open-btn-disabled").disabled);
+        assert!(find(&rt, "btn_userinfo-open-btn-disabled").disabled);
+        assert!(find(&rt, "img_http-img-alt").rect[2] > 0.0);
+        assert!(find(&rt, "img_userinfo-img-alt").rect[2] > 0.0);
+
+        let upper = find(&rt, "btn_upper-open-btn");
+        assert_eq!(upper.role, "link");
+        assert_eq!(upper.label.as_deref(), Some("Open example.com"));
+        rt.click(&format!("t-surf-{SID}-btn_upper-open-btn"));
+        assert_eq!(rt.take_url_requests(), ["https://example.com/docs"]);
+    }
+
+    #[test]
+    fn t29_sec14_punycode_host_label() {
+        let (href, host) = extract_https_host("https://\u{0430}pple.com/login")
+            .expect("Cyrillic homograph host parses to punycode");
+        assert!(host.starts_with("xn--"), "label must be punycode: {host}");
+        assert_eq!(host, "xn--pple-43d.com");
+        assert_eq!(href, "https://xn--pple-43d.com/login");
+
+        assert_eq!(
+            extract_https_host("https://b\u{00fc}cher.example:8443/book"),
+            Some((
+                "https://xn--bcher-kva.example:8443/book".to_string(),
+                "xn--bcher-kva.example:8443".to_string()
+            ))
+        );
+        assert_eq!(
+            extract_https_host("https://example.com:443/default-port"),
+            Some((
+                "https://example.com/default-port".to_string(),
+                "example.com".to_string()
+            ))
+        );
+        assert_eq!(
+            extract_https_host("https://good.com\\.evil.com/"),
+            Some((
+                "https://good.com/.evil.com/".to_string(),
+                "good.com".to_string()
+            ))
+        );
+
+        let card = link_card(vec![
+            (
+                "root",
+                json!({
+                    "type": "Column",
+                    "children": ["homograph", "pic", "slash"]
+                }),
+            ),
+            (
+                "homograph",
+                json!({
+                    "type": "Button",
+                    "label": "Sign in",
+                    "action": { "open": { "url": "https://\u{0430}pple.com/login" } }
+                }),
+            ),
+            (
+                "pic",
+                json!({
+                    "type": "Image",
+                    "url": "https://\u{0430}pple.com/logo.png"
+                }),
+            ),
+            (
+                "slash",
+                json!({
+                    "type": "Button",
+                    "label": "Slash",
+                    "action": { "open": { "url": "https://good.com\\.evil.com/" } }
+                }),
+            ),
+        ]);
+        let mut rt = run(card, 900.0);
+
+        let homograph = find(&rt, "homograph-open-btn");
+        assert_eq!(homograph.label.as_deref(), Some("Open xn--pple-43d.com"));
+        rt.click(&format!("t-surf-{SID}-homograph-open-btn"));
+        assert_eq!(rt.take_url_requests(), ["https://xn--pple-43d.com/login"]);
+
+        let pic = find(&rt, "pic-img-link");
+        assert_eq!(pic.label.as_deref(), Some("Image from xn--pple-43d.com"));
+        rt.click(&format!("t-surf-{SID}-pic-img-link"));
+        assert_eq!(rt.take_url_requests(), ["https://xn--pple-43d.com/logo.png"]);
+
+        let slash = find(&rt, "slash-open-btn");
+        assert_eq!(slash.label.as_deref(), Some("Open good.com"));
+        rt.click(&format!("t-surf-{SID}-slash-open-btn"));
+        assert_eq!(rt.take_url_requests(), ["https://good.com/.evil.com/"]);
     }
 }
