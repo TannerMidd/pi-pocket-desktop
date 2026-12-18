@@ -2738,4 +2738,42 @@ mod tests {
         ]);
         assert!(row.contains("$ git status"), "a shell line: {row:?}");
     }
+
+    fn cg02_peek_event(text: &str) -> crate::worker::BackendEvent {
+        crate::worker::BackendEvent::Server(pp_protocol::ServerEvent::Peek(
+            pp_protocol::types::PeekSummary {
+                conversation_id: 201,
+                lines: vec![json!({ "kind": "text", "text": text })],
+                agents: Vec::new(),
+                approvals: Vec::new(),
+            },
+        ))
+    }
+
+    /// CG-02: a new peek of a working worker changes its team bar row at once.
+    #[test]
+    fn cg02_peek_update_changes_team_bar_text() {
+        let (mut st, _rx) = base_state();
+        let mut w = linked_worker(201, "Fix worker");
+        w.busy = true;
+        st.app.sessions.push(w);
+        let mut rt = run_app(st, (1280.0, 900.0));
+        assert_eq!(element_text_inside(&rt, "team-row-snippet-201"), "Working…");
+
+        let first = cg02_peek_event("Reading the brief.");
+        rt.update(move |s, _tx| s.take_backend_event(first));
+        rt.frame(0.2);
+        assert_eq!(
+            element_text_inside(&rt, "team-row-snippet-201"),
+            "Reading the brief."
+        );
+
+        let second = cg02_peek_event("Writing the fix.");
+        rt.update(move |s, _tx| s.take_backend_event(second));
+        rt.frame(0.3);
+        assert_eq!(
+            element_text_inside(&rt, "team-row-snippet-201"),
+            "Writing the fix."
+        );
+    }
 }

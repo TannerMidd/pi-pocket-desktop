@@ -1860,16 +1860,50 @@ impl DesktopState {
         }
     }
 
-    /// Sends `AppAction::SubscribePeeks` when the Peeks tab is open and the set of visible tile
-    /// ids changed since the last send (X-107).
+    /// The sessions whose peeks the app shows now (`web/peeks.js` `screenIds`): the Peeks tab's
+    /// tiles while it is open, then the working members of the open session's team bar, whose
+    /// rows say what each one does now (`web/team-bar.js` `Bar` watches its rows, CG-01). At
+    /// most 20, the server's limit (`MAX_PEEKS`).
+    pub(crate) fn wanted_peek_ids(&self) -> Vec<ConversationId> {
+        let mut ids = if self.app.inspector == pp_state::InspectorTab::Peeks {
+            crate::ui::inspector::peek_candidate_ids(self)
+        } else {
+            Vec::new()
+        };
+        if let Some(lead) = self.app.active_session {
+            if let Some(room) = self.app.rooms.get(&lead) {
+                ids.extend(
+                    room.subagents
+                        .iter()
+                        .filter(|sub| sub.busy)
+                        .map(|sub| sub.conversation_id),
+                );
+            }
+            ids.extend(
+                self.app
+                    .sessions
+                    .iter()
+                    .filter(|sess| {
+                        sess.busy
+                            && !sess.is_archived()
+                            && sess.linked_from.as_ref().map(|l| l.id) == Some(lead)
+                    })
+                    .map(|sess| sess.id),
+            );
+        }
+        let mut seen = HashSet::new();
+        ids.retain(|id| seen.insert(*id));
+        ids.truncate(20);
+        ids
+    }
+
+    /// Sends `AppAction::SubscribePeeks` when the set of sessions whose peeks show changed since
+    /// the last send (X-107, CG-01); an empty list ends them.
     pub fn sync_peeks_subscription(&mut self) {
-        if self.app.inspector != pp_state::InspectorTab::Peeks
-            || self.app.demo_mode
-            || self.cmd_tx.is_none()
-        {
+        if self.app.demo_mode || self.cmd_tx.is_none() {
             return;
         }
-        let ids = crate::ui::inspector::peek_candidate_ids(self);
+        let ids = self.wanted_peek_ids();
         let key = normalized_peek_ids(&ids);
         if self.last_peeks_sent.as_ref() == Some(&key) {
             return;
