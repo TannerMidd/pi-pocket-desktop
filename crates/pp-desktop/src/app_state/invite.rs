@@ -89,8 +89,8 @@ impl DesktopState {
         });
     }
 
-    /// Persists the preferred server access mode and asks the worker to restart the managed
-    /// local server with `--access <mode>`.
+    /// Asks the worker to restart the managed local server with `--access <mode>`. The choice is
+    /// for this run only: it is not saved for the next launch (SEC-01).
     pub fn request_access_mode_switch(
         &mut self,
         mode: impl Into<String>,
@@ -106,7 +106,6 @@ impl DesktopState {
         self.access_switching = true;
         self.access_switch_error = None;
         self.regenerate_invite_on_hello = regenerate_invite;
-        self.save_prefs();
         self.send_command(BackendCommand::SwitchAccessMode { mode });
     }
 }

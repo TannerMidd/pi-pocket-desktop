@@ -569,3 +569,25 @@ fn quiet_failure_events_update_feature_state_without_pushing_notices() {
     }));
     assert_eq!(st.app.rooms.get(&42).unwrap().browser_error, None);
 }
+
+#[test]
+fn t03_sec01_saved_access_mode_is_not_restored_or_saved() {
+    let (tx, _rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    assert_eq!(st.access_mode, "local");
+    st.hydrate_from_prefs(pp_state::LocalPrefs {
+        access_mode: Some("lan".into()),
+        ..Default::default()
+    });
+    assert_eq!(
+        st.access_mode, "local",
+        "an earlier remote choice must not come back at launch"
+    );
+
+    st.request_access_mode_switch("cloudflare", false);
+    assert_eq!(
+        st.access_mode, "cloudflare",
+        "the panel still switches the running server"
+    );
+    assert!(st.access_switching);
+}

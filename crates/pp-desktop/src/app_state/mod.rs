@@ -830,12 +830,7 @@ impl DesktopState {
             self.inspector_pane.set_width(w.clamp(280.0, 960.0));
         }
         self.presentation_mode = prefs.presentation_mode;
-        if let Some(mode) = prefs
-            .access_mode
-            .filter(|m| pp_protocol::types::is_valid_access_mode(m))
-        {
-            self.access_mode = mode;
-        }
+        // SEC-01: an earlier access choice is not restored; the server says its mode in `hello`.
         // Lanes: a package appends new items only at the end of its own lane.
         // ── lane: sessions.list ───────────────────────────────────────────
         //    sessions.list: add new items at the end of this lane.
