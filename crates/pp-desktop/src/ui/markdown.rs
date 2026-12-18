@@ -1065,55 +1065,229 @@ fn code_frame(look: CodeLook, state: &CodeBarState, card: El, c: &CodeFrame<'_>)
     frame
 }
 
-/// Server Markdown with the app's links, code bar, wide-content scrolling and math rule.
-/// Add a key and call `.build(k)`.
-pub fn pocket_markdown(src: &str, ctx: &MdCtx) -> Markdown {
-    let md = if ctx.citations {
-        Markdown::new(link_citations(src).0)
-    } else {
-        Markdown::new(src)
-    };
-    let look = ctx.look;
-    let code_state = ctx.code_state.clone();
-    let code_key = (look, code_state.key_hash());
-    let targets_ctx = ctx.clone();
-    let press_ctx = ctx.clone();
-    let mut md = md
-        .selectable(true)
-        .wrap_anywhere(true)
-        .scroll_wide(true)
-        .windowed(src.len() > 2048)
-        .link_targets(move |url| {
+#[cfg(test)]
+thread_local! {
+    /// Lowest stack pointer observed inside `pocket_markdown` / its helpers during T-81 stack probe tests.
+    static PROBE_MIN_SP: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+#[cfg(test)]
+#[inline(never)]
+fn record_probe_sp() {
+    let marker = 0usize;
+    let sp = std::hint::black_box(&marker as *const usize as usize);
+    PROBE_MIN_SP.with(|c| {
+        if sp < c.get() {
+            c.set(sp);
+        }
+    });
+}
+
+/// Heap-allocated [`Markdown`] builder whose `#[inline(never)]` single-step methods prevent
+/// debug builds from reserving a separate ~4 KiB `Markdown` stack slot per chained call
+/// (T-81 / X-182).
+struct BoxedMd(Box<Markdown>);
+
+impl BoxedMd {
+    #[inline(never)]
+    fn new(src: &str, citations: bool) -> Self {
+        #[cfg(test)]
+        record_probe_sp();
+        let text = if citations {
+            link_citations(src).0
+        } else {
+            src.to_owned()
+        };
+        Self(Box::new(Markdown::new(text)))
+    }
+
+    #[inline(never)]
+    fn selectable(self, on: bool) -> Self {
+        #[cfg(test)]
+        record_probe_sp();
+        Self(Box::new((*self.0).selectable(on)))
+    }
+
+    #[inline(never)]
+    fn wrap_anywhere(self, on: bool) -> Self {
+        #[cfg(test)]
+        record_probe_sp();
+        Self(Box::new((*self.0).wrap_anywhere(on)))
+    }
+
+    #[inline(never)]
+    fn scroll_wide(self, on: bool) -> Self {
+        #[cfg(test)]
+        record_probe_sp();
+        Self(Box::new((*self.0).scroll_wide(on)))
+    }
+
+    #[inline(never)]
+    fn windowed(self, on: bool) -> Self {
+        #[cfg(test)]
+        record_probe_sp();
+        Self(Box::new((*self.0).windowed(on)))
+    }
+
+    #[inline(never)]
+    fn link_targets(self, targets_ctx: MdCtx) -> Self {
+        #[cfg(test)]
+        record_probe_sp();
+        Self(Box::new((*self.0).link_targets(move |url| {
             targets_ctx.handles(&resolve_link(url, targets_ctx.base.as_deref()))
-        })
-        .on_link_tx(move |st: &mut DesktopState, url: &str, tx: &mut Tx| {
-            open_link(&press_ctx, st, url, tx);
-        })
-        .on_link_key((
+        })))
+    }
+
+    #[inline(never)]
+    fn on_link_tx(self, press_ctx: MdCtx) -> Self {
+        #[cfg(test)]
+        record_probe_sp();
+        Self(Box::new((*self.0).on_link_tx(
+            move |st: &mut DesktopState, url: &str, tx: &mut Tx| {
+                open_link(&press_ctx, st, url, tx);
+            },
+        )))
+    }
+
+    #[inline(never)]
+    fn on_link_key(self, ctx: &MdCtx) -> Self {
+        #[cfg(test)]
+        record_probe_sp();
+        Self(Box::new((*self.0).on_link_key((
             ctx.handler_key,
             ctx.base.as_deref(),
             ctx.on_open_file.is_some(),
             ctx.on_open_session.is_some(),
             ctx.on_jump_entry.is_some(),
+        ))))
+    }
+
+    #[inline(never)]
+    fn link_help(self) -> Self {
+        #[cfg(test)]
+        record_probe_sp();
+        Self(Box::new((*self.0).link_help(link_help)))
+    }
+
+    #[inline(never)]
+    fn link_help_key(self) -> Self {
+        #[cfg(test)]
+        record_probe_sp();
+        Self(Box::new((*self.0).link_help_key(0u8)))
+    }
+
+    #[inline(never)]
+    fn code_frame(self, look: CodeLook, code_state: CodeBarState) -> Self {
+        #[cfg(test)]
+        record_probe_sp();
+        Self(Box::new(
+            (*self.0).code_frame(move |card, c| code_frame(look, &code_state, card, c)),
         ))
-        .link_help(link_help)
-        .link_help_key(0u8)
-        .code_frame(move |card, c| code_frame(look, &code_state, card, c))
+    }
+
+    #[inline(never)]
+    fn code_frame_key(self, code_key: (CodeLook, u64)) -> Self {
+        #[cfg(test)]
+        record_probe_sp();
+        Self(Box::new((*self.0).code_frame_key(code_key)))
+    }
+
+    #[inline(never)]
+    fn code_link(self, link: Color) -> Self {
+        #[cfg(test)]
+        record_probe_sp();
+        Self(Box::new((*self.0).code_link(link, |code| {
+            looks_like_path(code, false).then(|| format!("{FILE_SCHEME}{code}"))
+        })))
+    }
+
+    #[inline(never)]
+    fn disable_inline_math(self) -> Self {
+        #[cfg(test)]
+        record_probe_sp();
+        Self(Box::new((*self.0).inline_math_renderer(|_, _| None)))
+    }
+
+    #[inline(never)]
+    fn disable_block_math(self) -> Self {
+        #[cfg(test)]
+        record_probe_sp();
+        Self(Box::new((*self.0).math_renderer(|_, _| None)))
+    }
+
+    #[inline(never)]
+    fn style(self, style: &MarkdownStyle) -> Self {
+        #[cfg(test)]
+        record_probe_sp();
+        Self(Box::new((*self.0).style(MarkdownStyle::clone(style))))
+    }
+
+    #[inline(never)]
+    fn key(self, key: String) -> Self {
+        #[cfg(test)]
+        record_probe_sp();
+        Self(Box::new((*self.0).key(key)))
+    }
+
+    #[inline(never)]
+    fn streaming(self, on: bool) -> Self {
+        #[cfg(test)]
+        record_probe_sp();
+        Self(Box::new((*self.0).streaming(on)))
+    }
+
+    #[inline(never)]
+    fn build(self, k: &Kit) -> El {
+        #[cfg(test)]
+        record_probe_sp();
+        (*self.0).build(k)
+    }
+
+    #[inline(never)]
+    fn into_inner(self) -> Markdown {
+        #[cfg(test)]
+        record_probe_sp();
+        *self.0
+    }
+}
+
+/// Builds a heap-allocated [`Markdown`] with the app's links, code bar, wide-content scrolling,
+/// and math rule so callers do not keep a ~4 KiB [`Markdown`] by value on the stack.
+#[inline(never)]
+fn pocket_markdown_boxed(src: &str, ctx: &MdCtx) -> BoxedMd {
+    #[cfg(test)]
+    record_probe_sp();
+    let look = ctx.look;
+    let code_state = ctx.code_state.clone();
+    let code_key = (look, code_state.key_hash());
+    let mut md = BoxedMd::new(src, ctx.citations)
+        .selectable(true)
+        .wrap_anywhere(true)
+        .scroll_wide(true)
+        .windowed(src.len() > 2048)
+        .link_targets(ctx.clone())
+        .on_link_tx(ctx.clone())
+        .on_link_key(ctx)
+        .link_help()
+        .link_help_key()
+        .code_frame(look, code_state)
         .code_frame_key(code_key);
     if ctx.on_open_file.is_some() {
-        md = md.code_link(look.link, |code| {
-            looks_like_path(code, false).then(|| format!("{FILE_SCHEME}{code}"))
-        });
+        md = md.code_link(look.link);
     }
     if !ctx.math_inline && may_have_math(src) {
-        md = md
-            .inline_math_renderer(|_, _| None)
-            .math_renderer(|_, _| None);
+        md = md.disable_inline_math().disable_block_math();
     }
     if let Some(style) = &ctx.style {
-        md = md.style(MarkdownStyle::clone(style));
+        md = md.style(style);
     }
     md
+}
+
+/// Server Markdown with the app's links, code bar, wide-content scrolling and math rule.
+/// Add a key and call `.build(k)`.
+pub fn pocket_markdown(src: &str, ctx: &MdCtx) -> Markdown {
+    pocket_markdown_boxed(src, ctx).into_inner()
 }
 
 /// Whether the web app's `diagrams` extension is on: it draws math (P-106).
@@ -1249,7 +1423,7 @@ impl<'a> PocketMd<'a> {
             has_table.then_some(width).flatten(),
             has_table,
         );
-        let mut md = pocket_markdown(self.src, &ctx);
+        let mut md = pocket_markdown_boxed(self.src, &ctx);
         if let Some(key) = self.key {
             md = md.key(key);
         }
@@ -2733,6 +2907,105 @@ mod tests {
         assert_eq!(
             rt.state.decoded_images.get(&key).map(|i| i.id()),
             Some(drawn)
+        );
+    }
+
+    // ---- T-81: X-182 (stack headroom of `pocket_markdown` and `PocketMd::build`) ----
+
+    /// Upper bound on combined stack bytes from the caller of `PocketMd::build` down to
+    /// `pocket_markdown` and its leaf builder steps (T-81 / X-182). Before the fix this was
+    /// ~157 KiB in debug builds (`PocketMd::build` 56,912 B + `pocket_markdown` 100,176 B).
+    const POCKET_MD_STACK_MAX_BYTES: usize = 48 * 1024;
+
+    #[inline(never)]
+    fn probe_pocket_md_build(src: &str, k: &Kit) -> usize {
+        let base_marker = 0usize;
+        let base_sp = std::hint::black_box(&base_marker as *const usize as usize);
+        PROBE_MIN_SP.with(|c| c.set(usize::MAX));
+        let ctx = MdCtx::new(k)
+            .math(false)
+            .citations(true)
+            .on_open_file(|_, _, _, _| {})
+            .on_open_session(|_, _, _| {})
+            .on_jump_entry(|_, _, _| {});
+        let _el = PocketMd::new(src, ctx)
+            .key("t81-probe")
+            .streaming(false)
+            .selectable(true)
+            .wrap_anywhere(true)
+            .windowed(false)
+            .build(k);
+        let min_sp = PROBE_MIN_SP.with(|c| c.get());
+        assert_ne!(min_sp, usize::MAX, "stack probe must run during PocketMd::build");
+        base_sp.abs_diff(min_sp)
+    }
+
+    #[test]
+    fn t81_x182_markdown_builder_stack_usage_is_bounded() {
+        let st = DesktopState::new_with_demo(None, None, true);
+        let k = build_kit_cached_for_state(&st);
+        let src = "See [src: e#1] and `src/main.rs` and $x + y$:\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```rust\nfn main() {}\n```\n";
+        let used = probe_pocket_md_build(src, &k);
+        eprintln!(
+            "t81_x182_markdown_builder_stack_usage_is_bounded: used={used} B (limit {POCKET_MD_STACK_MAX_BYTES} B)"
+        );
+        assert!(
+            used <= POCKET_MD_STACK_MAX_BYTES,
+            "PocketMd::build + pocket_markdown used {used} B of stack \
+             (limit {POCKET_MD_STACK_MAX_BYTES} B, see T-81 / X-182)"
+        );
+    }
+
+    #[test]
+    fn t81_x182_pocket_md_preserves_options_links_and_code_bar() {
+        let src = "Check [src: e#7], `src/lib.rs`, [session](/s/42), and $a+b$:\n\n```rust\nfn demo() {}\n```\n";
+        let mut rt = runtime(src, false, |s, _| {
+            let k = build_kit_cached_for_state(s);
+            let (src, math) = DOC.with(|d| d.borrow().clone());
+            let ctx = MdCtx::new(&k)
+                .math(math)
+                .citations(true)
+                .on_open_file(|_, path, line, _| {
+                    CALLS.with(|c| c.borrow_mut().push(format!("file {path} {line:?}")))
+                })
+                .on_open_session(|_, id, _| {
+                    CALLS.with(|c| c.borrow_mut().push(format!("session {id}")))
+                })
+                .on_jump_entry(|_, id, _| {
+                    CALLS.with(|c| c.borrow_mut().push(format!("entry {id}")))
+                });
+            col().key("t81-wrap").w(360.0).child(
+                PocketMd::new(&src, ctx)
+                    .key("t81-md")
+                    .streaming(false)
+                    .selectable(true)
+                    .wrap_anywhere(true)
+                    .windowed(false)
+                    .build(&k),
+            )
+        });
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("t81-md")),
+            "PocketMd::key must apply to the built root element"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("copy")),
+            "PocketMd::build must preserve the code bar Copy button"
+        );
+        press_link(&mut rt, "#pocket-entry-7");
+        press_link(&mut rt, "pocket-file:src/lib.rs");
+        press_link(&mut rt, "/s/42");
+        assert_eq!(
+            calls(),
+            vec![
+                "entry 7".to_owned(),
+                "file src/lib.rs None".to_owned(),
+                "session 42".to_owned(),
+            ]
         );
     }
 }
