@@ -18,7 +18,7 @@ pub use demo::*;
 pub use family::*;
 pub use pp_protocol::types;
 pub use prefs::*;
-pub use priority::{Need, Priority, SeenClock, Slot, Work, WorkCounts};
+pub use priority::{Need, Priority, SeenClock, SessionMark, Slot, Work, WorkCounts, session_mark};
 pub use reducer::*;
 pub use state::*;
 pub use surfaces_expr::*;

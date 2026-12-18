@@ -1,8 +1,8 @@
-//! The Priority slots of the session list, ported from the web app: `needOf`, `slotOf`,
-//! `linkedAtWork`, `workState`, and `workCounts` (`web/sessions.js`), `atWork`
-//! (`web/session-tree.js`), `finishedUnseen` (`web/seen.js`), and the marks of Mark unread
-//! (`isUnread` / `setUnread`, `web/store-state.js`). The Priority groups and the badge counts both
-//! come from `slot_of`, so a group and its count always agree.
+//! The Priority slots and session marks of the session list, ported from the web app: `needOf`,
+//! `slotOf`, `sessionMark` (`stateMark`), `linkedAtWork`, `workState`, and `workCounts`
+//! (`web/sessions.js`), `atWork` (`web/session-tree.js`), `finishedUnseen` (`web/seen.js`), and
+//! the marks of Mark unread (`isUnread` / `setUnread`, `web/store-state.js`). The Priority groups
+//! and the badge counts both come from `slot_of`, so a group and its count always agree.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -35,6 +35,95 @@ pub enum Slot {
     Ready,
     Working,
     Quiet,
+}
+
+/// The state mark of a session (web `sessionMark` / `stateMark`, `web/sessions.js:937-998`).
+///
+/// The first rule that holds wins: waiting for approval or a card, waiting for a provider's limit
+/// to clear, Pi or its subagents or linked sessions at work, a failed run (solid while unread,
+/// drawn hollow once seen), finished unseen or marked unread, and read or never run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SessionMark {
+    /// Waiting for approval or an open card (`shape: "waiting"`).
+    Waiting,
+    /// Waiting for a provider's limit to clear (`shape: "limited"`).
+    Limited,
+    /// Pi, a subagent, or a linked session is at work (`shape: "working"`).
+    Working,
+    /// The last run failed and has not been seen yet, or was marked unread (`shape: "failed"`).
+    Failed,
+    /// The last run failed and has already been seen (`shape: "failed seen"`).
+    FailedSeen,
+    /// Finished unseen or marked unread (`shape: "fresh"`).
+    Fresh,
+    /// Read or never run (`shape: "seen"`).
+    Seen,
+}
+
+impl SessionMark {
+    /// Web `stateMark` shape class name.
+    pub fn shape(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Limited => "limited",
+            Self::Working => "working",
+            Self::Failed => "failed",
+            Self::FailedSeen => "failed seen",
+            Self::Fresh => "fresh",
+            Self::Seen => "seen",
+        }
+    }
+
+    /// Accessible label for the mark (web `stateMark` `label`).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Waiting => "Waiting for approval",
+            Self::Limited => "Waiting to retry",
+            Self::Working => "Working",
+            Self::Failed => "Failed, not read",
+            Self::FailedSeen => "Failed",
+            Self::Fresh => "Not read",
+            Self::Seen => "",
+        }
+    }
+}
+
+/// Whether `session` has any subagents currently working or waiting.
+fn has_live_subagents(session: &SessionListItem) -> bool {
+    session.subagents.as_ref().is_some_and(|counts| {
+        counts.get("working").copied().unwrap_or(0) + counts.get("waiting").copied().unwrap_or(0)
+            > 0
+    })
+}
+
+/// Computes a session's mark (web `stateMark` / `sessionMark`, `web/sessions.js:937-998`).
+pub fn session_mark(
+    session: &SessionListItem,
+    marked: bool,
+    seen: u64,
+    since: Option<u64>,
+    server_now: Option<u64>,
+    team: bool,
+) -> SessionMark {
+    let fresh = marked || finished_unseen(session, seen, since, server_now);
+
+    if session.waiting || session.approval.is_some() {
+        SessionMark::Waiting
+    } else if session.limited.is_some() {
+        SessionMark::Limited
+    } else if session.busy || has_live_subagents(session) || team {
+        SessionMark::Working
+    } else if session.is_failed() {
+        if fresh {
+            SessionMark::Failed
+        } else {
+            SessionMark::FailedSeen
+        }
+    } else if fresh {
+        SessionMark::Fresh
+    } else {
+        SessionMark::Seen
+    }
 }
 
 /// The server's clock as this app knows it, when this app started to keep seen marks, and the
@@ -339,24 +428,27 @@ impl<'a> Priority<'a> {
         }
     }
 
+    /// The state mark of `session` (web `sessionMark`, `web/sessions.js:988`).
+    pub fn session_mark(&self, session: &SessionListItem) -> SessionMark {
+        session_mark(
+            session,
+            self.marked(session),
+            self.seen(session),
+            self.state.seen_clock.since,
+            self.server_now,
+            self.team.contains(&session.id),
+        )
+    }
+
     /// Where `session` is at work (web `workState`): `None` when it is not.
     pub fn work_state(&self, session: &SessionListItem) -> Option<Work> {
-        let subagents = session.subagents.as_ref().map_or(0, |counts| {
-            counts.get("working").copied().unwrap_or(0) + counts.get("waiting").copied().unwrap_or(0)
-        });
         let background = session.background.unwrap_or(0);
-        if session.waiting || session.approval.is_some() || session.limited.is_some() {
-            Some(Work::Waiting)
-        } else if session.busy
-            || subagents > 0
-            || self.team.contains(&session.id)
-            || background > session.background_queued.unwrap_or(0)
-        {
-            Some(Work::Working)
-        } else if background > 0 {
-            Some(Work::Waiting)
-        } else {
-            None
+        match self.session_mark(session) {
+            SessionMark::Waiting | SessionMark::Limited => Some(Work::Waiting),
+            SessionMark::Working => Some(Work::Working),
+            _ if background > session.background_queued.unwrap_or(0) => Some(Work::Working),
+            _ if background > 0 => Some(Work::Waiting),
+            _ => None,
         }
     }
 
@@ -854,5 +946,145 @@ mod tests {
         assert_eq!(order(&state), vec![1, 4, 3, 2, 5]);
         state.sidebar_search = "s5".into();
         assert_eq!(order(&state), vec![1, 4, 3, 2, 5], "a search keeps the order");
+    }
+
+    /// X-150: `session_mark` matches web `stateMark` / `sessionMark` precedence and shapes across
+    /// every state: waiting > limited > working (busy / live subagents / linked team) > failed
+    /// (unread vs seen) > fresh > seen.
+    #[test]
+    fn t65_x150_session_mark_matches_web_precedence() {
+        use super::{SessionMark, session_mark};
+
+        let s = |id| SessionListItem {
+            id,
+            updated_at: NOW - 1_000,
+            ..SessionListItem::default()
+        };
+        let sessions = vec![
+            // Waiting beats limited, busy, and failed.
+            SessionListItem {
+                waiting: true,
+                limited: Some(NOW + 60_000),
+                busy: true,
+                failed: Some(true),
+                ..s(1)
+            },
+            // Approval brief without waiting flag still yields Waiting.
+            SessionListItem {
+                approval: Some(approval("a", NOW - 5_000)),
+                ..s(2)
+            },
+            // Limited beats busy and failed, and is NOT an error.
+            SessionListItem {
+                limited: Some(NOW + 60_000),
+                busy: true,
+                failed: Some(true),
+                ..s(3)
+            },
+            // Busy beats failed.
+            SessionListItem {
+                busy: true,
+                failed: Some(true),
+                ..s(4)
+            },
+            // Live subagent (waiting or working) yields Working.
+            SessionListItem {
+                subagents: counts("waiting", 1),
+                ..s(5)
+            },
+            // Lead of a busy linked child yields Working.
+            s(6),
+            SessionListItem {
+                busy: true,
+                linked_from: Some(LinkRef { id: 6 }),
+                ..s(7)
+            },
+            // Unseen failed run yields Failed.
+            SessionListItem {
+                failed: Some(true),
+                ended_at: Some(NOW - 10_000),
+                ..s(8)
+            },
+            // Seen failed run yields FailedSeen (hollow, not active Failed).
+            SessionListItem {
+                failed: Some(true),
+                ended_at: Some(NOW - 10_000),
+                ..s(9)
+            },
+            // Unseen finished run yields Fresh.
+            SessionListItem {
+                ended_at: Some(NOW - 10_000),
+                ..s(10)
+            },
+            // Seen idle run (even with background commands) yields Seen.
+            SessionListItem {
+                ended_at: Some(NOW - 10_000),
+                background: Some(1),
+                ..s(11)
+            },
+            // Failed subagents alone do not mark the session run itself as Failed.
+            SessionListItem {
+                subagents: counts("failed", 1),
+                ended_at: Some(NOW - 10_000),
+                ..s(12)
+            },
+        ];
+
+        let mut state = state_with(
+            sessions,
+            &[(9, NOW - 5_000), (11, NOW - 5_000), (12, NOW - 5_000)],
+            NOW - 40_000,
+        );
+        let expected = [
+            (1, SessionMark::Waiting, "waiting"),
+            (2, SessionMark::Waiting, "waiting"),
+            (3, SessionMark::Limited, "limited"),
+            (4, SessionMark::Working, "working"),
+            (5, SessionMark::Working, "working"),
+            (6, SessionMark::Working, "working"),
+            (7, SessionMark::Working, "working"),
+            (8, SessionMark::Failed, "failed"),
+            (9, SessionMark::FailedSeen, "failed seen"),
+            (10, SessionMark::Fresh, "fresh"),
+            (11, SessionMark::Seen, "seen"),
+            (12, SessionMark::Seen, "seen"),
+        ];
+
+        {
+            let priority = Priority::new(&state);
+            for (id, want, shape) in expected {
+                let sess = state.session_by_id(id).expect("session");
+                let got = priority.session_mark(sess);
+                assert_eq!(got, want, "session {id}");
+                assert_eq!(got.shape(), shape, "session {id} shape");
+            }
+        }
+
+        // Marking a seen failed run unread restores solid Failed; marking a seen idle run unread
+        // makes it Fresh.
+        state.seen_clock.set_unread(9, true);
+        state.seen_clock.set_unread(11, true);
+        let priority = Priority::new(&state);
+        assert_eq!(
+            priority.session_mark(state.session_by_id(9).unwrap()),
+            SessionMark::Failed
+        );
+        assert_eq!(
+            priority.session_mark(state.session_by_id(11).unwrap()),
+            SessionMark::Fresh
+        );
+
+        // Free function matches Priority::session_mark.
+        assert_eq!(
+            session_mark(
+                state.session_by_id(9).unwrap(),
+                false,
+                NOW - 5_000,
+                Some(NOW - 40_000),
+                Some(NOW),
+                false,
+            ),
+            SessionMark::FailedSeen
+        );
     }
 }

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::family::{FamilyIndex, relative_age};
-use pp_state::{AppAction, Need, Priority, Slot, folder_color_hex};
+use pp_state::{AppAction, Need, Priority, SessionMark, folder_color_hex};
 use rune::{Color, Cursor, El, Key, KeyEvent, Mods, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Kit, headless};
 
@@ -43,14 +43,14 @@ fn is_released(s: &DesktopState, sess: &SessionListItem) -> bool {
 }
 
 /// Whether the row should show the "Released" status text (`web/sessions.js:1211-1255`).
-fn show_released_badge(sess: &SessionListItem, status: RowStatus, released: bool) -> bool {
+fn show_released_badge(sess: &SessionListItem, mark: SessionMark, released: bool) -> bool {
     released
         && !sess.waiting
         && sess.approval.is_none()
         && !sess.is_failed()
         && !sess.has_failed_agents()
         && sess.limited.is_none()
-        && status != RowStatus::Working
+        && mark != SessionMark::Working
         && sess.background.unwrap_or(0) == 0
 }
 
@@ -88,55 +88,49 @@ fn draft_label(s: &DesktopState, sess: &SessionListItem, released: bool) -> Opti
     None
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RowStatus {
-    Approval,
-    Failed,
-    Working,
-    Ready,
-    Quiet,
-}
-
-fn classify_row_status(sess: &SessionListItem, priority: &Priority<'_>) -> RowStatus {
-    match priority.need_of(sess) {
-        Some(Need::Ask) => RowStatus::Approval,
-        Some(Need::Failed | Need::Agents) => RowStatus::Failed,
-        None => match priority.slot_of(sess) {
-            Slot::Needs => RowStatus::Approval,
-            Slot::Working => RowStatus::Working,
-            Slot::Ready => RowStatus::Ready,
-            Slot::Quiet => RowStatus::Quiet,
-        },
-    }
-}
-
-fn render_status_mark(status: RowStatus, folder_color: Color, t: &PocketTokens) -> El {
-    match status {
-        RowStatus::Approval => el()
+fn render_status_mark(mark: SessionMark, folder_color: Color, t: &PocketTokens) -> El {
+    match mark {
+        SessionMark::Waiting => el()
             .size(16.0, 16.0)
             .radius(t.r_pill)
             .fill(t.warn_soft)
             .border(1.0, t.warn.alpha(0.65))
             .center()
             .child(icons::svg(&icons::ALERT, 11.5, t.warn)),
-        RowStatus::Failed => el()
+        SessionMark::Limited => el().size(16.0, 16.0).center().child(
+            el().size(9.0, 9.0)
+                .radius(t.r_pill)
+                .fill(Color::TRANSPARENT)
+                .border(1.5, t.warn)
+                .center()
+                .child(el().size(3.0, 3.0).radius(t.r_pill).fill(t.warn)),
+        ),
+        SessionMark::Working => el()
+            .size(16.0, 16.0)
+            .radius(t.r_pill)
+            .fill(t.brand_soft)
+            .center()
+            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.brand)),
+        SessionMark::Failed => el()
             .size(16.0, 16.0)
             .radius(t.r_pill)
             .fill(t.err_soft)
             .border(1.0, t.err.alpha(0.65))
             .center()
             .child(icons::svg(&icons::CLOSE, 9.5, t.err)),
-        RowStatus::Working => el()
-            .size(16.0, 16.0)
-            .radius(t.r_pill)
-            .fill(t.brand_soft)
-            .center()
-            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.brand)),
-        RowStatus::Ready => el()
+        SessionMark::FailedSeen => el().size(16.0, 16.0).center().child(
+            el().size(9.0, 9.0)
+                .radius(t.r_pill)
+                .fill(Color::TRANSPARENT)
+                .border(1.4, t.err.alpha(0.65))
+                .center()
+                .child(icons::svg(&icons::CLOSE, 5.5, t.err.alpha(0.65))),
+        ),
+        SessionMark::Fresh => el()
             .size(16.0, 16.0)
             .center()
             .child(el().size(7.5, 7.5).radius(t.r_pill).fill(folder_color)),
-        RowStatus::Quiet => el().size(16.0, 16.0).center().child(
+        SessionMark::Seen => el().size(16.0, 16.0).center().child(
             el().size(7.5, 7.5)
                 .radius(t.r_pill)
                 .fill(Color::TRANSPARENT)
@@ -331,7 +325,7 @@ pub(super) fn render_session_row(
     let steers = can_steer(s);
     let released = is_released(s, sess);
 
-    let status = classify_row_status(sess, priority);
+    let mark = priority.session_mark(sess);
     let active_kids = family.active_kids(sess_id);
     let direct_kids = family.children_of(sess_id).len();
     let linked_count = active_kids.max(direct_kids);
@@ -342,16 +336,16 @@ pub(super) fn render_session_row(
         (t.brand_soft, t.brand.alpha(0.20), t.brand.alpha(0.45))
     } else if is_active {
         (t.card_raised, t.card_raised, t.hair_strong)
-    } else if needs_wash && status == RowStatus::Failed {
+    } else if needs_wash && matches!(need, Some(Need::Failed | Need::Agents)) {
         (t.err_soft, t.card_raised, t.err.alpha(0.35))
-    } else if needs_wash && status == RowStatus::Approval {
+    } else if needs_wash && need == Some(Need::Ask) {
         (t.warn_soft, t.card_raised, t.warn.alpha(0.38))
     } else {
         (Color::TRANSPARENT, t.card, Color::TRANSPARENT)
     };
 
     // Title row
-    let title_font = if is_active || is_unread || status == RowStatus::Approval {
+    let title_font = if is_active || is_unread || mark == SessionMark::Waiting {
         k.ty.ui_medium
     } else {
         k.ty.ui
@@ -445,7 +439,7 @@ pub(super) fn render_session_row(
             );
     }
 
-    if show_released_badge(sess, status, released) {
+    if show_released_badge(sess, mark, released) {
         sub_row = sub_row.child(
             el().key(format!("sess-released-{section_tag}-{sess_id}"))
                 .fluid()
@@ -553,7 +547,7 @@ pub(super) fn render_session_row(
 
     if let Some(step) = &sess.step
         && !step.text.trim().is_empty()
-        && status == RowStatus::Working
+        && mark == SessionMark::Working
     {
         text_col = text_col.child(
             text(&step.text)
@@ -770,7 +764,7 @@ pub(super) fn render_session_row(
     }
 
     main_row = main_row
-        .child(render_status_mark(status, folder_color, t))
+        .child(render_status_mark(mark, folder_color, t))
         .child(text_col)
         .child(right_cluster);
 

@@ -1,6 +1,6 @@
-use pp_protocol::types::{ConversationId, SessionListItem};
+use pp_protocol::types::ConversationId;
 use pp_state::family::FamilyIndex;
-use pp_state::{InspectorTab, RoomState, folder_color_hex};
+use pp_state::{InspectorTab, RoomState, SessionMark, folder_color_hex};
 use rune::{Align, Color, Cursor, El, Icon, Side, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 
@@ -47,25 +47,29 @@ fn format_thousands(n: u32) -> String {
     out
 }
 
-fn tab_status_dot(
-    sess: &SessionListItem,
-    folder_color: Color,
-    is_unread: bool,
-    t: &PocketTokens,
-) -> El {
-    if sess.approval.is_some() {
-        el().size(7.0, 7.0).radius(t.r_pill).fill(t.warn)
-    } else if sess.is_failed() || sess.has_failed_agents() || sess.limited.is_some() {
-        el().size(7.0, 7.0).radius(t.r_pill).fill(t.err)
-    } else if sess.busy || sess.waiting || sess.background.unwrap_or(0) > 0 {
-        el().size(7.0, 7.0).radius(t.r_pill).fill(t.brand)
-    } else if is_unread {
-        el().size(7.0, 7.0).radius(t.r_pill).fill(folder_color)
-    } else {
-        el().size(7.0, 7.0)
+fn tab_status_dot(mark: SessionMark, folder_color: Color, t: &PocketTokens) -> El {
+    match mark {
+        SessionMark::Waiting => el().size(7.0, 7.0).radius(t.r_pill).fill(t.warn),
+        SessionMark::Limited => el()
+            .size(7.5, 7.5)
             .radius(t.r_pill)
             .fill(Color::TRANSPARENT)
-            .border(1.5, folder_color.alpha(0.65))
+            .border(1.4, t.warn)
+            .center()
+            .child(el().size(2.5, 2.5).radius(t.r_pill).fill(t.warn)),
+        SessionMark::Working => el().size(7.0, 7.0).radius(t.r_pill).fill(t.brand),
+        SessionMark::Failed => el().size(7.0, 7.0).radius(t.r_pill).fill(t.err),
+        SessionMark::FailedSeen => el()
+            .size(7.0, 7.0)
+            .radius(t.r_pill)
+            .fill(Color::TRANSPARENT)
+            .border(1.4, t.err.alpha(0.65)),
+        SessionMark::Fresh => el().size(7.0, 7.0).radius(t.r_pill).fill(folder_color),
+        SessionMark::Seen => el()
+            .size(7.0, 7.0)
+            .radius(t.r_pill)
+            .fill(Color::TRANSPARENT)
+            .border(1.5, folder_color.alpha(0.65)),
     }
 }
 
@@ -98,7 +102,7 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
         let is_active = s.app.active_session == Some(sess_id);
         let folder_color = color_u32(folder_color_hex(&sess.cwd));
 
-        let is_unread = priority.unread(sess);
+        let mark = priority.session_mark(sess);
 
         let tab_fill = if is_active {
             t.card_raised
@@ -149,7 +153,7 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
                     .font(TextStyle::new(10.5, 500.0).mono().lh(14.0))
                     .color(if is_active { t.muted } else { t.faint }),
             )
-            .child(tab_status_dot(sess, folder_color, is_unread, &t))
+            .child(tab_status_dot(mark, folder_color, &t))
             .child(
                 text(sess.display_title())
                     .font(if is_active {

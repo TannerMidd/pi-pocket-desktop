@@ -1,5 +1,7 @@
 use pp_protocol::types::SessionListItem;
-use pp_state::{ConnectionStatus, InspectorTab, Priority, RailDestination, Slot, folder_color_hex};
+use pp_state::{
+    ConnectionStatus, InspectorTab, Priority, RailDestination, SessionMark, Slot, folder_color_hex,
+};
 use rune::{Color, Current, Cursor, El, Icon, ScrollSpec, Side, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 
@@ -49,21 +51,18 @@ fn connection_dot_color(status: &ConnectionStatus, t: &PocketTokens) -> Color {
 }
 
 fn session_tile_status_color(
-    sess: &SessionListItem,
+    mark: SessionMark,
     folder_color: Color,
-    is_unread: bool,
     t: &PocketTokens,
 ) -> (Color, bool) {
-    if sess.approval.is_some() {
-        (t.warn, true)
-    } else if sess.is_failed() || sess.has_failed_agents() || sess.limited.is_some() {
-        (t.err, true)
-    } else if sess.busy || sess.waiting || sess.background.unwrap_or(0) > 0 {
-        (t.brand, true)
-    } else if is_unread {
-        (folder_color, true)
-    } else {
-        (folder_color.alpha(0.65), false)
+    match mark {
+        SessionMark::Waiting => (t.warn, true),
+        SessionMark::Limited => (t.warn, false),
+        SessionMark::Working => (t.brand, true),
+        SessionMark::Failed => (t.err, true),
+        SessionMark::FailedSeen => (t.err.alpha(0.65), false),
+        SessionMark::Fresh => (folder_color, true),
+        SessionMark::Seen => (folder_color.alpha(0.65), false),
     }
 }
 
@@ -276,15 +275,22 @@ fn render_folded_session_tile(
     slot: usize,
     sess: &SessionListItem,
     is_active: bool,
-    is_unread: bool,
+    mark: SessionMark,
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
     let folder_color = color_u32(folder_color_hex(&sess.cwd));
-    let (dot_color, filled_dot) = session_tile_status_color(sess, folder_color, is_unread, t);
+    let (dot_color, filled_dot) = session_tile_status_color(mark, folder_color, t);
     let sess_id = sess.id;
 
-    let status_dot = if filled_dot {
+    let status_dot = if mark == SessionMark::Limited {
+        el().size(7.0, 7.0)
+            .radius(t.r_pill)
+            .fill(Color::TRANSPARENT)
+            .border(1.4, dot_color)
+            .center()
+            .child(el().size(2.0, 2.0).radius(t.r_pill).fill(dot_color))
+    } else if filled_dot {
         el().size(6.5, 6.5).radius(t.r_pill).fill(dot_color)
     } else {
         el().size(6.5, 6.5)
@@ -295,7 +301,7 @@ fn render_folded_session_tile(
 
     let border_col = if is_active {
         folder_color
-    } else if sess.approval.is_some() {
+    } else if mark == SessionMark::Waiting {
         t.warn.alpha(0.55)
     } else {
         t.hair
@@ -550,12 +556,12 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
             .gap(4.0);
 
         for (idx, sess) in priority.workspace_order().into_iter().take(9).enumerate() {
-            let is_unread = priority.unread(sess);
+            let mark = priority.session_mark(sess);
             tiles = tiles.child(render_folded_session_tile(
                 idx + 1,
                 sess,
                 s.app.active_session == Some(sess.id),
-                is_unread,
+                mark,
                 &t,
                 k,
             ));

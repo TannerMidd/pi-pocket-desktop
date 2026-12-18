@@ -1,7 +1,7 @@
 use pp_protocol::types::SessionListItem;
 use pp_state::family::at_work;
 use pp_state::{
-    ConnectionStatus, PaletteDef, Priority, RailDestination, SidebarTab, ThemeLook,
+    ConnectionStatus, PaletteDef, Priority, RailDestination, SessionMark, SidebarTab, ThemeLook,
     folder_color_hex,
 };
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, el, row, text};
@@ -70,17 +70,6 @@ fn session_activity_ts(sess: &SessionListItem) -> u64 {
     sess.updated_at
         .max(sess.ended_at.unwrap_or(0))
         .max(sess.chat_at.unwrap_or(0))
-}
-
-fn is_session_working(sess: &SessionListItem) -> bool {
-    let subagents_working = sess
-        .subagents
-        .as_ref()
-        .and_then(|m| m.get("working"))
-        .copied()
-        .unwrap_or(0)
-        > 0;
-    sess.busy || sess.waiting || sess.background.unwrap_or(0) > 0 || subagents_working
 }
 
 /// Summary counts of non-archived sessions matching `web/home.js:98-126`.
@@ -244,47 +233,93 @@ fn render_keycap(label: &str, t: &PocketTokens) -> El {
         )
 }
 
-fn render_status_dot(
-    sess: &SessionListItem,
-    folder_color: Color,
-    is_unread: bool,
-    t: &PocketTokens,
-) -> El {
-    if sess.approval.is_some() {
-        el().size(14.0, 14.0)
+fn render_status_dot(mark: SessionMark, folder_color: Color, t: &PocketTokens) -> El {
+    match mark {
+        SessionMark::Waiting => el()
+            .size(14.0, 14.0)
             .radius(t.r_pill)
             .fill(t.warn_soft)
             .center()
-            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.warn))
-    } else if sess.is_failed() || sess.has_failed_agents() || sess.limited.is_some() {
-        el().size(14.0, 14.0)
-            .radius(t.r_pill)
-            .fill(t.err_soft)
-            .center()
-            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.err))
-    } else if is_session_working(sess) {
-        el().size(14.0, 14.0)
+            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.warn)),
+        SessionMark::Limited => el().size(14.0, 14.0).center().child(
+            el().size(8.0, 8.0)
+                .radius(t.r_pill)
+                .fill(Color::TRANSPARENT)
+                .border(1.4, t.warn)
+                .center()
+                .child(el().size(2.5, 2.5).radius(t.r_pill).fill(t.warn)),
+        ),
+        SessionMark::Working => el()
+            .size(14.0, 14.0)
             .radius(t.r_pill)
             .fill(t.brand_soft)
             .center()
-            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.brand))
-    } else if is_unread {
-        el().size(14.0, 14.0)
+            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.brand)),
+        SessionMark::Failed => el()
+            .size(14.0, 14.0)
+            .radius(t.r_pill)
+            .fill(t.err_soft)
             .center()
-            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(folder_color))
-    } else {
-        el().size(14.0, 14.0).center().child(
+            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.err)),
+        SessionMark::FailedSeen => el().size(14.0, 14.0).center().child(
+            el().size(7.5, 7.5)
+                .radius(t.r_pill)
+                .fill(Color::TRANSPARENT)
+                .border(1.4, t.err.alpha(0.65)),
+        ),
+        SessionMark::Fresh => el()
+            .size(14.0, 14.0)
+            .center()
+            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(folder_color)),
+        SessionMark::Seen => el().size(14.0, 14.0).center().child(
             el().size(7.0, 7.0)
                 .radius(t.r_pill)
                 .fill(Color::TRANSPARENT)
                 .border(1.4, t.faint.alpha(0.75)),
-        )
+        ),
+    }
+}
+
+fn status_note(
+    sess: &SessionListItem,
+    mark: SessionMark,
+    t: &PocketTokens,
+) -> Option<(&'static str, Color)> {
+    match mark {
+        SessionMark::Waiting => {
+            let label = if let Some(approval) = &sess.approval {
+                if approval.form == Some(true) {
+                    "Question"
+                } else {
+                    "Approval"
+                }
+            } else {
+                "Waiting"
+            };
+            Some((label, t.warn))
+        }
+        SessionMark::Limited => Some(("At limit", t.warn)),
+        SessionMark::Working => Some(("Working", t.brand)),
+        SessionMark::Failed => Some(("Failed", t.err)),
+        SessionMark::FailedSeen => Some(("Failed", t.muted)),
+        SessionMark::Fresh | SessionMark::Seen => {
+            if sess.background.unwrap_or(0) > 0 {
+                if sess.background_queued == sess.background {
+                    Some(("Queued", t.warn))
+                } else {
+                    Some(("Working", t.brand))
+                }
+            } else {
+                None
+            }
+        }
     }
 }
 
 fn render_session_row(
     slot: usize,
     sess: &SessionListItem,
+    mark: SessionMark,
     is_unread: bool,
     ref_ts: u64,
     t: &PocketTokens,
@@ -301,15 +336,7 @@ fn render_session_row(
         format!("Alt {slot}")
     };
 
-    let status_note: Option<(&str, Color)> = if sess.approval.is_some() {
-        Some(("Approval", t.warn))
-    } else if sess.is_failed() || sess.has_failed_agents() {
-        Some(("Failed", t.err))
-    } else if is_session_working(sess) {
-        Some(("Working", t.brand))
-    } else {
-        None
-    };
+    let status_note = status_note(sess, mark, t);
 
     let mut row_el = row()
         .key(format!("home-jump-{sess_id}"))
@@ -326,7 +353,7 @@ fn render_session_row(
         .on_press(move |s: &mut DesktopState| {
             s.select_session(sess_id);
         })
-        .child(render_status_dot(sess, folder_color, is_unread, t))
+        .child(render_status_dot(mark, folder_color, t))
         .child(
             el().w(96.0).fluid().child(
                 text(folder_name)
@@ -870,11 +897,13 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         let priority = Priority::new(&s.app);
         let mut rows_col = col().key("home-jump-rows").w_full();
         for (idx, sess) in top_sessions.into_iter().enumerate() {
+            let mark = priority.session_mark(sess);
             let is_unread = priority.unread(sess);
 
             rows_col = rows_col.child(render_session_row(
                 idx + 1,
                 sess,
+                mark,
                 is_unread,
                 ref_ts,
                 &t,
@@ -1888,5 +1917,528 @@ mod tests {
             Some(pp_state::ActiveModal::SessionMenu),
             "X-188: Space on home-top-menu must open SessionMenu"
         );
+    }
+}
+
+#[cfg(test)]
+mod t65_tests {
+    use std::collections::HashMap;
+
+    use pp_protocol::types::{LinkRef, SessionListItem};
+    use pp_state::{SeenClock, SidebarTab, folder_color_hex};
+    use rune::{Color, Env, PaintCommand, Runtime};
+
+    use crate::app_state::DesktopState;
+    use crate::theme_kit::{PocketTokens, build_kit_cached_for_state, color_u32};
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum VisualMark {
+        Waiting,
+        Limited,
+        Working,
+        Failed,
+        FailedSeen,
+        Fresh,
+        Seen,
+    }
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn is_descendant_of(all: &[rune::ElementInfo], mut idx: usize, anc: usize) -> bool {
+        if idx == anc {
+            return true;
+        }
+        while let Some(p) = all[idx].parent {
+            if p == anc {
+                return true;
+            }
+            idx = p;
+        }
+        false
+    }
+
+    fn direct_children(all: &[rune::ElementInfo], anc: usize) -> Vec<usize> {
+        all.iter()
+            .enumerate()
+            .filter(|(_, e)| !e.exiting && e.parent == Some(anc))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn find_idx(all: &[rune::ElementInfo], key: &str) -> usize {
+        all.iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("expected element keyed `{key}`"))
+    }
+
+    struct MarkPaints {
+        fills: Vec<Color>,
+        borders: Vec<Color>,
+    }
+
+    struct OpenSidebarMarks {
+        home: MarkPaints,
+        row: MarkPaints,
+        tab: MarkPaints,
+        home_failed_color: Option<Color>,
+        home_limit_color: Option<Color>,
+        tokens: PocketTokens,
+    }
+
+    struct MarkScenario {
+        label: &'static str,
+        sessions: Vec<SessionListItem>,
+        seen: Vec<(u64, u64)>,
+        id: u64,
+        section: &'static str,
+        want: VisualMark,
+    }
+
+    fn subtree_paints(rt: &mut Runtime<DesktopState>, root_idx: usize) -> MarkPaints {
+        let all = rt.elements();
+        let snap = rt.frame_snapshot(2.0);
+        let mut fills = Vec::new();
+        let mut borders = Vec::new();
+        for cmd in &snap.snapshot.commands {
+            match cmd {
+                PaintCommand::Fill {
+                    element_index: Some(idx),
+                    color,
+                    ..
+                } if *idx < all.len()
+                    && !all[*idx].exiting
+                    && is_descendant_of(&all, *idx, root_idx)
+                    && color.a > 0.01 =>
+                {
+                    fills.push(*color);
+                }
+                PaintCommand::Border {
+                    element_index: Some(idx),
+                    color,
+                    widths,
+                    ..
+                } if *idx < all.len()
+                    && !all[*idx].exiting
+                    && is_descendant_of(&all, *idx, root_idx)
+                    && color.a > 0.01
+                    && widths.iter().any(|w| *w > 0.0) =>
+                {
+                    borders.push(*color);
+                }
+                _ => {}
+            }
+        }
+        MarkPaints { fills, borders }
+    }
+
+    fn classify_mark(
+        fills: &[Color],
+        borders: &[Color],
+        folder_color: Color,
+        t: &PocketTokens,
+    ) -> VisualMark {
+        let has_fill = |c: Color| fills.iter().any(|f| color_close(*f, c));
+        let has_border = |c: Color| borders.iter().any(|b| color_close(*b, c));
+
+        if has_border(t.warn) && !has_fill(t.warn_soft) {
+            VisualMark::Limited
+        } else if has_fill(t.warn) || has_fill(t.warn_soft) {
+            VisualMark::Waiting
+        } else if has_fill(t.brand) || has_fill(t.brand_soft) {
+            VisualMark::Working
+        } else if has_fill(t.err) || has_fill(t.err_soft) {
+            VisualMark::Failed
+        } else if has_border(t.err.alpha(0.65)) {
+            VisualMark::FailedSeen
+        } else if has_fill(folder_color) {
+            VisualMark::Fresh
+        } else if borders
+            .iter()
+            .any(|b| color_close(*b, folder_color.alpha(0.70))
+                || color_close(*b, folder_color.alpha(0.65))
+                || color_close(*b, t.faint.alpha(0.75)))
+        {
+            VisualMark::Seen
+        } else {
+            panic!(
+                "unrecognized mark paints: fills={fills:?} borders={borders:?} folder={folder_color:?}"
+            );
+        }
+    }
+
+    fn descendant_text_color(
+        rt: &Runtime<DesktopState>,
+        ancestor_key: &str,
+        needle: &str,
+    ) -> Option<Color> {
+        let all = rt.elements();
+        let anc = find_idx(&all, ancestor_key);
+        all.iter()
+            .enumerate()
+            .find(|(i, e)| {
+                !e.exiting
+                    && e.text.as_deref() == Some(needle)
+                    && is_descendant_of(&all, *i, anc)
+            })
+            .and_then(|(_, e)| e.text_color)
+    }
+
+    fn build_state(
+        sessions: Vec<SessionListItem>,
+        seen: &[(u64, u64)],
+        sidebar_folded: bool,
+        show_tabs: bool,
+    ) -> DesktopState {
+        let mut st = DesktopState::default();
+        st.app.sessions = sessions;
+        st.app.seen_at = seen.iter().copied().collect();
+        st.app.seen_clock = SeenClock {
+            since: Some(NOW - 40_000),
+            offset_ms: Some(NOW as i64 - pp_state::priority::local_now_ms() as i64),
+            ..SeenClock::default()
+        };
+        st.app.active_session = None;
+        st.app.sidebar_folded = sidebar_folded;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.app.show_session_tabs = show_tabs;
+        st.quiet_expanded = true;
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        st
+    }
+
+    fn run_ui(st: DesktopState) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn base_session(id: u64, title: &str, updated_at: u64) -> SessionListItem {
+        SessionListItem {
+            id,
+            title: Some(title.into()),
+            cwd: "/work/pocket-app".into(),
+            updated_at,
+            ..SessionListItem::default()
+        }
+    }
+
+    /// Inspects Home row, Sidebar row (given section), and Session tab for session `id`.
+    #[inline(never)]
+    fn inspect_open_sidebar_marks(
+        sessions: Vec<SessionListItem>,
+        seen: &[(u64, u64)],
+        id: u64,
+        row_section: &str,
+    ) -> OpenSidebarMarks {
+        let st = build_state(sessions, seen, false, true);
+        let tokens = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
+        let mut rt = run_ui(st);
+        let all = rt.elements();
+
+        let home_row = find_idx(&all, &format!("home-jump-{id}"));
+        let home_mark_idx = direct_children(&all, home_row)[0];
+
+        let side_main = find_idx(&all, &format!("sess-main-{row_section}-{id}"));
+        let side_mark_idx = direct_children(&all, side_main)[0];
+
+        let tab = find_idx(&all, &format!("session-tab-{id}"));
+        let tab_mark_idx = direct_children(&all, tab)[2];
+
+        let home_failed_color = descendant_text_color(&rt, &format!("home-jump-{id}"), "Failed");
+        let home_limit_color = descendant_text_color(&rt, &format!("home-jump-{id}"), "At limit");
+
+        let home = subtree_paints(&mut rt, home_mark_idx);
+        let row = subtree_paints(&mut rt, side_mark_idx);
+        let tab = subtree_paints(&mut rt, tab_mark_idx);
+
+        OpenSidebarMarks {
+            home,
+            row,
+            tab,
+            home_failed_color,
+            home_limit_color,
+            tokens,
+        }
+    }
+
+    /// Inspects the folded rail tile mark for session `id`.
+    #[inline(never)]
+    fn inspect_folded_tile_mark(
+        sessions: Vec<SessionListItem>,
+        seen: &[(u64, u64)],
+        id: u64,
+    ) -> (MarkPaints, PocketTokens) {
+        let st = build_state(sessions, seen, true, false);
+        let t = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
+        let mut rt = run_ui(st);
+        let all = rt.elements();
+        let tile = find_idx(&all, &format!("rail-folded-sess-{id}"));
+        let kids = direct_children(&all, tile);
+        let dot_idx = *kids.last().expect("rail tile must have status dot child");
+        (subtree_paints(&mut rt, dot_idx), t)
+    }
+
+    /// X-150: a seen failed run must NOT show as an active solid failure in Home, rail tile,
+    /// sidebar row, or session tab; an unseen failed run still does.
+    #[test]
+    fn t65_x150_seen_failed_run_is_not_failed() {
+        let seen_failed = SessionListItem {
+            failed: Some(true),
+            ended_at: Some(NOW - 10_000),
+            ..base_session(701, "Seen failed", NOW - 10_000)
+        };
+        let unseen_failed = SessionListItem {
+            failed: Some(true),
+            ended_at: Some(NOW - 8_000),
+            ..base_session(702, "Unseen failed", NOW - 8_000)
+        };
+        let sessions = vec![seen_failed, unseen_failed];
+        let seen = [(701, NOW - 5_000)];
+        let folder = color_u32(folder_color_hex("/work/pocket-app"));
+
+        let open = inspect_open_sidebar_marks(sessions.clone(), &seen, 701, "quiet");
+        let (tile_p, _) = inspect_folded_tile_mark(sessions.clone(), &seen, 701);
+        let t = open.tokens;
+
+        for (place, paints) in [
+            ("Home", &open.home),
+            ("Sidebar row", &open.row),
+            ("Session tab", &open.tab),
+            ("Rail tile", &tile_p),
+        ] {
+            assert!(
+                !paints
+                    .fills
+                    .iter()
+                    .any(|c| color_close(*c, t.err) || color_close(*c, t.err_soft)),
+                "X-150 ({place}): seen failed run must not paint solid error fill: fills={:?}",
+                paints.fills
+            );
+            assert_eq!(
+                classify_mark(&paints.fills, &paints.borders, folder, &t),
+                VisualMark::FailedSeen,
+                "X-150 ({place}): seen failed run must draw hollow FailedSeen mark"
+            );
+        }
+        assert_ne!(
+            open.home_failed_color,
+            Some(t.err),
+            "X-150 (Home): seen failed run status note must not be red error text"
+        );
+
+        let unseen = inspect_open_sidebar_marks(sessions.clone(), &seen, 702, "needs");
+        let (u_tile, _) = inspect_folded_tile_mark(sessions, &seen, 702);
+        for (place, paints) in [
+            ("Home", &unseen.home),
+            ("Sidebar row", &unseen.row),
+            ("Session tab", &unseen.tab),
+            ("Rail tile", &u_tile),
+        ] {
+            assert_eq!(
+                classify_mark(&paints.fills, &paints.borders, folder, &t),
+                VisualMark::Failed,
+                "X-150 ({place}): unseen failed run must draw solid Failed mark"
+            );
+        }
+        assert_eq!(
+            unseen.home_failed_color,
+            Some(t.err),
+            "X-150 (Home): unseen failed run status note must be red error text"
+        );
+    }
+
+    /// X-150: a `limited` session waits to retry (warn), never shown as an error (red) or plain
+    /// working (brand) across Home, rail tile, sidebar row, and session tab.
+    #[test]
+    fn t65_x150_limited_is_not_an_error() {
+        let limited = SessionListItem {
+            limited: Some(NOW + 60_000),
+            ..base_session(703, "Rate limited", NOW - 1_000)
+        };
+        let sessions = vec![limited];
+        let seen = [(703, NOW - 1_000)];
+        let folder = color_u32(folder_color_hex("/work/pocket-app"));
+
+        let open = inspect_open_sidebar_marks(sessions.clone(), &seen, 703, "working");
+        let (tile_p, _) = inspect_folded_tile_mark(sessions, &seen, 703);
+        let t = open.tokens;
+
+        for (place, paints) in [
+            ("Home", &open.home),
+            ("Sidebar row", &open.row),
+            ("Session tab", &open.tab),
+            ("Rail tile", &tile_p),
+        ] {
+            assert!(
+                !paints
+                    .fills
+                    .iter()
+                    .chain(paints.borders.iter())
+                    .any(|c| color_close(*c, t.err) || color_close(*c, t.err_soft)),
+                "X-150 ({place}): limited session must never use error color: fills={:?} borders={:?}",
+                paints.fills,
+                paints.borders
+            );
+            assert_eq!(
+                classify_mark(&paints.fills, &paints.borders, folder, &t),
+                VisualMark::Limited,
+                "X-150 ({place}): limited session must draw Limited (warn) mark"
+            );
+        }
+        assert_eq!(
+            open.home_limit_color,
+            Some(t.warn),
+            "X-150 (Home): limited session must show At limit in warn color"
+        );
+    }
+
+    /// X-150: Sidebar row, folded rail tile, Home row, and session tab all show the same mark
+    /// for every session state.
+    #[test]
+    fn t65_x150_row_tile_home_and_tab_show_same_mark() {
+        let subagent_waiting: HashMap<String, u32> = [("waiting".into(), 1)].into_iter().collect();
+        let folder = color_u32(folder_color_hex("/work/pocket-app"));
+
+        let scenarios = [
+            MarkScenario {
+                label: "card waiting",
+                sessions: vec![SessionListItem {
+                    waiting: true,
+                    ..base_session(801, "Card waiting", NOW - 1_000)
+                }],
+                seen: vec![],
+                id: 801,
+                section: "needs",
+                want: VisualMark::Waiting,
+            },
+            MarkScenario {
+                label: "limited",
+                sessions: vec![SessionListItem {
+                    limited: Some(NOW + 60_000),
+                    ..base_session(802, "Limited", NOW - 2_000)
+                }],
+                seen: vec![(802, NOW - 1_000)],
+                id: 802,
+                section: "working",
+                want: VisualMark::Limited,
+            },
+            MarkScenario {
+                label: "subagent waiting",
+                sessions: vec![SessionListItem {
+                    subagents: Some(subagent_waiting),
+                    ..base_session(803, "Subagent waiting", NOW - 3_000)
+                }],
+                seen: vec![(803, NOW - 1_000)],
+                id: 803,
+                section: "working",
+                want: VisualMark::Working,
+            },
+            MarkScenario {
+                label: "lead with busy linked child",
+                sessions: vec![
+                    base_session(804, "Lead with busy child", NOW - 4_000),
+                    SessionListItem {
+                        busy: true,
+                        linked_from: Some(LinkRef { id: 804 }),
+                        ..base_session(805, "Busy linked child", NOW - 5_000)
+                    },
+                ],
+                seen: vec![(804, NOW - 1_000)],
+                id: 804,
+                section: "working",
+                want: VisualMark::Working,
+            },
+            MarkScenario {
+                label: "unseen failed",
+                sessions: vec![SessionListItem {
+                    failed: Some(true),
+                    ended_at: Some(NOW - 6_000),
+                    ..base_session(806, "Unseen failed", NOW - 6_000)
+                }],
+                seen: vec![],
+                id: 806,
+                section: "needs",
+                want: VisualMark::Failed,
+            },
+            MarkScenario {
+                label: "seen failed",
+                sessions: vec![SessionListItem {
+                    failed: Some(true),
+                    ended_at: Some(NOW - 7_000),
+                    ..base_session(807, "Seen failed", NOW - 7_000)
+                }],
+                seen: vec![(807, NOW - 1_000)],
+                id: 807,
+                section: "quiet",
+                want: VisualMark::FailedSeen,
+            },
+            MarkScenario {
+                label: "fresh unread",
+                sessions: vec![SessionListItem {
+                    ended_at: Some(NOW - 8_000),
+                    ..base_session(808, "Fresh unread", NOW - 8_000)
+                }],
+                seen: vec![],
+                id: 808,
+                section: "ready",
+                want: VisualMark::Fresh,
+            },
+            MarkScenario {
+                label: "seen idle",
+                sessions: vec![SessionListItem {
+                    ended_at: Some(NOW - 9_000),
+                    ..base_session(809, "Seen idle", NOW - 9_000)
+                }],
+                seen: vec![(809, NOW - 1_000)],
+                id: 809,
+                section: "quiet",
+                want: VisualMark::Seen,
+            },
+        ];
+
+        for sc in scenarios {
+            let open = inspect_open_sidebar_marks(sc.sessions.clone(), &sc.seen, sc.id, sc.section);
+            let (tile_p, _) = inspect_folded_tile_mark(sc.sessions, &sc.seen, sc.id);
+            let t = open.tokens;
+
+            let home_m = classify_mark(&open.home.fills, &open.home.borders, folder, &t);
+            let row_m = classify_mark(&open.row.fills, &open.row.borders, folder, &t);
+            let tile_m = classify_mark(&tile_p.fills, &tile_p.borders, folder, &t);
+            let tab_m = classify_mark(&open.tab.fills, &open.tab.borders, folder, &t);
+
+            assert_eq!(row_m, sc.want, "{} (session {}): row mark", sc.label, sc.id);
+            assert_eq!(
+                tile_m, sc.want,
+                "{} (session {}): rail tile mark",
+                sc.label, sc.id
+            );
+            assert_eq!(
+                home_m, sc.want,
+                "{} (session {}): Home mark",
+                sc.label, sc.id
+            );
+            assert_eq!(
+                tab_m, sc.want,
+                "{} (session {}): session tab mark",
+                sc.label, sc.id
+            );
+            assert_eq!(row_m, tile_m, "{} (session {}): row == tile", sc.label, sc.id);
+            assert_eq!(row_m, home_m, "{} (session {}): row == Home", sc.label, sc.id);
+            assert_eq!(row_m, tab_m, "{} (session {}): row == tab", sc.label, sc.id);
+        }
     }
 }
