@@ -7,6 +7,7 @@ use rune::{Color, Cursor, El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row,
 use rune_kit::{Kit, ScrollBar, TextInput};
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -252,7 +253,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
     let mut search_input = TextInput::new(edit_ref)
         .placeholder("Search agents, sessions, models…")
         .leading_icon(k.glyph.search)
-        .width(Some(248.0))
+        .width(None)
         .height(28.0)
         .on_edit(move |st: &mut DesktopState| {
             st.surface_text_edits
@@ -275,48 +276,49 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
             });
     }
 
-    let header = row()
-        .key("subagents-board-header")
-        .w_full()
-        .h(56.0)
-        .px(20.0)
+    let title_block = row()
+        .grow(1.0)
+        .flex_basis(170.0)
+        .min_w(0.0)
+        .max_w_full()
         .gap(10.0)
         .items_center()
-        .fill(t.pane)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(
-            row()
-                .gap(10.0)
-                .items_center()
+            el().size(30.0, 30.0)
+                .center()
+                .radius(8.0)
+                .fill(t.card)
+                .border(1.0, t.hair)
+                .child(icons::svg(&icons::LAYERS, 15.0, t.brand)),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .fluid()
+                .gap(1.0)
                 .child(
-                    el().size(30.0, 30.0)
-                        .center()
-                        .radius(8.0)
-                        .fill(t.card)
-                        .border(1.0, t.hair)
-                        .child(icons::svg(&icons::LAYERS, 15.0, t.brand)),
+                    text("Subagents Board")
+                        .font(TextStyle::new(14.5, 640.0).lh(18.0))
+                        .color(t.text)
+                        .truncate()
+                        .fluid(),
                 )
                 .child(
-                    col()
-                        .gap(1.0)
-                        .child(
-                            text("Subagents Board")
-                                .font(TextStyle::new(14.5, 640.0).lh(18.0))
-                                .color(t.text),
-                        )
-                        .child(
-                            text(format!(
-                                "{} agents across {} sessions",
-                                all_agents.len(),
-                                unique_parents.len()
-                            ))
-                            .font(k.ty.small)
-                            .color(t.muted),
-                        ),
+                    text(format!(
+                        "{} agents across {} sessions",
+                        all_agents.len(),
+                        unique_parents.len()
+                    ))
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .truncate()
+                    .fluid(),
                 ),
-        )
-        .child(el().grow(1.0))
-        .child(search_input.build(k).key("subagents-board-search-input"))
+        );
+
+    let header_actions = row()
+        .gap(6.0)
+        .items_center()
         .child(icon_action_chip(
             "subagents-board-refresh".to_string(),
             Some(&icons::RELOAD),
@@ -350,6 +352,39 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
             )
             .help("Close Subagents Board (Esc)"),
         );
+
+    let header_controls = row()
+        .grow(1.0)
+        .flex_basis(350.0)
+        .min_w(0.0)
+        .max_w_full()
+        .flex_wrap()
+        .gaps(6.0, 8.0)
+        .items_center()
+        .justify_end()
+        .child(
+            el().grow(1.0)
+                .flex_basis(180.0)
+                .min_w(140.0)
+                .max_w(320.0)
+                .child(search_input.build(k).key("subagents-board-search-input")),
+        )
+        .child(header_actions);
+
+    let header = row()
+        .key("subagents-board-header")
+        .w_full()
+        .min_w(0.0)
+        .min_h(56.0)
+        .px(16.0)
+        .py(10.0)
+        .gaps(8.0, 10.0)
+        .items_center()
+        .flex_wrap()
+        .fill(t.pane)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
+        .child(title_block)
+        .child(header_controls);
 
     // Filter bar: proportional status bar + filter pills
     let total_f = all_agents.len().max(1) as f32;
@@ -385,7 +420,12 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
     filter_defs.push(("stopped", "Stopped", c_stopped, t.muted));
     filter_defs.push(("done", "Done", c_done, t.ok));
 
-    let mut pills = row().gap(6.0).items_center();
+    let mut pills = row()
+        .w_full()
+        .min_w(0.0)
+        .flex_wrap()
+        .gaps(6.0, 6.0)
+        .items_center();
     for (val, label, count, accent) in filter_defs {
         let active = filter == val || (val.is_empty() && filter == "all");
         let val_owned = val.to_string();
@@ -424,7 +464,8 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
     let filter_bar = col()
         .key("subagents-filter-bar")
         .w_full()
-        .px(20.0)
+        .min_w(0.0)
+        .px(16.0)
         .py(12.0)
         .gap(9.0)
         .fill(t.well)
@@ -474,21 +515,20 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
             .then_with(|| a.parent_title.cmp(&b.parent_title))
     });
 
-    // Left scrollable matrix column
+    // Left matrix column (stacks above detail panel at narrow widths)
     let mut matrix_col = col()
         .key("subagents-matrix-scroll")
-        .grow(1.0)
-        .h_full()
+        .grow(2.0)
+        .flex_basis(420.0)
         .min_w(0.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .padding(20.0)
+        .padding(16.0)
         .gap(14.0);
 
     if groups.is_empty() {
         matrix_col = matrix_col.child(
             col()
                 .w_full()
+                .min_w(0.0)
                 .padding(28.0)
                 .gap(8.0)
                 .items_center()
@@ -503,12 +543,14 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                         "No subagents match the current filter"
                     })
                     .font(k.ty.ui_medium)
-                    .color(t.muted),
+                    .color(t.muted)
+                    .flow(),
                 )
                 .child(
                     text("Spawned subagents appear here live as parent sessions delegate tasks.")
                         .font(k.ty.small)
-                        .color(t.faint),
+                        .color(t.faint)
+                        .flow(),
                 ),
         );
     } else {
@@ -539,16 +581,17 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                 );
 
             // Group header row
-            let mut gh = row()
-                .w_full()
+            let mut gh_left = row()
+                .grow(1.0)
+                .flex_basis(180.0)
                 .min_w(0.0)
-                .gap(8.0)
+                .max_w_full()
+                .gap(6.0)
                 .items_center()
                 .child(
                     row()
                         .key(format!("sub-group-title-{pid}"))
-                        .shrink()
-                        .min_w(0.0)
+                        .fluid()
                         .px(5.0)
                         .py(2.0)
                         .gap(5.0)
@@ -564,24 +607,30 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                                 .font(k.ty.ui_medium)
                                 .color(t.text)
                                 .truncate()
-                                .shrink()
-                                .min_w(0.0),
+                                .fluid(),
                         )
                         .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, t.muted)),
                 );
 
             if !group.parent_folder.is_empty() {
-                gh = gh.child(
+                gh_left = gh_left.child(
                     text(&group.parent_folder)
                         .font(k.ty.small)
                         .color(t.faint)
-                        .truncate(),
+                        .truncate()
+                        .fluid()
+                        .max_w(140.0),
                 );
             }
 
-            gh = gh.child(el().grow(1.0));
+            let mut gh_right = row()
+                .fluid()
+                .max_w_full()
+                .flex_wrap()
+                .gaps(4.0, 6.0)
+                .items_center();
             if group.waiting > 0 {
-                gh = gh.child(small_pill(
+                gh_right = gh_right.child(small_pill(
                     format!("{} waiting", group.waiting),
                     t.warn,
                     t.warn_soft,
@@ -590,7 +639,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                 ));
             }
             if group.failed > 0 {
-                gh = gh.child(small_pill(
+                gh_right = gh_right.child(small_pill(
                     format!("{} failed", group.failed),
                     t.err,
                     t.err_soft,
@@ -599,7 +648,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                 ));
             }
             if group.working > 0 {
-                gh = gh.child(small_pill(
+                gh_right = gh_right.child(small_pill(
                     format!("{} working", group.working),
                     t.brand,
                     t.brand_soft,
@@ -607,11 +656,20 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                     &t,
                 ));
             }
-            gh = gh.child(
+            gh_right = gh_right.child(
                 text(format!("{} total", group.agents.len()))
                     .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
                     .color(t.muted),
             );
+
+            let gh = row()
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .gaps(6.0, 8.0)
+                .items_center()
+                .child(gh_left)
+                .child(gh_right);
             card = card.child(gh);
 
             // Interactive colored cell matrix capped at newest 32 cells (+ "+N older" pill)
@@ -622,39 +680,42 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
             };
             let hidden_cells = group.agents.len().saturating_sub(visible_cells_count);
 
-            let mut grid = col().w_full().gap(5.0);
+            let mut grid = col().w_full().min_w(0.0).gap(5.0);
             let visible_cells = &group.agents[..visible_cells_count];
-            for chunk in visible_cells.chunks(16) {
-                let mut cell_row = row().gap(5.0).items_center();
-                for ag in chunk {
-                    let cid = ag.conv_id;
-                    let selected = s.subagents_board_selected == Some(cid);
-                    let (fg, bg) = ag.state.colors(&t);
-                    cell_row = cell_row.child(
-                        el().key(format!("sub-cell-{cid}"))
-                            .size(26.0, 26.0)
-                            .center()
-                            .radius(t.r_row)
-                            .fill(bg)
-                            .border(
-                                if selected { 2.0 } else { 1.0 },
-                                if selected {
-                                    t.focus_ring
-                                } else {
-                                    fg.alpha(0.42)
-                                },
-                            )
-                            .hover_fill(fg.alpha(0.24))
-                            .cursor(Cursor::Pointer)
-                            .help(format!("{} · {}", ag.name, ag.state.label()))
-                            .on_press(move |s: &mut DesktopState| {
-                                s.subagents_board_selected = Some(cid);
-                            })
-                            .child(work_state_icon(ag.state, 12.5, &t)),
-                    );
-                }
-                grid = grid.child(cell_row);
+            let mut cell_row = row()
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .gaps(5.0, 5.0)
+                .items_center();
+            for ag in visible_cells {
+                let cid = ag.conv_id;
+                let selected = s.subagents_board_selected == Some(cid);
+                let (fg, bg) = ag.state.colors(&t);
+                cell_row = cell_row.child(
+                    el().key(format!("sub-cell-{cid}"))
+                        .size(26.0, 26.0)
+                        .center()
+                        .radius(t.r_row)
+                        .fill(bg)
+                        .border(
+                            if selected { 2.0 } else { 1.0 },
+                            if selected {
+                                t.focus_ring
+                            } else {
+                                fg.alpha(0.42)
+                            },
+                        )
+                        .hover_fill(fg.alpha(0.24))
+                        .cursor(Cursor::Pointer)
+                        .help(format!("{} · {}", ag.name, ag.state.label()))
+                        .on_press(move |s: &mut DesktopState| {
+                            s.subagents_board_selected = Some(cid);
+                        })
+                        .child(work_state_icon(ag.state, 12.5, &t)),
+                );
             }
+            grid = grid.child(cell_row);
 
             if hidden_cells > 0 || (cells_expanded && group.agents.len() > SUBAGENTS_CELL_LIMIT) {
                 let toggle_key = cells_key.clone();
@@ -723,9 +784,11 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                         .map(strip_markdown_preview)
                         .unwrap_or_default();
 
-                    let mut tile_top = row()
-                        .w_full()
+                    let mut tile_identity = row()
+                        .grow(1.0)
+                        .flex_basis(140.0)
                         .min_w(0.0)
+                        .max_w_full()
                         .gap(7.0)
                         .items_center()
                         .child(
@@ -738,29 +801,35 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                                 .font(TextStyle::new(12.5, 600.0).lh(16.0))
                                 .color(t.text)
                                 .truncate()
-                                .shrink()
-                                .min_w(0.0),
+                                .fluid(),
                         );
 
                     if let Some((mname, _, other)) = ag.model_label() {
-                        tile_top = tile_top.child(model_badge(mname, other, &t));
+                        tile_identity = tile_identity.child(model_badge(mname, other, &t));
                     }
 
-                    tile_top = tile_top.child(el().grow(1.0)).child(icon_action_chip(
-                        format!("sub-tile-open-{cid}"),
-                        None,
-                        "Open",
-                        Some(&icons::ARROW_UP_RIGHT),
-                        t.link,
-                        t.card,
-                        t.hair,
-                        t.card_raised,
-                        &t,
-                        k,
-                        move |s: &mut DesktopState| {
-                            s.open_subagent(cid);
-                        },
-                    ));
+                    let tile_top = row()
+                        .w_full()
+                        .min_w(0.0)
+                        .flex_wrap()
+                        .gaps(6.0, 7.0)
+                        .items_center()
+                        .child(tile_identity)
+                        .child(icon_action_chip(
+                            format!("sub-tile-open-{cid}"),
+                            None,
+                            "Open",
+                            Some(&icons::ARROW_UP_RIGHT),
+                            t.link,
+                            t.card,
+                            t.hair,
+                            t.card_raised,
+                            &t,
+                            k,
+                            move |s: &mut DesktopState| {
+                                s.open_subagent(cid);
+                            },
+                        ));
 
                     let mut tile = col()
                         .key(format!("sub-tile-{cid}"))
@@ -788,7 +857,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
 
                     if !snippet.is_empty() {
                         tile = tile.child(
-                            col().w_full().min_w(0.0).pl(25.0).child(
+                            row().w_full().min_w(0.0).pl(25.0).child(
                                 text(snippet)
                                     .font(k.ty.small)
                                     .color(if ag.state == WorkState::Failed {
@@ -799,8 +868,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                                         t.muted
                                     })
                                     .truncate()
-                                    .shrink()
-                                    .min_w(0.0),
+                                    .fluid(),
                             ),
                         );
                     }
@@ -844,14 +912,13 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
         }
     }
 
-    // Right scrollable panel: Needs Attention queue + Selected Agent Detail
+    // Right panel: Needs Attention queue + Selected Agent Detail (stacks below matrix at narrow widths)
     let mut right_col = col()
         .key("subagents-detail-scroll")
-        .w(340.0)
-        .h_full()
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .padding(20.0)
+        .grow(1.0)
+        .flex_basis(300.0)
+        .min_w(0.0)
+        .padding(16.0)
         .gap(14.0)
         .fill(t.well)
         .border_sides([0.0, 0.0, 0.0, 1.0], t.hair);
@@ -909,7 +976,9 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
 
     if attention_agents.is_empty() {
         att_section = att_section.child(
-            el().w_full()
+            col()
+                .w_full()
+                .min_w(0.0)
                 .px(12.0)
                 .py(11.0)
                 .radius(t.r_card)
@@ -918,7 +987,8 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                 .child(
                     text("All subagents are clear.")
                         .font(k.ty.small)
-                        .color(t.faint),
+                        .color(t.faint)
+                        .flow(),
                 ),
         );
     } else {
@@ -933,7 +1003,12 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                 .map(strip_markdown_preview)
                 .unwrap_or_default();
 
-            let mut btns = row().gap(5.0).items_center();
+            let mut btns = row()
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .gaps(5.0, 5.0)
+                .items_center();
             if let Some(aid) = &ag.approval_id {
                 let aid_a = aid.clone();
                 let aid_d = aid.clone();
@@ -1039,12 +1114,13 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                         )),
                 )
                 .child(
-                    text(&ag.parent_title)
-                        .font(k.ty.small)
-                        .color(t.muted)
-                        .truncate()
-                        .shrink()
-                        .min_w(0.0),
+                    row().w_full().min_w(0.0).child(
+                        text(&ag.parent_title)
+                            .font(k.ty.small)
+                            .color(t.muted)
+                            .truncate()
+                            .fluid(),
+                    ),
                 );
 
             if !detail_txt.is_empty() {
@@ -1052,7 +1128,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                     col()
                         .w_full()
                         .min_w(0.0)
-                        .child(text(detail_txt).font(k.ty.small).color(fg).wrap()),
+                        .child(text(detail_txt).font(k.ty.small).color(fg).flow()),
                 );
             }
 
@@ -1184,7 +1260,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                             .radius(t.r_row)
                             .fill(t.well)
                             .border(1.0, t.hair)
-                            .child(text(clean_asked).font(k.ty.small).color(t.body).wrap()),
+                            .child(text(clean_asked).font(k.ty.small).color(t.body).flow()),
                     ),
             );
         }
@@ -1204,33 +1280,44 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                             .radius(t.r_row)
                             .fill(t.err_soft)
                             .border(1.0, t.err.alpha(0.35))
-                            .child(text(err).font(k.ty.small).color(t.err).wrap()),
+                            .child(text(err).font(k.ty.small).color(t.err).flow()),
                     ),
             );
         }
 
-        let mut d_actions = row().w_full().gap(6.0).items_center().child(
-            row()
-                .key(format!("sub-detail-open-{cid}"))
-                .grow(1.0)
-                .h(28.0)
-                .gap(5.0)
-                .center()
-                .radius(t.r_row)
-                .fill(t.brand_soft)
-                .border(1.0, t.brand.alpha(0.45))
-                .hover_fill(t.brand.alpha(0.24))
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut DesktopState| {
-                    s.open_subagent(cid);
-                })
-                .child(
-                    text("Open transcript")
-                        .font(k.ty.small_medium)
-                        .color(t.brand),
-                )
-                .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.5, t.brand)),
-        );
+        let mut d_actions = row()
+            .w_full()
+            .min_w(0.0)
+            .flex_wrap()
+            .gaps(6.0, 6.0)
+            .items_center()
+            .child(
+                row()
+                    .key(format!("sub-detail-open-{cid}"))
+                    .grow(1.0)
+                    .flex_basis(130.0)
+                    .min_w(0.0)
+                    .h(28.0)
+                    .px(10.0)
+                    .gap(5.0)
+                    .center()
+                    .radius(t.r_row)
+                    .fill(t.brand_soft)
+                    .border(1.0, t.brand.alpha(0.45))
+                    .hover_fill(t.brand.alpha(0.24))
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut DesktopState| {
+                        s.open_subagent(cid);
+                    })
+                    .child(
+                        text("Open transcript")
+                            .font(k.ty.small_medium)
+                            .color(t.brand)
+                            .truncate()
+                            .fluid(),
+                    )
+                    .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.5, t.brand)),
+            );
 
         if matches!(
             ag.state,
@@ -1272,7 +1359,9 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
         detail_section = detail_section.child(dcard);
     } else {
         detail_section = detail_section.child(
-            el().w_full()
+            col()
+                .w_full()
+                .min_w(0.0)
                 .padding(14.0)
                 .radius(t.r_card)
                 .fill(t.card)
@@ -1280,28 +1369,299 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                 .child(
                     text("Click any cell in the matrix to inspect an agent.")
                         .font(k.ty.small)
-                        .color(t.faint),
+                        .color(t.faint)
+                        .flow(),
                 ),
         );
     }
 
     right_col = right_col.child(detail_section);
 
-    let body = row()
+    let body_content = row()
         .key("subagents-board-body")
+        .w_full()
+        .min_w(0.0)
+        .min_h_frac(1.0)
+        .flex_wrap()
+        .items_stretch()
+        .child(matrix_col)
+        .child(right_col);
+
+    let body = col()
+        .key("subagents-board-scroll")
         .grow(1.0)
         .w_full()
+        .min_w(0.0)
         .min_h(0.0)
-        .child(matrix_col.scroll_bar(k))
-        .child(right_col.scroll_bar(k));
+        .scroll(ScrollSpec::default())
+        .child(body_content)
+        .scroll_bar(k);
 
     col()
         .key("workspace-board-subagents")
         .grow(1.0)
         .w_full()
+        .min_w(0.0)
         .min_h(0.0)
         .child(header)
         .child(filter_bar)
         .child(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{
+        ApprovalRequest, SubagentApprovalBrief, SubagentBoardEntry, SubagentRunsOn,
+    };
+    use rune::{Env, Runtime};
+
+    use crate::app_state::{DesktopState, WorkspaceBoard};
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+
+    fn run_board(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn subagents_board_state() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.open_workspace_board(WorkspaceBoard::Subagents);
+
+        let token = format!("tok_{}", "a1b2c3d4e5".repeat(12));
+        let long_prompt = format!(
+            "Audit the desktop app repository for wrapping bugs, layout overflow, and subagent API \
+             errors across narrow and wide viewports, checking every header control, card action, \
+             and detail panel with unbroken token {token} and verifying clean wrapping."
+        );
+
+        st.app.subagents_board = vec![
+            SubagentBoardEntry {
+                id: 101,
+                conversation_id: 9001,
+                name: "desktop-app-review".into(),
+                runs_on: Some(SubagentRunsOn {
+                    name: "faux-1".into(),
+                    thinking: Some("medium".into()),
+                    other: false,
+                }),
+                asked: Some(long_prompt.clone()),
+                asked_at: Some(1_797_536_400_000),
+                answered_at: Some(1_797_536_470_000),
+                ..Default::default()
+            },
+            SubagentBoardEntry {
+                id: 101,
+                conversation_id: 9002,
+                name: "approval-runner-with-long-agent-name".into(),
+                busy: true,
+                waiting: Some(true),
+                runs_on: Some(SubagentRunsOn {
+                    name: "claude-sonnet-4-6".into(),
+                    thinking: Some("high".into()),
+                    other: true,
+                }),
+                asked: Some(long_prompt.clone()),
+                asked_at: Some(1_797_536_460_000),
+                approval: Some(SubagentApprovalBrief {
+                    tool: "bash".into(),
+                    subject: format!("cargo test --workspace -- {token}"),
+                }),
+                ..Default::default()
+            },
+            SubagentBoardEntry {
+                id: 101,
+                conversation_id: 9003,
+                name: "failed-worker".into(),
+                failed: Some(true),
+                runs_on: Some(SubagentRunsOn {
+                    name: "faux-1".into(),
+                    thinking: None,
+                    other: false,
+                }),
+                asked: Some("Run integration verification".into()),
+                error: Some(format!("Command exited 101 while checking {token}")),
+                asked_at: Some(1_797_536_420_000),
+                answered_at: Some(1_797_536_450_000),
+                ..Default::default()
+            },
+        ];
+
+        // Add enough agents to verify the cell matrix wraps instead of overflowing 16-wide rows.
+        for i in 0..15u64 {
+            st.app.subagents_board.push(SubagentBoardEntry {
+                id: 101,
+                conversation_id: 9100 + i,
+                name: format!("batch-agent-{i}"),
+                asked: Some("Quick background check".into()),
+                answered_at: Some(1_797_536_300_000 + i * 1_000),
+                ..Default::default()
+            });
+        }
+
+        if let Some(room) = st.app.rooms.get_mut(&101) {
+            room.approvals.push(ApprovalRequest {
+                id: "appr-sub-9002".into(),
+                conversation_id: Some(9002),
+                tool: "bash".into(),
+                subject: format!("cargo test --workspace -- {token}"),
+                ..ApprovalRequest::default()
+            });
+        }
+        st.subagents_board_selected = Some(9001);
+        st
+    }
+
+    fn assert_rect_inside(inner: [f32; 4], outer: [f32; 4], label: &str) {
+        const TOL: f32 = 1.0;
+        assert!(
+            inner[2] > 0.0 && inner[3] > 0.0,
+            "{label}: zero-sized rect {inner:?}"
+        );
+        assert!(
+            inner[0] >= outer[0] - TOL
+                && inner[0] + inner[2] <= outer[0] + outer[2] + TOL
+                && inner[1] >= outer[1] - TOL
+                && inner[1] + inner[3] <= outer[1] + outer[3] + TOL,
+            "{label}: inner {inner:?} escapes outer {outer:?}"
+        );
+    }
+
+    #[test]
+    fn b108d_l006_subagents_board_layout_at_900_and_1280() {
+        for (vp, label) in [
+            ((900.0, 700.0), "L-006 subagents board 900x700"),
+            ((1280.0, 800.0), "L-006 subagents board 1280x800"),
+        ] {
+            let rt = run_board(subagents_board_state(), vp);
+            let win = [0.0, 0.0, vp.0, vp.1];
+            let header = rect_of(&rt, "subagents-board-header");
+            let refresh = rect_of(&rt, "subagents-board-refresh");
+            let close = rect_of(&rt, "subagents-board-close");
+            let search = rect_of(&rt, "subagents-board-search-input");
+
+            assert_rect_inside(refresh, win, &format!("{label}: Refresh inside window"));
+            assert_rect_inside(close, win, &format!("{label}: Close inside window"));
+            assert_rect_inside(refresh, header, &format!("{label}: Refresh inside header"));
+            assert_rect_inside(close, header, &format!("{label}: Close inside header"));
+            assert_rect_inside(search, header, &format!("{label}: Search inside header"));
+            assert!(
+                search[2] >= 120.0,
+                "{label}: search input too narrow: {search:?}"
+            );
+
+            // Every visible Open button on a tile stays inside its tile and the window.
+            let tile_opens: Vec<String> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| !e.exiting)
+                .filter_map(|e| e.key)
+                .filter(|k| k.starts_with("sub-tile-open-"))
+                .collect();
+            assert!(!tile_opens.is_empty(), "{label}: expected tile Open buttons");
+            for open_key in tile_opens {
+                let suffix = open_key.trim_start_matches("sub-tile-open-");
+                let tile_key = format!("sub-tile-{suffix}");
+                let open_rect = rect_of(&rt, &open_key);
+                let tile_rect = rect_of(&rt, &tile_key);
+                assert_rect_inside(
+                    open_rect,
+                    tile_rect,
+                    &format!("{label}: {open_key} inside {tile_key}"),
+                );
+                assert!(
+                    open_rect[0] >= 0.0 && open_rect[0] + open_rect[2] <= vp.0 + 1.0,
+                    "{label}: {open_key} {open_rect:?} horizontally outside window {vp:?}"
+                );
+            }
+
+            // Every Needs Attention Open button stays inside its card horizontally and vertically.
+            let att_opens: Vec<String> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| !e.exiting)
+                .filter_map(|e| e.key)
+                .filter(|k| k.starts_with("sub-att-open-"))
+                .collect();
+            assert!(!att_opens.is_empty(), "{label}: expected attention Open buttons");
+            for open_key in att_opens {
+                let suffix = open_key.trim_start_matches("sub-att-open-");
+                let card_key = format!("sub-att-card-{suffix}");
+                let open_rect = rect_of(&rt, &open_key);
+                let card_rect = rect_of(&rt, &card_key);
+                assert_rect_inside(
+                    open_rect,
+                    card_rect,
+                    &format!("{label}: {open_key} inside {card_key}"),
+                );
+            }
+
+            // Selected agent "Open transcript" stays inside its detail card.
+            let detail_open = rect_of(&rt, "sub-detail-open-9001");
+            let detail_card = rect_of(&rt, "sub-detail-card-9001");
+            assert_rect_inside(
+                detail_open,
+                detail_card,
+                &format!("{label}: Open transcript inside detail card"),
+            );
+
+            // Responsive layout checks: wide = 2 columns side by side & 1-row header;
+            // 900x700 = search wraps below title, matrix gets full width & detail stacks below.
+            let matrix = rect_of(&rt, "subagents-matrix-scroll");
+            let detail = rect_of(&rt, "subagents-detail-scroll");
+            if vp.0 <= 900.0 {
+                assert!(
+                    matrix[2] >= 380.0,
+                    "{label}: matrix column crushed too narrow: {matrix:?}"
+                );
+                assert!(
+                    detail[1] >= matrix[1] + 50.0,
+                    "{label}: expected detail column {detail:?} to stack below matrix {matrix:?}"
+                );
+                assert!(
+                    search[1] > header[1] + 24.0,
+                    "{label}: expected search {search:?} to wrap onto second header row (header={header:?})"
+                );
+            } else {
+                assert!(
+                    (detail[1] - matrix[1]).abs() <= 1.0 && detail[0] > matrix[0] + 200.0,
+                    "{label}: expected 2-column board at wide viewport (matrix={matrix:?}, detail={detail:?})"
+                );
+                assert!(
+                    (refresh[1] - search[1]).abs() <= 8.0 && (close[1] - search[1]).abs() <= 8.0,
+                    "{label}: expected 1-row header at wide viewport (search={search:?}, refresh={refresh:?}, close={close:?})"
+                );
+            }
+
+            assert_no_horizontal_overflow(&rt, "workspace-board-subagents", label);
+        }
+    }
+
+    #[test]
+    fn b108d_l006_subagents_board_handles_narrow_pane_with_long_unbroken_text() {
+        let mut st = subagents_board_state();
+        let token = format!("tok_{}", "z9y8x7w6v5".repeat(12));
+        if let Some(sess) = st.app.sessions.iter_mut().find(|s| s.id == 101) {
+            sess.title = Some(format!("Session_{token}"));
+            sess.cwd = format!("/workspace/folder_{token}");
+        }
+        if let Some(first) = st.app.subagents_board.first_mut() {
+            first.name = format!("agent_{token}");
+            if let Some(ro) = first.runs_on.as_mut() {
+                ro.name = format!("model_{token}");
+            }
+        }
+        // Very narrow viewport: main pane is constrained near its minimum width.
+        let rt = run_board(st, (720.0, 700.0));
+        let header = rect_of(&rt, "subagents-board-header");
+        let refresh = rect_of(&rt, "subagents-board-refresh");
+        let close = rect_of(&rt, "subagents-board-close");
+        assert_rect_inside(refresh, header, "narrow: Refresh inside header");
+        assert_rect_inside(close, header, "narrow: Close inside header");
+        assert_no_horizontal_overflow(&rt, "workspace-board-subagents", "L-006 narrow stress");
+    }
 }
 
