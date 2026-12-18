@@ -10,14 +10,42 @@ use super::{DesktopState, Overlay, format_agy_diff_value, merge_agy_steps_respon
 impl DesktopState {
     /// Applies a single [`BackendEvent`] from the background worker onto [`DesktopState`].
     pub fn apply_backend_event(&mut self, ev: BackendEvent) {
+        let _ = self.apply_backend_event_changed(ev);
+    }
+
+    /// Applies a single [`BackendEvent`] and returns whether any value read by a view changed
+    /// (X-277). Only `BackgroundOutputPolled`, `ServerEvent::Presence`, and `ServerEvent::Notify`
+    /// filter no-op updates; every other event keeps returning `true`.
+    pub(super) fn apply_backend_event_changed(&mut self, ev: BackendEvent) -> bool {
         match ev {
-            BackendEvent::Server(sev) => {
+            BackendEvent::Server(ServerEvent::Presence(pres_ev)) => {
+                let cid = pres_ev.conversation_id;
+                let visible_change = self.app.active_session == Some(cid)
+                    && !self
+                        .app
+                        .rooms
+                        .get(&cid)
+                        .is_some_and(|room| presence_same(&room.presence, &pres_ev.people));
+                apply_server_event(&mut self.app, ServerEvent::Presence(pres_ev));
+                return visible_change;
+            }
+            BackendEvent::Server(ServerEvent::Notify(notify)) => {
                 // L-018, P-047: one rule for the OS notification and the notice in the app.
-                if let ServerEvent::Notify(notify) = &sev
-                    && !self.on_embedder_notify(notify)
-                {
-                    return;
+                if !self.on_embedder_notify(&notify) {
+                    return false;
                 }
+                let before = (
+                    self.app.front_notice(self.notice_hovered_id).map(|n| n.id),
+                    self.app.notices.len(),
+                );
+                apply_server_event(&mut self.app, ServerEvent::Notify(notify));
+                let after = (
+                    self.app.front_notice(self.notice_hovered_id).map(|n| n.id),
+                    self.app.notices.len(),
+                );
+                return before != after;
+            }
+            BackendEvent::Server(sev) => {
                 let is_hello = matches!(sev, ServerEvent::Hello(_));
                 let is_users = matches!(sev, ServerEvent::Users(_));
                 let history_loaded = match &sev {
@@ -960,7 +988,7 @@ impl DesktopState {
                 requested_from,
                 output,
             } => {
-                self.apply_background_output_polled(
+                return self.apply_background_output_polled(
                     conv_id,
                     task_id,
                     attempt_id,
@@ -1510,7 +1538,23 @@ impl DesktopState {
                 self.on_local_start_failed(reason);
             }
         }
+        true
     }
+}
+
+fn presence_same(
+    a: &[pp_protocol::types::PresencePerson],
+    b: &[pp_protocol::types::PresencePerson],
+) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.id == y.id
+                && x.name == y.name
+                && x.role == y.role
+                && x.tabs == y.tabs
+                && x.typing == y.typing
+                && x.away == y.away
+        })
 }
 
 fn is_svg_artifact_payload(app: &pp_state::AppState, key: &str, content: &str) -> bool {

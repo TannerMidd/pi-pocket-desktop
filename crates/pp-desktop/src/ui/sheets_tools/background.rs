@@ -239,6 +239,7 @@ impl DesktopState {
     }
 
     /// Applies a polled output slice (`BackendEvent::BackgroundOutputPolled`, P-197).
+    /// Returns whether any value read by a view changed (X-277).
     pub(crate) fn apply_background_output_polled(
         &mut self,
         conv_id: ConversationId,
@@ -246,7 +247,7 @@ impl DesktopState {
         attempt_id: String,
         requested_from: Option<u64>,
         output: BackgroundOutputResponse,
-    ) {
+    ) -> bool {
         let selected_matches = self
             .app
             .rooms
@@ -262,37 +263,56 @@ impl DesktopState {
                 .conv_id
                 .is_none_or(|cid| cid == conv_id);
         if !selected_matches || !ui_matches {
-            return;
+            return false;
         }
 
+        let mut changed = false;
         let append = self.background_ui.tail_from.is_some() && requested_from.is_some();
         let room = self.app.rooms.entry(conv_id).or_default();
-        room.selected_bg_task = Some(task_id);
-        let next_text = if append {
-            let prev = room.selected_bg_output.as_deref().unwrap_or("");
-            let mut combined = String::with_capacity(prev.len() + output.text.len());
-            combined.push_str(prev);
-            combined.push_str(&output.text);
-            trim_tail_chars(&combined, BACKGROUND_OUTPUT_CHARS)
-        } else {
-            trim_tail_chars(&output.text, BACKGROUND_OUTPUT_CHARS)
-        };
-        room.selected_bg_output = Some(next_text);
+        if room.selected_bg_task != Some(task_id) {
+            room.selected_bg_task = Some(task_id);
+            changed = true;
+        }
+        if !append || !output.text.is_empty() || room.selected_bg_output.is_none() {
+            let next_text = if append {
+                let prev = room.selected_bg_output.as_deref().unwrap_or("");
+                let mut combined = String::with_capacity(prev.len() + output.text.len());
+                combined.push_str(prev);
+                combined.push_str(&output.text);
+                trim_tail_chars(&combined, BACKGROUND_OUTPUT_CHARS)
+            } else {
+                trim_tail_chars(&output.text, BACKGROUND_OUTPUT_CHARS)
+            };
+            if room.selected_bg_output.as_deref() != Some(next_text.as_str()) {
+                room.selected_bg_output = Some(next_text);
+                changed = true;
+            }
+        }
 
         self.background_ui.conv_id = Some(conv_id);
         self.background_ui.tail_task_id = Some(task_id);
         self.background_ui.tail_attempt_id = Some(attempt_id);
         self.background_ui.tail_from = Some(output.to);
-        self.background_ui.tail_skipped = if append {
+        let next_skipped = if append {
             self.background_ui
                 .tail_skipped
                 .saturating_add(output.skipped)
         } else {
             output.skipped
         };
-        self.background_ui.tail_loading = false;
+        if self.background_ui.tail_skipped != next_skipped {
+            self.background_ui.tail_skipped = next_skipped;
+            changed = true;
+        }
+        if self.background_ui.tail_loading {
+            self.background_ui.tail_loading = false;
+            changed = true;
+        }
         self.background_ui.tail_inflight = false;
-        self.background_ui.tail_error = None;
+        if self.background_ui.tail_error.is_some() {
+            self.background_ui.tail_error = None;
+            changed = true;
+        }
 
         if let Some(item) = output.item {
             self.background_ui.tail_ended = !is_live_task(&item);
@@ -301,14 +321,26 @@ impl DesktopState {
                 .iter_mut()
                 .find(|t| t.task_id == task_id || (!item.id.is_empty() && t.id == item.id))
             {
-                existing.status = item.status;
-                existing.outcome = item.outcome;
-                existing.code = item.code;
-                existing.ended_at = item.ended_at;
-                if item.started_at != 0 {
-                    existing.started_at = item.started_at;
+                let next_started = if item.started_at != 0 {
+                    item.started_at
+                } else {
+                    existing.started_at
+                };
+                if existing.status != item.status
+                    || existing.outcome != item.outcome
+                    || existing.code != item.code
+                    || existing.ended_at != item.ended_at
+                    || existing.started_at != next_started
+                    || existing.queued != item.queued
+                {
+                    existing.status = item.status;
+                    existing.outcome = item.outcome;
+                    existing.code = item.code;
+                    existing.ended_at = item.ended_at;
+                    existing.started_at = next_started;
+                    existing.queued = item.queued;
+                    changed = true;
                 }
-                existing.queued = item.queued;
             }
         } else {
             self.background_ui.tail_ended = room
@@ -317,6 +349,8 @@ impl DesktopState {
                 .find(|t| t.task_id == task_id)
                 .is_some_and(|t| !is_live_task(t));
         }
+
+        changed
     }
 
     /// Applies an inline output load failure (`BackendEvent::BackgroundOutputFailed`, P-197).

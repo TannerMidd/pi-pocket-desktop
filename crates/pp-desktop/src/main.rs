@@ -36,6 +36,8 @@ mod t90_tests;
 mod t95_tests;
 #[cfg(test)]
 mod t110_tests;
+#[cfg(test)]
+mod t130_tests;
 
 use std::sync::{Arc, mpsc};
 use std::time::Duration;

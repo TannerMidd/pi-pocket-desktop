@@ -1571,8 +1571,7 @@ impl DesktopState {
             if self.backend_event_changes_nothing(&ev) {
                 continue;
             }
-            self.take_backend_event(ev);
-            changed = true;
+            changed |= self.take_backend_event_changed(ev);
         }
         self.sync_peeks_subscription();
         self.save_prefs_if_kept_changed();
@@ -1599,18 +1598,25 @@ impl DesktopState {
     /// the old server until another server says `connected`; a `connected` or `hello` that starts
     /// another server or person also forgets this window's server state (ST-14, TR-12).
     pub fn take_backend_event(&mut self, ev: BackendEvent) {
-        self.end_connect_try_if_closed();
+        let _ = self.take_backend_event_changed(ev);
+    }
+
+    fn take_backend_event_changed(&mut self, ev: BackendEvent) -> bool {
+        let mut changed = self.end_connect_try_if_closed();
         if let Some(left) = &self.leaving_server {
             match &ev {
                 BackendEvent::Server(ServerEvent::Connected { url }) => {
                     if pp_state::normalize_server_url(url) == *left {
                         // A late reconnect of the old server's stream.
-                        return;
+                        return changed;
                     }
                     self.leaving_server = None;
                     self.awaiting_switch = false;
+                    changed = true;
                 }
-                BackendEvent::Server(ServerEvent::Notice(_)) if self.awaiting_switch => return,
+                BackendEvent::Server(ServerEvent::Notice(_)) if self.awaiting_switch => {
+                    return changed;
+                }
                 BackendEvent::Server(
                     ServerEvent::Reconnecting { .. }
                     | ServerEvent::Disconnected { .. }
@@ -1624,7 +1630,7 @@ impl DesktopState {
                 | BackendEvent::AccessModeSwitched { .. }
                 | BackendEvent::AccessModeError { .. }
                 | BackendEvent::AccessSwitchEnded { .. } => {}
-                _ => return,
+                _ => return changed,
             }
         }
         let other_server = match &ev {
@@ -1638,8 +1644,9 @@ impl DesktopState {
         };
         if other_server {
             self.forget_server_scope();
+            changed = true;
         }
-        self.apply_backend_event(ev);
+        changed | self.apply_backend_event_changed(ev)
     }
 
     /// Forgets what this window keeps of one server: the `AppState` part
