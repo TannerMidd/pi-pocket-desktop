@@ -8,12 +8,13 @@ mod entry;
 mod inline_artifact;
 mod live;
 mod shell;
+#[cfg(test)]
+mod t51_tests;
 mod tools;
 mod user;
 mod util;
 mod wells;
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
@@ -40,22 +41,47 @@ use self::live::render_live_section;
 use self::user::parse_attached_image_lines;
 use self::util::folder_basename;
 
+/// Where a transcript pane's view is: far from its bottom, whether its approvals are in view,
+/// and whether new rows came while the person read higher up. `DesktopState::pane_scroll` keeps
+/// one for each pane key (X-99).
 #[derive(Debug, Clone, Default)]
-struct PaneScrollState {
-    conv_id: ConversationId,
-    far_from_bottom: bool,
-    approvals_in_view: Option<bool>,
-    seen_last_entry_id: Option<u64>,
-    seen_order_len: usize,
-    new_while_away: bool,
+pub(crate) struct PaneScrollState {
+    pub(crate) conv_id: ConversationId,
+    pub(crate) far_from_bottom: bool,
+    pub(crate) approvals_in_view: Option<bool>,
+    pub(crate) seen_last_entry_id: Option<u64>,
+    pub(crate) seen_order_len: usize,
+    pub(crate) new_while_away: bool,
+}
+
+/// How long a started `!` command's row may wait for its entry: past the server's limit for a
+/// command, something went wrong (web `PENDING_MS`, 11 minutes).
+pub(crate) const PENDING_SHELL_SECS: f64 = 11.0 * 60.0;
+
+/// A `!` command this window started that has no entry yet (X-119, web `pendingShells`).
+/// `server` is the normalized address of the server it ran on; `at_secs` is the frame clock.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StartedShell {
+    pub(crate) conv_id: ConversationId,
+    pub(crate) task_id: u64,
+    pub(crate) command: String,
+    pub(crate) server: String,
+    pub(crate) at_secs: f64,
+}
+
+impl StartedShell {
+    pub(crate) fn is_fresh(&self, now_secs: f64) -> bool {
+        now_secs - self.at_secs < PENDING_SHELL_SECS
+    }
+}
+
+/// The frame clock's whole second while the room runs a turn, else `None` (X-127). Memo keys of
+/// rows that show a live time take it, so they draw again each second of a turn only.
+pub(crate) fn live_memo_second(s: &DesktopState, room: &RoomState) -> Option<i64> {
+    (room.is_busy() && s.now_secs.is_finite()).then(|| s.now_secs.floor() as i64)
 }
 
 thread_local! {
-    /// Per-pane scroll-position flags (far from bottom, approval visibility, new entries while
-    /// scrolled away), keyed by `(tab_id, pane_key)`. Kept here while `DesktopState` is not owned
-    /// by this package.
-    static PANE_SCROLL_STATES: RefCell<HashMap<(String, String), PaneScrollState>> =
-        RefCell::new(HashMap::new());
     /// The session the `primary-scroll` stick was last armed for (T-53).
     static PRIMARY_STICK_SESSION: std::cell::Cell<Option<ConversationId>> =
         const { std::cell::Cell::new(None) };
@@ -194,6 +220,7 @@ pub fn render_transcript_pane(
                 linked_sessions_sig(s, room),
                 s.image_fetch_failed.len(),
                 room.authors.len(),
+                live_memo_second(s, room),
             );
             let segments_ver = (
                 (
@@ -244,12 +271,14 @@ pub fn render_transcript_pane(
         };
         content = content.child(segments_el);
 
-        if let Some(pending_shells) = pending_shells_el {
-            content = content.child(pending_shells);
+        // The order of the web (`transcript.js` after `Items`): the answer being written, pending
+        // `!` rows, approvals, the run failure, the turn-exit dot or "Stopped.", the live line.
+        if has_live && let Some(stream) = render_live_section(s, room, pane_key, metrics, k, &t) {
+            content = content.child(stream);
         }
 
-        if has_live {
-            content = content.child(render_live_section(s, room, pane_key, metrics, k, &t));
+        if let Some(pending_shells) = pending_shells_el {
+            content = content.child(pending_shells);
         }
     }
 
@@ -287,17 +316,18 @@ pub fn render_transcript_pane(
 
     let last_entry_id = room.order.last().copied();
     let order_len = room.order.len();
-    let (far_from_bottom, approvals_in_view, new_while_away) = PANE_SCROLL_STATES.with(|map| {
-        let mut map = map.borrow_mut();
-        let key = (s.app.tab_id.clone(), pane_key.to_string());
-        let slot = map.entry(key).or_insert_with(|| PaneScrollState {
-            conv_id,
-            far_from_bottom: false,
-            approvals_in_view: None,
-            seen_last_entry_id: last_entry_id,
-            seen_order_len: order_len,
-            new_while_away: false,
-        });
+    let (far_from_bottom, approvals_in_view, new_while_away) = {
+        let mut map = s.pane_scroll.borrow_mut();
+        let slot = map
+            .entry(pane_key.to_string())
+            .or_insert_with(|| PaneScrollState {
+                conv_id,
+                far_from_bottom: false,
+                approvals_in_view: None,
+                seen_last_entry_id: last_entry_id,
+                seen_order_len: order_len,
+                new_while_away: false,
+            });
         if slot.conv_id != conv_id {
             slot.conv_id = conv_id;
             slot.far_from_bottom = false;
@@ -332,7 +362,7 @@ pub fn render_transcript_pane(
             slot.approvals_in_view,
             slot.new_while_away,
         )
-    });
+    };
 
     if !room.approvals.is_empty() {
         let pane_for_appr = pane_key.to_string();
@@ -345,15 +375,17 @@ pub fn render_transcript_pane(
                 IntersectionSpec::new().root(format!("{pane_key}-scroll")),
                 move |st: &mut DesktopState, ie, tx| {
                     let in_view = ie.is_intersecting;
-                    let changed = PANE_SCROLL_STATES.with(|map| {
-                        let mut map = map.borrow_mut();
-                        let key = (st.app.tab_id.clone(), pane_for_appr.clone());
-                        let slot = map.entry(key).or_default();
+                    let changed = {
+                        let slot = st
+                            .pane_scroll
+                            .get_mut()
+                            .entry(pane_for_appr.clone())
+                            .or_default();
                         let was_out = !slot.approvals_in_view.unwrap_or(!slot.far_from_bottom);
                         slot.approvals_in_view = Some(in_view);
                         let now_out = !in_view;
                         was_out != now_out
-                    });
+                    };
                     if !changed {
                         tx.live_only();
                     }
@@ -376,6 +408,10 @@ pub fn render_transcript_pane(
         content = content.child(footer);
     }
 
+    if let Some(line) = live::render_live_tail(s, room, pane_key, k, &t) {
+        content = content.child(line);
+    }
+
     // Gentle bottom breathing room above the composer.
     content = content.child(el().key(format!("{pane_key}-bottom-pad")).h(14.0));
 
@@ -389,23 +425,20 @@ pub fn render_transcript_pane(
         .items_center()
         .scroll(ScrollSpec { stick_bottom: true })
         .on_far_from_bottom_if(0.0, None, move |st: &mut DesktopState, far| {
-            PANE_SCROLL_STATES.with(|map| {
-                let mut map = map.borrow_mut();
-                let key = (st.app.tab_id.clone(), pane_for_far.clone());
-                let slot = map.entry(key).or_default();
-                let changed = slot.far_from_bottom != far || (!far && slot.new_while_away);
-                slot.far_from_bottom = far;
-                if !far {
-                    slot.new_while_away = false;
-                }
-                changed
-            })
+            let slot = st
+                .pane_scroll
+                .get_mut()
+                .entry(pane_for_far.clone())
+                .or_default();
+            let changed = slot.far_from_bottom != far || (!far && slot.new_while_away);
+            slot.far_from_bottom = far;
+            if !far {
+                slot.new_while_away = false;
+            }
+            changed
         })
         .on_unmount(move |st: &mut DesktopState, tx: &mut Tx| {
-            PANE_SCROLL_STATES.with(|map| {
-                map.borrow_mut()
-                    .remove(&(st.app.tab_id.clone(), pane_for_unmount.clone()));
-            });
+            st.pane_scroll.get_mut().remove(&pane_for_unmount);
             tx.live_only();
         })
         .child(content)
@@ -548,6 +581,7 @@ fn render_transcript_segments_col(
                 eid,
                 is_highlighted,
                 s.app.expanded_tools.len(),
+                s.app.expanded_thoughts.len(),
                 img_sig,
                 user_sig,
                 theme_key,
@@ -604,6 +638,7 @@ fn render_transcript_segments_col(
             _ => None,
         });
     let room_busy = room.is_busy();
+    let live_second = live_memo_second(s, room);
     let artifacts_sig = artifacts_state_sig(room);
     let linked_sig = linked_sessions_sig(s, room);
 
@@ -838,6 +873,9 @@ fn render_transcript_segments_col(
                     ));
                 } else {
                     let img_sig = activity_group_image_sig(s, conv_id, items);
+                    // A live group's time ticks each second of the turn (P-089, X-127).
+                    let group_second =
+                        live_second.filter(|_| activity_group_is_live(items, *has_running));
                     let memo_ver = (
                         (
                             conv_id,
@@ -849,7 +887,13 @@ fn render_transcript_segments_col(
                             *has_error,
                             *has_running,
                         ),
-                        (room.subagents.len(), img_sig, artifacts_sig, theme_key),
+                        (
+                            room.subagents.len(),
+                            img_sig,
+                            artifacts_sig,
+                            theme_key,
+                            group_second,
+                        ),
                     );
                     seg_col = seg_col.child(rune::memo(
                         format!("{pane_key}-seg-grp-{id}"),
@@ -877,6 +921,15 @@ fn render_transcript_segments_col(
     }
 
     seg_col
+}
+
+/// Whether an activity group shows a live time: a tool runs, or a thought is still being written
+/// (the rule of `render_activity_group`).
+pub(crate) fn activity_group_is_live(items: &[ActivityItem<'_>], has_running: bool) -> bool {
+    has_running
+        || items
+            .iter()
+            .any(|item| matches!(item, ActivityItem::Thinking { partial: true, .. }))
 }
 
 fn item_entry_id(item: &ActivityItem<'_>) -> u64 {
@@ -1072,15 +1125,11 @@ fn render_jump_pill(
         .border(1.0, border)
         .cursor(Cursor::Pointer)
         .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
-            PANE_SCROLL_STATES.with(|map| {
-                let mut map = map.borrow_mut();
-                let key = (st.app.tab_id.clone(), pane_for_press.clone());
-                if let Some(slot) = map.get_mut(&key) {
-                    slot.far_from_bottom = false;
-                    slot.new_while_away = false;
-                    slot.approvals_in_view = Some(true);
-                }
-            });
+            if let Some(slot) = st.pane_scroll.get_mut().get_mut(&pane_for_press) {
+                slot.far_from_bottom = false;
+                slot.new_while_away = false;
+                slot.approvals_in_view = Some(true);
+            }
             tx.scroll_to_bottom(scroll_key.clone());
         });
 

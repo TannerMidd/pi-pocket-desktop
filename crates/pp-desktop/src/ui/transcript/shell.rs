@@ -141,6 +141,27 @@ pub(crate) fn pending_shells_for_room(s: &DesktopState, room: &RoomState) -> Vec
         }
     }
 
+    // 3. `!` commands this window started, while the board and the view do not list them yet
+    //    (X-119, web `PendingShells`): for 11 minutes at most, on the server they ran on.
+    if !s.started_shells.is_empty() {
+        let server = pp_state::normalize_server_url(&s.app.server_url);
+        for started in &s.started_shells {
+            if started.conv_id != conv_id
+                || started.server != server
+                || !started.is_fresh(s.now_secs)
+                || finished_ids.contains(&started.task_id)
+                || !seen_ids.insert(started.task_id)
+            {
+                continue;
+            }
+            rows.push(PendingShellRow {
+                task_id: started.task_id,
+                command: started.command.clone(),
+                output: None,
+            });
+        }
+    }
+
     rows.sort_by_key(|r| r.task_id);
     rows
 }

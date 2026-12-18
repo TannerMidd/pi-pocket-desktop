@@ -23,6 +23,38 @@ pub(crate) fn render_thinking_item(
     k: &Kit,
     t: &PocketTokens,
 ) -> Option<El> {
+    let default_open = s.app.thinking_mode == ThinkingMode::Open;
+    render_thinking_line(
+        s,
+        conv_id,
+        thought_id,
+        thought,
+        redacted,
+        partial,
+        default_open,
+        None,
+        pane_key,
+        k,
+        t,
+    )
+}
+
+/// A Thought's line, which opens to its words. `default_open`: it shows its words before a
+/// click; `time`: an element at its right end (a lone Thought's group time, X-129).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_thinking_line(
+    s: &DesktopState,
+    conv_id: ConversationId,
+    thought_id: String,
+    thought: &str,
+    redacted: bool,
+    partial: bool,
+    default_open: bool,
+    time: Option<El>,
+    pane_key: &str,
+    k: &Kit,
+    t: &PocketTokens,
+) -> Option<El> {
     if s.app.thinking_mode == ThinkingMode::Off {
         return None;
     }
@@ -33,7 +65,6 @@ pub(crate) fn render_thinking_item(
     }
 
     let toggle_key = format!("{conv_id}:{thought_id}");
-    let default_open = s.app.thinking_mode == ThinkingMode::Open;
     let is_open = default_open ^ s.app.expanded_thoughts.contains(&toggle_key);
 
     let preview = if redacted {
@@ -109,6 +140,9 @@ pub(crate) fn render_thinking_item(
                 .grow(1.0)
                 .min_w(0.0),
         );
+    }
+    if let Some(time) = time {
+        hdr = hdr.child(time);
     }
 
     let mut container = col()

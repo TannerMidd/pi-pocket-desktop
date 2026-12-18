@@ -3685,3 +3685,164 @@ async fn b111a_p050_load_trust_and_set_trust_posts_choice_and_updates_room_state
 
     server.abort();
 }
+
+// ── T-51 (X-119): a started `!` command keeps its pending row without the Running board ────
+
+/// A mock server: `POST /c/101/shell` answers task 88; the Running board does not list session
+/// 101 (`board_ok`), or the board read fails (404).
+async fn t51_spawn_shell_server(board_ok: bool) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let (head, _body) = read_request(&mut sock).await;
+                let first_line = head.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("");
+                let route = path.strip_prefix("/api").unwrap_or(path).to_string();
+                let (status, json) = if method == "POST" && route == "/c/101/shell" {
+                    ("200 OK", r#"{"taskId":88}"#)
+                } else if board_ok && method == "GET" && route == "/running/board" {
+                    (
+                        "200 OK",
+                        r#"{"now":1760000000000,"sessions":[],"schedules":[]}"#,
+                    )
+                } else {
+                    ("404 Not Found", r#"{"error":"Not found"}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}"), handle)
+}
+
+async fn t51_run_shell_events(board_ok: bool) -> Vec<BackendEvent> {
+    let (base_url, server_task) = t51_spawn_shell_server(board_ok).await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        1,
+        Arc::new(Mutex::new(HashMap::new())),
+        BackendCommand::App(AppAction::RunShell {
+            id: 101,
+            command: "cargo check".into(),
+            context: true,
+        }),
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    server_task.abort();
+    events.lock().unwrap().clone()
+}
+
+fn t51_shell_window(evs: Vec<BackendEvent>) -> rune::Runtime<crate::app_state::DesktopState> {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = crate::app_state::DesktopState::new_with_demo(Some(tx), None, true);
+    st.apply_scene("chat");
+    st.app.demo_mode = false;
+    st.app.inspector = pp_state::InspectorTab::None;
+    st.app.running_board = None;
+    st.now_secs = 10.0;
+    for ev in evs {
+        st.apply_backend_event(ev);
+    }
+    let mut rt = rune::Runtime::new(
+        st,
+        crate::ui::render_root,
+        (1280.0, 900.0),
+        rune::Env::new(true, 1.0),
+    );
+    for step in 0..4 {
+        rt.frame(step as f64 * 0.5);
+    }
+    rt
+}
+
+fn t51_has(rt: &rune::Runtime<crate::app_state::DesktopState>, key: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+#[tokio::test]
+async fn t51_x119_pending_shell_row_shows_when_the_board_does_not_list_the_session() {
+    let evs = t51_run_shell_events(true).await;
+    let mut rt = t51_shell_window(evs);
+    assert!(
+        t51_has(&rt, "primary-sh-pend-88-stop"),
+        "X-119: the started `!` command must show its pending row with Stop at once"
+    );
+
+    // The finished entry of the task ends the pending row.
+    rt.update(|st, _| {
+        let room = st.app.rooms.get_mut(&101).expect("room 101");
+        room.entries.insert(
+            9_001,
+            pp_protocol::types::ClientEntry::Shell {
+                id: 9_001,
+                command: "cargo check".into(),
+                output: "Finished".into(),
+                status: "done".into(),
+                code: Some(0),
+                truncated: Some(false),
+                by: None,
+                name: None,
+                task_id: Some(88),
+                context: None,
+            },
+        );
+        room.order.push(9_001);
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+    });
+    for step in 0..4 {
+        rt.frame(3.0 + step as f64 * 0.5);
+    }
+    assert!(
+        !t51_has(&rt, "primary-sh-pend-88"),
+        "X-119: the pending row ends when the finished `!` entry comes"
+    );
+}
+
+#[tokio::test]
+async fn t51_x119_pending_shell_row_shows_when_the_board_read_fails_and_expires() {
+    let evs = t51_run_shell_events(false).await;
+    let mut rt = t51_shell_window(evs);
+    assert!(
+        t51_has(&rt, "primary-sh-pend-88-stop"),
+        "X-119: a failed board read must not hide the started `!` command"
+    );
+
+    // Past the server's limit for a command (11 minutes, web `PENDING_MS`), the row goes.
+    rt.update(|st, _| st.now_secs = 10.0 + 11.0 * 60.0 + 1.0);
+    for step in 0..4 {
+        rt.frame(700.0 + step as f64 * 0.5);
+    }
+    assert!(
+        !t51_has(&rt, "primary-sh-pend-88"),
+        "X-119: a pending `!` row expires after 11 minutes"
+    );
+}

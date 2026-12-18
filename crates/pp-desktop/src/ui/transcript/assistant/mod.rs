@@ -197,8 +197,9 @@ pub(crate) fn render_assistant_entry(
         return None;
     }
 
-    // Only the last run of an answer's words carries its actions (web `item.end`).
-    if has_reply_body && answer_end {
+    // Only a final answer carries its actions: the last run of its words (web `item.end`), and
+    // not a step between tool calls (`stopReason == "toolUse"`, web `AnswerEnd`, X-118).
+    if has_reply_body && answer_end && stop_reason != Some("toolUse") {
         let full_md = full_entry_markdown(entry);
         body_col = body_col.child(render_answer_actions(
             s,

@@ -3,9 +3,7 @@ mod thinking;
 
 
 use pp_protocol::types::ClientEntry;
-use pp_state::{
-    ActivityItem, RoomState,
-};
+use pp_state::{ActivityItem, RoomState, ThinkingMode};
 use rune::{Cursor, El, col, el, row, text};
 use rune_kit::Kit;
 
@@ -14,13 +12,14 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, mix};
 use crate::ui::icons;
 
-use super::TranscriptMetrics;
+use super::{TranscriptMetrics, activity_group_is_live};
 use super::inline_artifact::{
     InlineArtifactRef, published as published_inline_artifact, render_inline_artifact_card,
 };
 use super::tools::{is_clipped_value, render_standalone_tool_result, render_tool_card};
 use self::summary::{format_activity_summary, format_group_duration};
 pub(crate) use self::thinking::render_thinking_item;
+use self::thinking::render_thinking_line;
 
 // ---------------------------------------------------------------------------
 // Activity Groups & Rich Tool Cards
@@ -41,6 +40,32 @@ pub(crate) fn render_activity_group(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
+    if let [
+        ActivityItem::Thinking {
+            entry_id,
+            block_index,
+            text: thought,
+            redacted,
+            partial,
+        },
+    ] = items
+    {
+        return render_lone_thought(
+            s,
+            room,
+            group_id,
+            seg_idx,
+            items,
+            (*entry_id, *block_index),
+            thought,
+            *redacted,
+            *partial,
+            pane_key,
+            k,
+            t,
+        );
+    }
+
     let toggle_key = format!("{}:{group_id}", room.header.id);
     let default_open = !s.app.fold_activity || has_running || has_error;
     let is_expanded = default_open ^ s.app.expanded_groups.contains(&toggle_key);
@@ -59,10 +84,7 @@ pub(crate) fn render_activity_group(
     };
 
     let summary_text = format_activity_summary(items, total_tools, s.app.thinking_mode);
-    let is_live = has_running
-        || items
-            .iter()
-            .any(|item| matches!(item, ActivityItem::Thinking { partial: true, .. }));
+    let is_live = activity_group_is_live(items, has_running);
     let group_time = format_group_duration(s, room, items, is_live);
     let chevron_icon = if is_expanded {
         &icons::CHEVRON_DOWN
@@ -290,3 +312,53 @@ pub(crate) fn render_activity_group(
     group_col
 }
 
+/// A thought alone is the group's own line, not a step under a line that says the same (web
+/// `ActivityGroup` `lone`, `activityOpen`): one click opens its words. It starts open on Show
+/// thinking Open, unless Keep activity folded holds it shut or its words are still coming.
+#[allow(clippy::too_many_arguments)]
+fn render_lone_thought(
+    s: &DesktopState,
+    room: &RoomState,
+    group_id: &str,
+    seg_idx: usize,
+    items: &[ActivityItem<'_>],
+    (entry_id, block_index): (u64, usize),
+    thought: &str,
+    redacted: bool,
+    partial: bool,
+    pane_key: &str,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let time = format_group_duration(s, room, items, partial).map(|dur| {
+        text(dur)
+            .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-time"))
+            .font(k.ty.small)
+            .color(if partial { t.muted } else { t.faint })
+    });
+    let default_open = s.app.thinking_mode == ThinkingMode::Open
+        && !s.app.fold_activity
+        && !partial
+        && !thought.trim().is_empty();
+    let line = render_thinking_line(
+        s,
+        room.header.id,
+        format!("thought-{entry_id}-{block_index}"),
+        thought,
+        redacted,
+        partial,
+        default_open,
+        time,
+        pane_key,
+        k,
+        t,
+    );
+    let group = col()
+        .key(format!("{pane_key}-seg-grp-{group_id}"))
+        .w_full()
+        .min_w(0.0);
+    match line {
+        Some(line) => group.child(line),
+        None => group,
+    }
+}
