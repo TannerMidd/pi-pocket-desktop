@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use pp_protocol::types::{
     AgentConfigView, AgyRunSummary, ApprovalRequest, ArtifactOverviewEntry, AskSomeoneQuestion,
-    AuthEventPayload, BackgroundTaskItem, BranchStatus, BranchesResponse, BrowserConsoleEntry,
+    BackgroundTaskItem, BranchStatus, BranchesResponse, BrowserConsoleEntry,
     BrowserServerItem, BrowserState, ChangesResponse, ChatMessage, ClassifierModelOption,
     ClientBlock, ClientEntry, ClientLiveUpdate, ConversationHeader, ConversationId,
     ConversationStats, CustomProviderRow, DesktopTheme, ExtensionSettingsSchema,
@@ -647,7 +647,7 @@ pub struct AppState {
     pub providers: Vec<ProviderRow>,
     pub custom_providers: Vec<CustomProviderRow>,
     pub classifier_models: Vec<ClassifierModelOption>,
-    pub auth_flow: Option<AuthEventPayload>,
+    pub auth_flow: Option<crate::auth_flow::AuthFlowState>,
     pub usage_snapshot: Option<UsageSnapshot>,
     pub spend_summary: Option<SpendSummary>,
     pub extensions: Option<ExtensionsResponse>,
@@ -716,6 +716,10 @@ pub struct AppState {
     // ── lane: settings.providers ──────────────────────────────────────
     //    settings.providers: add new items at the end of this lane.
     // ── end of settings.providers lane header ──
+    /// Sign-ins that ended or that the person closed: later `auth` events for them are ignored.
+    pub auth_flows_ended: HashSet<String>,
+    /// The last sign-in the person started here: provider id and login type.
+    pub auth_login_requested: Option<(String, String)>,
     // ── lane: settings.server ─────────────────────────────────────────
     //    settings.server: add new items at the end of this lane.
     // ── end of settings.server lane header ──
@@ -916,6 +920,8 @@ impl Default for AppState {
             // ── lane: settings.providers ──────────────────────────────────────
             //    settings.providers: add new items at the end of this lane.
             // ── end of settings.providers lane header ──
+            auth_flows_ended: HashSet::new(),
+            auth_login_requested: None,
             // ── lane: settings.server ─────────────────────────────────────────
             //    settings.server: add new items at the end of this lane.
             // ── end of settings.server lane header ──

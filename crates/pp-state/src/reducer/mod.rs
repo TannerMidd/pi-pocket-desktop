@@ -196,28 +196,7 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             state.models = models;
         }
         ServerEvent::AuthEvent(auth) => {
-            let label = if auth.provider_name.trim().is_empty() {
-                auth.provider_id.as_str()
-            } else {
-                auth.provider_name.as_str()
-            };
-            if auth.step.eq_ignore_ascii_case("cancelled") {
-                state.auth_flow = None;
-                state.push_notice("info", format!("Sign-in cancelled for {label}"));
-            } else if (auth.step.eq_ignore_ascii_case("done")
-                || auth.step.eq_ignore_ascii_case("complete"))
-                && auth.ok == Some(true)
-            {
-                state.auth_flow = None;
-                state.push_notice("info", format!("Signed in to {label}"));
-            } else {
-                if let Some(err) = auth.error.as_deref()
-                    && !err.trim().is_empty()
-                {
-                    state.push_notice("error", err);
-                }
-                state.auth_flow = Some(auth);
-            }
+            state.apply_auth_event(auth);
         }
         ServerEvent::ProvidersLoaded(providers) => {
             state.providers = providers;
