@@ -1,4 +1,4 @@
-mod appearance;
+pub(crate) mod appearance;
 mod branch_picker;
 mod connect;
 mod launcher;

@@ -978,8 +978,9 @@ mod tests {
         light.insert("background".into(), "#faf4ed".into());
         light.insert("foreground".into(), "#575279".into());
         light.insert("accent".into(), "#286983".into());
+        light.insert("mode".into(), "light".into());
         let light_pal = Palette::from_desktop_theme("Rose Pine Dawn", &light);
-        assert!(light_pal.is_light, "light bg should auto-detect is_light");
+        assert!(light_pal.is_light, "mode = light makes the palette light, as on the web (X-34)");
         assert_eq!(light_pal.bg, 0xfaf4ed);
         assert_eq!(light_pal.accent, 0x286983);
     }

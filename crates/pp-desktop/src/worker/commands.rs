@@ -485,6 +485,36 @@ pub enum BackendCommand {
     SetDesktopThemePolling {
         enabled: bool,
     },
+    /// GET `/api/themes`; the list comes back as a `themes` event (P-051).
+    LoadServerThemes,
+    /// Reads the `--o-*` tokens of server themes' stylesheets (X-35): `(theme id, rev, paths)`.
+    LoadThemeStylesheets {
+        sheets: Vec<(String, Option<String>, Vec<String>)>,
+    },
+    /// PUT `/api/themes/default`: `(look, colors)` for new browsers, or `None` (P-053, owner).
+    SetThemeDefault {
+        choice: Option<(String, String)>,
+        message: String,
+    },
+    /// POST `/api/themes/duplicate` (owner).
+    DuplicateTheme {
+        from: String,
+        name: String,
+        colors_only: bool,
+    },
+    /// PUT `/api/themes/:id/fonts` (P-052, owner).
+    SetThemeFonts {
+        theme_id: String,
+        change: pp_protocol::types::ThemeFontsChange,
+    },
+    /// GET `/api/themes/:id/edit`, then a new session in the theme's folder with its first message.
+    EditThemeWithPi {
+        theme_id: String,
+    },
+    /// DELETE `/api/themes/:id` (owner).
+    DeleteTheme {
+        theme_id: String,
+    },
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
@@ -999,6 +1029,12 @@ impl BackendCommand {
             // ── end of appearance lane header ──
             Self::LoadDesktopTheme
             | Self::SetDesktopThemePolling { .. } => true,
+            Self::LoadServerThemes | Self::LoadThemeStylesheets { .. } => true,
+            Self::SetThemeDefault { .. }
+            | Self::DuplicateTheme { .. }
+            | Self::SetThemeFonts { .. }
+            | Self::EditThemeWithPi { .. }
+            | Self::DeleteTheme { .. } => false,
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
@@ -1442,6 +1478,25 @@ pub enum BackendEvent {
     // ── lane: appearance ──────────────────────────────────────────────
     //    appearance: add new items at the end of this lane.
     // ── end of appearance lane header ──
+    /// The `--o-*` tokens read from server themes' stylesheets: `(theme id, rev, tokens)` (X-35).
+    ThemeStylesheetsLoaded {
+        tokens: Vec<(String, Option<String>, pp_state::CssTokens)>,
+    },
+    /// The owner made a theme (`DuplicateTheme`): its id and name.
+    ThemeMade {
+        id: String,
+        name: String,
+        colors_only: bool,
+    },
+    /// A session to edit a theme with Pi started: its first message goes into the message box.
+    ThemeEditOpened {
+        conv_id: ConversationId,
+        draft: String,
+    },
+    /// A theme action the person asked for finished: a notice to show.
+    ThemeNotice {
+        message: String,
+    },
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──

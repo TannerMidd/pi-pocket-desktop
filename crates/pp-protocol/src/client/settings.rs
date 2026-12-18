@@ -97,11 +97,12 @@ impl PocketClient {
         Ok(resp.themes)
     }
 
-    /// PUT `/api/themes/default` with `{ default }`: the theme for everyone who chose none (owner only).
-    /// `None` goes back to the app's own theme.
-    pub async fn set_default_theme(&self, theme_id: Option<&str>) -> Result<(), ProtocolError> {
+    /// PUT `/api/themes/default` with `{ default: { look, colors } }`: the theme folder and the colors for
+    /// everyone who chose none (owner only). `None` goes back to the app's own theme.
+    pub async fn set_default_theme(&self, choice: Option<(&str, &str)>) -> Result<(), ProtocolError> {
+        let default = choice.map(|(look, colors)| ThemeDefaultChoice { look, colors });
         let _: Value = self
-            .put_json("/api/themes/default", &ThemeDefaultBody { default: theme_id })
+            .put_json("/api/themes/default", &ThemeDefaultBody { default })
             .await?;
         Ok(())
     }
@@ -212,7 +213,13 @@ struct DefaultModelBody<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ThemeDefaultBody<'a> {
-    default: Option<&'a str>,
+    default: Option<ThemeDefaultChoice<'a>>,
+}
+
+#[derive(Serialize)]
+struct ThemeDefaultChoice<'a> {
+    look: &'a str,
+    colors: &'a str,
 }
 
 #[derive(Serialize)]
@@ -280,11 +287,11 @@ mod tests {
         server.await.unwrap().assert_call("GET", "/api/themes", None);
 
         let (client, server) = mock(r#"{"ok":true}"#).await;
-        client.set_default_theme(Some("tokyo")).await.unwrap();
+        client.set_default_theme(Some(("lantern", "tokyo"))).await.unwrap();
         server.await.unwrap().assert_call(
             "PUT",
             "/api/themes/default",
-            Some(json!({"default": "tokyo"})),
+            Some(json!({"default": {"look": "lantern", "colors": "tokyo"}})),
         );
 
         let (client, server) = mock(r#"{"id":"tokyo-2"}"#).await;

@@ -1,4 +1,5 @@
 mod palettes;
+mod themes;
 mod toggles;
 
 use pp_state::{
@@ -14,6 +15,7 @@ use crate::ui::icons;
 use super::widgets::{push_modal, modal_header_with_icon, close_active_modal, badge_pill};
 use self::palettes::render_palette_grid;
 pub(crate) use self::palettes::launcher_swatch;
+pub(crate) use self::themes::ThemeUiState;
 use self::toggles::render_layout_controls;
 
 // ---------------------------------------------------------------------------
@@ -111,6 +113,7 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                 .child(text("LOOK").font(k.ty.small_medium).color(t.faint))
                 .child(look_row),
         )
+        .children(self::themes::render_server_themes(s, k, t))
         .child(
             col()
                 .w_full()

@@ -1,0 +1,769 @@
+//! The server's themes in Appearance (P-051, P-052, P-053), as `web/sheets/appearance.js` offers them:
+//! the theme folders, their colors, Duplicate, Edit with Pi, Remove, their fonts, and the owner's
+//! default for new browsers.
+
+use pp_protocol::types::ThemeFontsChange;
+use pp_state::{
+    BASE_SERVER_THEME, ServerTheme, THEME_CODE_FONTS, THEME_TEXT_FONTS, ThemeDefault,
+    palette_by_id, server_palette, split_palette_id, theme_default_of, theme_font_name,
+    web_palette_id,
+};
+use rune::{El, col, el, row, text};
+use rune_kit::Kit;
+
+use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
+use crate::theme_kit::PocketTokens;
+use crate::ui::sheets_settings::widgets::{
+    badge_pill, choice_pill, compact_btn, sheet_button, toggle_row,
+};
+use crate::worker::BackendCommand;
+
+/// The state of the server themes section of Appearance.
+#[derive(Debug, Default)]
+pub(crate) struct ThemeUiState {
+    /// The server theme whose tools show (P-051).
+    pub(crate) open: Option<String>,
+    /// The server theme whose Remove waits for a second press.
+    pub(crate) remove_confirm: Option<String>,
+    /// The server themes (id, rev) whose stylesheets were asked for (X-35).
+    pub(crate) css_requested: std::collections::HashSet<(String, Option<String>)>,
+}
+
+/// The palette the desktop starts with (web `DEFAULT_COLORS`, `pocket-neutral`).
+const DEFAULT_COLORS: &str = "pocket-neutral";
+
+impl DesktopState {
+    /// The person may change the server's themes: the owner (or a local demo with no role).
+    pub(crate) fn is_theme_owner(&self) -> bool {
+        let role = self.app.user.role.trim();
+        role.is_empty() || role.eq_ignore_ascii_case("owner")
+    }
+
+    /// The server theme by id, when the server listed it.
+    pub(crate) fn server_theme(&self, id: &str) -> Option<&ServerTheme> {
+        self.app
+            .server_themes
+            .as_deref()?
+            .iter()
+            .find(|theme| theme.id == id)
+    }
+
+    /// The server's default for new browsers (`server.themeDefault`), if the owner set one.
+    pub(crate) fn theme_default(&self) -> Option<ThemeDefault> {
+        theme_default_of(&self.app.server_meta.extra)
+    }
+
+    /// The theme and colors in use here, as the server knows them (web `DefaultTools`): a look the
+    /// server does not list as usable is Pocket, and the colors are in the web app's ids.
+    pub(crate) fn theme_default_here(&self) -> ThemeDefault {
+        let look_id = self.app.look.id();
+        let look = if self
+            .server_theme(look_id)
+            .is_some_and(|theme| theme.usable)
+        {
+            look_id.to_string()
+        } else {
+            BASE_SERVER_THEME.to_string()
+        };
+        let colors = if self.theme_id == "desktop" && self.app.desktop_theme.is_none() {
+            "tokyo-night".to_string()
+        } else {
+            web_palette_id(&self.theme_id).to_string()
+        };
+        ThemeDefault { look, colors }
+    }
+
+    /// A theme and colors in words (web `DefaultTools` `name`): a theme with its own colors is named
+    /// once, and other colors follow "with".
+    pub(crate) fn theme_default_name(&self, choice: &ThemeDefault) -> String {
+        let look_name = self.server_theme(&choice.look).map_or_else(
+            || {
+                if choice.look == BASE_SERVER_THEME {
+                    "Pocket".to_string()
+                } else {
+                    choice.look.clone()
+                }
+            },
+            |theme| theme.display_name().to_string(),
+        );
+        let base = split_palette_id(&choice.colors).map_or(choice.colors.as_str(), |(b, _)| b);
+        if base == choice.look {
+            return look_name;
+        }
+        let colors_name = if choice.colors == "desktop" {
+            "the desktop's colors".to_string()
+        } else if let Some((_, def)) = palette_by_id(&choice.colors) {
+            def.name.to_string()
+        } else if let Some(pal) = self
+            .app
+            .server_themes
+            .as_deref()
+            .and_then(|themes| server_palette(themes, &choice.colors, false))
+        {
+            pal.name
+        } else {
+            choice.colors.clone()
+        };
+        format!("{look_name} with {colors_name}")
+    }
+
+    /// Makes the theme and colors in use here the default for new browsers (P-053, owner only).
+    pub(crate) fn use_theme_default_here(&mut self) {
+        if !self.is_theme_owner() {
+            return;
+        }
+        let here = self.theme_default_here();
+        let message = format!(
+            "Browsers that have not chosen start with {}.",
+            self.theme_default_name(&here)
+        );
+        self.send_command(BackendCommand::SetThemeDefault {
+            choice: Some((here.look, here.colors)),
+            message,
+        });
+    }
+
+    /// Removes the default for new browsers: they start with Pocket again (owner only).
+    pub(crate) fn reset_theme_default(&mut self) {
+        if !self.is_theme_owner() {
+            return;
+        }
+        self.send_command(BackendCommand::SetThemeDefault {
+            choice: None,
+            message: "Browsers that have not chosen start with Pocket.".to_string(),
+        });
+    }
+
+    /// Uses a server theme's colors (P-051). A theme with no colors changes nothing.
+    pub(crate) fn use_server_theme(&mut self, id: &str) {
+        if self.server_theme(id).is_some_and(ServerTheme::has_palette) {
+            self.select_theme_id(id);
+        }
+    }
+
+    /// Asks once for the stylesheets of each listed theme with colors and stylesheets (X-35): their
+    /// `--o-*` tokens win over the theme's `colors.toml`, as in the web app.
+    pub(crate) fn request_theme_stylesheets(&mut self) {
+        let Some(themes) = self.app.server_themes.as_deref() else {
+            return;
+        };
+        let mut sheets = Vec::new();
+        for theme in themes.iter().filter(|theme| theme.has_palette()) {
+            let paths = theme.stylesheet_paths();
+            let key = (theme.id.clone(), theme.rev.clone());
+            if paths.is_empty() || self.theme_ui.css_requested.contains(&key) {
+                continue;
+            }
+            sheets.push((theme.id.clone(), theme.rev.clone(), paths));
+        }
+        if sheets.is_empty() {
+            return;
+        }
+        for (id, rev, _) in &sheets {
+            self.theme_ui.css_requested.insert((id.clone(), rev.clone()));
+        }
+        self.send_command(BackendCommand::LoadThemeStylesheets { sheets });
+    }
+
+    /// Keeps the stylesheet tokens of each theme whose files are still the ones that were read.
+    pub(crate) fn apply_theme_stylesheet_tokens(
+        &mut self,
+        tokens: Vec<(String, Option<String>, pp_state::CssTokens)>,
+    ) {
+        let Some(themes) = self.app.server_themes.as_mut() else {
+            return;
+        };
+        for (id, rev, found) in tokens {
+            if let Some(theme) = themes
+                .iter_mut()
+                .find(|theme| theme.id == id && theme.rev == rev)
+            {
+                theme.css_tokens = found;
+            }
+        }
+    }
+
+    /// The owner made a theme: say so, open its tools, and use its colors when it has some.
+    pub(crate) fn on_theme_made(&mut self, id: String, name: String) {
+        self.app.push_notice("info", format!("Made “{name}”."));
+        self.use_server_theme(&id);
+        self.theme_ui.open = Some(id);
+    }
+
+    /// Removes a theme of the owner's after a second press; colors in use from it go back to the
+    /// app's own (web `ColorsTools` and `LookTools` `remove`).
+    pub(crate) fn remove_server_theme(&mut self, id: &str) {
+        if self.theme_ui.remove_confirm.as_deref() != Some(id) {
+            self.theme_ui.remove_confirm = Some(id.to_string());
+            return;
+        }
+        self.theme_ui.remove_confirm = None;
+        if split_palette_id(&self.theme_id).is_some_and(|(base, _)| base == id) {
+            self.select_theme_id("pocket-dark");
+        }
+        if self.theme_ui.open.as_deref() == Some(id) {
+            self.theme_ui.open = None;
+        }
+        self.send_command(BackendCommand::DeleteTheme {
+            theme_id: id.to_string(),
+        });
+    }
+}
+
+/// The "Themes on this server" section: one row for each theme folder, the open theme's tools, and
+/// the owner's default for new browsers. `None` before the server listed its themes.
+pub(super) fn render_server_themes(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Option<El> {
+    let themes = s.app.server_themes.as_deref()?;
+    let owner = s.is_theme_owner();
+    let mut list = col().key("server-themes").w_full().gap(6.0);
+    for theme in themes {
+        list = list.child(theme_row(s, theme, owner, k, t));
+    }
+    if themes.is_empty() {
+        list = list.child(
+            text("This server has no themes.")
+                .font(k.ty.small)
+                .color(t.muted),
+        );
+    }
+    let mut section = col()
+        .w_full()
+        .gap(8.0)
+        .child(
+            text(format!("THEMES ON THIS SERVER ({})", themes.len()))
+                .font(k.ty.small_medium)
+                .color(t.faint),
+        )
+        .child(list);
+    if owner {
+        section = section.child(default_tools(s, k, t));
+    }
+    Some(section)
+}
+
+fn theme_row(s: &DesktopState, theme: &ServerTheme, owner: bool, k: &Kit, t: &PocketTokens) -> El {
+    let id = theme.id.clone();
+    let open = s.theme_ui.open.as_deref() == Some(theme.id.as_str());
+    let in_use = split_palette_id(&s.theme_id).is_some_and(|(base, _)| base == theme.id)
+        && theme.has_palette();
+
+    let mut badges = row().gap(5.0).items_center().flex_wrap();
+    if in_use {
+        badges = badges.child(badge_pill("In use", t.brand, t.brand_soft, k, t));
+    }
+    if theme.built_in {
+        badges = badges.child(badge_pill("built in", t.muted, t.well, k, t));
+    }
+    if theme.colors.is_some() {
+        badges = badges.child(badge_pill(
+            if theme.is_pair() {
+                "light and dark"
+            } else {
+                "own colors"
+            },
+            t.muted,
+            t.well,
+            k,
+            t,
+        ));
+    }
+
+    let mut head = col()
+        .key(format!("server-theme-{}", theme.id))
+        .w_full()
+        .gap(3.0)
+        .px(11.0)
+        .py(8.0)
+        .radius(8.0)
+        .fill(if open { t.brand_soft } else { t.well })
+        .border(1.0, if open { t.brand.alpha(0.35) } else { t.hair })
+        .hover_fill(k.c.hover)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_center()
+                .child(
+                    text(theme.display_name().to_string())
+                        .font(k.ty.ui_medium)
+                        .color(t.text)
+                        .truncate()
+                        .fluid(),
+                )
+                .child(badges),
+        );
+    if let Some(description) = theme.description.as_deref().filter(|d| !d.trim().is_empty()) {
+        head = head.child(
+            text(description.to_string())
+                .font(k.ty.small)
+                .color(t.muted)
+                .flow(),
+        );
+    }
+    if let Some(problem) = theme.problem.as_deref().filter(|p| !p.trim().is_empty()) {
+        head = head.child(text(problem.to_string()).font(k.ty.small).color(t.warn).flow());
+    }
+    let head = sheet_button(
+        head,
+        format!("Theme {}", theme.display_name()),
+        false,
+        k,
+        move |st: &mut DesktopState| {
+            st.theme_ui.remove_confirm = None;
+            st.theme_ui.open = if st.theme_ui.open.as_deref() == Some(id.as_str()) {
+                None
+            } else {
+                Some(id.clone())
+            };
+        },
+    );
+
+    let mut block = col().w_full().gap(6.0).child(head);
+    if open {
+        block = block.child(theme_tools(s, theme, owner, in_use, k, t));
+    }
+    block
+}
+
+fn theme_tools(
+    s: &DesktopState,
+    theme: &ServerTheme,
+    owner: bool,
+    in_use: bool,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let mut buttons = row().w_full().gap(6.0).items_center().flex_wrap();
+    if theme.has_palette() {
+        if in_use {
+            buttons = buttons.child(badge_pill("Its colors are in use", t.brand, t.brand_soft, k, t));
+        } else {
+            let id = theme.id.clone();
+            buttons = buttons.child(compact_btn(
+                format!("server-theme-use-{}", theme.id),
+                "Use its colors",
+                k,
+                t,
+                move |st: &mut DesktopState| st.use_server_theme(&id),
+            ));
+        }
+    } else if theme.usable {
+        buttons = buttons.child(
+            text("A theme of stylesheets only: the desktop keeps its own look.")
+                .font(k.ty.small)
+                .color(t.muted)
+                .flow(),
+        );
+    }
+    if owner && theme.usable {
+        let from = theme.id.clone();
+        let name = format!("My {}", theme.display_name());
+        let colors_only = theme.is_colors_only();
+        buttons = buttons.child(compact_btn(
+            format!("server-theme-duplicate-{}", theme.id),
+            "Duplicate",
+            k,
+            t,
+            move |st: &mut DesktopState| {
+                st.send_command(BackendCommand::DuplicateTheme {
+                    from: from.clone(),
+                    name: name.clone(),
+                    colors_only,
+                });
+            },
+        ));
+    }
+    if owner && !theme.built_in {
+        let id = theme.id.clone();
+        buttons = buttons.child(compact_btn(
+            format!("server-theme-edit-{}", theme.id),
+            "Edit with Pi",
+            k,
+            t,
+            move |st: &mut DesktopState| {
+                st.send_command(BackendCommand::EditThemeWithPi {
+                    theme_id: id.clone(),
+                });
+            },
+        ));
+        let id = theme.id.clone();
+        let confirming = s.theme_ui.remove_confirm.as_deref() == Some(theme.id.as_str());
+        buttons = buttons.child(compact_btn(
+            format!("server-theme-remove-{}", theme.id),
+            if confirming { "Remove: press again" } else { "Remove" },
+            k,
+            t,
+            move |st: &mut DesktopState| st.remove_server_theme(&id),
+        ));
+    }
+
+    let mut tools = col()
+        .key(format!("server-theme-tools-{}", theme.id))
+        .w_full()
+        .gap(8.0)
+        .pl(12.0)
+        .child(buttons);
+    if owner && s.theme_ui.remove_confirm.as_deref() == Some(theme.id.as_str()) {
+        tools = tools.child(
+            text("Its folder moves to themes/.removed/ in the data folder, so you can get it back from there.")
+                .font(k.ty.small)
+                .color(t.muted)
+                .flow(),
+        );
+    }
+    if owner && theme.usable {
+        tools = tools.child(font_tools(theme, k, t));
+    }
+    tools
+}
+
+/// The theme's fonts (web `FontTools`, P-052): a theme of the owner's can change them; one that
+/// comes with the app shows them.
+fn font_tools(theme: &ServerTheme, k: &Kit, t: &PocketTokens) -> El {
+    let set = theme.typography.clone().unwrap_or_default();
+    let sans = set.sans.as_deref();
+    let mono = set.mono.as_deref();
+    let title = text(format!("Fonts for {}", theme.display_name()))
+        .font(k.ty.small_medium)
+        .color(t.faint)
+        .truncate()
+        .fluid();
+    let mut tools = col()
+        .key(format!("server-theme-fonts-{}", theme.id))
+        .w_full()
+        .gap(6.0)
+        .child(title);
+    if theme.built_in {
+        let line = format!(
+            "Text font: {} · Code font: {} · Ligatures: {}",
+            theme_font_name(&THEME_TEXT_FONTS, sans),
+            theme_font_name(&THEME_CODE_FONTS, mono),
+            if set.ligatures { "On" } else { "Off" }
+        );
+        return tools.child(text(line).font(k.ty.small).color(t.muted).flow());
+    }
+    tools = tools
+        .child(font_menu(theme, "Text font", &THEME_TEXT_FONTS, sans, true, k, t))
+        .child(font_menu(theme, "Code font", &THEME_CODE_FONTS, mono, false, k, t));
+    let id = theme.id.clone();
+    let on = set.ligatures;
+    tools.child(toggle_row(
+        format!("server-theme-ligatures-{}", theme.id),
+        "Ligatures",
+        "Joined letters in code, such as => and !=",
+        on,
+        k,
+        t,
+        move |st: &mut DesktopState| {
+            st.send_command(BackendCommand::SetThemeFonts {
+                theme_id: id.clone(),
+                change: ThemeFontsChange {
+                    ligatures: Some(!on),
+                    ..ThemeFontsChange::default()
+                },
+            });
+        },
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn font_menu(
+    theme: &ServerTheme,
+    label: &str,
+    fonts: &[(&'static str, &'static str)],
+    current: Option<&str>,
+    text_font: bool,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let chosen = current.unwrap_or(fonts[0].0).to_string();
+    let mut pills = row().w_full().gap(5.0).flex_wrap();
+    let mut families: Vec<(String, String)> = fonts
+        .iter()
+        .map(|(css, name)| ((*css).to_string(), (*name).to_string()))
+        .collect();
+    // A family of the theme's own that the list does not have shows as itself (web `custom`).
+    if !families.iter().any(|(css, _)| *css == chosen) {
+        families.push((chosen.clone(), chosen.clone()));
+    }
+    for (css, name) in families {
+        let id = theme.id.clone();
+        let active = css == chosen;
+        let family = css.clone();
+        pills = pills.child(choice_pill(
+            format!("server-theme-font-{}-{}-{css}", theme.id, if text_font { "sans" } else { "mono" }),
+            &name,
+            active,
+            k,
+            t,
+            move |st: &mut DesktopState| {
+                let change = if text_font {
+                    ThemeFontsChange {
+                        sans: Some(family.clone()),
+                        ..ThemeFontsChange::default()
+                    }
+                } else {
+                    ThemeFontsChange {
+                        mono: Some(family.clone()),
+                        ..ThemeFontsChange::default()
+                    }
+                };
+                st.send_command(BackendCommand::SetThemeFonts {
+                    theme_id: id.clone(),
+                    change,
+                });
+            },
+        ));
+    }
+    col()
+        .w_full()
+        .gap(4.0)
+        .child(text(label.to_string()).font(k.ty.small).color(t.muted))
+        .child(pills)
+}
+
+/// The owner's default for new browsers (web `DefaultTools`, P-053).
+fn default_tools(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
+    let current = s.theme_default();
+    let here = s.theme_default_here();
+    let same = match &current {
+        Some(current) => *current == here,
+        None => here.look == BASE_SERVER_THEME && here.colors == DEFAULT_COLORS,
+    };
+    let note = match &current {
+        Some(current) => format!("For new browsers: {}.", s.theme_default_name(current)),
+        None => format!(
+            "New browsers start with {}.",
+            s.theme_default_name(&ThemeDefault {
+                look: BASE_SERVER_THEME.to_string(),
+                colors: DEFAULT_COLORS.to_string(),
+            })
+        ),
+    };
+    let mut tools = row()
+        .key("theme-default-tools")
+        .w_full()
+        .gap(6.0)
+        .items_center()
+        .flex_wrap()
+        .child(
+            el().grow(1.0)
+                .min_w(0.0)
+                .child(text(note).font(k.ty.small).color(t.muted).flow()),
+        );
+    if !same {
+        tools = tools.child(compact_btn(
+            "theme-default-use",
+            "Use these for new browsers",
+            k,
+            t,
+            |st: &mut DesktopState| st.use_theme_default_here(),
+        ));
+    }
+    if current.is_some() {
+        tools = tools.child(compact_btn(
+            "theme-default-reset",
+            "Reset",
+            k,
+            t,
+            |st: &mut DesktopState| st.reset_theme_default(),
+        ));
+    }
+    tools
+}
+
+#[cfg(test)]
+mod b329b_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use pp_protocol::types::{ServerEvent, ThemeInfo};
+    use rune::{Env, Runtime};
+    use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::theme_kit::PocketTheme;
+    use crate::worker::{BackendCommand, BackendEvent};
+
+    /// A body of `GET /api/themes` in the shape of the web app's `Themes.list(true)`: the app's own
+    /// look, a pair of colors only, and a stylesheet theme of the owner's with fonts and a long text.
+    const THEMES: &str = r##"[
+      {"id": "pocket", "name": "Pocket", "builtIn": true, "css": ["/themes/pocket/r1/theme.css"],
+       "fonts": [], "rev": "r1", "usable": true},
+      {"id": "cat", "name": "Cat", "builtIn": false, "css": [],
+       "colors": {"mode": "dark", "background": "#1e1e2e", "foreground": "#cdd6f4", "accent": "#89b4fa"},
+       "colorsLight": {"mode": "light", "background": "#eff1f5", "foreground": "#4c4f69", "accent": "#1e66f5"},
+       "fonts": [], "typography": {"ligatures": false}, "rev": "c1", "usable": true},
+      {"id": "reader", "name": "Reader", "builtIn": false, "css": ["/themes/reader/x1/theme.css"],
+       "colors": {"background": "#202020", "foreground": "#e0e0e0", "accent": "#c08040"},
+       "description": "A_long_description_with_no_space_that_must_wrap_inside_its_row_and_never_run_past_the_edge_of_the_Appearance_window_at_all",
+       "fonts": [], "typography": {"sans": "Pocket Inter", "mono": "Pocket Iosevka", "ligatures": true},
+       "rev": "x1", "usable": true}
+    ]"##;
+
+    fn state(role: &str) -> (DesktopState, UnboundedReceiver<BackendCommand>) {
+        let mut st = DesktopState::default();
+        st.apply_scene("appearance");
+        st.app.demo_mode = false;
+        st.set_prefs_saver_for_test(Duration::from_secs(3600), Arc::new(|_| Ok(())));
+        let (tx, rx) = unbounded_channel();
+        st.cmd_tx = Some(tx);
+        st.app.user.role = role.to_string();
+        let list: Vec<ThemeInfo> = serde_json::from_str(THEMES).expect("the theme list parses");
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::Themes(list)));
+        (st, rx)
+    }
+
+    fn run(st: DesktopState) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        rt
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn drain(rx: &mut UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
+        let mut out = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            out.push(cmd);
+        }
+        out
+    }
+
+    #[test]
+    fn b329b_p051_theme_list_and_apply() {
+        let (st, mut rx) = state("owner");
+        let mut rt = run(st);
+        for id in ["pocket", "cat", "reader"] {
+            assert!(has_key(&rt, &format!("server-theme-{id}")), "a row for the theme `{id}`");
+        }
+        // The pair adds three palettes to the Colors grid, as web `folderPaletteIds`.
+        for id in ["cat", "cat@dark", "cat@light", "reader"] {
+            assert!(has_key(&rt, &format!("pal-card-{id}")), "a card for the palette `{id}`");
+        }
+        assert_no_horizontal_overflow(&rt, "server-themes", "server theme rows");
+
+        rt.click("server-theme-cat");
+        assert_eq!(rt.state.theme_ui.open.as_deref(), Some("cat"));
+        rt.click("server-theme-use-cat");
+        assert_eq!(rt.state.theme_id, "cat");
+        let theme = PocketTheme::from_state(&rt.state);
+        assert_eq!(theme.spec.bg, 0x1e1e2e, "the theme's dark colors are in use");
+        assert_eq!(theme.name, "Cat");
+
+        // A stylesheet theme with colors: its stylesheet is asked for once (X-35).
+        let asked: Vec<_> = drain(&mut rx)
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                BackendCommand::LoadThemeStylesheets { sheets } => Some(sheets),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            asked,
+            vec![vec![(
+                "reader".to_string(),
+                Some("x1".to_string()),
+                vec!["/themes/reader/x1/theme.css".to_string()]
+            )]]
+        );
+
+        // The owner's tools of a theme of their own: Duplicate, Edit with Pi, Remove, and fonts.
+        rt.click("server-theme-reader");
+        for key in [
+            "server-theme-use-reader",
+            "server-theme-duplicate-reader",
+            "server-theme-edit-reader",
+            "server-theme-remove-reader",
+            "server-theme-fonts-reader",
+        ] {
+            assert!(has_key(&rt, key), "the tool `{key}`");
+        }
+        assert_no_horizontal_overflow(&rt, "server-themes", "the open theme's tools");
+        rt.click("server-theme-duplicate-reader");
+        let made = drain(&mut rx);
+        assert!(
+            made.iter().any(|cmd| matches!(
+                cmd,
+                BackendCommand::DuplicateTheme { from, name, colors_only: false }
+                    if from == "reader" && name == "My Reader"
+            )),
+            "Duplicate asks the server for a copy: {made:?}"
+        );
+
+        // The `themes` event replaces the list: a removed theme goes.
+        let list: Vec<ThemeInfo> = serde_json::from_str(THEMES).unwrap();
+        let kept: Vec<ThemeInfo> = list.into_iter().filter(|t| t.id != "reader").collect();
+        rt.state
+            .apply_backend_event(BackendEvent::Server(ServerEvent::Themes(kept)));
+        rt.invalidate();
+        rt.frame(10.0);
+        assert!(!has_key(&rt, "server-theme-reader"));
+    }
+
+    #[test]
+    fn b329b_x35_stylesheet_tokens_change_the_theme_colors() {
+        let (mut st, _rx) = state("owner");
+        st.use_server_theme("reader");
+        assert_eq!(PocketTheme::from_state(&st).spec.bg, 0x202020);
+        let css = ":root { --o-bg: #102030; --o-accent: #ff0000; }\n@media (x) { :root { --o-bg: #ffffff; } }";
+        st.apply_backend_event(BackendEvent::ThemeStylesheetsLoaded {
+            tokens: vec![(
+                "reader".into(),
+                Some("x1".into()),
+                pp_state::parse_css_tokens(css),
+            )],
+        });
+        let theme = PocketTheme::from_state(&st);
+        assert_eq!(theme.spec.bg, 0x102030, "the stylesheet's `--o-bg` wins over colors.toml");
+    }
+
+    #[test]
+    fn b329b_p053_default_for_everyone_only_for_owner() {
+        let (mut st, mut rx) = state("owner");
+        st.select_theme_id("gruvbox");
+        drain(&mut rx);
+        let mut rt = run(st);
+        assert!(has_key(&rt, "theme-default-tools"));
+        rt.click("theme-default-use");
+        let sent = drain(&mut rx);
+        assert!(
+            sent.iter().any(|cmd| matches!(
+                cmd,
+                BackendCommand::SetThemeDefault { choice: Some((look, colors)), message }
+                    if look == "pocket" && colors == "gruvbox"
+                        && message == "Browsers that have not chosen start with Pocket with Gruvbox."
+            )),
+            "the owner sets the default: {sent:?}"
+        );
+
+        // The desktop-only palette id goes to the server as the web id.
+        rt.state.select_theme_id("pocket-dark");
+        assert_eq!(rt.state.theme_default_here().colors, "pocket-neutral");
+
+        let (mut guest, mut rx) = state("guest");
+        guest.select_theme_id("gruvbox");
+        guest.theme_ui.open = Some("cat".into());
+        drain(&mut rx);
+        let mut rt = run(guest);
+        assert!(!has_key(&rt, "theme-default-tools"), "only the owner sees the default");
+        assert!(has_key(&rt, "server-theme-use-cat"), "a guest can use a theme's colors");
+        assert!(!has_key(&rt, "server-theme-duplicate-cat"), "only the owner changes themes");
+        rt.state.use_theme_default_here();
+        rt.state.reset_theme_default();
+        assert!(
+            !drain(&mut rx)
+                .iter()
+                .any(|cmd| matches!(cmd, BackendCommand::SetThemeDefault { .. })),
+            "a person who is not the owner sends no default"
+        );
+    }
+}

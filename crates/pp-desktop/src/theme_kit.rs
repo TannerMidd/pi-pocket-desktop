@@ -572,6 +572,19 @@ impl PocketTheme {
             };
         }
 
+        // A palette of a server theme folder (P-051), with its stylesheet tokens (X-35).
+        if palette_by_id(&state.theme_id).is_none()
+            && let Some(pal) = state.app.server_themes.as_deref().and_then(|themes| {
+                pp_state::server_palette(themes, &state.theme_id, false)
+            })
+        {
+            return Self {
+                spec: palette_spec_from_palette(&pal, state.app.look),
+                stamp: format!("server:{}", pal.id),
+                name: pal.name,
+                is_desktop: false,
+            };
+        }
         let p = state.app.active_palette();
         Self {
             spec: palette_spec_from_def(p, state.app.look),
@@ -1168,6 +1181,7 @@ mod tests {
         colors.insert("yellow".into(), "#ffee22".into());
         colors.insert("red".into(), "#ff6677".into());
         colors.insert("cyan".into(), "#33dddd".into());
+        colors.insert("mode".into(), "light".into());
 
         let pal = Palette::from_desktop_theme("Neon Light", &colors);
         assert!(pal.is_light);

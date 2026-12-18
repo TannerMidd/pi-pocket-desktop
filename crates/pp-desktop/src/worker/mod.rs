@@ -29,6 +29,7 @@ mod cmd_sessions;
 mod cmd_settings;
 mod cmd_shell;
 mod cmd_tasks;
+mod cmd_themes;
 mod cmd_tools;
 mod cmd_trust;
 mod cmd_typing;

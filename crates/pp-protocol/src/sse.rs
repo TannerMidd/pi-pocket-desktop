@@ -281,6 +281,7 @@ pub fn parse_sse_event(event_name: &str, data: &str) -> Option<ServerEvent> {
         "peek" => parse_json::<PeekSummary>(event_name, data).map(ServerEvent::Peek),
         "users" => parse_json::<Vec<PersonSummary>>(event_name, data).map(ServerEvent::Users),
         "models" => parse_json::<Vec<ModelSummary>>(event_name, data).map(ServerEvent::Models),
+        "themes" => parse_json::<Vec<crate::types::ThemeInfo>>(event_name, data).map(ServerEvent::Themes),
         "folder-favorites" => {
             parse_json::<Vec<String>>(event_name, data).map(ServerEvent::FolderFavorites)
         }
