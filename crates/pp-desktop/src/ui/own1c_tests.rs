@@ -415,7 +415,10 @@ fn own1c_test_threads_draw_the_marks_still() {
     let st = state(background(session(OPEN), 1, 0), vec![], false);
     crate::ui::working_mark::draw_still(true);
     let mut rt = run(st);
-    assert!(has(&rt, &format!("topbar-working-{OPEN}")), "the still mark shows");
+    assert!(
+        has(&rt, &format!("topbar-working-{OPEN}")),
+        "the still mark shows"
+    );
     let frames = rt.stats.commits;
     rt.frame(1_000.0);
     assert!(
@@ -423,7 +426,10 @@ fn own1c_test_threads_draw_the_marks_still() {
         "a still mark asks for no beat, got {:?}",
         rt.next_wake()
     );
-    assert!(rt.stats.commits <= frames + 2, "no frame per beat inside a long step");
+    assert!(
+        rt.stats.commits <= frames + 2,
+        "no frame per beat inside a long step"
+    );
 }
 
 /// CPU time of this thread in seconds (`/proc/thread-self/stat` `utime + stime`).

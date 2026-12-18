@@ -182,10 +182,7 @@ fn quadrant(size: f32, color: Color, key: &str) -> El {
     let cell = || el().size(q, q).fill(dim);
     // The top-left cell holds the lit quadrant, which moves over the others: its row and the
     // cell paint last, so the lit quadrant is never under a dim one.
-    let lit = el()
-        .key(lit_key(key))
-        .size(q, q)
-        .fill(color);
+    let lit = el().key(lit_key(key)).size(q, q).fill(color);
     let lit = animate(lit, beats, QUADRANT_FPS);
     col()
         .key(key.to_string())
@@ -530,7 +527,10 @@ mod tests {
     #[test]
     fn own1c_product_threads_move_and_test_threads_hold_the_marks() {
         let product = std::thread::spawn(draws_still).join().unwrap();
-        assert!(!product, "a thread with no test hook draws the marks moving");
+        assert!(
+            !product,
+            "a thread with no test hook draws the marks moving"
+        );
         let held = std::thread::spawn(|| {
             let _ = crate::app_state::DesktopState::default();
             draws_still()
@@ -547,7 +547,10 @@ mod tests {
             rt.frame(0.45);
             let (root, _) = rt.presented("m").unwrap();
             let (lit, _) = rt.presented("m-lit").unwrap();
-            ((lit[0] - root[0]).abs() < 0.5 && (lit[1] - root[1]).abs() < 0.5, rt.next_wake())
+            (
+                (lit[0] - root[0]).abs() < 0.5 && (lit[1] - root[1]).abs() < 0.5,
+                rt.next_wake(),
+            )
         })
         .join()
         .unwrap();
