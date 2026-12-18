@@ -66,6 +66,9 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
     if s.tick_live_line(now, tx) {
         changed = true;
     }
+    if s.tick_cleanup_clock(now, tx) {
+        changed = true;
+    }
     if crate::theme_kit::follow_theme_fonts(s, tx) {
         changed = true;
     }

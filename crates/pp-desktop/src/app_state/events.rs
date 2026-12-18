@@ -273,6 +273,7 @@ impl DesktopState {
             //    sessions.actions: add new items at the end of this lane.
             // ── end of sessions.actions lane header ──
             BackendEvent::CleanupPlanLoaded(plan) => {
+                self.cleanup_ui.plan_error = None;
                 self.cleanup_job = plan.job.clone();
                 if let Some(auto_val) = plan.auto_cleanup.as_ref()
                     && let Ok(status) =
@@ -357,6 +358,10 @@ impl DesktopState {
             BackendEvent::CleanupPurgeFailed { error } => {
                 self.cleanup_ui.purge_busy = false;
                 self.cleanup_ui.purge_error = Some(error);
+            }
+            BackendEvent::CleanupPlanFailed { error } => {
+                self.cleanup_plan = None;
+                self.cleanup_ui.plan_error = Some(error);
             }
             BackendEvent::WorktreeRemoved { conv_id } => {
                 let branch = self

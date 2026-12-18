@@ -86,12 +86,17 @@ pub(super) async fn handle(
         BackendCommand::CleanupPlan {
             ids,
             older_than_days,
-        } => {
-            let plan = client
-                .cleanup_plan(ids.as_deref(), older_than_days)
-                .await?;
-            emit(BackendEvent::CleanupPlanLoaded(plan));
-        }
+        } => match client.cleanup_plan(ids.as_deref(), older_than_days).await {
+            Ok(plan) => {
+                emit(BackendEvent::CleanupPlanLoaded(plan));
+            }
+            Err(err) => {
+                emit(BackendEvent::CleanupPlanFailed {
+                    error: user_facing_error(&err),
+                });
+                return Err(err);
+            }
+        },
         BackendCommand::CleanupWorktrees { ids } => {
             let _ = client.cleanup_worktrees(&ids).await?;
             if let Ok(job) = client.cleanup_job().await {

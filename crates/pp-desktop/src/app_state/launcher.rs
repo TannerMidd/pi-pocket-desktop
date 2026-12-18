@@ -481,6 +481,8 @@ impl DesktopState {
                 self.send_command(BackendCommand::LoadUpdatesStatus);
             }
             "cleanup" => {
+                self.cleanup_plan = None;
+                self.cleanup_ui.plan_error = None;
                 self.open_overlay(Overlay::SessionCleanup);
                 let days = self.cleanup_age_days;
                 self.send_command(BackendCommand::CleanupPlan {
