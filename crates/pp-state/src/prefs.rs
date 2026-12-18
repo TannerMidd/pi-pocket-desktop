@@ -73,6 +73,9 @@ pub struct ScopedPrefs {
     /// Viewed marks with the patch hash `"{cid}:{path}@{hash}"`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub viewed_diff_keys: Vec<String>,
+    /// Chosen server theme look id for this server and person (X-229).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<String>,
 }
 
 impl ScopedPrefs {
@@ -85,6 +88,7 @@ impl ScopedPrefs {
             && self.attachments.is_empty()
             && self.viewed_diffs.is_empty()
             && self.viewed_diff_keys.is_empty()
+            && self.look.is_none()
     }
 
     /// `true` when `origin` is a bare `scheme://host:port` origin and `person` is set, so the
@@ -110,7 +114,19 @@ impl ScopedPrefs {
             !list.is_empty()
         });
         self.drafts.retain(|_, text| !text.is_empty());
+        if let Some(id) = &mut self.look {
+            let trimmed = id.trim();
+            if trimmed.is_empty() || ThemeLook::from_id(trimmed).is_some() {
+                self.look = None;
+            } else if trimmed.len() != id.len() {
+                *id = trimmed.to_string();
+            }
+        }
     }
+}
+
+fn default_look_id() -> String {
+    ThemeLook::default().id().to_string()
 }
 
 fn default_theme_id() -> String {
@@ -125,8 +141,8 @@ fn default_font_size() -> f32 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalPrefs {
-    #[serde(default)]
-    pub look: ThemeLook,
+    #[serde(default = "default_look_id")]
+    pub look: String,
     #[serde(default = "default_theme_id")]
     pub theme_id: String,
     #[serde(default)]
@@ -271,7 +287,7 @@ pub struct LocalPrefs {
 impl Default for LocalPrefs {
     fn default() -> Self {
         Self {
-            look: ThemeLook::default(),
+            look: default_look_id(),
             theme_id: default_theme_id(),
             density: Density::default(),
             column_width: ColumnWidth::default(),
@@ -507,6 +523,7 @@ impl LocalPrefs {
                 return Self::default();
             }
         };
+        prefs.trim_look();
         prefs.trim_sent_history();
         prefs.trim_scopes();
         prefs.trim_dismissed_extension_notices();
@@ -536,6 +553,7 @@ impl LocalPrefs {
         }
 
         let mut normalized = self.clone();
+        normalized.trim_look();
         normalized.trim_sent_history();
         normalized.trim_scopes();
         normalized.trim_dismissed_extension_notices();
@@ -617,6 +635,17 @@ impl LocalPrefs {
         }
     }
 
+    fn trim_look(&mut self) {
+        let trimmed = self.look.trim();
+        if trimmed.is_empty() {
+            self.look = default_look_id();
+        } else if let Some(builtin) = ThemeLook::from_id(trimmed) {
+            self.look = builtin.id().to_string();
+        } else if trimmed.len() != self.look.len() {
+            self.look = trimmed.to_string();
+        }
+    }
+
     fn trim_sent_history(&mut self) {
         if self.sent_history.len() > MAX_SENT_HISTORY {
             let excess = self.sent_history.len() - MAX_SENT_HISTORY;
@@ -673,7 +702,7 @@ mod tests {
         assert_eq!(defaults.font_size, 14.0);
 
         let mut prefs = LocalPrefs {
-            look: ThemeLook::Lantern,
+            look: ThemeLook::Lantern.id().to_string(),
             theme_id: "desktop".into(),
             density: Density::Compact,
             column_width: ColumnWidth::Wide,
@@ -915,6 +944,50 @@ mod tests {
                 .get("http://127.0.0.1:8787")
                 .map(Vec::as_slice),
             Some(["classifier-hub".to_string(), "hush".to_string()].as_slice())
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t104_x229_prefs_look_id_and_scoped_look_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-t104-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("prefs.json");
+
+        // Old prefs with built-in look names load without loss.
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&path, br#"{"look":"lantern","themeId":"gruvbox"}"#).unwrap();
+        let old = LocalPrefs::load_from(&path);
+        assert_eq!(old.look, "lantern");
+        assert!(!dir.join("prefs.json.bak").exists());
+
+        // Scoped server look keeps a non-empty custom id and drops built-in or empty ids.
+        let mut prefs = LocalPrefs {
+            look: "  ".into(),
+            ..LocalPrefs::default()
+        };
+        prefs.scope_mut("http://127.0.0.1:4001", "alice").look = Some(" gallery-look ".into());
+        prefs.scope_mut("http://127.0.0.1:4002", "alice").look = Some("pocket".into());
+        prefs
+            .scope_mut("http://127.0.0.1:4001/?token=SECRET", "alice")
+            .look = Some("secret-look".into());
+
+        prefs.save_to(&path).expect("save prefs");
+        let raw = fs::read_to_string(&path).expect("read prefs");
+        assert!(!raw.contains("SECRET"), "token must never reach prefs.json");
+        assert!(!raw.contains("secret-look"));
+
+        let loaded = LocalPrefs::load_from(&path);
+        assert_eq!(loaded.look, "pocket", "blank look normalizes to pocket");
+        assert_eq!(
+            loaded
+                .scope("http://127.0.0.1:4001", "alice")
+                .and_then(|s| s.look.as_deref()),
+            Some("gallery-look")
+        );
+        assert!(
+            loaded.scope("http://127.0.0.1:4002", "alice").is_none(),
+            "built-in look in scope is dropped so empty scope is not kept"
         );
 
         let _ = fs::remove_dir_all(&dir);
