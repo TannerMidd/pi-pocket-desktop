@@ -468,6 +468,9 @@ pub struct DesktopState {
     // ── lane: composer.queue ──────────────────────────────────────────
     //    composer.queue: add new items at the end of this lane.
     // ── end of composer.queue lane header ──
+    /// Pending two-step Interrupt confirmation for a queued inbox message:
+    /// `(conversation_id, submission_id, armed_at_secs)` (4 s window, P-143).
+    pub queue_interrupt_pending: Option<(ConversationId, u64, f64)>,
     // ── lane: composer.input ──────────────────────────────────────────
     //    composer.input: add new items at the end of this lane.
     // ── end of composer.input lane header ──
@@ -729,6 +732,7 @@ impl DesktopState {
             // ── lane: composer.queue ──────────────────────────────────────────
             //    composer.queue: add new items at the end of this lane.
             // ── end of composer.queue lane header ──
+            queue_interrupt_pending: None,
             // ── lane: composer.input ──────────────────────────────────────────
             //    composer.input: add new items at the end of this lane.
             // ── end of composer.input lane header ──

@@ -118,6 +118,16 @@ pub enum BackendCommand {
     // ── lane: composer.queue ──────────────────────────────────────────
     //    composer.queue: add new items at the end of this lane.
     // ── end of composer.queue lane header ──
+    /// Takes one's own queued message back into the composer (`POST /api/c/:id/edit-queued`, P-144).
+    EditQueued {
+        conv_id: ConversationId,
+        submission_id: u64,
+    },
+    /// Takes one's own held message back into the composer (`POST /api/c/:id/held`, P-145).
+    EditHeld {
+        conv_id: ConversationId,
+        key: String,
+    },
     // ── lane: composer.input ──────────────────────────────────────────
     //    composer.input: add new items at the end of this lane.
     // ── end of composer.input lane header ──
@@ -666,6 +676,7 @@ impl BackendCommand {
             // ── lane: composer.queue ──────────────────────────────────────────
             //    composer.queue: add new items at the end of this lane.
             // ── end of composer.queue lane header ──
+            Self::EditQueued { .. } | Self::EditHeld { .. } => false,
             // ── lane: composer.input ──────────────────────────────────────────
             //    composer.input: add new items at the end of this lane.
             // ── end of composer.input lane header ──
@@ -862,6 +873,11 @@ pub enum BackendEvent {
     // ── lane: composer.queue ──────────────────────────────────────────
     //    composer.queue: add new items at the end of this lane.
     // ── end of composer.queue lane header ──
+    /// Queued or held message returned by `edit-queued` / `held(edit)` (P-144, P-145).
+    DraftTakenBack {
+        conv_id: ConversationId,
+        draft: pp_protocol::EditableDraft,
+    },
     // ── lane: composer.input ──────────────────────────────────────────
     //    composer.input: add new items at the end of this lane.
     // ── end of composer.input lane header ──

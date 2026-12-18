@@ -14,6 +14,7 @@ mod cmd_conversation;
 mod cmd_design;
 mod cmd_extensions;
 mod cmd_panels;
+mod cmd_queue;
 mod cmd_sessions;
 mod cmd_settings;
 mod cmd_shell;

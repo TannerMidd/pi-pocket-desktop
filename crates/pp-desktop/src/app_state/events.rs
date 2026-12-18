@@ -199,6 +199,9 @@ impl DesktopState {
             // ── lane: composer.queue ──────────────────────────────────────────
             //    composer.queue: add new items at the end of this lane.
             // ── end of composer.queue lane header ──
+            BackendEvent::DraftTakenBack { conv_id, draft } => {
+                self.apply_taken_back_draft(conv_id, draft);
+            }
             // ── lane: composer.input ──────────────────────────────────────────
             //    composer.input: add new items at the end of this lane.
             // ── end of composer.input lane header ──
