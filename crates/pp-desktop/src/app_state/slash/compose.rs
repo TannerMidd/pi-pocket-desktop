@@ -48,6 +48,43 @@ impl DesktopState {
                 }
                 true
             }
+            "cwd" => {
+                if let Some(id) = active_id {
+                    if arg.is_empty() {
+                        crate::ui::overlays::new_session::folder_picker::open_change_folder(
+                            self, id,
+                        );
+                        self.open_overlay(crate::app_state::Overlay::Worktree);
+                    } else {
+                        let resolved = if arg.starts_with('/') || arg.starts_with('~') {
+                            arg.to_string()
+                        } else {
+                            let base = self
+                                .app
+                                .rooms
+                                .get(&id)
+                                .map(|r| {
+                                    if !r.agent.cwd.is_empty() {
+                                        r.agent.cwd.as_str()
+                                    } else {
+                                        r.header.cwd.as_str()
+                                    }
+                                })
+                                .filter(|s| !s.is_empty())
+                                .or(self.app.server_meta.default_cwd.as_deref())
+                                .unwrap_or("~");
+                            format!("{}/{}", base.trim_end_matches('/'), arg)
+                        };
+                        self.dispatch(AppAction::Configure {
+                            id,
+                            model: None,
+                            thinking_level: None,
+                            cwd: Some(resolved),
+                        });
+                    }
+                }
+                true
+            }
             "plan" => {
                 if let Some(id) = active_id {
                     if arg.eq_ignore_ascii_case("on") {

@@ -1,3 +1,4 @@
+use pp_protocol::types::ConversationId;
 use pp_state::AppAction;
 use rune::{Cursor, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, ScrollBar, TextInput};
@@ -8,8 +9,311 @@ use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
-use super::super::widgets::{secondary_button, path_basename};
+use super::super::widgets::{
+    modal_header_with_icon, path_basename, push_modal, secondary_button,
+};
 use super::super::KEY_NEW_FOLDER;
+
+/// Opens the folder picker in "change working directory" mode for `conv_id` (P-025).
+pub(crate) fn open_change_folder(st: &mut DesktopState, conv_id: ConversationId) {
+    let initial = st
+        .app
+        .rooms
+        .get(&conv_id)
+        .map(|r| {
+            if !r.agent.cwd.is_empty() {
+                r.agent.cwd.as_str()
+            } else {
+                r.header.cwd.as_str()
+            }
+        })
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| st.app.server_meta.default_cwd.clone())
+        .or_else(|| st.app.server_meta.home.clone())
+        .unwrap_or_else(|| "~".to_string());
+
+    st.change_folder_session = Some(conv_id);
+    st.app.new_session_cwd = initial.clone();
+    st.new_session_cwd_edit.replace_text(&initial);
+    st.surface_text_edits.remove(KEY_NEW_FOLDER);
+    st.dispatch(AppAction::BrowseFs {
+        path: Some(initial),
+        hidden: false,
+    });
+}
+
+/// Closes the change-folder picker overlay and clears its transient state.
+pub(crate) fn close_change_folder(st: &mut DesktopState) {
+    st.change_folder_session = None;
+    st.surface_text_edits.remove(KEY_NEW_FOLDER);
+    crate::ui::overlays_parity::close_parity_overlay(st);
+}
+
+/// Renders the folder picker modal in "change" mode, dispatching `Configure { cwd }` on confirm.
+pub(crate) fn push_change_folder_modal(
+    overlays: &mut Vec<El>,
+    s: &DesktopState,
+    conv_id: ConversationId,
+    k: &Kit,
+    t: &PocketTokens,
+) {
+    let header = modal_header_with_icon(
+        &icons::FOLDER,
+        "Change working directory",
+        Some("Move this session to another folder."),
+        k,
+        t,
+        close_change_folder,
+    );
+
+    let current_cwd = s.new_session_cwd_edit.text.trim().to_string();
+    let current_is_fav = !current_cwd.is_empty()
+        && s.app
+            .folder_favorites
+            .iter()
+            .any(|f| f == &current_cwd);
+    let cwd_for_star = current_cwd.clone();
+
+    let cwd_input = TextInput::new(&s.new_session_cwd_edit)
+        .placeholder("/path/to/workspace")
+        .width(None)
+        .on_edit(|st: &mut DesktopState| &mut st.new_session_cwd_edit)
+        .on_change(|st: &mut DesktopState, _tx: &mut Tx| {
+            st.app.new_session_cwd = st.new_session_cwd_edit.text.clone();
+        })
+        .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
+            let p = st.new_session_cwd_edit.text.trim().to_string();
+            if !p.is_empty() {
+                st.dispatch(AppAction::BrowseFs {
+                    path: Some(p),
+                    hidden: false,
+                });
+            }
+        })
+        .build(k);
+
+    let star_cwd_btn = row()
+        .key("change-folder-star-cwd")
+        .role("button")
+        .label(if current_is_fav {
+            "Unstar folder"
+        } else {
+            "Star folder"
+        })
+        .focusable(true)
+        .size(30.0, 30.0)
+        .center()
+        .radius(t.r_control)
+        .fill(t.card)
+        .border(
+            1.0,
+            if current_is_fav {
+                t.warn.alpha(0.55)
+            } else {
+                t.hair_strong
+            },
+        )
+        .hover_fill(k.c.hover)
+        .cursor(Cursor::Pointer)
+        .hit()
+        .on_press(move |st: &mut DesktopState| {
+            let p = if cwd_for_star.is_empty() {
+                st.new_session_cwd_edit.text.trim().to_string()
+            } else {
+                cwd_for_star.clone()
+            };
+            if p.is_empty() {
+                return;
+            }
+            let starred = !st.app.folder_favorites.iter().any(|f| f == &p);
+            if starred {
+                st.app.folder_favorites.push(p.clone());
+            } else {
+                st.app.folder_favorites.retain(|f| f != &p);
+            }
+            st.send_command(BackendCommand::SetFolderFavorite { path: p, starred });
+        })
+        .child(icons::svg(
+            &icons::STAR,
+            14.0,
+            if current_is_fav { t.warn } else { t.muted },
+        ));
+
+    let browse_btn = row()
+        .key("change-folder-browse")
+        .role("button")
+        .label("Browse")
+        .focusable(true)
+        .px(11.0)
+        .py(6.0)
+        .radius(t.r_control)
+        .fill(t.card)
+        .border(1.0, t.hair_strong)
+        .hover_fill(k.c.hover)
+        .cursor(Cursor::Pointer)
+        .hit()
+        .on_press(|st: &mut DesktopState| {
+            let p = st.new_session_cwd_edit.text.trim().to_string();
+            st.dispatch(AppAction::BrowseFs {
+                path: (!p.is_empty()).then_some(p),
+                hidden: false,
+            });
+        })
+        .child(text("Browse").font(k.ty.small_medium).color(t.text));
+
+    let cwd_field = col()
+        .w_full()
+        .gap(4.0)
+        .child(
+            text("Working directory")
+                .font(k.ty.small_medium)
+                .color(t.muted),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .items_center()
+                .child(el().grow(1.0).min_w(0.0).child(cwd_input))
+                .child(star_cwd_btn)
+                .child(browse_btn),
+        );
+
+    let mut form_body = col().w_full().padding(16.0).gap(12.0).child(cwd_field);
+    form_body = append_folder_picker_sections(form_body, s, &current_cwd, k, t);
+
+    let session_cwd = s
+        .app
+        .rooms
+        .get(&conv_id)
+        .map(|r| {
+            if !r.agent.cwd.is_empty() {
+                r.agent.cwd.as_str()
+            } else {
+                r.header.cwd.as_str()
+            }
+        })
+        .unwrap_or("");
+    let chosen = if current_cwd.is_empty() {
+        s.app.new_session_cwd.trim()
+    } else {
+        current_cwd.as_str()
+    };
+    let already_here = !chosen.is_empty() && !session_cwd.is_empty() && chosen == session_cwd;
+    let can_apply = !chosen.is_empty() && !already_here;
+
+    let cancel_btn = row()
+        .key("change-folder-cancel")
+        .role("button")
+        .label("Cancel")
+        .focusable(true)
+        .px(11.0)
+        .py(6.0)
+        .radius(t.r_control)
+        .fill(t.card)
+        .border(1.0, t.hair_strong)
+        .hover_fill(k.c.hover)
+        .cursor(Cursor::Pointer)
+        .hit()
+        .on_press(close_change_folder)
+        .child(text("Cancel").font(k.ty.small_medium).color(t.text));
+
+    let mut submit_btn = row()
+        .key("change-folder-submit")
+        .role("button")
+        .label("Change folder")
+        .px(12.0)
+        .py(6.0)
+        .radius(t.r_control)
+        .hit();
+    if can_apply {
+        submit_btn = submit_btn
+            .focusable(true)
+            .fill(t.brand_fill)
+            .hover_fill(t.brand_fill_hover)
+            .cursor(Cursor::Pointer)
+            .on_press(move |st: &mut DesktopState| {
+                let raw = st.new_session_cwd_edit.text.trim().to_string();
+                let path = if raw.is_empty() {
+                    st.app.new_session_cwd.trim().to_string()
+                } else {
+                    raw
+                };
+                if path.is_empty() {
+                    return;
+                }
+                st.dispatch(AppAction::Configure {
+                    id: conv_id,
+                    model: None,
+                    thinking_level: None,
+                    cwd: Some(path),
+                });
+                close_change_folder(st);
+            })
+            .child(
+                text("Change folder")
+                    .font(k.ty.small_medium)
+                    .color(t.brand_fill_ink),
+            );
+    } else {
+        submit_btn = submit_btn
+            .disabled(true)
+            .fill(t.well)
+            .border(1.0, t.hair)
+            .cursor(Cursor::Default)
+            .child(text("Change folder").font(k.ty.small_medium).color(t.faint));
+    }
+
+    let mut footer = row()
+        .w_full()
+        .px(16.0)
+        .py(12.0)
+        .gap(8.0)
+        .items_center()
+        .justify_end()
+        .fill(t.card)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair);
+    if already_here {
+        footer = footer.child(
+            text("Already in this folder")
+                .key("change-folder-already-here")
+                .font(k.ty.small)
+                .color(t.muted)
+                .grow(1.0)
+                .flow(),
+        );
+    }
+    footer = footer.child(cancel_btn).child(submit_btn);
+
+    let card = col()
+        .w_full()
+        .min_h(0.0)
+        .child(header)
+        .child(
+            col()
+                .key("change-folder-scroll")
+                .w_full()
+                .h(400.0)
+                .shrink()
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(form_body)
+                .scroll_bar(k),
+        )
+        .child(footer);
+
+    push_modal(
+        overlays,
+        "change-folder",
+        580.0,
+        620.0,
+        false,
+        t,
+        card,
+        close_change_folder,
+    );
+}
 
 pub(super) fn append_folder_picker_sections(
     mut form_body: El,
@@ -273,6 +577,7 @@ pub(super) fn append_folder_picker_sections(
                             text(&browse.path)
                                 .font(k.ty.mono)
                                 .color(t.faint)
+                                .fluid()
                                 .truncate(),
                         ),
                 )
