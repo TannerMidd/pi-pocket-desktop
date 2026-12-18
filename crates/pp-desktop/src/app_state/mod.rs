@@ -46,7 +46,10 @@ pub(crate) use composer::{
     mentions_files, restored_attachment_preview_key, restored_image_upload_path,
 };
 use agy::format_agy_diff_value;
-pub use design::{DesignBackdrop, DesignStudioState, DesignTab, DesignViewport};
+pub use design::{
+    DesignBackdrop, DesignSaveStatus, DesignStudioState, DesignTab, DesignViewport,
+    design_mode_name_error, design_token_raw_text,
+};
 pub use sessions::FindState;
 pub(crate) use sessions::FIND_FULL_READS_LIMIT;
 
