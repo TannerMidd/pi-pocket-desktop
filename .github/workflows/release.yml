@@ -200,7 +200,14 @@ jobs:
         working-directory: release-artifacts
         run: |
           set -euo pipefail
-          sha256sum -- *.tar.gz *.zip > SHA256SUMS
+          # Every kind of package that the build jobs make; a kind that is missing is skipped.
+          shopt -s nullglob
+          files=(*.tar.gz *.zip *.AppImage *.deb *.dmg *.exe)
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "::error::No release files were downloaded."
+            exit 1
+          fi
+          sha256sum -- "${files[@]}" > SHA256SUMS
           cat SHA256SUMS
 
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
