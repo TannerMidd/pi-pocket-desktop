@@ -5,12 +5,13 @@ mod toggles;
 use pp_state::{
     PALETTES, ThemeLook,
 };
-use rune::{Cursor, El, ScrollSpec, col, el, row, text};
+use rune::{El, ScrollSpec, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_toggle;
 
 use super::widgets::{push_modal, modal_header_with_icon, close_active_modal, badge_pill};
 use self::palettes::render_palette_grid;
@@ -49,53 +50,55 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
     let mut look_row = row().w_full().gap(10.0);
     for &look in ThemeLook::ALL {
         let active = s.app.look == look;
-        look_row = look_row.child(
-            col()
-                .key(format!("look-card-{}", look.id()))
-                .grow(1.0)
-                .min_w(0.0)
-                .padding(12.0)
-                .gap(4.0)
-                .radius(t.r_card)
-                .fill(if active { t.brand_soft } else { t.card })
-                .border(
-                    1.0,
-                    if active {
-                        t.brand.alpha(0.55)
+        let card = col()
+            .key(format!("look-card-{}", look.id()))
+            .grow(1.0)
+            .min_w(0.0)
+            .padding(12.0)
+            .gap(4.0)
+            .radius(t.r_card)
+            .fill(if active { t.brand_soft } else { t.card })
+            .border(
+                1.0,
+                if active {
+                    t.brand.alpha(0.55)
+                } else {
+                    t.hair
+                },
+            )
+            .hover_fill(if active { t.brand_soft } else { k.c.hover })
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        text(look.label())
+                            .font(k.ty.ui_medium)
+                            .color(if active { t.brand } else { t.text }),
+                    )
+                    .child(if active {
+                        badge_pill("Active", t.brand, t.brand.alpha(0.18), k, t)
                     } else {
-                        t.hair
-                    },
-                )
-                .hover_fill(if active { t.brand_soft } else { k.c.hover })
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState| {
-                    st.app.look = look;
-                    st.save_prefs();
-                })
-                .child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            text(look.label())
-                                .font(k.ty.ui_medium)
-                                .color(if active { t.brand } else { t.text }),
-                        )
-                        .child(if active {
-                            badge_pill("Active", t.brand, t.brand.alpha(0.18), k, t)
-                        } else {
-                            el()
-                        }),
-                )
-                .child(
-                    text(look.description())
-                        .font(k.ty.small)
-                        .color(t.muted)
-                        .wrap(),
-                ),
-        );
+                        el()
+                    }),
+            )
+            .child(
+                text(look.description())
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .wrap(),
+            );
+        look_row = look_row.child(sheet_toggle(
+            card,
+            look.label(),
+            Some(look.description()),
+            active,
+            k,
+            move |st: &mut DesktopState| {
+                st.choose_look(look);
+            },
+        ));
     }
 
     let palette_grid = render_palette_grid(s, is_desktop_theme, desktop_name, k, t);
@@ -181,5 +184,246 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
         card,
         close_active_modal,
     );
+}
+
+#[cfg(test)]
+mod t75_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use pp_protocol::types::{ServerEvent, ThemeInfo};
+    use pp_state::{LauncherItemKind, ThemeLook, query_launcher};
+    use rune::{Env, Runtime};
+    use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::theme_kit::PocketTheme;
+    use crate::worker::{BackendCommand, BackendEvent};
+
+    const THEMES_STANDARD: &str = r##"[
+      {"id": "pocket", "name": "Pocket", "builtIn": true, "css": ["/themes/pocket/r1/theme.css"],
+       "fonts": [], "rev": "r1", "usable": true},
+      {"id": "lantern", "name": "Lantern", "builtIn": true, "css": ["/themes/lantern/r1/theme.css"],
+       "colors": {"mode": "dark", "background": "#211e1b", "foreground": "#ddd3c4", "accent": "#d0a463"},
+       "fonts": [], "rev": "r1", "usable": true},
+      {"id": "cat", "name": "Cat", "builtIn": false, "css": [],
+       "colors": {"mode": "dark", "background": "#1e1e2e", "foreground": "#cdd6f4", "accent": "#89b4fa"},
+       "fonts": [], "rev": "c1", "usable": true}
+    ]"##;
+
+    const THEMES_CUSTOM_COLORS: &str = r##"[
+      {"id": "pocket", "name": "Pocket", "builtIn": true, "css": ["/themes/pocket/r2/theme.css"],
+       "colors": {"mode": "dark", "background": "#123456", "foreground": "#e0e6ed", "accent": "#4aa3df"},
+       "fonts": [], "rev": "r2", "usable": true},
+      {"id": "lantern", "name": "Lantern", "builtIn": true, "css": ["/themes/lantern/r2/theme.css"],
+       "fonts": [], "rev": "r2", "usable": true}
+    ]"##;
+
+    fn make_state(themes_json: Option<&str>) -> (DesktopState, UnboundedReceiver<BackendCommand>) {
+        let mut st = DesktopState::default();
+        st.apply_scene("appearance");
+        st.app.demo_mode = false;
+        st.set_prefs_saver_for_test(Duration::from_secs(3600), Arc::new(|_| Ok(())));
+        let (tx, rx) = unbounded_channel();
+        st.cmd_tx = Some(tx);
+        if let Some(json) = themes_json {
+            let list: Vec<ThemeInfo> = serde_json::from_str(json).expect("theme list parses");
+            st.apply_backend_event(BackendEvent::Server(ServerEvent::Themes(list)));
+        }
+        (st, rx)
+    }
+
+    fn run(st: DesktopState) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        rt
+    }
+
+    fn drain(rx: &mut UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
+        let mut out = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            out.push(cmd);
+        }
+        out
+    }
+
+    #[inline(never)]
+    fn scenario_appearance_look_cards_and_b329b_palette() {
+        let (mut st, _rx) = make_state(Some(THEMES_STANDARD));
+        st.app.look = ThemeLook::Pocket;
+        st.select_theme_id("gruvbox");
+        let mut rt = run(st);
+        assert_no_horizontal_overflow(&rt, "appearance-scroll", "appearance with look cards");
+
+        // Choosing Lantern brings Lantern's own folder colors.
+        rt.click("look-card-lantern");
+        rt.frame(3.0);
+        assert_eq!(rt.state.app.look, ThemeLook::Lantern);
+        assert_eq!(rt.state.theme_id, "lantern");
+        let theme = PocketTheme::from_state(&rt.state);
+        assert!(theme.spec.is_lantern);
+        assert_eq!(theme.spec.bg, 0x211e1b, "Lantern's folder colors apply");
+
+        // B3-29b server theme palette choice still works and keeps the Lantern look.
+        rt.click("server-theme-cat");
+        rt.frame(3.5);
+        rt.click("server-theme-use-cat");
+        rt.frame(4.0);
+        assert_eq!(rt.state.app.look, ThemeLook::Lantern);
+        assert_eq!(rt.state.theme_id, "cat");
+        assert_eq!(PocketTheme::from_state(&rt.state).spec.bg, 0x1e1e2e);
+
+        // Clicking the already-active Lantern look is a no-op (keeps the chosen palette).
+        rt.click("look-card-lantern");
+        rt.frame(5.0);
+        assert_eq!(rt.state.app.look, ThemeLook::Lantern);
+        assert_eq!(rt.state.theme_id, "cat");
+
+        // Switching to Pocket (which has no folder colors) keeps the B3-29b palette.
+        rt.click("look-card-pocket");
+        rt.frame(6.0);
+        assert_eq!(rt.state.app.look, ThemeLook::Pocket);
+        assert_eq!(rt.state.theme_id, "cat");
+        let theme = PocketTheme::from_state(&rt.state);
+        assert!(!theme.spec.is_lantern);
+        assert_eq!(theme.spec.bg, 0x1e1e2e);
+    }
+
+    #[inline(never)]
+    fn scenario_launcher_state_choose_look() {
+        let (mut st, mut rx) = make_state(Some(THEMES_STANDARD));
+        st.app.active_modal = None;
+        st.app.look = ThemeLook::Pocket;
+        st.select_theme_id("desktop");
+        drain(&mut rx);
+
+        st.open_launcher("#lantern");
+        let items = query_launcher(&st.app, &st.app.launcher_query);
+        let look_idx = items
+            .iter()
+            .position(|item| matches!(item.kind, LauncherItemKind::Look(ThemeLook::Lantern)))
+            .expect("launcher lists Lantern look");
+        st.execute_launcher_item(look_idx);
+        assert_eq!(st.app.look, ThemeLook::Lantern);
+        assert_eq!(st.theme_id, "lantern");
+        assert!(!st.app.launcher_open);
+        assert_eq!(PocketTheme::from_state(&st).spec.bg, 0x211e1b);
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter().any(|cmd| matches!(
+                cmd,
+                BackendCommand::SetDesktopThemePolling { enabled: false }
+            )),
+            "choosing a look with own colors turns off desktop polling: {cmds:?}"
+        );
+    }
+
+    #[inline(never)]
+    fn scenario_launcher_overlay_choose_look() {
+        let (mut st, _rx) = make_state(Some(THEMES_STANDARD));
+        st.app.active_modal = None;
+        st.app.look = ThemeLook::Pocket;
+        st.select_theme_id("gruvbox");
+        st.open_launcher("#lantern");
+        let mut rt = run(st);
+        let row_key = rt
+            .elements()
+            .iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key.as_deref())
+            .find(|k| k.ends_with("-look:lantern"))
+            .map(str::to_string)
+            .expect("rendered launcher has a Lantern look row");
+        rt.click(&row_key);
+        rt.frame(3.0);
+        assert_eq!(rt.state.app.look, ThemeLook::Lantern);
+        assert_eq!(rt.state.theme_id, "lantern");
+        assert!(!rt.state.app.launcher_open);
+        assert_eq!(PocketTheme::from_state(&rt.state).spec.bg, 0x211e1b);
+    }
+
+    #[inline(never)]
+    fn scenario_server_folder_custom_colors() {
+        // Server lists lantern WITHOUT colors and pocket WITH custom colors.
+        let (mut st, _rx) = make_state(Some(THEMES_CUSTOM_COLORS));
+        st.app.look = ThemeLook::Pocket;
+        st.select_theme_id("gruvbox");
+        let mut rt = run(st);
+
+        rt.click("look-card-lantern");
+        rt.frame(3.0);
+        assert_eq!(rt.state.app.look, ThemeLook::Lantern);
+        assert_eq!(
+            rt.state.theme_id, "gruvbox",
+            "a look folder without colors keeps the active palette"
+        );
+
+        rt.click("look-card-pocket");
+        rt.frame(4.0);
+        assert_eq!(rt.state.app.look, ThemeLook::Pocket);
+        assert_eq!(
+            rt.state.theme_id, "pocket",
+            "a look folder with server colors applies them"
+        );
+        assert_eq!(PocketTheme::from_state(&rt.state).spec.bg, 0x123456);
+    }
+
+    #[inline(never)]
+    fn scenario_offline_fallback_applies_builtin_lantern() {
+        // Offline / before `hello.themes` (server_themes = None): built-in Lantern still brings its colors.
+        let (mut st, _rx) = make_state(None);
+        st.app.look = ThemeLook::Pocket;
+        st.select_theme_id("gruvbox");
+        let mut rt = run(st);
+        rt.click("look-card-lantern");
+        rt.frame(3.0);
+        assert_eq!(rt.state.app.look, ThemeLook::Lantern);
+        assert_eq!(rt.state.theme_id, "lantern");
+        assert_eq!(PocketTheme::from_state(&rt.state).spec.bg, 0x211e1b);
+    }
+
+    #[test]
+    fn t75_x121_choose_look_applies_folder_colors() {
+        scenario_appearance_look_cards_and_b329b_palette();
+        scenario_launcher_state_choose_look();
+        scenario_launcher_overlay_choose_look();
+        scenario_server_folder_custom_colors();
+        scenario_offline_fallback_applies_builtin_lantern();
+    }
+
+    #[test]
+    fn t75_x121_look_cards_have_toggle_button_a11y() {
+        let (mut st, _rx) = make_state(Some(THEMES_STANDARD));
+        st.app.look = ThemeLook::Pocket;
+        let rt = run(st);
+        let els = rt.elements();
+        let pocket = els
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("look-card-pocket"))
+            .expect("look-card-pocket exists");
+        let lantern = els
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("look-card-lantern"))
+            .expect("look-card-lantern exists");
+        assert_eq!(pocket.role, "button", "look-card-pocket must have role button");
+        assert_eq!(lantern.role, "button", "look-card-lantern must have role button");
+        assert!(pocket.focusable, "look-card-pocket must be Tab-focusable");
+        assert!(lantern.focusable, "look-card-lantern must be Tab-focusable");
+        let pocket_name = pocket
+            .accessible_name
+            .as_deref()
+            .or(pocket.label.as_deref())
+            .unwrap_or_default();
+        let lantern_name = lantern
+            .accessible_name
+            .as_deref()
+            .or(lantern.label.as_deref())
+            .unwrap_or_default();
+        assert_eq!(pocket_name, "Pocket");
+        assert_eq!(lantern_name, "Lantern");
+    }
 }
 

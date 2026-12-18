@@ -147,9 +147,9 @@ fn execute_launcher_entry(st: &mut DesktopState, item: &LauncherItem, tx: &mut T
             st.app.launcher_open = false;
         }
         LauncherItemKind::Look(look) => {
-            st.app.look = *look;
+            let look = *look;
             st.close_launcher(false);
-            st.save_prefs();
+            st.choose_look(look);
         }
         LauncherItemKind::NewSessionInFolder(cwd) => {
             let cwd = cwd.clone();
