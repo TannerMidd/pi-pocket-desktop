@@ -471,6 +471,8 @@ pub struct DesktopState {
     pub worktree_remove_dirty: Option<ConversationId>,
     /// When `Some(id)`, the worktree overlay shows the folder picker in change-folder mode (P-025).
     pub change_folder_session: Option<ConversationId>,
+    /// What the Undo of the last "Dismissed …" notice of a failed run puts back (X-160).
+    pub undo_dismiss_seen: Vec<sessions::DismissedSeen>,
     // ── lane: sessions.find ───────────────────────────────────────────
     //    sessions.find: add new items at the end of this lane.
     // ── end of sessions.find lane header ──
@@ -856,6 +858,7 @@ impl DesktopState {
             worktree_remove_busy: None,
             worktree_remove_dirty: None,
             change_folder_session: None,
+            undo_dismiss_seen: Vec::new(),
             // ── lane: sessions.find ───────────────────────────────────────────
             //    sessions.find: add new items at the end of this lane.
             // ── end of sessions.find lane header ──

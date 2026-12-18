@@ -17,6 +17,12 @@ pub(crate) fn is_mark_read_notice(message: &str) -> bool {
     message.starts_with("Marked ") && message.ends_with(" read.")
 }
 
+/// Whether `message` is the notice of a Dismiss of failed runs (`Dismissed “…”.`, `Dismissed N
+/// failed.`), whose Undo puts the seen marks back instead of unarchiving sessions (X-160).
+pub(crate) fn is_dismiss_notice(message: &str) -> bool {
+    message.starts_with("Dismissed ") && message.ends_with('.')
+}
+
 /// Minimum compact width of a floating toast card (pt).
 const TOAST_MIN_W: f32 = 240.0;
 /// Maximum width of a floating toast card (pt).
@@ -107,7 +113,8 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
             n.level.to_ascii_lowercase(),
             n.label.as_deref() == Some("Undo")
                 && has_undo_ids
-                && !is_mark_read_notice(&n.message),
+                && !is_mark_read_notice(&n.message)
+                && !is_dismiss_notice(&n.message),
             n.link.clone(),
         )
     } else {
@@ -123,6 +130,9 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
     let is_mark_read_undo = front.is_some_and(|n| {
         n.label.as_deref() == Some("Undo") && is_mark_read_notice(&n.message)
     }) && crate::ui::sidebar::has_undo_mark_read();
+    let is_dismiss_undo = front
+        .is_some_and(|n| n.label.as_deref() == Some("Undo") && is_dismiss_notice(&n.message))
+        && !s.undo_dismiss_seen.is_empty();
     let is_open_in_web =
         front.is_some_and(|n| n.label.as_deref() == Some(crate::ext_ui::OPEN_IN_WEB_LABEL));
     let stacked_count = s.app.notices.len();
@@ -250,6 +260,26 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
                 .help("Mark these sessions unread again")
                 .on_press(move |st: &mut DesktopState| {
                     crate::ui::sidebar::undo_mark_all_read(st);
+                    st.dismiss_notice_by_id(notice_id);
+                })
+                .child(text("Undo").font(k.ty.small_medium).color(t.brand)),
+        );
+    } else if is_dismiss_undo {
+        top_row = top_row.child(
+            el().key("notice-undo-dismiss")
+                .px(8.0)
+                .py(2.0)
+                .radius(t.r_pill)
+                .fill(t.brand_soft)
+                .border(1.0, t.brand.alpha(0.48))
+                .hover_fill(t.brand.alpha(0.24))
+                .cursor(Cursor::Pointer)
+                .hit()
+                .role("button")
+                .label("Undo")
+                .help("Show the failed run as not seen again")
+                .on_press(move |st: &mut DesktopState| {
+                    st.undo_dismiss_failures();
                     st.dismiss_notice_by_id(notice_id);
                 })
                 .child(text("Undo").font(k.ty.small_medium).color(t.brand)),

@@ -11,6 +11,7 @@ use super::{DesktopState, WorkspaceBoard, has_extension_named};
 mod failures;
 mod find;
 
+pub use failures::DismissedSeen;
 pub use find::FindState;
 pub(crate) use find::FIND_FULL_READS_LIMIT;
 

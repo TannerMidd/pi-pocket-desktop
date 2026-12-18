@@ -5,7 +5,7 @@ use pp_state::{InspectorTab, PeopleTab};
 use rune::{Tx, WakeKey};
 
 use super::DesktopState;
-use crate::ui::topbar::notices::is_mark_read_notice;
+use crate::ui::topbar::notices::{is_dismiss_notice, is_mark_read_notice};
 
 impl DesktopState {
     /// Keyed wake handle for auto-dismissing the active floating toast notice.
@@ -18,6 +18,8 @@ impl DesktopState {
         }
         let count = ids.len();
         self.undo_archive_ids = ids;
+        // The archive's Undo notice takes the place of a Dismiss's (`push_action_notice`).
+        self.undo_dismiss_seen.clear();
         let msg = if count == 1 {
             "Archived 1 session".to_string()
         } else {
@@ -52,16 +54,22 @@ impl DesktopState {
 
     /// Dismisses a single notice by ID and cleans up any associated Undo or timer state.
     pub fn dismiss_notice_by_id(&mut self, id: u64) {
-        let undo_of_mark_read = self
+        let undo_of = self
             .app
             .notices
             .iter()
             .find(|n| n.id == id && n.label.as_deref() == Some("Undo"))
-            .map(|n| is_mark_read_notice(&n.message));
+            .map(|n| {
+                (
+                    is_mark_read_notice(&n.message),
+                    is_dismiss_notice(&n.message),
+                )
+            });
         self.app.dismiss_notice(id);
-        match undo_of_mark_read {
-            Some(true) => crate::ui::sidebar::clear_undo_mark_read(),
-            Some(false) => self.undo_archive_ids.clear(),
+        match undo_of {
+            Some((true, _)) => crate::ui::sidebar::clear_undo_mark_read(),
+            Some((_, true)) => self.undo_dismiss_seen.clear(),
+            Some(_) => self.undo_archive_ids.clear(),
             None => {}
         }
         if self.notice_hovered_id == Some(id) {
@@ -78,6 +86,7 @@ impl DesktopState {
     /// notices themselves go in [`pp_state::reset_server_scope`] (SC-01).
     pub(crate) fn forget_server_notices(&mut self) {
         self.undo_archive_ids.clear();
+        self.undo_dismiss_seen.clear();
         crate::ui::sidebar::clear_undo_mark_read();
         if let Some(id) = self.notice_hovered_id
             && !self.app.notices.iter().any(|n| n.id == id)
@@ -96,6 +105,7 @@ impl DesktopState {
     pub fn clear_all_notices(&mut self) {
         self.app.clear_notices();
         self.undo_archive_ids.clear();
+        self.undo_dismiss_seen.clear();
         crate::ui::sidebar::clear_undo_mark_read();
         self.notice_hovered_id = None;
         self.notice_active_id = None;
