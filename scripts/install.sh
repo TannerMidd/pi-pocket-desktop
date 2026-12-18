@@ -464,7 +464,7 @@ mkdir -p "$APP_DIR"
 DESKTOP_FILE="$APP_DIR/pi-pocket-desktop.desktop"
 cat >"$DESKTOP_FILE" <<EOF
 [Desktop Entry]
-Name=Pi Pocket
+Name=Pi Pocket Desktop
 Comment=Native Rust + Rune Desktop for Pi Pocket
 Exec=$BIN_DIR/pi-pocket-desktop
 Icon=pi-pocket-desktop
