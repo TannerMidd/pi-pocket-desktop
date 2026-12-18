@@ -8,6 +8,7 @@ use tracing::warn;
 use super::{
     BackendCommand, BackendEvent, actions, cmd_agy, cmd_composer, cmd_conversation, cmd_design,
     cmd_extensions, cmd_panels, cmd_sessions, cmd_settings, cmd_shell, cmd_tasks, cmd_tools,
+    user_facing_error,
 };
 
 /// Runs a single [`BackendCommand`], turning errors into `ServerEvent::ActionError` ONLY for
@@ -42,7 +43,7 @@ pub(crate) async fn execute_command(
             warn!("Passive backend command failed: {err}");
         } else {
             warn!("Backend command failed: {err}");
-            emit_srv(ServerEvent::ActionError(err.to_string()));
+            emit_srv(ServerEvent::ActionError(user_facing_error(&err)));
         }
     }
 }

@@ -18,6 +18,9 @@ const INITIAL_BACKOFF_MS: u64 = 500;
 const MAX_BACKOFF_MS: u64 = 10_000;
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
+/// Disconnect reason emitted when `/api/events` answers HTTP 401 or 403 (TR-07).
+pub const AUTH_REFUSED_REASON: &str = "The server refused this key";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseFrame {
     pub event: String,
@@ -435,6 +438,19 @@ pub async fn run_linked_sse_loop(
                         }
                     }
                 }
+            }
+            Ok(resp)
+                if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+                    || resp.status() == reqwest::StatusCode::FORBIDDEN =>
+            {
+                let status = resp.status();
+                warn!(%status, "SSE stream refused credentials; stopping reconnect loop");
+                if !is_shutdown(&shutdown) {
+                    on_event(ServerEvent::Disconnected {
+                        reason: AUTH_REFUSED_REASON.to_string(),
+                    });
+                }
+                return;
             }
             Ok(resp) => {
                 let status = resp.status();
@@ -1259,5 +1275,71 @@ mod tests {
             events.lock().unwrap().clone(),
             vec!["connected", "connected", "closing"]
         );
+    }
+
+    /// TR-07: HTTP 401 or 403 on `/api/events` stops the SSE loop immediately with one
+    /// `Disconnected` event ("The server refused this key") and no `Reconnecting` retry.
+    #[tokio::test]
+    async fn t09_tr07_sse_stops_on_401_and_403_without_retrying() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        for status_line in ["401 Unauthorized", "403 Forbidden"] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let hits = Arc::new(AtomicUsize::new(0));
+            let hits_srv = hits.clone();
+
+            let server = tokio::spawn(async move {
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let body = r#"{"error":"Unauthorized"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                }
+            });
+
+            let client = PocketClient::new(format!("http://{addr}"), "bad-tok").unwrap();
+            let (_tx, rx) = watch::channel(false);
+            let events = Arc::new(std::sync::Mutex::new(Vec::<ServerEvent>::new()));
+            let events_cb = events.clone();
+
+            let loop_task = tokio::spawn(run_sse_loop(
+                client,
+                "tab-1".to_string(),
+                None,
+                rx,
+                move |ev| {
+                    events_cb.lock().unwrap().push(ev);
+                },
+            ));
+
+            tokio::time::timeout(Duration::from_secs(2), loop_task)
+                .await
+                .unwrap_or_else(|_| panic!("{status_line}: SSE loop must stop without retrying"))
+                .unwrap();
+            server.abort();
+
+            assert_eq!(
+                hits.load(Ordering::SeqCst),
+                1,
+                "{status_line}: must not reconnect after auth refusal"
+            );
+            let seen = events.lock().unwrap();
+            assert_eq!(seen.len(), 1, "{status_line}: expected one event, got {seen:?}");
+            match &seen[0] {
+                ServerEvent::Disconnected { reason } => {
+                    assert_eq!(reason, "The server refused this key");
+                }
+                other => panic!("{status_line}: expected Disconnected, got {other:?}"),
+            }
+        }
     }
 }
