@@ -166,7 +166,7 @@ fn render_session_row(
         .w_full()
         .h(46.0)
         .px(10.0)
-        .gap(12.0)
+        .gap(10.0)
         .items_center()
         .radius(t.r_row)
         .fill(Color::TRANSPARENT)
@@ -177,7 +177,7 @@ fn render_session_row(
         })
         .child(render_status_dot(sess, folder_color, is_unread, t))
         .child(
-            el().w(108.0).shrink().min_w(0.0).child(
+            el().w(96.0).fluid().child(
                 text(folder_name)
                     .font(TextStyle::new(12.0, 440.0).mono().lh(16.0))
                     .color(t.muted)
@@ -189,8 +189,7 @@ fn render_session_row(
                 .font(TextStyle::new(14.0, 560.0).lh(19.0).tracking(-0.08))
                 .color(t.text)
                 .grow(1.0)
-                .shrink()
-                .min_w(0.0)
+                .fluid()
                 .truncate(),
         );
 
@@ -203,7 +202,7 @@ fn render_session_row(
     } else if let Some(model) = sess.model.as_deref().filter(|m| !m.trim().is_empty()) {
         let short_model = model.rsplit('/').next().unwrap_or(model);
         row_el = row_el.child(
-            el().max_w(132.0).shrink().min_w(0.0).child(
+            el().max_w(120.0).fluid().child(
                 text(short_model)
                     .font(TextStyle::new(11.5, 440.0).mono().lh(15.0))
                     .color(t.faint)
@@ -236,7 +235,8 @@ fn render_meta_kv(
     dot: Option<Color>,
     t: &PocketTokens,
 ) -> El {
-    let mut val_row = row().grow(1.0).shrink().min_w(0.0).gap(6.0).items_center();
+    let tooltip = format!("{label}: {value}");
+    let mut val_row = row().grow(1.0).fluid().gap(6.0).items_center();
     if let Some(c) = dot {
         val_row = val_row.child(el().size(6.5, 6.5).radius(t.r_pill).fill(c));
     }
@@ -245,15 +245,17 @@ fn render_meta_kv(
             .font(TextStyle::new(12.0, 460.0).lh(17.0))
             .color(value_color)
             .grow(1.0)
-            .shrink()
-            .min_w(0.0)
+            .fluid()
             .truncate(),
     );
 
     row()
+        .key(format!("home-fact-{label}"))
         .w_full()
+        .min_w(0.0)
         .gap(10.0)
         .items_center()
+        .help(tooltip)
         .child(
             el().w(62.0).child(
                 text(label)
@@ -354,6 +356,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
     let new_session_pill = row()
         .key("home-act-new")
         .h(42.0)
+        .max_w_full()
         .px(14.0)
         .gap(8.0)
         .items_center()
@@ -373,7 +376,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .color(t.brand_ink),
         )
         .child(
-            el().max_w(110.0).shrink().min_w(0.0).child(
+            el().max_w(110.0).fluid().child(
                 text(default_folder)
                     .font(TextStyle::new(12.0, 480.0).mono().lh(16.0))
                     .color(t.brand_ink.alpha(0.75))
@@ -391,7 +394,9 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .key("home-act-launcher")
         .grow(1.0)
         .shrink()
+        .flex_basis(220.0)
         .min_w(180.0)
+        .max_w_full()
         .h(42.0)
         .px(14.0)
         .gap(9.0)
@@ -412,8 +417,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .font(TextStyle::new(13.5, 460.0).lh(18.0))
                 .color(t.body)
                 .grow(1.0)
-                .shrink()
-                .min_w(0.0)
+                .fluid()
                 .truncate(),
         )
         .child(render_keycap(&cmd_chord, &t));
@@ -421,6 +425,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
     let appearance_btn = row()
         .key("home-act-appearance")
         .h(42.0)
+        .max_w_full()
         .px(13.0)
         .gap(7.0)
         .items_center()
@@ -448,7 +453,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
     let action_strip = row()
         .key("home-action-strip")
         .w_full()
-        .gap(10.0)
+        .flex_wrap()
+        .gaps(8.0, 10.0)
         .items_center()
         .child(new_session_pill)
         .child(search_bar)
@@ -479,7 +485,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .take(9)
         .collect();
 
-    let mut header_right = row().gap(14.0).items_center();
+    let mut header_right = row().flex_wrap().gaps(4.0, 12.0).items_center();
     if pinned_or_working > 0 {
         header_right = header_right.child(
             row()
@@ -550,6 +556,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .key("home-recent-header")
         .w_full()
         .pb(8.0)
+        .flex_wrap()
+        .gaps(4.0, 12.0)
         .items_center()
         .justify_between()
         .child(
@@ -574,12 +582,14 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             .child(
                 text("Start a new session or connect to a Pi Pocket server to jump right in.")
                     .font(k.ty.small)
-                    .color(t.muted),
+                    .color(t.muted)
+                    .flow(),
             )
             .child(
                 row()
                     .pt(6.0)
-                    .gap(10.0)
+                    .flex_wrap()
+                    .gaps(6.0, 10.0)
                     .items_center()
                     .child(render_inline_link(
                         "home-empty-connect",
@@ -629,7 +639,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .key("home-sub-links")
         .w_full()
         .pt(8.0)
-        .gap(6.0)
+        .flex_wrap()
+        .gaps(4.0, 6.0)
         .items_center()
         .child(render_inline_link(
             "home-open-session",
@@ -714,7 +725,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
 
     let pi_glyph = el()
         .key("home-neofetch-pi")
-        .w(68.0)
+        .w(64.0)
         .pt(2.0)
         .center()
         .child(
@@ -726,9 +737,10 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
     let identity_header = row()
         .key("home-neofetch-identity")
         .w_full()
+        .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(12.0)
+        .gaps(4.0, 10.0)
         .child(
             row()
                 .gap(0.0)
@@ -773,12 +785,11 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 ),
         );
 
-    let col1 = col()
-        .key("home-nf-col1")
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(5.0)
+    let meta_grid = el()
+        .key("home-neofetch-grid")
+        .w_full()
+        .auto_fill_columns(216.0)
+        .gaps(5.0, 16.0)
         .child(render_meta_kv(
             "server",
             host_str,
@@ -799,14 +810,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             t.body,
             None,
             &t,
-        ));
-
-    let col2 = col()
-        .key("home-nf-col2")
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(5.0)
+        ))
         .child(render_meta_kv(
             "look",
             s.app.look.label().to_string(),
@@ -827,14 +831,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             if s.app.guard.enabled { t.ok } else { t.muted },
             None,
             &t,
-        ));
-
-    let col3 = col()
-        .key("home-nf-col3")
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(5.0)
+        ))
         .child(render_meta_kv(
             "folder",
             default_folder.to_string(),
@@ -860,15 +857,6 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             None,
             &t,
         ));
-
-    let meta_grid = row()
-        .key("home-neofetch-grid")
-        .w_full()
-        .gap(18.0)
-        .items_start()
-        .child(col1)
-        .child(col2)
-        .child(col3);
 
     let swatches = [
         ("red", pal.red),
@@ -950,7 +938,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             row()
                 .key("home-neofetch-body")
                 .w_full()
-                .gap(26.0)
+                .flex_wrap()
+                .gaps(16.0, 22.0)
                 .items_start()
                 .child(pi_glyph)
                 .child(
@@ -958,6 +947,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                         .key("home-neofetch-meta")
                         .grow(1.0)
                         .shrink()
+                        .flex_basis(250.0)
                         .min_w(0.0)
                         .gap(10.0)
                         .child(identity_header)
@@ -990,7 +980,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .items_center()
-                .px(32.0)
+                .px(24.0)
                 .pt(14.0)
                 .pb(36.0)
                 .child(content)
