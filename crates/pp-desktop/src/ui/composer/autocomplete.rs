@@ -336,38 +336,9 @@ pub(super) fn handle_composer_key_preview(s: &mut DesktopState, ev: &KeyEvent) -
         return true;
     }
 
-    // Up/Down history recall when composer is empty or already browsing sent history
-    if !ev.mods.primary() && !ev.mods.alt && !ev.mods.shift && !s.app.sent_history.is_empty() {
-        let browsing = s.app.history_idx.is_some();
-        let empty = s.composer_edit.text.trim().is_empty();
-        if matches!(ev.key, Key::Up) && (empty || browsing) {
-            let next_idx = match s.app.history_idx {
-                None => s.app.sent_history.len() - 1,
-                Some(0) => 0,
-                Some(i) => i - 1,
-            };
-            s.app.history_idx = Some(next_idx);
-            let item = s.app.sent_history[next_idx].clone();
-            s.composer_edit.replace_text(&item);
-            s.save_current_draft();
-            return true;
-        }
-        if matches!(ev.key, Key::Down)
-            && browsing
-            && let Some(i) = s.app.history_idx
-        {
-            if i + 1 < s.app.sent_history.len() {
-                let next_idx = i + 1;
-                s.app.history_idx = Some(next_idx);
-                let item = s.app.sent_history[next_idx].clone();
-                s.composer_edit.replace_text(&item);
-            } else {
-                s.app.history_idx = None;
-                s.composer_edit.clear();
-            }
-            s.save_current_draft();
-            return true;
-        }
+    // Up/Down history recall when composer is empty or already browsing sent history (P-139)
+    if s.handle_history_recall_key(ev) {
+        return true;
     }
 
     let Some(room) = s.app.active_room() else {

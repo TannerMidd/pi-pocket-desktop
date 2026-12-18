@@ -12,6 +12,7 @@ use rune::{ClipboardContent, TextEdit};
 
 use crate::worker::{BackendCommand, infer_mime_from_path};
 
+use super::history::{PersonScope, PromptHistoryStore, SessionScope};
 use super::{DesktopState, PendingAttachment};
 
 /// A pasted text longer than this many lines becomes a placeholder (`web/composer-drafts.js:11`).
@@ -162,15 +163,100 @@ struct TypingSent {
     at_secs: f64,
 }
 
-/// Per-session composer input state: long-paste placeholder map (P-126) and typing throttle (P-049).
+/// Per-server, per-person, per-conversation composer drafts (P-140) with one-time legacy
+/// migration from unscoped `LocalPrefs::drafts`.
+#[derive(Debug, Default)]
+pub struct ScopedDrafts {
+    entries: HashMap<SessionScope, String>,
+    legacy_pending: HashMap<ConversationId, String>,
+    legacy_migrated: bool,
+}
+
+impl ScopedDrafts {
+    /// Loads legacy unscoped drafts (`LocalPrefs::drafts`) so the first active `(server_origin,
+    /// person_id)` scope can claim them once.
+    pub fn load_legacy(&mut self, drafts: HashMap<ConversationId, String>) {
+        self.legacy_pending = drafts
+            .into_iter()
+            .filter(|(_, text)| !text.is_empty())
+            .collect();
+        self.legacy_migrated = self.legacy_pending.is_empty();
+    }
+
+    /// Migrates any pending legacy unscoped drafts once into `person`'s scope. Returns `true` if
+    /// drafts were moved.
+    pub fn migrate_legacy_once(&mut self, person: &PersonScope) -> bool {
+        if self.legacy_migrated {
+            return false;
+        }
+        self.legacy_migrated = true;
+        if self.legacy_pending.is_empty() {
+            return false;
+        }
+        let pending = std::mem::take(&mut self.legacy_pending);
+        for (conv_id, text) in pending {
+            if !text.is_empty() {
+                self.entries.entry(person.session(conv_id)).or_insert(text);
+            }
+        }
+        true
+    }
+
+    /// Returns the draft stored for `scope`, or `""` if none.
+    pub fn get(&self, scope: &SessionScope) -> &str {
+        self.entries.get(scope).map(String::as_str).unwrap_or("")
+    }
+
+    /// Sets or removes the draft for `scope`.
+    pub fn set(&mut self, scope: SessionScope, text: String) {
+        if text.is_empty() {
+            self.entries.remove(&scope);
+        } else {
+            self.entries.insert(scope, text);
+        }
+    }
+
+    /// All drafts belonging to `person`, keyed by conversation id (for `LocalPrefs::drafts`).
+    pub fn for_person(&self, person: &PersonScope) -> HashMap<ConversationId, String> {
+        self.entries
+            .iter()
+            .filter(|(scope, _)| {
+                scope.server_origin == person.server_origin && scope.person_id == person.person_id
+            })
+            .map(|(scope, text)| (scope.conversation_id, text.clone()))
+            .collect()
+    }
+
+    /// Returns unmigrated legacy drafts if migration has not run yet.
+    pub fn unmigrated_legacy(&self) -> Option<&HashMap<ConversationId, String>> {
+        (!self.legacy_migrated && !self.legacy_pending.is_empty()).then_some(&self.legacy_pending)
+    }
+}
+
+/// Per-session composer input state: long-paste placeholder map (P-126), typing throttle (P-049),
+/// scoped drafts (P-140), and scoped prompt history (P-139).
 #[derive(Debug, Default)]
 pub struct ComposerInputState {
     pastes: HashMap<ConversationId, HashMap<u64, String>>,
     last_typing: Option<TypingSent>,
     next_pasted_image_seq: u64,
+    drafts: ScopedDrafts,
+    history: PromptHistoryStore,
 }
 
 impl ComposerInputState {
+    /// Loads unscoped legacy drafts from `LocalPrefs` for one-time migration.
+    pub(crate) fn load_legacy_drafts(&mut self, drafts: HashMap<ConversationId, String>) {
+        self.drafts.load_legacy(drafts);
+    }
+
+    pub(crate) fn history(&self) -> &PromptHistoryStore {
+        &self.history
+    }
+
+    pub(crate) fn history_mut(&mut self) -> &mut PromptHistoryStore {
+        &mut self.history
+    }
     /// Stored long-paste entries for session `id`, if any.
     pub fn pastes_of(&self, id: ConversationId) -> Option<&HashMap<u64, String>> {
         self.pastes.get(&id)
@@ -496,6 +582,60 @@ impl DesktopState {
         self.note_typing(conv_id, place);
     }
 
+    /// Migrates legacy unscoped drafts (`LocalPrefs::drafts`) once into the current
+    /// `(server_origin, person_id)` scope.
+    pub fn migrate_legacy_drafts_once(&mut self) -> bool {
+        let person = self.current_person_scope();
+        self.composer_input.drafts.migrate_legacy_once(&person)
+    }
+
+    /// Returns the draft for `conv_id` in the current `(server_origin, person_id)` scope.
+    pub fn draft_for(&self, conv_id: ConversationId) -> &str {
+        let scope = self.current_session_scope(conv_id);
+        self.composer_input.drafts.get(&scope)
+    }
+
+    /// Updates the draft for `conv_id` in the current `(server_origin, person_id)` scope,
+    /// mirroring into `app.drafts` for current-scope compatibility.
+    pub fn set_draft_for(&mut self, conv_id: ConversationId, text: String) {
+        let scope = self.current_session_scope(conv_id);
+        self.composer_input.drafts.set(scope, text.clone());
+        if text.is_empty() {
+            self.app.drafts.remove(&conv_id);
+        } else {
+            self.app.drafts.insert(conv_id, text);
+        }
+    }
+
+    /// Returns the draft for the active session in the current `(server_origin, person_id)` scope.
+    pub fn active_draft(&self) -> &str {
+        self.app
+            .active_session
+            .map(|id| self.draft_for(id))
+            .unwrap_or("")
+    }
+
+    /// Updates the draft for the active session in the current `(server_origin, person_id)` scope.
+    pub fn set_active_draft(&mut self, text: String) {
+        if let Some(id) = self.app.active_session {
+            self.set_draft_for(id, text);
+        }
+    }
+
+    /// Draft map to write into `LocalPrefs::drafts` (current scope only, or unmigrated legacy
+    /// drafts if `Hello` has not yet claimed them).
+    pub(crate) fn drafts_for_prefs(&self) -> HashMap<ConversationId, String> {
+        let person = self.current_person_scope();
+        let scoped = self.composer_input.drafts.for_person(&person);
+        if !scoped.is_empty() {
+            return scoped;
+        }
+        if let Some(legacy) = self.composer_input.drafts.unmigrated_legacy() {
+            return legacy.clone();
+        }
+        scoped
+    }
+
     /// Places a generated prompt or feedback message into the session composer for review before sending.
     pub fn insert_into_composer(&mut self, msg: String) {
         if self.app.active_session.is_some_and(|id| self.is_sending(id)) {
@@ -508,12 +648,12 @@ impl DesktopState {
             format!("{existing}\n\n{msg}")
         };
         self.composer_edit.replace_text(&next);
-        self.app.set_active_draft(next);
+        self.set_active_draft(next);
         self.save_prefs();
     }
 
     pub fn save_current_draft(&mut self) {
-        self.app.set_active_draft(self.composer_edit.text.clone());
+        self.set_active_draft(self.composer_edit.text.clone());
         self.save_prefs();
     }
 
@@ -525,8 +665,11 @@ impl DesktopState {
         {
             self.note_typing(prev.conv_id, None);
         }
-        let draft = self.app.active_draft().to_string();
+        self.migrate_legacy_drafts_once();
+        self.reset_history_browsing();
+        let draft = self.active_draft().to_string();
         self.composer_edit.replace_text(&draft);
+        self.app.set_active_draft(draft);
         self.pending_attachments.show(self.app.active_session);
         self.autocomplete_idx = 0;
         self.autocomplete_hide_slash = false;
@@ -602,6 +745,8 @@ impl DesktopState {
         if self.app.send_mode == SendMode::Interrupt {
             self.app.send_mode = SendMode::Steer;
         }
+        self.remember_sent_prompt(id, &raw);
+        self.reset_history_browsing();
 
         if !live {
             self.dispatch(AppAction::Submit {
@@ -665,10 +810,12 @@ impl DesktopState {
         if let Some(cmd) = expanded.strip_prefix("!!") {
             let cmd = cmd.trim();
             if !cmd.is_empty() {
+                self.remember_sent_prompt(id, &expanded);
+                self.reset_history_browsing();
                 self.composer_edit.clear();
                 self.composer_input.clear_pastes(id);
                 self.note_typing(id, None);
-                self.app.set_active_draft(String::new());
+                self.set_active_draft(String::new());
                 self.dispatch(AppAction::RunShell {
                     id,
                     command: cmd.to_string(),
@@ -679,10 +826,12 @@ impl DesktopState {
         } else if let Some(cmd) = expanded.strip_prefix('!') {
             let cmd = cmd.trim();
             if !cmd.is_empty() {
+                self.remember_sent_prompt(id, &expanded);
+                self.reset_history_browsing();
                 self.composer_edit.clear();
                 self.composer_input.clear_pastes(id);
                 self.note_typing(id, None);
-                self.app.set_active_draft(String::new());
+                self.set_active_draft(String::new());
                 self.dispatch(AppAction::RunShell {
                     id,
                     command: cmd.to_string(),
@@ -699,10 +848,12 @@ impl DesktopState {
             && !self.is_unextended_goal_or_watch(&expanded)
             && self.execute_slash_command(&expanded)
         {
+            self.remember_sent_prompt(id, &expanded);
+            self.reset_history_browsing();
             self.composer_edit.clear();
             self.composer_input.clear_pastes(id);
             self.note_typing(id, None);
-            self.app.set_active_draft(String::new());
+            self.set_active_draft(String::new());
             self.save_prefs();
             return;
         }
@@ -737,20 +888,16 @@ impl DesktopState {
         };
 
         if !expanded.is_empty() {
-            self.app.sent_history.push(expanded.clone());
-            if self.app.sent_history.len() > pp_state::prefs::MAX_SENT_HISTORY {
-                let excess = self.app.sent_history.len() - pp_state::prefs::MAX_SENT_HISTORY;
-                self.app.sent_history.drain(0..excess);
-            }
+            self.remember_sent_prompt(id, &expanded);
         }
-        self.app.history_idx = None;
+        self.reset_history_browsing();
         self.composer_edit.clear();
         self.composer_input.clear_pastes(id);
         self.note_typing(id, None);
         self.autocomplete_idx = 0;
         self.autocomplete_hide_slash = false;
         self.autocomplete_hidden_mention = None;
-        self.app.set_active_draft(String::new());
+        self.set_active_draft(String::new());
         self.save_prefs();
 
         if !live {
@@ -881,11 +1028,13 @@ impl DesktopState {
     /// Puts `words` back in the composer of `conv_id`, above anything typed since.
     fn restore_words(&mut self, conv_id: ConversationId, on_screen: bool, words: &str) {
         if !on_screen {
-            let draft = match self.app.drafts.get(&conv_id) {
-                Some(d) if !d.trim().is_empty() => format!("{words}\n\n{d}"),
-                _ => words.to_string(),
+            let existing = self.draft_for(conv_id);
+            let draft = if !existing.trim().is_empty() {
+                format!("{words}\n\n{existing}")
+            } else {
+                words.to_string()
             };
-            self.app.drafts.insert(conv_id, draft);
+            self.set_draft_for(conv_id, draft);
             return;
         }
         if self.composer_edit.text.trim().is_empty() {
@@ -899,6 +1048,6 @@ impl DesktopState {
             self.composer_edit
                 .set_selection(anchor + added.len(), focus + added.len());
         }
-        self.app.set_active_draft(self.composer_edit.text.clone());
+        self.set_active_draft(self.composer_edit.text.clone());
     }
 }

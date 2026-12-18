@@ -23,6 +23,7 @@ mod agy;
 mod composer;
 mod design;
 mod events;
+mod history;
 mod images;
 mod invite;
 mod launcher;
@@ -1026,6 +1027,7 @@ impl DesktopState {
         // ── lane: composer.input ──────────────────────────────────────────
         //    composer.input: add new items at the end of this lane.
         // ── end of composer.input lane header ──
+        self.composer_input.load_legacy_drafts(self.app.drafts.clone());
         // ── lane: composer.slash ──────────────────────────────────────────
         //    composer.slash: add new items at the end of this lane.
         // ── end of composer.slash lane header ──
@@ -1127,7 +1129,7 @@ impl DesktopState {
             favorite_models,
             viewed_diff_files,
             work_cleared_at: self.app.work_cleared_at.clone(),
-            drafts: self.app.drafts.clone(),
+            drafts: self.drafts_for_prefs(),
             sent_history: self.app.sent_history.clone(),
             tag_filter: self.app.tag_filter.clone(),
             sidebar_width: Some(self.sidebar_pane.width()),
@@ -1484,6 +1486,7 @@ impl DesktopState {
         self.autocomplete_idx = 0;
         self.autocomplete_hide_slash = false;
         self.autocomplete_hidden_mention = None;
+        self.reset_history_browsing();
     }
 
     /// Sends an `AppAction` to the background worker and applies responsive optimistic updates.
