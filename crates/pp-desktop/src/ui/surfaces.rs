@@ -1884,3 +1884,331 @@ fn status_pill(label: &str, fg: Color, bg: Color, k: &Kit, t: &PocketTokens) -> 
         .fluid()
         .child(text(label).font(k.ty.small_medium).color(fg).truncate())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Cx, ElementInfo, Env, Runtime};
+    use serde_json::json;
+
+    const ROOM: ConversationId = 101;
+    const SID: &str = "s1";
+    const IDS: [&str; 7] = ["chk", "pick", "name", "go", "mine", "rows", "chart"];
+
+    /// A card with one of each control, a link, an extension component, and an unknown type.
+    fn fixture(can: &[(&str, bool)]) -> SurfaceView {
+        let components: HashMap<String, Value> = [
+            (
+                "root",
+                json!({ "type": "Column", "children":
+                    ["chk", "pick", "name", "acts", "rows", "chart", "future"] }),
+            ),
+            (
+                "chk",
+                json!({ "type": "CheckBox", "label": "Include logs", "bind": "/ok" }),
+            ),
+            (
+                "pick",
+                json!({ "type": "ChoicePicker", "label": "Preset", "bind": "/pick",
+                         "options": ["Light", "Dark"] }),
+            ),
+            (
+                "name",
+                json!({ "type": "TextField", "label": "Name", "bind": "/name" }),
+            ),
+            (
+                "acts",
+                json!({ "type": "Row", "children": ["go", "mine", "docs"] }),
+            ),
+            (
+                "go",
+                json!({ "type": "Button", "label": "Run", "style": "primary",
+                         "action": { "event": { "name": "run", "confirm": "Run it?" } } }),
+            ),
+            (
+                "mine",
+                json!({ "type": "Button", "label": "Owner only", "who": "owner",
+                         "action": { "event": { "name": "own" } } }),
+            ),
+            (
+                "docs",
+                json!({ "type": "Button", "label": "Docs",
+                         "action": { "open": { "url": "https://example.com/docs" } } }),
+            ),
+            (
+                "rows",
+                json!({ "type": "Table", "rows": "/rows", "select": "picked",
+                         "columns": [{ "label": "File", "value": "/row/name" }] }),
+            ),
+            (
+                "chart",
+                json!({ "type": "x.acme.Chart", "bind": "/series" }),
+            ),
+            (
+                "future",
+                json!({ "type": "Timeline", "text": "Step 1, then step 2" }),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        SurfaceView {
+            id: SID.into(),
+            title: "Release check".into(),
+            status: "open".into(),
+            who: "steer".into(),
+            by: String::new(),
+            call_id: "c1".into(),
+            rev: 1,
+            pv: 1,
+            root: "root".into(),
+            components,
+            data: json!({ "ok": false, "pick": "Light", "name": "",
+                          "rows": [{ "name": "a.rs", "picked": false }] }),
+            computed: None,
+            waiting: true,
+            final_note: None,
+            fallbacks: [("chart".to_string(), "Chart: 3 bars".to_string())]
+                .into_iter()
+                .collect(),
+            can: can.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+        }
+    }
+
+    fn all(can: bool) -> Vec<(&'static str, bool)> {
+        IDS.iter().map(|id| (*id, can)).collect()
+    }
+
+    fn view(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
+        let k = crate::theme_kit::build_kit_cached_for_state(s);
+        let surface = &s.app.rooms[&ROOM].surfaces[SID];
+        col()
+            .key("test-root")
+            .w_full()
+            .h_full()
+            .padding(12.0)
+            .child(render_surface_card(s, ROOM, surface, "t", &k))
+    }
+
+    fn run(surface: SurfaceView, width: f32) -> Runtime<DesktopState> {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let room = st.app.rooms.get_mut(&ROOM).expect("demo room");
+        room.surfaces.clear();
+        room.surfaces.insert(SID.into(), surface);
+        let mut rt = Runtime::new(st, view, (width, 1400.0), Env::new(true, 1.0));
+        for step in 0..3 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        rt
+    }
+
+    fn find(rt: &Runtime<DesktopState>, key: &str) -> ElementInfo {
+        let full = format!("t-surf-{SID}-{key}");
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(full.as_str()))
+            .unwrap_or_else(|| panic!("no element `{full}`"))
+    }
+
+    fn texts(rt: &Runtime<DesktopState>) -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text)
+            .collect()
+    }
+
+    fn surface_audit(rt: &Runtime<DesktopState>) -> Vec<String> {
+        rt.a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("t-surf-")))
+            .map(|i| format!("{:?} {:?} {}", i.key, i.rule, i.detail))
+            .collect()
+    }
+
+    #[test]
+    fn owner_sees_live_named_controls() {
+        let mut rt = run(fixture(&all(true)), 900.0);
+
+        for (key, role, name) in [
+            ("go-btn", "button", "Run"),
+            ("mine-btn", "button", "Owner only"),
+            ("chk-chk", "checkbox", "Include logs"),
+            ("pick-opt-0", "radio", "Light"),
+            ("name-apply", "button", "Apply Name"),
+            ("rows-sel-0", "checkbox", "Select row 1"),
+            ("docs-open-btn", "link", "Open example.com"),
+        ] {
+            let e = find(&rt, key);
+            assert_eq!(e.role, role, "{key}");
+            assert_eq!(e.label.as_deref(), Some(name), "{key}");
+            assert!(!e.disabled, "{key} must be live for the owner");
+        }
+        assert!(
+            !texts(&rt).iter().any(|t| t.contains("can use this")),
+            "no lock text for the owner"
+        );
+        assert!(texts(&rt).iter().any(|t| t == "Pi is waiting for you"));
+        let audit = surface_audit(&rt);
+        assert!(audit.is_empty(), "a11y issues: {audit:#?}");
+
+        rt.click(&format!("t-surf-{SID}-chk-chk"));
+        assert_eq!(
+            rt.state.surface_pending.get(SID).and_then(|p| p.get("/ok")),
+            Some(&Value::Bool(true))
+        );
+        rt.click(&format!("t-surf-{SID}-go-btn"));
+        assert!(rt.state.surface_confirm.is_some(), "confirm opens");
+        assert_eq!(find(&rt, "go-confirm-yes").label.as_deref(), Some("Yes"));
+        assert_eq!(
+            find(&rt, "go-confirm-cancel").label.as_deref(),
+            Some("Cancel")
+        );
+    }
+
+    #[test]
+    fn viewer_sees_disabled_controls_and_the_reason() {
+        let mut rt = run(fixture(&all(false)), 900.0);
+
+        for key in [
+            "go-btn",
+            "mine-btn",
+            "chk-chk",
+            "pick-opt-0",
+            "name-apply",
+            "rows-sel-0",
+        ] {
+            assert!(find(&rt, key).disabled, "{key} must be off for a viewer");
+        }
+        assert!(
+            texts(&rt)
+                .iter()
+                .any(|t| t == "Only guests who can steer and the owner can use this"),
+            "the footer names who can use the card: {:?}",
+            texts(&rt)
+        );
+        assert!(
+            !texts(&rt).iter().any(|t| t == "Pi is waiting for you"),
+            "a locked card does not say it waits for this person"
+        );
+        let audit = surface_audit(&rt);
+        assert!(audit.is_empty(), "a11y issues: {audit:#?}");
+
+        let _ = rt.try_click(&format!("t-surf-{SID}-chk-chk"));
+        let _ = rt.try_click(&format!("t-surf-{SID}-go-btn"));
+        assert!(
+            rt.state
+                .surface_pending
+                .get(SID)
+                .is_none_or(HashMap::is_empty)
+        );
+        assert!(rt.state.surface_confirm.is_none(), "a press does nothing");
+    }
+
+    #[test]
+    fn one_locked_control_says_why_under_it() {
+        let mut can = all(true);
+        can.retain(|(id, _)| *id != "mine");
+        can.push(("mine", false));
+        let rt = run(fixture(&can), 900.0);
+
+        let mine = find(&rt, "mine-btn");
+        assert!(mine.disabled);
+        assert_eq!(
+            mine.description.as_deref(),
+            Some("Only the owner can use this")
+        );
+        assert!(find(&rt, "mine-why").rect[2] > 0.0);
+        assert!(!find(&rt, "go-btn").disabled);
+        assert!(
+            !texts(&rt)
+                .iter()
+                .any(|t| t.contains("guests who can steer"))
+        );
+    }
+
+    #[test]
+    fn extension_fallback_names_the_component_and_offers_no_control() {
+        let rt = run(fixture(&all(true)), 900.0);
+        let all_text = texts(&rt);
+        assert!(
+            all_text
+                .iter()
+                .any(|t| t
+                    .contains("cannot draw the extension component \u{201c}x.acme.Chart\u{201d}")),
+            "{all_text:?}"
+        );
+        assert!(all_text.iter().any(|t| t == "Chart: 3 bars"));
+        assert!(
+            all_text
+                .iter()
+                .any(|t| t.contains("cannot draw the component \u{201c}Timeline\u{201d}"))
+        );
+        assert!(all_text.iter().any(|t| t == "Step 1, then step 2"));
+
+        for part in ["chart", "future"] {
+            let prefix = format!("t-surf-{SID}-{part}-");
+            let controls: Vec<_> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(&prefix)))
+                .filter(|e| e.focusable || matches!(e.role, "button" | "link" | "checkbox"))
+                .map(|e| e.key)
+                .collect();
+            assert!(controls.is_empty(), "{part}: {controls:?}");
+        }
+    }
+
+    #[test]
+    fn narrow_card_keeps_every_part_inside() {
+        for (who, surface) in [
+            ("owner", fixture(&all(true))),
+            ("viewer", fixture(&all(false))),
+        ] {
+            let rt = run(surface, 360.0);
+            crate::text_flow::check::assert_no_horizontal_overflow(&rt, "t-surf-", who);
+        }
+    }
+
+    #[test]
+    fn control_state_matches_the_web_rules() {
+        let open = fixture(&[("go", true), ("mine", false)]);
+        assert_eq!(
+            control_state(&open, "go"),
+            ControlState {
+                enabled: true,
+                why: String::new()
+            }
+        );
+        assert_eq!(
+            control_state(&open, "mine").why,
+            "Only the owner can use this"
+        );
+        assert_eq!(
+            control_state(&open, "chk").why,
+            "Only guests who can steer and the owner can use this"
+        );
+
+        let locked = fixture(&all(false));
+        assert_eq!(
+            control_state(&locked, "go").why,
+            "",
+            "the footer says it once"
+        );
+        assert!(locked_for(&locked).is_some());
+
+        let mut ended = fixture(&all(true));
+        ended.status = "done".into();
+        assert!(!control_state(&ended, "go").enabled);
+        assert!(locked_for(&ended).is_none());
+
+        assert_eq!(who_word("requester", "Sam"), "Sam and the owner");
+        assert_eq!(
+            who_word("requester", ""),
+            "the person Pi works for and the owner"
+        );
+        assert_eq!(who_word("anyone", ""), "someone else");
+        assert_eq!(who_word("owner", "Sam"), "the owner");
+    }
+}
