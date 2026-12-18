@@ -8,21 +8,22 @@ use pp_state::family::{FamilyIndex, LocalDateBucket};
 use pp_state::{
     Priority, SidebarTab, Slot, filter_sessions, folder_color_hex, group_sessions_priority,
 };
-use rune::{Cursor, El, TextStyle, col, el, row, text};
-use rune_kit::{Kit, headless};
+use rune::{El, TextStyle, col, el, row, text};
+use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::boards::local_date_bucket;
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
+use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::cmd_schedules::{TzData, local_tz};
 
 use super::row::render_session_row_with_priority;
 use super::{
-    matches_tag_filter, render_date_bucket_header, render_empty_list, render_section_header,
-    render_show_more_btn,
+    group_head_button, matches_tag_filter, render_date_bucket_header, render_empty_list,
+    render_foldable_section_header, render_section_header, render_show_more_btn,
+    toggle_sidebar_group,
 };
 
 /// Tracks which Priority slot held the open session before it was opened, matching web
@@ -167,6 +168,8 @@ pub(super) fn mark_group_all_read(st: &mut DesktopState, ids: &[ConversationId])
 }
 
 const PINNED_COLLAPSE_KEY: &str = "sb-group:pinned";
+const READY_COLLAPSE_KEY: &str = "sb-group:ready";
+const WORKING_COLLAPSE_KEY: &str = "sb-group:working";
 
 /// Filters `items` to top-level rows, folding linked children consistently across Priority,
 /// Recent, and Folders.
@@ -254,7 +257,7 @@ fn render_pinned_section_header(
         &icons::CHEVRON_RIGHT
     };
     let label = format!("Pinned {count}");
-    sheet_button(
+    group_head_button(
         row()
             .key("sec-pinned")
             .w_full()
@@ -267,6 +270,9 @@ fn render_pinned_section_header(
             .radius(t.r_row)
             .hover_fill(t.card)
             .fluid()
+            .on_press(|st: &mut DesktopState| {
+                toggle_sidebar_group(st, PINNED_COLLAPSE_KEY);
+            })
             .child(icons::svg(chevron_icon, 12.0, t.faint).a11y_hidden())
             .child(icons::svg(&icons::STAR, 11.0, t.warn).a11y_hidden())
             .child(
@@ -288,16 +294,8 @@ fn render_pinned_section_header(
                     ),
             ),
         label,
-        false,
+        is_open,
         k,
-        |st: &mut DesktopState| {
-            if !st.app.expanded_groups.remove(PINNED_COLLAPSE_KEY) {
-                st.app
-                    .expanded_groups
-                    .insert(PINNED_COLLAPSE_KEY.to_string());
-            }
-            st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
-        },
     )
 }
 
@@ -435,58 +433,66 @@ fn apply_priority_hold<'a>(
     });
 }
 
-/// A group head as a keyboard disclosure button (web `group-head`, `aria-expanded`): the role,
-/// `label` as its name, a Tab stop with the kit focus ring, and Return and Space. `content`
-/// carries its own `on_press`.
-fn group_head_button(content: El, label: String, expanded: bool, k: &Kit) -> El {
-    headless::Button::new(kit_focus_ring(content.cursor(Cursor::Pointer).hit(), k))
-        .label(label)
-        .expanded(expanded)
-        .press_on_return(true)
-        .build()
-}
-
 fn render_ready_section_header(
     count: usize,
+    is_open: bool,
     unread_ids: Vec<ConversationId>,
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
+    let chevron_icon = if is_open {
+        &icons::CHEVRON_DOWN
+    } else {
+        &icons::CHEVRON_RIGHT
+    };
+    let head_btn = group_head_button(
+        row()
+            .key("sec-ready")
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .min_h(24.0)
+            .px(6.0)
+            .gap(5.0)
+            .items_center()
+            .radius(t.r_row)
+            .hover_fill(t.card)
+            .on_press(|st: &mut DesktopState| {
+                toggle_sidebar_group(st, READY_COLLAPSE_KEY);
+            })
+            .child(icons::svg(chevron_icon, 12.0, t.faint).a11y_hidden())
+            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.ok))
+            .child(
+                text("Ready to read")
+                    .font(k.ty.small_medium)
+                    .color(t.ok)
+                    .truncate()
+                    .fluid(),
+            )
+            .child(
+                el().px(5.0)
+                    .py(1.0)
+                    .radius(t.r_pill)
+                    .fill(t.well)
+                    .child(
+                        text(count.to_string())
+                            .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
+                            .color(t.muted),
+                    ),
+            ),
+        format!("Ready to read {count}"),
+        is_open,
+        k,
+    );
+
     let mut bar = row()
-        .key("sec-ready")
+        .key("sidebar-ready-bar")
         .w_full()
-        .px(6.0)
-        .pt(6.0)
+        .pt(4.0)
         .pb(2.0)
-        .gap(6.0)
+        .gap(4.0)
         .items_center()
-        .child(
-            row()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(6.0)
-                .items_center()
-                .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.ok))
-                .child(
-                    text("Ready to read")
-                        .font(k.ty.small_medium)
-                        .color(t.ok)
-                        .truncate()
-                        .fluid(),
-                )
-                .child(
-                    el().px(5.0)
-                        .py(1.0)
-                        .radius(t.r_pill)
-                        .fill(t.well)
-                        .child(
-                            text(count.to_string())
-                                .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
-                                .color(t.muted),
-                        ),
-                ),
-        );
+        .child(head_btn);
 
     if !unread_ids.is_empty() {
         bar = bar.child(sheet_button(
@@ -634,27 +640,33 @@ pub(super) fn render_grouped_sessions_list(
                         filtering_tags,
                         false,
                     );
+                    let ready_open = searching
+                        || filtering_tags
+                        || !s.app.expanded_groups.contains(READY_COLLAPSE_KEY);
                     list_inner = list_inner.child(render_ready_section_header(
                         ready_rows.len(),
+                        ready_open,
                         unread_ids,
                         t,
                         k,
                     ));
-                    let shown = ready_rows.len().min(s.sidebar_limit);
-                    for sess in ready_rows.iter().take(shown) {
-                        note_first(sess.id, "ready");
-                        list_inner = list_inner.child(render_session_row_with_priority(
-                            s, sess, &priority, &family, &by_id, ref_now_ms, "ready", false, false,
-                            true, false, t, k,
-                        ));
-                    }
-                    if ready_rows.len() > shown {
-                        list_inner = list_inner.child(render_show_more_btn(
-                            "more-ready",
-                            ready_rows.len() - shown,
-                            t,
-                            k,
-                        ));
+                    if ready_open {
+                        let shown = ready_rows.len().min(s.sidebar_limit);
+                        for sess in ready_rows.iter().take(shown) {
+                            note_first(sess.id, "ready");
+                            list_inner = list_inner.child(render_session_row_with_priority(
+                                s, sess, &priority, &family, &by_id, ref_now_ms, "ready", false,
+                                false, true, false, t, k,
+                            ));
+                        }
+                        if ready_rows.len() > shown {
+                            list_inner = list_inner.child(render_show_more_btn(
+                                "more-ready",
+                                ready_rows.len() - shown,
+                                t,
+                                k,
+                            ));
+                        }
                     }
                 }
                 if !working.is_empty() {
@@ -667,21 +679,28 @@ pub(super) fn render_grouped_sessions_list(
                         filtering_tags,
                         false,
                     );
-                    list_inner = list_inner.child(render_section_header(
+                    let working_open = searching
+                        || filtering_tags
+                        || !s.app.expanded_groups.contains(WORKING_COLLAPSE_KEY);
+                    list_inner = list_inner.child(render_foldable_section_header(
                         "sec-working".to_string(),
+                        WORKING_COLLAPSE_KEY.to_string(),
                         "Working",
                         working_rows.len(),
+                        working_open,
                         t.brand,
                         Some(t.brand),
                         t,
                         k,
                     ));
-                    for sess in working_rows.iter().take(s.sidebar_limit) {
-                        note_first(sess.id, "working");
-                        list_inner = list_inner.child(render_session_row_with_priority(
-                            s, sess, &priority, &family, &by_id, ref_now_ms, "working", false,
-                            false, true, false, t, k,
-                        ));
+                    if working_open {
+                        for sess in working_rows.iter().take(s.sidebar_limit) {
+                            note_first(sess.id, "working");
+                            list_inner = list_inner.child(render_session_row_with_priority(
+                                s, sess, &priority, &family, &by_id, ref_now_ms, "working", false,
+                                false, true, false, t, k,
+                            ));
+                        }
                     }
                 }
                 if !quiet.is_empty() {
@@ -899,12 +918,11 @@ pub(super) fn render_grouped_sessions_list(
                     let is_open =
                         searching || filtering_tags || !s.app.expanded_groups.contains(&collapse_key);
 
-                    // AY-03: the date head keeps its own press handler and gets the button
-                    // role, a name, the Tab stop and the focus ring.
-                    list_inner = list_inner.child(group_head_button(
-                        render_date_bucket_header(*bucket, items.len(), is_open, t),
-                        format!("{} {}", bucket.heading(), items.len()),
+                    list_inner = list_inner.child(render_date_bucket_header(
+                        *bucket,
+                        items.len(),
                         is_open,
+                        t,
                         k,
                     ));
 
@@ -1007,11 +1025,16 @@ pub(super) fn render_grouped_sessions_list(
                 let pinned_open = searching
                     || filtering_tags
                     || !s.app.expanded_groups.contains(PINNED_COLLAPSE_KEY);
-                let visible_total: usize = if pinned_open { pinned_rows.len() } else { 0 }
-                    + folded_groups
-                        .iter()
-                        .map(|(_, _, _, rows)| rows.len())
-                        .sum::<usize>();
+                let mut visible_total = if pinned_open { pinned_rows.len() } else { 0 };
+                for (cwd, _, _, rows) in &folded_groups {
+                    let collapse_key = format!("sb-folder:{cwd}");
+                    let is_open = searching
+                        || filtering_tags
+                        || !s.app.expanded_groups.contains(&collapse_key);
+                    if is_open {
+                        visible_total += rows.len();
+                    }
+                }
                 let mut rendered = 0usize;
 
                 if !pinned_rows.is_empty() {
@@ -1051,31 +1074,39 @@ pub(super) fn render_grouped_sessions_list(
                     if rendered >= s.sidebar_limit {
                         break;
                     }
+                    let collapse_key = format!("sb-folder:{cwd}");
+                    let is_open = searching
+                        || filtering_tags
+                        || !s.app.expanded_groups.contains(&collapse_key);
                     let dot = color_u32(folder_color_hex(&cwd));
                     let label = if base.is_empty() {
                         "Workspace".to_string()
                     } else {
                         base
                     };
-                    list_inner = list_inner.child(render_section_header(
+                    list_inner = list_inner.child(render_foldable_section_header(
                         format!("sec-folder-{g_idx}"),
+                        collapse_key,
                         &label,
                         group_count,
+                        is_open,
                         t.text,
                         Some(dot),
                         t,
                         k,
                     ));
-                    for sess in rows {
-                        if rendered >= s.sidebar_limit {
-                            break;
+                    if is_open {
+                        for sess in rows {
+                            if rendered >= s.sidebar_limit {
+                                break;
+                            }
+                            rendered += 1;
+                            note_first(sess.id, "folder");
+                            list_inner = list_inner.child(render_session_row_with_priority(
+                                s, sess, &priority, &family, &by_id, ref_now_ms, "folder", false,
+                                false, true, false, t, k,
+                            ));
                         }
-                        rendered += 1;
-                        note_first(sess.id, "folder");
-                        list_inner = list_inner.child(render_session_row_with_priority(
-                            s, sess, &priority, &family, &by_id, ref_now_ms, "folder", false,
-                            false, true, false, t, k,
-                        ));
                     }
                 }
                 if visible_total > rendered {
@@ -2768,5 +2799,464 @@ mod a11y3_tests {
             let got = measure_prefixes(view, size, &["sec-"]);
             assert_eq!(got, Counts::default(), "AY-03: {view:?} {size:?} group head counts");
         }
+    }
+}
+
+/// A11Y-21 (X-300): Working, Ready to read, and folder heads fold as on the web; Needs you and
+/// Archived stay not foldable.
+#[cfg(test)]
+mod a11y21_tests {
+    use pp_protocol::types::{SessionApprovalBrief, SessionListItem};
+    use pp_state::SidebarTab;
+    use rune::{Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::theme_kit::build_kit_cached_for_state;
+
+    fn run(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        rt
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn find_el(rt: &Runtime<DesktopState>, key: &str) -> Option<rune::ElementInfo> {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn has_kit_focus_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring_color: Color) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    width,
+                    color,
+                    ..
+                } if *width > 0.0 && color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn press(rt: &mut Runtime<DesktopState>, key: Key, clock: &mut f64) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::NONE,
+        });
+        *clock += 0.05;
+        rt.frame(*clock);
+    }
+
+    fn tab_until_key(
+        rt: &mut Runtime<DesktopState>,
+        target_key: &str,
+        clock: &mut f64,
+    ) -> Option<usize> {
+        for step in 1..=400 {
+            press(rt, Key::Tab, clock);
+            if rt.presented_focus_key() == Some(target_key) {
+                eprintln!("A11Y-21 tab_until({target_key}): reached in {step} steps");
+                return Some(step);
+            }
+        }
+        eprintln!("A11Y-21 tab_until({target_key}): not reached in 400 steps");
+        None
+    }
+
+    fn assert_foldable_head(
+        rt: &Runtime<DesktopState>,
+        key: &str,
+        expected_name: &str,
+        expected_expanded: bool,
+        failures: &mut Vec<String>,
+    ) {
+        let Some(e) = find_el(rt, key) else {
+            failures.push(format!("X-300: `{key}` did not render"));
+            return;
+        };
+        if e.role != "button" {
+            failures.push(format!("X-300: `{key}` must have role `button`, got {:?}", e.role));
+        }
+        if !e.focusable {
+            failures.push(format!("X-300: `{key}` must be focusable (Tab stop)"));
+        }
+        let name = e.accessible_name.or(e.label).unwrap_or_default();
+        if name != expected_name {
+            failures.push(format!(
+                "X-300: `{key}` name must be {expected_name:?}, got {name:?}"
+            ));
+        }
+        if e.expanded != Some(expected_expanded) {
+            failures.push(format!(
+                "X-300: `{key}` expanded must be Some({expected_expanded}), got {:?}",
+                e.expanded
+            ));
+        }
+        if e.rect[2] < 23.9 || e.rect[3] < 23.9 {
+            failures.push(format!(
+                "X-300: `{key}` rect {:.1}x{:.1} is smaller than 24x24 pt",
+                e.rect[2], e.rect[3]
+            ));
+        }
+        for issue in rt.a11y_audit() {
+            if issue.key.as_deref() == Some(key) {
+                failures.push(format!(
+                    "X-300: `{key}` a11y audit issue {:?}: {}",
+                    issue.rule, issue.detail
+                ));
+            }
+        }
+    }
+
+    fn base_session(id: u64, title: &str, cwd: &str, ts: u64) -> SessionListItem {
+        SessionListItem {
+            id,
+            title: Some(title.into()),
+            cwd: cwd.into(),
+            created_at: ts - 500,
+            updated_at: ts,
+            ended_at: Some(ts),
+            ..SessionListItem::default()
+        }
+    }
+
+    #[inline(never)]
+    fn check_priority_ready_and_working_fold() -> Vec<String> {
+        let mut failures = Vec::new();
+        let now = 1_700_000_000_000u64;
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.app.demo_mode = false;
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.app.active_session = None;
+        st.app.pinned_sessions.clear();
+        st.quiet_expanded = false;
+
+        let mut needs = base_session(701, "Needs approval", "/work/alpha", now - 1_000);
+        needs.waiting = true;
+        needs.ended_at = None;
+        needs.approval = Some(SessionApprovalBrief {
+            id: "appr-701".into(),
+            conversation_id: 701,
+            tool: "bash".into(),
+            subject: "ls".into(),
+            reason: "Needs approval".into(),
+            requested_by: None,
+            form: None,
+            at: now - 1_000,
+            count: 1,
+        });
+        let ready1 = base_session(702, "Ready one", "/work/alpha", now - 2_000);
+        let ready2 = base_session(703, "Ready two", "/work/alpha", now - 3_000);
+        let mut working = base_session(704, "Working one", "/work/beta", now - 4_000);
+        working.busy = true;
+        working.ended_at = None;
+        let quiet = base_session(705, "Quiet one", "/work/beta", now - 5_000);
+
+        st.app.sessions = vec![needs, ready1, ready2, working, quiet];
+        st.app.seen_at.clear();
+        st.app.seen_at.insert(705, now);
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let mut clock = 2.5;
+
+        // Ready to read head and separate Mark all read button.
+        assert_foldable_head(&rt, "sec-ready", "Ready to read 2", true, &mut failures);
+        let mark_all = find_el(&rt, "sec-ready-mark-all-read");
+        if mark_all.as_ref().map(|e| e.role) != Some("button") {
+            failures.push("X-300: `sec-ready-mark-all-read` must remain a separate button".into());
+        }
+        if !has_key(&rt, "sess-row-ready-702") || !has_key(&rt, "sess-row-ready-703") {
+            failures.push("X-300: Ready rows must be visible before folding".into());
+        }
+
+        if tab_until_key(&mut rt, "sec-ready", &mut clock).is_none() {
+            failures.push("X-300: Tab did not reach `sec-ready`".into());
+        } else {
+            if !has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("X-300: focused `sec-ready` must paint kit focus ring".into());
+            }
+            press(&mut rt, Key::Enter, &mut clock);
+            if has_key(&rt, "sess-row-ready-702") || has_key(&rt, "sess-row-ready-703") {
+                failures.push("X-300: Return on `sec-ready` must hide Ready rows".into());
+            }
+            assert_foldable_head(&rt, "sec-ready", "Ready to read 2", false, &mut failures);
+            if !has_key(&rt, "sec-ready-mark-all-read") {
+                failures.push(
+                    "X-300: `sec-ready-mark-all-read` must stay present while Ready is folded"
+                        .into(),
+                );
+            }
+            press(&mut rt, Key::Enter, &mut clock);
+            if !has_key(&rt, "sess-row-ready-702") || !has_key(&rt, "sess-row-ready-703") {
+                failures.push("X-300: second Return on `sec-ready` must unfold Ready rows".into());
+            }
+            assert_foldable_head(&rt, "sec-ready", "Ready to read 2", true, &mut failures);
+            press(&mut rt, Key::Text(" ".into()), &mut clock);
+            if has_key(&rt, "sess-row-ready-702") {
+                failures.push("X-300: Space on `sec-ready` must fold Ready rows".into());
+            }
+            press(&mut rt, Key::Text(" ".into()), &mut clock);
+            if !has_key(&rt, "sess-row-ready-702") {
+                failures.push("X-300: Space on folded `sec-ready` must unfold Ready rows".into());
+            }
+        }
+
+        // Working head.
+        assert_foldable_head(&rt, "sec-working", "Working 1", true, &mut failures);
+        if !has_key(&rt, "sess-row-working-704") {
+            failures.push("X-300: Working row must be visible before folding".into());
+        }
+        if tab_until_key(&mut rt, "sec-working", &mut clock).is_none() {
+            failures.push("X-300: Tab did not reach `sec-working`".into());
+        } else {
+            if !has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("X-300: focused `sec-working` must paint kit focus ring".into());
+            }
+            press(&mut rt, Key::Enter, &mut clock);
+            if has_key(&rt, "sess-row-working-704") {
+                failures.push("X-300: Return on `sec-working` must hide Working rows".into());
+            }
+            assert_foldable_head(&rt, "sec-working", "Working 1", false, &mut failures);
+            press(&mut rt, Key::Enter, &mut clock);
+            if !has_key(&rt, "sess-row-working-704") {
+                failures.push("X-300: second Return on `sec-working` must unfold Working rows".into());
+            }
+            assert_foldable_head(&rt, "sec-working", "Working 1", true, &mut failures);
+            press(&mut rt, Key::Text(" ".into()), &mut clock);
+            if has_key(&rt, "sess-row-working-704") {
+                failures.push("X-300: Space on `sec-working` must fold Working rows".into());
+            }
+            press(&mut rt, Key::Text(" ".into()), &mut clock);
+            if !has_key(&rt, "sess-row-working-704") {
+                failures.push("X-300: Space on folded `sec-working` must unfold Working rows".into());
+            }
+        }
+
+        assert_no_horizontal_overflow(&rt, "sidebar-panel", "a11y21-priority-heads");
+        failures
+    }
+
+    #[inline(never)]
+    fn check_folder_heads_fold() -> Vec<String> {
+        let mut failures = Vec::new();
+        let now = 1_700_000_000_000u64;
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.app.demo_mode = false;
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Folders;
+        st.app.active_session = None;
+        st.app.pinned_sessions.clear();
+        st.sidebar_pane.set_width(220.0);
+        st.app.sessions = vec![
+            base_session(801, "Alpha one", "/work/alpha-very-long-workspace-name", now - 1_000),
+            base_session(802, "Alpha two", "/work/alpha-very-long-workspace-name", now - 2_000),
+            base_session(803, "Beta one", "/work/beta", now - 3_000),
+        ];
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = run(st, (900.0, 700.0));
+        let mut clock = 2.5;
+
+        assert_foldable_head(
+            &rt,
+            "sec-folder-0",
+            "alpha-very-long-workspace-name 2",
+            true,
+            &mut failures,
+        );
+        assert_foldable_head(&rt, "sec-folder-1", "beta 1", true, &mut failures);
+        if !has_key(&rt, "sess-row-folder-801")
+            || !has_key(&rt, "sess-row-folder-802")
+            || !has_key(&rt, "sess-row-folder-803")
+        {
+            failures.push("X-300: folder rows must be visible before folding".into());
+        }
+
+        if tab_until_key(&mut rt, "sec-folder-0", &mut clock).is_none() {
+            failures.push("X-300: Tab did not reach `sec-folder-0`".into());
+        } else {
+            if !has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("X-300: focused `sec-folder-0` must paint kit focus ring".into());
+            }
+            press(&mut rt, Key::Enter, &mut clock);
+            if has_key(&rt, "sess-row-folder-801") || has_key(&rt, "sess-row-folder-802") {
+                failures.push("X-300: Return on `sec-folder-0` must hide its rows".into());
+            }
+            if !has_key(&rt, "sess-row-folder-803") {
+                failures.push("X-300: folding `sec-folder-0` must keep `sec-folder-1` rows visible".into());
+            }
+            if has_key(&rt, "more-folders") {
+                failures.push("X-300: folding a folder must not render a bogus Show more button".into());
+            }
+            assert_foldable_head(
+                &rt,
+                "sec-folder-0",
+                "alpha-very-long-workspace-name 2",
+                false,
+                &mut failures,
+            );
+            press(&mut rt, Key::Enter, &mut clock);
+            if !has_key(&rt, "sess-row-folder-801") || !has_key(&rt, "sess-row-folder-802") {
+                failures.push("X-300: second Return on `sec-folder-0` must unfold its rows".into());
+            }
+            assert_foldable_head(
+                &rt,
+                "sec-folder-0",
+                "alpha-very-long-workspace-name 2",
+                true,
+                &mut failures,
+            );
+            press(&mut rt, Key::Text(" ".into()), &mut clock);
+            if has_key(&rt, "sess-row-folder-801") {
+                failures.push("X-300: Space on `sec-folder-0` must fold its rows".into());
+            }
+            press(&mut rt, Key::Text(" ".into()), &mut clock);
+            if !has_key(&rt, "sess-row-folder-801") {
+                failures.push("X-300: Space on folded `sec-folder-0` must unfold its rows".into());
+            }
+        }
+
+        assert_no_horizontal_overflow(&rt, "sidebar-panel", "a11y21-folder-heads-220");
+        failures
+    }
+
+    /// X-300: Working, Ready to read, and folder heads fold and unfold on Return/Space like the
+    /// web, hiding their rows and flipping `expanded`.
+    #[test]
+    fn a11y21_x300_working_ready_folder_heads_fold_like_web() {
+        let mut failures = Vec::new();
+        failures.extend(check_priority_ready_and_working_fold());
+        failures.extend(check_folder_heads_fold());
+        assert!(
+            failures.is_empty(),
+            "A11Y-21 X-300 foldable heads failures ({}):\n- {}",
+            failures.len(),
+            failures.join("\n- ")
+        );
+    }
+
+    #[inline(never)]
+    fn check_needs_you_and_archived_not_foldable() -> Vec<String> {
+        let mut failures = Vec::new();
+        let now = 1_700_000_000_000u64;
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.app.demo_mode = false;
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.app.active_session = None;
+        st.app.pinned_sessions.clear();
+
+        let mut needs = base_session(901, "Needs approval", "/work/alpha", now - 1_000);
+        needs.waiting = true;
+        needs.ended_at = None;
+        needs.approval = Some(SessionApprovalBrief {
+            id: "appr-901".into(),
+            conversation_id: 901,
+            tool: "bash".into(),
+            subject: "ls".into(),
+            reason: "Needs approval".into(),
+            requested_by: None,
+            form: None,
+            at: now - 1_000,
+            count: 1,
+        });
+        let mut archived = base_session(902, "Archived item", "/work/alpha", now - 2_000);
+        archived.archived = Some(true);
+        st.app.sessions = vec![needs, archived];
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let mut rt = run(st, (1280.0, 800.0));
+        if let Some(e) = find_el(&rt, "sec-needs-you") {
+            if e.role == "button" {
+                failures.push("X-300: `sec-needs-you` must not have role `button`".into());
+            }
+            if e.focusable {
+                failures.push("X-300: `sec-needs-you` must not be focusable".into());
+            }
+            if e.expanded.is_some() {
+                failures.push(format!(
+                    "X-300: `sec-needs-you` must not have `expanded`, got {:?}",
+                    e.expanded
+                ));
+            }
+        } else {
+            failures.push("X-300: `sec-needs-you` did not render".into());
+        }
+        rt.click("sec-needs-you");
+        rt.frame(2.5);
+        if !has_key(&rt, "sess-row-needs-901") {
+            failures.push("X-300: clicking `sec-needs-you` must not hide its rows".into());
+        }
+        if !rt.state.app.expanded_groups.is_empty() {
+            failures.push("X-300: clicking `sec-needs-you` must not mutate expanded_groups".into());
+        }
+
+        rt.click("sidebar-tab-Archived");
+        rt.frame(3.0);
+        if let Some(e) = find_el(&rt, "sec-archived") {
+            if e.role == "button" {
+                failures.push("X-300: `sec-archived` must not have role `button`".into());
+            }
+            if e.focusable {
+                failures.push("X-300: `sec-archived` must not be focusable".into());
+            }
+            if e.expanded.is_some() {
+                failures.push(format!(
+                    "X-300: `sec-archived` must not have `expanded`, got {:?}",
+                    e.expanded
+                ));
+            }
+        } else {
+            failures.push("X-300: `sec-archived` did not render".into());
+        }
+        rt.click("sec-archived");
+        rt.frame(3.5);
+        if !has_key(&rt, "sess-row-archived-902") {
+            failures.push("X-300: clicking `sec-archived` must not hide its rows".into());
+        }
+        if !rt.state.app.expanded_groups.is_empty() {
+            failures.push("X-300: clicking `sec-archived` must not mutate expanded_groups".into());
+        }
+
+        failures
+    }
+
+    /// X-300: Needs you and Archived stay not foldable.
+    #[test]
+    fn a11y21_x300_needs_you_and_archived_do_not_fold() {
+        let failures = check_needs_you_and_archived_not_foldable();
+        assert!(
+            failures.is_empty(),
+            "A11Y-21 X-300 non-foldable heads failures ({}):\n- {}",
+            failures.len(),
+            failures.join("\n- ")
+        );
     }
 }
