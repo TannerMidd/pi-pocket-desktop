@@ -42,8 +42,8 @@ pub(crate) fn processes_under(pid: u32) -> Vec<u32> {
 }
 
 /// The processes under `pid` from a walk with `pgrep -P` (macOS and the Unix systems with no
-/// `/proc`). Each pid shows once; the walk stops at 4096 processes.
-#[cfg(unix)]
+/// `/proc`). Each pid shows once; the walk stops at 4096 processes. Linux tests it too.
+#[cfg(all(unix, any(test, not(target_os = "linux"))))]
 pub(crate) fn processes_under_by_pgrep(pid: u32) -> Vec<u32> {
     let mut found: Vec<u32> = Vec::new();
     let mut next = vec![pid];
