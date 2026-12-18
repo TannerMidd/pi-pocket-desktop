@@ -8,6 +8,7 @@ use rune_kit::Kit;
 use crate::app_state::{DesktopState, Overlay};
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_toggle;
 
 use super::super::util::{format_clock_hm, truncate_chars};
 use super::reactions::append_reaction_controls;
@@ -82,35 +83,55 @@ pub(super) fn render_answer_actions(
         }),
     );
 
-    // Pin button
-    let pin_btn = if is_pinned {
-        action_chip_icon(
-            format!("{pane_key}-act-{entry_id}-pin"),
-            "Unpin message",
-            &icons::PIN,
-            "Pinned",
-            t.brand,
-            t.brand_soft,
-            k,
-            t,
+    // Pin button (X-284: keyboard toggle button whose accessible name starts with visible "Pinned")
+    let (pin_label, pin_body) = if is_pinned {
+        (
+            "Pinned, unpin message",
+            row()
+                .key(format!("{pane_key}-act-{entry_id}-pin"))
+                .help("Unpin message")
+                .h(24.0)
+                .min_w(24.0)
+                .px(6.0)
+                .items_center()
+                .gap(4.5)
+                .radius(6.0)
+                .fill(t.brand_soft)
+                .hover_fill(t.card_raised)
+                .press_fill(k.c.pressed)
+                .child(icons::svg(&icons::PIN, 13.5, t.brand).a11y_hidden())
+                .child(text("Pinned").font(k.ty.small_medium).color(t.brand)),
         )
     } else {
-        action_icon_btn(
-            format!("{pane_key}-act-{entry_id}-pin"),
+        (
             "Pin message",
-            &icons::PIN,
-            t.muted,
-            Color::TRANSPARENT,
-            k,
-            t,
+            row()
+                .key(format!("{pane_key}-act-{entry_id}-pin"))
+                .help("Pin message")
+                .h(24.0)
+                .min_w(24.0)
+                .px(6.0)
+                .center()
+                .radius(6.0)
+                .fill(Color::TRANSPARENT)
+                .hover_fill(t.card_raised)
+                .press_fill(k.c.pressed)
+                .child(icons::svg(&icons::PIN, 13.5, t.muted).a11y_hidden()),
         )
     };
-    bar = bar.child(pin_btn.on_press(move |state: &mut DesktopState| {
-        state.dispatch(AppAction::TogglePin {
-            id: conv_id,
-            entry_id,
-        });
-    }));
+    bar = bar.child(sheet_toggle(
+        pin_body,
+        pin_label,
+        None,
+        is_pinned,
+        k,
+        move |state: &mut DesktopState| {
+            state.dispatch(AppAction::TogglePin {
+                id: conv_id,
+                entry_id,
+            });
+        },
+    ));
 
     bar = bar.child(el().w(1.0).h(12.0).mx(3.0).fill(t.hair));
 
@@ -445,6 +466,143 @@ mod tests {
             sel_text.starts_with("abc\n\nUse ask_someone"),
             "P-076: active selection must not wipe draft \"abc\", got: {sel_text:?}"
         );
+    }
+
+    fn x284_color_close(a: rune::Color, b: rune::Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn x284_has_kit_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: rune::Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && x284_color_close(*color, ring_color)
+            )
+        })
+    }
+
+    #[inline(never)]
+    fn x284_check_pin_state(pinned: bool, activate_key: rune::Key, label: &str) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = make_ask_someone_state("Pinned answer body for X-284.");
+        st.cmd_tx = Some(tx);
+        if pinned && let Some(room) = st.app.rooms.get_mut(&101) {
+            room.pins.push(pp_protocol::types::PinItem {
+                entry_id: Some(7),
+                chat_id: None,
+                by: None,
+                at: None,
+            });
+        }
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run_ui(st);
+        while rx.try_recv().is_ok() {}
+
+        let audit = rt.a11y_audit();
+
+        let pin = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("primary-act-7-pin"))
+            .expect("X-284: primary-act-7-pin must render");
+        assert_eq!(pin.role, "button", "X-284 ({label}): pin must have role button");
+        assert!(pin.focusable, "X-284 ({label}): pin must be a Tab stop");
+        assert!(
+            pin.rect[2] >= 24.0 && pin.rect[3] >= 24.0,
+            "X-284 ({label}): pin must be >= 24x24 pt, got {:.1}x{:.1}",
+            pin.rect[2],
+            pin.rect[3]
+        );
+        let name = pin.accessible_name.or(pin.label).unwrap_or_default();
+        if pinned {
+            assert_eq!(
+                name, "Pinned, unpin message",
+                "X-284 ({label}): pinned accessible name must be \"Pinned, unpin message\""
+            );
+        } else {
+            assert_eq!(
+                name, "Pin message",
+                "X-284 ({label}): unpinned accessible name must be \"Pin message\""
+            );
+        }
+
+        let pin_issues: Vec<_> = audit
+            .iter()
+            .filter(|i| i.key.as_deref() == Some("primary-act-7-pin"))
+            .collect();
+        assert!(
+            pin_issues.is_empty(),
+            "X-284 ({label}): primary-act-7-pin must have zero a11y_audit issues, got {pin_issues:#?}"
+        );
+
+        let mut clock = 0.5;
+        let mut reached = false;
+        for _ in 0..120 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.05;
+            rt.frame(clock);
+            if rt.presented_focus_key() == Some("primary-act-7-pin") {
+                reached = true;
+                break;
+            }
+        }
+        assert!(
+            reached,
+            "X-284 ({label}): Tab must reach primary-act-7-pin"
+        );
+        clock += 0.05;
+        assert!(
+            x284_has_kit_focus_ring(&mut rt, clock, ring_color),
+            "X-284 ({label}): focused primary-act-7-pin must paint the kit focus ring"
+        );
+
+        rt.key(rune::KeyEvent {
+            key: activate_key,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+
+        let mut toggled = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(
+                cmd,
+                crate::worker::BackendCommand::App(pp_state::AppAction::TogglePin {
+                    id: 101,
+                    entry_id: 7,
+                })
+            ) {
+                toggled = true;
+            }
+        }
+        assert!(
+            toggled,
+            "X-284 ({label}): activating primary-act-7-pin must dispatch TogglePin"
+        );
+    }
+
+    #[test]
+    fn t128_x284_pin_action_label_in_name() {
+        x284_check_pin_state(true, rune::Key::Enter, "pinned-Return");
+        x284_check_pin_state(false, rune::Key::Text(" ".into()), "unpinned-Space");
     }
 }
 

@@ -11,6 +11,7 @@ use crate::app_state::{DesktopState, WorkspaceBoard};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
 
 use super::widgets::{empty_state, badge_pill, trailing_icon_small_button, trailing_icon_primary_button, compact_icon_action, strip_markdown_preview};
@@ -285,6 +286,27 @@ fn state_icon_for_derived(state: &str, size: f32, t: &PocketTokens) -> El {
     }
 }
 
+fn row_open_icon_shortcut(
+    key: String,
+    tooltip: &str,
+    t: &PocketTokens,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .size(24.0, 24.0)
+        .center()
+        .radius(5.0)
+        .hover_fill(t.well)
+        .help(tooltip)
+        .cursor(Cursor::Pointer)
+        .hit()
+        .focusable(false)
+        .a11y_hidden()
+        .on_press(on_press)
+        .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, t.muted).a11y_hidden())
+}
+
 fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
     let cid = sub.conversation_id;
     let derived = sub.derived_state();
@@ -299,6 +321,11 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
     } else {
         sub.name.clone()
     };
+    let model_opt = sub.model.as_deref().filter(|m| !m.is_empty());
+    let title_label = match model_opt {
+        Some(model) => format!("{}, {model}, open subagent", name.trim()),
+        None => format!("{}, open subagent", name.trim()),
+    };
 
     // Line 1: crisp state icon + wrapped bold name + optional model badge + right actions
     let mut title_col = col()
@@ -312,33 +339,39 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
                 .flow(),
         );
 
-    if let Some(model) = sub.model.as_deref().filter(|m| !m.is_empty()) {
+    if let Some(model) = model_opt {
         title_col = title_col.child(
             row()
                 .w_full()
                 .min_w(0.0)
-                .child(badge_pill(model, t.muted, t.well, k, t)),
+                .child(badge_pill(model, t.muted, t.well, k, t).a11y_hidden()),
         );
     }
 
-    let title_click = row()
-        .key(format!("subagent-open-title-{cid}"))
-        .grow(1.0)
-        .fluid()
-        .gap(6.0)
-        .items_start()
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(move |st: &mut DesktopState| {
+    let title_click = sheet_button(
+        row()
+            .key(format!("subagent-open-title-{cid}"))
+            .grow(1.0)
+            .fluid()
+            .min_h(24.0)
+            .gap(6.0)
+            .items_start()
+            .radius(4.0)
+            .child(
+                el().size(16.0, 16.0)
+                    .mt(1.0)
+                    .center()
+                    .a11y_hidden()
+                    .child(state_icon_for_derived(derived, 13.5, t)),
+            )
+            .child(title_col),
+        title_label,
+        false,
+        k,
+        move |st: &mut DesktopState| {
             st.open_subagent(cid);
-        })
-        .child(
-            el().size(16.0, 16.0)
-                .mt(1.0)
-                .center()
-                .child(state_icon_for_derived(derived, 13.5, t)),
-        )
-        .child(title_col);
+        },
+    );
 
     let mut actions = row().gap(4.0).items_center();
     if is_active {
@@ -370,13 +403,10 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
             },
         ));
     }
-    actions = actions.child(compact_icon_action(
+    actions = actions.child(row_open_icon_shortcut(
         format!("subagent-open-{cid}"),
-        &icons::ARROW_UP_RIGHT,
-        t.muted,
-        t.well,
         "Open subagent",
-        k,
+        t,
         move |st: &mut DesktopState| {
             st.open_subagent(cid);
         },
@@ -414,6 +444,12 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
         .py(8.5)
         .gap(3.0)
         .hover_fill(t.card_raised)
+        .cursor(Cursor::Pointer)
+        .hit()
+        .focusable(false)
+        .on_press(move |st: &mut DesktopState| {
+            st.open_subagent(cid);
+        })
         .child(line_one);
 
     if !snippet.is_empty() {
@@ -422,11 +458,6 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
                 .w_full()
                 .min_w(0.0)
                 .pl(22.0)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState| {
-                    st.open_subagent(cid);
-                })
                 .child(
                     text(snippet)
                         .font(TextStyle::new(11.5, 420.0).lh(15.0))
@@ -457,32 +488,39 @@ fn render_board_subagent_row(sub: &SubagentBoardEntry, k: &Kit, t: &PocketTokens
     } else {
         sub.name.clone()
     };
+    let title_label = format!("{}, open subagent", name.trim());
 
-    let title_click = row()
-        .key(format!("board-sub-title-{cid}"))
-        .grow(1.0)
-        .fluid()
-        .gap(6.0)
-        .items_start()
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(move |st: &mut DesktopState| {
-            st.open_subagent(cid);
-        })
-        .child(
-            el().size(16.0, 16.0)
-                .mt(1.0)
-                .center()
-                .child(state_icon_for_derived(derived, 13.5, t)),
-        )
-        .child(
-            col().grow(1.0).fluid().child(
-                text(name)
-                    .font(TextStyle::new(12.5, 600.0).lh(16.0))
-                    .color(t.text)
-                    .flow(),
+    let title_click = sheet_button(
+        row()
+            .key(format!("board-sub-title-{cid}"))
+            .grow(1.0)
+            .fluid()
+            .min_h(24.0)
+            .gap(6.0)
+            .items_start()
+            .radius(4.0)
+            .child(
+                el().size(16.0, 16.0)
+                    .mt(1.0)
+                    .center()
+                    .a11y_hidden()
+                    .child(state_icon_for_derived(derived, 13.5, t)),
+            )
+            .child(
+                col().grow(1.0).fluid().child(
+                    text(name)
+                        .font(TextStyle::new(12.5, 600.0).lh(16.0))
+                        .color(t.text)
+                        .flow(),
+                ),
             ),
-        );
+        title_label,
+        false,
+        k,
+        move |st: &mut DesktopState| {
+            st.open_subagent(cid);
+        },
+    );
 
     let mut actions = row().gap(4.0).items_center();
     if is_active {
@@ -514,13 +552,10 @@ fn render_board_subagent_row(sub: &SubagentBoardEntry, k: &Kit, t: &PocketTokens
             },
         ));
     }
-    actions = actions.child(compact_icon_action(
+    actions = actions.child(row_open_icon_shortcut(
         format!("board-sub-open-{cid}"),
-        &icons::ARROW_UP_RIGHT,
-        t.muted,
-        t.well,
         "Open subagent",
-        k,
+        t,
         move |st: &mut DesktopState| {
             st.open_subagent(cid);
         },
@@ -557,6 +592,12 @@ fn render_board_subagent_row(sub: &SubagentBoardEntry, k: &Kit, t: &PocketTokens
         .py(8.5)
         .gap(3.0)
         .hover_fill(t.card_raised)
+        .cursor(Cursor::Pointer)
+        .hit()
+        .focusable(false)
+        .on_press(move |st: &mut DesktopState| {
+            st.open_subagent(cid);
+        })
         .child(line_one);
 
     if !snippet.is_empty() {
@@ -565,11 +606,6 @@ fn render_board_subagent_row(sub: &SubagentBoardEntry, k: &Kit, t: &PocketTokens
                 .w_full()
                 .min_w(0.0)
                 .pl(22.0)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState| {
-                    st.open_subagent(cid);
-                })
                 .child(
                     text(snippet)
                         .font(TextStyle::new(11.5, 420.0).lh(15.0))
@@ -597,44 +633,57 @@ fn render_running_session_row(sess: &SessionListItem, k: &Kit, t: &PocketTokens)
     };
     let is_waiting = sess.approval.is_some() || sess.waiting;
 
+    let display_title = sess.display_title();
+    let model_opt = sess.model.as_deref().filter(|m| !m.is_empty());
+    let title_label = match model_opt {
+        Some(model) => format!("{}, {model}, open session", display_title.trim()),
+        None => format!("{}, open session", display_title.trim()),
+    };
+
     let mut title_col = col()
         .grow(1.0)
         .fluid()
         .gap(3.0)
         .child(
-            text(sess.display_title())
+            text(display_title)
                 .font(TextStyle::new(12.5, 600.0).lh(16.0))
                 .color(t.text)
                 .flow(),
         );
 
-    if let Some(model) = sess.model.as_deref().filter(|m| !m.is_empty()) {
+    if let Some(model) = model_opt {
         title_col = title_col.child(
             row()
                 .w_full()
                 .min_w(0.0)
-                .child(badge_pill(model, t.muted, t.well, k, t)),
+                .child(badge_pill(model, t.muted, t.well, k, t).a11y_hidden()),
         );
     }
 
-    let title_click = row()
-        .key(format!("running-sess-title-{sid}"))
-        .grow(1.0)
-        .fluid()
-        .gap(6.0)
-        .items_start()
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(move |st: &mut DesktopState| {
+    let title_click = sheet_button(
+        row()
+            .key(format!("running-sess-title-{sid}"))
+            .grow(1.0)
+            .fluid()
+            .min_h(24.0)
+            .gap(6.0)
+            .items_start()
+            .radius(4.0)
+            .child(
+                el().size(16.0, 16.0)
+                    .mt(1.0)
+                    .center()
+                    .a11y_hidden()
+                    .child(state_icon_for_derived(derived, 13.5, t)),
+            )
+            .child(title_col),
+        title_label,
+        false,
+        k,
+        move |st: &mut DesktopState| {
             st.select_session(sid);
-        })
-        .child(
-            el().size(16.0, 16.0)
-                .mt(1.0)
-                .center()
-                .child(state_icon_for_derived(derived, 13.5, t)),
-        )
-        .child(title_col);
+        },
+    );
 
     let mut actions = row().gap(4.0).items_center();
     if sess.busy || sess.waiting {
@@ -650,13 +699,10 @@ fn render_running_session_row(sess: &SessionListItem, k: &Kit, t: &PocketTokens)
             },
         ));
     }
-    actions = actions.child(compact_icon_action(
+    actions = actions.child(row_open_icon_shortcut(
         format!("running-sess-open-{sid}"),
-        &icons::ARROW_UP_RIGHT,
-        t.muted,
-        t.well,
         "Open session",
-        k,
+        t,
         move |st: &mut DesktopState| {
             st.select_session(sid);
         },
@@ -688,17 +734,18 @@ fn render_running_session_row(sess: &SessionListItem, k: &Kit, t: &PocketTokens)
         .py(8.5)
         .gap(3.0)
         .hover_fill(t.card_raised)
+        .cursor(Cursor::Pointer)
+        .hit()
+        .focusable(false)
+        .on_press(move |st: &mut DesktopState| {
+            st.select_session(sid);
+        })
         .child(line_one)
         .child(
             col()
                 .w_full()
                 .min_w(0.0)
                 .pl(22.0)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState| {
-                    st.select_session(sid);
-                })
                 .child(
                     text(subtitle)
                         .font(TextStyle::new(11.5, 420.0).lh(15.0))
@@ -1027,6 +1074,268 @@ mod tests {
                 child.path
             );
         }
+    }
+
+    fn x285_color_close(a: rune::Color, b: rune::Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn x285_has_kit_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: rune::Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && x285_color_close(*color, ring_color)
+            )
+        })
+    }
+
+    #[inline(never)]
+    fn x285_agents_state() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.inspector = InspectorTab::Subagents;
+        st.inspector_pane.set_width(360.0);
+        st.app.subagents_board.clear();
+        for sess in &mut st.app.sessions {
+            sess.busy = false;
+            sess.waiting = false;
+            sess.approval = None;
+        }
+        if let Some(room) = st.app.rooms.get_mut(&101) {
+            room.subagents = vec![SubagentSummary {
+                conversation_id: 8101,
+                name: "Room worker".into(),
+                model: Some("claude-sonnet-4-6".into()),
+                task: Some("Short task.".into()),
+                busy: true,
+                ..Default::default()
+            }];
+        }
+        st.app.subagents_board = vec![SubagentBoardEntry {
+            id: 101,
+            conversation_id: 8102,
+            name: "Workspace helper".into(),
+            asked: Some("Short question.".into()),
+            failed: Some(true),
+            answered_at: Some(1_797_536_470_000),
+            ..Default::default()
+        }];
+        st.app.sessions.push(SessionListItem {
+            id: 8103,
+            title: Some("Build runner".into()),
+            cwd: "/home/dev/shop-web".into(),
+            busy: true,
+            model: Some("claude-sonnet-4-6".into()),
+            step: None,
+            ..Default::default()
+        });
+        st
+    }
+
+    #[inline(never)]
+    fn x285_check_semantics_and_audit() {
+        let rt = run_inspector(x285_agents_state(), (1280.0, 900.0));
+        let audit = rt.a11y_audit();
+
+        let all = rt.elements();
+        let find = |key: &str| {
+            all.iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("X-285: expected element `{key}`"))
+                .clone()
+        };
+
+        for (key, visible_prefix) in [
+            ("subagent-open-title-8101", "Room worker"),
+            ("board-sub-title-8102", "Workspace helper"),
+            ("running-sess-title-8103", "Build runner"),
+        ] {
+            let el = find(key);
+            assert_eq!(
+                el.role, "button",
+                "X-285: `{key}` must expose role button, got {:?}",
+                el.role
+            );
+            assert!(el.focusable, "X-285: `{key}` must be a Tab stop");
+            let name = el.accessible_name.or(el.label).unwrap_or_default();
+            assert!(
+                name.starts_with(visible_prefix),
+                "X-285: `{key}` accessible name {name:?} must start with visible text {visible_prefix:?}"
+            );
+            assert!(
+                el.rect[2] >= 24.0 && el.rect[3] >= 24.0,
+                "X-285: `{key}` must be >= 24x24 pt, got {:.1}x{:.1}",
+                el.rect[2],
+                el.rect[3]
+            );
+        }
+
+        // Redundant open icon buttons keep their keys for mouse click, but are hidden from Tab
+        // so each row has 1 open Tab stop (the title).
+        for icon_key in [
+            "subagent-open-8101",
+            "board-sub-open-8102",
+            "running-sess-open-8103",
+        ] {
+            let el = find(icon_key);
+            assert!(
+                !el.focusable,
+                "X-285: redundant open icon `{icon_key}` must be hidden from Tab (1 Tab stop per row)"
+            );
+        }
+
+        // Distinct actions (Stop, Dismiss) remain keyboard buttons.
+        for action_key in [
+            "subagent-stop-8101",
+            "board-sub-dismiss-8102",
+            "running-sess-stop-8103",
+        ] {
+            let el = find(action_key);
+            assert_eq!(el.role, "button", "X-285: `{action_key}` must keep role button");
+            assert!(el.focusable, "X-285: `{action_key}` must stay a Tab stop");
+        }
+
+        let tab_rect = rect_of(&rt, "subagents-tab");
+        let subagents_issues: Vec<_> = audit
+            .iter()
+            .filter(|i| {
+                i.key.as_deref().is_some_and(|k| {
+                    k.starts_with("subagent-")
+                        || k.starts_with("board-sub-")
+                        || k.starts_with("running-sess-")
+                }) || (i.key.is_none()
+                    && i.rule == rune::A11yAuditRule::SmallTarget
+                    && i.detail.contains("15.0 pt"))
+            })
+            .collect();
+        assert!(
+            subagents_issues.is_empty(),
+            "X-285: Agents inspector (tab={tab_rect:?}) must have zero a11y_audit issues, got {subagents_issues:#?}"
+        );
+    }
+
+    #[inline(never)]
+    fn x285_check_tab_and_activate(target_key: &str, expected_session: u64, key: rune::Key) {
+        let st = x285_agents_state();
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run_inspector(st, (1280.0, 900.0));
+
+        // Walk Tab stops through the window until we hit `target_key`.
+        let mut clock = 2.0;
+        let mut reached = false;
+        let mut seen = Vec::new();
+        for _ in 0..160 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.05;
+            rt.frame(clock);
+            let cur = rt.presented_focus_key().map(str::to_string);
+            if let Some(ref k) = cur {
+                assert!(
+                    !matches!(
+                        k.as_str(),
+                        "subagent-open-8101" | "board-sub-open-8102" | "running-sess-open-8103"
+                    ),
+                    "X-285: Tab must not stop on redundant open icon `{k}`"
+                );
+                if k == target_key {
+                    reached = true;
+                    break;
+                }
+                seen.push(k.clone());
+            }
+        }
+        assert!(
+            reached,
+            "X-285: Tab must reach `{target_key}`; visited={seen:?}"
+        );
+        clock += 0.05;
+        assert!(
+            x285_has_kit_focus_ring(&mut rt, clock, ring_color),
+            "X-285: focused `{target_key}` must paint the kit focus ring"
+        );
+
+        rt.key(rune::KeyEvent {
+            key,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(expected_session),
+            "X-285: activating `{target_key}` must open session/subagent {expected_session}"
+        );
+    }
+
+    #[inline(never)]
+    fn x285_check_mouse_snippet_and_actions() {
+        let mut rt = run_inspector(x285_agents_state(), (1280.0, 900.0));
+        // Clicking Stop must NOT open the subagent (card press must not fire on child click).
+        rt.click("subagent-stop-8101");
+        rt.frame(2.5);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(101),
+            "X-285: clicking Stop must not open subagent 8101"
+        );
+
+        // Clicking the snippet text must still open subagent 8101.
+        let snippet_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.text.as_deref() == Some("Short task."))
+            .expect("X-285: snippet text must render");
+        let sx = snippet_el.rect[0] + snippet_el.rect[2] * 0.5;
+        let sy = snippet_el.rect[1] + snippet_el.rect[3] * 0.5;
+        rt.pointer_move(sx, sy);
+        rt.pointer_down(sx, sy);
+        rt.pointer_up(sx, sy);
+        rt.frame(3.0);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(8101),
+            "X-285: clicking the snippet area must still open subagent 8101"
+        );
+
+        // Clicking the open icon shortcut must still open subagent 8102.
+        rt.click("board-sub-open-8102");
+        rt.frame(3.5);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(8102),
+            "X-285: clicking the open icon shortcut must still open subagent 8102"
+        );
+    }
+
+    #[test]
+    fn t128_x285_agents_titles_are_tab_stops() {
+        x285_check_semantics_and_audit();
+        x285_check_tab_and_activate("subagent-open-title-8101", 8101, rune::Key::Enter);
+        x285_check_tab_and_activate(
+            "board-sub-title-8102",
+            8102,
+            rune::Key::Text(" ".into()),
+        );
+        x285_check_tab_and_activate("running-sess-title-8103", 8103, rune::Key::Enter);
+        x285_check_mouse_snippet_and_actions();
     }
 }
 
