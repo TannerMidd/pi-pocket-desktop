@@ -29,6 +29,75 @@ pub const MAX_PREF_SCOPES: usize = 32;
 /// Most dismissed extension start-up notice module names kept per server origin (X-209).
 pub const MAX_DISMISSED_EXT_NOTICES_PER_ORIGIN: usize = 200;
 
+/// Most per-kind entry presentation modes kept (web `MODE_LIMIT`, X-175).
+pub const MAX_PRESENTATION_MODES: usize = 256;
+
+/// `true` when `mode` is one of the web's `PRESENTATION_MODES` (`open`, `folded`, `hidden`).
+pub fn is_valid_presentation_mode(mode: &str) -> bool {
+    matches!(mode, "open" | "folded" | "hidden")
+}
+
+fn deserialize_presentation_mode<'de, D>(
+    deserializer: D,
+) -> Result<HashMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct PresentationModeVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for PresentationModeVisitor {
+        type Value = HashMap<String, String>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a map of entry kinds to presentation modes")
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(HashMap::new())
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut seen: HashMap<String, (usize, Option<String>)> = HashMap::new();
+            let mut seq: usize = 0;
+
+            while let Some((key, value)) = map.next_entry::<String, serde_json::Value>()? {
+                let valid = match value {
+                    serde_json::Value::String(mode) if is_valid_presentation_mode(&mode) => {
+                        Some(mode)
+                    }
+                    _ => None,
+                };
+                seen.insert(key, (seq, valid));
+                seq += 1;
+            }
+
+            let mut valid_entries: Vec<(usize, String, String)> = seen
+                .into_iter()
+                .filter_map(|(key, (order, mode))| mode.map(|m| (order, key, m)))
+                .collect();
+
+            if valid_entries.len() > MAX_PRESENTATION_MODES {
+                valid_entries.sort_unstable_by_key(|(order, _, _)| *order);
+                let excess = valid_entries.len() - MAX_PRESENTATION_MODES;
+                valid_entries.drain(0..excess);
+            }
+
+            Ok(valid_entries
+                .into_iter()
+                .map(|(_, key, mode)| (key, mode))
+                .collect())
+        }
+    }
+
+    deserializer.deserialize_any(PresentationModeVisitor)
+}
+
 /// A sent prompt of one conversation (web `history.js` record, X-154).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -187,7 +256,7 @@ pub struct LocalPrefs {
     pub sidebar_width: Option<f32>,
     #[serde(default)]
     pub inspector_width: Option<f32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_presentation_mode")]
     pub presentation_mode: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_mode: Option<String>,
@@ -544,6 +613,7 @@ impl LocalPrefs {
         prefs.trim_sent_history();
         prefs.trim_scopes();
         prefs.trim_dismissed_extension_notices();
+        prefs.trim_presentation_mode();
         prefs
     }
 
@@ -575,6 +645,7 @@ impl LocalPrefs {
         normalized.trim_sent_history();
         normalized.trim_scopes();
         normalized.trim_dismissed_extension_notices();
+        normalized.trim_presentation_mode();
         let bytes = serde_json::to_vec_pretty(&normalized)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
 
@@ -706,6 +777,21 @@ impl LocalPrefs {
             }
         }
     }
+
+    /// Drops invalid presentation modes (anything other than `open`, `folded`, or `hidden`) and
+    /// caps the map to [`MAX_PRESENTATION_MODES`] entries (X-175).
+    fn trim_presentation_mode(&mut self) {
+        self.presentation_mode
+            .retain(|_, mode| is_valid_presentation_mode(mode));
+        if self.presentation_mode.len() > MAX_PRESENTATION_MODES {
+            let mut keys: Vec<String> = self.presentation_mode.keys().cloned().collect();
+            keys.sort();
+            let excess = keys.len() - MAX_PRESENTATION_MODES;
+            for drop_key in keys.into_iter().take(excess) {
+                self.presentation_mode.remove(&drop_key);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -743,7 +829,7 @@ mod tests {
         prefs.drafts.insert(42, "draft message".into());
         prefs
             .presentation_mode
-            .insert("42:art-1".into(), "slides".into());
+            .insert("42:art-1".into(), "open".into());
 
         for i in 0..120 {
             prefs.push_sent_history(format!("prompt {i}"));
@@ -1047,6 +1133,144 @@ mod tests {
             Some([103, 101, 102].as_slice()),
             "scoped pins keep exact user order while deduplicating"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t78_x175_invalid_modes_dropped_and_cap_256() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-t78-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+        let modes = ["open", "folded", "hidden"];
+
+        // 1. 270 valid kinds interleaved with invalid string modes: drop invalid, keep 256 newest.
+        let mut pairs = Vec::new();
+        pairs.push(r#""x.bad.first":"slides""#.to_string());
+        for i in 0..270usize {
+            let mode = modes[i % modes.len()];
+            pairs.push(format!(r#""x.mod.k{i:03}":"{mode}""#));
+            if i == 10 {
+                pairs.push(r#""x.bad.empty":"""#.to_string());
+            } else if i == 135 {
+                pairs.push(r#""x.bad.upper":"OPEN""#.to_string());
+                pairs.push(r#""x.bad.space":" open ""#.to_string());
+            }
+        }
+        pairs.push(r#""x.bad.last":"collapsed""#.to_string());
+        let json = format!(r#"{{"presentationMode":{{{}}}}}"#, pairs.join(","));
+        fs::write(&path, json).unwrap();
+
+        let loaded = LocalPrefs::load_from(&path);
+        assert!(!dir.join("prefs.json.bak").exists(), "valid json must not be treated as corrupt");
+        assert_eq!(
+            loaded.presentation_mode.len(),
+            256,
+            "presentation_mode must be capped at 256 kinds on load"
+        );
+        for bad in [
+            "x.bad.first",
+            "x.bad.empty",
+            "x.bad.upper",
+            "x.bad.space",
+            "x.bad.last",
+        ] {
+            assert!(
+                !loaded.presentation_mode.contains_key(bad),
+                "invalid mode entry {bad} must be dropped on load"
+            );
+        }
+        for i in 0..14usize {
+            let old_key = format!("x.mod.k{i:03}");
+            assert!(
+                !loaded.presentation_mode.contains_key(&old_key),
+                "oldest entry {old_key} must be evicted past 256 kinds"
+            );
+        }
+        for i in 14..270usize {
+            let key = format!("x.mod.k{i:03}");
+            let expected = modes[i % modes.len()];
+            assert_eq!(
+                loaded.presentation_mode.get(&key).map(String::as_str),
+                Some(expected),
+                "newest entry {key} must be retained with mode {expected}"
+            );
+        }
+
+        // 2. Non-string JSON values are dropped without corrupting prefs or consuming cap slots.
+        let mut mixed = vec![
+            r#""x.bad.num":42"#.to_string(),
+            r#""x.bad.null":null"#.to_string(),
+            r#""x.bad.bool":true"#.to_string(),
+            r#""x.bad.arr":["open"]"#.to_string(),
+            r#""x.bad.obj":{"mode":"open"}"#.to_string(),
+        ];
+        for i in 0..256usize {
+            let mode = modes[i % modes.len()];
+            mixed.push(format!(r#""x.keep.k{i:03}":"{mode}""#));
+        }
+        fs::write(&path, format!(r#"{{"presentationMode":{{{}}}}}"#, mixed.join(","))).unwrap();
+
+        let loaded_mixed = LocalPrefs::load_from(&path);
+        assert!(
+            !dir.join("prefs.json.bak").exists(),
+            "non-string presentationMode values must be dropped, not mark prefs corrupt"
+        );
+        assert_eq!(loaded_mixed.presentation_mode.len(), 256);
+        for i in 0..256usize {
+            let key = format!("x.keep.k{i:03}");
+            assert_eq!(
+                loaded_mixed.presentation_mode.get(&key).map(String::as_str),
+                Some(modes[i % modes.len()])
+            );
+        }
+
+        // 3. Duplicate key takes its latest position and value; invalid override drops the key.
+        let mut dup = Vec::new();
+        dup.push(r#""x.dup.k000":"open""#.to_string());
+        for i in 1..=257usize {
+            dup.push(format!(r#""x.dup.k{i:03}":"folded""#));
+        }
+        dup.push(r#""x.dup.k255":"bogus""#.to_string());
+        dup.push(r#""x.dup.k000":"hidden""#.to_string());
+        fs::write(&path, format!(r#"{{"presentationMode":{{{}}}}}"#, dup.join(","))).unwrap();
+
+        let loaded_dup = LocalPrefs::load_from(&path);
+        assert_eq!(loaded_dup.presentation_mode.len(), 256);
+        assert_eq!(
+            loaded_dup.presentation_mode.get("x.dup.k000").map(String::as_str),
+            Some("hidden"),
+            "key updated at the end must be kept as newest with its updated mode"
+        );
+        assert!(
+            !loaded_dup.presentation_mode.contains_key("x.dup.k001"),
+            "oldest surviving key must be evicted once k000 moves to the end"
+        );
+        assert!(
+            !loaded_dup.presentation_mode.contains_key("x.dup.k255"),
+            "key overridden with an invalid mode must be dropped"
+        );
+
+        // 4. Null presentationMode loads cleanly as empty.
+        fs::write(&path, br#"{"presentationMode":null}"#).unwrap();
+        let loaded_null = LocalPrefs::load_from(&path);
+        assert!(!dir.join("prefs.json.bak").exists());
+        assert!(loaded_null.presentation_mode.is_empty());
+
+        // 5. save_to also strips invalid modes and bounds to 256 entries.
+        let mut dirty = LocalPrefs::default();
+        dirty.presentation_mode.insert("x.bad.save".into(), "slides".into());
+        for i in 0..265usize {
+            dirty
+                .presentation_mode
+                .insert(format!("x.save.k{i:03}"), modes[i % modes.len()].into());
+        }
+        dirty.save_to(&path).expect("save should succeed");
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).expect("saved json parses");
+        let saved_map = raw["presentationMode"].as_object().expect("presentationMode object");
+        assert_eq!(saved_map.len(), 256);
+        assert!(!saved_map.contains_key("x.bad.save"));
 
         let _ = fs::remove_dir_all(&dir);
     }
