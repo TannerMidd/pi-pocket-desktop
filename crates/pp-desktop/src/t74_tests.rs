@@ -462,7 +462,10 @@ fn t74_x189_helper_buttons_are_named_keyboard_buttons() {
     let mut rig = Rig::chat();
     rig.rt.update(|s, _| s.app.active_modal = Some(ActiveModal::Connect));
     rig.frames(4);
-    for (key, name) in [("connect-submit", "Connect")] {
+    for (key, name) in [
+        ("connect-submit", "Connect"),
+        ("connect-start-local", "Start Local Pi Pocket Server"),
+    ] {
         let el = rig
             .live(key)
             .unwrap_or_else(|| panic!("the Connect dialog shows `{key}`"));
