@@ -8,7 +8,7 @@ use tracing::warn;
 use super::{
     BackendCommand, BackendEvent, actions, cmd_agy, cmd_composer, cmd_conversation, cmd_design,
     cmd_extensions, cmd_panels, cmd_sessions, cmd_settings, cmd_shell, cmd_tasks, cmd_tools,
-    user_facing_error,
+    cmd_updates, user_facing_error,
 };
 
 /// Runs a single [`BackendCommand`], turning errors into `ServerEvent::ActionError` ONLY for
@@ -184,8 +184,9 @@ async fn handle_command(
         // ── end of settings.server lane header ──
         cmd @ (BackendCommand::LoadUpdatesStatus
         | BackendCommand::CheckUpdates
-        | BackendCommand::ApplyUpdates { .. }) => {
-            cmd_extensions::handle(client, emit, emit_srv, cmd).await?;
+        | BackendCommand::ApplyUpdates { .. }
+        | BackendCommand::UpdateManagedServer) => {
+            cmd_updates::handle(client, emit, emit_srv, cmd).await?;
         }
         // ── lane: settings.usage ──────────────────────────────────────────
         //    settings.usage: add new items at the end of this lane.

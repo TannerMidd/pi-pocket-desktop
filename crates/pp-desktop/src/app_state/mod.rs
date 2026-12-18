@@ -575,6 +575,8 @@ pub struct DesktopState {
     // ── lane: settings.server ─────────────────────────────────────────
     //    settings.server: add new items at the end of this lane.
     // ── end of settings.server lane header ──
+    /// Local state for the Update Pi Pocket overlay and restart polling (B1-12c).
+    pub updates: crate::ui::overlays_parity::UpdatesUiState,
     // ── lane: settings.usage ──────────────────────────────────────────
     //    settings.usage: add new items at the end of this lane.
     // ── end of settings.usage lane header ──
@@ -885,6 +887,7 @@ impl DesktopState {
             // ── lane: settings.server ─────────────────────────────────────────
             //    settings.server: add new items at the end of this lane.
             // ── end of settings.server lane header ──
+            updates: crate::ui::overlays_parity::UpdatesUiState::default(),
             // ── lane: settings.usage ──────────────────────────────────────────
             //    settings.usage: add new items at the end of this lane.
             // ── end of settings.usage lane header ──

@@ -62,7 +62,15 @@ impl DesktopState {
                     None
                 };
                 let clear_surface_pending = matches!(sev, ServerEvent::View(_));
+                let updates_status_arrived = matches!(sev, ServerEvent::UpdatesStatusLoaded(_))
+                    || matches!(
+                        &sev,
+                        ServerEvent::ExtEvent(e) if e.module == "updates" && e.event == "status"
+                    );
                 apply_server_event(&mut self.app, sev);
+                if updates_status_arrived {
+                    self.on_updates_status_updated();
+                }
                 // A live delta that did not fit asks once for a full view (ST-08).
                 if is_hello {
                     self.live_resync_asked = false;
@@ -99,6 +107,9 @@ impl DesktopState {
                     }
                     if self.theme_id == "desktop" {
                         self.send_command(BackendCommand::SetDesktopThemePolling { enabled: true });
+                    }
+                    if self.updates.polling_since.is_some() {
+                        self.send_command(BackendCommand::LoadUpdatesStatus);
                     }
                     if let Some(cid) = self.app.active_session {
                         self.maybe_load_room_extensions(cid, true);
@@ -561,6 +572,33 @@ impl DesktopState {
             // ── lane: settings.server ─────────────────────────────────────────
             //    settings.server: add new items at the end of this lane.
             // ── end of settings.server lane header ──
+            BackendEvent::UpdatesStatusFailed { error } => {
+                self.on_updates_status_failed(error);
+            }
+            BackendEvent::UpdatesCheckFailed { error } => {
+                self.on_updates_check_failed(error);
+            }
+            BackendEvent::UpdatesApplyStarted { version } => {
+                self.on_updates_apply_started(version);
+            }
+            BackendEvent::UpdatesApplyBusy { message } => {
+                self.on_updates_apply_busy(message);
+            }
+            BackendEvent::UpdatesApplyFailed {
+                error,
+                lost_contact,
+            } => {
+                self.on_updates_apply_failed(error, lost_contact);
+            }
+            BackendEvent::ManagedServerUpdated {
+                version,
+                managed_dir,
+            } => {
+                self.on_managed_server_updated(version, managed_dir);
+            }
+            BackendEvent::ManagedServerUpdateFailed { error } => {
+                self.on_managed_server_update_failed(error);
+            }
             // ── lane: settings.usage ──────────────────────────────────────────
             //    settings.usage: add new items at the end of this lane.
             // ── end of settings.usage lane header ──

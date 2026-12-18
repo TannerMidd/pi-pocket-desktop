@@ -238,7 +238,11 @@ pub enum BackendCommand {
     CheckUpdates,
     ApplyUpdates {
         confirm_warning: bool,
+        allow_busy: bool,
     },
+    /// Installs the newest supported server release (`compat::server_update_spec()`) into the
+    /// managed server folder (X-41).
+    UpdateManagedServer,
     // ── lane: settings.usage ──────────────────────────────────────────
     //    settings.usage: add new items at the end of this lane.
     // ── end of settings.usage lane header ──
@@ -757,7 +761,8 @@ impl BackendCommand {
             // ── end of settings.server lane header ──
             Self::LoadUpdatesStatus => true,
             Self::CheckUpdates
-            | Self::ApplyUpdates { .. } => false,
+            | Self::ApplyUpdates { .. }
+            | Self::UpdateManagedServer => false,
             // ── lane: settings.usage ──────────────────────────────────────────
             //    settings.usage: add new items at the end of this lane.
             // ── end of settings.usage lane header ──
@@ -1028,6 +1033,36 @@ pub enum BackendEvent {
     // ── lane: settings.server ─────────────────────────────────────────
     //    settings.server: add new items at the end of this lane.
     // ── end of settings.server lane header ──
+    /// `GET` updates status failed (passive load or restart poll, P-187).
+    UpdatesStatusFailed {
+        error: String,
+    },
+    /// `POST` updates check failed.
+    UpdatesCheckFailed {
+        error: String,
+    },
+    /// `POST` updates apply accepted and server is restarting (P-186, P-187).
+    UpdatesApplyStarted {
+        version: String,
+    },
+    /// `POST` updates apply returned 409 because sessions are working (P-186).
+    UpdatesApplyBusy {
+        message: String,
+    },
+    /// `POST` updates apply failed with another error or lost contact during restart.
+    UpdatesApplyFailed {
+        error: String,
+        lost_contact: bool,
+    },
+    /// Managed server update (`compat::server_update_spec()`) succeeded (X-41).
+    ManagedServerUpdated {
+        version: Option<String>,
+        managed_dir: String,
+    },
+    /// Managed server update failed (X-41).
+    ManagedServerUpdateFailed {
+        error: String,
+    },
     // ── lane: settings.usage ──────────────────────────────────────────
     //    settings.usage: add new items at the end of this lane.
     // ── end of settings.usage lane header ──
