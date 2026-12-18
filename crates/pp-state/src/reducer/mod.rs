@@ -801,7 +801,7 @@ pub fn reset_server_scope(state: &mut AppState) {
     state.users.clear();
     state.models.clear();
     state.guard = Default::default();
-    state.server_meta = Default::default();
+    *state.server_meta = Default::default();
     state.folder_favorites.clear();
     state.usage_summary = None;
 
