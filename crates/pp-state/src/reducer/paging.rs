@@ -152,8 +152,9 @@ pub fn tag_history_page(page: &mut HistoryPageResponse, before: Option<u64>, aro
 ///
 /// - An `around` window replaces the loaded history.
 /// - A page asked `before` the oldest loaded history row is prepended to it.
-/// - A first page asked `before` the first id of the order replaces the history.
-/// - Any other answer is stale (a newer page or a compaction came first): it changes nothing.
+/// - A first page asked `before` the first id of the order fills an empty history.
+/// - Any other answer is stale (a newer page, a repeated first page, or a compaction came first):
+///   it changes nothing.
 ///
 /// A page with no recorded request replaces the history.
 pub fn apply_history_page(room: &mut RoomState, mut page: HistoryPageResponse) {
@@ -179,7 +180,7 @@ pub fn apply_history_page(room: &mut RoomState, mut page: HistoryPageResponse) {
 
     if older_page {
         prepend_history(room, page);
-    } else if before.is_none() || before == first_of_order {
+    } else if room.history_entries.is_empty() && (before.is_none() || before == first_of_order) {
         replace_history(room, page);
     }
 }
@@ -382,6 +383,22 @@ mod tests {
         }
         let room = state.rooms.get(&7).expect("room");
         assert_eq!(history_ids(room), vec![10, 11, 12]);
+
+        // A late repeat of the first page must not wipe the pages loaded since.
+        for page in [
+            history_page(&[7, 8, 9], Some(10), None),
+            history_page(&[10, 11, 12], Some(13), None),
+        ] {
+            apply_server_event(
+                &mut state,
+                ServerEvent::HistoryLoaded {
+                    conversation_id: 7,
+                    page,
+                },
+            );
+        }
+        let room = state.rooms.get(&7).expect("room");
+        assert_eq!(history_ids(room), (7..=12).collect::<Vec<_>>());
 
         let mut fresh = AppState::default();
         apply_server_event(&mut fresh, full_view(8, vec![20, 21], 20..=21));
