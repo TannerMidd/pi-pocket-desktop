@@ -387,6 +387,9 @@ fn main() {
         )
         .try_init();
 
+    // Wayland `app_id` and X11 `WM_CLASS`: docks match the window to `pi-pocket-desktop.desktop`.
+    // Rune ignores it on macOS and Windows.
+    rune::set_app_id(notify::APP_ID);
     let cfg = LaunchConfig::from_env_and_args();
     file_dialogs::start_probe();
     build_app(cfg).run();
@@ -410,6 +413,29 @@ mod tests {
             auto_spawn: false,
             access_mode: None,
             demo_scene: Some("chat".into()),
+        }
+    }
+
+    /// The window's app id (`rune::set_app_id` in `main`) must name the desktop entry, icon and
+    /// `StartupWMClass` that every Linux package installs, or docks show a second, generic app.
+    #[test]
+    fn own3_window_app_id_matches_the_linux_desktop_entries() {
+        assert_eq!(notify::APP_ID, "pi-pocket-desktop");
+        assert!(include_str!("main.rs").contains("rune::set_app_id(notify::APP_ID);"));
+        let install = include_str!("../../../scripts/install.sh");
+        for line in [
+            "DESKTOP_FILE=\"$APP_DIR/pi-pocket-desktop.desktop\"",
+            "Icon=pi-pocket-desktop",
+            "StartupWMClass=pi-pocket-desktop",
+        ] {
+            assert!(install.contains(line), "install.sh lacks {line}");
+        }
+        for script in [
+            include_str!("../../../scripts/package-appimage.sh"),
+            include_str!("../../../scripts/package-deb.sh"),
+        ] {
+            assert!(script.contains("APP_ID=\"pi-pocket-desktop\""));
+            assert!(script.contains("Icon=$APP_ID") && script.contains("StartupWMClass=$APP_ID"));
         }
     }
 
