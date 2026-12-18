@@ -523,3 +523,62 @@ fn connfix_sb04_resubmit_after_error_starts_a_new_try() {
     settle(&mut rt, 2);
     assert_eq!(rt.state.app.active_modal, None);
 }
+
+// ── SD-01 ────────────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn connfix_sd01_empty_key_to_a_remembered_origin_keeps_its_key() {
+    let (tx, mut rx) = unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.dispatch(pp_state::AppAction::Connect {
+        url: "http://127.0.0.1:4001".into(),
+        token: "tok-a".into(),
+    });
+    st.take_backend_event(server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4001".into(),
+    }));
+    st.take_backend_event(hello("alice"));
+    while rx.try_recv().is_ok() {}
+    let mut rt = view_runtime(st, (1280.0, 800.0));
+
+    // The person opens Connect for the same server and leaves the key field empty.
+    rt.update(|s, _tx| {
+        s.run_named_action("connect");
+        s.connect_token_edit.clear();
+        s.on_connect_token_changed();
+    });
+    settle(&mut rt, 2);
+    rt.click("connect-submit");
+    settle(&mut rt, 2);
+
+    let mut sent = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        if let BackendCommand::App(pp_state::AppAction::Connect { url, token }) = cmd {
+            sent.push((url, token));
+        }
+    }
+    assert_eq!(
+        sent,
+        vec![("http://127.0.0.1:4001".to_string(), "tok-a".to_string())],
+        "SD-01: an empty key to a remembered origin must keep its key"
+    );
+    assert_eq!(rt.state.connect_token_edit.text, "", "the key does not show");
+
+    deliver(
+        &mut rt,
+        server(ServerEvent::Connected {
+            url: "http://127.0.0.1:4001".into(),
+        }),
+    );
+    assert_eq!(
+        rt.state
+            .app
+            .server_tokens
+            .get("http://127.0.0.1:4001")
+            .map(String::as_str),
+        Some("tok-a"),
+        "SD-01: the remembered key stays after the reconnect"
+    );
+    assert!(rt.state.app.connection.is_connected());
+    assert_eq!(rt.state.app.active_modal, None);
+}

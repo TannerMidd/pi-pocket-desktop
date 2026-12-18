@@ -288,6 +288,17 @@ fn submit_connect(st: &mut DesktopState) {
     } else {
         st.connect_token_edit.text.trim().to_string()
     };
+    // SD-01: an empty key field to an origin with a remembered key keeps that key (it does not
+    // show in the field). The worker does the same for the key of the open connection.
+    let token = if token.is_empty() {
+        target_origin
+            .as_deref()
+            .and_then(|o| st.app.server_tokens.get(o))
+            .cloned()
+            .unwrap_or_default()
+    } else {
+        token
+    };
     let live = !st.app.demo_mode && st.cmd_tx.is_some();
     st.app.connect_error = None;
     st.dispatch(AppAction::Connect {
