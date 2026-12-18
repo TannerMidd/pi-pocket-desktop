@@ -591,6 +591,8 @@ pub struct DesktopState {
     // ── end of tools.memory_schedules lane header ──
     /// Structured schedule editor and cancel-confirmation state for the Schedules sheet (B2-27b).
     pub(crate) schedules_ui: Box<crate::ui::sheets_tools::SchedulesSheetState>,
+    /// Inline edit, two-tap remove confirm, scope filter, and pending-all state for the Memory sheet (B2-27a).
+    pub(crate) memory_ui: crate::ui::sheets_tools::MemorySheetState,
     // ── lane: tools.hooks_background ──────────────────────────────────
     //    tools.hooks_background: add new items at the end of this lane.
     // ── end of tools.hooks_background lane header ──
@@ -928,6 +930,7 @@ impl DesktopState {
             //    tools.memory_schedules: add new items at the end of this lane.
             // ── end of tools.memory_schedules lane header ──
             schedules_ui: Box::default(),
+            memory_ui: crate::ui::sheets_tools::MemorySheetState::default(),
             // ── lane: tools.hooks_background ──────────────────────────────────
             //    tools.hooks_background: add new items at the end of this lane.
             // ── end of tools.hooks_background lane header ──

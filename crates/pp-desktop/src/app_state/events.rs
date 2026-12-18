@@ -682,6 +682,30 @@ impl DesktopState {
                     self.schedules_ui.on_save_failed(error);
                 }
             }
+            BackendEvent::MemoryEdited { conv_id, lesson } => {
+                if self.memory_ui.is_editing(conv_id, &lesson.id) {
+                    self.memory_ui.cancel_edit();
+                }
+                if let Some(view) = self
+                    .app
+                    .rooms
+                    .get_mut(&conv_id)
+                    .and_then(|r| r.memory.as_mut())
+                    && let Some(existing) = view.lessons.iter_mut().find(|l| l.id == lesson.id)
+                {
+                    *existing = lesson;
+                }
+            }
+            BackendEvent::MemoryEditFailed {
+                conv_id,
+                lesson_id,
+                error,
+            } => {
+                if self.memory_ui.is_editing(conv_id, &lesson_id) {
+                    self.memory_ui.edit_saving = false;
+                    self.memory_ui.edit_error = Some(error);
+                }
+            }
             // ── lane: tools.hooks_background ──────────────────────────────────
             //    tools.hooks_background: add new items at the end of this lane.
             // ── end of tools.hooks_background lane header ──
