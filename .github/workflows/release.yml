@@ -47,7 +47,7 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            os: macos-14
+            os: macos-15
             node_sha: aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735
           - arch: x64
             os: macos-15-intel
