@@ -6,6 +6,7 @@ use rune::{Color, Cursor, El, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
@@ -122,18 +123,21 @@ fn dot_row(dots: [u32; 6]) -> El {
     r
 }
 
-/// `.tc-name`, with `<small>light</small>` for a light palette.
+/// `.tc-name`, with `<small>light</small>` for a light palette. Wraps instead of truncating so
+/// long titles like `Pocket neutral light` show in full next to or above the `light` badge
+/// (X-276).
 fn card_name(name: &str, light: bool, c: CardColors, k: &Kit) -> El {
     let mut r = row()
         .w_full()
         .min_w(0.0)
-        .gap(5.0)
+        .flex_wrap()
+        .gap(4.0)
         .items_center()
         .child(
             text(name.to_string())
                 .font(k.ty.ui_medium)
                 .color(color_u32(c.fg_bright))
-                .truncate(),
+                .flow(),
         );
     if light {
         r = r.child(
@@ -499,5 +503,124 @@ mod t80_tests {
         clock += 0.25;
         rt.frame(clock);
         assert_eq!(PocketTheme::from_state(&rt.state).spec.bg, 0x282828);
+    }
+
+    #[test]
+    fn t132_x276_palette_title_not_cut_at_1280() {
+        let mut st = DesktopState::default();
+        st.apply_scene("appearance");
+        st.app.demo_mode = false;
+        st.set_prefs_saver_for_test(Duration::from_secs(3600), Arc::new(|_| Ok(())));
+        st.select_theme_id("pocket-light");
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "pal-grid",
+            "X-276: palette grid at 1280x800",
+        );
+
+        let all = rt.elements();
+        let card_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("pal-card-pocket-light"))
+            .expect("pal-card-pocket-light must exist");
+        let is_descendant = |mut idx: usize, ancestor: usize| -> bool {
+            while let Some(p) = all[idx].parent {
+                if p == ancestor {
+                    return true;
+                }
+                idx = p;
+            }
+            false
+        };
+
+        let title = all
+            .iter()
+            .enumerate()
+            .find(|&(idx, e)| {
+                !e.exiting
+                    && e.text.as_deref() == Some("Pocket neutral light")
+                    && is_descendant(idx, card_idx)
+            })
+            .map(|(_, e)| e)
+            .expect("Pocket neutral light title must render inside pal-card-pocket-light");
+        assert!(
+            !title.text_cut,
+            "X-276: `Pocket neutral light` must not be truncated at 1280x800 (rect={:?}, card={:?})",
+            title.rect,
+            all[card_idx].rect
+        );
+        assert!(
+            title.rect[2] > 0.0 && title.rect[3] > 0.0,
+            "title must have non-zero size: {:?}",
+            title.rect
+        );
+
+        let badge = all
+            .iter()
+            .enumerate()
+            .find(|&(idx, e)| {
+                !e.exiting
+                    && e.text.as_deref() == Some("light")
+                    && is_descendant(idx, card_idx)
+            })
+            .map(|(_, e)| e)
+            .expect("light badge must render inside pal-card-pocket-light");
+        assert!(
+            badge.rect[2] > 0.0 && badge.rect[3] > 0.0,
+            "light badge must have non-zero size: {:?}",
+            badge.rect
+        );
+        let card_rect = all[card_idx].rect;
+        let overlaps = title.rect[0] < badge.rect[0] + badge.rect[2] - 0.5
+            && badge.rect[0] < title.rect[0] + title.rect[2] - 0.5
+            && title.rect[1] < badge.rect[1] + badge.rect[3] - 0.5
+            && badge.rect[1] < title.rect[1] + title.rect[3] - 0.5;
+        assert!(
+            !overlaps,
+            "X-276: title {:?} and light badge {:?} must not overlap inside card {:?}",
+            title.rect, badge.rect, card_rect
+        );
+        assert!(
+            title.rect[0] + title.rect[2] <= card_rect[0] + card_rect[2] + 0.5
+                && badge.rect[0] + badge.rect[2] <= card_rect[0] + card_rect[2] + 0.5,
+            "X-276: title {:?} and light badge {:?} must fit inside card {:?}",
+            title.rect, badge.rect, card_rect
+        );
+
+        for pal in pp_state::PALETTES {
+            let key = format!("pal-card-{}", pal.id);
+            let c_idx = all
+                .iter()
+                .position(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+                .unwrap_or_else(|| panic!("palette card {key} must exist"));
+            let name_el = all
+                .iter()
+                .enumerate()
+                .find(|&(idx, e)| {
+                    !e.exiting
+                        && e.text.as_deref() == Some(pal.name)
+                        && is_descendant(idx, c_idx)
+                })
+                .map(|(_, e)| e)
+                .unwrap_or_else(|| panic!("title `{}` must exist in {key}", pal.name));
+            assert!(
+                !name_el.text_cut,
+                "X-276: palette card title `{}` must not be truncated at 1280x800 (rect={:?}, card={:?})",
+                pal.name,
+                name_el.rect,
+                all[c_idx].rect
+            );
+        }
     }
 }
