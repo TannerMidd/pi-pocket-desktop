@@ -8,6 +8,7 @@ use rune_kit::{Kit, ScrollBar, TextInput};
 use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
 
 use super::KEY_NEW_FOLDER;
@@ -77,24 +78,41 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
         })
         .build(k);
 
-    let star_cwd_btn = row()
-        .key("new-session-star-cwd")
-        .size(30.0, 30.0)
-        .center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(
-            1.0,
-            if current_is_fav {
-                t.warn.alpha(0.55)
-            } else {
-                t.hair_strong
-            },
-        )
-        .hover_fill(k.c.hover)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(move |st: &mut DesktopState| {
+    // X-201: named keyboard button with kit focus ring for starring/unstarring the workspace path.
+    let star_label = if current_is_fav {
+        "Unstar this folder"
+    } else {
+        "Star this folder"
+    };
+    let star_cwd_btn = sheet_button(
+        row()
+            .key("new-session-star-cwd")
+            .size(30.0, 30.0)
+            .center()
+            .radius(t.r_control)
+            .fill(t.card)
+            .border(
+                1.0,
+                if current_is_fav {
+                    t.warn.alpha(0.55)
+                } else {
+                    t.hair_strong
+                },
+            )
+            .hover_fill(k.c.hover)
+            .help(star_label)
+            .child(
+                icons::svg(
+                    &icons::STAR,
+                    14.0,
+                    if current_is_fav { t.warn } else { t.muted },
+                )
+                .a11y_hidden(),
+            ),
+        star_label,
+        false,
+        k,
+        move |st: &mut DesktopState| {
             let p = if cwd_for_star.is_empty() {
                 effective_cwd(st)
             } else {
@@ -110,12 +128,8 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
                 st.app.folder_favorites.retain(|f| f != &p);
             }
             st.send_command(BackendCommand::SetFolderFavorite { path: p, starred });
-        })
-        .child(icons::svg(
-            &icons::STAR,
-            14.0,
-            if current_is_fav { t.warn } else { t.muted },
-        ));
+        },
+    );
 
     let browse_btn = secondary_button("Browse", k, t, |st: &mut DesktopState| {
         let p = effective_cwd(st);

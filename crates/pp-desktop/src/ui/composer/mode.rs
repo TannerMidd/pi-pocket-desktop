@@ -24,6 +24,9 @@ pub(crate) const SEND_MODES: &[(SendMode, &str, &str)] = &[
 thread_local! {
     /// Whether the composer send-mode menu is open (`ModePick` in `web/composer-bars.js`).
     static MODE_MENU_OPEN: Cell<bool> = const { Cell::new(false) };
+    /// X-202: whether closing the send-mode menu should fall back to focusing the composer
+    /// (captured when opened while nothing in the workspace had focus).
+    static MODE_MENU_FALLBACK: Cell<bool> = const { Cell::new(false) };
     static MODE_MENU_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
 }
 
@@ -33,13 +36,20 @@ fn is_mode_menu_open() -> bool {
 }
 
 fn set_mode_menu_open(open: bool) {
+    if !open {
+        MODE_MENU_FALLBACK.set(false);
+    }
     if MODE_MENU_OPEN.replace(open) != open {
         MODE_MENU_GEN.with(|g| g.set(g.get().wrapping_add(1)));
     }
 }
 
-fn toggle_mode_menu() {
-    set_mode_menu_open(!MODE_MENU_OPEN.get());
+fn toggle_mode_menu(s: &DesktopState) {
+    let next = !MODE_MENU_OPEN.get();
+    if next {
+        MODE_MENU_FALLBACK.set(!s.workspace_had_focus && s.app.active_session.is_some());
+    }
+    set_mode_menu_open(next);
 }
 
 fn mode_meta(mode: SendMode) -> (&'static str, &'static str) {
@@ -94,7 +104,7 @@ pub(super) fn render_send_mode_segment(active: SendMode, k: &Kit, t: &PocketToke
         .fill(trigger_fill)
         .hover_fill(trigger_hover)
         .border(1.0, trigger_border)
-        .on_press(|_: &mut DesktopState| toggle_mode_menu())
+        .on_press(|s: &mut DesktopState| toggle_mode_menu(s))
         .child(
             text(active_label)
                 .font(k.ty.small_medium)
@@ -126,6 +136,10 @@ pub(super) fn render_send_mode_segment(active: SendMode, k: &Kit, t: &PocketToke
                 24.0,
                 Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
             );
+        // X-202: match the T-74 overlay rule on the send-mode menu's own modal root.
+        if MODE_MENU_FALLBACK.get() {
+            menu = menu.focus_return(crate::ui::COMPOSER_FOCUS);
+        }
 
         for &(mode, short_label, tip) in SEND_MODES {
             let is_active = mode == active;
