@@ -3,7 +3,7 @@ use pp_protocol::types::{
 };
 use pp_state::{InspectorTab, RoomState};
 use rune::{
-    Color, Cursor, El, Icon, TextStyle, col, el, row, text,
+    Color, Cursor, El, Icon, ScrollFade, TextStyle, col, el, row, text,
 };
 use rune_kit::Kit;
 
@@ -12,27 +12,126 @@ use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
+use super::InspectorFrame;
+
+/// The counts that the tabs of the header show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct HeaderCounts {
+    pub changes: usize,
+    pub online: usize,
+    pub artifacts: usize,
+    pub running: usize,
+}
+
+impl HeaderCounts {
+    pub(super) fn of(s: &DesktopState, room: Option<&RoomState>) -> Self {
+        let running = room.map_or(0, |r| {
+            r.subagents
+                .iter()
+                .filter(|sub| matches!(sub.derived_state(), "working" | "waiting" | "running"))
+                .count()
+        }) + s
+            .app
+            .sessions
+            .iter()
+            .filter(|sess| !sess.is_archived() && (sess.busy || sess.waiting))
+            .count();
+        Self {
+            changes: room.map_or(0, RoomState::changed_files_count),
+            online: room.map_or(0, online_presence_count),
+            artifacts: room.map_or(0, |r| r.artifacts.len()),
+            running,
+        }
+    }
+}
+
+/// The tabs of the header, in order: the tab, its icon, its label, and its count.
+fn tab_specs(c: &HeaderCounts) -> [(InspectorTab, &'static Icon, &'static str, Option<usize>); 8] {
+    [
+        (InspectorTab::Files, &icons::FILE, "Files", None),
+        (InspectorTab::Changes, &icons::DIFF, "Diff", Some(c.changes)),
+        (InspectorTab::People, &icons::USERS, "People", Some(c.online)),
+        (InspectorTab::Peeks, &icons::GRID, "Peeks", None),
+        (InspectorTab::Subagents, &icons::CPU, "Agents", Some(c.running)),
+        (InspectorTab::Browser, &icons::GLOBE, "Web", None),
+        (InspectorTab::Pip, &icons::PIP, "PiP", None),
+        (InspectorTab::Design, &icons::PALETTE, "Design", None),
+    ]
+}
+
+fn tab_is_active(open: InspectorTab, tab: InspectorTab) -> bool {
+    if tab == InspectorTab::Subagents {
+        matches!(open, InspectorTab::Subagents | InspectorTab::Running)
+    } else {
+        open == tab
+    }
+}
+
+const TAB_PAD_X: f32 = 5.5;
+/// Side padding of a tab that shows its icon only.
+const ICON_TAB_PAD_X: f32 = 4.0;
+const TAB_GAP: f32 = 3.0;
+const TAB_ICON: f32 = 12.0;
+const STRIP_GAP: f32 = 2.0;
+const HEADER_PAD_X: f32 = 6.0;
+const HEADER_GAP: f32 = 3.0;
+const CLOSE_SIZE: f32 = 24.0;
+
+fn label_style(active: bool) -> TextStyle {
+    TextStyle::new(10.5, if active { 600.0 } else { 500.0 }).lh(13.0)
+}
+
+fn art_style() -> TextStyle {
+    TextStyle::new(10.5, 540.0).lh(13.0)
+}
+
+fn badge_style() -> TextStyle {
+    TextStyle::new(9.0, 620.0).mono().lh(10.5)
+}
+
+fn text_width(s: &str, style: TextStyle) -> f32 {
+    rune::text::measure(s, &[], style, None).0
+}
+
+/// The width of one tab pill: padding, border, icon, and the label and count it shows.
+fn tab_width(label: &str, style: TextStyle, badge: Option<usize>) -> f32 {
+    let mut w = 2.0 * TAB_PAD_X + 2.0 + TAB_ICON + TAB_GAP + text_width(label, style);
+    if let Some(n) = badge.filter(|&n| n > 0) {
+        w += TAB_GAP + 7.0 + text_width(&n.to_string(), badge_style());
+    }
+    w
+}
+
+/// Whether every tab fits with its label in an inspector window `frame.width` wide. When
+/// they do not fit, the tabs that are not open show their icon only (their name and count stay
+/// in the tooltip and the accessible name), so no tab is cut at the edge of the strip (L-026):
+/// all eight then fit from the narrowest inspector (280 pt) up.
+pub(super) fn tabs_fit(open: InspectorTab, c: &HeaderCounts, frame: InspectorFrame) -> bool {
+    let border = if frame.overlay { 1.0 } else { 2.0 };
+    let strip = frame.width - border - 2.0 * HEADER_PAD_X - HEADER_GAP - CLOSE_SIZE;
+    let specs = tab_specs(c);
+    let mut need: f32 = specs
+        .iter()
+        .map(|(tab, _, label, badge)| {
+            tab_width(label, label_style(tab_is_active(open, *tab)), *badge)
+        })
+        .sum();
+    need += STRIP_GAP * (specs.len() as f32 - 1.0);
+    if c.artifacts > 0 {
+        need += STRIP_GAP + tab_width("Art", art_style(), Some(c.artifacts));
+    }
+    need <= strip.floor()
+}
 
 pub(super) fn render_inspector_header(
     s: &DesktopState,
     room: Option<&RoomState>,
     k: &Kit,
     t: &PocketTokens,
+    counts: &HeaderCounts,
+    full_labels: bool,
 ) -> El {
-    let changes_count = room.map_or(0, RoomState::changed_files_count);
-    let online_count = room.map_or(0, online_presence_count);
-    let artifacts_count = room.map_or(0, |r| r.artifacts.len());
-    let running_count = room.map_or(0, |r| {
-        r.subagents
-            .iter()
-            .filter(|sub| matches!(sub.derived_state(), "working" | "waiting" | "running"))
-            .count()
-    }) + s
-        .app
-        .sessions
-        .iter()
-        .filter(|sess| !sess.is_archived() && (sess.busy || sess.waiting))
-        .count();
+    let artifacts_count = counts.artifacts;
 
     let tab_pill = |tab: InspectorTab,
                     icon: &'static Icon,
@@ -40,6 +139,7 @@ pub(super) fn render_inspector_header(
                     badge: Option<usize>,
                     active: bool|
      -> El {
+        let show_label = full_labels || active;
         let bg = if active {
             t.card_raised
         } else {
@@ -52,13 +152,11 @@ pub(super) fn render_inspector_header(
         } else {
             Color::TRANSPARENT
         };
-        let label_style = TextStyle::new(10.5, if active { 600.0 } else { 500.0 }).lh(13.0);
-
         let mut pill = row()
             .key(format!("insp-tab-{label}"))
-            .px(5.5)
+            .px(if show_label { TAB_PAD_X } else { ICON_TAB_PAD_X })
             .py(4.0)
-            .gap(3.0)
+            .gap(TAB_GAP)
             .items_center()
             .radius(t.r_control)
             .fill(bg)
@@ -71,10 +169,19 @@ pub(super) fn render_inspector_header(
                     st.open_inspector(tab);
                 }
             })
-            .child(icons::svg(icon, 12.0, icon_color))
-            .child(text(label).font(label_style).color(fg));
+            .child(icons::svg(icon, TAB_ICON, icon_color));
+        if show_label {
+            pill = pill.child(text(label).font(label_style(active)).color(fg));
+        } else {
+            let name = match badge.filter(|&n| n > 0) {
+                Some(n) => format!("{label} ({n})"),
+                None => label.to_string(),
+            };
+            pill = pill.label(name.clone()).help(name);
+        }
 
-        if let Some(n) = badge.filter(|&n| n > 0) {
+        // An icon-only tab keeps its count in its name and tooltip, not on the strip.
+        if let Some(n) = badge.filter(|&n| n > 0 && show_label) {
             pill = pill.child(
                 el().px(3.5)
                     .py(0.5)
@@ -82,7 +189,7 @@ pub(super) fn render_inspector_header(
                     .fill(if active { t.brand_soft } else { t.well })
                     .child(
                         text(n.to_string())
-                            .font(TextStyle::new(9.0, 620.0).mono().lh(10.5))
+                            .font(badge_style())
                             .color(if active { t.brand } else { t.muted }),
                     ),
             );
@@ -112,7 +219,7 @@ pub(super) fn render_inspector_header(
 
     let close_btn = row()
         .key("insp-close")
-        .size(24.0, 24.0)
+        .size(CLOSE_SIZE, CLOSE_SIZE)
         .center()
         .radius(t.r_control)
         .hover_fill(k.c.hover)
@@ -132,67 +239,20 @@ pub(super) fn render_inspector_header(
         .min_w(0.0)
         .clip_x()
         .scroll_x()
-        .gap(2.0)
-        .items_center()
-        .child(tab_pill(
-            InspectorTab::Files,
-            &icons::FILE,
-            "Files",
-            None,
-            s.app.inspector == InspectorTab::Files,
-        ))
-        .child(tab_pill(
-            InspectorTab::Changes,
-            &icons::DIFF,
-            "Diff",
-            Some(changes_count),
-            s.app.inspector == InspectorTab::Changes,
-        ))
-        .child(tab_pill(
-            InspectorTab::People,
-            &icons::USERS,
-            "People",
-            Some(online_count),
-            s.app.inspector == InspectorTab::People,
-        ))
-        .child(tab_pill(
-            InspectorTab::Peeks,
-            &icons::GRID,
-            "Peeks",
-            None,
-            s.app.inspector == InspectorTab::Peeks,
-        ))
-        .child(tab_pill(
-            InspectorTab::Subagents,
-            &icons::CPU,
-            "Agents",
-            Some(running_count),
-            matches!(
-                s.app.inspector,
-                InspectorTab::Subagents | InspectorTab::Running
-            ),
-        ))
-        .child(tab_pill(
-            InspectorTab::Browser,
-            &icons::GLOBE,
-            "Web",
-            None,
-            s.app.inspector == InspectorTab::Browser,
-        ))
-        .child(tab_pill(
-            InspectorTab::Pip,
-            &icons::PIP,
-            "PiP",
-            None,
-            s.app.inspector == InspectorTab::Pip,
-        ))
-        .child(tab_pill(
-            InspectorTab::Design,
-            &icons::PALETTE,
-            "Design",
-            None,
-            s.app.inspector == InspectorTab::Design,
+        // A strip that is still too narrow (the smallest window, with artifacts) fades the
+        // tab under its edge rather than cutting a glyph in two.
+        .scroll_fade(ScrollFade::strength(18.0))
+        .gap(STRIP_GAP)
+        .items_center();
+    for (tab, icon, label, badge) in tab_specs(counts) {
+        tabs_row = tabs_row.child(tab_pill(
+            tab,
+            icon,
+            label,
+            badge,
+            tab_is_active(s.app.inspector, tab),
         ));
+    }
 
     if artifacts_count > 0 {
         let first_art = room.and_then(|r| {
@@ -208,9 +268,9 @@ pub(super) fn render_inspector_header(
                 .child(
                     row()
                         .key("insp-artifacts-trigger")
-                        .px(5.5)
+                        .px(TAB_PAD_X)
                         .py(4.0)
-                        .gap(3.0)
+                        .gap(TAB_GAP)
                         .items_center()
                         .radius(t.r_control)
                         .fill(t.card)
@@ -228,12 +288,12 @@ pub(super) fn render_inspector_header(
                                 st.run_named_action("artifacts");
                             }
                         })
-                        .child(icons::svg(&icons::ARTIFACT, 12.0, t.link))
-                        .child(
-                            text("Art")
-                                .font(TextStyle::new(10.5, 540.0).lh(13.0))
-                                .color(t.link),
+                        .child(icons::svg(&icons::ARTIFACT, TAB_ICON, t.link))
+                        .children(
+                            full_labels
+                                .then(|| text("Art").font(art_style()).color(t.link)),
                         )
+                        .label(format!("Artifacts ({artifacts_count})"))
                         .child(
                             el().px(3.5)
                                 .py(0.5)
@@ -241,7 +301,7 @@ pub(super) fn render_inspector_header(
                                 .fill(t.well)
                                 .child(
                                     text(artifacts_count.to_string())
-                                        .font(TextStyle::new(9.0, 620.0).mono().lh(10.5))
+                                        .font(badge_style())
                                         .color(t.link),
                                 ),
                         ),
@@ -253,10 +313,10 @@ pub(super) fn render_inspector_header(
     row()
         .key("inspector-header")
         .w_full()
-        .px(6.0)
+        .px(HEADER_PAD_X)
         .pt(6.0)
         .pb(3.0)
-        .gap(3.0)
+        .gap(HEADER_GAP)
         .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(tabs_row)

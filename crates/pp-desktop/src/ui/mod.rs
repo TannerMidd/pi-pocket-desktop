@@ -6,6 +6,7 @@ pub mod home;
 pub mod icons;
 pub mod inspector;
 pub mod markdown;
+mod memo_versions;
 pub mod overlays;
 pub mod overlays_parity;
 pub mod rail;
@@ -31,27 +32,20 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     crate::theme_kit::apply_view_defaults(cx, &k);
     let t = k.ext::<PocketTokens>().into_owned();
     let theme_key = s.theme_memo_key();
+    // The view reads the window width (not the height) to place the inspector.
+    let window_w = cx.window_width();
 
     let mut workspace = row()
         .key("root-workspace")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .padding(8.0)
-        .gap(6.0)
+        .padding(ROOT_PAD)
+        .gap(ROOT_GAP)
         .fill(t.desk);
 
     // 1 + 2. Unified Left Navigation Window (Places Rail + Resizable Sidebar with zero gap)
-    let rail_ver = (
-        s.app.sessions_rev,
-        s.app.active_session,
-        s.app.rail_dest as u8,
-        s.app.sidebar_folded,
-        s.app.connection.label(),
-        s.app.user.name.as_str(),
-        s.workspace_board.is_some(),
-        theme_key,
-    );
+    let rail_ver = (memo_versions::rail_version(s), theme_key);
 
     let mut nav_window = row()
         .key("nav-window")
@@ -63,8 +57,25 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
         .clip_rounded(t.r_window)
         .child(memo("rail", rail_ver, || rail::render_rail(s, &k)));
 
-    if !s.app.sidebar_folded {
-        let sb_width = s.sidebar_pane.width().clamp(220.0, 480.0);
+    // The sidebar gives way before the conversation column gets under its floor (the saved
+    // width stays as it is).
+    let sb_max = sidebar_fit_max(window_w);
+    let sb_width = (!s.app.sidebar_folded).then(|| {
+        s.sidebar_pane
+            .width()
+            .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+            .min(sb_max)
+    });
+    let insp_place = s.app.inspector.is_open().then(|| {
+        place_inspector(
+            window_w,
+            sb_width,
+            s.inspector_pane.width(),
+            inspector_max_width(s.app.inspector),
+        )
+    });
+
+    if let Some(sb_width) = sb_width {
         let sidebar_ver = (
             (
                 s.app.sessions_rev,
@@ -114,9 +125,9 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
                 .is_some_and(|g| g.kind == ResizeKind::Sidebar),
             t.hair,
             t.brand,
-            (220.0, 480.0),
+            (SIDEBAR_MIN_WIDTH, sb_max),
             |s| s.sidebar_pane.width(),
-            |s, w| s.sidebar_pane.set_width(w.clamp(220.0, 480.0)),
+            |s, w| s.sidebar_pane.set_width(w.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)),
             1.0,
         ));
     }
@@ -135,7 +146,7 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
         .grow(1.0)
         .h_full()
         .min_h(0.0)
-        .min_w(320.0)
+        .min_w(MAIN_MIN_WIDTH_FLOOR)
         .fill(t.pane)
         .radius(t.r_window)
         .border(1.0, main_border)
@@ -177,30 +188,7 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
             .iter()
             .filter(|a| a.is_unresolved_failure())
             .count();
-        let topbar_ver = (
-            (
-                rid,
-                room.header.kind.as_str(),
-                room.header.parent.as_ref().map(|p| p.id),
-                room.header.title.as_str(),
-                room.live.busy,
-                room.approvals.len(),
-                room.changes.as_ref().map_or(0, |c| c.files.len()),
-                room.viewers.len(),
-                room.plan.as_ref().map(|p| p.on),
-            ),
-            (
-                sub_busy_count,
-                sub_wait_count,
-                sub_fail_count,
-                s.app.inspector.is_open(),
-                s.app.inspector as u8,
-                s.app.split_session,
-                s.app.session_tags.get(&rid).map_or(0, Vec::len),
-                s.team_bar_open.get(&rid).copied().unwrap_or(false),
-                theme_key,
-            ),
-        );
+        let topbar_ver = (memo_versions::topbar_version(s, room, rid), theme_key);
         let linked_ver = (s.app.sessions_rev, rid, theme_key);
         main_pane = main_pane
             .child(memo(format!("topbar-{rid}"), topbar_ver, || {
@@ -315,46 +303,22 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     }
 
     let active_room_ref = s.app.active_room();
-    let status_room_sig = active_room_ref.map(|r| {
-        (
-            (
-                r.header.id,
-                r.stats.context_tokens.unwrap_or(0),
-                r.stats.ttft_ms.unwrap_or(0),
-                r.stats.tokens_per_sec.map_or(0, |v| (v * 10.0) as u64),
-                r.stats.cache_rate.map_or(0, |v| (v * 100.0) as u64),
-                (r.header.spend.spent * 100.0) as u64,
-            ),
-            (
-                r.background.len(),
-                r.agy_runs.len(),
-                r.ask_someone_questions.len(),
-                r.schedules.len(),
-                r.viewers.len(),
-            ),
-        )
-    });
     let status_ver = (
-        (
-            s.app.connection.label(),
-            s.app.sessions_rev,
-            s.app.guard.enabled,
-            s.app.guard.ready,
-            s.app.guard.available,
-            s.app.usage_snapshot.as_ref().map(|u| u.providers.len()),
-        ),
-        (status_room_sig, theme_key),
+        memo_versions::status_version(s, active_room_ref),
+        theme_key,
     );
     main_pane = main_pane.child(memo("status-line", status_ver, || {
         status_line::render_status_line(s, active_room_ref, &k)
     }));
 
-    workspace = workspace.child(main_pane);
-
-    // 4. Right Docked Inspector Window (Files / Changes Diff / People / Peeks / Subagents / Design)
-    if s.app.inspector.is_open() {
-        let insp_max = inspector_max_width(s.app.inspector);
-        let insp_width = s.inspector_pane.width().clamp(INSPECTOR_MIN_WIDTH, insp_max);
+    // 4. Right Inspector Window (Files / Changes Diff / People / Peeks / Subagents / Design):
+    // docked beside the conversation, or over it in a narrow window.
+    let mut docked_inspector = None;
+    if let Some(place) = insp_place {
+        let frame = inspector::InspectorFrame {
+            width: place.width,
+            overlay: place.overlay,
+        };
         let insp_memoizable = matches!(
             s.app.inspector,
             pp_state::InspectorTab::Changes
@@ -381,6 +345,8 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
             });
             let insp_ver = (
                 (
+                    frame.overlay,
+                    inspector::header_version(s, frame),
                     s.app.inspector as u8,
                     s.app.sessions_rev,
                     s.app.diff_split,
@@ -398,11 +364,29 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
                 ),
             );
             memo("inspector-window", insp_ver, || {
-                inspector::render_inspector(s, &k)
+                inspector::render_inspector(s, &k, frame)
             })
         } else {
-            inspector::render_inspector(s, &k)
+            inspector::render_inspector(s, &k, frame)
         };
+        let slot = col()
+            .key("inspector-slot")
+            .w(place.width)
+            .min_h(0.0)
+            .child(insp_el);
+        if place.overlay {
+            // Over the conversation, right-aligned and full height (pinned to the top, right
+            // and bottom inside the main pane's border), under its rounded clip. No resize
+            // gutter in this mode.
+            main_pane = main_pane.child(slot.pin(None, Some(1.0), Some(1.0), Some(1.0)));
+        } else {
+            docked_inspector = Some((slot.h_full(), place.max_width));
+        }
+    }
+
+    workspace = workspace.child(main_pane);
+
+    if let Some((slot, fit_max)) = docked_inspector {
         workspace = workspace
             .child(resize_gutter(
                 "inspector-resize",
@@ -411,7 +395,7 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
                     .is_some_and(|g| g.kind == ResizeKind::Inspector),
                 t.hair,
                 t.brand,
-                (INSPECTOR_MIN_WIDTH, insp_max),
+                (INSPECTOR_MIN_WIDTH, fit_max),
                 |s| s.inspector_pane.width(),
                 |s, w| {
                     let max_w = inspector_max_width(s.app.inspector);
@@ -420,14 +404,7 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
                 },
                 -1.0,
             ))
-            .child(
-                col()
-                    .key("inspector-slot")
-                    .w(insp_width)
-                    .h_full()
-                    .min_h(0.0)
-                    .child(insp_el),
-            );
+            .child(slot);
     }
 
     let mut overlay_layer = overlays::render_overlays(s, &k);
@@ -444,9 +421,94 @@ const INSPECTOR_MIN_WIDTH: f32 = 280.0;
 const INSPECTOR_MAX_WIDTH: f32 = 760.0;
 const DESIGN_INSPECTOR_MAX_WIDTH: f32 = 960.0;
 
+const SIDEBAR_MIN_WIDTH: f32 = 220.0;
+const SIDEBAR_MAX_WIDTH: f32 = 480.0;
+
+/// Padding of `root-workspace` on each side.
+const ROOT_PAD: f32 = 8.0;
+/// Gap between the windows of `root-workspace`.
+const ROOT_GAP: f32 = 6.0;
+/// Width of a resize gutter.
+const GUTTER_W: f32 = 4.0;
+/// Width of `nav-window` with the sidebar folded: the 64 pt Places rail (the window border
+/// is drawn inside it and takes no width).
+const NAV_RAIL_W: f32 = 64.0;
+/// The narrowest the conversation column gets while the inspector is docked beside it. The
+/// top bar moves its buttons into "More" and keeps 150 pt for its title, and the status line
+/// drops items by priority. The composer toolbar (attach, model chip, Plan, history, send)
+/// needs about 360 pt with a short model name plus 28 pt of card padding: VERIFY-01 shows it
+/// whole in a 406 pt column at 1280 x 800. The web keeps at least 368 px for the
+/// conversation when a panel docks (`web/style.css`, `.layout:is(.filing, …) > .pane`).
+/// Below this the inspector shrinks first, down to [`INSPECTOR_MIN_WIDTH`], and then draws
+/// over the conversation.
+const MAIN_MIN_WIDTH: f32 = 400.0;
+/// The flex floor of `main-pane` when nothing is docked beside it (a narrow window with a
+/// wide sidebar).
+const MAIN_MIN_WIDTH_FLOOR: f32 = 320.0;
+/// At this window width and below, the inspector draws over the conversation and does not
+/// dock beside it (web: panels go over the conversation below 1100 px).
+const INSPECTOR_OVERLAY_MAX_WINDOW: f32 = 1100.0;
+/// In overlay mode, a strip of conversation narrower than this beside the inspector is not
+/// useful: the inspector then covers the whole column, as the web panel does.
+const OVERLAY_MIN_REST: f32 = 240.0;
+
 /// Exact horizontal offset of `sidebar-slot` from the left edge of the window:
 /// `8.0` root workspace padding + `1.0` `nav-window` border + `64.0` Places rail width.
 const SIDEBAR_GUIDE_LEFT_OFFSET: f32 = 8.0 + 1.0 + 64.0;
+
+/// The widest the sidebar can show in a window `window_w` wide and keep the conversation
+/// column at [`MAIN_MIN_WIDTH_FLOOR`] or wider (never under [`SIDEBAR_MIN_WIDTH`]).
+fn sidebar_fit_max(window_w: f32) -> f32 {
+    let room = window_w - 2.0 * ROOT_PAD - NAV_RAIL_W - 2.0 * ROOT_GAP - GUTTER_W - MAIN_MIN_WIDTH_FLOOR;
+    room.floor().clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+}
+
+/// Where and how wide the inspector shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct InspectorPlace {
+    /// Width of `inspector-slot`.
+    width: f32,
+    /// The inspector draws over the conversation column, not beside it.
+    overlay: bool,
+    /// The widest the docked inspector can get in this window (the resize gutter's limit).
+    max_width: f32,
+}
+
+/// Places the inspector in a window `window_w` wide, with the sidebar `sidebar_w` wide (or
+/// folded), for a saved inspector width `wanted` and a tab limit `tab_max`.
+///
+/// Docked: the inspector takes `wanted`, but never so much that the conversation gets less
+/// than [`MAIN_MIN_WIDTH`]; it shrinks first, down to [`INSPECTOR_MIN_WIDTH`]. When even that
+/// does not fit, or the window is [`INSPECTOR_OVERLAY_MAX_WINDOW`] wide or less, it draws over
+/// the conversation column, right-aligned (L-004).
+fn place_inspector(window_w: f32, sidebar_w: Option<f32>, wanted: f32, tab_max: f32) -> InspectorPlace {
+    let wanted = wanted.clamp(INSPECTOR_MIN_WIDTH, tab_max);
+    let nav = NAV_RAIL_W + sidebar_w.map_or(0.0, |w| w + ROOT_GAP + GUTTER_W);
+    // The conversation column with nothing docked beside it.
+    let main_alone = (window_w - 2.0 * ROOT_PAD - nav - ROOT_GAP).max(0.0);
+    // What the docked inspector can take: its gutter and two gaps come out of the column.
+    let dock_max = (main_alone - 2.0 * ROOT_GAP - GUTTER_W - MAIN_MIN_WIDTH).floor();
+    if window_w > INSPECTOR_OVERLAY_MAX_WINDOW && dock_max >= INSPECTOR_MIN_WIDTH {
+        let max_width = tab_max.min(dock_max);
+        return InspectorPlace {
+            width: wanted.min(max_width),
+            overlay: false,
+            max_width,
+        };
+    }
+    // The inspector sits inside the 1 pt border of the main pane on each side.
+    let inner = main_alone.max(MAIN_MIN_WIDTH_FLOOR) - 2.0;
+    let width = if inner - wanted < OVERLAY_MIN_REST {
+        inner
+    } else {
+        wanted
+    };
+    InspectorPlace {
+        width,
+        overlay: true,
+        max_width: width,
+    }
+}
 
 fn inspector_max_width(tab: pp_state::InspectorTab) -> f32 {
     if tab == pp_state::InspectorTab::Design {
@@ -743,7 +805,14 @@ mod tests {
         // Render both inspector and resize guide overlay while Design tab + active resize are open
         let k = build_kit_cached_for_state(&s);
         let t = k.ext::<PocketTokens>().into_owned();
-        let _insp_el = inspector::render_inspector(&s, &k);
+        let _insp_el = inspector::render_inspector(
+            &s,
+            &k,
+            inspector::InspectorFrame {
+                width: 920.0,
+                overlay: false,
+            },
+        );
         let _guide_el = render_resize_guide_overlay(s.active_resize.unwrap(), &k, &t);
 
         apply_resize_drag_phase(
@@ -759,5 +828,311 @@ mod tests {
         );
         assert_eq!(s.active_resize, None);
         assert_eq!(s.inspector_pane.width(), 920.0);
+    }
+
+    use crate::text_flow::check::{horizontal_overflows, rect_of};
+    use pp_protocol::types::{ConversationId, PresencePerson};
+    use pp_state::InspectorTab;
+    use rune::{Env, Runtime};
+
+    fn run(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    /// The main demo session with the inspector open on `tab`.
+    fn inspector_state(tab: InspectorTab) -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.open_inspector(tab);
+        st.app.inspector = tab;
+        st
+    }
+
+    /// The inspector stays inside the window, Close is fully visible, and nothing in the
+    /// workspace runs past its parent.
+    fn assert_inspector_inside(rt: &Runtime<DesktopState>, (w, h): (f32, f32), label: &str) {
+        let slot = rect_of(rt, "inspector-slot");
+        assert!(
+            slot[0] >= 0.0 && slot[0] + slot[2] <= w + 0.5,
+            "{label}: inspector-slot {slot:?} runs past the window width {w}"
+        );
+        let close = rect_of(rt, "insp-close");
+        assert!(
+            close[0] >= slot[0] - 0.5
+                && close[0] + close[2] <= (slot[0] + slot[2]).min(w) + 0.5
+                && close[1] >= 0.0
+                && close[1] + close[3] <= h + 0.5,
+            "{label}: insp-close {close:?} is not fully inside the window {w}x{h} (slot {slot:?})"
+        );
+        let strip = rect_of(rt, "inspector-tabs-strip");
+        assert!(
+            strip[0] + strip[2] <= close[0] + 0.5,
+            "{label}: the tab strip {strip:?} covers insp-close {close:?}"
+        );
+        let ws = rect_of(rt, "root-workspace");
+        assert!(ws[0] + ws[2] <= w + 0.5, "{label}: root-workspace {ws:?} wider than {w}");
+        // The composer toolbar does not shrink its model chip below about 540 pt, with or
+        // without the inspector (INBOX row of B1-06a; the composer belongs to another
+        // package). Every other element of the workspace must stay in its parent.
+        let found: Vec<String> = horizontal_overflows(rt)
+            .into_iter()
+            .filter(|o| o.within("root-workspace") && !o.within("composer-toolbar"))
+            .map(|o| o.to_string())
+            .collect();
+        assert!(
+            found.is_empty(),
+            "{label}: {} element(s) run past their parent:\n{}",
+            found.len(),
+            found.join("\n")
+        );
+    }
+
+    #[test]
+    fn l004_changes_inspector_fits_the_window_at_common_sizes() {
+        for (size, overlay) in [
+            ((900.0, 700.0), true),
+            ((1100.0, 800.0), true),
+            ((1280.0, 800.0), false),
+            ((1440.0, 900.0), false),
+        ] {
+            let rt = run(inspector_state(InspectorTab::Changes), size);
+            let label = format!("Changes at {}x{}", size.0, size.1);
+            assert_inspector_inside(&rt, size, &label);
+            assert_eq!(
+                !has_key(&rt, "inspector-resize"),
+                overlay,
+                "{label}: overlay mode expected {overlay} (the resize gutter shows only when docked)"
+            );
+            let main = rect_of(&rt, "main-pane");
+            let slot = rect_of(&rt, "inspector-slot");
+            if overlay {
+                assert!(
+                    slot[0] >= main[0] && slot[0] + slot[2] <= main[0] + main[2] + 0.5,
+                    "{label}: the overlay inspector {slot:?} must sit over main-pane {main:?}"
+                );
+                assert!(
+                    (slot[1] - (main[1] + 1.0)).abs() <= 0.5
+                        && (slot[1] + slot[3] - (main[1] + main[3] - 1.0)).abs() <= 0.5,
+                    "{label}: the overlay inspector {slot:?} must take the full height of {main:?}"
+                );
+            } else {
+                assert!(
+                    main[2] >= MAIN_MIN_WIDTH - 0.5,
+                    "{label}: main-pane {main:?} is under {MAIN_MIN_WIDTH} pt"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn l004_every_inspector_tab_fits_at_900() {
+        for tab in [
+            InspectorTab::Files,
+            InspectorTab::Changes,
+            InspectorTab::Subagents,
+            InspectorTab::Design,
+            InspectorTab::Browser,
+        ] {
+            let rt = run(inspector_state(tab), (900.0, 700.0));
+            assert_inspector_inside(&rt, (900.0, 700.0), &format!("tab {tab:?} at 900x700"));
+        }
+    }
+
+    #[test]
+    fn l004_inspector_shrinks_before_the_conversation_and_keeps_the_saved_width() {
+        let wide = place_inspector(1440.0, Some(300.0), 760.0, INSPECTOR_MAX_WIDTH);
+        assert!(!wide.overlay);
+        // 1440 - 16 - 64 - 310 - 6 = 1044 for main + inspector; 16 for gutter and gaps.
+        assert_eq!(wide.width, 1044.0 - 16.0 - MAIN_MIN_WIDTH);
+        assert_eq!(wide.max_width, wide.width);
+
+        let roomy = place_inspector(1920.0, Some(300.0), 460.0, INSPECTOR_MAX_WIDTH);
+        assert_eq!((roomy.width, roomy.overlay), (460.0, false));
+
+        // Not even the minimum inspector fits beside the minimum conversation: overlay.
+        let tight = place_inspector(1180.0, Some(480.0), 460.0, INSPECTOR_MAX_WIDTH);
+        assert!(tight.overlay, "{tight:?}");
+
+        // At 1100 and below: always overlay; a thin strip of conversation is not kept.
+        let narrow = place_inspector(1100.0, None, 460.0, INSPECTOR_MAX_WIDTH);
+        assert_eq!((narrow.width, narrow.overlay), (460.0, true));
+        let covered = place_inspector(900.0, Some(300.0), 460.0, INSPECTOR_MAX_WIDTH);
+        assert!(covered.overlay);
+        assert_eq!(covered.width, 900.0 - 16.0 - 64.0 - 310.0 - 6.0 - 2.0);
+
+        // The saved width does not change when the window is narrow.
+        let mut st = inspector_state(InspectorTab::Changes);
+        st.inspector_pane.set_width(700.0);
+        let rt = run(st, (1280.0, 800.0));
+        assert_eq!(rt.state.inspector_pane.width(), 700.0);
+        assert!(rect_of(&rt, "inspector-slot")[2] < 700.0);
+    }
+
+    #[test]
+    fn l004_wide_sidebar_gives_way_to_the_conversation_floor() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.sidebar_pane.set_width(480.0);
+        let rt = run(st, (860.0, 600.0));
+        let main = rect_of(&rt, "main-pane");
+        let ws = rect_of(&rt, "root-workspace");
+        assert!(main[2] >= MAIN_MIN_WIDTH_FLOOR - 0.5, "main-pane {main:?}");
+        assert!(main[0] + main[2] <= ws[0] + ws[2] - ROOT_PAD + 0.5, "main {main:?} ws {ws:?}");
+        assert_eq!(rt.state.sidebar_pane.width(), 480.0);
+    }
+
+    /// The stray `G` of L-026 was the Design tab's palette icon, cut by the edge of the
+    /// scrolling tab strip. Every tab must now sit fully inside the strip.
+    #[test]
+    fn l026_inspector_tabs_are_never_cut_at_the_strip_edge() {
+        for (window, pane) in [
+            ((1280.0, 800.0), 460.0),
+            ((1440.0, 900.0), 280.0),
+            ((1440.0, 900.0), 340.0),
+            ((1440.0, 900.0), 420.0),
+            ((1440.0, 900.0), 600.0),
+            ((1100.0, 800.0), 460.0),
+        ] {
+            let mut st = inspector_state(InspectorTab::Changes);
+            st.inspector_pane.set_width(pane);
+            if let Some(room) = st.app.active_room_mut() {
+                room.artifacts.clear();
+            }
+            let rt = run(st, window);
+            let label = format!("window {window:?}, inspector {pane}");
+            let strip = rect_of(&rt, "inspector-tabs-strip");
+            for e in rt.elements() {
+                let Some(key) = e.key.as_deref() else { continue };
+                if e.exiting || !key.starts_with("insp-tab-wrap-") {
+                    continue;
+                }
+                assert!(
+                    e.rect[0] >= strip[0] - 0.5 && e.rect[0] + e.rect[2] <= strip[0] + strip[2] + 0.5,
+                    "{label}: tab `{key}` {:?} is cut by the strip {strip:?}",
+                    e.rect
+                );
+            }
+            assert_inspector_inside(&rt, window, &label);
+        }
+    }
+
+    fn new_person() -> PresencePerson {
+        PresencePerson {
+            id: "p-new".into(),
+            name: "New Person".into(),
+            role: String::new(),
+            tabs: 1,
+            typing: None,
+            away: None,
+        }
+    }
+
+    /// The memo version of `st` after `change`, for the active room.
+    fn version_after(
+        change: impl FnOnce(&mut DesktopState, ConversationId),
+        version: impl Fn(&DesktopState, ConversationId) -> u64,
+    ) -> u64 {
+        let mut st = inspector_state(InspectorTab::Changes);
+        let rid = st.app.active_session.expect("active session");
+        change(&mut st, rid);
+        version(&st, rid)
+    }
+
+    fn topbar(st: &DesktopState, rid: ConversationId) -> u64 {
+        memo_versions::topbar_version(st, st.app.rooms.get(&rid).expect("room"), rid)
+    }
+
+    fn status(st: &DesktopState, rid: ConversationId) -> u64 {
+        memo_versions::status_version(st, st.app.rooms.get(&rid))
+    }
+
+    #[test]
+    fn x27_topbar_version_follows_what_the_bar_shows() {
+        let v0 = version_after(|_, _| {}, topbar);
+        assert_eq!(version_after(|_, _| {}, topbar), v0, "stable for the same state");
+        let branch = version_after(
+            |st, rid| {
+                st.app.rooms.get_mut(&rid).unwrap().branch =
+                    Some(pp_protocol::types::BranchStatus::Branch {
+                        branch: "feature/other-branch".into(),
+                    });
+            },
+            topbar,
+        );
+        assert_ne!(branch, v0, "branch label");
+        let presence = version_after(
+            |st, rid| st.app.rooms.get_mut(&rid).unwrap().presence.push(new_person()),
+            topbar,
+        );
+        assert_ne!(presence, v0, "presence count");
+        let seen = |st: &mut DesktopState, rid: ConversationId| {
+            st.app.seen_at.insert(rid, 1);
+            if let Some(item) = st.app.sessions.iter_mut().find(|x| x.id == rid) {
+                item.chat_at = None;
+            }
+        };
+        let read = version_after(seen, topbar);
+        let unread = version_after(
+            |st, rid| {
+                seen(st, rid);
+                if let Some(item) = st.app.sessions.iter_mut().find(|x| x.id == rid) {
+                    item.chat_at = Some(u64::MAX / 2);
+                }
+            },
+            topbar,
+        );
+        assert_ne!(unread, read, "chat unread");
+        let worktree = version_after(
+            |st, rid| {
+                st.app.rooms.get_mut(&rid).unwrap().header.worktree =
+                    Some(pp_protocol::types::SessionWorktree {
+                        path: None,
+                        branch: "wt-branch".into(),
+                        source: "pocket".into(),
+                    });
+            },
+            topbar,
+        );
+        assert_ne!(worktree, v0, "worktree");
+    }
+
+    #[test]
+    fn x27_rail_and_status_versions_follow_what_they_show() {
+        let rail = |st: &DesktopState, _: ConversationId| memo_versions::rail_version(st);
+        let rail0 = version_after(|_, _| {}, rail);
+        let design = version_after(|st, _| st.app.inspector = InspectorTab::Design, rail);
+        assert_ne!(design, rail0, "Design tab open");
+
+        let s0 = version_after(|_, _| {}, status);
+        let presence = version_after(
+            |st, rid| st.app.rooms.get_mut(&rid).unwrap().presence.push(new_person()),
+            status,
+        );
+        assert_ne!(presence, s0, "presence");
+        let budget = version_after(
+            |st, rid| st.app.rooms.get_mut(&rid).unwrap().header.spend.budget = Some(12.5),
+            status,
+        );
+        assert_ne!(budget, s0, "budget");
+        let at = |url: &'static str| {
+            move |st: &mut DesktopState, _: ConversationId| {
+                st.app.connection = pp_state::ConnectionStatus::Connected { url: url.into() };
+            }
+        };
+        assert_ne!(
+            version_after(at("http://10.0.0.9:1234"), status),
+            version_after(at("http://10.0.0.7:1234"), status),
+            "connection URL"
+        );
     }
 }

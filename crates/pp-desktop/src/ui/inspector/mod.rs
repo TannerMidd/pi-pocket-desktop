@@ -18,40 +18,58 @@ use crate::theme_kit::PocketTokens;
 
 use self::changes::render_changes_tab;
 use self::files::render_files_tab;
-use self::header::{online_presence_count, render_inspector_header};
+use self::header::{HeaderCounts, online_presence_count, render_inspector_header, tabs_fit};
 use self::peeks::render_peeks_tab;
 use self::people::render_people_tab;
 use self::subagents::render_subagents_tab;
 
-/// Renders the docked right-hand inspector window (`Files`, `Changes`, `People`, `Peeks`,
-/// `Subagents` / `Running`, `Browser`, `PiP`, `Design`).
-pub fn render_inspector(s: &DesktopState, k: &Kit) -> El {
+/// How the inspector window sits in the workspace.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InspectorFrame {
+    /// The width of the window in points.
+    pub width: f32,
+    /// The window draws over the conversation column (narrow windows), with no frame of
+    /// its own but a left edge and a shadow, as the web draws its panels under 1100 px.
+    pub overlay: bool,
+}
+
+/// What the inspector header shows besides the open tab: whether the tabs keep their labels
+/// in `frame`, and the counts on the tabs. A memo around the inspector keys on it.
+pub fn header_version(s: &DesktopState, frame: InspectorFrame) -> (bool, [usize; 4]) {
+    let c = HeaderCounts::of(s, s.app.active_room());
+    (
+        tabs_fit(s.app.inspector, &c, frame),
+        [c.changes, c.online, c.artifacts, c.running],
+    )
+}
+
+/// Renders the right-hand inspector window (`Files`, `Changes`, `People`, `Peeks`,
+/// `Subagents` / `Running`, `Browser`, `PiP`, `Design`), docked or over the conversation.
+pub fn render_inspector(s: &DesktopState, k: &Kit, frame: InspectorFrame) -> El {
     let t = k.ext::<PocketTokens>();
     let room = s.app.active_room();
     let theme_key = s.theme_memo_key();
 
+    let counts = HeaderCounts::of(s, room);
     let header_room_sig = room.map(|r| {
-        let running_subagents = r
-            .subagents
-            .iter()
-            .filter(|sub| matches!(sub.derived_state(), "working" | "waiting" | "running"))
-            .count();
         (
             r.header.id,
             RoomState::changed_files_count(r),
             online_presence_count(r),
             r.artifacts.len(),
-            running_subagents,
         )
     });
+    // The header reads only whether its tabs fit with their labels, not the width itself.
+    let full_labels = tabs_fit(s.app.inspector, &counts, frame);
     let header_ver = (
         s.app.inspector as u8,
-        s.app.sessions_rev,
+        counts.running,
         header_room_sig,
+        full_labels,
         theme_key,
     );
     let header = rune::memo("inspector-header", header_ver, || {
-        render_inspector_header(s, room, k, &t)
+        render_inspector_header(s, room, k, &t, &counts, full_labels)
     });
     let body = match s.app.inspector {
         InspectorTab::Files => render_files_tab(s, room, k, &t),
@@ -80,17 +98,28 @@ pub fn render_inspector(s: &DesktopState, k: &Kit) -> El {
         InspectorTab::None => col().grow(1.0).min_h(0.0),
     };
 
-    col()
+    let window = col()
         .key("inspector-window")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .fill(t.panel)
-        .radius(t.r_window)
-        .border(1.0, t.window_border)
-        .clip_rounded(t.r_window)
-        .child(header)
-        .child(body)
+        .fill(t.panel);
+    let window = if frame.overlay {
+        window
+            .border_sides([0.0, 0.0, 0.0, 1.0], t.window_border)
+            .shadow(
+                0.0,
+                24.0,
+                rune::Color::BLACK.alpha(if t.is_light { 0.16 } else { 0.45 }),
+            )
+            .clip_x()
+    } else {
+        window
+            .radius(t.r_window)
+            .border(1.0, t.window_border)
+            .clip_rounded(t.r_window)
+    };
+    window.child(header).child(body)
 }
 
 
