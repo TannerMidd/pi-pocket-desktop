@@ -9,6 +9,7 @@ use tokio::sync::watch;
 
 use super::connect::{StartedServer, set_aside};
 use super::launcher::shutdown_managed_child;
+use super::start_guard::ServerStops;
 use super::{
     AccessSwitchRun, BackendEvent, begin_local_start, keeps_other_connection, stopped_server_url,
 };
@@ -103,6 +104,7 @@ pub(crate) fn switch_after_typed_connect(set_aside_url: &str, connection_url: &s
             set_aside_url.to_string(),
             &mut spawned_child,
             &mut spawned_url,
+            &ServerStops::default(),
         );
         let kept_process = spawned_child.is_some();
         let managed_url = stopped_server_url(

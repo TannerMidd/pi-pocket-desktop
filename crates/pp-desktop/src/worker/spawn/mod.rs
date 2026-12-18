@@ -2,6 +2,8 @@ mod config;
 mod connect;
 #[cfg(test)]
 pub(crate) mod connfix6_probe;
+#[cfg(all(test, target_os = "linux"))]
+mod connfix7_tests;
 mod launcher;
 mod order;
 mod start_guard;
@@ -41,6 +43,7 @@ use launcher::{
     probe_local_server, resolve_auth_refusal, shutdown_any_child, take_any_child,
     try_spawn_and_wait, watch_managed_child,
 };
+use start_guard::ServerStops;
 
 /// The result of a local start of the person: its number, and the server or why it failed.
 type LocalStartResult = (u64, Result<SpawnedServer, String>);
@@ -72,6 +75,52 @@ fn local_start_emit(
         ServerEvent::Notice(notice) if keep || notice.level == "error" => {}
         other => emit_server(other),
     })
+}
+
+/// Ends the local start of the person that runs (X-171, CONN-FIX-7): a Cancel or a close of the
+/// Connect dialog, a Connect try, or another server choice. Its task stops, so a server that it
+/// spawned stops with its whole process tree in the background (`StartedChild`). A server that
+/// already answered, whose result waits in `results`, stops too. It does not wait for the
+/// stops: the dialog is usable at once, and the next start waits for them (`wait_for_stops`).
+async fn end_local_start(
+    task: &mut Option<tokio::task::JoinHandle<()>>,
+    running: &mut Option<u64>,
+    results: &mut tokio_mpsc::UnboundedReceiver<LocalStartResult>,
+    stops: &ServerStops,
+) {
+    if running.take().is_none() {
+        return;
+    }
+    if let Some(task) = task.take() {
+        task.abort();
+        let _ = task.await;
+    }
+    while let Ok((_, result)) = results.try_recv() {
+        if let Ok(server) = result {
+            stops.stop_child(server.child);
+        }
+    }
+}
+
+/// Ends the start tasks when the worker ends (the app quits, CONN-FIX-7), and waits until the
+/// stops of their servers ended: no process tree of a start stays.
+async fn end_worker_starts(
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+    results: &mut tokio_mpsc::UnboundedReceiver<LocalStartResult>,
+    stops: &ServerStops,
+) {
+    for task in &tasks {
+        task.abort();
+    }
+    for task in tasks {
+        let _ = task.await;
+    }
+    while let Ok((_, result)) = results.try_recv() {
+        if let Ok(server) = result {
+            stops.stop_child(server.child);
+        }
+    }
+    stops.idle().await;
 }
 
 /// The reason of a failed local start, in words for a person.
@@ -233,12 +282,14 @@ fn begin_local_start(access_run: &mut AccessSwitchRun, keep: bool) -> LocalStart
 /// Restarts the managed local server in access `mode`: the old server stops first. With a
 /// working connection to another server (`keep`, X-193), the start runs as the X-170 start: no
 /// event of it ends that connection, and a failure keeps it. With no such connection, the
-/// present restart stays: a progress notice, and a hint on failure.
+/// present restart stays: a progress notice, and a hint on failure. The stop of the old server
+/// counts in `stops` (CONN-FIX-7): it ends also when this switch stops first.
 async fn restart_in_access_mode<F, Fut>(
     old_child: AnyManagedChild,
     start: F,
     mode: String,
     keep: bool,
+    stops: ServerStops,
     emit_server: EmitServer,
 ) -> AccessSwitch
 where
@@ -246,7 +297,8 @@ where
     Fut: std::future::Future<Output = Option<SpawnedServer>>,
 {
     if keep {
-        old_child.shutdown().await;
+        stops.run(old_child.shutdown());
+        stops.idle().await;
         return start_in_access_mode(start, mode, true, emit_server).await;
     }
     let label = access_mode_label(&mode);
@@ -256,7 +308,8 @@ where
         message: format!("Restarting Pi Pocket server in {label} mode…"),
         server_origin: None,
     }));
-    old_child.shutdown().await;
+    stops.run(old_child.shutdown());
+    stops.idle().await;
     match start(emit_server).await {
         Some(SpawnedServer { child, url, token, app_owned }) => AccessSwitch::Switched {
             child,
@@ -443,6 +496,9 @@ pub fn spawn_backend_worker(
             let mut local_seq: u64 = 0;
             let mut local_running: Option<u64> = None;
             let mut local_wait: Option<LocalWait> = None;
+            // The stops of server processes that run in the background: a new start waits for
+            // them (CONN-FIX-7).
+            let stops = ServerStops::default();
 
             // Starts a connection to `$url`. The old connection's command tasks, queues and polls
             // can no longer emit; on another server, the next connection names no session (TR-02)
@@ -519,12 +575,14 @@ pub fn spawn_backend_worker(
                 if let Some(prev) = slot.take() {
                     prev.abort();
                 }
+                let stops = stops.clone();
                 *slot = Some(tokio::spawn(async move {
                     let result = try_spawn_and_wait(
                         repo_dir.as_deref(),
                         data_dir.as_deref(),
                         Some(access_mode.as_str()),
                         false,
+                        &stops,
                         &ui_handle,
                         &emit_srv,
                     )
@@ -602,6 +660,7 @@ pub fn spawn_backend_worker(
                                     stale.url,
                                     &mut spawned_child,
                                     &mut spawned_url,
+                                    &stops,
                                 );
                             }
                             continue;
@@ -613,7 +672,7 @@ pub fn spawn_backend_worker(
                                 number,
                                 launcher_exit_tx.clone(),
                             )) {
-                                tokio::spawn(prev.shutdown());
+                                stops.run(prev.shutdown());
                             }
                             managed_origin = Some((number, url.clone()));
                             server_app_owned.store(app_owned, Ordering::Relaxed);
@@ -626,7 +685,14 @@ pub fn spawn_backend_worker(
                         if place != StartedServer::Connect {
                             // TR-18: the person chose another server after this switch started.
                             if let AccessSwitch::Switched { child, url, .. } = switch_outcome {
-                                set_aside(place, child, url, &mut spawned_child, &mut spawned_url);
+                                set_aside(
+                                    place,
+                                    child,
+                                    url,
+                                    &mut spawned_child,
+                                    &mut spawned_url,
+                                    &stops,
+                                );
                             }
                             continue;
                         }
@@ -652,7 +718,7 @@ pub fn spawn_backend_worker(
                                     choice,
                                     launcher_exit_tx.clone(),
                                 )) {
-                                    tokio::spawn(prev.shutdown());
+                                    stops.run(prev.shutdown());
                                 }
                                 managed_origin = Some((choice, url.clone()));
                                 server_app_owned.store(app_owned, Ordering::Relaxed);
@@ -688,21 +754,10 @@ pub fn spawn_backend_worker(
                             w.number == number && w.base == server_choice.current()
                         });
                         if !fresh {
-                            // Cancelled, or another server choice came after it: no switch.
-                            // A server that started keeps running (TR-18 rule).
+                            // Cancelled, or another server choice came after it: no switch,
+                            // and the server of the start stops (X-171, CONN-FIX-7).
                             if let Ok(stale) = result {
-                                let place = if spawned_child.is_some() || watched_launcher.is_some() {
-                                    StartedServer::Stop
-                                } else {
-                                    StartedServer::Keep
-                                };
-                                set_aside(
-                                    place,
-                                    stale.child,
-                                    stale.url,
-                                    &mut spawned_child,
-                                    &mut spawned_url,
-                                );
+                                stops.stop_child(stale.child);
                             }
                             continue;
                         }
@@ -724,7 +779,7 @@ pub fn spawn_backend_worker(
                                     choice,
                                     launcher_exit_tx.clone(),
                                 )) {
-                                    tokio::spawn(prev.shutdown());
+                                    stops.run(prev.shutdown());
                                 }
                                 managed_origin = Some((choice, url.clone()));
                                 server_app_owned.store(app_owned, Ordering::Relaxed);
@@ -748,6 +803,13 @@ pub fn spawn_backend_worker(
                                 ) {
                                     sse_link.reset();
                                 }
+                                end_local_start(
+                                    &mut bootstrap_task,
+                                    &mut local_running,
+                                    &mut local_start_rx,
+                                    &stops,
+                                )
+                                .await;
                                 cancel_bootstrap(&mut bootstrap_task);
                                 stop_access_switch!(SwitchStop::OtherChoice);
                                 let choice = server_choice.next();
@@ -848,6 +910,13 @@ pub fn spawn_backend_worker(
                                 ) {
                                     sse_link.reset();
                                 }
+                                end_local_start(
+                                    &mut bootstrap_task,
+                                    &mut local_running,
+                                    &mut local_start_rx,
+                                    &stops,
+                                )
+                                .await;
                                 cancel_bootstrap(&mut bootstrap_task);
                                 stop_access_switch!(SwitchStop::OtherChoice);
                                 let choice = server_choice.next();
@@ -859,13 +928,30 @@ pub fn spawn_backend_worker(
                             BackendCommand::TryConnect { url, token } => {
                                 let token =
                                     token_for_connect(&url, token, active_client.as_ref());
+                                // X-171: the local start ends; its server stops.
                                 local_wait = None;
+                                end_local_start(
+                                    &mut bootstrap_task,
+                                    &mut local_running,
+                                    &mut local_start_rx,
+                                    &stops,
+                                )
+                                .await;
                                 stop_access_switch!(SwitchStop::ConnectDialog);
                                 attempts.try_connect(url, token, probe_tx.clone());
                             }
                             BackendCommand::CancelConnect => {
                                 attempts.cancel();
+                                // X-171: the local start ends, and the server that it spawned
+                                // stops with its process tree. The working connection stays.
                                 local_wait = None;
+                                end_local_start(
+                                    &mut bootstrap_task,
+                                    &mut local_running,
+                                    &mut local_start_rx,
+                                    &stops,
+                                )
+                                .await;
                                 stop_access_switch!(SwitchStop::ConnectDialog);
                             }
                             BackendCommand::App(AppAction::SpawnLocalServer) => {
@@ -888,9 +974,14 @@ pub fn spawn_backend_worker(
                                 let running = bootstrap_task
                                     .as_ref()
                                     .is_some_and(|handle| !handle.is_finished());
-                                if let Some((url, token, detected_access)) =
+                                // CONN-FIX-7: a server that this app stops now is not one to
+                                // connect to; the start waits for its stop.
+                                let found = if stops.running() == 0 {
                                     probe_local_server(cfg.data_dir.as_deref()).await
-                                {
+                                } else {
+                                    None
+                                };
+                                if let Some((url, token, detected_access)) = found {
                                     if let Some(mode) = detected_access {
                                         current_access_mode = mode.clone();
                                         emit(BackendEvent::DetectedServerAccess {
@@ -946,6 +1037,7 @@ pub fn spawn_backend_worker(
                                     let access_mode = current_access_mode.clone();
                                     let ui_handle = ui.clone();
                                     let tx = local_start_tx.clone();
+                                    let start_stops = stops.clone();
                                     cancel_bootstrap(&mut bootstrap_task);
                                     bootstrap_task = Some(tokio::spawn(async move {
                                         let result = try_spawn_and_wait(
@@ -953,6 +1045,7 @@ pub fn spawn_backend_worker(
                                             data_dir.as_deref(),
                                             Some(access_mode.as_str()),
                                             keep,
+                                            &start_stops,
                                             &ui_handle,
                                             &start_emit,
                                         )
@@ -1021,6 +1114,8 @@ pub fn spawn_backend_worker(
                                     };
                                     let start_mode = mode.clone();
                                     let run_mode = mode.clone();
+                                    let start_stops = stops.clone();
+                                    let run_stops = stops.clone();
                                     let task = tokio::spawn(async move {
                                         let start = |emit: EmitServer| async move {
                                             try_spawn_and_wait(
@@ -1028,22 +1123,28 @@ pub fn spawn_backend_worker(
                                                 data_dir.as_deref(),
                                                 Some(start_mode.as_str()),
                                                 keep,
+                                                &start_stops,
                                                 &ui_handle,
                                                 &emit,
                                             )
                                             .await
                                         };
                                         let outcome = restart_in_access_mode(
-                                            old_child, start, mode, keep, emit_srv,
+                                            old_child, start, mode, keep, run_stops, emit_srv,
                                         )
                                         .await;
                                         let _ = tx.send((number, outcome));
                                     });
                                     access_run.start(task, run_mode, keep);
                                 } else if cfg.url.is_none()
-                                    && probe_local_server(cfg.data_dir.as_deref()).await.is_none()
+                                    && (stops.running() > 0
+                                        || probe_local_server(cfg.data_dir.as_deref())
+                                            .await
+                                            .is_none())
                                 {
-                                    // No local server runs: start one in the chosen mode.
+                                    // No local server runs, or only one that this app stops
+                                    // now (CONN-FIX-7): start one in the chosen mode. The start
+                                    // waits for the stop.
                                     let keep = working;
                                     if keep {
                                         current_access_mode = previous_mode;
@@ -1065,6 +1166,7 @@ pub fn spawn_backend_worker(
                                     };
                                     let start_mode = mode.clone();
                                     let run_mode = mode.clone();
+                                    let start_stops = stops.clone();
                                     let task = tokio::spawn(async move {
                                         let start = |emit: EmitServer| async move {
                                             try_spawn_and_wait(
@@ -1072,6 +1174,7 @@ pub fn spawn_backend_worker(
                                                 data_dir.as_deref(),
                                                 Some(start_mode.as_str()),
                                                 keep,
+                                                &start_stops,
                                                 &ui_handle,
                                                 &emit,
                                             )
@@ -1207,13 +1310,14 @@ pub fn spawn_backend_worker(
 
             drop(ordered);
             attempts.cancel();
-            cancel_bootstrap(&mut bootstrap_task);
-            access_run.stop(SwitchStop::Replaced);
             stop_browser_frames(&mut browser_frames_task);
             stop_agy_polling(&mut agy_poll_task);
             if let Some(sd) = sse_shutdown.take() {
                 let _ = sd.send(true);
             }
+            // CONN-FIX-7: a start that runs stops, with the process tree of its server.
+            let tasks = bootstrap_task.take().into_iter().chain(access_run.task.take()).collect();
+            end_worker_starts(tasks, &mut local_start_rx, &stops).await;
             shutdown_any_child(&mut watched_launcher, &mut spawned_child).await;
         });
     });
@@ -1601,6 +1705,7 @@ mod connfix4_tests {
             },
             "lan".into(),
             true,
+            ServerStops::default(),
             emit,
         )
         .await;
@@ -1630,6 +1735,7 @@ mod connfix4_tests {
             },
             "lan".into(),
             true,
+            ServerStops::default(),
             emit,
         )
         .await;
@@ -1657,6 +1763,7 @@ mod connfix4_tests {
             },
             "lan".into(),
             false,
+            ServerStops::default(),
             emit,
         )
         .await;

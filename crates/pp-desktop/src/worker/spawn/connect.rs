@@ -6,7 +6,7 @@ use tokio::sync::{mpsc as tokio_mpsc, watch};
 use tracing::warn;
 
 use super::super::events_loop;
-use super::launcher::shutdown_managed_child;
+use super::start_guard::ServerStops;
 
 /// Opens a new event stream to `url` and stops the one before it.
 ///
@@ -367,12 +367,13 @@ pub(super) fn set_aside(
     url: String,
     spawned_child: &mut Option<tokio::process::Child>,
     spawned_url: &mut Option<String>,
+    stops: &ServerStops,
 ) {
     if place == StartedServer::Keep && spawned_child.is_none() {
         *spawned_child = Some(child);
         *spawned_url = Some(url);
     } else {
-        tokio::spawn(shutdown_managed_child(child));
+        stops.stop_child(child);
     }
 }
 
