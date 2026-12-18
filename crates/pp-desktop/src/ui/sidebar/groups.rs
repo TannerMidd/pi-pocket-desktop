@@ -134,7 +134,7 @@ pub(crate) fn undo_mark_all_read(st: &mut DesktopState) -> usize {
 
 /// Marks every unread session in a group seen, records an Undo snapshot, and pushes one Undo
 /// notice (`web/sessions.js:857-895`).
-fn mark_group_all_read(st: &mut DesktopState, ids: &[ConversationId]) {
+pub(super) fn mark_group_all_read(st: &mut DesktopState, ids: &[ConversationId]) {
     if ids.is_empty() {
         return;
     }

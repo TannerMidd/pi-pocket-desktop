@@ -1,16 +1,17 @@
 
 use pp_protocol::types::ConversationId;
-use pp_state::{
-    AppAction, SidebarTab,
-};
-use rune::{Cursor, El, col, el, row, text};
+use pp_state::{AppAction, Priority, SidebarTab};
+use rune::{El, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, Overlay};
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
 
+use super::groups::mark_group_all_read;
+use super::row::clear_selection_anchor;
 
 pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit) -> El {
     let selected_ids: Vec<ConversationId> = {
@@ -25,6 +26,17 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
             .iter()
             .all(|id| s.app.pinned_sessions.contains(id));
 
+    let priority = Priority::new(&s.app);
+    let unread_ids: Vec<ConversationId> = selected_ids
+        .iter()
+        .copied()
+        .filter(|id| {
+            s.app
+                .session_by_id(*id)
+                .is_some_and(|sess| !sess.is_archived() && priority.unread(sess))
+        })
+        .collect();
+
     let ids_archive = selected_ids.clone();
     let ids_pin = selected_ids.clone();
     let ids_tags = selected_ids.clone();
@@ -35,9 +47,12 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
                       danger: bool,
                       on_click: Box<dyn Fn(&mut DesktopState)>|
      -> El {
-        el().key(key)
+        let visual = el()
+            .key(key)
+            .min_h(24.0)
             .px(7.0)
             .py(4.0)
+            .center()
             .radius(t.r_row)
             .fill(if danger { t.err_soft } else { t.card_raised })
             .border(
@@ -53,15 +68,105 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
             } else {
                 k.c.hover
             })
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(move |st: &mut DesktopState| on_click(st))
             .child(
                 text(label)
                     .font(k.ty.small_medium)
                     .color(if danger { t.err } else { t.text }),
-            )
+            );
+        sheet_button(visual, label, false, k, move |st: &mut DesktopState| {
+            on_click(st);
+        })
     };
+
+    let mut actions_row = row()
+        .w_full()
+        .gap(5.0)
+        .flex_wrap()
+        .items_center()
+        .child(action_btn(
+            "select-bar-archive",
+            if in_archived { "Unarchive" } else { "Archive" },
+            false,
+            Box::new(move |st: &mut DesktopState| {
+                let target_archived = !in_archived;
+                if target_archived {
+                    st.record_undo_archive(ids_archive.clone());
+                }
+                for &id in &ids_archive {
+                    st.dispatch(AppAction::UpdateSession {
+                        id,
+                        title: None,
+                        archived: Some(target_archived),
+                    });
+                }
+                st.app.multi_selected.clear();
+                clear_selection_anchor();
+                st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+            }),
+        ))
+        .child(action_btn(
+            "select-bar-pin",
+            if all_pinned { "Unpin" } else { "Pin" },
+            false,
+            Box::new(move |st: &mut DesktopState| {
+                if all_pinned {
+                    for &id in &ids_pin {
+                        st.app.pinned_sessions.remove(&id);
+                    }
+                } else {
+                    for &id in &ids_pin {
+                        st.app.pinned_sessions.insert(id);
+                    }
+                }
+                st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+                st.save_prefs();
+            }),
+        ));
+
+    if !unread_ids.is_empty() {
+        actions_row = actions_row.child(action_btn(
+            "select-bar-mark-read",
+            "Mark read",
+            false,
+            Box::new(move |st: &mut DesktopState| {
+                let had_local_unread = unread_ids
+                    .iter()
+                    .any(|id| st.app.seen_clock.is_unread(*id));
+                mark_group_all_read(st, &unread_ids);
+                st.app.multi_selected.clear();
+                clear_selection_anchor();
+                st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+                if had_local_unread {
+                    st.save_prefs();
+                }
+            }),
+        ));
+    }
+
+    actions_row = actions_row
+        .child(action_btn(
+            "select-bar-tags",
+            "Tags",
+            false,
+            Box::new(move |st: &mut DesktopState| {
+                st.tag_edit_ids = ids_tags.clone();
+                st.tag_edit_input.clear();
+                st.open_overlay(Overlay::EditTags);
+            }),
+        ))
+        .child(action_btn(
+            "select-bar-cleanup",
+            "Clean up",
+            true,
+            Box::new(move |st: &mut DesktopState| {
+                st.open_overlay(Overlay::SessionCleanup);
+                st.send_command(BackendCommand::CleanupPlan {
+                    ids: Some(ids_cleanup.clone()),
+                    older_than_days: None,
+                });
+                st.send_command(BackendCommand::CleanupJob);
+            }),
+        ));
 
     col()
         .key("sidebar-select-bar")
@@ -87,89 +192,323 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
                         )
                         .child(text("selected").font(k.ty.small).color(t.muted)),
                 )
-                .child(
+                .child(sheet_button(
                     el().key("select-bar-clear")
-                        .size(20.0, 20.0)
+                        .size(24.0, 24.0)
                         .center()
                         .radius(t.r_row)
                         .hover_fill(t.card_raised)
-                        .cursor(Cursor::Pointer)
-                        .hit()
                         .help("Clear selection")
-                        .on_press(|st: &mut DesktopState| {
-                            st.app.multi_selected.clear();
-                            st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
-                        })
-                        .child(icons::svg(&icons::CLOSE, 12.0, t.muted)),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(5.0)
-                .flex_wrap()
-                .items_center()
-                .child(action_btn(
-                    "select-bar-archive",
-                    if in_archived { "Unarchive" } else { "Archive" },
+                        .child(icons::svg(&icons::CLOSE, 12.0, t.muted).a11y_hidden()),
+                    "Clear selection",
                     false,
-                    Box::new(move |st: &mut DesktopState| {
-                        let target_archived = !in_archived;
-                        if target_archived {
-                            st.record_undo_archive(ids_archive.clone());
-                        }
-                        for &id in &ids_archive {
-                            st.dispatch(AppAction::UpdateSession {
-                                id,
-                                title: None,
-                                archived: Some(target_archived),
-                            });
-                        }
+                    k,
+                    |st: &mut DesktopState| {
                         st.app.multi_selected.clear();
+                        clear_selection_anchor();
                         st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
-                    }),
-                ))
-                .child(action_btn(
-                    "select-bar-pin",
-                    if all_pinned { "Unpin" } else { "Pin" },
-                    false,
-                    Box::new(move |st: &mut DesktopState| {
-                        if all_pinned {
-                            for &id in &ids_pin {
-                                st.app.pinned_sessions.remove(&id);
-                            }
-                        } else {
-                            for &id in &ids_pin {
-                                st.app.pinned_sessions.insert(id);
-                            }
-                        }
-                        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
-                        st.save_prefs();
-                    }),
-                ))
-                .child(action_btn(
-                    "select-bar-tags",
-                    "Tags",
-                    false,
-                    Box::new(move |st: &mut DesktopState| {
-                        st.tag_edit_ids = ids_tags.clone();
-                        st.tag_edit_input.clear();
-                        st.open_overlay(Overlay::EditTags);
-                    }),
-                ))
-                .child(action_btn(
-                    "select-bar-cleanup",
-                    "Clean up",
-                    true,
-                    Box::new(move |st: &mut DesktopState| {
-                        st.open_overlay(Overlay::SessionCleanup);
-                        st.send_command(BackendCommand::CleanupPlan {
-                            ids: Some(ids_cleanup.clone()),
-                            older_than_days: None,
-                        });
-                        st.send_command(BackendCommand::CleanupJob);
-                    }),
+                    },
                 )),
         )
+        .child(actions_row)
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::SessionListItem;
+    use pp_state::{Priority, SidebarTab};
+    use rune::{Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+    use tokio::sync::mpsc;
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+    use crate::theme_kit::build_kit_cached_for_state;
+    use crate::ui::sidebar::has_undo_mark_read;
+    use crate::worker::BackendCommand;
+
+    fn run(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn find_el(rt: &Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("expected element with key `{key}`"))
+    }
+
+    fn key_press(rt: &mut Runtime<DesktopState>, key: Key, clock: &mut f64) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::NONE,
+        });
+        *clock += 0.05;
+        rt.frame(*clock);
+    }
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 1e-3
+            && (a.g - b.g).abs() < 1e-3
+            && (a.b - b.b).abs() < 1e-3
+            && (a.a - b.a).abs() < 1e-3
+    }
+
+    fn has_kit_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && color_close(*color, ring_color)
+            )
+        })
+    }
+
+    #[inline(never)]
+    fn mark_read_narrow_layout_check(sb_w: f32) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.sidebar_pane.set_width(sb_w);
+        let now = 1_700_000_000_000u64;
+        st.app.sessions = vec![SessionListItem {
+            id: 399,
+            title: Some("Unread task".into()),
+            cwd: "/work/shop-web".into(),
+            created_at: now - 5_000,
+            updated_at: now - 1_000,
+            ended_at: Some(now - 1_000),
+            ..SessionListItem::default()
+        }];
+        st.app.seen_at.clear();
+        st.app.multi_selected.insert(399);
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let rt = run(st, (1280.0, 800.0));
+        let r = rect_of(&rt, "select-bar-mark-read");
+        assert!(
+            r[2] > 20.0 && r[3] > 10.0,
+            "P-012 sb={sb_w}: Mark read button must have non-zero rect: {r:?}"
+        );
+        assert_no_horizontal_overflow(
+            &rt,
+            "sidebar-panel",
+            &format!("b326d-select-bar-sb{sb_w}"),
+        );
+    }
+
+    /// P-012: Select bar shows "Mark read" when any selected non-archived session is unread,
+    /// hides it when all selected sessions are already read, marks each selected unread session
+    /// seen without ever lowering an existing seen mark (T-10 / T-65), clears local unread marks
+    /// and selection, and exposes an accessible keyboard button with focus ring.
+    #[test]
+    fn b326d_p012_select_bar_mark_read() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.apply_scene("home");
+        st.app.demo_mode = false;
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.quiet_expanded = true;
+        let focus_ring_color = build_kit_cached_for_state(&st).c.border_focus;
+
+        let now = 1_700_000_000_000u64;
+        st.app.sessions = vec![
+            // 301: finished unseen.
+            SessionListItem {
+                id: 301,
+                title: Some("Finished unseen".into()),
+                cwd: "/work/shop-web".into(),
+                created_at: now - 5_000,
+                updated_at: now - 2_000,
+                ended_at: Some(now - 2_000),
+                ..SessionListItem::default()
+            },
+            // 302: newer seen_at from another device + local Mark unread flag (must never lower seen_at).
+            SessionListItem {
+                id: 302,
+                title: Some("Marked unread with newer seen".into()),
+                cwd: "/work/shop-web".into(),
+                created_at: now - 6_000,
+                updated_at: now - 3_000,
+                ended_at: Some(now - 3_000),
+                ..SessionListItem::default()
+            },
+            // 303: already read (must remain untouched).
+            SessionListItem {
+                id: 303,
+                title: Some("Already read".into()),
+                cwd: "/work/shop-web".into(),
+                created_at: now - 7_000,
+                updated_at: now - 4_000,
+                ended_at: Some(now - 4_000),
+                ..SessionListItem::default()
+            },
+            // 304: unread, NOT selected (must stay unread).
+            SessionListItem {
+                id: 304,
+                title: Some("Other unread".into()),
+                cwd: "/work/shop-web".into(),
+                created_at: now - 8_000,
+                updated_at: now - 1_500,
+                ended_at: Some(now - 1_500),
+                ..SessionListItem::default()
+            },
+        ];
+        st.app.seen_at.clear();
+        st.app.seen_at.insert(302, now + 50_000);
+        st.app.seen_clock.set_unread(302, true);
+        st.app.seen_at.insert(303, now + 10_000);
+        // Start with only the already-read session 303 selected -> Mark read hidden.
+        st.app.multi_selected.insert(303);
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let mut rt = run(st, (1280.0, 800.0));
+        while rx.try_recv().is_ok() {}
+        assert!(
+            !has_key(&rt, "select-bar-mark-read"),
+            "P-012: Mark read must be hidden when no selected session is unread"
+        );
+
+        // Add 301 and 302 to selection -> Mark read appears as an accessible keyboard button.
+        rt.state.app.multi_selected.insert(301);
+        rt.state.app.multi_selected.insert(302);
+        rt.state.app.sessions_rev = rt.state.app.sessions_rev.wrapping_add(1);
+        rt.invalidate();
+        let mut clock = 2.5;
+        rt.frame(clock);
+
+        let btn = find_el(&rt, "select-bar-mark-read");
+        assert_eq!(btn.role, "button", "P-012: Mark read must have role button");
+        assert!(btn.focusable, "P-012: Mark read must be Tab-focusable");
+        assert_eq!(
+            btn.accessible_name.as_deref().or(btn.label.as_deref()),
+            Some("Mark read"),
+            "P-012: Mark read must have accessible name"
+        );
+        let a11y_issues: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("select-bar-mark-read"))
+            .map(|i| format!("{:?}: {}", i.rule, i.detail))
+            .collect();
+        assert!(
+            a11y_issues.is_empty(),
+            "P-012: Mark read button must have zero a11y issues: {a11y_issues:?}"
+        );
+
+        // Tab to Mark read, verify focus ring, activate with Return.
+        let mut focused = false;
+        for _ in 0..120 {
+            key_press(&mut rt, Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some("select-bar-mark-read") {
+                focused = true;
+                break;
+            }
+        }
+        assert!(focused, "P-012: Tab must reach select-bar-mark-read");
+        assert!(
+            has_kit_focus_ring(&mut rt, clock, focus_ring_color),
+            "P-012: Tab-focused Mark read must paint the kit focus ring"
+        );
+
+        key_press(&mut rt, Key::Enter, &mut clock);
+
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            cmds.push(cmd);
+        }
+
+        // 301 is marked seen and sent to server.
+        assert!(
+            rt.state.app.seen_at.get(&301).copied().unwrap_or(0) >= now - 2_000,
+            "P-012: session 301 must have seen_at updated"
+        );
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::MarkSeen { items }
+                    if items.iter().any(|&(id, ts)| id == 301 && ts >= now - 2_000)
+            )),
+            "P-012: must send MarkSeen for unread session 301: {cmds:?}"
+        );
+
+        // 302 keeps its higher seen_at (T-10 / T-65: never lower a mark) and clears local unread.
+        assert_eq!(
+            rt.state.app.seen_at.get(&302).copied(),
+            Some(now + 50_000),
+            "P-012 / T-65: Mark read must never lower an existing newer seen_at"
+        );
+        assert!(
+            !rt.state.app.seen_clock.is_unread(302),
+            "P-012: Mark read must clear local unread flag on 302"
+        );
+
+        // 303 keeps its higher seen_at untouched.
+        assert_eq!(
+            rt.state.app.seen_at.get(&303).copied(),
+            Some(now + 10_000),
+            "P-012 / T-65: already-read session 303 must keep its seen_at"
+        );
+
+        let priority = Priority::new(&rt.state.app);
+        assert!(
+            !priority.unread(rt.state.app.session_by_id(301).unwrap()),
+            "P-012: 301 must be read"
+        );
+        assert!(
+            !priority.unread(rt.state.app.session_by_id(302).unwrap()),
+            "P-012: 302 must be read"
+        );
+        assert!(
+            priority.unread(rt.state.app.session_by_id(304).unwrap()),
+            "P-012: unselected session 304 must stay unread"
+        );
+
+        assert!(
+            rt.state.app.multi_selected.is_empty(),
+            "P-012: Mark read must clear multi_selected"
+        );
+        assert!(
+            !has_key(&rt, "sidebar-select-bar"),
+            "P-012: select bar must hide once selection is cleared"
+        );
+        assert!(
+            rt.state
+                .app
+                .notices
+                .iter()
+                .any(|n| n.label.as_deref() == Some("Undo") && n.message == "Marked 2 read."),
+            "P-012: Mark read must push an Undo notice: {:?}",
+            rt.state.app.notices
+        );
+        assert!(has_undo_mark_read(), "P-012: Undo snapshot must be recorded");
+
+        // Layout check at narrow (220 pt) and standard (320 pt) sidebar widths.
+        mark_read_narrow_layout_check(220.0);
+        mark_read_narrow_layout_check(320.0);
+    }
 }
 
