@@ -675,15 +675,21 @@ mod tests {
             .find(|e| e.key.as_deref() == Some(toast_key.as_str()))
             .expect("floating toast card must render")
             .rect;
+        let main_rect = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some("main-pane"))
+            .expect("main-pane must exist")
+            .rect;
         assert!(
-            toast_rect[2] <= 520.5,
-            "floating toast width ({}) must be capped at 520 pt",
+            toast_rect[2] <= 420.5,
+            "floating toast width ({}) must be capped at 420 pt",
             toast_rect[2]
         );
+        let main_center_x = main_rect[0] + main_rect[2] * 0.5;
         let toast_center_x = toast_rect[0] + toast_rect[2] * 0.5;
         assert!(
-            (toast_center_x - 720.0).abs() <= 2.0,
-            "floating toast must be centered horizontally (center_x={toast_center_x})"
+            (toast_center_x - main_center_x).abs() <= 2.0,
+            "floating toast must be centered inside main-pane (center_x={toast_center_x}, main_center_x={main_center_x})"
         );
 
         let text_key = format!("notice-text-{err_id}");
