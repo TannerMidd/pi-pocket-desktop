@@ -2047,3 +2047,123 @@ async fn t13_st08_resync_is_a_passive_worker_loop_command() {
     server_task.abort();
     assert!(events.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn b112d_p162_refresh_models_worker_emits_notice() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let Ok((mut sock, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buf = [0u8; 4096];
+        let _ = sock.read(&mut buf).await;
+        let body = r#"{"added":2,"removed":1,"total":18,"offline":false,"errors":[]}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = sock.write_all(resp.as_bytes()).await;
+        let _ = sock.shutdown().await;
+    });
+
+    let client = PocketClient::new(format!("http://{addr}"), "test-token").expect("client");
+    let events: Arc<Mutex<Vec<ServerEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = Arc::new(|_| {});
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| {
+            events.lock().unwrap().push(ev);
+        })
+    };
+
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        1,
+        Arc::new(Mutex::new(HashMap::new())),
+        BackendCommand::App(AppAction::RefreshModels),
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    server.abort();
+
+    let notices: Vec<(String, String)> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e {
+            ServerEvent::Notice(n) => Some((n.level.clone(), n.message.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices,
+        vec![(
+            "info".to_string(),
+            "Models refreshed: 2 added, 1 removed. 18 models available.".to_string(),
+        )],
+        "P-162: RefreshModels must emit a Notice with the web result summary"
+    );
+}
+
+#[test]
+fn b112d_p162_model_refresh_notice_text() {
+    use pp_protocol::types::{ModelRefreshError, ModelRefreshResult};
+
+    let no_change = super::actions::model_refresh_notice(&ModelRefreshResult {
+        added: 0,
+        removed: 0,
+        total: 12,
+        offline: false,
+        errors: Vec::new(),
+    });
+    assert_eq!(no_change.level, "info");
+    assert_eq!(no_change.message, "No model changes. 12 models available.");
+
+    let changed = super::actions::model_refresh_notice(&ModelRefreshResult {
+        added: 3,
+        removed: 1,
+        total: 14,
+        offline: false,
+        errors: Vec::new(),
+    });
+    assert_eq!(changed.level, "info");
+    assert_eq!(
+        changed.message,
+        "Models refreshed: 3 added, 1 removed. 14 models available."
+    );
+
+    let offline = super::actions::model_refresh_notice(&ModelRefreshResult {
+        added: 0,
+        removed: 0,
+        total: 5,
+        offline: true,
+        errors: Vec::new(),
+    });
+    assert_eq!(offline.level, "info");
+    assert_eq!(
+        offline.message,
+        "Offline: reloaded cached models and configuration. No model changes. 5 models available."
+    );
+
+    let with_errors = super::actions::model_refresh_notice(&ModelRefreshResult {
+        added: 1,
+        removed: 0,
+        total: 10,
+        offline: false,
+        errors: vec![ModelRefreshError {
+            provider: "openrouter".into(),
+            message: "timed out".into(),
+        }],
+    });
+    assert_eq!(with_errors.level, "error");
+    assert_eq!(
+        with_errors.message,
+        "Models refreshed: 1 added, 0 removed. 10 models available. Some providers could not refresh. See Providers for details."
+    );
+}
