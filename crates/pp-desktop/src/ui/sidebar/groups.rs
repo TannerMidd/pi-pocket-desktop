@@ -1184,4 +1184,173 @@ mod tests {
         let key = format!("sess-active-bar-needs-{active_id}");
         let _ = rect_of(&rt, &key);
     }
+
+    /// SA-03: sidebar tag-row wrapper `sess-tags-*` must be a plain layout container (not an
+    /// unnamed `role="button"` with 13 pt height), while each tag pill is a named button that
+    /// filters by tag on click.
+    #[test]
+    fn b226c_sa03_tag_row_is_plain_container_and_tag_pills_are_named_buttons() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.app.session_tags.insert(
+            104,
+            vec!["high-priority".into(), "polish".into(), "ui-bug".into()],
+        );
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let els = rt.elements();
+        let tag_row = els
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("sess-tags-ready-104"))
+            .expect("tag row container must exist");
+        assert_ne!(
+            tag_row.role, "button",
+            "SA-03: sess-tags-* container must be a plain layout container, not role=\"button\""
+        );
+
+        let tag_row_issues: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("sess-tags-ready-104"))
+            .map(|i| format!("{:?}: {}", i.rule, i.detail))
+            .collect();
+        assert!(
+            tag_row_issues.is_empty(),
+            "SA-03: sess-tags-* container must have zero a11y issues: {tag_row_issues:?}"
+        );
+
+        for (idx, wanted) in ["high-priority", "polish", "ui-bug"].iter().enumerate() {
+            let pill_key = format!("sess-tag-ready-104-{idx}");
+            let pill = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(pill_key.as_str()))
+                .unwrap_or_else(|| panic!("tag pill `{pill_key}` must exist"));
+            assert_eq!(
+                pill.role, "button",
+                "SA-03: tag pill `{pill_key}` must have role=\"button\""
+            );
+            let name = pill
+                .accessible_name
+                .as_deref()
+                .or(pill.label.as_deref())
+                .unwrap_or("");
+            assert_eq!(
+                name, *wanted,
+                "SA-03: tag pill `{pill_key}` must carry its tag text as accessible name"
+            );
+        }
+
+        // Clicking a tag pill still activates the tag filter.
+        rt.click("sess-tag-ready-104-1");
+        rt.frame(2.5);
+        assert!(
+            rt.state
+                .app
+                .tag_filter
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("polish")),
+            "clicking tag pill must filter by that tag"
+        );
+    }
+
+    /// SA-04(b): every conditional child of a session row has a `.key(...)`, including worktree
+    /// branch, working step, family attention dot, age, approval/failure block, and active bar
+    /// across Priority, Recent (including expanded linked children), and Archived.
+    #[test]
+    fn b226c_sa04_conditional_row_children_are_keyed_across_tabs_and_active_switches() {
+        use pp_protocol::types::{SessionStep, SessionWorktree};
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.app.server_meta.extra.insert("collab".into(), json!(2));
+        st.app.user.id = "me".into();
+
+        // Populate optional fields on 101 (approval + pinned + active + branch + age),
+        // 102 (working + step + family attention via child), 104 (unread + new chat),
+        // and an archived session 109.
+        if let Some(s101) = st.app.sessions.iter_mut().find(|s| s.id == 101) {
+            s101.worktree = Some(SessionWorktree {
+                path: None,
+                branch: "feat/polish".into(),
+                source: "git".into(),
+            });
+        }
+        if let Some(s102) = st.app.sessions.iter_mut().find(|s| s.id == 102) {
+            s102.step = Some(SessionStep {
+                text: "Running checks".into(),
+                at: s102.updated_at,
+                eta: None,
+            });
+        }
+        let newest = st
+            .app
+            .sessions
+            .iter()
+            .map(|s| s.updated_at)
+            .max()
+            .unwrap_or(1_000_000);
+        // Linked child of 102 with failure -> gives 102 a family attention dot.
+        st.app.sessions.push(SessionListItem {
+            id: 108,
+            title: Some("Child with failure".into()),
+            cwd: "/mnt/games/Development/pi-pocket-rune".into(),
+            created_at: newest - 1_000,
+            updated_at: newest - 1_000,
+            ended_at: Some(newest - 1_000),
+            failed: Some(true),
+            failure: Some("exit 1".into()),
+            linked_from: Some(LinkRef { id: 102 }),
+            ..SessionListItem::default()
+        });
+        // Archived session for Archived tab active-session switching.
+        st.app.sessions.push(SessionListItem {
+            id: 109,
+            title: Some("Archived check".into()),
+            cwd: "/mnt/games/Development/pi-pocket-rune".into(),
+            created_at: newest - 2_000,
+            updated_at: newest - 2_000,
+            archived: Some(true),
+            ..SessionListItem::default()
+        });
+
+        let mut rt = run(st, (1280.0, 800.0));
+        for key in [
+            "sess-active-bar-needs-101",
+            "sess-pin-needs-101",
+            "sess-branch-ico-needs-101",
+            "sess-branch-needs-101",
+            "sess-age-needs-101",
+            "sess-approval-needs-101-",
+            "sess-failed-needs-108",
+            "sess-step-working-102",
+            "sess-fam-att-working-102",
+            "sess-unread-dot-ready-104",
+        ] {
+            let found = rt.elements().iter().any(|e| {
+                !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with(key))
+            });
+            assert!(
+                found,
+                "SA-04(b): conditional row child key prefix `{key}` must be present"
+            );
+        }
+
+        // Switch to Recent, expand 102, and switch active session to its linked child 108.
+        rt.click("sidebar-tab-Recent");
+        rt.frame(2.5);
+        rt.click("sess-fam-pill-recent-today-102");
+        rt.frame(3.0);
+        rt.click("sess-main-recent-today-kid-102-108");
+        rt.frame(3.5);
+        let _ = rect_of(&rt, "sess-active-bar-recent-today-kid-102-108");
+
+        // Switch to Archived and activate archived session 109.
+        rt.click("sidebar-tab-Archived");
+        rt.frame(4.0);
+        rt.click("sess-main-archived-109");
+        rt.frame(4.5);
+        let _ = rect_of(&rt, "sess-active-bar-archived-109");
+    }
 }

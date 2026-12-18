@@ -327,9 +327,13 @@ pub(super) fn render_session_row(
 
     if let Some(branch) = worktree_branch {
         sub_row = sub_row
-            .child(icons::svg(&icons::BRANCH, 10.5, t.faint))
+            .child(
+                icons::svg(&icons::BRANCH, 10.5, t.faint)
+                    .key(format!("sess-branch-ico-{section_tag}-{sess_id}")),
+            )
             .child(
                 text(branch)
+                    .key(format!("sess-branch-{section_tag}-{sess_id}"))
                     .font(k.ty.small)
                     .color(t.faint)
                     .truncate()
@@ -367,16 +371,7 @@ pub(super) fn render_session_row(
             .pl(tag_indent)
             .gap(4.0)
             .flex_wrap()
-            .items_center()
-            .cursor(Cursor::Pointer)
-            .on_press(move |st: &mut DesktopState| {
-                st.select_session(sess_id);
-            })
-            .on_secondary_press(move |st: &mut DesktopState, _pt, _tx| {
-                st.open_overlay(Overlay::SessionActions {
-                    session_id: sess_id,
-                });
-            });
+            .items_center();
 
         for (t_idx, tag) in tags.iter().take(3).enumerate() {
             let tag_clone = tag.clone();
@@ -404,6 +399,8 @@ pub(super) fn render_session_row(
                     .hover_fill(t.card_raised)
                     .cursor(Cursor::Pointer)
                     .hit()
+                    .role("button")
+                    .label(tag)
                     .help("Click to filter by tag")
                     .on_press(move |st: &mut DesktopState| {
                         add_tag_to_filter(st, &tag_clone);
@@ -435,6 +432,7 @@ pub(super) fn render_session_row(
     {
         text_col = text_col.child(
             text(&step.text)
+                .key(format!("sess-step-{section_tag}-{sess_id}"))
                 .font(TextStyle::new(10.5, 440.0).mono().lh(13.0))
                 .color(t.faint)
                 .truncate()
@@ -502,7 +500,12 @@ pub(super) fn render_session_row(
             });
 
         if has_att {
-            fam_pill = fam_pill.child(el().size(5.5, 5.5).radius(t.r_pill).fill(att_color));
+            fam_pill = fam_pill.child(
+                el().key(format!("sess-fam-att-{section_tag}-{sess_id}"))
+                    .size(5.5, 5.5)
+                    .radius(t.r_pill)
+                    .fill(att_color),
+            );
         }
 
         fam_pill = fam_pill
@@ -521,6 +524,7 @@ pub(super) fn render_session_row(
         let age = relative_age(sess.updated_at, ref_now_ms);
         right_cluster = right_cluster.child(
             text(age)
+                .key(format!("sess-age-{section_tag}-{sess_id}"))
                 .font(TextStyle::new(10.5, 450.0).mono().lh(13.0))
                 .color(t.faint),
         );
@@ -691,6 +695,7 @@ pub(super) fn render_session_row(
             .child(text("Deny").font(k.ty.small_medium).color(t.err));
 
         let approval_box = col()
+            .key(format!("sess-approval-{section_tag}-{sess_id}-{}", approval.id))
             .w_full()
             .px(8.0)
             .py(6.0)
@@ -737,6 +742,7 @@ pub(super) fn render_session_row(
 
         card = card.child(
             row()
+                .key(format!("sess-failed-{section_tag}-{sess_id}"))
                 .w_full()
                 .gap(6.0)
                 .items_center()
