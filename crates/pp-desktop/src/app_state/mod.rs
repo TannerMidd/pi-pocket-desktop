@@ -534,6 +534,8 @@ pub struct DesktopState {
     // ── end of composer.slash lane header ──
     /// Set by a slash command when refused (offline or missing args) so the composer keeps its text.
     pub(crate) slash_keep_text: bool,
+    /// Text queued for Rune's clipboard by a slash command such as `/copy` (P-136).
+    pub pending_clipboard: Option<String>,
     // ── lane: transcript.view ─────────────────────────────────────────
     //    transcript.view: add new items at the end of this lane.
     // ── end of transcript.view lane header ──
@@ -950,6 +952,7 @@ impl DesktopState {
             //    composer.slash: add new items at the end of this lane.
             // ── end of composer.slash lane header ──
             slash_keep_text: false,
+            pending_clipboard: None,
             // ── lane: transcript.view ─────────────────────────────────────────
             //    transcript.view: add new items at the end of this lane.
             // ── end of transcript.view lane header ──
@@ -1391,6 +1394,16 @@ impl DesktopState {
         }
         self.note_kept_saved();
         self.prefs_saver.mark_dirty(self.to_local_prefs());
+    }
+
+    /// Writes any text queued by a slash command (such as `/copy`, P-136) to Rune's clipboard.
+    pub(crate) fn flush_pending_clipboard(&mut self, tx: &mut rune::Tx) -> bool {
+        if let Some(text) = self.pending_clipboard.take() {
+            tx.copy(text);
+            true
+        } else {
+            false
+        }
     }
 
     #[cfg(test)]

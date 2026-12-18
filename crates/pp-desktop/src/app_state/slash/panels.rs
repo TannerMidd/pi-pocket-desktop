@@ -68,10 +68,6 @@ impl DesktopState {
                 self.run_named_action("memory");
                 true
             }
-            "schedule" | "schedules" => {
-                self.run_named_action("schedules");
-                true
-            }
             "background" => {
                 self.run_named_action("background");
                 true

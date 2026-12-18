@@ -1,12 +1,49 @@
 //! Slash commands that steer the agent turn: model, thinking, plan, shell, goal, watch, turns.
 
-use pp_protocol::types::{ConversationId, GoalState, ModelRef, WatchState};
+use std::collections::HashSet;
+
+use pp_protocol::types::{ConversationId, GoalState, ModelRef, ModelSummary, WatchState};
 use pp_state::AppAction;
 
 use crate::worker::BackendCommand;
 
 use super::super::DesktopState;
 use super::super::composer::SlashSendStart;
+
+/// Models matching what someone typed: exact `provider/id`, `id`, or `name` first,
+/// then every whitespace-separated word anywhere in `provider/id name` (`web/commands.js:121-141`).
+fn find_models<'a>(models: &'a [ModelSummary], query: &str) -> Vec<&'a ModelSummary> {
+    let mut seen: HashSet<(&str, &str)> = HashSet::with_capacity(models.len());
+    let mut unique: Vec<&'a ModelSummary> = Vec::with_capacity(models.len());
+    for m in models {
+        if seen.insert((m.provider.as_str(), m.id.as_str())) {
+            unique.push(m);
+        }
+    }
+
+    let needle = query.to_ascii_lowercase();
+    let exact: Vec<&'a ModelSummary> = unique
+        .iter()
+        .copied()
+        .filter(|m| {
+            format!("{}/{}", m.provider, m.id).eq_ignore_ascii_case(&needle)
+                || m.id.eq_ignore_ascii_case(&needle)
+                || m.name.eq_ignore_ascii_case(&needle)
+        })
+        .collect();
+    if !exact.is_empty() {
+        return exact;
+    }
+
+    let words: Vec<&str> = needle.split_whitespace().collect();
+    unique
+        .into_iter()
+        .filter(|m| {
+            let haystack = format!("{}/{} {}", m.provider, m.id, m.name).to_ascii_lowercase();
+            words.iter().all(|word| haystack.contains(word))
+        })
+        .collect()
+}
 
 fn format_goal_summary(g: &GoalState) -> String {
     match g.status.as_str() {
@@ -38,7 +75,46 @@ impl DesktopState {
     ) -> Option<bool> {
         Some(match cmd {
             "model" => {
-                if let (Some(id), Some((provider, model_id))) = (active_id, arg.split_once('/'))
+                if arg.is_empty() {
+                    self.model_filter_edit.clear();
+                    self.run_named_action("model-picker");
+                    return Some(true);
+                }
+
+                let mut found: Vec<(String, String)> = find_models(&self.app.models, arg)
+                    .into_iter()
+                    .map(|m| (m.provider.clone(), m.id.clone()))
+                    .collect();
+
+                // The same model from several providers: keep the current provider (`web/commands.js:150-157`).
+                if found.len() > 1 && found.iter().all(|(_, id)| id == &found[0].1) {
+                    let current_provider = active_id
+                        .and_then(|id| self.app.rooms.get(&id))
+                        .and_then(|r| r.agent.model.as_ref())
+                        .map(|m| m.provider.as_str());
+                    if let Some(cur) = current_provider
+                        && let Some(chosen) = found.iter().find(|(p, _)| p == cur).cloned()
+                    {
+                        found = vec![chosen];
+                    }
+                }
+
+                if found.len() == 1 {
+                    let (provider, model_id) = found.remove(0);
+                    if let Some(id) = active_id {
+                        self.dispatch(AppAction::Configure {
+                            id,
+                            model: Some(ModelRef { provider, model_id }),
+                            thinking_level: None,
+                            cwd: None,
+                        });
+                    } else {
+                        self.app
+                            .push_notice("info", "Open a session to switch models.");
+                    }
+                } else if found.is_empty()
+                    && self.app.models.is_empty()
+                    && let (Some(id), Some((provider, model_id))) = (active_id, arg.split_once('/'))
                     && !provider.is_empty()
                     && !model_id.is_empty()
                 {
@@ -52,6 +128,13 @@ impl DesktopState {
                         cwd: None,
                     });
                 } else {
+                    if found.is_empty() {
+                        self.app
+                            .push_notice("info", format!("No model matches “{arg}”."));
+                        self.model_filter_edit.clear();
+                    } else {
+                        self.model_filter_edit.replace_text(arg);
+                    }
                     self.run_named_action("model-picker");
                 }
                 true

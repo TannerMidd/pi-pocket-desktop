@@ -28,7 +28,7 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     },
     SlashCommand {
         name: "model",
-        args_hint: "[provider/id]",
+        args_hint: "[name]",
         description: "Switch the session model or open the model picker",
     },
     SlashCommand {
@@ -73,8 +73,8 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     },
     SlashCommand {
         name: "theme",
-        args_hint: "[palette]",
-        description: "Switch palette or open the Appearance customizer",
+        args_hint: "[name]",
+        description: "Change the theme or the colors: a theme, an Omarchy palette, or desktop to follow yours",
     },
     SlashCommand {
         name: "new",
@@ -112,9 +112,39 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         description: "Stop the currently running generation or tool call",
     },
     SlashCommand {
+        name: "name",
+        args_hint: "[title]",
+        description: "Rename this session",
+    },
+    SlashCommand {
         name: "rename",
-        args_hint: "<title>",
+        args_hint: "[title]",
         description: "Rename the active conversation",
+    },
+    SlashCommand {
+        name: "copy",
+        args_hint: "",
+        description: "Copy Pi's last reply",
+    },
+    SlashCommand {
+        name: "session",
+        args_hint: "",
+        description: "Show the model, context use, and cost",
+    },
+    SlashCommand {
+        name: "resume",
+        args_hint: "",
+        description: "Switch to another session",
+    },
+    SlashCommand {
+        name: "login",
+        args_hint: "",
+        description: "Sign in to a model provider",
+    },
+    SlashCommand {
+        name: "peek",
+        args_hint: "",
+        description: "Show or hide peek tiles: other sessions' live work beside this one",
     },
     SlashCommand {
         name: "archive",
@@ -152,9 +182,14 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         description: "View, add, or review pending agent memory lessons",
     },
     SlashCommand {
+        name: "remember",
+        args_hint: "<lesson>",
+        description: "Keep a lesson for Pi in every session of this project",
+    },
+    SlashCommand {
         name: "schedule",
-        args_hint: "[when]",
-        description: "Manage scheduled prompts and recurring runs for this session",
+        args_hint: "<when> <message>",
+        description: "Send Pi a message later or on repeat: in 2h …, tomorrow 9:00 …, every weekday 8:00 …",
     },
     SlashCommand {
         name: "background",
@@ -1918,5 +1953,34 @@ mod tests {
             "X-151: /trust takes no argument, got {:?}",
             trust.args_hint
         );
+    }
+
+    #[test]
+    fn b223b_slash_commands_list_and_hints() {
+        let expected = [
+            ("remember", "<lesson>"),
+            ("schedule", "<when> <message>"),
+            ("name", "[title]"),
+            ("rename", "[title]"),
+            ("cwd", "[folder]"),
+            ("copy", ""),
+            ("session", ""),
+            ("resume", ""),
+            ("login", ""),
+            ("peek", ""),
+            ("model", "[name]"),
+            ("theme", "[name]"),
+        ];
+        for (name, hint) in expected {
+            let cmd = SLASH_COMMANDS
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("B2-23b: /{name} must be in SLASH_COMMANDS"));
+            assert_eq!(
+                cmd.args_hint, hint,
+                "B2-23b: /{name} args_hint must be {hint:?}, got {:?}",
+                cmd.args_hint
+            );
+        }
     }
 }
