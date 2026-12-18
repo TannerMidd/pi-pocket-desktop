@@ -599,11 +599,26 @@ impl DesktopState {
     /// mirroring into `app.drafts` for current-scope compatibility.
     pub fn set_draft_for(&mut self, conv_id: ConversationId, text: String) {
         let scope = self.current_session_scope(conv_id);
+        let label_changed = {
+            let prev = self.composer_input.drafts.get(&scope).trim();
+            let next = text.trim();
+            prev.is_empty() != next.is_empty()
+                || (!next.is_empty()
+                    && self
+                        .app
+                        .session_by_id(conv_id)
+                        .is_some_and(|s| s.title.as_deref().is_none_or(|t| t.trim().is_empty()))
+                    && (prev.contains("[Pasted text #") != next.contains("[Pasted text #")
+                        || prev.split_whitespace().count() != next.split_whitespace().count()))
+        };
         self.composer_input.drafts.set(scope, text.clone());
         if text.is_empty() {
             self.app.drafts.remove(&conv_id);
         } else {
             self.app.drafts.insert(conv_id, text);
+        }
+        if label_changed {
+            self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
         }
     }
 

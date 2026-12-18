@@ -8,6 +8,7 @@ use crate::worker::BackendCommand;
 
 use super::{DesktopState, WorkspaceBoard, has_extension_named};
 
+mod failures;
 mod find;
 
 pub use find::FindState;
