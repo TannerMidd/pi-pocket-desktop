@@ -1244,6 +1244,9 @@ impl DesktopState {
         // ── lane: appearance ──────────────────────────────────────────────
         //    appearance: add new items at the end of this lane.
         // ── end of appearance lane header ──
+        self.app.quote_reply = prefs.quote_reply;
+        self.app.ask_pip_quote = prefs.ask_pip_quote;
+        self.app.quote_style = prefs.quote_style;
         // ── lane: extensions.ui ───────────────────────────────────────────
         //    extensions.ui: add new items at the end of this lane.
         // ── end of extensions.ui lane header ──
@@ -1387,6 +1390,9 @@ impl DesktopState {
             // ── lane: appearance ──────────────────────────────────────────────
             //    appearance: add new items at the end of this lane.
             // ── end of appearance lane header ──
+            quote_reply: self.app.quote_reply,
+            ask_pip_quote: self.app.ask_pip_quote,
+            quote_style: self.app.quote_style,
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──

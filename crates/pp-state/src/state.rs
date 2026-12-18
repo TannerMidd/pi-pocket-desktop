@@ -820,6 +820,12 @@ pub struct AppState {
     // ── end of appearance lane header ──
     /// The server's theme folders (`hello.themes`, the `themes` event); `None` until the server listed them.
     pub server_themes: Option<Vec<crate::themes::ServerTheme>>,
+    /// Show a Reply button when selecting text in the transcript (`web/theme.js` `quoteReply`, X-291).
+    pub quote_reply: bool,
+    /// Show an Ask PiP button when selecting text in the transcript (`web/theme.js` `askPipQuote`, X-291).
+    pub ask_pip_quote: bool,
+    /// How Reply's quotes draw in the message box (`web/theme.js` `quoteStyle`, X-291).
+    pub quote_style: crate::prefs::QuoteStyle,
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
@@ -1054,6 +1060,9 @@ impl Default for AppState {
             //    appearance: add new items at the end of this lane.
             // ── end of appearance lane header ──
             server_themes: None,
+            quote_reply: true,
+            ask_pip_quote: true,
+            quote_style: crate::prefs::QuoteStyle::default(),
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
