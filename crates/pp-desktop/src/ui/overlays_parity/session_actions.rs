@@ -7,14 +7,15 @@ use rune::{
 };
 use rune_kit::{Kit, ScrollBar, TextInput, headless};
 
-use crate::app_state::{DesktopState, Overlay};
+use crate::app_state::{DesktopState, Overlay, is_worktree_released};
 use crate::theme_kit::PocketTokens;
+use crate::ui::boards::can_steer;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 use crate::worker::BackendCommand;
 
 use crate::ui::overlays::{
-    path_basename, push_modal,
+    is_owner, path_basename, push_modal,
 };
 
 use super::widgets::{parity_modal_header, icon_primary_button, sheet_action_row};
@@ -55,6 +56,14 @@ pub(super) fn push_session_actions(
     // X-83: the one unread rule of the list (`Priority::unread`), with the marks of Mark unread.
     let is_unread = item.is_some_and(|it| Priority::new(&s.app).unread(it));
 
+    // X-280: match web `sheets/session.js` viewer, scoped, released-worktree, and collab rules.
+    let steer = can_steer(s);
+    let scoped = s.app.user.sessions.is_some();
+    let can_start = steer && !scoped;
+    let released = is_worktree_released(s, session_id);
+    let collab = s.is_collab_mode();
+    let show_cleanup = is_owner(s);
+
     let header = parity_modal_header(
         &icons::SLIDERS,
         t.brand,
@@ -67,113 +76,119 @@ pub(super) fn push_session_actions(
         t,
     );
 
-    // Inline rename input
-    let rename_key = format!("{EDIT_PREFIX}session_rename:{session_id}");
-    let fallback_edit = TextEdit::new(&title);
-    let edit_ref = s
-        .surface_text_edits
-        .get(&rename_key)
-        .unwrap_or(&fallback_edit);
-    let init_title = title.clone();
-    let rename_key_edit = rename_key.clone();
-    let rename_key_sub = rename_key.clone();
-    let rename_key_btn = rename_key.clone();
+    let mut body = col().w_full().padding(16.0).gap(14.0);
 
-    let rename_input = TextInput::new(edit_ref)
-        .placeholder("Rename session…")
-        .width(None)
-        .on_edit(move |st: &mut DesktopState| {
-            st.surface_text_edits
-                .entry(rename_key_edit.clone())
-                .or_insert_with(|| TextEdit::new(&init_title))
-        })
-        .on_submit(move |st: &mut DesktopState, _tx: &mut Tx| {
-            submit_session_rename(st, session_id, &rename_key_sub);
-        })
-        .build(k);
+    // Inline rename input (hidden for viewers, `!canSteer()`)
+    if steer {
+        let rename_key = format!("{EDIT_PREFIX}session_rename:{session_id}");
+        let fallback_edit = TextEdit::new(&title);
+        let edit_ref = s
+            .surface_text_edits
+            .get(&rename_key)
+            .unwrap_or(&fallback_edit);
+        let init_title = title.clone();
+        let rename_key_edit = rename_key.clone();
+        let rename_key_sub = rename_key.clone();
+        let rename_key_btn = rename_key.clone();
 
-    let rename_bar = col()
-        .w_full()
-        .gap(5.0)
-        .child(text("RENAME SESSION").font(k.ty.small_medium).color(t.faint))
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .items_center()
-                .child(el().grow(1.0).min_w(0.0).child(rename_input))
-                .child(icon_primary_button(&icons::EDIT, "Rename", k, t, move |st| {
-                    submit_session_rename(st, session_id, &rename_key_btn);
-                })),
-        );
+        let rename_input = TextInput::new(edit_ref)
+            .placeholder("Rename session…")
+            .width(None)
+            .on_edit(move |st: &mut DesktopState| {
+                st.surface_text_edits
+                    .entry(rename_key_edit.clone())
+                    .or_insert_with(|| TextEdit::new(&init_title))
+            })
+            .on_submit(move |st: &mut DesktopState, _tx: &mut Tx| {
+                submit_session_rename(st, session_id, &rename_key_sub);
+            })
+            .build(k);
 
-    let cwd_new = cwd.clone();
-    let cwd_copy = cwd.clone();
-    let cwd_hint = if cwd.is_empty() {
-        "Fresh conversation"
-    } else {
-        path_basename(&cwd)
-    };
-
-    let mut body = col().w_full().padding(16.0).gap(14.0).child(rename_bar);
-
-    // Group: Workspace
-    body = body.child(
-        col()
+        let rename_bar = col()
             .w_full()
-            .gap(2.0)
+            .gap(5.0)
+            .child(text("RENAME SESSION").font(k.ty.small_medium).color(t.faint))
             .child(
-                el().px(12.0)
-                    .pb(4.0)
-                    .child(text("WORKSPACE").font(k.ty.small_medium).color(t.faint)),
-            )
-            .child(sheet_action_row(
-                "sa-fork",
-                &icons::FORK,
-                "Fork session",
-                "Branch conversation",
-                false,
-                k,
-                t,
-                move |st| {
-                    st.send_command(BackendCommand::ForkSession {
-                        id: session_id,
-                        entry_id: None,
-                        worktree: false,
-                    });
-                    close_parity_overlay(st);
-                },
-            ))
-            .child(sheet_action_row(
-                "sa-new-same-folder",
-                &icons::PLUS,
-                "New session in same folder",
-                cwd_hint,
-                false,
-                k,
-                t,
-                move |st| {
-                    let target_cwd = if cwd_new.is_empty() {
-                        st.app
-                            .server_meta
-                            .default_cwd
-                            .clone()
-                            .unwrap_or_else(|| "/".into())
-                    } else {
-                        cwd_new.clone()
-                    };
-                    close_parity_overlay(st);
-                    st.app.new_session_cwd = target_cwd.clone();
-                    st.new_session_cwd_edit.replace_text(&target_cwd);
-                    st.new_session_title_edit.clear();
-                    st.app.active_modal = Some(ActiveModal::NewSession);
-                    st.dispatch(AppAction::BrowseFs {
-                        path: Some(target_cwd),
-                        hidden: false,
-                    });
-                },
-            )),
-    );
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .items_center()
+                    .child(el().grow(1.0).min_w(0.0).child(rename_input))
+                    .child(icon_primary_button(&icons::EDIT, "Rename", k, t, move |st| {
+                        submit_session_rename(st, session_id, &rename_key_btn);
+                    })),
+            );
+
+        body = body.child(rename_bar);
+    }
+
+    let cwd_copy = cwd.clone();
+
+    // Group: Workspace (`canSteer() && !scoped() && !released`)
+    if can_start && !released {
+        let cwd_new = cwd.clone();
+        let cwd_hint = if cwd.is_empty() {
+            "Fresh conversation"
+        } else {
+            path_basename(&cwd)
+        };
+        body = body.child(
+            col()
+                .w_full()
+                .gap(2.0)
+                .child(
+                    el().px(12.0)
+                        .pb(4.0)
+                        .child(text("WORKSPACE").font(k.ty.small_medium).color(t.faint)),
+                )
+                .child(sheet_action_row(
+                    "sa-fork",
+                    &icons::FORK,
+                    "Fork session",
+                    "Branch conversation",
+                    false,
+                    k,
+                    t,
+                    move |st| {
+                        st.send_command(BackendCommand::ForkSession {
+                            id: session_id,
+                            entry_id: None,
+                            worktree: false,
+                        });
+                        close_parity_overlay(st);
+                    },
+                ))
+                .child(sheet_action_row(
+                    "sa-new-same-folder",
+                    &icons::PLUS,
+                    "New session in same folder",
+                    cwd_hint,
+                    false,
+                    k,
+                    t,
+                    move |st| {
+                        let target_cwd = if cwd_new.is_empty() {
+                            st.app
+                                .server_meta
+                                .default_cwd
+                                .clone()
+                                .unwrap_or_else(|| "/".into())
+                        } else {
+                            cwd_new.clone()
+                        };
+                        close_parity_overlay(st);
+                        st.app.new_session_cwd = target_cwd.clone();
+                        st.new_session_cwd_edit.replace_text(&target_cwd);
+                        st.new_session_title_edit.clear();
+                        st.app.active_modal = Some(ActiveModal::NewSession);
+                        st.dispatch(AppAction::BrowseFs {
+                            path: Some(target_cwd),
+                            hidden: false,
+                        });
+                    },
+                )),
+        );
+    }
 
     // Group: Organize & Share
     body = body.child(
@@ -277,23 +292,25 @@ pub(super) fn push_session_actions(
                     st.send_command(BackendCommand::LoadSessionTags);
                 },
             ))
-            .child(sheet_action_row(
-                "sa-invite",
-                &icons::USERS,
-                "Share / Invite to session",
-                "Scoped invite link",
-                false,
-                k,
-                t,
-                move |st| {
-                    st.invite_scope_session = true;
-                    st.invite_as_owner = false;
-                    if st.app.active_session != Some(session_id) {
-                        st.select_session(session_id);
-                    }
-                    st.open_overlay(Overlay::Invite);
-                },
-            )),
+            .children((can_start && collab).then(|| {
+                sheet_action_row(
+                    "sa-invite",
+                    &icons::USERS,
+                    "Share / Invite to session",
+                    "Scoped invite link",
+                    false,
+                    k,
+                    t,
+                    move |st| {
+                        st.invite_scope_session = true;
+                        st.invite_as_owner = false;
+                        if st.app.active_session != Some(session_id) {
+                            st.select_session(session_id);
+                        }
+                        st.open_overlay(Overlay::Invite);
+                    },
+                )
+            })),
     );
 
     // Group: Export & Path
@@ -439,60 +456,64 @@ pub(super) fn push_session_actions(
             }),
     );
 
-    // Group: Lifecycle
-    body = body.child(
-        col()
-            .w_full()
-            .gap(2.0)
-            .child(
-                el().px(12.0)
-                    .pb(4.0)
-                    .child(text("LIFECYCLE").font(k.ty.small_medium).color(t.faint)),
-            )
-            .child(sheet_action_row(
-                "sa-archive",
-                &icons::ARCHIVE,
-                if is_archived { "Unarchive" } else { "Archive" },
-                if is_archived {
-                    "Restore to active"
-                } else {
-                    "Undoable"
-                },
-                !is_archived,
-                k,
-                t,
-                move |st| {
-                    if !is_archived {
-                        st.record_undo_archive(vec![session_id]);
-                    }
-                    st.dispatch(AppAction::UpdateSession {
-                        id: session_id,
-                        title: None,
-                        archived: Some(!is_archived),
-                    });
-                    close_parity_overlay(st);
-                },
-            ))
-            .children(crate::ui::overlays::is_owner(s).then(|| {
-                sheet_action_row(
-                    "sa-cleanup",
-                    &icons::TRASH,
-                    "Remove & clean up",
-                    "Delete permanently",
-                    true,
-                    k,
-                    t,
-                    move |st: &mut DesktopState| {
-                        st.open_overlay(Overlay::SessionCleanup);
-                        st.send_command(BackendCommand::CleanupPlan {
-                            ids: Some(vec![session_id]),
-                            older_than_days: None,
-                        });
-                        st.send_command(BackendCommand::CleanupJob);
-                    },
+    // Group: Lifecycle (Archive/Unarchive requires `canSteer()`; T-117 Clean up is owner-only)
+    if steer || show_cleanup {
+        body = body.child(
+            col()
+                .w_full()
+                .gap(2.0)
+                .child(
+                    el().px(12.0)
+                        .pb(4.0)
+                        .child(text("LIFECYCLE").font(k.ty.small_medium).color(t.faint)),
                 )
-            })),
-    );
+                .children(steer.then(|| {
+                    sheet_action_row(
+                        "sa-archive",
+                        &icons::ARCHIVE,
+                        if is_archived { "Unarchive" } else { "Archive" },
+                        if is_archived {
+                            "Restore to active"
+                        } else {
+                            "Undoable"
+                        },
+                        !is_archived,
+                        k,
+                        t,
+                        move |st| {
+                            if !is_archived {
+                                st.record_undo_archive(vec![session_id]);
+                            }
+                            st.dispatch(AppAction::UpdateSession {
+                                id: session_id,
+                                title: None,
+                                archived: Some(!is_archived),
+                            });
+                            close_parity_overlay(st);
+                        },
+                    )
+                }))
+                .children(show_cleanup.then(|| {
+                    sheet_action_row(
+                        "sa-cleanup",
+                        &icons::TRASH,
+                        "Remove & clean up",
+                        "Delete permanently",
+                        true,
+                        k,
+                        t,
+                        move |st: &mut DesktopState| {
+                            st.open_overlay(Overlay::SessionCleanup);
+                            st.send_command(BackendCommand::CleanupPlan {
+                                ids: Some(vec![session_id]),
+                                older_than_days: None,
+                            });
+                            st.send_command(BackendCommand::CleanupJob);
+                        },
+                    )
+                })),
+        );
+    }
 
     let card = col().w_full().child(header).child(
         col()
@@ -569,7 +590,8 @@ fn action_row_visual(
                 .font(k.ty.small)
                 .color(t.muted)
                 .truncate()
-                .max_w(220.0),
+                .max_w(220.0)
+                .a11y_hidden(),
         )
         .child(
             icons::svg(
@@ -1299,5 +1321,322 @@ mod tests {
     #[test]
     fn t118_x260_copy_path_reachable_by_tab() {
         t118_check_copy_path_reachable_by_tab();
+    }
+
+    fn t126_has_text(rt: &Runtime<DesktopState>, want: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some(want))
+    }
+
+    fn t126_has_rename_button(rt: &Runtime<DesktopState>) -> bool {
+        rt.elements().iter().any(|e| {
+            !e.exiting
+                && e.role == "button"
+                && e.accessible_name
+                    .as_deref()
+                    .or(e.label.as_deref())
+                    == Some("Rename")
+        })
+    }
+
+    #[inline(never)]
+    fn t126_check_viewer_hides_steer_actions(role: &str, archived: bool) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app
+            .server_meta
+            .extra
+            .insert("collab".into(), serde_json::json!(2));
+        st.app.user.role = role.into();
+        st.app.user.sessions = None;
+        if archived && let Some(sess) = st.app.sessions.iter_mut().find(|s| s.id == 106) {
+            sess.archived = Some(true);
+        }
+        st.open_overlay(Overlay::SessionActions { session_id: 106 });
+
+        let rt = run(st);
+        assert!(
+            !t126_has_text(&rt, "RENAME SESSION") && !t126_has_rename_button(&rt),
+            "X-280: viewer (role={role:?}, archived={archived}) must not see Rename"
+        );
+        assert!(
+            !has_key(&rt, "sa-fork"),
+            "X-280: viewer (role={role:?}) must not see Fork session"
+        );
+        assert!(
+            !has_key(&rt, "sa-new-same-folder"),
+            "X-280: viewer (role={role:?}) must not see New session in same folder"
+        );
+        assert!(
+            !t126_has_text(&rt, "WORKSPACE"),
+            "X-280: viewer (role={role:?}) must not see empty WORKSPACE header"
+        );
+        assert!(
+            !has_key(&rt, "sa-invite"),
+            "X-280: viewer (role={role:?}) must not see Share / Invite"
+        );
+        assert!(
+            !has_key(&rt, "sa-archive"),
+            "X-280: viewer (role={role:?}, archived={archived}) must not see Archive / Unarchive"
+        );
+        assert!(
+            !has_key(&rt, "sa-cleanup"),
+            "X-280: viewer (role={role:?}) must not see Remove & clean up"
+        );
+        assert!(
+            !t126_has_text(&rt, "LIFECYCLE"),
+            "X-280: viewer (role={role:?}) must not see empty LIFECYCLE header"
+        );
+        assert!(
+            has_key(&rt, "sa-copy-path") && has_key(&rt, "sa-select"),
+            "X-280: viewer (role={role:?}) still sees read/local actions"
+        );
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "session-actions-panel",
+            &format!("t126-x280-viewer-{role}-{archived}"),
+        );
+    }
+
+    #[inline(never)]
+    fn t126_check_owner_in_collab_sees_steer_and_share_actions() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app
+            .server_meta
+            .extra
+            .insert("collab".into(), serde_json::json!(2));
+        st.app.user.role = "owner".into();
+        st.app.user.sessions = None;
+        st.open_overlay(Overlay::SessionActions { session_id: 106 });
+
+        let rt = run(st);
+        assert!(
+            t126_has_text(&rt, "RENAME SESSION") && t126_has_rename_button(&rt),
+            "X-280: owner in collab sees Rename"
+        );
+        assert!(has_key(&rt, "sa-fork"), "X-280: owner sees Fork session");
+        assert!(
+            has_key(&rt, "sa-new-same-folder"),
+            "X-280: owner sees New session in same folder"
+        );
+        assert!(
+            has_key(&rt, "sa-invite"),
+            "X-280: unscoped owner in collab sees Share / Invite"
+        );
+        assert!(has_key(&rt, "sa-archive"), "X-280: owner sees Archive");
+        assert!(
+            has_key(&rt, "sa-cleanup"),
+            "X-280/T-117: owner keeps Remove & clean up"
+        );
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "session-actions-panel",
+            "t126-x280-owner-collab",
+        );
+    }
+
+    /// X-280: Viewers (`!can_steer`) have no Rename, Fork, New session, Share / Invite,
+    /// Archive / Unarchive, or Clean up in the session row menu.
+    #[test]
+    fn t126_x280_viewer_has_no_rename_archive_fork_share() {
+        t126_check_viewer_hides_steer_actions("viewer", false);
+        t126_check_viewer_hides_steer_actions("Viewer", false);
+        t126_check_viewer_hides_steer_actions("viewer", true);
+        t126_check_owner_in_collab_sees_steer_and_share_actions();
+    }
+
+    #[inline(never)]
+    fn t126_check_scoped_session_hides_fork_new_and_share() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app
+            .server_meta
+            .extra
+            .insert("collab".into(), serde_json::json!(2));
+        st.app.user.role = "editor".into();
+        st.app.user.sessions = Some(vec![106]);
+        st.open_overlay(Overlay::SessionActions { session_id: 106 });
+
+        let rt = run(st);
+        assert!(
+            t126_has_text(&rt, "RENAME SESSION") && t126_has_rename_button(&rt),
+            "X-280: scoped non-viewer keeps Rename"
+        );
+        assert!(
+            has_key(&rt, "sa-archive"),
+            "X-280: scoped non-viewer keeps Archive"
+        );
+        assert!(
+            !has_key(&rt, "sa-fork"),
+            "X-280: scoped session must not see Fork session"
+        );
+        assert!(
+            !has_key(&rt, "sa-new-same-folder"),
+            "X-280: scoped session must not see New session in same folder"
+        );
+        assert!(
+            !t126_has_text(&rt, "WORKSPACE"),
+            "X-280: scoped session must not see empty WORKSPACE header"
+        );
+        assert!(
+            !has_key(&rt, "sa-invite"),
+            "X-280: scoped session must not see Share / Invite even in collab"
+        );
+        assert!(
+            !has_key(&rt, "sa-cleanup"),
+            "X-280/T-117: editor must not see Remove & clean up"
+        );
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "session-actions-panel",
+            "t126-x280-scoped",
+        );
+    }
+
+    #[inline(never)]
+    fn t126_check_released_worktree_hides_fork_and_new() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app
+            .server_meta
+            .extra
+            .insert("collab".into(), serde_json::json!(2));
+        st.app.user.role = "owner".into();
+        st.app.user.sessions = None;
+        if let Some(sess) = st.app.sessions.iter_mut().find(|s| s.id == 106) {
+            sess.worktree_released = Some(pp_protocol::types::WorktreeReleased {
+                branch: "pocket/w-106".into(),
+                source: Some("/tmp/repo".into()),
+                at: 10_000,
+                state: "released".into(),
+            });
+        }
+        st.open_overlay(Overlay::SessionActions { session_id: 106 });
+
+        let rt = run(st);
+        assert!(
+            !has_key(&rt, "sa-fork"),
+            "X-280: released worktree must not see Fork session"
+        );
+        assert!(
+            !has_key(&rt, "sa-new-same-folder"),
+            "X-280: released worktree must not see New session in same folder"
+        );
+        assert!(
+            !t126_has_text(&rt, "WORKSPACE"),
+            "X-280: released worktree must not see empty WORKSPACE header"
+        );
+        assert!(
+            t126_has_rename_button(&rt),
+            "X-280: released worktree keeps Rename for steering user"
+        );
+        assert!(
+            has_key(&rt, "sa-invite"),
+            "X-280: released worktree keeps Share / Invite when starts && collab"
+        );
+        assert!(
+            has_key(&rt, "sa-archive") && has_key(&rt, "sa-cleanup"),
+            "X-280: released worktree keeps Archive and owner Clean up"
+        );
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "session-actions-panel",
+            "t126-x280-released",
+        );
+    }
+
+    #[inline(never)]
+    fn t126_check_non_collab_hides_share() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.server_meta.extra.remove("collab");
+        st.app.user.role = "owner".into();
+        st.app.user.sessions = None;
+        st.open_overlay(Overlay::SessionActions { session_id: 106 });
+
+        let rt = run(st);
+        assert!(
+            !has_key(&rt, "sa-invite"),
+            "X-280: non-collab server must hide Share / Invite"
+        );
+        assert!(
+            has_key(&rt, "sa-fork") && has_key(&rt, "sa-new-same-folder"),
+            "X-280: non-collab owner keeps Fork and New session"
+        );
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "session-actions-panel",
+            "t126-x280-non-collab",
+        );
+    }
+
+    /// X-280: Scoped users hide Fork, New session, and Share / Invite; released worktrees hide
+    /// Fork and New session; non-collab servers hide Share / Invite.
+    #[test]
+    fn t126_x280_scoped_session_has_no_fork_or_share() {
+        t126_check_scoped_session_hides_fork_new_and_share();
+        t126_check_released_worktree_hides_fork_and_new();
+        t126_check_non_collab_hides_share();
+    }
+
+    #[inline(never)]
+    fn t126_check_action_rows_a11y(with_selection: bool) {
+        use rune::A11yAuditRule;
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.server_url = "https://pocket.example.test/".into();
+        st.app.pinned_sessions = vec![101, 102, 106];
+        st.app.multi_selected.clear();
+        if with_selection {
+            st.app.multi_selected.insert(102);
+        }
+        st.open_overlay(Overlay::SessionActions { session_id: 102 });
+
+        let rt = run(st);
+        let expected_keys: &[&str] = if with_selection {
+            &["sa-copy-link", "sa-pin-top", "sa-pin-bottom", "sa-deselect-all"]
+        } else {
+            &["sa-copy-link", "sa-pin-top", "sa-pin-bottom", "sa-select"]
+        };
+        for key in expected_keys {
+            let info = b226e_find_el(&rt, key);
+            assert_eq!(info.role, "button", "X-281: {key} must have role=\"button\"");
+            assert!(info.focusable, "X-281: {key} must be focusable");
+        }
+
+        let label_in_name_issues: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key
+                    .as_deref()
+                    .is_some_and(|k| expected_keys.contains(&k))
+            })
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    A11yAuditRule::LabelInNameMismatch
+                        | A11yAuditRule::UnnamedControl
+                        | A11yAuditRule::FocusRoleMismatch
+                        | A11yAuditRule::SmallTarget
+                )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            label_in_name_issues.is_empty(),
+            "X-281: action_row_visual rows (with_selection={with_selection}) must pass a11y_audit without LabelInNameMismatch: {label_in_name_issues:#?}"
+        );
+    }
+
+    /// X-281: All `action_row_visual` rows (`sa-copy-link`, `sa-pin-top`, `sa-pin-bottom`,
+    /// `sa-select`, `sa-deselect-all`) hide their hint text from a11y and pass `LabelInNameMismatch`.
+    #[test]
+    fn t126_x281_action_rows_pass_label_in_name() {
+        t126_check_action_rows_a11y(false);
+        t126_check_action_rows_a11y(true);
     }
 }
