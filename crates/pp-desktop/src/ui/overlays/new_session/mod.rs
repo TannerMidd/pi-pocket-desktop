@@ -171,17 +171,17 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
     form_body = append_worktree_section(form_body, s, &current_cwd, k, t);
 
     let worktree_blocked = s.app.new_session_worktree && !worktree_preview_ready(s, &current_cwd);
-    let mut start_btn = row()
+    let mut start_body = row()
         .key("new-session-start-btn")
-        .role("button")
-        .label("Create Session")
         .px(12.0)
         .py(6.0)
+        .min_w(24.0)
+        .min_h(24.0)
+        .items_center()
         .radius(t.r_control);
 
     if worktree_blocked {
-        start_btn = start_btn
-            .disabled(true)
+        start_body = start_body
             .cursor(Cursor::NotAllowed)
             .fill(t.well)
             .border(1.0, t.hair)
@@ -191,37 +191,43 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
                     .color(t.muted),
             );
     } else {
-        start_btn = start_btn
+        start_body = start_body
             .fill(t.brand_fill)
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(|st: &mut DesktopState| {
-                let cwd = effective_cwd(st);
-                if cwd.is_empty() {
-                    st.app
-                        .push_notice("warning", "Choose a workspace directory first");
-                    return;
-                }
-                let worktree = st.app.new_session_worktree;
-                if worktree && !worktree_preview_ready(st, &cwd) {
-                    return;
-                }
-                let raw_title = st.new_session_title_edit.text.trim().to_string();
-                let title = (!raw_title.is_empty()).then_some(raw_title);
-                st.dispatch(AppAction::CreateSession {
-                    cwd,
-                    title,
-                    worktree,
-                });
-                st.app.active_modal = None;
-                st.surface_text_edits.remove(KEY_NEW_FOLDER);
-            })
+            .hover_fill(t.brand_fill_hover)
             .child(
                 text("Create Session")
                     .font(k.ty.small_medium)
                     .color(t.brand_fill_ink),
             );
     }
+
+    let start_btn = sheet_button(
+        start_body,
+        "Create Session",
+        worktree_blocked,
+        k,
+        |st: &mut DesktopState| {
+            let cwd = effective_cwd(st);
+            if cwd.is_empty() {
+                st.app
+                    .push_notice("warning", "Choose a workspace directory first");
+                return;
+            }
+            let worktree = st.app.new_session_worktree;
+            if worktree && !worktree_preview_ready(st, &cwd) {
+                return;
+            }
+            let raw_title = st.new_session_title_edit.text.trim().to_string();
+            let title = (!raw_title.is_empty()).then_some(raw_title);
+            st.dispatch(AppAction::CreateSession {
+                cwd,
+                title,
+                worktree,
+            });
+            st.app.active_modal = None;
+            st.surface_text_edits.remove(KEY_NEW_FOLDER);
+        },
+    );
 
     let footer = row()
         .key("new-session-footer")
@@ -603,6 +609,167 @@ mod tests {
             rt.state.app.active_modal, None,
             "clicking enabled Start with ready preview must submit and close the modal"
         );
+    }
+
+    fn x279_color_close(a: rune::Color, b: rune::Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn x279_has_kit_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: rune::Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && x279_color_close(*color, ring_color)
+            )
+        })
+    }
+
+    #[inline(never)]
+    fn x279_check_enabled_start_keyboard(press_key: rune::Key, label: &str) {
+        let mut st = new_session_state("/home/dev/shop-web", false, false);
+        st.new_session_title_edit.replace_text("Keyboard Start Test");
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run(st, (1280.0, 800.0));
+
+        let audit = rt.a11y_audit();
+
+        let start = find_el(&rt, "new-session-start-btn");
+        assert_eq!(
+            start.role, "button",
+            "X-279 ({label}): new-session-start-btn must expose role button"
+        );
+        assert!(
+            start.focusable,
+            "X-279 ({label}): new-session-start-btn must be a Tab stop (focusable=true)"
+        );
+        let name = start.accessible_name.or(start.label).unwrap_or_default();
+        assert!(
+            name.starts_with("Create Session"),
+            "X-279 ({label}): accessible name {name:?} must start with visible text \"Create Session\""
+        );
+        assert!(
+            start.rect[2] >= 24.0 && start.rect[3] >= 24.0,
+            "X-279 ({label}): new-session-start-btn must be >= 24x24 pt, got {:.1}x{:.1}",
+            start.rect[2],
+            start.rect[3]
+        );
+        let start_issues: Vec<_> = audit
+            .iter()
+            .filter(|i| i.key.as_deref() == Some("new-session-start-btn"))
+            .collect();
+        assert!(
+            start_issues.is_empty(),
+            "X-279 ({label}): new-session-start-btn must have zero a11y_audit issues, got {start_issues:#?}"
+        );
+
+        let mut clock = 2.0;
+        let mut reached = false;
+        for _ in 0..40 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.05;
+            rt.frame(clock);
+            if rt.presented_focus_key() == Some("new-session-start-btn") {
+                reached = true;
+                break;
+            }
+        }
+        assert!(
+            reached,
+            "X-279 ({label}): Tab must reach new-session-start-btn; last focus={:?}",
+            rt.presented_focus_key()
+        );
+        clock += 0.05;
+        assert!(
+            x279_has_kit_focus_ring(&mut rt, clock, ring_color),
+            "X-279 ({label}): focused new-session-start-btn must paint the kit focus ring"
+        );
+
+        rt.key(rune::KeyEvent {
+            key: press_key,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.active_modal, None,
+            "X-279 ({label}): pressing {label} on Start must submit and close New Session modal"
+        );
+        let created = rt
+            .state
+            .app
+            .sessions
+            .first()
+            .expect("X-279: session list must contain created session");
+        assert_eq!(
+            created.cwd, "/home/dev/shop-web",
+            "X-279 ({label}): created session must use chosen cwd"
+        );
+        assert_eq!(
+            created.title.as_deref(),
+            Some("Keyboard Start Test"),
+            "X-279 ({label}): created session must keep entered title"
+        );
+    }
+
+    #[inline(never)]
+    fn x279_check_disabled_start_skipped_by_tab() {
+        let st = new_session_state("/home/dev/new-proj", false, true);
+        let mut rt = run(st, (1280.0, 800.0));
+        let start = find_el(&rt, "new-session-start-btn");
+        assert_eq!(start.role, "button");
+        assert!(start.disabled, "X-279: worktree-blocked Start must be disabled");
+        assert!(
+            !start.focusable,
+            "X-279: disabled Start must not be a Tab stop"
+        );
+        let start_issues: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("new-session-start-btn"))
+            .collect();
+        assert!(
+            start_issues.is_empty(),
+            "X-279: disabled Start must have zero a11y_audit issues, got {start_issues:#?}"
+        );
+        let mut clock = 2.0;
+        for _ in 0..30 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.05;
+            rt.frame(clock);
+            assert_ne!(
+                rt.presented_focus_key(),
+                Some("new-session-start-btn"),
+                "X-279: Tab must skip disabled Start"
+            );
+        }
+    }
+
+    #[test]
+    fn t128_x279_start_is_tab_stop() {
+        x279_check_enabled_start_keyboard(rune::Key::Enter, "Return");
+        x279_check_enabled_start_keyboard(rune::Key::Text(" ".into()), "Space");
+        x279_check_disabled_start_skipped_by_tab();
     }
 }
 
