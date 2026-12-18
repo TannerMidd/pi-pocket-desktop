@@ -283,6 +283,13 @@ async fn run_npm_install(node_bin: &Path, args: &[OsString]) -> Result<(), Strin
     Err(format!("Could not update the managed server: {detail}"))
 }
 
+fn node_prepare_error_message(err: &ProtocolError) -> String {
+    format!(
+        "Could not prepare Node.js for server update: {}",
+        user_facing_error(err)
+    )
+}
+
 async fn update_managed_server(
     emit: &Arc<dyn Fn(BackendEvent) + Send + Sync>,
     emit_srv: &Arc<dyn Fn(ServerEvent) + Send + Sync>,
@@ -291,8 +298,8 @@ async fn update_managed_server(
     let node_bin = match discovery::ensure_node_installed(|_| {}).await {
         Ok(path) => path,
         Err(err) => {
-            let msg = format!("Could not prepare Node.js for server update: {err}");
-            warn!("{msg}");
+            warn!("Could not prepare Node.js for server update: {err}");
+            let msg = node_prepare_error_message(&err);
             emit(BackendEvent::ManagedServerUpdateFailed { error: msg });
             return;
         }
@@ -642,5 +649,27 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn t58_x134_node_prepare_error_uses_user_facing_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let client = PocketClient::new(format!("http://{addr}"), "tok").unwrap();
+        let err = client
+            .get_updates_status()
+            .await
+            .expect_err("closed port must fail");
+        let msg = super::node_prepare_error_message(&err);
+        let lower = msg.to_ascii_lowercase();
+        assert!(
+            !lower.contains("http://")
+                && !lower.contains("error sending request")
+                && !lower.contains("for url"),
+            "X-134: node prepare error leaked raw transport text: {msg:?}"
+        );
+        assert!(msg.contains("Cannot reach the server"), "{msg:?}");
     }
 }
