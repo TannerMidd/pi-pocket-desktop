@@ -48,12 +48,12 @@ pub(super) fn render_guard(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
             k,
             t,
         ),
-        GuardDisplayState::WarmingUp => badge_pill_icon(
+        GuardDisplayState::Failed => badge_pill_icon(
             &icons::SHIELD,
             12.5,
-            "Lancet Guard warming up",
-            t.warn,
-            t.warn_soft,
+            "Lancet Guard failed to load",
+            t.err,
+            t.err_soft,
             k,
             t,
         ),

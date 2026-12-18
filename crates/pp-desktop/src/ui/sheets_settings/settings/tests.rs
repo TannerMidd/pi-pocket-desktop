@@ -161,7 +161,7 @@ fn b112d_l023_guard_badge_states_match_web_and_status_line() {
         "L-023: enabled && available must show 'Lancet Guard on'"
     );
 
-    // {available: false, enabled: true, ready: false} -> "Lancet Guard warming up"
+    // {available: false, enabled: true, ready: false} -> "Lancet Guard failed to load" (X-311)
     let (mut st, _rx) = settings_state();
     st.app.guard = GuardStatus {
         available: false,
@@ -171,8 +171,8 @@ fn b112d_l023_guard_badge_states_match_web_and_status_line() {
     };
     let rt = run(st);
     assert!(
-        shows_text(&rt, "Lancet Guard warming up"),
-        "L-023: enabled && !available && !ready must show 'Lancet Guard warming up'"
+        shows_text(&rt, "Lancet Guard failed to load"),
+        "X-311: enabled && !available && !ready must show 'Lancet Guard failed to load'"
     );
 }
 

@@ -1253,7 +1253,7 @@ fn guard_pill(s: &DesktopState, k: &Kit, t: &PocketTokens, form: Form) -> Option
     let state = s.app.guard.display_state();
     let (label, fg, bg, border) = match state {
         GuardDisplayState::Active => ("guard active", t.ok, t.ok_soft, t.ok.alpha(0.35)),
-        GuardDisplayState::WarmingUp => ("guard…", t.warn, t.warn_soft, t.warn.alpha(0.35)),
+        GuardDisplayState::Failed => ("guard failed", t.err, t.err_soft, t.err.alpha(0.35)),
         GuardDisplayState::Off => (
             "guard off",
             t.warn.alpha(0.85),
@@ -1272,10 +1272,10 @@ fn guard_pill(s: &DesktopState, k: &Kit, t: &PocketTokens, form: Form) -> Option
         .gap(5.0)
         .radius(t.r_pill)
         .fill(bg)
-        .hover(if matches!(state, GuardDisplayState::Active) {
-            t.ok.alpha(0.20)
-        } else {
-            t.warn.alpha(0.16)
+        .hover(match state {
+            GuardDisplayState::Active => t.ok.alpha(0.20),
+            GuardDisplayState::Failed => t.err.alpha(0.20),
+            GuardDisplayState::Off => t.warn.alpha(0.16),
         })
         .border(Some(border))
         .part(Part::Icon(&icons::SHIELD, 12.0, fg));
@@ -2499,8 +2499,8 @@ mod tests {
         assert!(
             live(&rt)
                 .iter()
-                .any(|e| e.text.as_deref() == Some("guard…")),
-            "X-163: failed guard pill must display its label"
+                .any(|e| e.text.as_deref() == Some("guard failed")),
+            "X-163 / X-311: failed guard pill must display 'guard failed'"
         );
     }
 
@@ -2540,5 +2540,85 @@ mod tests {
     fn t136_x163_failed_guard_still_shows() {
         assert_failed_guard_still_shows();
         assert_active_guard_still_shows();
+    }
+
+    fn t140_settings_only(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
+        let k = crate::theme_kit::build_kit_cached_for_state(s);
+        crate::ui::sheets_settings::render_settings_modal(s, &k)
+    }
+
+    #[inline(never)]
+    fn t140_assert_status_line_failed_guard() {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+        use pp_protocol::types::GuardStatus;
+
+        let mut st = busy_state();
+        st.app.guard = GuardStatus {
+            enabled: true,
+            available: false,
+            ready: false,
+            detail: Some("Lancet Guard is on but failed to load".into()),
+            ..GuardStatus::default()
+        };
+        let rt = run(st, line_only, (1400.0, 120.0));
+        let shown = check_line(&rt, "T-140 X-311 failed guard");
+        assert_no_horizontal_overflow(&rt, BAR_KEY, "T-140 X-311 failed guard");
+        assert!(
+            shown.contains(&Slot::Guard) && rect(&rt, "status-guard").is_some(),
+            "T-140 X-311: enabled && !available guard must keep status-guard pill"
+        );
+        assert!(
+            live(&rt)
+                .iter()
+                .any(|e| e.text.as_deref() == Some("guard failed")),
+            "T-140 X-311: enabled && !available guard must say 'guard failed' in status line"
+        );
+        assert!(
+            !live(&rt)
+                .iter()
+                .any(|e| e.text.as_deref() == Some("guard…")),
+            "T-140 X-311: enabled && !available guard must not say 'guard…'"
+        );
+    }
+
+    #[inline(never)]
+    fn t140_assert_settings_failed_guard() {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+        use pp_protocol::types::GuardStatus;
+
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        st.app.user.role = "owner".into();
+        st.app.guard = GuardStatus {
+            enabled: true,
+            available: false,
+            ready: false,
+            detail: Some("Lancet Guard is on but failed to load".into()),
+            ..GuardStatus::default()
+        };
+        let rt = run(st, t140_settings_only, (960.0, 760.0));
+        assert_no_horizontal_overflow(
+            &rt,
+            "settings-studio-panel",
+            "T-140 X-311 settings failed guard",
+        );
+        assert!(
+            live(&rt)
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Lancet Guard failed to load")),
+            "T-140 X-311: Server Settings must say 'Lancet Guard failed to load' when enabled && !available"
+        );
+        assert!(
+            !live(&rt)
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Lancet Guard warming up")),
+            "T-140 X-311: Server Settings must not say 'Lancet Guard warming up'"
+        );
+    }
+
+    #[test]
+    fn t140_x311_enabled_unavailable_guard_says_failed() {
+        t140_assert_status_line_failed_guard();
+        t140_assert_settings_failed_guard();
+        assert_guard_chip_hidden_when_not_installed();
     }
 }
