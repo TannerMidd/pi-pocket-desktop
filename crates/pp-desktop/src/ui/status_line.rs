@@ -1396,4 +1396,189 @@ mod tests {
             assert!(over.is_empty(), "{label}: {}", over.join("\n"));
         }
     }
+
+    #[test]
+    fn t37_x57_chat_scene_status_line_fits_at_900_1100_1280() {
+        use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+
+        let cases: &[(&str, (f32, f32), Option<InspectorTab>)] = &[
+            ("chat 900x700", (900.0, 700.0), None),
+            (
+                "chat 900x700 changes",
+                (900.0, 700.0),
+                Some(InspectorTab::Changes),
+            ),
+            ("chat 1100x800", (1100.0, 800.0), None),
+            (
+                "chat 1100x800 changes",
+                (1100.0, 800.0),
+                Some(InspectorTab::Changes),
+            ),
+            (
+                "chat 1280x800 changes docked",
+                (1280.0, 800.0),
+                Some(InspectorTab::Changes),
+            ),
+            (
+                "chat 1280x800 people docked",
+                (1280.0, 800.0),
+                Some(InspectorTab::People),
+            ),
+            (
+                "chat 1280x800 design docked",
+                (1280.0, 800.0),
+                Some(InspectorTab::Design),
+            ),
+        ];
+
+        for &(label, size, inspector) in cases {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("chat");
+            if let Some(tab) = inspector {
+                st.open_inspector(tab);
+            }
+            let room = st.app.active_room().expect("demo chat active room");
+            assert!(
+                room.presence.len() >= 2 && room.context_percent().is_some(),
+                "{label}: demo chat must have people and context data"
+            );
+
+            let rt = run(st, crate::ui::render_root, size);
+            let shown = check_line(&rt, label);
+            assert!(
+                shown.contains(&Slot::Connection) && shown.contains(&Slot::Context),
+                "{label}: connection and context stay visible"
+            );
+            assert_no_horizontal_overflow(&rt, BAR_KEY, label);
+
+            let left = rect_of(&rt, "status-left");
+            let right = rect_of(&rt, "status-right");
+            let left_end = left[0] + left[2];
+            assert!(
+                left_end <= right[0] + 0.5,
+                "{label}: status-left ({left:?}) overlaps status-right ({right:?})"
+            );
+
+            // No child of status-left ends past status-left.
+            let all = rt.elements();
+            let left_idx = all
+                .iter()
+                .position(|e| !e.exiting && e.key.as_deref() == Some("status-left"))
+                .expect("status-left element");
+            for child in all
+                .iter()
+                .filter(|e| !e.exiting && e.parent == Some(left_idx) && e.rect[2] > 0.0)
+            {
+                assert!(
+                    child.rect[0] + child.rect[2] <= left_end + 0.5,
+                    "{label}: child {:?} ({:?}) ends past status-left ({left:?})",
+                    child.key,
+                    child.rect
+                );
+            }
+            for key in [
+                "status-connection-pill",
+                "status-context-meter",
+                "status-people",
+            ] {
+                if let Some(r) = rect(&rt, key) {
+                    assert!(
+                        r[0] + r[2] <= left_end + 0.5,
+                        "{label}: {key} ({r:?}) ends past status-left ({left:?})"
+                    );
+                }
+            }
+        }
+
+        // Dynamic inspector docking at 1280x800: status line refits when the pane narrows.
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let mut rt = run(st, crate::ui::render_root, (1280.0, 800.0));
+        rt.state.open_inspector(InspectorTab::Changes);
+        for step in 4..8 {
+            rt.frame(step as f64 * 0.5);
+        }
+        check_line(&rt, "chat 1280x800 after docking inspector");
+        assert_no_horizontal_overflow(&rt, BAR_KEY, "chat 1280x800 after docking inspector");
+    }
+
+    #[test]
+    fn t37_x57_pill_widths_and_transition_boundaries_fit() {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+
+        // Every pill's estimated width matches its laid-out Rune width (including people,
+        // context meter, and bordered pills).
+        let rt_wide = run(busy_state(), line_only, (1400.0, 120.0));
+        let k = crate::theme_kit::build_kit_cached_for_state(&rt_wide.state);
+        let t = *k.ext::<PocketTokens>();
+        let room = rt_wide.state.app.active_room();
+        let (_, wide_items) = fit(&rt_wide.state, room, &k, &t, 1400.0);
+        for (slot, item) in &wide_items {
+            let r = rect(&rt_wide, item.key).expect("pill rect");
+            let diff = (r[2] - item.width()).abs();
+            assert!(
+                diff <= 0.5,
+                "{slot:?} ({}): estimated {:.2} pt vs laid out {:.2} pt",
+                item.key,
+                item.width(),
+                r[2]
+            );
+        }
+
+        // Collect every exact transition width along MOVES and test [w - 1, w, w + 1].
+        let mut form = Form::FULL;
+        let mut items = build_items(&rt_wide.state, room, &k, &t, form);
+        let mut boundary_widths = vec![line_width(&items, form)];
+        for step in MOVES {
+            form = form.with(*step);
+            items = build_items(&rt_wide.state, room, &k, &t, form);
+            boundary_widths.push(line_width(&items, form));
+        }
+        boundary_widths.sort_by(f32::total_cmp);
+        boundary_widths.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+
+        for bw in boundary_widths {
+            for delta in [-1.0_f32, 0.0, 1.0] {
+                let w = (bw + delta).max(200.0);
+                let rt = run(busy_state(), line_only, (w, 120.0));
+                let label = format!("boundary {w:.1} pt");
+                check_line(&rt, &label);
+                assert_no_horizontal_overflow(&rt, BAR_KEY, &label);
+            }
+        }
+
+        // Large font scale, HiDPI scale, and non-windowed context tokens with docked inspector.
+        for (label, font_size, scale, no_window) in [
+            ("font 18 docked", 18.0_f32, 1.0_f32, false),
+            ("hidpi 2x docked", 14.0, 2.0, false),
+            ("tokens-only error docked", 14.0, 1.0, true),
+        ] {
+            let mut st = busy_state();
+            st.app.font_size = font_size;
+            if no_window {
+                st.app.connection = ConnectionStatus::Error {
+                    message: "TLS handshake failed with an exceptionally verbose server error"
+                        .into(),
+                };
+                st.app
+                    .rooms
+                    .get_mut(&101)
+                    .expect("demo room 101")
+                    .agent
+                    .context_window = None;
+            }
+            st.open_inspector(InspectorTab::Changes);
+            let mut rt = Runtime::new(
+                st,
+                crate::ui::render_root,
+                (1280.0, 800.0),
+                Env::new(true, scale),
+            );
+            for step in 0..4 {
+                rt.frame(step as f64 * 0.5);
+            }
+            check_line(&rt, label);
+            assert_no_horizontal_overflow(&rt, BAR_KEY, label);
+        }
+    }
 }
