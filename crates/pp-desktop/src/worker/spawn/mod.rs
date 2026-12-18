@@ -178,10 +178,11 @@ fn local_start_failure(failure: &Mutex<Option<String>>) -> String {
         .unwrap_or_else(|| "The local Pi Pocket server did not start.".to_string())
 }
 
-/// What a restart or start of the local server in another access mode gave.
+/// What a restart or start of the local server in another access mode gave. The child is boxed:
+/// `tokio::process::Child` is large on Windows (`clippy::large_enum_variant`).
 enum AccessSwitch {
     Switched {
-        child: tokio::process::Child,
+        child: Box<tokio::process::Child>,
         url: String,
         token: String,
         mode: String,
@@ -235,7 +236,7 @@ where
     };
     match start(start_emit).await {
         Some(SpawnedServer { child, url, token, app_owned }) => AccessSwitch::Switched {
-            child,
+            child: Box::new(child),
             url,
             token,
             mode,
@@ -358,7 +359,7 @@ where
     stops.idle().await;
     match start(emit_server).await {
         Some(SpawnedServer { child, url, token, app_owned }) => AccessSwitch::Switched {
-            child,
+            child: Box::new(child),
             url,
             token,
             mode,
@@ -492,7 +493,7 @@ fn current_switch_outcome(
     }
     debug!(run, "Dropped the outcome of an access switch that stopped");
     if let AccessSwitch::Switched { child, .. } = outcome {
-        stops.stop_child(child);
+        stops.stop_child(*child);
     }
     None
 }
@@ -809,7 +810,7 @@ pub fn spawn_backend_worker(
                             if let AccessSwitch::Switched { child, url, .. } = switch_outcome {
                                 set_aside(
                                     place,
-                                    child,
+                                    *child,
                                     url,
                                     &mut spawned_child,
                                     &mut spawned_url,
@@ -835,7 +836,7 @@ pub fn spawn_backend_worker(
                                     stop_agy_polling(&mut agy_poll_task);
                                 }
                                 if let Some(prev) = watched_launcher.replace(watch_managed_child(
-                                    child,
+                                    *child,
                                     choice,
                                     launcher_exit_tx.clone(),
                                 )) {
@@ -1471,7 +1472,7 @@ pub fn spawn_backend_worker(
                 }
                 while let Ok((_, _, outcome)) = access_switch_rx.try_recv() {
                     if let AccessSwitch::Switched { child, .. } = outcome {
-                        servers.push(child);
+                        servers.push(*child);
                     }
                 }
                 servers
@@ -1860,7 +1861,7 @@ mod connfix4_tests {
         let old_pid = old.id().expect("the stand-in runs");
         let (seen, emit) = collect();
         let outcome = restart_in_access_mode(
-            AnyManagedChild::Raw(old),
+            AnyManagedChild::Raw(Box::new(old)),
             |emit: EmitServer| async move {
                 assert!(!runs(old_pid), "the old local server stops before the new one starts");
                 progress(&emit);
@@ -1896,7 +1897,7 @@ mod connfix4_tests {
     async fn connfix5_x193_failed_restart_stays_on_remote() {
         let (seen, emit) = collect();
         let outcome = restart_in_access_mode(
-            AnyManagedChild::Raw(stand_in_child()),
+            AnyManagedChild::Raw(Box::new(stand_in_child())),
             |emit: EmitServer| async move {
                 progress(&emit);
                 fail(&emit, LAN_TIMEOUT);
@@ -1925,7 +1926,7 @@ mod connfix4_tests {
 
         let (seen, emit) = collect();
         let outcome = restart_in_access_mode(
-            AnyManagedChild::Raw(stand_in_child()),
+            AnyManagedChild::Raw(Box::new(stand_in_child())),
             |emit: EmitServer| async move {
                 fail(&emit, LAN_TIMEOUT);
                 None
