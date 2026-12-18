@@ -273,7 +273,7 @@ impl Part {
         match self {
             Part::Text(s, style, color) => text(s).font(style).color(color),
             Part::Dot(size, color) => el().size(size, size).radius(size / 2.0).fill(color),
-            Part::Icon(glyph, size, color) => icons::svg(glyph, size, color),
+            Part::Icon(glyph, size, color) => icons::svg(glyph, size, color).a11y_hidden(),
             Part::Meter { w, frac, fill } => col()
                 .w(w)
                 .h(3.5)
@@ -310,6 +310,8 @@ struct Pill {
 }
 
 const BORDER_W: f32 = 1.0;
+/// Minimum interactive hit target size (WCAG 2.5.8, AY-16).
+const MIN_HIT: f32 = 24.0;
 
 impl Pill {
     fn new(key: &'static str, t: &PocketTokens) -> Self {
@@ -329,8 +331,8 @@ impl Pill {
         }
     }
 
-    /// The bordered button form, 24 pt high (Reconnect, the connection pill). Every pill with
-    /// an action is a keyboard button, with this form or not (X-195).
+    /// The 24 pt keyboard button form (AY-16). Every pill with an action is a keyboard button
+    /// of at least 24x24 pt (X-195, AY-16).
     fn keyboard_button(mut self) -> Self {
         self.keyboard_button = true;
         self
@@ -392,11 +394,17 @@ impl Pill {
         let parts: f32 = self.parts.iter().map(Part::width).sum();
         let gaps = self.gap * self.parts.len().saturating_sub(1) as f32;
         // Rune draws a border inside the box: it takes no width.
-        self.px * 2.0 + parts + gaps
+        let natural = self.px * 2.0 + parts + gaps;
+        if self.action.is_some() {
+            natural.max(MIN_HIT)
+        } else {
+            natural
+        }
     }
 
     fn into_el(self, k: &Kit) -> El {
         let t = self.tokens;
+        let is_button = self.action.is_some();
         let mut out = row()
             .key(self.key)
             .items_center()
@@ -404,10 +412,21 @@ impl Pill {
             .fill(self.fill);
         out = match self.square {
             Some(side) => out.center().size(side, side),
-            None => out
-                .h(if self.keyboard_button { 24.0 } else { 20.0 })
-                .gap(self.gap)
-                .px(self.px),
+            None => {
+                let row = out
+                    .h(if self.keyboard_button || is_button {
+                        MIN_HIT
+                    } else {
+                        20.0
+                    })
+                    .gap(self.gap)
+                    .px(self.px);
+                if is_button {
+                    row.min_w(MIN_HIT).justify_center()
+                } else {
+                    row
+                }
+            }
         };
         if let Some(border) = self.border {
             out = out.border(BORDER_W, border);
@@ -711,6 +730,7 @@ fn context_pill(r: &RoomState, k: &Kit, t: &PocketTokens, form: Form) -> Option<
                 "Inspect context window, auto-compact & token breakdown",
                 open_context,
             )
+            .keyboard_button()
             .px(6.0)
             .gap(6.0)
             .hover(k.c.hover);
@@ -745,6 +765,7 @@ fn context_pill(r: &RoomState, k: &Kit, t: &PocketTokens, form: Form) -> Option<
                 "Inspect context window & token breakdown",
                 open_context,
             )
+            .keyboard_button()
             .px(6.0)
             .gap(5.0)
             .hover(k.c.hover)
@@ -807,6 +828,7 @@ fn agy_pill(
                 s.send_command(BackendCommand::LoadAgyRuns { conv_id: room_id });
             }
         })
+        .keyboard_button()
         .px(7.0)
         .gap(5.0)
         .radius(t.r_pill);
@@ -887,6 +909,7 @@ fn ask_someone_pill(
                     s.send_command(BackendCommand::LoadAskSomeone { conv_id: room_id });
                 },
             )
+            .keyboard_button()
             .px(7.0)
             .gap(4.0)
             .radius(t.r_pill)
@@ -995,6 +1018,7 @@ fn people_pill(r: &RoomState, k: &Kit, t: &PocketTokens, form: Form) -> Option<P
                 "Open People & side chat",
                 |s: &mut DesktopState| s.open_inspector(InspectorTab::People),
             )
+            .keyboard_button()
             .px(6.0)
             .gap(5.0)
             .radius(t.r_pill)
@@ -1081,6 +1105,7 @@ fn usage_tightest_pill(
                 "Inspect provider rate-limit windows & spend",
                 |s: &mut DesktopState| s.run_named_action("usage-spend"),
             )
+            .keyboard_button()
             .px(6.0)
             .radius(t.r_pill)
             .fill(bg)
@@ -1122,6 +1147,7 @@ fn spend_pill(s: &DesktopState, r: &RoomState, k: &Kit, t: &PocketTokens) -> Opt
                 "View session spend, budgets & provider usage",
                 |s: &mut DesktopState| s.run_named_action("usage-spend"),
             )
+            .keyboard_button()
             .px(6.0)
             .hover(k.c.hover)
             .part(Part::Text(spend_text, k.ty.small_medium.mono(), color)),
@@ -1183,6 +1209,7 @@ fn background_jobs_pill(
                 "Inspect and control background jobs",
                 |s: &mut DesktopState| s.run_named_action("background"),
             )
+            .keyboard_button()
             .px(8.0)
             .gap(5.0)
             .radius(t.r_pill)
@@ -1234,6 +1261,7 @@ fn schedules_pill(room: &RoomState, k: &Kit, t: &PocketTokens, form: Form) -> Op
                 "Manage scheduled prompts for this session",
                 |s: &mut DesktopState| s.run_named_action("schedules"),
             )
+            .keyboard_button()
             .px(7.0)
             .gap(5.0)
             .radius(t.r_pill)
@@ -1268,6 +1296,7 @@ fn guard_pill(s: &DesktopState, k: &Kit, t: &PocketTokens, form: Form) -> Option
             "Configure safety guard & extensions",
             |s: &mut DesktopState| s.run_named_action("extensions"),
         )
+        .keyboard_button()
         .px(8.0)
         .gap(5.0)
         .radius(t.r_pill)
@@ -1292,9 +1321,10 @@ fn shortcuts_button(t: &PocketTokens) -> Pill {
             format!("Show keyboard shortcuts ({})", icons::mod_chord("/")),
             |s: &mut DesktopState| s.open_overlay(Overlay::Shortcuts),
         )
-        .radius(11.0)
+        .keyboard_button()
+        .radius(MIN_HIT / 2.0)
         .part(Part::Icon(&icons::HELP, 13.0, t.muted));
-    pill.square = Some(22.0);
+    pill.square = Some(MIN_HIT);
     pill
 }
 
@@ -2620,5 +2650,305 @@ mod tests {
         t140_assert_status_line_failed_guard();
         t140_assert_settings_failed_guard();
         assert_guard_chip_hidden_when_not_installed();
+    }
+
+    #[inline(never)]
+    fn a11y16_tab_to(rt: &mut Runtime<DesktopState>, target: &str, clock: &mut f64) -> usize {
+        for step in 1..=400 {
+            press_key_and_settle(rt, rune::Key::Tab, clock);
+            if rt.presented_focus_key() == Some(target) {
+                println!("a11y16: Tab reached `{target}` in {step} steps");
+                return step;
+            }
+        }
+        panic!(
+            "a11y16: Tab did not reach `{target}` within 400 steps; last focus = {:?}",
+            rt.presented_focus_key()
+        );
+    }
+
+    #[inline(never)]
+    fn a11y16_check_topbar_at(
+        width: f32,
+        height: f32,
+        expect_wt_text: &str,
+        check_keyboard: bool,
+    ) {
+        use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+        use pp_protocol::types::{BranchStatus, SessionWorktree};
+        use rune::Key;
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.connection = ConnectionStatus::Connected {
+            url: format!("http://{HOST}"),
+        };
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.branch = Some(BranchStatus::Branch {
+            branch: "feat/a11y-16".into(),
+        });
+        room.header.worktree = Some(SessionWorktree {
+            path: Some("/work/wt/a11y-16".into()),
+            branch: "feat/a11y-16".into(),
+            source: "/work/repo".into(),
+        });
+        st.app.active_session = Some(101);
+
+        let mut rt = run(st, crate::ui::render_root, (width, height));
+        let label = format!("a11y16 topbar {width}x{height}");
+        assert_no_horizontal_overflow(&rt, "topbar-", &label);
+
+        let bar = rect_of(&rt, "topbar-row-101");
+        assert!(
+            (bar[3] - 52.0).abs() < 0.5,
+            "{label}: topbar height must remain 52.0 pt, got {:.1}",
+            bar[3]
+        );
+
+        let els = live(&rt);
+        assert!(
+            els.iter().any(|e| e.text.as_deref() == Some(expect_wt_text)),
+            "{label}: expected worktree text {expect_wt_text:?}"
+        );
+        for key in ["topbar-branch-101", "topbar-worktree-101"] {
+            let el = els
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("{label}: missing `{key}`"));
+            assert_eq!(el.role, "button", "{label}: `{key}` must be a button");
+            assert!(el.focusable, "{label}: `{key}` must be focusable");
+            assert!(
+                el.rect[2] >= 24.0 - 0.1 && el.rect[3] >= 24.0 - 0.1,
+                "{label}: `{key}` rect {:.1}x{:.1} pt is smaller than 24x24 pt",
+                el.rect[2],
+                el.rect[3]
+            );
+            assert!(
+                el.target[2] >= 24.0 - 0.1 && el.target[3] >= 24.0 - 0.1,
+                "{label}: `{key}` hit target {:.1}x{:.1} pt is smaller than 24x24 pt",
+                el.target[2],
+                el.target[3]
+            );
+        }
+
+        let bad: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key.as_deref().is_some_and(|k| {
+                    k.starts_with("topbar-branch-") || k.starts_with("topbar-worktree-")
+                })
+            })
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "{label}: expected zero a11y audit issues on topbar chips, got {bad:#?}"
+        );
+
+        if check_keyboard {
+            let mut clock = 3.0;
+            rt.update(|_, tx| tx.blur());
+            clock += 0.25;
+            rt.frame(clock);
+            a11y16_tab_to(&mut rt, "topbar-branch-101", &mut clock);
+            press_key_and_settle(&mut rt, Key::Enter, &mut clock);
+            assert_eq!(
+                rt.state.app.active_modal,
+                Some(ActiveModal::BranchPicker),
+                "{label}: Return on topbar-branch-101 must open BranchPicker"
+            );
+            press_key_and_settle(&mut rt, Key::Escape, &mut clock);
+            assert_eq!(rt.state.app.active_modal, None);
+
+            rt.update(|_, tx| tx.blur());
+            clock += 0.25;
+            rt.frame(clock);
+            a11y16_tab_to(&mut rt, "topbar-worktree-101", &mut clock);
+            press_key_and_settle(&mut rt, Key::Text(" ".into()), &mut clock);
+            assert_eq!(
+                rt.state.overlay,
+                Some(Overlay::Worktree),
+                "{label}: Space on topbar-worktree-101 must open Worktree overlay"
+            );
+            press_key_and_settle(&mut rt, Key::Escape, &mut clock);
+            assert_eq!(rt.state.overlay, None);
+        }
+    }
+
+    #[inline(never)]
+    fn a11y16_check_busy_status_line(width: f32) {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+
+        let rt = run(busy_state(), line_only, (width, 120.0));
+        let label = format!("a11y16 status line {width} pt");
+        let bar = rect(&rt, BAR_KEY).expect("status-line bar");
+        assert!(
+            (bar[3] - 28.0).abs() < 0.5,
+            "{label}: status line height must remain 28.0 pt, got {:.1}",
+            bar[3]
+        );
+        check_line(&rt, &label);
+        assert_no_horizontal_overflow(&rt, BAR_KEY, &label);
+
+        let buttons: Vec<_> = live(&rt)
+            .into_iter()
+            .filter(|e| {
+                e.key.as_deref().is_some_and(|k| k.starts_with("status-")) && e.role == "button"
+            })
+            .collect();
+        assert!(
+            !buttons.is_empty(),
+            "{label}: expected interactive status-* buttons"
+        );
+        if width >= 1400.0 {
+            for expected in [
+                "status-connection-pill",
+                "status-context-meter",
+                "status-agy-pill",
+                "status-ask-someone-pill",
+                "status-sandbox-pill",
+                "status-people",
+                "status-usage-pill",
+                "status-spend",
+                "status-jobs-pill",
+                "status-schedules-pill",
+                "status-guard",
+                "status-shortcuts",
+            ] {
+                assert!(
+                    buttons.iter().any(|b| b.key.as_deref() == Some(expected)),
+                    "{label}: expected `{expected}` to be rendered as a button"
+                );
+            }
+        }
+        for btn in &buttons {
+            let key = btn.key.as_deref().unwrap_or("");
+            assert!(btn.focusable, "{label}: `{key}` must be focusable");
+            assert!(
+                btn.rect[2] >= 24.0 - 0.1 && btn.rect[3] >= 24.0 - 0.1,
+                "{label}: `{key}` rect {:.1}x{:.1} pt is smaller than 24x24 pt",
+                btn.rect[2],
+                btn.rect[3]
+            );
+            assert!(
+                btn.target[2] >= 24.0 - 0.1 && btn.target[3] >= 24.0 - 0.1,
+                "{label}: `{key}` hit target {:.1}x{:.1} pt is smaller than 24x24 pt",
+                btn.target[2],
+                btn.target[3]
+            );
+        }
+
+        let bad: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("status-")))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "{label}: expected zero a11y audit issues on status-*, got {bad:#?}"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y16_check_tokens_and_offline_status_line() {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+
+        let mut st = busy_state();
+        st.app.connection_id = None;
+        st.app.connection = ConnectionStatus::Disconnected;
+        st.app
+            .rooms
+            .get_mut(&101)
+            .expect("demo room 101")
+            .agent
+            .context_window = None;
+
+        let rt = run(st, line_only, (1400.0, 120.0));
+        let label = "a11y16 tokens+offline 1400 pt";
+        let bar = rect(&rt, BAR_KEY).expect("status-line bar");
+        assert!(
+            (bar[3] - 28.0).abs() < 0.5,
+            "{label}: status line height must remain 28.0 pt, got {:.1}",
+            bar[3]
+        );
+        check_line(&rt, label);
+        assert_no_horizontal_overflow(&rt, BAR_KEY, label);
+
+        let els = live(&rt);
+        for key in [
+            "status-connection-pill",
+            "status-reconnect-btn",
+            "status-context-tokens",
+            "status-shortcuts",
+        ] {
+            let btn = els
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("{label}: missing `{key}`"));
+            assert_eq!(btn.role, "button", "{label}: `{key}` role");
+            assert!(btn.focusable, "{label}: `{key}` focusable");
+            assert!(
+                btn.rect[2] >= 24.0 - 0.1 && btn.rect[3] >= 24.0 - 0.1,
+                "{label}: `{key}` rect {:.1}x{:.1} pt < 24x24 pt",
+                btn.rect[2],
+                btn.rect[3]
+            );
+            assert!(
+                btn.target[2] >= 24.0 - 0.1 && btn.target[3] >= 24.0 - 0.1,
+                "{label}: `{key}` hit target {:.1}x{:.1} pt < 24x24 pt",
+                btn.target[2],
+                btn.target[3]
+            );
+        }
+
+        let bad: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("status-")))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "{label}: expected zero a11y audit issues on status-*, got {bad:#?}"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y16_check_budget_prefixes() {
+        use crate::ui::a11y_budget_tests::{Counts, View, measure_prefixes};
+
+        let prefixes = &["topbar-branch-", "topbar-worktree-", "status-"];
+        let views = [
+            (View::Home, (1280.0, 800.0)),
+            (View::Home, (800.0, 600.0)),
+            (View::Session, (1280.0, 800.0)),
+            (View::Session, (800.0, 600.0)),
+            (View::RunningBoard, (1280.0, 800.0)),
+            (View::RunningBoard, (800.0, 600.0)),
+            (View::SubagentsBoard, (1280.0, 800.0)),
+            (View::SessionIndex, (1280.0, 800.0)),
+            (View::TeamBar, (1280.0, 800.0)),
+            (View::ComposerBars, (1280.0, 800.0)),
+        ];
+        for (view, size) in views {
+            let counts = measure_prefixes(view, size, prefixes);
+            assert_eq!(
+                counts,
+                Counts::default(),
+                "a11y16: {view:?} {}x{} expected 0 issues for A11Y-16 prefixes, got {counts:?}",
+                size.0,
+                size.1
+            );
+        }
+    }
+
+    #[test]
+    fn a11y16_topbar_and_status_targets_24pt() {
+        a11y16_check_topbar_at(1280.0, 800.0, "worktree", true);
+        a11y16_check_topbar_at(800.0, 600.0, "wt", false);
+        a11y16_check_busy_status_line(1400.0);
+        a11y16_check_busy_status_line(320.0);
+        a11y16_check_tokens_and_offline_status_line();
+        a11y16_check_budget_prefixes();
     }
 }
