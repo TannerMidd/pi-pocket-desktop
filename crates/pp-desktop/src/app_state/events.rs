@@ -558,6 +558,23 @@ impl DesktopState {
                 self.provider_refresh_errors.clear();
                 self.provider_refresh_error = Some(err);
             }
+            BackendEvent::CustomModelsDiscovered { models } => {
+                self.custom_prov.apply_discovered(models);
+            }
+            BackendEvent::CustomModelsDiscoverFailed { error } => {
+                self.custom_prov.discover_loading = false;
+                self.custom_prov.discover_error = Some(error);
+            }
+            BackendEvent::CustomProviderSaved { .. } => {
+                self.custom_prov_name_edit.clear();
+                self.custom_prov_url_edit.clear();
+                self.custom_prov_key_edit.clear();
+                self.custom_prov.reset_form();
+            }
+            BackendEvent::CustomProviderSaveFailed { error } => {
+                self.custom_prov.save_loading = false;
+                self.custom_prov.save_error = Some(error);
+            }
             // ── lane: settings.server ─────────────────────────────────────────
             //    settings.server: add new items at the end of this lane.
             // ── end of settings.server lane header ──

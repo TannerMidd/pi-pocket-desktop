@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use pp_protocol::types::{CustomProviderInput, ListedModel};
 use pp_protocol::{
     AgyRunSummary, AgyStepsResponse, Attachment, CleanupJobResponse, CleanupPlanResponse,
     ClientEntry, ConversationId, DesignArtifactSummary, DesignCheckResponse, DesignDetailResponse,
@@ -231,6 +232,21 @@ pub enum BackendCommand {
     // ── lane: settings.providers ──────────────────────────────────────
     //    settings.providers: add new items at the end of this lane.
     // ── end of settings.providers lane header ──
+    /// Discovers models listed by an OpenAI-compatible endpoint (`POST /api/custom-providers/discover`, P-170).
+    DiscoverCustomModels {
+        base_url: String,
+        api_key: Option<String>,
+        saved_id: Option<String>,
+    },
+    /// Creates a custom provider with its chosen models (`POST /api/custom-providers`, P-169).
+    CreateCustomProvider {
+        input: CustomProviderInput,
+    },
+    /// Updates an existing custom provider (`PUT /api/custom-providers/:id`, P-171).
+    UpdateCustomProvider {
+        id: String,
+        input: CustomProviderInput,
+    },
     // ── lane: settings.server ─────────────────────────────────────────
     //    settings.server: add new items at the end of this lane.
     // ── end of settings.server lane header ──
@@ -752,6 +768,9 @@ impl BackendCommand {
             // ── lane: settings.providers ──────────────────────────────────────
             //    settings.providers: add new items at the end of this lane.
             // ── end of settings.providers lane header ──
+            Self::DiscoverCustomModels { .. }
+            | Self::CreateCustomProvider { .. }
+            | Self::UpdateCustomProvider { .. } => false,
             // ── lane: settings.server ─────────────────────────────────────────
             //    settings.server: add new items at the end of this lane.
             // ── end of settings.server lane header ──
@@ -1025,6 +1044,22 @@ pub enum BackendEvent {
     ModelsRefreshed(pp_protocol::types::ModelRefreshResult),
     /// Failure of `POST /api/models/refresh` when the request itself errored (X-117).
     ModelsRefreshFailed(String),
+    /// Models returned by `POST /api/custom-providers/discover` (P-170).
+    CustomModelsDiscovered {
+        models: Vec<ListedModel>,
+    },
+    /// Error from `POST /api/custom-providers/discover` formatted with `user_facing_error` (P-170).
+    CustomModelsDiscoverFailed {
+        error: String,
+    },
+    /// Custom provider created or updated successfully (P-169, P-171).
+    CustomProviderSaved {
+        id: String,
+    },
+    /// Custom provider create or update failed, formatted with `user_facing_error` (P-169, P-171).
+    CustomProviderSaveFailed {
+        error: String,
+    },
     // ── lane: settings.server ─────────────────────────────────────────
     //    settings.server: add new items at the end of this lane.
     // ── end of settings.server lane header ──

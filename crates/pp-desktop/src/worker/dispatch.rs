@@ -179,6 +179,11 @@ async fn handle_command(
         // ── lane: settings.providers ──────────────────────────────────────
         //    settings.providers: add new items at the end of this lane.
         // ── end of settings.providers lane header ──
+        cmd @ (BackendCommand::DiscoverCustomModels { .. }
+        | BackendCommand::CreateCustomProvider { .. }
+        | BackendCommand::UpdateCustomProvider { .. }) => {
+            super::cmd_providers::handle(client, emit, emit_srv, cmd).await?;
+        }
         // ── lane: settings.server ─────────────────────────────────────────
         //    settings.server: add new items at the end of this lane.
         // ── end of settings.server lane header ──

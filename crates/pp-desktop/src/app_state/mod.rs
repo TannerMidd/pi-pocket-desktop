@@ -572,6 +572,8 @@ pub struct DesktopState {
     pub provider_refresh_error: Option<String>,
     /// Last per-provider refresh errors keyed by lowercased provider id or name (X-117).
     pub provider_refresh_errors: HashMap<String, String>,
+    /// Custom provider add/edit form, model discovery, and remove confirmation (P-169..P-171, X-08).
+    pub custom_prov: crate::ui::sheets_settings::CustomProviderFormState,
     // ── lane: settings.server ─────────────────────────────────────────
     //    settings.server: add new items at the end of this lane.
     // ── end of settings.server lane header ──
@@ -882,6 +884,7 @@ impl DesktopState {
             provider_refresh_result: None,
             provider_refresh_error: None,
             provider_refresh_errors: HashMap::new(),
+            custom_prov: crate::ui::sheets_settings::CustomProviderFormState::default(),
             // ── lane: settings.server ─────────────────────────────────────────
             //    settings.server: add new items at the end of this lane.
             // ── end of settings.server lane header ──
