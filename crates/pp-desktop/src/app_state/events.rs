@@ -227,7 +227,7 @@ impl DesktopState {
             //    composer.input: add new items at the end of this lane.
             // ── end of composer.input lane header ──
             BackendEvent::AttachmentUploaded {
-                conv_id: _,
+                conv_id,
                 local_id,
                 result,
                 preview_bytes,
@@ -236,6 +236,7 @@ impl DesktopState {
                 let mut err_notice: Option<String> = None;
                 if let Some(att) = self
                     .pending_attachments
+                    .of_mut(conv_id)
                     .iter_mut()
                     .find(|a| a.local_id == local_id)
                 {

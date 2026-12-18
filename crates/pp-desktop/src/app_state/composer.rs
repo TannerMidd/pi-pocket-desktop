@@ -97,7 +97,7 @@ pub struct SendingMessage {
 
 /// `true` when `edit` names a file with `@` (a file pill, or `@path/with.ext`), as the
 /// "Send @files along" strip of the composer.
-fn mentions_files(edit: &TextEdit) -> bool {
+pub(crate) fn mentions_files(edit: &TextEdit) -> bool {
     if edit.pills().any(|(_, id)| id.starts_with("file:")) {
         return true;
     }
@@ -156,6 +156,9 @@ impl DesktopState {
 
     /// Places a generated prompt or feedback message into the session composer for review before sending.
     pub fn insert_into_composer(&mut self, msg: String) {
+        if self.app.active_session.is_some_and(|id| self.is_sending(id)) {
+            return;
+        }
         let existing = self.composer_edit.text.trim();
         let next = if existing.is_empty() {
             msg
@@ -177,11 +180,111 @@ impl DesktopState {
         let draft = self.app.active_draft().to_string();
         self.composer_edit.replace_text(&draft);
         self.pending_attachments.show(self.app.active_session);
+        self.reset_interrupt_if_idle();
     }
 
     /// `true` while a message of session `id` waits for the server's answer.
     pub fn is_sending(&self, id: ConversationId) -> bool {
         self.sending_messages.values().any(|m| m.conv_id == id)
+    }
+
+    /// Resets an unused `SendMode::Interrupt` back to `SendMode::Steer` when the active room
+    /// is idle (`web/composer.js:598-602`). `Steer` and `FollowUp` stay as chosen.
+    pub(crate) fn reset_interrupt_if_idle(&mut self) -> bool {
+        if self.app.send_mode == SendMode::Interrupt
+            && !self.app.active_room().is_some_and(|r| r.is_busy())
+        {
+            self.app.send_mode = SendMode::Steer;
+            return true;
+        }
+        false
+    }
+
+    fn is_unextended_goal_or_watch(&self, raw: &str) -> bool {
+        let Some(rest) = raw.trim().strip_prefix('/') else {
+            return false;
+        };
+        let mut parts = rest.splitn(2, char::is_whitespace);
+        let cmd = parts.next().unwrap_or("");
+        let arg = parts.next().unwrap_or("").trim();
+        if arg.is_empty() {
+            return false;
+        }
+        let is_goal_or_watch =
+            cmd.eq_ignore_ascii_case("goal") || cmd.eq_ignore_ascii_case("watch");
+        is_goal_or_watch
+            && !self
+                .app
+                .server_meta
+                .extension_commands
+                .iter()
+                .any(|c| c.name.eq_ignore_ascii_case(cmd))
+    }
+
+    /// Sends a plain text message through the composer send path (`SubmitWithAttachments` with a
+    /// `SendingMessage` record, offline refusal, and `SendMode::Interrupt` reset). Used by
+    /// `/goal` and `/watch` when invoked via `execute_slash_command` without a server extension.
+    pub(super) fn submit_text_via_send_path(
+        &mut self,
+        id: ConversationId,
+        raw: String,
+        mode: SendMode,
+    ) -> bool {
+        if self.is_sending(id) {
+            return false;
+        }
+        let live = !self.app.demo_mode && self.cmd_tx.is_some();
+        if live && !self.app.connection.is_connected() {
+            self.app.push_notice(
+                "error",
+                "You appear to be offline. Your message is still in the box: send it again once the server is back.",
+            );
+            return false;
+        }
+
+        let room_busy = self.app.rooms.get(&id).is_some_and(|r| r.is_busy());
+        let effective_mode = if mode == SendMode::Interrupt && !room_busy {
+            SendMode::Steer
+        } else {
+            mode
+        };
+        if self.app.send_mode == SendMode::Interrupt {
+            self.app.send_mode = SendMode::Steer;
+        }
+
+        if !live {
+            self.dispatch(AppAction::Submit {
+                id,
+                text: raw,
+                mode: effective_mode,
+            });
+            return true;
+        }
+
+        let fingerprint = format!("{raw}\u{0}");
+        let request_id = match self.retry_requests.remove(&id) {
+            Some((kept_fingerprint, kept_id)) if kept_fingerprint == fingerprint => kept_id,
+            _ => PocketClient::new_request_id(),
+        };
+        self.sending_messages.insert(
+            request_id.clone(),
+            SendingMessage {
+                conv_id: id,
+                text: raw.clone(),
+                quote: None,
+                attachments: Vec::new(),
+                fingerprint,
+            },
+        );
+        self.send_command(BackendCommand::SubmitWithAttachments {
+            id,
+            text: raw,
+            mode: effective_mode,
+            attachments: Vec::new(),
+            request_id,
+            inline_files: false,
+        });
+        true
     }
 
     pub fn submit_composer(&mut self) {
@@ -192,6 +295,9 @@ impl DesktopState {
         let Some(id) = self.app.active_session else {
             return;
         };
+        if self.is_sending(id) {
+            return;
+        }
         self.pending_attachments.show(Some(id));
         let raw = self.composer_edit.text.trim().to_string();
         let has_uploaded_attachments = self
@@ -230,8 +336,13 @@ impl DesktopState {
             }
         }
 
-        // Built-in client slash commands & server extension commands
-        if raw.starts_with('/') && self.execute_slash_command(&raw) {
+        // Built-in client slash commands & server extension commands.
+        // `/goal <arg>` and `/watch <arg>` without a server extension fall through to the normal
+        // composer send path (X-72) so offline refusal and failure recovery apply.
+        if raw.starts_with('/')
+            && !self.is_unextended_goal_or_watch(&raw)
+            && self.execute_slash_command(&raw)
+        {
             self.composer_edit.clear();
             self.app.set_active_draft(String::new());
             self.save_prefs();
@@ -246,6 +357,18 @@ impl DesktopState {
                 "You appear to be offline. Your message is still in the box: send it again once the server is back.",
             );
             return;
+        }
+
+        let room_busy = self.app.rooms.get(&id).is_some_and(|r| r.is_busy());
+        let effective_mode = if mode == SendMode::Interrupt && !room_busy {
+            SendMode::Steer
+        } else {
+            mode
+        };
+        // Interrupting stops the run: do not let the next message stop one by habit
+        // (`web/composer.js:1301-1304`).
+        if self.app.send_mode == SendMode::Interrupt {
+            self.app.send_mode = SendMode::Steer;
         }
 
         let inline_files = self.composer_inline_files && mentions_files(&self.composer_edit);
@@ -272,7 +395,7 @@ impl DesktopState {
             self.dispatch(AppAction::Submit {
                 id,
                 text: final_text,
-                mode,
+                mode: effective_mode,
             });
             return;
         }
@@ -327,7 +450,7 @@ impl DesktopState {
         self.send_command(BackendCommand::SubmitWithAttachments {
             id,
             text: final_text,
-            mode,
+            mode: effective_mode,
             attachments,
             request_id,
             inline_files,
@@ -343,6 +466,9 @@ impl DesktopState {
             .is_some_and(|(_, kept)| kept == request_id)
         {
             self.retry_requests.remove(&conv_id);
+        }
+        if self.app.send_mode == SendMode::Interrupt {
+            self.app.send_mode = SendMode::Steer;
         }
     }
 
