@@ -233,6 +233,14 @@ impl DesktopState {
         if was_subagents && !now_subagents && self.app.inspector != InspectorTab::Subagents {
             self.send_command(BackendCommand::SubscribeSubagents { on: false });
         }
+        let was_family = matches!(self.workspace_board, Some(WorkspaceBoard::Family { .. }));
+        let now_family = matches!(board, WorkspaceBoard::Family { .. });
+        if was_family
+            && !now_family
+            && let Some(idx) = self.session_index.as_deref_mut()
+        {
+            idx.reset();
+        }
         match &board {
             WorkspaceBoard::Subagents => {
                 self.workspace_board = Some(board);
@@ -404,5 +412,115 @@ impl DesktopState {
         });
         *self.diff_state = ds;
         self.diff_cache_key = Some(key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_state::family::{IndexScope, IndexSort};
+
+    use crate::app_state::{DesktopState, WorkspaceBoard};
+    use crate::ui::boards::SessionIndexState;
+
+    #[inline(never)]
+    fn check_switch_from_index_resets(target: WorkspaceBoard, label: &str) {
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        st.open_workspace_board(WorkspaceBoard::Family {
+            root_id: 101,
+            filter: "all".into(),
+            page: 0,
+        });
+        {
+            let idx = st
+                .session_index
+                .get_or_insert_with(SessionIndexState::new_boxed);
+            idx.set_scope(IndexScope::Attention, 101);
+            idx.sort = Some(IndexSort::Priority);
+            idx.search.replace_text("stale-query");
+        }
+
+        st.open_workspace_board(target.clone());
+
+        assert_eq!(
+            st.workspace_board,
+            Some(target),
+            "X-287 ({label}): open_workspace_board must switch to the target board"
+        );
+        let idx = st
+            .session_index
+            .as_deref()
+            .expect("X-287: session_index box exists");
+        assert_eq!(
+            idx.scope, None,
+            "X-287 ({label}): switching away from Session Index must reset scope"
+        );
+        assert_eq!(
+            idx.origin_root_id, None,
+            "X-287 ({label}): switching away from Session Index must reset origin_root_id"
+        );
+        assert_eq!(
+            idx.sort, None,
+            "X-287 ({label}): switching away from Session Index must reset sort"
+        );
+        assert!(
+            idx.open_menu.is_none(),
+            "X-287 ({label}): switching away from Session Index must reset open_menu"
+        );
+        assert!(
+            idx.menu_fallback_for.is_none(),
+            "X-287 ({label}): switching away from Session Index must reset menu_fallback_for"
+        );
+        assert!(
+            idx.search.text.is_empty(),
+            "X-287 ({label}): switching away from Session Index must clear search text, got {:?}",
+            idx.search.text
+        );
+    }
+
+    #[inline(never)]
+    fn check_family_to_family_keeps_prepared_index() {
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        st.open_workspace_board(WorkspaceBoard::Family {
+            root_id: 0,
+            filter: "all".into(),
+            page: 0,
+        });
+        {
+            let idx = st
+                .session_index
+                .get_or_insert_with(SessionIndexState::new_boxed);
+            idx.reset();
+            idx.set_scope(IndexScope::Work, 0);
+            idx.search.replace_text("active-filter");
+        }
+
+        // Re-opening Family (as `open_session_index` does after priming `session_index`) must not
+        // wipe the state prepared for the Family visit.
+        st.open_workspace_board(WorkspaceBoard::Family {
+            root_id: 0,
+            filter: "all".into(),
+            page: 0,
+        });
+
+        let idx = st
+            .session_index
+            .as_deref()
+            .expect("X-287: session_index box exists");
+        assert_eq!(
+            idx.scope,
+            Some(IndexScope::Work),
+            "X-287: re-opening Family must keep the newly chosen scope"
+        );
+        assert_eq!(
+            idx.search.text, "active-filter",
+            "X-287: re-opening Family must keep the newly chosen search query"
+        );
+    }
+
+    #[test]
+    fn t129_x287_index_resets_on_board_switch() {
+        check_switch_from_index_resets(WorkspaceBoard::Running, "Family -> Running");
+        check_switch_from_index_resets(WorkspaceBoard::Subagents, "Family -> Subagents");
+        check_family_to_family_keeps_prepared_index();
     }
 }
