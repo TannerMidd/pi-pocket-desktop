@@ -2,14 +2,15 @@ use pp_protocol::types::{
     ExtensionModuleRow, ExtensionsResponse, GuardDisplayState, GuardStatus,
 };
 use pp_state::AppAction;
-use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text};
-use rune_kit::Kit;
+use rune::{Color, Cursor, El, Key, KeyEvent, Mods, Orientation, ScrollSpec, Tx, col, el, row, text};
+use rune_kit::{Kit, headless};
 use serde_json::json;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::kit_focus_ring;
 
 use super::widgets::{is_drop_in, resolve_selected_file, wrapped_text, badge_pill, badge_pill_icon, primary_button, secondary_button, secondary_icon_button};
 use super::capabilities::render_capabilities_card;
@@ -38,7 +39,7 @@ pub(super) fn render_inspector_pane(
     let content = if let Some(m) = selected_module {
         render_module_inspector(s, ext, m, k, t)
     } else {
-        col().w_full().py(48.0).center().child(
+        col().w_full().px(14.0).py(48.0).center().child(
             text("Select an extension from the list to inspect its settings and capabilities.")
                 .font(k.ty.small)
                 .color(t.muted),
@@ -51,8 +52,6 @@ pub(super) fn render_inspector_pane(
         .min_w(0.0)
         .h_full()
         .min_h(0.0)
-        .px(14.0)
-        .py(10.0)
         .child(
             col()
                 .key("ext-inspector-scroll")
@@ -107,6 +106,7 @@ fn render_module_inspector(
     }
 
     let mut header_col = col()
+        .key(format!("ext-header-{}", m.file))
         .w_full()
         .gap(6.0)
         .child(
@@ -152,6 +152,9 @@ fn render_module_inspector(
     let mut body = col()
         .key(format!("ext-inspector-body-{}", m.file))
         .w_full()
+        .min_w(0.0)
+        .px(14.0)
+        .pt(10.0)
         .pb(16.0)
         .gap(12.0)
         .child(header_col);
@@ -207,8 +210,14 @@ fn render_module_inspector(
     } else {
         let label = if m.enabled { "Disable" } else { "Enable" };
         let is_on = m.enabled;
-        row()
+        let indicator = if is_on {
+            el().size(7.0, 7.0).radius(t.r_pill).fill(t.ok).a11y_hidden()
+        } else {
+            icons::svg(&icons::CHECK, 12.5, t.brand_fill_ink).a11y_hidden()
+        };
+        let visual = row()
             .key(format!("ext-toggle-{}", m.file))
+            .min_h(24.0)
             .px(12.0)
             .py(6.0)
             .gap(7.0)
@@ -217,12 +226,20 @@ fn render_module_inspector(
             .fill(if is_on { t.card } else { t.brand_fill })
             .border(1.0, if is_on { t.hair_strong } else { t.brand_fill })
             .hover_fill(if is_on { k.c.hover } else { t.brand_fill_hover })
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(move |st: &mut DesktopState| {
+            .child(indicator)
+            .child(
+                text(label)
+                    .font(k.ty.small_medium)
+                    .color(if is_on { t.text } else { t.brand_fill_ink }),
+            );
+        headless::Button::new(kit_focus_ring(visual.cursor(Cursor::Pointer).hit(), k))
+            .label(label)
+            .press_on_return(true)
+            .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
                 if let Some(reason) = confirm_reason {
                     st.ext_confirm_toggle =
                         Some((file_cl.clone(), next_enabled, reason.to_string()));
+                    tx.focus("ext-confirm-no", true);
                 } else {
                     st.ext_confirm_toggle = None;
                     st.dispatch(AppAction::SetExtensionEnabled {
@@ -231,16 +248,7 @@ fn render_module_inspector(
                     });
                 }
             })
-            .child(if is_on {
-                el().size(7.0, 7.0).radius(t.r_pill).fill(t.ok)
-            } else {
-                icons::svg(&icons::CHECK, 12.5, t.brand_fill_ink)
-            })
-            .child(
-                text(label)
-                    .font(k.ty.small_medium)
-                    .color(if is_on { t.text } else { t.brand_fill_ink }),
-            )
+            .build()
     };
 
     let mut controls_bar = row()
@@ -381,6 +389,57 @@ fn render_module_inspector(
         } else {
             format!("Confirm disabling {}", m.file)
         };
+        let confirm_label = if pe {
+            "Confirm & Enable"
+        } else {
+            "Confirm & Disable"
+        };
+        let toggle_key_esc = format!("ext-toggle-{}", m.file);
+        let toggle_key_no = toggle_key_esc.clone();
+        let toggle_key_yes = toggle_key_esc.clone();
+
+        let confirm_no = secondary_button(
+            "ext-confirm-no",
+            "Cancel",
+            k,
+            t,
+            |st| {
+                st.ext_confirm_toggle = None;
+            },
+        )
+        .chain_on_press(move |_: &mut DesktopState, tx: &mut Tx| {
+            tx.focus(toggle_key_no.clone(), true);
+        });
+
+        let confirm_yes_body = row()
+            .key("ext-confirm-yes")
+            .min_h(24.0)
+            .px(12.0)
+            .py(6.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.warn)
+            .child(
+                text(confirm_label)
+                    .font(k.ty.small_medium)
+                    .color(t.ink_on(t.warn)),
+            );
+        let confirm_yes = headless::Button::new(kit_focus_ring(
+            confirm_yes_body.cursor(Cursor::Pointer).hit(),
+            k,
+        ))
+        .label(confirm_label)
+        .press_on_return(true)
+        .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+            st.ext_confirm_toggle = None;
+            st.dispatch(AppAction::SetExtensionEnabled {
+                file: pf.clone(),
+                enabled: pe,
+            });
+            tx.focus(toggle_key_yes.clone(), true);
+        })
+        .build();
+
         body = body.child(
             col()
                 .key("ext-confirm-card")
@@ -391,11 +450,19 @@ fn render_module_inspector(
                 .radius(10.0)
                 .fill(t.warn_soft)
                 .border(1.0, t.warn.alpha(0.55))
+                .on_key(move |st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
+                    if ev.key == Key::Escape && ev.mods == Mods::NONE {
+                        st.ext_confirm_toggle = None;
+                        tx.focus(toggle_key_esc.clone(), true);
+                        return true;
+                    }
+                    false
+                })
                 .child(
                     row()
                         .gap(6.0)
                         .items_center()
-                        .child(icons::svg(&icons::ALERT, 14.0, t.warn))
+                        .child(icons::svg(&icons::ALERT, 14.0, t.warn).a11y_hidden())
                         .child(text(heading).font(k.ty.small_medium).color(t.warn).flow()),
                 )
                 .child(wrapped_text(reason, k.ty.small, t.text))
@@ -404,41 +471,8 @@ fn render_module_inspector(
                         .w_full()
                         .gap(8.0)
                         .items_center()
-                        .child(
-                            row()
-                                .key("ext-confirm-yes")
-                                .px(12.0)
-                                .py(6.0)
-                                .radius(t.r_control)
-                                .fill(t.warn)
-                                .cursor(Cursor::Pointer)
-                                .hit()
-                                .on_press(move |st: &mut DesktopState| {
-                                    st.ext_confirm_toggle = None;
-                                    st.dispatch(AppAction::SetExtensionEnabled {
-                                        file: pf.clone(),
-                                        enabled: pe,
-                                    });
-                                })
-                                .child(
-                                    text(if pe {
-                                        "Confirm & Enable"
-                                    } else {
-                                        "Confirm & Disable"
-                                    })
-                                    .font(k.ty.small_medium)
-                                    .color(t.ink_on(t.warn)),
-                                ),
-                        )
-                        .child(secondary_button(
-                            "ext-confirm-no",
-                            "Cancel",
-                            k,
-                            t,
-                            |st| {
-                                st.ext_confirm_toggle = None;
-                            },
-                        )),
+                        .child(confirm_no)
+                        .child(confirm_yes),
                 ),
         );
     }
@@ -623,7 +657,7 @@ fn render_guard_card(
             )),
     );
 
-    // approvalRule segmented toggle ("anyone" vs "others")
+    // approvalRule segmented radio group ("anyone" vs "others")
     let cur_rule = s
         .app
         .server_meta
@@ -632,11 +666,14 @@ fn render_guard_card(
         .unwrap_or("anyone");
     let is_others = cur_rule.eq_ignore_ascii_case("others");
 
-    let rule_pill = |key: &'static str, label: &'static str, value: &'static str, active: bool| -> El {
-        row()
+    let rule_pill = |key: &'static str, label: &'static str, value: &'static str, active: bool| -> headless::RadioItem {
+        let visual = row()
             .key(key)
+            .min_w(24.0)
+            .min_h(24.0)
             .px(10.0)
             .py(5.0)
+            .items_center()
             .radius(t.r_row)
             .fill(if active {
                 t.brand_soft
@@ -652,21 +689,50 @@ fn render_guard_card(
                 },
             )
             .hover_fill(if active { t.brand_soft } else { k.c.hover })
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(move |st: &mut DesktopState| {
-                st.app.server_meta.approval_rule = Some(value.to_string());
-                st.dispatch(AppAction::UpdateServerSetting {
-                    key: "approvalRule".to_string(),
-                    value: json!(value),
-                });
-            })
             .child(
                 text(label)
                     .font(k.ty.small_medium)
                     .color(if active { t.brand } else { t.muted }),
-            )
+            );
+        headless::RadioItem::new(value, label)
+            .checked(active)
+            .visual(kit_focus_ring(visual.cursor(Cursor::Pointer).hit(), k))
     };
+
+    let approval_group = headless::RadioGroup::new("ext-guard-approval-group")
+        .label("Approval rule")
+        .orientation(Orientation::Horizontal)
+        .axis(headless::RovingAxis::Horizontal)
+        .container(
+            row()
+                .key("ext-guard-approval-group")
+                .padding(2.0)
+                .gap(2.0)
+                .items_center()
+                .radius(t.r_control)
+                .fill(t.well)
+                .border(1.0, t.hair),
+        )
+        .item(rule_pill(
+            "ext-guard-approval-anyone",
+            "Anyone",
+            "anyone",
+            !is_others,
+        ))
+        .item(rule_pill(
+            "ext-guard-approval-others",
+            "Requires someone else",
+            "others",
+            is_others,
+        ))
+        .on_select(|st: &mut DesktopState, _idx, value| {
+            st.app.server_meta.approval_rule = Some(value.to_string());
+            st.dispatch(AppAction::UpdateServerSetting {
+                key: "approvalRule".to_string(),
+                value: json!(value),
+            });
+        })
+        .build();
 
     card = card.child(
         col()
@@ -686,31 +752,7 @@ fn render_guard_card(
                 k.ty.small,
                 t.muted,
             ))
-            .child(
-                row()
-                    .items_center()
-                    .child(
-                        row()
-                            .padding(2.0)
-                            .gap(2.0)
-                            .items_center()
-                            .radius(t.r_control)
-                            .fill(t.well)
-                            .border(1.0, t.hair)
-                            .child(rule_pill(
-                                "ext-guard-approval-anyone",
-                                "Anyone",
-                                "anyone",
-                                !is_others,
-                            ))
-                            .child(rule_pill(
-                                "ext-guard-approval-others",
-                                "Requires someone else",
-                                "others",
-                                is_others,
-                            )),
-                    ),
-            ),
+            .child(row().items_center().child(approval_group)),
     );
 
     card
@@ -719,51 +761,66 @@ fn render_guard_card(
 fn render_pip_card(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
     let cur = s.app.server_meta.pip_compact_at;
 
-    let mut seg = row()
-        .padding(2.0)
-        .gap(2.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.well)
-        .border(1.0, t.hair);
+    let mut group = headless::RadioGroup::new("ext-pip-compact-group")
+        .label("Compact PiP's context")
+        .orientation(Orientation::Horizontal)
+        .axis(headless::RovingAxis::Horizontal)
+        .container(
+            row()
+                .key("ext-pip-compact-group")
+                .padding(2.0)
+                .gap(2.0)
+                .items_center()
+                .radius(t.r_control)
+                .fill(t.well)
+                .border(1.0, t.hair),
+        );
     for &(tokens, label) in PIP_COMPACT_OPTIONS {
         let active = cur == tokens;
-        seg = seg.child(
-            row()
-                .key(format!("ext-pip-compact-{tokens}"))
-                .px(10.0)
-                .py(5.0)
-                .radius(t.r_row)
-                .fill(if active {
-                    t.brand_soft
+        let visual = row()
+            .key(format!("ext-pip-compact-{tokens}"))
+            .min_w(24.0)
+            .min_h(24.0)
+            .px(10.0)
+            .py(5.0)
+            .items_center()
+            .radius(t.r_row)
+            .fill(if active {
+                t.brand_soft
+            } else {
+                Color::TRANSPARENT
+            })
+            .border(
+                1.0,
+                if active {
+                    t.brand.alpha(0.5)
                 } else {
                     Color::TRANSPARENT
-                })
-                .border(
-                    1.0,
-                    if active {
-                        t.brand.alpha(0.5)
-                    } else {
-                        Color::TRANSPARENT
-                    },
-                )
-                .hover_fill(if active { t.brand_soft } else { k.c.hover })
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState| {
-                    st.app.server_meta.pip_compact_at = tokens;
-                    st.dispatch(AppAction::UpdateServerSetting {
-                        key: "pipCompactAt".to_string(),
-                        value: json!(tokens),
-                    });
-                })
-                .child(
-                    text(label)
-                        .font(k.ty.small_medium)
-                        .color(if active { t.brand } else { t.muted }),
-                ),
+                },
+            )
+            .hover_fill(if active { t.brand_soft } else { k.c.hover })
+            .child(
+                text(label)
+                    .font(k.ty.small_medium)
+                    .color(if active { t.brand } else { t.muted }),
+            );
+        group = group.item(
+            headless::RadioItem::new(tokens.to_string(), label)
+                .checked(active)
+                .visual(kit_focus_ring(visual.cursor(Cursor::Pointer).hit(), k)),
         );
     }
+    let seg = group
+        .on_select(|st: &mut DesktopState, idx, _id| {
+            if let Some(&(tokens, _)) = PIP_COMPACT_OPTIONS.get(idx) {
+                st.app.server_meta.pip_compact_at = tokens;
+                st.dispatch(AppAction::UpdateServerSetting {
+                    key: "pipCompactAt".to_string(),
+                    value: json!(tokens),
+                });
+            }
+        })
+        .build();
 
     col()
         .key("ext-pip-card")
@@ -1067,6 +1124,865 @@ mod tests {
     #[test]
     fn swfix1_sm09_guard_card_state_change_has_no_unkeyed_shift() {
         check_sm09_guard_card_transitions();
+    }
+
+    // -----------------------------------------------------------------------
+    // SWFIX-4 (SN-03): Extensions inspector keyboard access & visible focus rings
+    // -----------------------------------------------------------------------
+
+    const SWFIX4_VIEW: (f32, f32) = (1280.0, 800.0);
+
+    fn swfix4_module_row(
+        file: &str,
+        title: &str,
+        source: &str,
+        enabled: bool,
+    ) -> ExtensionModuleRow {
+        ExtensionModuleRow {
+            file: file.to_string(),
+            title: title.to_string(),
+            source: source.to_string(),
+            path: None,
+            summary: format!("{title} extension summary"),
+            enabled,
+            required: false,
+            pip: None,
+            extensions: Vec::new(),
+            web: None,
+            error: None,
+        }
+    }
+
+    fn swfix4_loaded_state(
+        selected_file: &str,
+        schedules_enabled: bool,
+        guard_enabled: bool,
+        guard_with_model: bool,
+    ) -> (
+        DesktopState,
+        tokio::sync::mpsc::UnboundedReceiver<crate::worker::BackendCommand>,
+    ) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = pp_state::ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.user.id = "u-me".into();
+        st.app.user.role = "owner".into();
+        st.app.active_modal = Some(pp_state::ActiveModal::Extensions);
+        st.ext_tab = 0;
+        st.app.selected_extension_file = Some(selected_file.to_string());
+        st.app.server_meta.approval_rule = Some("anyone".to_string());
+        st.app.server_meta.pip_compact_at = 0;
+
+        let guard_status = if guard_with_model {
+            GuardStatus {
+                enabled: guard_enabled,
+                available: guard_enabled,
+                ready: guard_enabled,
+                mode: Some("observe".into()),
+                detail: Some("Lancet Guard checks risky tool calls.".into()),
+                model: Some(json!({
+                    "state": if guard_enabled { "ready" } else { "missing" },
+                    "detail": "Model status detail for SWFIX-4."
+                })),
+                ..GuardStatus::default()
+            }
+        } else {
+            GuardStatus {
+                enabled: false,
+                available: false,
+                ready: false,
+                mode: None,
+                detail: Some("Lancet Guard is off (PI_POCKET_GUARD=off).".into()),
+                model: None,
+                ..GuardStatus::default()
+            }
+        };
+
+        st.app.extensions = Some(ExtensionsResponse {
+            modules: vec![
+                swfix4_module_row("schedules.ts", "Scheduled messages", "built-in", schedules_enabled),
+                swfix4_module_row(
+                    "anthropic-subscription.ts",
+                    "Anthropic Subscription",
+                    "built-in",
+                    false,
+                ),
+                swfix4_module_row("guard.ts", "Lancet Guard", "built-in", guard_enabled),
+                swfix4_module_row("pip.ts", "Picture-in-Picture", "built-in", true),
+            ],
+            guard: guard_status,
+            drop_ins: None,
+        });
+        (st, rx)
+    }
+
+    fn swfix4_settle(rt: &mut Runtime<DesktopState>, clock: &mut f64) {
+        for _ in 0..4 {
+            *clock += 0.25;
+            rt.frame(*clock);
+        }
+    }
+
+    fn swfix4_press(
+        rt: &mut Runtime<DesktopState>,
+        key: rune::Key,
+        mods: rune::Mods,
+        clock: &mut f64,
+    ) {
+        rt.key(rune::KeyEvent { key, mods });
+        *clock += 0.25;
+        rt.frame(*clock);
+    }
+
+    fn swfix4_color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn swfix4_find_live(rt: &Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("SWFIX-4: expected live element `{key}`"))
+    }
+
+    /// Walks the semantic paint list with active clip + transform + opacity stacks and proves that
+    /// `target_key` paints the kit focus ring with ALL 4 sides visible inside every active clip.
+    fn swfix4_assert_visible_unclipped_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        target_key: &str,
+        clock: f64,
+        ring_color: Color,
+    ) {
+        let elements = rt.elements();
+        let target_idx = elements
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(target_key))
+            .unwrap_or_else(|| panic!("SWFIX-4: missing live element `{target_key}` for ring check"));
+
+        let snap = rt.frame_snapshot(clock);
+        let vp = snap.snapshot.viewport;
+
+        enum StackEntry {
+            Transform([f32; 6]),
+            Clip([f32; 4]),
+            Opacity(f32),
+        }
+
+        let mul_affine = |a: [f32; 6], b: [f32; 6]| -> [f32; 6] {
+            [
+                a[0] * b[0] + a[1] * b[2],
+                a[0] * b[1] + a[1] * b[3],
+                a[2] * b[0] + a[3] * b[2],
+                a[2] * b[1] + a[3] * b[3],
+                a[0] * b[4] + a[1] * b[5] + a[4],
+                a[2] * b[4] + a[3] * b[5] + a[5],
+            ]
+        };
+        let xform_rect = |m: [f32; 6], r: [f32; 4]| -> [f32; 4] {
+            let x0 = m[0] * r[0] + m[1] * r[1] + m[4];
+            let y0 = m[2] * r[0] + m[3] * r[1] + m[5];
+            let x1 = m[0] * (r[0] + r[2]) + m[1] * (r[1] + r[3]) + m[4];
+            let y1 = m[2] * (r[0] + r[2]) + m[3] * (r[1] + r[3]) + m[5];
+            [x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()]
+        };
+        let intersect = |a: [f32; 4], b: [f32; 4]| -> [f32; 4] {
+            let x0 = a[0].max(b[0]);
+            let y0 = a[1].max(b[1]);
+            let x1 = (a[0] + a[2]).min(b[0] + b[2]);
+            let y1 = (a[1] + a[3]).min(b[1] + b[3]);
+            [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]
+        };
+
+        let mut stack: Vec<StackEntry> = Vec::new();
+        let mut xf = [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let mut clip = [0.0f32, 0.0, vp[0], vp[1]];
+        let mut opacity = 1.0f32;
+
+        let mut matched_outline: Option<([f32; 4], [f32; 4], f32)> = None;
+
+        for cmd in &snap.snapshot.commands {
+            match cmd {
+                rune::PaintCommand::PushTransform(m) => {
+                    stack.push(StackEntry::Transform(xf));
+                    xf = mul_affine(xf, *m);
+                }
+                rune::PaintCommand::PushClip(rb) => {
+                    stack.push(StackEntry::Clip(clip));
+                    clip = intersect(clip, xform_rect(xf, rb.rect));
+                }
+                rune::PaintCommand::PushOpacityGroup(a) => {
+                    stack.push(StackEntry::Opacity(opacity));
+                    opacity *= *a;
+                }
+                rune::PaintCommand::Pop => {
+                    if let Some(prev) = stack.pop() {
+                        match prev {
+                            StackEntry::Transform(m) => xf = m,
+                            StackEntry::Clip(c) => clip = c,
+                            StackEntry::Opacity(a) => opacity = a,
+                        }
+                    }
+                }
+                rune::PaintCommand::Outline {
+                    element_index,
+                    shape,
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if *element_index == Some(target_idx)
+                    && (*width - 2.0).abs() < 0.05
+                    && swfix4_color_close(*color, ring_color) =>
+                {
+                    let expand = (*offset + *width).max(0.0);
+                    let local_ring = [
+                        shape.rect[0] - expand,
+                        shape.rect[1] - expand,
+                        shape.rect[2] + 2.0 * expand,
+                        shape.rect[3] + 2.0 * expand,
+                    ];
+                    let world_ring = xform_rect(xf, local_ring);
+                    matched_outline = Some((world_ring, clip, opacity));
+                }
+                _ => {}
+            }
+        }
+
+        let (ring_rect, active_clip, eff_opacity) = matched_outline.unwrap_or_else(|| {
+            panic!(
+                "SWFIX-4: focused `{target_key}` (index {target_idx}) must emit a kit PaintCommand::Outline"
+            )
+        });
+        assert!(
+            eff_opacity > 0.5,
+            "SWFIX-4: focus ring on `{target_key}` must be opaque, got opacity={eff_opacity}"
+        );
+        let tol = 0.5;
+        let rx0 = ring_rect[0];
+        let ry0 = ring_rect[1];
+        let rx1 = ring_rect[0] + ring_rect[2];
+        let ry1 = ring_rect[1] + ring_rect[3];
+        let cx0 = active_clip[0];
+        let cy0 = active_clip[1];
+        let cx1 = active_clip[0] + active_clip[2];
+        let cy1 = active_clip[1] + active_clip[3];
+        assert!(
+            rx0 >= cx0 - tol && ry0 >= cy0 - tol && rx1 <= cx1 + tol && ry1 <= cy1 + tol,
+            "SWFIX-4: focus ring on `{target_key}` is clipped by an ancestor! ring={ring_rect:?} (x:{rx0:.1}..{rx1:.1}, y:{ry0:.1}..{ry1:.1}), clip={active_clip:?} (x:{cx0:.1}..{cx1:.1}, y:{cy0:.1}..{cy1:.1})"
+        );
+    }
+
+    fn swfix4_tab_to(
+        rt: &mut Runtime<DesktopState>,
+        target_key: &str,
+        clock: &mut f64,
+        ring_color: Color,
+    ) {
+        let mut reached = false;
+        let mut trace: Vec<String> = Vec::new();
+        for _ in 0..80 {
+            swfix4_press(rt, rune::Key::Tab, rune::Mods::NONE, clock);
+            if let Some(k) = rt.presented_focus_key() {
+                trace.push(k.to_string());
+                if k == target_key {
+                    reached = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            reached,
+            "SWFIX-4: Tab must reach `{target_key}`; visited = {trace:?}"
+        );
+        *clock += 0.25;
+        swfix4_assert_visible_unclipped_focus_ring(rt, target_key, *clock, ring_color);
+    }
+
+    fn swfix4_assert_control(
+        rt: &Runtime<DesktopState>,
+        key: &str,
+        expected_role: &str,
+        expected_name_prefix: &str,
+    ) {
+        let info = swfix4_find_live(rt, key);
+        assert_eq!(
+            info.role, expected_role,
+            "SWFIX-4: `{key}` must have role `{expected_role}`, got {:?}",
+            info.role
+        );
+        assert!(
+            info.focusable,
+            "SWFIX-4: `{key}` must be focusable"
+        );
+        assert!(
+            info.target[2] >= 24.0 && info.target[3] >= 24.0,
+            "SWFIX-4: `{key}` hit target must be >= 24x24 pt, got {}x{}",
+            info.target[2],
+            info.target[3]
+        );
+        let name = info.accessible_name.or(info.label).unwrap_or_default();
+        assert!(
+            name.starts_with(expected_name_prefix),
+            "SWFIX-4: `{key}` accessible name {name:?} must start with {expected_name_prefix:?}"
+        );
+        let bad: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key.as_deref() == Some(key)
+                    && matches!(
+                        i.rule,
+                        rune::A11yAuditRule::UnnamedControl
+                            | rune::A11yAuditRule::LabelInNameMismatch
+                            | rune::A11yAuditRule::SmallTarget
+                            | rune::A11yAuditRule::FocusRoleMismatch
+                    )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "SWFIX-4: `{key}` must have zero a11y audit issues, got: {bad:#?}"
+        );
+    }
+
+    fn swfix4_find_a11y<'a>(
+        v: &'a rune::rune_json::Value,
+        key: &str,
+    ) -> Option<&'a rune::rune_json::Value> {
+        if v["key"] == key {
+            return Some(v);
+        }
+        v["children"]
+            .as_array()?
+            .iter()
+            .find_map(|c| swfix4_find_a11y(c, key))
+    }
+
+    fn swfix4_has_state(node: &rune::rune_json::Value, state: &str) -> bool {
+        node["states"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|s| s == state))
+    }
+
+    fn swfix4_collect_tab_order(
+        rt: &mut Runtime<DesktopState>,
+        clock: &mut f64,
+    ) -> Vec<(String, String)> {
+        let mut seen: Vec<(String, String)> = Vec::new();
+        for _ in 0..48 {
+            swfix4_press(rt, rune::Key::Tab, rune::Mods::NONE, clock);
+            let Some(key) = rt.presented_focus_key().map(str::to_string) else {
+                continue;
+            };
+            let name = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && !e.inert && e.key.as_deref() == Some(key.as_str()))
+                .and_then(|e| e.accessible_name.or(e.label))
+                .unwrap_or_default();
+            if seen.first().is_some_and(|(k, _)| k == &key) {
+                break;
+            }
+            if !seen.iter().any(|(k, _)| k == &key) {
+                seen.push((key, name));
+            }
+        }
+        seen
+    }
+
+    fn swfix4_count_ext_raw_and_small(rt: &Runtime<DesktopState>) -> (Vec<String>, Vec<String>) {
+        let interactive = ["button", "link", "checkbox", "switch", "combobox"];
+        let raw: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| {
+                !e.exiting
+                    && !e.disabled
+                    && !e.inert
+                    && interactive.contains(&e.role)
+                    && !e.focusable
+            })
+            .filter_map(|e| e.key)
+            .filter(|k| k.starts_with("ext-"))
+            .collect();
+        let small: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.rule == rune::A11yAuditRule::SmallTarget
+                    && i.key.as_deref().is_some_and(|k| k.starts_with("ext-"))
+            })
+            .filter_map(|i| i.key)
+            .collect();
+        (raw, small)
+    }
+
+    #[inline(never)]
+    fn check_sn03_enable_disable(initial_enabled: bool, activate: rune::Key) {
+        let (st, mut rx) = swfix4_loaded_state("schedules.ts", initial_enabled, true, true);
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = Runtime::new(st, crate::ui::render_root, SWFIX4_VIEW, Env::new(true, 1.0));
+        let mut clock = 0.0;
+        swfix4_settle(&mut rt, &mut clock);
+        while rx.try_recv().is_ok() {}
+
+        let expected_label = if initial_enabled { "Disable" } else { "Enable" };
+        swfix4_assert_control(&rt, "ext-toggle-schedules.ts", "button", expected_label);
+
+        let (raw, small) = swfix4_count_ext_raw_and_small(&rt);
+        assert!(
+            raw.is_empty() && small.is_empty(),
+            "SWFIX-4: schedules inspector must have 0 Raw/Small ext-* controls; raw={raw:?}, small={small:?}"
+        );
+
+        swfix4_tab_to(&mut rt, "ext-toggle-schedules.ts", &mut clock, ring_color);
+        swfix4_press(&mut rt, activate.clone(), rune::Mods::NONE, &mut clock);
+
+        let mut sent = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(
+                cmd,
+                crate::worker::BackendCommand::App(AppAction::SetExtensionEnabled {
+                    ref file,
+                    enabled,
+                }) if file == "schedules.ts" && enabled == !initial_enabled
+            ) {
+                sent = true;
+            }
+        }
+        assert!(
+            sent,
+            "SWFIX-4: activating `ext-toggle-schedules.ts` via {activate:?} must dispatch SetExtensionEnabled(enabled={})",
+            !initial_enabled
+        );
+    }
+
+    #[test]
+    fn swfix4_sn03_enable_disable_is_keyboard_button() {
+        check_sn03_enable_disable(true, rune::Key::Enter);
+        check_sn03_enable_disable(false, rune::Key::Text(" ".into()));
+    }
+
+    #[inline(never)]
+    fn check_sn03_confirm_flow(
+        file: &str,
+        initial_enabled: bool,
+        expected_toggle_label: &str,
+        expected_confirm_label: &str,
+    ) {
+        let (st, mut rx) = swfix4_loaded_state(file, true, true, true);
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = Runtime::new(st, crate::ui::render_root, SWFIX4_VIEW, Env::new(true, 1.0));
+        rt.enable_key_warnings();
+        let mut clock = 0.0;
+        swfix4_settle(&mut rt, &mut clock);
+        while rx.try_recv().is_ok() {}
+
+        let toggle_key = format!("ext-toggle-{file}");
+        swfix4_assert_control(&rt, &toggle_key, "button", expected_toggle_label);
+        swfix4_tab_to(&mut rt, &toggle_key, &mut clock, ring_color);
+
+        // Return on Enable/Disable opens the confirm card without sending SetExtensionEnabled.
+        swfix4_press(&mut rt, rune::Key::Enter, rune::Mods::NONE, &mut clock);
+        assert!(
+            rt.state.ext_confirm_toggle.is_some(),
+            "SWFIX-4: Return on `{toggle_key}` must open ext-confirm-card"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "SWFIX-4: opening confirm card must not send SetExtensionEnabled yet"
+        );
+
+        swfix4_assert_control(&rt, "ext-confirm-no", "button", "Cancel");
+        swfix4_assert_control(&rt, "ext-confirm-yes", "button", expected_confirm_label);
+
+        // Focus moves to Cancel (`ext-confirm-no`), matching web (`cancel.current?.focus()`),
+        // with a visible unclipped focus ring.
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("ext-confirm-no"),
+            "SWFIX-4: opening confirm card must move focus to `ext-confirm-no` (Cancel)"
+        );
+        clock += 0.25;
+        swfix4_assert_visible_unclipped_focus_ring(&mut rt, "ext-confirm-no", clock, ring_color);
+
+        // Escape inside ext-confirm-card closes only the confirm card (modal stays open) and
+        // returns focus to the toggle button.
+        swfix4_press(&mut rt, rune::Key::Escape, rune::Mods::NONE, &mut clock);
+        assert!(
+            rt.state.ext_confirm_toggle.is_none(),
+            "SWFIX-4: Escape on confirm card must close ext-confirm-card"
+        );
+        assert_eq!(
+            rt.state.app.active_modal,
+            Some(pp_state::ActiveModal::Extensions),
+            "SWFIX-4: Escape on confirm card must keep Extensions modal open"
+        );
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some(toggle_key.as_str()),
+            "SWFIX-4: Escape on confirm card must return focus to `{toggle_key}`"
+        );
+
+        // Re-open confirm and press Return on Cancel -> dismisses confirm and returns focus.
+        swfix4_press(&mut rt, rune::Key::Enter, rune::Mods::NONE, &mut clock);
+        assert_eq!(rt.presented_focus_key(), Some("ext-confirm-no"));
+        swfix4_press(&mut rt, rune::Key::Enter, rune::Mods::NONE, &mut clock);
+        assert!(
+            rt.state.ext_confirm_toggle.is_none(),
+            "SWFIX-4: Return on Cancel must close ext-confirm-card"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "SWFIX-4: Cancel must not dispatch SetExtensionEnabled"
+        );
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some(toggle_key.as_str()),
+            "SWFIX-4: Cancel must return focus to `{toggle_key}`"
+        );
+
+        // Re-open confirm with Return on toggle, Tab once to `ext-confirm-yes`, press Return.
+        swfix4_press(&mut rt, rune::Key::Enter, rune::Mods::NONE, &mut clock);
+        assert_eq!(rt.presented_focus_key(), Some("ext-confirm-no"));
+        swfix4_press(&mut rt, rune::Key::Tab, rune::Mods::NONE, &mut clock);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("ext-confirm-yes"),
+            "SWFIX-4: Tab from Cancel must land directly on `ext-confirm-yes`"
+        );
+        clock += 0.25;
+        swfix4_assert_visible_unclipped_focus_ring(&mut rt, "ext-confirm-yes", clock, ring_color);
+
+        swfix4_press(&mut rt, rune::Key::Enter, rune::Mods::NONE, &mut clock);
+        assert!(
+            rt.state.ext_confirm_toggle.is_none(),
+            "SWFIX-4: Return on Confirm must close ext-confirm-card"
+        );
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some(toggle_key.as_str()),
+            "SWFIX-4: Confirm must return focus to `{toggle_key}`"
+        );
+        let mut sent = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(
+                cmd,
+                crate::worker::BackendCommand::App(AppAction::SetExtensionEnabled {
+                    file: ref f,
+                    enabled,
+                }) if f == file && enabled == !initial_enabled
+            ) {
+                sent = true;
+            }
+        }
+        assert!(
+            sent,
+            "SWFIX-4: Return on `ext-confirm-yes` must dispatch SetExtensionEnabled(file={file}, enabled={})",
+            !initial_enabled
+        );
+        let key_warnings = rt.key_warnings().map(<[String]>::to_vec).unwrap_or_default();
+        assert!(
+            key_warnings.is_empty(),
+            "SWFIX-4: opening/closing ext-confirm-card must emit 0 key warnings, got {key_warnings:?}"
+        );
+    }
+
+    #[test]
+    fn swfix4_sn03_confirm_by_keyboard() {
+        check_sn03_confirm_flow(
+            "anthropic-subscription.ts",
+            false,
+            "Enable",
+            "Confirm & Enable",
+        );
+        check_sn03_confirm_flow(
+            "guard.ts",
+            true,
+            "Disable",
+            "Confirm & Disable",
+        );
+    }
+
+    #[inline(never)]
+    fn check_sn03_guard_approval_rule(with_model: bool) {
+        let (st, mut rx) = swfix4_loaded_state("guard.ts", true, with_model, with_model);
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = Runtime::new(st, crate::ui::render_root, SWFIX4_VIEW, Env::new(true, 1.0));
+        let mut clock = 0.0;
+        swfix4_settle(&mut rt, &mut clock);
+        while rx.try_recv().is_ok() {}
+
+        assert_no_horizontal_overflow(
+            &rt,
+            "extensions-modal-card",
+            if with_model {
+                "swfix4 guard with-model 1280x800"
+            } else {
+                "swfix4 guard no-model 1280x800"
+            },
+        );
+
+        let (raw, small) = swfix4_count_ext_raw_and_small(&rt);
+        assert!(
+            raw.is_empty() && small.is_empty(),
+            "SWFIX-4: guard inspector (with_model={with_model}) must have 0 Raw/Small ext-* controls; raw={raw:?}, small={small:?}"
+        );
+        let all_audit = rt.a11y_audit();
+        assert_eq!(
+            all_audit.len(),
+            1,
+            "SWFIX-4: loaded guard inspector (with_model={with_model}) should only retain kit `input` SmallTarget (1 issue), got: {all_audit:#?}"
+        );
+
+        let group = swfix4_find_live(&rt, "ext-guard-approval-group");
+        assert_eq!(
+            group.role, "radiogroup",
+            "SWFIX-4: approval rule container must have role radiogroup"
+        );
+        swfix4_assert_control(&rt, "ext-guard-approval-anyone", "radio", "Anyone");
+        swfix4_assert_control(
+            &rt,
+            "ext-guard-approval-others",
+            "radio",
+            "Requires someone else",
+        );
+        let tree_before = rt.accessibility_json();
+        let r_anyone = swfix4_find_a11y(&tree_before, "ext-guard-approval-anyone")
+            .expect("a11y node ext-guard-approval-anyone");
+        let r_others = swfix4_find_a11y(&tree_before, "ext-guard-approval-others")
+            .expect("a11y node ext-guard-approval-others");
+        assert!(swfix4_has_state(r_anyone, "checked"));
+        assert!(!swfix4_has_state(r_others, "checked"));
+
+        // Tab reaches the checked radio item (`ext-guard-approval-anyone`) with visible focus ring.
+        swfix4_tab_to(&mut rt, "ext-guard-approval-anyone", &mut clock, ring_color);
+
+        // Right arrow moves focus to `ext-guard-approval-others`, updates state, and sends setting.
+        swfix4_press(&mut rt, rune::Key::Right, rune::Mods::NONE, &mut clock);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("ext-guard-approval-others"),
+            "SWFIX-4: Right arrow must move focus to `ext-guard-approval-others`"
+        );
+        let tree_after = rt.accessibility_json();
+        let r_anyone_after = swfix4_find_a11y(&tree_after, "ext-guard-approval-anyone")
+            .expect("a11y node ext-guard-approval-anyone after Right");
+        let r_others_after = swfix4_find_a11y(&tree_after, "ext-guard-approval-others")
+            .expect("a11y node ext-guard-approval-others after Right");
+        assert!(!swfix4_has_state(r_anyone_after, "checked"));
+        assert!(swfix4_has_state(r_others_after, "checked"));
+        clock += 0.25;
+        swfix4_assert_visible_unclipped_focus_ring(
+            &mut rt,
+            "ext-guard-approval-others",
+            clock,
+            ring_color,
+        );
+        assert_eq!(
+            rt.state.app.server_meta.approval_rule.as_deref(),
+            Some("others")
+        );
+        let mut saw_others = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(
+                cmd,
+                crate::worker::BackendCommand::App(AppAction::UpdateServerSetting {
+                    ref key,
+                    ref value,
+                }) if key == "approvalRule" && value == &json!("others")
+            ) {
+                saw_others = true;
+            }
+        }
+        assert!(
+            saw_others,
+            "SWFIX-4: Right arrow on approval rule must dispatch UpdateServerSetting(approvalRule=\"others\")"
+        );
+
+        // Left arrow moves back to `ext-guard-approval-anyone` and sends `"anyone"`.
+        swfix4_press(&mut rt, rune::Key::Left, rune::Mods::NONE, &mut clock);
+        assert_eq!(rt.presented_focus_key(), Some("ext-guard-approval-anyone"));
+        assert_eq!(
+            rt.state.app.server_meta.approval_rule.as_deref(),
+            Some("anyone")
+        );
+        let mut saw_anyone = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(
+                cmd,
+                crate::worker::BackendCommand::App(AppAction::UpdateServerSetting {
+                    ref key,
+                    ref value,
+                }) if key == "approvalRule" && value == &json!("anyone")
+            ) {
+                saw_anyone = true;
+            }
+        }
+        assert!(
+            saw_anyone,
+            "SWFIX-4: Left arrow on approval rule must dispatch UpdateServerSetting(approvalRule=\"anyone\")"
+        );
+
+        // Return on focused radio item sends the setting too.
+        swfix4_press(&mut rt, rune::Key::Enter, rune::Mods::NONE, &mut clock);
+        let mut saw_return = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(
+                cmd,
+                crate::worker::BackendCommand::App(AppAction::UpdateServerSetting {
+                    ref key,
+                    ref value,
+                }) if key == "approvalRule" && value == &json!("anyone")
+            ) {
+                saw_return = true;
+            }
+        }
+        assert!(
+            saw_return,
+            "SWFIX-4: Return on focused approval radio must dispatch UpdateServerSetting"
+        );
+
+        // Tab leaves the radio group (single Tab stop for the checked item).
+        swfix4_press(&mut rt, rune::Key::Tab, rune::Mods::NONE, &mut clock);
+        assert_ne!(
+            rt.presented_focus_key(),
+            Some("ext-guard-approval-others"),
+            "SWFIX-4: unchecked radio must not be a separate Tab stop"
+        );
+        if with_model {
+            let stops = swfix4_collect_tab_order(&mut rt, &mut clock);
+            eprintln!("SWFIX-4 TAB ORDER [guard with-model] ({}): {stops:?}", stops.len());
+        }
+    }
+
+    #[test]
+    fn swfix4_sn03_guard_approval_rule_by_keyboard() {
+        check_sn03_guard_approval_rule(false);
+        check_sn03_guard_approval_rule(true);
+    }
+
+    #[inline(never)]
+    fn check_sn03_pip_compact() {
+        let (st, mut rx) = swfix4_loaded_state("pip.ts", true, true, true);
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = Runtime::new(st, crate::ui::render_root, SWFIX4_VIEW, Env::new(true, 1.0));
+        let mut clock = 0.0;
+        swfix4_settle(&mut rt, &mut clock);
+        while rx.try_recv().is_ok() {}
+
+        assert_no_horizontal_overflow(&rt, "extensions-modal-card", "swfix4 pip 1280x800");
+
+        let (raw, small) = swfix4_count_ext_raw_and_small(&rt);
+        assert!(
+            raw.is_empty() && small.is_empty(),
+            "SWFIX-4: PiP inspector must have 0 Raw/Small ext-* controls; raw={raw:?}, small={small:?}"
+        );
+        let all_audit = rt.a11y_audit();
+        assert_eq!(
+            all_audit.len(),
+            1,
+            "SWFIX-4: loaded PiP inspector should only retain kit `input` SmallTarget (1 issue), got: {all_audit:#?}"
+        );
+
+        let group = swfix4_find_live(&rt, "ext-pip-compact-group");
+        assert_eq!(
+            group.role, "radiogroup",
+            "SWFIX-4: PiP compact container must have role radiogroup"
+        );
+        for &(tokens, label) in PIP_COMPACT_OPTIONS {
+            swfix4_assert_control(&rt, &format!("ext-pip-compact-{tokens}"), "radio", label);
+        }
+        let tree_before = rt.accessibility_json();
+        let r0 = swfix4_find_a11y(&tree_before, "ext-pip-compact-0")
+            .expect("a11y node ext-pip-compact-0");
+        assert!(swfix4_has_state(r0, "checked"));
+
+        // Tab reaches the checked option (`ext-pip-compact-0`) with visible unclipped focus ring.
+        swfix4_tab_to(&mut rt, "ext-pip-compact-0", &mut clock, ring_color);
+
+        // Right arrow steps through 40k, 60k, 100k.
+        for (expected_tokens, expected_key) in [
+            (40_000u64, "ext-pip-compact-40000"),
+            (60_000u64, "ext-pip-compact-60000"),
+            (100_000u64, "ext-pip-compact-100000"),
+        ] {
+            swfix4_press(&mut rt, rune::Key::Right, rune::Mods::NONE, &mut clock);
+            assert_eq!(
+                rt.presented_focus_key(),
+                Some(expected_key),
+                "SWFIX-4: Right arrow must move focus to `{expected_key}`"
+            );
+            clock += 0.25;
+            swfix4_assert_visible_unclipped_focus_ring(&mut rt, expected_key, clock, ring_color);
+            assert_eq!(rt.state.app.server_meta.pip_compact_at, expected_tokens);
+            let mut saw = false;
+            while let Ok(cmd) = rx.try_recv() {
+                if matches!(
+                    cmd,
+                    crate::worker::BackendCommand::App(AppAction::UpdateServerSetting {
+                        ref key,
+                        ref value,
+                    }) if key == "pipCompactAt" && value == &json!(expected_tokens)
+                ) {
+                    saw = true;
+                }
+            }
+            assert!(
+                saw,
+                "SWFIX-4: Right arrow must dispatch UpdateServerSetting(pipCompactAt={expected_tokens})"
+            );
+        }
+
+        // Left arrow steps back to 60k; Home jumps to 0.
+        swfix4_press(&mut rt, rune::Key::Left, rune::Mods::NONE, &mut clock);
+        assert_eq!(rt.presented_focus_key(), Some("ext-pip-compact-60000"));
+        assert_eq!(rt.state.app.server_meta.pip_compact_at, 60_000);
+        while rx.try_recv().is_ok() {}
+
+        swfix4_press(&mut rt, rune::Key::Home, rune::Mods::NONE, &mut clock);
+        assert_eq!(rt.presented_focus_key(), Some("ext-pip-compact-0"));
+        assert_eq!(rt.state.app.server_meta.pip_compact_at, 0);
+        let mut saw_home = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(
+                cmd,
+                crate::worker::BackendCommand::App(AppAction::UpdateServerSetting {
+                    ref key,
+                    ref value,
+                }) if key == "pipCompactAt" && value == &json!(0u64)
+            ) {
+                saw_home = true;
+            }
+        }
+        assert!(
+            saw_home,
+            "SWFIX-4: Home key must dispatch UpdateServerSetting(pipCompactAt=0)"
+        );
+
+        // Tab leaves the radio group (checked option is the single Tab stop).
+        swfix4_press(&mut rt, rune::Key::Tab, rune::Mods::NONE, &mut clock);
+        assert_ne!(
+            rt.presented_focus_key(),
+            Some("ext-pip-compact-40000"),
+            "SWFIX-4: unchecked PiP compact radio must not be a separate Tab stop"
+        );
+        let stops = swfix4_collect_tab_order(&mut rt, &mut clock);
+        eprintln!("SWFIX-4 TAB ORDER [pip] ({}): {stops:?}", stops.len());
+    }
+
+    #[test]
+    fn swfix4_sn03_pip_compact_by_keyboard() {
+        check_sn03_pip_compact();
     }
 }
 
