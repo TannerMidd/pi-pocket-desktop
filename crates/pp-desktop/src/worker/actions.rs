@@ -4,7 +4,12 @@ use std::sync::{Arc, Mutex};
 use pp_protocol::{ConversationId, PocketClient, ServerEvent};
 use pp_state::AppAction;
 
+use super::BackendEvent;
+
 /// Runs one [`AppAction`] against the server.
+///
+/// `emit` sends server events; `emit_ev` sends desktop events, such as
+/// [`BackendEvent::SwitchedToNewSession`].
 pub(super) async fn handle_action(
     client: PocketClient,
     conn_id: Option<String>,
@@ -12,12 +17,19 @@ pub(super) async fn handle_action(
     bg_attempt_ids: Arc<Mutex<HashMap<(ConversationId, u64), String>>>,
     action: AppAction,
     emit: &Arc<dyn Fn(ServerEvent) + Send + Sync>,
+    emit_ev: &Arc<dyn Fn(BackendEvent) + Send + Sync>,
 ) -> Result<(), pp_protocol::ProtocolError> {
     match action {
         // Lanes: a package appends new items only at the end of its own lane.
         // ── lane: sessions.list ───────────────────────────────────────────
         //    sessions.list: add new items at the end of this lane.
         // ── end of sessions.list lane header ──
+        // One switch owner (TR-01, TR-13): only `SwitchSession` posts `/api/switch`. A command
+        // that makes a session (`CreateSession`, `Fork`, `ContinuePiSession`, `ForkSession`,
+        // `ResendEntry`) emits `BackendEvent::SwitchedToNewSession`, and `select_session` sends
+        // the one `SwitchSession` with the next counter value. The worker loop still grows the
+        // counter for `ForkSession` and `ResendEntry` too (`spawn.rs`): that leaves gaps, which
+        // are harmless, because the server needs growing numbers, not consecutive ones.
         AppAction::SwitchSession(id) => {
             if let Some(cid) = conn_id {
                 client.switch_conversation(&cid, id, seq).await?;
@@ -31,9 +43,7 @@ pub(super) async fn handle_action(
             let new_id = client
                 .create_session(Some(&cwd), title.as_deref(), worktree)
                 .await?;
-            if let Some(cid) = conn_id {
-                client.switch_conversation(&cid, Some(new_id), seq + 1).await?;
-            }
+            emit_ev(BackendEvent::SwitchedToNewSession(new_id));
         }
         AppAction::BrowseFs { path, hidden } => {
             let fs = client.browse_fs(path.as_deref(), hidden).await?;
@@ -57,9 +67,7 @@ pub(super) async fn handle_action(
             worktree,
         } => {
             let forked = client.fork(id, entry_id, worktree).await?;
-            if let Some(cid) = conn_id {
-                client.switch_conversation(&cid, Some(forked), seq + 1).await?;
-            }
+            emit_ev(BackendEvent::SwitchedToNewSession(forked));
         }
         // ── lane: sessions.find ───────────────────────────────────────────
         //    sessions.find: add new items at the end of this lane.
@@ -469,9 +477,7 @@ pub(super) async fn handle_action(
         }
         AppAction::ContinuePiSession(path) => {
             let new_id = client.continue_pi_session(&path).await?;
-            if let Some(cid) = conn_id {
-                client.switch_conversation(&cid, Some(new_id), seq + 1).await?;
-            }
+            emit_ev(BackendEvent::SwitchedToNewSession(new_id));
         }
         // ── lane: boards.running ──────────────────────────────────────────
         //    boards.running: add new items at the end of this lane.

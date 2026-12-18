@@ -203,3 +203,392 @@ async fn passive_commands_never_emit_action_error_while_user_actions_do() {
 
     server_task.abort();
 }
+
+// ── T-01: one switch owner (TR-01, TR-09, TR-13) ─────────────────────────────
+
+/// What the mock server saw on `POST /api/switch`: every `(seq, c)` posted, and the ones it
+/// accepted. It drops `seq <= last` and still answers 200, as `src/server/app.ts` `switchTo`.
+#[derive(Default)]
+struct SwitchLog {
+    posted: Vec<(u64, Option<u64>)>,
+    accepted: Vec<(u64, Option<u64>)>,
+}
+
+/// Reads one HTTP/1.1 request (head and `Content-Length` body) from `sock`.
+async fn read_request(sock: &mut tokio::net::TcpStream) -> (String, String) {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&buf[..end]).to_string();
+            let len = head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().ok())?
+                })
+                .unwrap_or(0);
+            while buf.len() < end + 4 + len {
+                let n = sock.read(&mut chunk).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            let body_end = (end + 4 + len).min(buf.len());
+            let body = String::from_utf8_lossy(&buf[end + 4..body_end]).to_string();
+            return (head, body);
+        }
+        let n = sock.read(&mut chunk).await.unwrap_or(0);
+        if n == 0 {
+            return (String::from_utf8_lossy(&buf).to_string(), String::new());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+}
+
+/// A mock server that makes session `new_id` for every create, fork, resend, or continue, and
+/// keeps a [`SwitchLog`]. Other routes answer 404.
+async fn spawn_mock_switch_server(
+    new_id: u64,
+) -> (String, Arc<Mutex<SwitchLog>>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let log = Arc::new(Mutex::new(SwitchLog::default()));
+    let log_srv = log.clone();
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let log = log_srv.clone();
+            tokio::spawn(async move {
+                let (head, body) = read_request(&mut sock).await;
+                let first_line = head.lines().next().unwrap_or("").to_string();
+                let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                let (status, json) = if path == "/api/switch" {
+                    let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                    let seq = v.get("seq").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    let c = v.get("c").and_then(serde_json::Value::as_u64);
+                    let mut log = log.lock().unwrap();
+                    log.posted.push((seq, c));
+                    let last = log.accepted.last().map(|(s, _)| *s);
+                    if last.is_none_or(|l| seq > l) {
+                        log.accepted.push((seq, c));
+                    }
+                    ("200 OK", r#"{"ok":true}"#.to_string())
+                } else if path == "/api/sessions"
+                    || path == "/api/pi-sessions/continue"
+                    || path.ends_with("/fork")
+                    || path.ends_with("/resend")
+                {
+                    ("200 OK", format!(r#"{{"id":{new_id}}}"#))
+                } else {
+                    ("404 Not Found", r#"{"error":"Not found"}"#.to_string())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}"), log, handle)
+}
+
+/// Runs the commands that the UI queued as the worker loop does, and feeds the results back
+/// into the UI state: the events of each command, then the server's `switched` answer for
+/// each switch that it accepted. Only the commands that make or switch sessions go to the
+/// server; the other commands (panel loads, marks) are kept in `others`.
+struct SwitchRig {
+    client: PocketClient,
+    /// The worker loop counter: `spawn.rs` grows it for these three commands only.
+    switch_seq: u64,
+    log: Arc<Mutex<SwitchLog>>,
+    echoed: usize,
+    others: Vec<BackendCommand>,
+}
+
+impl SwitchRig {
+    fn grows_switch_seq(cmd: &BackendCommand) -> bool {
+        matches!(
+            cmd,
+            BackendCommand::App(AppAction::SwitchSession(_))
+                | BackendCommand::ForkSession { .. }
+                | BackendCommand::ResendEntry { .. }
+        )
+    }
+
+    fn goes_to_server(cmd: &BackendCommand) -> bool {
+        matches!(
+            cmd,
+            BackendCommand::App(
+                AppAction::SwitchSession(_)
+                    | AppAction::CreateSession { .. }
+                    | AppAction::Fork { .. }
+                    | AppAction::ContinuePiSession(_)
+            ) | BackendCommand::ForkSession { .. }
+                | BackendCommand::ResendEntry { .. }
+        )
+    }
+
+    async fn pump(
+        &mut self,
+        st: &mut crate::app_state::DesktopState,
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<BackendCommand>,
+    ) {
+        while let Ok(cmd) = rx.try_recv() {
+            if !Self::goes_to_server(&cmd) {
+                self.others.push(cmd);
+                continue;
+            }
+            if Self::grows_switch_seq(&cmd) {
+                self.switch_seq += 1;
+            }
+            let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+            let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+                let events = events.clone();
+                Arc::new(move |ev| events.lock().unwrap().push(ev))
+            };
+            let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+                let emit = emit.clone();
+                Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+            };
+            execute_command(
+                self.client.clone(),
+                st.app.connection_id.clone(),
+                "tab-1".into(),
+                self.switch_seq,
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(Mutex::new(HashMap::new())),
+                cmd,
+                &emit,
+                &emit_srv,
+            )
+            .await;
+            let echoes: Vec<(u64, Option<u64>)> = {
+                let log = self.log.lock().unwrap();
+                let new = log.accepted[self.echoed..].to_vec();
+                self.echoed = log.accepted.len();
+                new
+            };
+            for (seq, conversation_id) in echoes {
+                st.apply_backend_event(BackendEvent::Server(ServerEvent::Switched(
+                    pp_protocol::types::SwitchedEvent {
+                        seq,
+                        conversation_id,
+                    },
+                )));
+            }
+            let evs = std::mem::take(&mut *events.lock().unwrap());
+            for ev in evs {
+                assert!(
+                    !matches!(ev, BackendEvent::Server(ServerEvent::ActionError(_))),
+                    "unexpected error: {ev:?}"
+                );
+                st.apply_backend_event(ev);
+            }
+        }
+    }
+}
+
+async fn switch_rig(
+    new_id: u64,
+) -> (
+    crate::app_state::DesktopState,
+    tokio::sync::mpsc::UnboundedReceiver<BackendCommand>,
+    SwitchRig,
+    tokio::task::JoinHandle<()>,
+) {
+    let (base_url, log, server) = spawn_mock_switch_server(new_id).await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = crate::app_state::DesktopState::new_with_demo(Some(tx), None, false);
+    st.app.connection_id = Some("conn-1".into());
+    let rig = SwitchRig {
+        client,
+        switch_seq: 0,
+        log,
+        echoed: 0,
+        others: Vec::new(),
+    };
+    (st, rx, rig, server)
+}
+
+/// TR-01 (+ST-03): after New session, the next click on a session must reach the server.
+#[tokio::test]
+async fn t01_tr01_switch_after_create_session_is_not_dropped() {
+    const A: u64 = 10;
+    const B: u64 = 20;
+    const NEW: u64 = 30;
+    let (mut st, mut rx, mut rig, server) = switch_rig(NEW).await;
+
+    st.select_session(A);
+    rig.pump(&mut st, &mut rx).await;
+    st.dispatch(AppAction::CreateSession {
+        cwd: "/tmp".into(),
+        title: None,
+        worktree: false,
+    });
+    rig.pump(&mut st, &mut rx).await;
+    st.select_session(B);
+    rig.pump(&mut st, &mut rx).await;
+
+    let log = rig.log.lock().unwrap();
+    let seqs: Vec<u64> = log.posted.iter().map(|(s, _)| *s).collect();
+    assert!(
+        seqs.windows(2).all(|w| w[0] < w[1]),
+        "every switch must carry a larger seq than the one before: {:?}",
+        log.posted
+    );
+    assert_eq!(
+        log.posted.len(),
+        log.accepted.len(),
+        "the server dropped a switch: posted {:?}, accepted {:?}",
+        log.posted,
+        log.accepted
+    );
+    assert_eq!(log.accepted.last(), Some(&(seqs[seqs.len() - 1], Some(B))));
+    assert_eq!(
+        log.accepted.iter().map(|(_, c)| *c).collect::<Vec<_>>(),
+        vec![Some(A), Some(NEW), Some(B)]
+    );
+    assert_eq!(st.app.active_session, Some(B));
+    drop(log);
+    server.abort();
+}
+
+/// TR-01: the same for `Fork` and `ContinuePiSession`, which also make a session.
+#[tokio::test]
+async fn t01_tr01_switch_after_fork_or_continue_is_not_dropped() {
+    const A: u64 = 10;
+    const B: u64 = 20;
+    const NEW: u64 = 30;
+    for make in [
+        AppAction::Fork {
+            id: A,
+            entry_id: None,
+            worktree: false,
+        },
+        AppAction::ContinuePiSession("/tmp/pi.jsonl".into()),
+    ] {
+        let (mut st, mut rx, mut rig, server) = switch_rig(NEW).await;
+        st.select_session(A);
+        rig.pump(&mut st, &mut rx).await;
+        st.dispatch(make.clone());
+        rig.pump(&mut st, &mut rx).await;
+        assert_eq!(st.app.active_session, Some(NEW), "{make:?} opens the new session");
+        st.select_session(B);
+        rig.pump(&mut st, &mut rx).await;
+        let log = rig.log.lock().unwrap();
+        assert_eq!(
+            log.accepted.iter().map(|(_, c)| *c).collect::<Vec<_>>(),
+            vec![Some(A), Some(NEW), Some(B)],
+            "{make:?}: posted {:?}",
+            log.posted
+        );
+        assert_eq!(log.posted.len(), log.accepted.len(), "{make:?}: a switch was dropped");
+        drop(log);
+        server.abort();
+    }
+}
+
+/// TR-09 (+ST-15): New session swaps the drafts and loads the panels of the new session.
+#[tokio::test]
+async fn t01_tr09_create_session_swaps_draft_and_loads_panels() {
+    const A: u64 = 10;
+    const NEW: u64 = 30;
+    let (mut st, mut rx, mut rig, server) = switch_rig(NEW).await;
+
+    st.select_session(A);
+    rig.pump(&mut st, &mut rx).await;
+    st.composer_edit.replace_text("draft A");
+    rig.others.clear();
+
+    st.dispatch(AppAction::CreateSession {
+        cwd: "/tmp".into(),
+        title: None,
+        worktree: false,
+    });
+    rig.pump(&mut st, &mut rx).await;
+
+    assert_eq!(st.app.active_session, Some(NEW));
+    assert_eq!(st.composer_edit.text, "", "the new session has its own (empty) draft");
+    assert_eq!(st.app.drafts.get(&A).map(String::as_str), Some("draft A"));
+    let queued = |f: fn(&AppAction) -> bool| {
+        rig.others
+            .iter()
+            .any(|c| matches!(c, BackendCommand::App(a) if f(a)))
+    };
+    assert!(
+        queued(|a| matches!(a, AppAction::LoadChanges(NEW))),
+        "LoadChanges(NEW) must be queued, got {:?}",
+        rig.others
+    );
+    assert!(
+        queued(|a| matches!(a, AppAction::LoadFiles(NEW))),
+        "LoadFiles(NEW) must be queued, got {:?}",
+        rig.others
+    );
+    assert!(
+        queued(|a| matches!(a, AppAction::LoadPrompts(NEW))),
+        "LoadPrompts(NEW) must be queued, got {:?}",
+        rig.others
+    );
+
+    st.select_session(A);
+    rig.pump(&mut st, &mut rx).await;
+    assert_eq!(st.composer_edit.text, "draft A", "A keeps its draft");
+    server.abort();
+}
+
+/// TR-13: one fork (or resend) makes exactly one `/api/switch` call, and keeps its notice.
+#[tokio::test]
+async fn t01_tr13_fork_and_resend_switch_once() {
+    const A: u64 = 10;
+    const NEW: u64 = 30;
+    for make in [
+        BackendCommand::ForkSession {
+            id: A,
+            entry_id: Some(3),
+            worktree: false,
+        },
+        BackendCommand::ResendEntry {
+            id: A,
+            entry_id: 3,
+            text: Some("again".into()),
+            model: None,
+            worktree: false,
+        },
+    ] {
+        let (mut st, mut rx, mut rig, server) = switch_rig(NEW).await;
+        st.app.active_session = Some(A);
+        let is_fork = matches!(make, BackendCommand::ForkSession { .. });
+        st.send_command(make);
+        rig.pump(&mut st, &mut rx).await;
+        let log = rig.log.lock().unwrap();
+        assert_eq!(
+            log.posted.iter().map(|(_, c)| *c).collect::<Vec<_>>(),
+            vec![Some(NEW)],
+            "exactly one switch, to the new session: {:?}",
+            log.posted
+        );
+        drop(log);
+        assert_eq!(st.app.active_session, Some(NEW));
+        if is_fork {
+            assert!(
+                st.app
+                    .notices
+                    .iter()
+                    .any(|n| n.message == "Opened the new session. The original is unchanged."),
+                "the fork notice stays"
+            );
+        }
+        server.abort();
+    }
+}

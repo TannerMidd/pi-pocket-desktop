@@ -8,11 +8,15 @@ use super::{BackendCommand, BackendEvent, infer_mime_from_path};
 const MAX_UPLOAD_PREVIEW_BYTES: usize = 5 * 1024 * 1024;
 
 /// Runs the `BackendCommand`s of the `composer` area.
+///
+/// `ForkSession` and `ResendEntry` do not switch here: they emit
+/// `BackendEvent::SwitchedToNewSession`, and `select_session` sends the one switch (TR-13).
+/// `_conn_id` and `_seq` stay in the signature until the `dispatch.rs` composer lanes drop them.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle(
     client: PocketClient,
-    conn_id: Option<String>,
-    seq: u64,
+    _conn_id: Option<String>,
+    _seq: u64,
     emit: &Arc<dyn Fn(BackendEvent) + Send + Sync>,
     emit_srv: &Arc<dyn Fn(ServerEvent) + Send + Sync>,
     cmd: BackendCommand,
@@ -24,9 +28,6 @@ pub(super) async fn handle(
             worktree,
         } => {
             let new_id = client.fork(id, entry_id, worktree).await?;
-            if let Some(cid) = conn_id {
-                client.switch_conversation(&cid, Some(new_id), seq).await?;
-            }
             emit(BackendEvent::SwitchedToNewSession(new_id));
             emit_srv(ServerEvent::Notice(pp_protocol::types::NoticeEvent {
                 level: "info".into(),
@@ -67,9 +68,6 @@ pub(super) async fn handle(
             } else {
                 client.resend(id, entry_id, text.as_deref()).await?
             };
-            if let Some(cid) = conn_id {
-                client.switch_conversation(&cid, Some(new_id), seq).await?;
-            }
             emit(BackendEvent::SwitchedToNewSession(new_id));
         }
         BackendCommand::SubmitWithAttachments {

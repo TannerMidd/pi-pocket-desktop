@@ -69,7 +69,8 @@ async fn handle_command(
             cmd_panels::handle(client, emit, emit_srv, cmd).await?;
         }
         BackendCommand::App(action) => {
-            actions::handle_action(client, conn_id, seq, bg_attempt_ids, action, emit_srv).await?;
+            actions::handle_action(client, conn_id, seq, bg_attempt_ids, action, emit_srv, emit)
+                .await?;
         }
         // Lanes: a package appends new items only at the end of its own lane.
         // ── lane: sessions.list ───────────────────────────────────────────
