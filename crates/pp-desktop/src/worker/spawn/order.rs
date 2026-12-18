@@ -126,7 +126,8 @@ fn conversation_of(cmd: &BackendCommand) -> Option<ConversationId> {
         | B::UnacceptDesignFinding { conv_id, .. }
         | B::FixDesignExact { conv_id, .. }
         | B::StopAgyRun { conv_id, .. }
-        | B::SteerAgyRun { conv_id, .. } => Some(*conv_id),
+        | B::SteerAgyRun { conv_id, .. }
+        | B::StopShell { conv_id, .. } => Some(*conv_id),
         B::CreateInvite { session, .. } => *session,
         _ => None,
     }
@@ -253,6 +254,17 @@ mod tests {
                 mode: SendMode::FollowUp,
             })),
             Some(Lane::Conversation(6))
+        );
+        assert_eq!(
+            lane_of(&BackendCommand::StopShell {
+                conv_id: 8,
+                task_id: 1,
+            }),
+            lane_of(&BackendCommand::App(AppAction::RunShell {
+                id: 8,
+                command: "ls".into(),
+                context: false,
+            }))
         );
         assert_eq!(
             lane_of(&BackendCommand::SubmitWithAttachments {
