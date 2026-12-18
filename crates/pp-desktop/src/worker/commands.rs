@@ -251,6 +251,11 @@ pub enum BackendCommand {
         on: bool,
     },
     LoadSubagentsBoard,
+    /// Team bar "Stop jobs" (X-102): loads `GET /api/c/:id/background` and stops each running
+    /// job, as the web does in the click.
+    StopWorkerBackgroundJobs {
+        conv_id: ConversationId,
+    },
     // ── lane: panels.changes ──────────────────────────────────────────
     //    panels.changes: add new items at the end of this lane.
     // ── end of panels.changes lane header ──
@@ -746,6 +751,7 @@ impl BackendCommand {
             | Self::LoadSubagentsBoard => true,
             Self::DismissSubagent { .. }
             | Self::SetSubagentHidden { .. } => false,
+            Self::StopWorkerBackgroundJobs { .. } => false,
             // ── lane: panels.changes ──────────────────────────────────────────
             //    panels.changes: add new items at the end of this lane.
             // ── end of panels.changes lane header ──

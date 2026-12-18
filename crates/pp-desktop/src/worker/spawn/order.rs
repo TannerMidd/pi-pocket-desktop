@@ -129,7 +129,9 @@ fn conversation_of(cmd: &BackendCommand) -> Option<ConversationId> {
         | B::SteerAgyRun { conv_id, .. }
         | B::StopShell { conv_id, .. }
         | B::EditQueued { conv_id, .. }
-        | B::EditHeld { conv_id, .. } => Some(*conv_id),
+        | B::EditHeld { conv_id, .. }
+        | B::RetryLimit { conv_id }
+        | B::StopWorkerBackgroundJobs { conv_id } => Some(*conv_id),
         B::CreateInvite { session, .. } => *session,
         _ => None,
     }
@@ -386,6 +388,24 @@ mod tests {
             }),
             Some(Lane::Conversation(9)),
             "EditHeld must run in its conversation queue, not Global"
+        );
+    }
+
+    #[test]
+    fn t50_x100_retry_limit_and_stop_jobs_use_conversation_lane() {
+        assert_eq!(
+            lane_of(&BackendCommand::RetryLimit { conv_id: 5 }),
+            Some(Lane::Conversation(5)),
+            "RetryLimit must run in order with the sends and the Abort of its conversation"
+        );
+        assert_eq!(
+            lane_of(&BackendCommand::StopWorkerBackgroundJobs { conv_id: 5 }),
+            Some(Lane::Conversation(5)),
+            "Stop jobs must run after the Abort of its worker"
+        );
+        assert_eq!(
+            lane_of(&BackendCommand::RetryLimit { conv_id: 5 }),
+            lane_of(&BackendCommand::App(AppAction::Abort(5)))
         );
     }
 }
