@@ -352,6 +352,8 @@ pub enum UiNoticeAction {
     },
     /// Reveal a downloaded local file in the system file manager (X-208).
     ShowInFolder { path: std::path::PathBuf },
+    /// Copy text (such as a refused userinfo link) to the clipboard (X-235).
+    CopyText { text: String },
 }
 
 /// Ephemeral floating toast notice shown in the UI.
@@ -1240,6 +1242,9 @@ impl AppState {
                     ) | (
                         Some(UiNoticeAction::OpenInWebApp { .. }),
                         UiNoticeAction::OpenInWebApp { .. }
+                    ) | (
+                        Some(UiNoticeAction::CopyText { .. }),
+                        UiNoticeAction::CopyText { .. }
                     )
                 )
             });

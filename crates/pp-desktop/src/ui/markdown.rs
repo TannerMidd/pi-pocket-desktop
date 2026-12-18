@@ -340,7 +340,7 @@ impl MdCtx {
     /// Whether a click on `target` does something here.
     fn handles(&self, target: &LinkTarget) -> bool {
         match target {
-            LinkTarget::Web(_) => true,
+            LinkTarget::Web(_) | LinkTarget::RefusedUserInfo(_) => true,
             LinkTarget::File { .. } => self.on_open_file.is_some(),
             LinkTarget::Session(_) => self.on_open_session.is_some(),
             LinkTarget::Entry(_) => self.on_jump_entry.is_some(),
@@ -354,6 +354,9 @@ impl MdCtx {
 pub enum LinkTarget {
     /// A web page or a mail address, for the system browser.
     Web(String),
+    /// An `http(s)` link with a user name or password (`user:pass@`): never handed to the browser;
+    /// pressing it shows a quiet notice with a Copy action (X-235).
+    RefusedUserInfo(String),
     /// A file (or folder) of the session, at a line.
     File { path: String, line: Option<u32> },
     /// A session, by its id (`/s/<id>`).
@@ -375,10 +378,10 @@ pub fn resolve_link(url: &str, base: Option<&str>) -> LinkTarget {
     }
     let lower = url.to_ascii_lowercase();
     if lower.starts_with("http:") || lower.starts_with("https:") || lower.starts_with("mailto:") {
-        return web_link(url).map_or(LinkTarget::None, LinkTarget::Web);
+        return web_link_target(url);
     }
     if lower.starts_with("www.") {
-        return web_link(&format!("https://{url}")).map_or(LinkTarget::None, LinkTarget::Web);
+        return web_link_target(&format!("https://{url}"));
     }
     if let Some(id) = url
         .strip_prefix("#pocket-entry-")
@@ -401,10 +404,17 @@ pub fn resolve_link(url: &str, base: Option<&str>) -> LinkTarget {
     }
 }
 
-/// `url` when the system browser may open it: `http(s)` with a valid host, or `mailto` with an
-/// address, validated with `url::Url` via [`crate::links`]. `Tx::open_url` checks it again.
-fn web_link(url: &str) -> Option<String> {
-    crate::links::parse_markdown_web_url(url).map(|_| url.to_owned())
+/// Classifies `url` for the system browser: `http(s)` with a valid host and no user info, or
+/// `mailto` with an address, validated with `url::Url` via [`crate::links`]. `http(s)` URLs with
+/// user info (`user:pass@`) become [`LinkTarget::RefusedUserInfo`] (X-235).
+fn web_link_target(url: &str) -> LinkTarget {
+    match crate::links::classify_markdown_web_url(url) {
+        crate::links::MarkdownWebUrl::Allowed(_) => LinkTarget::Web(url.to_owned()),
+        crate::links::MarkdownWebUrl::RefusedUserInfo => {
+            LinkTarget::RefusedUserInfo(url.to_owned())
+        }
+        crate::links::MarkdownWebUrl::Refused => LinkTarget::None,
+    }
 }
 
 fn entry_id(s: &str) -> Option<u64> {
@@ -1324,7 +1334,7 @@ pub fn md_ctx(s: &DesktopState, conv: Option<ConversationId>, k: &Kit) -> MdCtx 
             if st.app.active_session != Some(conv) {
                 st.select_session(conv);
             }
-            st.scroll_to_entry_id = Some(id);
+            st.jump_to_transcript_entry(conv, id);
         })
 }
 
@@ -1472,6 +1482,13 @@ fn open_link(ctx: &MdCtx, st: &mut DesktopState, url: &str, tx: &mut Tx) {
                     .push_notice("error", format!("Could not open the link: {err:?}"));
             }
         }
+        LinkTarget::RefusedUserInfo(raw_url) => {
+            st.app.push_typed_notice(
+                "info",
+                "This link has a user name or password in it. Copy it if you trust it.",
+                pp_state::UiNoticeAction::CopyText { text: raw_url },
+            );
+        }
         LinkTarget::File { path, line } => {
             if let Some(f) = &ctx.on_open_file {
                 f(st, &path, line, tx);
@@ -1495,6 +1512,9 @@ fn open_link(ctx: &MdCtx, st: &mut DesktopState, url: &str, tx: &mut Tx) {
 fn link_help(url: &str) -> Option<String> {
     match resolve_link(url, None) {
         LinkTarget::Web(url) => Some(url),
+        LinkTarget::RefusedUserInfo(_) => Some(
+            "This link has a user name or password in it. Copy it if you trust it.".into(),
+        ),
         LinkTarget::File {
             path,
             line: Some(line),
@@ -2015,7 +2035,8 @@ mod tests {
         assert_eq!(rt.take_url_requests(), ["https://example.com/x"]);
 
         press_link(&mut rt, "e#12");
-        assert_eq!(rt.state.scroll_to_entry_id, Some(12));
+        assert_eq!(rt.state.highlighted_entry_id, Some(12));
+        assert_eq!(rt.state.pending_scroll_to_entry, Some((101, 12)));
 
         press_link(&mut rt, "docs/plan.md:3");
         assert_eq!(rt.state.app.inspector, InspectorTab::Files);
@@ -2227,8 +2248,12 @@ mod tests {
         room.entries_rev = room.entries_rev.wrapping_add(1);
         st.app.expanded_tools.insert("div-2".into());
         let mut rt = run_app(st, (1280.0, 800.0));
+        press_link(&mut rt, "#pocket-entry-1");
+        assert_eq!(rt.state.highlighted_entry_id, Some(1));
+        assert_eq!(rt.state.scroll_to_entry_id, Some(1));
         press_link(&mut rt, "#pocket-entry-7");
-        assert_eq!(rt.state.scroll_to_entry_id, Some(7));
+        assert_eq!(rt.state.highlighted_entry_id, Some(7));
+        assert_eq!(rt.state.pending_scroll_to_entry, Some((101, 7)));
     }
 
     #[test]
@@ -2251,7 +2276,6 @@ mod tests {
         for good in [
             "https://example.com",
             "http://localhost:8080/a?b=1#c",
-            "https://user@example.com/",
             "https://[::1]:3000/",
             "https://bücher.example/",
             "mailto:a@b.c?subject=hi",
@@ -2262,6 +2286,11 @@ mod tests {
                 "{good}"
             );
         }
+        assert_eq!(
+            resolve_link("https://user@example.com/", None),
+            LinkTarget::RefusedUserInfo("https://user@example.com/".to_owned()),
+            "userinfo URL must be refused with Copy notice (X-235)"
+        );
     }
 
     // ---- T-27: X-97, X-30, P-101, X-66 ----
@@ -3009,5 +3038,355 @@ mod tests {
                 "session 42".to_owned(),
             ]
         );
+    }
+
+    // ---- T-100: X-235, X-228 ----
+
+    fn t100_reply_state_with_cmds(
+        md: &str,
+    ) -> (
+        DesktopState,
+        tokio::sync::mpsc::UnboundedReceiver<crate::worker::BackendCommand>,
+    ) {
+        let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(cmd_tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.inspector = InspectorTab::None;
+        assert_eq!(st.app.active_session, Some(101), "demo chat room");
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.entries.clear();
+        room.history_entries.clear();
+        room.live_blocks.clear();
+        room.live.busy = false;
+        room.live.tools.clear();
+        room.surfaces.clear();
+        room.entries.insert(
+            1,
+            ClientEntry::Assistant {
+                id: 1,
+                blocks: vec![ClientBlock::Text { text: md.into() }],
+                stop_reason: Some("stop".into()),
+                error: None,
+                model: None,
+                provider: None,
+                at: None,
+                partial: None,
+            },
+        );
+        room.order = vec![1];
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+        (st, cmd_rx)
+    }
+
+    fn t100_drain_cmds(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::worker::BackendCommand>,
+    ) -> Vec<crate::worker::BackendCommand> {
+        let mut out = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            out.push(cmd);
+        }
+        out
+    }
+
+    fn t100_history_page_around(
+        around: u64,
+        entries: Vec<ClientEntry>,
+    ) -> pp_protocol::types::HistoryPageResponse {
+        let mut page = pp_protocol::types::HistoryPageResponse {
+            entries,
+            has_more: false,
+            next_before: None,
+            extra: std::collections::HashMap::new(),
+        };
+        pp_state::tag_history_page(&mut page, None, Some(around));
+        page
+    }
+
+    fn t100_user_entry(id: u64, text: &str) -> ClientEntry {
+        ClientEntry::User {
+            id,
+            text: text.to_owned(),
+            images: 0,
+            from: None,
+            files: None,
+            presentation: None,
+            at: Some(1_700_000_000_000 + id * 1_000),
+        }
+    }
+
+    #[inline(never)]
+    fn t100_x235_click_and_copy_in_app() {
+        let src = "See [UserPass](https://user:pass@example.com/secret-md), \
+                   [Phish](https://good.com@evil.com/login), \
+                   [Safe](https://example.com/ok), \
+                   [Mail](mailto:alice@example.com), and \
+                   [Bad](javascript:alert(1)).";
+        let mut rt = run_app(reply_state(src), (1280.0, 800.0));
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+
+        assert!(
+            rt.find("javascript:alert(1)").is_none(),
+            "other refused links must stay plain text"
+        );
+
+        press_link(&mut rt, "https://user:pass@example.com/secret-md");
+        assert!(
+            rt.take_url_requests().is_empty(),
+            "Markdown link with user:pass@ must not open in the browser"
+        );
+        let notice = rt
+            .state
+            .app
+            .front_notice(None)
+            .expect("pressing a userinfo link must show a notice");
+        assert_eq!(notice.level, "info", "notice must be a quiet info toast");
+        assert_eq!(
+            notice.message,
+            "This link has a user name or password in it. Copy it if you trust it."
+        );
+
+        rt.frame(1.5);
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "notices-overlay",
+            "t100_x235 notice",
+        );
+
+        let copy_btn = rt
+            .elements()
+            .iter()
+            .find(|e| !e.exiting && e.role == "button" && e.label.as_deref() == Some("Copy"))
+            .expect("notice must render a Copy button")
+            .clone();
+        assert!(copy_btn.focusable, "Copy button must be keyboard focusable");
+        assert!(
+            copy_btn.rect[2] >= 24.0 && copy_btn.rect[3] >= 24.0,
+            "Copy button hit target must be >= 24x24: {:?}",
+            copy_btn.rect
+        );
+        let copy_key = copy_btn.key.clone().expect("Copy button must have a key");
+        rt.click(&copy_key);
+        rt.frame(2.0);
+        assert_eq!(
+            board.text().as_deref().map(String::as_str),
+            Some("https://user:pass@example.com/secret-md"),
+            "Copy action must put the refused link text on the clipboard"
+        );
+        assert!(
+            rt.take_url_requests().is_empty(),
+            "Copy action must not open the link in the browser"
+        );
+
+        // Phishing-form link (`good.com@evil.com`): refused with notice and keyboard-activatable Copy.
+        press_link(&mut rt, "https://good.com@evil.com/login");
+        assert!(
+            rt.take_url_requests().is_empty(),
+            "phishing userinfo link must not open in the browser"
+        );
+        rt.frame(2.5);
+        let phish_copy_key = rt
+            .elements()
+            .iter()
+            .find(|e| !e.exiting && e.role == "button" && e.label.as_deref() == Some("Copy"))
+            .and_then(|e| e.key.clone())
+            .expect("phishing notice must render a Copy button");
+        let mut clock = 2.6;
+        let mut reached = false;
+        for _ in 0..120 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.05;
+            rt.frame(clock);
+            if rt.presented_focus_key() == Some(phish_copy_key.as_str()) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(
+            reached,
+            "notice Copy button must be reachable via Tab (last focus: {:?})",
+            rt.presented_focus_key()
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(
+            board.text().as_deref().map(String::as_str),
+            Some("https://good.com@evil.com/login"),
+            "Enter on focused Copy button must copy the link text"
+        );
+
+        // Safe web and mailto links still open normally.
+        press_link(&mut rt, "https://example.com/ok");
+        assert_eq!(rt.take_url_requests(), ["https://example.com/ok"]);
+        press_link(&mut rt, "mailto:alice@example.com");
+        assert_eq!(rt.take_url_requests(), ["mailto:alice@example.com"]);
+    }
+
+    #[test]
+    fn t100_x235_markdown_userinfo_link_does_not_open_and_offers_copy() {
+        for refused in [
+            "https://user:pass@example.com/secret-md",
+            "https://user@example.com/x",
+            "https://:pass@example.com/x",
+            "https://good.com@evil.com/login",
+            "http://user:pass@example.com/x",
+        ] {
+            assert_eq!(
+                crate::links::parse_markdown_web_url(refused),
+                None,
+                "parse_markdown_web_url must refuse userinfo link {refused:?}"
+            );
+        }
+        for allowed in [
+            "https://example.com/ok",
+            "https://example.com/path/@handle",
+            "mailto:alice@example.com",
+        ] {
+            assert!(
+                crate::links::parse_markdown_web_url(allowed).is_some(),
+                "parse_markdown_web_url must allow {allowed:?}"
+            );
+        }
+        t100_x235_click_and_copy_in_app();
+    }
+
+    #[inline(never)]
+    fn t100_x228_inline_entry_link_loads_history_and_highlights() {
+        let (st, mut cmd_rx) =
+            t100_reply_state_with_cmds("See [earlier turn](e#3) for details.");
+        let mut rt = run_app(st, (1280.0, 800.0));
+        let _ = t100_drain_cmds(&mut cmd_rx);
+
+        press_link(&mut rt, "e#3");
+
+        assert_eq!(
+            rt.state.highlighted_entry_id,
+            Some(3),
+            "inline e#3 citation must highlight entry 3"
+        );
+        assert_eq!(
+            rt.state.scroll_to_entry_id, None,
+            "unloaded e#3 must wait for HistoryLoaded before setting scroll_to_entry_id"
+        );
+        let cmds = t100_drain_cmds(&mut cmd_rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                crate::worker::BackendCommand::LoadEarlierHistory {
+                    id: 101,
+                    before: None,
+                    around: Some(3),
+                    until: None,
+                }
+            )),
+            "unloaded inline e#3 must request LoadEarlierHistory around 3, got {cmds:?}"
+        );
+
+        rt.update(|st, _| {
+            st.apply_backend_event(crate::worker::BackendEvent::Server(
+                pp_protocol::types::ServerEvent::HistoryLoaded {
+                    conversation_id: 101,
+                    page: t100_history_page_around(
+                        3,
+                        vec![t100_user_entry(3, "Historical turn 3")],
+                    ),
+                },
+            ));
+        });
+        assert_eq!(
+            rt.state.scroll_to_entry_id,
+            Some(3),
+            "HistoryLoaded containing entry 3 must set scroll_to_entry_id"
+        );
+        rt.frame(2.0);
+        let hist_rect = crate::text_flow::check::rect_of(&rt, "primary-entry-3");
+        assert!(
+            hist_rect[2] > 0.0 && hist_rect[3] > 0.0,
+            "loaded history entry primary-entry-3 must mount with non-zero rect: {hist_rect:?}"
+        );
+    }
+
+    #[inline(never)]
+    fn t100_x228_compaction_citation_loaded_and_unloaded() {
+        let (mut st, mut cmd_rx) = t100_reply_state_with_cmds("Latest reply.");
+        let room = st.app.rooms.get_mut(&101).unwrap();
+        room.entries.insert(
+            2,
+            ClientEntry::Compaction {
+                id: 2,
+                summary: "The plan changed.\n\nWe kept the tests [src: e#1, e#7 (clipped)].\n\nMore lines follow here."
+                    .into(),
+            },
+        );
+        room.order = vec![1, 2];
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+        st.app.expanded_tools.insert("div-2".into());
+
+        let mut rt = run_app(st, (1280.0, 800.0));
+        let _ = t100_drain_cmds(&mut cmd_rx);
+
+        // Already-loaded entry 1: highlights and scrolls immediately without fetching history.
+        press_link(&mut rt, "#pocket-entry-1");
+        assert_eq!(rt.state.highlighted_entry_id, Some(1));
+        assert_eq!(rt.state.scroll_to_entry_id, Some(1));
+        let cmds = t100_drain_cmds(&mut cmd_rx);
+        assert!(
+            !cmds.iter().any(|c| matches!(
+                c,
+                crate::worker::BackendCommand::LoadEarlierHistory { .. }
+            )),
+            "already-loaded e#1 must not fetch history, got {cmds:?}"
+        );
+
+        // Unloaded historical entry 7: highlights, requests history around 7, scrolls once loaded.
+        press_link(&mut rt, "#pocket-entry-7");
+        assert_eq!(rt.state.highlighted_entry_id, Some(7));
+        assert_eq!(rt.state.scroll_to_entry_id, None);
+        let cmds = t100_drain_cmds(&mut cmd_rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                crate::worker::BackendCommand::LoadEarlierHistory {
+                    id: 101,
+                    before: None,
+                    around: Some(7),
+                    until: None,
+                }
+            )),
+            "unloaded [src: e#7] citation must request LoadEarlierHistory around 7, got {cmds:?}"
+        );
+
+        rt.update(|st, _| {
+            st.apply_backend_event(crate::worker::BackendEvent::Server(
+                pp_protocol::types::ServerEvent::HistoryLoaded {
+                    conversation_id: 101,
+                    page: t100_history_page_around(
+                        7,
+                        vec![t100_user_entry(7, "Clipped historical entry 7")],
+                    ),
+                },
+            ));
+        });
+        assert_eq!(rt.state.scroll_to_entry_id, Some(7));
+        rt.frame(2.5);
+        let hist_rect = crate::text_flow::check::rect_of(&rt, "primary-entry-7");
+        assert!(
+            hist_rect[2] > 0.0 && hist_rect[3] > 0.0,
+            "loaded history entry primary-entry-7 must mount with non-zero rect: {hist_rect:?}"
+        );
+    }
+
+    #[test]
+    fn t100_x228_citation_loads_history_and_highlights() {
+        t100_x228_inline_entry_link_loads_history_and_highlights();
+        t100_x228_compaction_citation_loaded_and_unloaded();
     }
 }
