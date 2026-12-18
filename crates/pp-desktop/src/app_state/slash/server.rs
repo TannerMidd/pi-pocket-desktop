@@ -129,6 +129,9 @@ impl DesktopState {
     ) -> Option<bool> {
         Some(match cmd {
             "updates" => {
+                if !crate::ui::overlays::is_owner(self) {
+                    return Some(false);
+                }
                 self.run_named_action("updates");
                 true
             }
