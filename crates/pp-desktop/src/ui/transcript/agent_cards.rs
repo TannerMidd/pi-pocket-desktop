@@ -3,13 +3,14 @@ use std::collections::HashMap;
 use pp_protocol::types::ConversationId;
 use pp_state::RoomState;
 use rune::{Color, Cursor, El, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 
 use crate::app_state::{DesktopState, Overlay};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::markdown::reply_md;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
 
 use super::tools::open_agy_run_viewer;
 use super::util::{AGENT_CARD_PREVIEW_LINES, format_clock_hm, truncate_chars};
@@ -1136,7 +1137,7 @@ pub(crate) fn render_agent_cards(
                     .center()
                     .radius(t.r_row)
                     .fill(accent.alpha(0.14))
-                    .child(icons::svg(card.icon, 13.5, accent)),
+                    .child(icons::svg(card.icon, 13.5, accent).a11y_hidden()),
             )
             .child(
                 col()
@@ -1195,11 +1196,11 @@ pub(crate) fn render_agent_cards(
                     }
                 }
             };
-            header = header.child(
+            header = header.child(sheet_button(
                 row()
                     .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-open"))
-                    .role("button")
-                    .label(action_label)
+                    .min_h(24.0)
+                    .min_w(24.0)
                     .items_center()
                     .gap(4.0)
                     .px(8.0)
@@ -1207,17 +1208,19 @@ pub(crate) fn render_agent_cards(
                     .radius(t.r_control)
                     .fill(Color::TRANSPARENT)
                     .hover_fill(accent.alpha(0.12))
-                    .cursor(Cursor::Pointer)
-                    .on_press(move |st: &mut DesktopState| match &action {
-                        CardOpenAction::LinkedSession(peer_id) => st.select_session(*peer_id),
-                        CardOpenAction::Subagent(sub_id) => st.open_subagent(*sub_id),
-                        CardOpenAction::AgyRun { id, .. } => {
-                            open_agy_run_viewer(st, conv_id, id);
-                        }
-                    })
                     .child(text(action_label).font(k.ty.small_medium).color(accent))
-                    .child(icons::svg(&icons::ARROW_RIGHT, 12.0, accent)),
-            );
+                    .child(icons::svg(&icons::ARROW_RIGHT, 12.0, accent).a11y_hidden()),
+                action_label,
+                false,
+                k,
+                move |st: &mut DesktopState| match &action {
+                    CardOpenAction::LinkedSession(peer_id) => st.select_session(*peer_id),
+                    CardOpenAction::Subagent(sub_id) => st.open_subagent(*sub_id),
+                    CardOpenAction::AgyRun { id, .. } => {
+                        open_agy_run_viewer(st, conv_id, id);
+                    }
+                },
+            ));
         }
 
         let mut body_col = col()
@@ -1396,21 +1399,33 @@ pub(crate) fn render_agent_cards(
             } else {
                 "Show all".to_string()
             };
-            body_col = body_col.child(
+            let toggle_label = toggle_text.clone();
+            let toggle_body = kit_focus_ring(
                 row()
                     .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-toggle"))
                     .w_full()
+                    .min_h(24.0)
+                    .items_center()
                     .justify_center()
                     .py(7.0)
                     .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
                     .hover_fill(k.c.hover)
                     .cursor(Cursor::Pointer)
+                    .hit()
+                    .child(text(toggle_text).font(k.ty.small_medium).color(t.muted)),
+                k,
+            );
+            body_col = body_col.child(
+                headless::Button::new(toggle_body)
+                    .label(toggle_label)
+                    .expanded(show_all)
+                    .press_on_return(true)
                     .on_press(move |st: &mut DesktopState| {
                         if !st.app.expanded_tools.remove(&ek) {
                             st.app.expanded_tools.insert(ek.clone());
                         }
                     })
-                    .child(text(toggle_text).font(k.ty.small_medium).color(t.muted)),
+                    .build(),
             );
         }
 
@@ -1451,44 +1466,54 @@ pub(crate) fn render_agent_cards(
 
         let rk = raw_state_key.clone();
         let raw_label = if show_raw { "Hide raw" } else { "Show raw" };
-        let show_raw_btn = el()
-            .key(raw_btn_key)
-            .role("button")
-            .label(if show_raw {
+        let show_raw_btn = sheet_toggle(
+            row()
+                .key(raw_btn_key)
+                .min_h(24.0)
+                .min_w(24.0)
+                .center()
+                .px(7.0)
+                .py(3.0)
+                .radius(t.r_control)
+                .hover_fill(k.c.hover)
+                .child(
+                    text(raw_label)
+                        .font(k.ty.small)
+                        .color(if show_raw { accent } else { t.muted }),
+                ),
+            if show_raw {
                 "Hide raw message"
             } else {
                 "Show raw message"
-            })
-            .px(7.0)
-            .py(3.0)
-            .radius(t.r_control)
-            .hover_fill(k.c.hover)
-            .cursor(Cursor::Pointer)
-            .on_press(move |st: &mut DesktopState| {
+            },
+            None,
+            show_raw,
+            k,
+            move |st: &mut DesktopState| {
                 if !st.app.expanded_tools.remove(&rk) {
                     st.app.expanded_tools.insert(rk.clone());
                 }
-            })
-            .child(
-                text(raw_label)
-                    .font(k.ty.small)
-                    .color(if show_raw { accent } else { t.muted }),
-            );
+            },
+        );
 
-        let more_btn = row()
-            .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-more"))
-            .role("button")
-            .label("Message actions")
-            .h(24.0)
-            .px(6.0)
-            .center()
-            .radius(6.0)
-            .hover_fill(t.card_raised)
-            .cursor(Cursor::Pointer)
-            .on_press(move |st: &mut DesktopState| {
+        let more_btn = sheet_button(
+            row()
+                .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-more"))
+                .help("Message actions")
+                .h(24.0)
+                .min_w(24.0)
+                .px(6.0)
+                .center()
+                .radius(6.0)
+                .hover_fill(t.card_raised)
+                .child(icons::svg(&icons::MORE, 13.0, t.muted).a11y_hidden()),
+            "Message actions",
+            false,
+            k,
+            move |st: &mut DesktopState| {
                 st.open_overlay(Overlay::MessageActions { entry_id });
-            })
-            .child(icons::svg(&icons::MORE, 13.0, t.muted));
+            },
+        );
 
         body_col = body_col.child(
             row()
@@ -2131,5 +2156,253 @@ mod tests {
             parse_agent_cards(bare_skill, None).is_none(),
             "SI-01: bare skill message without request must not parse as an agent card"
         );
+    }
+
+    fn a11y5_color_close(a: rune::Color, b: rune::Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn a11y5_has_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: rune::Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05 && a11y5_color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn a11y5_tab_to(rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64) -> bool {
+        for _ in 0..160 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+            if rt.presented_focus_key() == Some(key) {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline(never)]
+    fn a11y5_check_activity_icons_and_header() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run(st, (1280.0, 800.0));
+
+        let audit = rt.a11y_audit();
+        let img_issues: Vec<_> = audit
+            .iter()
+            .filter(|i| i.rule == rune::A11yAuditRule::UnnamedImage)
+            .collect();
+        assert!(
+            img_issues.is_empty(),
+            "AY-05: decorative activity icons (-icon, -chev) must be hidden from a11y, got {img_issues:#?}"
+        );
+
+        let hdr_key = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                !e.exiting
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("primary-ag-") && k.ends_with("-hdr"))
+            })
+            .and_then(|e| e.key)
+            .expect("AY-05: demo chat scene must have a primary-ag-*-hdr pill");
+
+        let hdr = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(hdr_key.as_str()))
+            .expect("AY-05: activity group header must exist");
+        assert_eq!(hdr.role, "button", "AY-05: `{hdr_key}` must have role button");
+        assert!(hdr.focusable, "AY-05: `{hdr_key}` must be a Tab stop");
+        assert!(
+            hdr.rect[2] >= 24.0 && hdr.rect[3] >= 24.0,
+            "AY-05: `{hdr_key}` must be >= 24x24 pt, got {:.1}x{:.1}",
+            hdr.rect[2],
+            hdr.rect[3]
+        );
+        let hdr_issues: Vec<_> = audit
+            .iter()
+            .filter(|i| i.key.as_deref() == Some(hdr_key.as_str()))
+            .collect();
+        assert!(
+            hdr_issues.is_empty(),
+            "AY-05: `{hdr_key}` must have zero a11y_audit issues, got {hdr_issues:#?}"
+        );
+
+        let mut clock = 2.5;
+        assert!(
+            a11y5_tab_to(&mut rt, &hdr_key, &mut clock),
+            "AY-05: Tab must reach `{hdr_key}`"
+        );
+        clock += 0.05;
+        assert!(
+            a11y5_has_focus_ring(&mut rt, clock, ring_color),
+            "AY-05: focused `{hdr_key}` must paint the kit focus ring"
+        );
+        let before = rt.state.app.expanded_groups.len();
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert_ne!(
+            rt.state.app.expanded_groups.len(),
+            before,
+            "AY-05: pressing Return on `{hdr_key}` must toggle expanded_groups"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y5_check_agent_card_buttons(activate_key: rune::Key, label: &str) {
+        let mut long_body = String::new();
+        for i in 1..=20 {
+            long_body.push_str(&format!("Report line {i} from linked session.\n"));
+        }
+        let body = format!("{}{}{}", linked_via(), linked_final(), fence_linked(&long_body));
+        let mut st = room_with_user_entry(body, None);
+        let peer_id = 202;
+        st.app.sessions.push(SessionListItem {
+            id: peer_id,
+            title: Some("Worker session".into()),
+            cwd: "/tmp/repo".into(),
+            ..SessionListItem::default()
+        });
+        if let Some(room) = st.app.rooms.get_mut(&101) {
+            room.linked_peers.insert(ADDRESS.into(), peer_id);
+        }
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run(st, (1280.0, 800.0));
+
+        let audit = rt.a11y_audit();
+        let img_issues: Vec<_> = audit
+            .iter()
+            .filter(|i| i.rule == rune::A11yAuditRule::UnnamedImage)
+            .collect();
+        assert!(
+            img_issues.is_empty(),
+            "AY-05 ({label}): agent card decorative icons must be hidden from a11y, got {img_issues:#?}"
+        );
+
+        let keys = [
+            "primary-agent-42-0-open",
+            "primary-agent-42-0-toggle",
+            "primary-agent-raw-42",
+            "primary-agent-42-0-more",
+        ];
+        for key in keys {
+            let el = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("AY-05 ({label}): expected agent card button `{key}`"));
+            assert_eq!(el.role, "button", "AY-05 ({label}): `{key}` must be role button");
+            assert!(el.focusable, "AY-05 ({label}): `{key}` must be a Tab stop");
+            assert!(
+                el.rect[2] >= 24.0 && el.rect[3] >= 24.0,
+                "AY-05 ({label}): `{key}` must be >= 24x24 pt, got {:.1}x{:.1}",
+                el.rect[2],
+                el.rect[3]
+            );
+            let issues: Vec<_> = audit
+                .iter()
+                .filter(|i| i.key.as_deref() == Some(key))
+                .collect();
+            assert!(
+                issues.is_empty(),
+                "AY-05 ({label}): `{key}` must have zero a11y_audit issues, got {issues:#?}"
+            );
+        }
+
+        // Tab to Show raw and activate it via keyboard.
+        let mut clock = 2.5;
+        assert!(
+            a11y5_tab_to(&mut rt, "primary-agent-raw-42", &mut clock),
+            "AY-05 ({label}): Tab must reach primary-agent-raw-42"
+        );
+        clock += 0.05;
+        assert!(
+            a11y5_has_focus_ring(&mut rt, clock, ring_color),
+            "AY-05 ({label}): focused primary-agent-raw-42 must paint the kit focus ring"
+        );
+        rt.key(rune::KeyEvent {
+            key: activate_key.clone(),
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert!(
+            has_key_exact(&rt, "primary-agent-42-0-raw-well"),
+            "AY-05 ({label}): activating primary-agent-raw-42 must show raw message"
+        );
+
+        // Tab to More and activate it via keyboard.
+        assert!(
+            a11y5_tab_to(&mut rt, "primary-agent-42-0-more", &mut clock),
+            "AY-05 ({label}): Tab must reach primary-agent-42-0-more"
+        );
+        rt.key(rune::KeyEvent {
+            key: activate_key.clone(),
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.overlay,
+            Some(Overlay::MessageActions { entry_id: 42 }),
+            "AY-05 ({label}): activating primary-agent-42-0-more must open MessageActions"
+        );
+        rt.update(|s, _| s.overlay = None);
+        clock += 0.05;
+        rt.frame(clock);
+
+        // Tab to Open and activate it via keyboard.
+        assert!(
+            a11y5_tab_to(&mut rt, "primary-agent-42-0-open", &mut clock),
+            "AY-05 ({label}): Tab must reach primary-agent-42-0-open"
+        );
+        clock += 0.05;
+        assert!(
+            a11y5_has_focus_ring(&mut rt, clock, ring_color),
+            "AY-05 ({label}): focused primary-agent-42-0-open must paint the kit focus ring"
+        );
+        rt.key(rune::KeyEvent {
+            key: activate_key,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(peer_id),
+            "AY-05 ({label}): activating primary-agent-42-0-open must switch to linked peer"
+        );
+    }
+
+    #[test]
+    fn a11y5_agent_card_icons_hidden() {
+        a11y5_check_activity_icons_and_header();
+        a11y5_check_agent_card_buttons(rune::Key::Enter, "Return");
+        a11y5_check_agent_card_buttons(rune::Key::Text(" ".into()), "Space");
     }
 }
