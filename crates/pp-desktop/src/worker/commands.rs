@@ -298,6 +298,13 @@ pub enum BackendCommand {
         schedule_id: String,
         change: pp_protocol::types::ScheduleChange,
     },
+    /// Edits a memory lesson's text (`POST /memory/:lessonId`, P-173).
+    EditMemory {
+        conv_id: ConversationId,
+        lesson_id: String,
+        text: String,
+        pending_all: bool,
+    },
     // ── lane: tools.hooks_background ──────────────────────────────────
     //    tools.hooks_background: add new items at the end of this lane.
     // ── end of tools.hooks_background lane header ──
@@ -846,7 +853,9 @@ impl BackendCommand {
             // ── lane: tools.memory_schedules ──────────────────────────────────
             //    tools.memory_schedules: add new items at the end of this lane.
             // ── end of tools.memory_schedules lane header ──
-            Self::AddSchedule { .. } | Self::UpdateSchedule { .. } => false,
+            Self::AddSchedule { .. }
+            | Self::UpdateSchedule { .. }
+            | Self::EditMemory { .. } => false,
             // ── lane: tools.hooks_background ──────────────────────────────────
             //    tools.hooks_background: add new items at the end of this lane.
             // ── end of tools.hooks_background lane header ──
@@ -1185,6 +1194,17 @@ pub enum BackendEvent {
     },
     ScheduleSaveFailed {
         conv_id: ConversationId,
+        error: String,
+    },
+    /// Inline memory lesson edit succeeded (`POST /memory/:lessonId`, P-173).
+    MemoryEdited {
+        conv_id: ConversationId,
+        lesson: pp_protocol::types::MemoryLesson,
+    },
+    /// Inline memory lesson edit failed (`POST /memory/:lessonId`, P-173).
+    MemoryEditFailed {
+        conv_id: ConversationId,
+        lesson_id: String,
         error: String,
     },
     // ── lane: tools.hooks_background ──────────────────────────────────

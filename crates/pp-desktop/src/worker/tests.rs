@@ -4398,3 +4398,241 @@ async fn b223a_p130_p132_goal_and_watch_worker_roundtrip() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn b227a_p173_edit_memory_posts_new_text_and_handles_errors() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::spawn::{Lane, lane_of};
+
+    let cmd_check = BackendCommand::EditMemory {
+        conv_id: 12,
+        lesson_id: "les 1".into(),
+        text: "Use cargo nextest".into(),
+        pending_all: false,
+    };
+    assert!(!cmd_check.is_passive(), "EditMemory must be user-initiated");
+    assert_eq!(
+        lane_of(&cmd_check),
+        Some(Lane::Conversation(12)),
+        "EditMemory must run in its conversation lane"
+    );
+
+    let recorded: Arc<Mutex<Vec<(String, String, serde_json::Value)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let fail_next = Arc::new(AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+
+    let rec_srv = recorded.clone();
+    let fail_srv = fail_next.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let rec = rec_srv.clone();
+            let fail = fail_srv.clone();
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut content_len: usize = 0;
+                let mut header_end: Option<usize> = None;
+                loop {
+                    let n = sock.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let hdr = String::from_utf8_lossy(&raw[..pos]);
+                        for line in hdr.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && raw.len() >= end + content_len
+                    {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&raw);
+                let first_line = text.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("").to_string();
+                let body_str = header_end
+                    .and_then(|e| std::str::from_utf8(&raw[e..raw.len().min(e + content_len)]).ok())
+                    .unwrap_or("");
+                let body_json: serde_json::Value =
+                    serde_json::from_str(body_str).unwrap_or(serde_json::Value::Null);
+                rec.lock().unwrap().push((method.clone(), path.clone(), body_json.clone()));
+
+                let (status, resp_body) = if method == "POST"
+                    && path.ends_with("/c/12/memory/les%201")
+                {
+                    if fail.swap(false, Ordering::SeqCst) {
+                        (
+                            "409 Conflict",
+                            r#"{"error":"This lesson changed since you looked: check it again."}"#
+                                .to_string(),
+                        )
+                    } else {
+                        let new_text = body_json["text"].as_str().unwrap_or("");
+                        (
+                            "200 OK",
+                            serde_json::json!({
+                                "id": "les 1",
+                                "text": new_text,
+                                "scope": "project",
+                                "byPi": false,
+                                "byName": "Owner",
+                                "pending": false
+                            })
+                            .to_string(),
+                        )
+                    }
+                } else if method == "GET" && path.ends_with("/c/12/memory") {
+                    (
+                        "200 OK",
+                        serde_json::json!({
+                            "project": { "name": "pi-pocket" },
+                            "owner": true,
+                            "canWrite": true,
+                            "limits": {
+                                "project": 40,
+                                "everywhere": 30,
+                                "session": 20,
+                                "text": 300
+                            },
+                            "lessons": [{
+                                "id": "les 1",
+                                "text": "Use cargo nextest",
+                                "scope": "project",
+                                "byPi": false,
+                                "byName": "Owner",
+                                "pending": false
+                            }]
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    ("404 Not Found", r#"{"error":"Not found"}"#.to_string())
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+
+    let client = PocketClient::new(&format!("http://{addr}"), "test-token").expect("client");
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+    let bg_map = Arc::new(Mutex::new(HashMap::new()));
+
+    // 1) Successful edit POSTs the new text, emits MemoryEdited, and refreshes MemoryLoaded.
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        1,
+        bg_map.clone(),
+        cmd_check,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    let evs1: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs1.iter().any(|e| matches!(
+            e,
+            BackendEvent::MemoryEdited { conv_id: 12, lesson }
+                if lesson.id == "les 1" && lesson.text == "Use cargo nextest"
+        )),
+        "P-173: edit must emit MemoryEdited with the updated lesson, got {evs1:?}"
+    );
+    assert!(
+        evs1.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::MemoryLoaded {
+                conversation_id: 12,
+                view,
+            }) if view.project.as_ref().map(|p| p.name.as_str()) == Some("pi-pocket")
+                && view.limits.as_ref().and_then(|l| l.project) == Some(40)
+                && view.limits.as_ref().and_then(|l| l.everywhere) == Some(30)
+                && view.limits.as_ref().and_then(|l| l.session) == Some(20)
+                && view.limits.as_ref().and_then(|l| l.text) == Some(300)
+        )),
+        "P-173 / X-11: refresh after edit must emit MemoryLoaded with project and per-scope limits, got {evs1:?}"
+    );
+
+    let calls = recorded.lock().unwrap().clone();
+    let post_call = calls
+        .iter()
+        .find(|(m, p, _)| m == "POST" && p.ends_with("/c/12/memory/les%201"))
+        .expect("POST edit_memory call");
+    assert_eq!(post_call.2, serde_json::json!({ "text": "Use cargo nextest" }));
+
+    // 2) Server refusal emits user-facing MemoryEditFailed and ActionError.
+    fail_next.store(true, Ordering::SeqCst);
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        2,
+        bg_map,
+        BackendCommand::EditMemory {
+            conv_id: 12,
+            lesson_id: "les 1".into(),
+            text: "Stale text".into(),
+            pending_all: false,
+        },
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    let evs2: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs2.iter().any(|e| matches!(
+            e,
+            BackendEvent::MemoryEditFailed {
+                conv_id: 12,
+                lesson_id,
+                error,
+            } if lesson_id == "les 1"
+                && error == "This lesson changed since you looked: check it again."
+        )),
+        "P-173: edit failure must emit MemoryEditFailed with user_facing_error, got {evs2:?}"
+    );
+    assert!(
+        evs2.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::ActionError(msg))
+                if msg == "This lesson changed since you looked: check it again."
+        )),
+        "P-173: edit failure must emit user-facing ActionError, got {evs2:?}"
+    );
+
+    server.abort();
+}

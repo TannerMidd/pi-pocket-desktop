@@ -32,17 +32,41 @@ pub struct MemoryLesson {
     pub proposal: Option<MemoryProposal>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryProject {
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryLimits {
+    #[serde(default)]
+    pub project: Option<u32>,
+    #[serde(default)]
+    pub everywhere: Option<u32>,
+    #[serde(default)]
+    pub session: Option<u32>,
+    #[serde(default)]
+    pub text: Option<u32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryView {
     #[serde(default)]
     pub pending_all: Option<bool>,
     #[serde(default)]
+    pub project: Option<MemoryProject>,
+    #[serde(default)]
     pub owner: bool,
     #[serde(default)]
     pub can_write: bool,
     #[serde(default)]
     pub lessons: Vec<MemoryLesson>,
+    #[serde(default)]
+    pub limits: Option<MemoryLimits>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
