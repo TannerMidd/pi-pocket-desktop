@@ -13,13 +13,14 @@ use pp_protocol::types::{
 };
 use pp_state::RoomState;
 use rune::{Color, Cursor, El, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 use serde_json::Value;
 
 use crate::app_state::{AgyRunViewerState, DesktopState, Overlay};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, mix};
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 use crate::worker::BackendCommand;
 
 use super::util::{format_duration_ms, truncate_chars};
@@ -174,6 +175,36 @@ fn render_outcome_meta(
         StepStatus::Pending => ("pending", t.muted, t.well),
     };
     status_pill(key, label, fg, bg, k, t)
+}
+
+fn outcome_description(
+    duration_hint: Option<&str>,
+    status: StepStatus,
+    outcome: Option<&ToolOutcome>,
+) -> String {
+    let summary = if let Some(out) = outcome {
+        if let Some((added, removed)) = out.diff_counts {
+            format!("+{added} -{removed}")
+        } else {
+            out.text.clone()
+        }
+    } else {
+        match status {
+            StepStatus::Error => "error",
+            StepStatus::Denied => "denied",
+            StepStatus::Stopped => "stopped",
+            StepStatus::Running => "running",
+            StepStatus::Approval { .. } => "approval",
+            StepStatus::Done => "done",
+            StepStatus::Pending => "pending",
+        }
+        .to_string()
+    };
+    match duration_hint {
+        Some(dur) if !summary.is_empty() => format!("{dur}, {summary}"),
+        Some(dur) => dur.to_string(),
+        None => summary,
+    }
 }
 
 fn render_decision_row(
@@ -344,7 +375,9 @@ pub(crate) fn render_tool_card(
         .and_then(|d| d.get("durationMs").and_then(Value::as_u64))
         .map(format_duration_ms);
 
-    // Quick inline action button in header for special tools (`subagent`, `antigravity`, `ask_someone`)
+    // Quick inline action button beside the header for special tools (`subagent`, `antigravity`,
+    // `ask_someone`): kept as a sibling of the step toggle button (matching web `step-line`) so it
+    // stays its own Tab stop and activating it never toggles the tool step.
     let header_action: Option<El> = if lower == "subagent" {
         let sub_conv_id = details
             .and_then(|d| d.get("conversationId").or_else(|| d.get("conversation_id")))
@@ -359,9 +392,18 @@ pub(crate) fn render_tool_card(
                     .find(|a| a.name == target_name)
                     .map(|a| a.conversation_id)
             });
+        let sub_label = args
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(|n| format!("Open {n}"))
+            .unwrap_or_else(|| "Open subagent".to_string());
         sub_conv_id.map(|target_id| {
-            row()
+            let visual = row()
                 .key(format!("{pane_key}-tc-{stable_id}-open-sub"))
+                .min_w(24.0)
+                .min_h(24.0)
                 .items_center()
                 .gap(4.0)
                 .px(8.0)
@@ -369,12 +411,12 @@ pub(crate) fn render_tool_card(
                 .radius(t.r_control)
                 .fill(t.brand_soft)
                 .hover_fill(t.brand.alpha(0.24))
-                .cursor(Cursor::Pointer)
-                .on_press(move |st: &mut DesktopState| {
-                    st.open_subagent(target_id);
-                })
+                .help(sub_label.clone())
                 .child(text("Open").font(k.ty.small_medium).color(t.brand))
-                .child(icons::svg(&icons::ARROW_RIGHT, 11.5, t.brand))
+                .child(icons::svg(&icons::ARROW_RIGHT, 11.5, t.brand).a11y_hidden());
+            sheet_button(visual, sub_label, false, k, move |st: &mut DesktopState| {
+                st.open_subagent(target_id);
+            })
         })
     } else if lower == "antigravity" {
         let run_id_opt = details
@@ -382,70 +424,87 @@ pub(crate) fn render_tool_card(
             .and_then(Value::as_str)
             .or_else(|| args.get("id").and_then(Value::as_str))
             .map(ToOwned::to_owned);
-        Some(
-            row()
-                .key(format!("{pane_key}-tc-{stable_id}-open-agy"))
-                .items_center()
-                .gap(4.0)
-                .px(8.0)
-                .py(2.0)
-                .radius(t.r_control)
-                .fill(t.ok_soft)
-                .hover_fill(t.ok.alpha(0.22))
-                .cursor(Cursor::Pointer)
-                .on_press(move |st: &mut DesktopState| {
-                    if let Some(ref rid) = run_id_opt {
-                        open_agy_run_viewer(st, conv_id, rid);
-                    } else {
-                        st.send_command(BackendCommand::LoadAgyRuns { conv_id });
-                        st.open_overlay(Overlay::AgyRuns);
-                    }
-                })
-                .child(text("Open run").font(k.ty.small_medium).color(t.ok))
-                .child(icons::svg(&icons::ARROW_RIGHT, 11.5, t.ok)),
-        )
+        let visual = row()
+            .key(format!("{pane_key}-tc-{stable_id}-open-agy"))
+            .min_w(24.0)
+            .min_h(24.0)
+            .items_center()
+            .gap(4.0)
+            .px(8.0)
+            .py(2.0)
+            .radius(t.r_control)
+            .fill(t.ok_soft)
+            .hover_fill(t.ok.alpha(0.22))
+            .child(text("Open run").font(k.ty.small_medium).color(t.ok))
+            .child(icons::svg(&icons::ARROW_RIGHT, 11.5, t.ok).a11y_hidden());
+        Some(sheet_button(
+            visual,
+            "Open run",
+            false,
+            k,
+            move |st: &mut DesktopState| {
+                if let Some(ref rid) = run_id_opt {
+                    open_agy_run_viewer(st, conv_id, rid);
+                } else {
+                    st.send_command(BackendCommand::LoadAgyRuns { conv_id });
+                    st.open_overlay(Overlay::AgyRuns);
+                }
+            },
+        ))
     } else if lower == "ask_someone" {
-        Some(
-            row()
-                .key(format!("{pane_key}-tc-{stable_id}-ask-someone"))
-                .items_center()
-                .gap(4.0)
-                .px(8.0)
-                .py(2.0)
-                .radius(t.r_control)
-                .fill(t.card_raised)
-                .hover_fill(k.c.hover)
-                .border(1.0, t.hair)
-                .cursor(Cursor::Pointer)
-                .on_press(move |st: &mut DesktopState| {
-                    st.send_command(BackendCommand::LoadAskSomeone { conv_id });
-                    st.open_overlay(Overlay::AskSomeone);
-                })
-                .child(text("Questions").font(k.ty.small_medium).color(t.link))
-                .child(icons::svg(&icons::ARROW_RIGHT, 11.5, t.link)),
-        )
+        let visual = row()
+            .key(format!("{pane_key}-tc-{stable_id}-ask-someone"))
+            .min_w(24.0)
+            .min_h(24.0)
+            .items_center()
+            .gap(4.0)
+            .px(8.0)
+            .py(2.0)
+            .radius(t.r_control)
+            .fill(t.card_raised)
+            .hover_fill(k.c.hover)
+            .border(1.0, t.hair)
+            .child(text("Questions").font(k.ty.small_medium).color(t.link))
+            .child(icons::svg(&icons::ARROW_RIGHT, 11.5, t.link).a11y_hidden());
+        Some(sheet_button(
+            visual,
+            "Questions",
+            false,
+            k,
+            move |st: &mut DesktopState| {
+                st.send_command(BackendCommand::LoadAskSomeone { conv_id });
+                st.open_overlay(Overlay::AskSomeone);
+            },
+        ))
     } else {
         None
     };
 
+    let hdr_name = if subject.is_empty() {
+        display_name.clone()
+    } else {
+        format!("{display_name} {subject}")
+    };
+    let hdr_desc = outcome_description(duration_hint.as_deref(), step_status, outcome.as_ref());
+
     let toggle_press = toggle_key.clone();
     let mut header = row()
         .key(format!("{pane_key}-tc-{stable_id}-hdr"))
-        .w_full()
         .min_w(0.0)
+        .min_h(24.0)
         .items_center()
         .gap(8.0)
         .px(10.0)
         .py(7.0)
-        .cursor(Cursor::Pointer)
         .hover_fill(k.c.hover)
-        .on_press(move |state: &mut DesktopState| {
-            if !state.app.expanded_tools.remove(&toggle_press) {
-                state.app.expanded_tools.insert(toggle_press.clone());
-            }
-        })
-        .child(icons::svg(icon, 13.5, icon_color))
+        .child(icons::svg(icon, 13.5, icon_color).a11y_hidden())
         .child(text(display_name).font(k.ty.ui_medium).color(t.text).truncate());
+
+    header = if header_action.is_some() {
+        header.grow(1.0).shrink()
+    } else {
+        header.w_full()
+    };
 
     if !subject.is_empty() {
         header = header.child(
@@ -461,31 +520,61 @@ pub(crate) fn render_tool_card(
         header = header.child(el().grow(1.0));
     }
 
-    if let Some(act_btn) = header_action {
-        header = header.child(act_btn);
-    }
-
     if let Some(dur) = duration_hint {
-        header = header.child(text(dur).font(k.ty.small).color(t.faint));
+        header = header.child(text(dur).font(k.ty.small).color(t.faint).a11y_hidden());
     }
 
     header = header
-        .child(render_outcome_meta(
-            format!("{pane_key}-tc-{stable_id}-st"),
-            step_status,
-            outcome.as_ref(),
-            k,
-            t,
-        ))
-        .child(icons::svg(
-            if is_open {
-                &icons::CHEVRON_DOWN
-            } else {
-                &icons::CHEVRON_RIGHT
-            },
-            12.5,
-            t.faint,
-        ));
+        .child(
+            render_outcome_meta(
+                format!("{pane_key}-tc-{stable_id}-st"),
+                step_status,
+                outcome.as_ref(),
+                k,
+                t,
+            )
+            .a11y_hidden(),
+        )
+        .child(
+            icons::svg(
+                if is_open {
+                    &icons::CHEVRON_DOWN
+                } else {
+                    &icons::CHEVRON_RIGHT
+                },
+                12.5,
+                t.faint,
+            )
+            .a11y_hidden(),
+        );
+
+    let mut header_btn = headless::Button::new(kit_focus_ring(
+        header.cursor(Cursor::Pointer).hit(),
+        k,
+    ))
+    .label(hdr_name)
+    .expanded(is_open)
+    .press_on_return(true)
+    .on_press(move |state: &mut DesktopState| {
+        if !state.app.expanded_tools.remove(&toggle_press) {
+            state.app.expanded_tools.insert(toggle_press.clone());
+        }
+    });
+    if !hdr_desc.is_empty() {
+        header_btn = header_btn.description(hdr_desc);
+    }
+    let header_line = match header_action {
+        Some(act_btn) => row()
+            .key(format!("{pane_key}-tc-{stable_id}-line"))
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(6.0)
+            .pr(8.0)
+            .child(header_btn.build())
+            .child(act_btn),
+        None => header_btn.build(),
+    };
 
     let border_col = match step_status {
         StepStatus::Error | StepStatus::Denied => mix(t.hair, t.err, 0.5),
@@ -502,7 +591,7 @@ pub(crate) fn render_tool_card(
         .fill(t.card)
         .border(1.0, border_col)
         .clip_rounded(t.r_card)
-        .child(header);
+        .child(header_line);
 
     if let Some(dec) = decision {
         card = card.child(render_decision_row(
@@ -740,47 +829,65 @@ pub(crate) fn render_standalone_tool_result(
         .and_then(|d| d.get("durationMs").and_then(Value::as_u64))
         .map(format_duration_ms);
 
+    let hdr_desc = outcome_description(duration_hint.as_deref(), step_status, outcome.as_ref());
     let toggle_press = toggle_key.clone();
     let mut header = row()
         .key(format!("{pane_key}-tr-{stable_id}-hdr"))
         .w_full()
         .min_w(0.0)
+        .min_h(24.0)
         .items_center()
         .gap(8.0)
         .px(10.0)
         .py(7.0)
-        .cursor(Cursor::Pointer)
         .hover_fill(k.c.hover)
-        .on_press(move |state: &mut DesktopState| {
-            if !state.app.expanded_tools.remove(&toggle_press) {
-                state.app.expanded_tools.insert(toggle_press.clone());
-            }
-        })
-        .child(icons::svg(icon, 13.5, icon_color))
+        .child(icons::svg(icon, 13.5, icon_color).a11y_hidden())
         .child(text(title).font(k.ty.ui_medium).color(t.text).truncate())
         .child(el().grow(1.0));
 
     if let Some(dur) = duration_hint {
-        header = header.child(text(dur).font(k.ty.small).color(t.faint));
+        header = header.child(text(dur).font(k.ty.small).color(t.faint).a11y_hidden());
     }
 
     header = header
-        .child(render_outcome_meta(
-            format!("{pane_key}-tr-{stable_id}-st"),
-            step_status,
-            outcome.as_ref(),
-            k,
-            t,
-        ))
-        .child(icons::svg(
-            if is_open {
-                &icons::CHEVRON_DOWN
-            } else {
-                &icons::CHEVRON_RIGHT
-            },
-            12.5,
-            t.faint,
-        ));
+        .child(
+            render_outcome_meta(
+                format!("{pane_key}-tr-{stable_id}-st"),
+                step_status,
+                outcome.as_ref(),
+                k,
+                t,
+            )
+            .a11y_hidden(),
+        )
+        .child(
+            icons::svg(
+                if is_open {
+                    &icons::CHEVRON_DOWN
+                } else {
+                    &icons::CHEVRON_RIGHT
+                },
+                12.5,
+                t.faint,
+            )
+            .a11y_hidden(),
+        );
+
+    let mut header_btn = headless::Button::new(kit_focus_ring(
+        header.cursor(Cursor::Pointer).hit(),
+        k,
+    ))
+    .label(title)
+    .expanded(is_open)
+    .press_on_return(true)
+    .on_press(move |state: &mut DesktopState| {
+        if !state.app.expanded_tools.remove(&toggle_press) {
+            state.app.expanded_tools.insert(toggle_press.clone());
+        }
+    });
+    if !hdr_desc.is_empty() {
+        header_btn = header_btn.description(hdr_desc);
+    }
 
     let mut card = col()
         .key(format!("{pane_key}-tr-{stable_id}"))
@@ -797,7 +904,7 @@ pub(crate) fn render_standalone_tool_result(
             },
         )
         .clip_rounded(t.r_card)
-        .child(header);
+        .child(header_btn.build());
 
     if let Some(dec) = decision {
         card = card.child(render_decision_row(
@@ -1058,6 +1165,355 @@ pub(crate) fn format_tool_args_summary(name: &str, args: &Value) -> Option<Strin
         None
     } else {
         Some(pairs.join(" · "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{
+        ClientBlock, ClientEntry, ConversationHeader, SessionListItem,
+    };
+    use pp_state::{InspectorTab, RoomState};
+    use rune::{Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+    use serde_json::json;
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::theme_kit::build_kit_cached_for_state;
+
+    const START_MS: u64 = 1_700_000_000_000;
+    const TAB_BOUND: usize = 400;
+
+    fn close_color(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn has_kit_focus_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring_color: Color) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline { width, color, .. }
+                    if *width > 0.0 && close_color(*color, ring_color)
+            )
+        })
+    }
+
+    fn step(rt: &mut Runtime<DesktopState>, clock: &mut f64) {
+        for _ in 0..4 {
+            *clock += 0.05;
+            rt.frame(*clock);
+        }
+    }
+
+    fn send_key(rt: &mut Runtime<DesktopState>, key: Key, mods: Mods, clock: &mut f64) {
+        rt.key(KeyEvent { key, mods });
+        step(rt, clock);
+    }
+
+    fn tab_to(rt: &mut Runtime<DesktopState>, target: &str, clock: &mut f64) -> Option<usize> {
+        for count in 1..=TAB_BOUND {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+            if rt.presented_focus_key() == Some(target) {
+                eprintln!("swfix1 sm05 tab_to({target:?}): {count} tabs");
+                return Some(count);
+            }
+        }
+        eprintln!(
+            "swfix1 sm05 tab_to({target:?}): NOT reached within {TAB_BOUND} tabs (last={:?})",
+            rt.presented_focus_key()
+        );
+        None
+    }
+
+    fn element_by_key(rt: &Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("SM-05: expected element `{key}`"))
+    }
+
+    #[inline(never)]
+    fn build_tools_runtime() -> (Runtime<DesktopState>, Color) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.inspector = InspectorTab::None;
+        st.app.sidebar_folded = true;
+        st.app.fold_activity = false;
+        st.app.user.role = "owner".into();
+
+        let entries = vec![
+            ClientEntry::User {
+                id: 1,
+                text: "Run tests and spawn worker".into(),
+                from: Some("Owner".into()),
+                at: Some(START_MS),
+                images: 0,
+                files: None,
+                presentation: None,
+            },
+            ClientEntry::Assistant {
+                id: 2,
+                blocks: vec![
+                    ClientBlock::ToolCall {
+                        id: "call_bash_1".into(),
+                        name: "bash".into(),
+                        args: json!({ "command": "npm test" }),
+                        clipped: None,
+                        partial: None,
+                    },
+                    ClientBlock::ToolCall {
+                        id: "call_sub_1".into(),
+                        name: "subagent".into(),
+                        args: json!({ "name": "worker-a", "task": "audit headers" }),
+                        clipped: None,
+                        partial: None,
+                    },
+                ],
+                stop_reason: Some("toolUse".into()),
+                error: None,
+                model: Some("faux-1".into()),
+                provider: Some("faux".into()),
+                at: Some(START_MS + 1_000),
+                partial: None,
+            },
+            ClientEntry::ToolResult {
+                id: 3,
+                call_id: "call_bash_1".into(),
+                name: "bash".into(),
+                text: "PASS 2 tests".into(),
+                is_error: false,
+                at: Some(START_MS + 2_000),
+                details: Some(json!({ "durationMs": 120 })),
+                clipped: None,
+                images: None,
+                partial: None,
+            },
+            ClientEntry::ToolResult {
+                id: 4,
+                call_id: "call_sub_1".into(),
+                name: "subagent".into(),
+                text: "Finished audit".into(),
+                is_error: false,
+                at: Some(START_MS + 3_000),
+                details: Some(json!({ "conversationId": 202 })),
+                clipped: None,
+                images: None,
+                partial: None,
+            },
+            ClientEntry::ToolResult {
+                id: 5,
+                call_id: "orphan_read_1".into(),
+                name: "read".into(),
+                text: "line 1\nline 2".into(),
+                is_error: false,
+                at: Some(START_MS + 4_000),
+                details: None,
+                clipped: None,
+                images: None,
+                partial: None,
+            },
+        ];
+
+        let mut room = RoomState {
+            header: ConversationHeader {
+                id: 101,
+                kind: "session".into(),
+                title: "Tool steps a11y test".into(),
+                cwd: "/work/shop-web".into(),
+                in_repository: Some(true),
+                ..ConversationHeader::default()
+            },
+            ..RoomState::default()
+        };
+        for entry in entries {
+            let id = entry.id();
+            room.order.push(id);
+            room.entries.insert(id, entry);
+        }
+
+        let sub_room = RoomState {
+            header: ConversationHeader {
+                id: 202,
+                kind: "subagent".into(),
+                title: "worker-a".into(),
+                cwd: "/work/shop-web".into(),
+                ..ConversationHeader::default()
+            },
+            ..RoomState::default()
+        };
+
+        st.app.sessions = vec![
+            SessionListItem {
+                id: 101,
+                title: Some("Tool steps a11y test".into()),
+                cwd: "/work/shop-web".into(),
+                ..SessionListItem::default()
+            },
+            SessionListItem {
+                id: 202,
+                title: Some("worker-a".into()),
+                cwd: "/work/shop-web".into(),
+                ..SessionListItem::default()
+            },
+        ];
+        st.app.rooms.clear();
+        st.app.rooms.insert(101, room);
+        st.app.rooms.insert(202, sub_room);
+        st.app.active_session = Some(101);
+        st.app.expanded_tools.clear();
+
+        let ring = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        for i in 0..4 {
+            rt.frame(i as f64 * 0.1);
+        }
+        (rt, ring)
+    }
+
+    #[inline(never)]
+    fn check_sm05_tool_headers_and_action() {
+        let (mut rt, ring) = build_tools_runtime();
+        let mut clock = 1.0;
+
+        let bash_hdr_key = "primary-tc-2-0-call_bash_1-hdr";
+        let sub_hdr_key = "primary-tc-2-1-call_sub_1-hdr";
+        let sub_open_key = "primary-tc-2-1-call_sub_1-open-sub";
+        let tr_hdr_key = "primary-tr-res-orphan_read_1-hdr";
+
+        assert_no_horizontal_overflow(&rt, "primary-tc-2-0-call_bash_1", "swfix1 sm05 bash");
+        assert_no_horizontal_overflow(&rt, "primary-tc-2-1-call_sub_1", "swfix1 sm05 subagent");
+        assert_no_horizontal_overflow(&rt, "primary-tr-res-orphan_read_1", "swfix1 sm05 tr");
+
+        let bash_hdr = element_by_key(&rt, bash_hdr_key);
+        assert_eq!(bash_hdr.role, "button", "SM-05: tc header must have role button");
+        assert!(bash_hdr.focusable, "SM-05: tc header must be a Tab stop");
+        assert_eq!(bash_hdr.expanded, Some(false), "SM-05: closed tc header expanded=false");
+        assert_eq!(
+            bash_hdr
+                .accessible_name
+                .or(bash_hdr.label)
+                .as_deref(),
+            Some("bash npm test"),
+            "SM-05: tc header accessible name must be tool name then subject"
+        );
+        assert!(
+            bash_hdr.rect[2] >= 23.9 && bash_hdr.rect[3] >= 23.9,
+            "SM-05: tc header hit area {:?} must be >= 24x24 pt",
+            bash_hdr.rect
+        );
+
+        let tr_hdr = element_by_key(&rt, tr_hdr_key);
+        assert_eq!(tr_hdr.role, "button", "SM-05: tr header must have role button");
+        assert!(tr_hdr.focusable, "SM-05: tr header must be a Tab stop");
+        assert_eq!(tr_hdr.expanded, Some(false), "SM-05: closed tr header expanded=false");
+        assert_eq!(
+            tr_hdr.accessible_name.or(tr_hdr.label).as_deref(),
+            Some("read"),
+            "SM-05: tr header accessible name must be tool name"
+        );
+
+        let tool_issues: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("primary-tc-") || k.starts_with("primary-tr-"))
+            })
+            .collect();
+        assert!(
+            tool_issues.is_empty(),
+            "SM-05: tool step headers and actions must have 0 a11y issues: {tool_issues:?}"
+        );
+
+        // Tab to bash header, press Return to expand and collapse.
+        assert!(
+            tab_to(&mut rt, bash_hdr_key, &mut clock).is_some(),
+            "SM-05: Tab must reach `{bash_hdr_key}`"
+        );
+        assert!(
+            has_kit_focus_ring(&mut rt, clock, ring),
+            "SM-05: focused tool header must paint kit focus ring"
+        );
+        send_key(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert_eq!(
+            element_by_key(&rt, bash_hdr_key).expanded,
+            Some(true),
+            "SM-05: Return must expand tool step and flip expanded=true"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("primary-tc-2-0-call_bash_1-cmd")),
+            "SM-05: expanding bash step must mount its body"
+        );
+        send_key(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert_eq!(
+            element_by_key(&rt, bash_hdr_key).expanded,
+            Some(false),
+            "SM-05: second Return must close tool step and flip expanded=false"
+        );
+
+        // Standalone tool result header also toggles with Tab + Return.
+        assert!(
+            tab_to(&mut rt, tr_hdr_key, &mut clock).is_some(),
+            "SM-05: Tab must reach `{tr_hdr_key}`"
+        );
+        send_key(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert_eq!(
+            element_by_key(&rt, tr_hdr_key).expanded,
+            Some(true),
+            "SM-05: Return must expand standalone tool result"
+        );
+        send_key(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert_eq!(
+            element_by_key(&rt, tr_hdr_key).expanded,
+            Some(false),
+            "SM-05: Return must collapse standalone tool result"
+        );
+
+        // Header action button (`Open` subagent) is its own Tab stop and must NOT toggle the step.
+        assert!(
+            tab_to(&mut rt, sub_hdr_key, &mut clock).is_some(),
+            "SM-05: Tab must reach `{sub_hdr_key}`"
+        );
+        assert_eq!(element_by_key(&rt, sub_hdr_key).expanded, Some(false));
+        assert!(
+            tab_to(&mut rt, sub_open_key, &mut clock).is_some(),
+            "SM-05: Tab must reach header_action `{sub_open_key}` as its own Tab stop"
+        );
+        let sub_open = element_by_key(&rt, sub_open_key);
+        assert_eq!(sub_open.role, "button", "SM-05: header_action must be a button");
+        assert!(
+            sub_open.rect[2] >= 23.9 && sub_open.rect[3] >= 23.9,
+            "SM-05: header_action hit area {:?} must be >= 24x24 pt",
+            sub_open.rect
+        );
+        send_key(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(202),
+            "SM-05: Return on header_action must open the subagent"
+        );
+        assert!(
+            !rt.state.app.expanded_tools.contains("101:call_sub_1"),
+            "SM-05: activating header_action must not toggle the tool step"
+        );
+    }
+
+    #[test]
+    fn swfix1_sm05_tool_step_header_is_button_with_expanded() {
+        check_sm05_tool_headers_and_action();
     }
 }
 
