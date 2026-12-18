@@ -348,14 +348,22 @@ pub(super) fn resolve_autocomplete_for_state(
         room,
         &s.app.server_meta.extension_commands,
     )?;
-    if let AutocompleteKind::Slash(ref mut items) = ac
-        && (!s.app.user.role.eq_ignore_ascii_case("owner")
-            || !crate::ui::server_compat::server_feature_available(
+    if let AutocompleteKind::Slash(ref mut items) = ac {
+        let owner = crate::ui::overlays::is_owner(s);
+        let cleanup_available = owner
+            && crate::ui::server_compat::server_feature_available(
                 s,
                 crate::ui::server_compat::ServerFeature::SessionCleanup,
-            ))
-    {
-        items.retain(|item| item.name != "cleanup");
+            );
+        items.retain(|item| {
+            if item.name.eq_ignore_ascii_case("cleanup") {
+                cleanup_available
+            } else if item.name.eq_ignore_ascii_case("updates") {
+                owner
+            } else {
+                true
+            }
+        });
         if items.is_empty() {
             return None;
         }

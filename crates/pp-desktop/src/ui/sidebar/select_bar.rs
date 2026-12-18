@@ -6,7 +6,9 @@ use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, Overlay};
 use crate::theme_kit::PocketTokens;
+use crate::ui::boards::can_steer;
 use crate::ui::icons;
+use crate::ui::overlays::is_owner;
 use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
 
@@ -21,6 +23,18 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
     };
     let count = selected_ids.len();
     let in_archived = s.app.sidebar_tab == SidebarTab::Archived;
+    let is_session_archived = |id: ConversationId| {
+        s.app
+            .session_by_id(id)
+            .map_or(in_archived, |sess| sess.is_archived())
+    };
+    let restoring = !selected_ids.is_empty()
+        && selected_ids.iter().copied().all(is_session_archived);
+    let can_pin_chosen = !selected_ids.is_empty()
+        && selected_ids
+            .iter()
+            .copied()
+            .all(|id| !is_session_archived(id));
     let all_pinned = !selected_ids.is_empty()
         && selected_ids
             .iter()
@@ -36,11 +50,6 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
                 .is_some_and(|sess| !sess.is_archived() && priority.unread(sess))
         })
         .collect();
-
-    let ids_archive = selected_ids.clone();
-    let ids_pin = selected_ids.clone();
-    let ids_tags = selected_ids.clone();
-    let ids_cleanup = selected_ids;
 
     let action_btn = |key: &'static str,
                       label: &'static str,
@@ -78,17 +87,16 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
         })
     };
 
-    let mut actions_row = row()
-        .w_full()
-        .gap(5.0)
-        .flex_wrap()
-        .items_center()
-        .child(action_btn(
+    let mut actions_row = row().w_full().gap(5.0).flex_wrap().items_center();
+
+    if can_steer(s) {
+        let ids_archive = selected_ids.clone();
+        actions_row = actions_row.child(action_btn(
             "select-bar-archive",
-            if in_archived { "Unarchive" } else { "Archive" },
+            if restoring { "Unarchive" } else { "Archive" },
             false,
             Box::new(move |st: &mut DesktopState| {
-                let target_archived = !in_archived;
+                let target_archived = !restoring;
                 if target_archived {
                     st.record_undo_archive(ids_archive.clone());
                 }
@@ -103,8 +111,12 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
                 clear_selection_anchor();
                 st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
             }),
-        ))
-        .child(action_btn(
+        ));
+    }
+
+    if can_pin_chosen {
+        let ids_pin = selected_ids.clone();
+        actions_row = actions_row.child(action_btn(
             "select-bar-pin",
             if all_pinned { "Unpin" } else { "Pin" },
             false,
@@ -122,6 +134,7 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
                 st.save_prefs();
             }),
         ));
+    }
 
     if !unread_ids.is_empty() {
         actions_row = actions_row.child(action_btn(
@@ -143,18 +156,21 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
         ));
     }
 
-    actions_row = actions_row
-        .child(action_btn(
-            "select-bar-tags",
-            "Tags",
-            false,
-            Box::new(move |st: &mut DesktopState| {
-                st.tag_edit_ids = ids_tags.clone();
-                st.tag_edit_input.clear();
-                st.open_overlay(Overlay::EditTags);
-            }),
-        ))
-        .child(action_btn(
+    let ids_tags = selected_ids.clone();
+    actions_row = actions_row.child(action_btn(
+        "select-bar-tags",
+        "Tags",
+        false,
+        Box::new(move |st: &mut DesktopState| {
+            st.tag_edit_ids = ids_tags.clone();
+            st.tag_edit_input.clear();
+            st.open_overlay(Overlay::EditTags);
+        }),
+    ));
+
+    if is_owner(s) {
+        let ids_cleanup = selected_ids;
+        actions_row = actions_row.child(action_btn(
             "select-bar-cleanup",
             "Clean up",
             true,
@@ -167,6 +183,7 @@ pub(super) fn render_bulk_select_bar(s: &DesktopState, t: &PocketTokens, k: &Kit
                 st.send_command(BackendCommand::CleanupJob);
             }),
         ));
+    }
 
     col()
         .key("sidebar-select-bar")
@@ -509,6 +526,166 @@ mod tests {
         // Layout check at narrow (220 pt) and standard (320 pt) sidebar widths.
         mark_read_narrow_layout_check(220.0);
         mark_read_narrow_layout_check(320.0);
+    }
+
+    #[inline(never)]
+    fn t117_assert_archive_visibility(
+        role: &str,
+        tab: SidebarTab,
+        archived: bool,
+        expect_visible: bool,
+        expect_label: Option<&str>,
+        sb_w: f32,
+    ) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.app.user.role = role.into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = tab;
+        st.sidebar_pane.set_width(sb_w);
+        let now = 1_700_000_000_000u64;
+        st.app.sessions = vec![SessionListItem {
+            id: 401,
+            title: Some("Sample session".into()),
+            cwd: "/work/shop-web".into(),
+            created_at: now - 5_000,
+            updated_at: now - 1_000,
+            archived: Some(archived),
+            ..SessionListItem::default()
+        }];
+        st.app.multi_selected.insert(401);
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let rt = run(st, (1280.0, 800.0));
+        assert!(
+            has_key(&rt, "sidebar-select-bar"),
+            "X-259: select bar must render when a session is selected"
+        );
+        assert_eq!(
+            has_key(&rt, "select-bar-archive"),
+            expect_visible,
+            "X-259: role={role:?} tab={tab:?} archived={archived} expected select-bar-archive={expect_visible}"
+        );
+        if let Some(expected) = expect_label {
+            let el = find_el(&rt, "select-bar-archive");
+            let name = el
+                .accessible_name
+                .as_deref()
+                .or(el.label.as_deref())
+                .unwrap_or_default();
+            assert_eq!(
+                name, expected,
+                "X-259: select-bar-archive label for role={role:?} archived={archived}"
+            );
+        }
+        assert_no_horizontal_overflow(
+            &rt,
+            "sidebar-panel",
+            &format!("t117-x259-archive-{role}-{archived}-sb{sb_w}"),
+        );
+    }
+
+    /// X-259: Viewers cannot steer, so the select bar hides Archive and Unarchive for them.
+    #[test]
+    fn t117_x259_viewer_select_bar_has_no_archive() {
+        t117_assert_archive_visibility("viewer", SidebarTab::Priority, false, false, None, 220.0);
+        t117_assert_archive_visibility("viewer", SidebarTab::Archived, true, false, None, 320.0);
+        t117_assert_archive_visibility("Viewer", SidebarTab::Priority, false, false, None, 320.0);
+        t117_assert_archive_visibility(
+            "editor",
+            SidebarTab::Priority,
+            false,
+            true,
+            Some("Archive"),
+            320.0,
+        );
+        t117_assert_archive_visibility(
+            "owner",
+            SidebarTab::Archived,
+            true,
+            true,
+            Some("Unarchive"),
+            220.0,
+        );
+    }
+
+    #[inline(never)]
+    fn t117_assert_pin_visibility(
+        tab: SidebarTab,
+        selected: &[u64],
+        pinned: &[u64],
+        expect_visible: bool,
+        expect_label: Option<&str>,
+    ) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = tab;
+        let now = 1_700_000_000_000u64;
+        st.app.sessions = vec![
+            SessionListItem {
+                id: 501,
+                title: Some("Active one".into()),
+                cwd: "/work/shop-web".into(),
+                created_at: now - 5_000,
+                updated_at: now - 1_000,
+                archived: Some(false),
+                ..SessionListItem::default()
+            },
+            SessionListItem {
+                id: 502,
+                title: Some("Archived one".into()),
+                cwd: "/work/shop-web".into(),
+                created_at: now - 6_000,
+                updated_at: now - 2_000,
+                archived: Some(true),
+                ..SessionListItem::default()
+            },
+        ];
+        st.app.pinned_sessions = pinned.to_vec();
+        for &id in selected {
+            st.app.multi_selected.insert(id);
+        }
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let rt = run(st, (1280.0, 800.0));
+        assert_eq!(
+            has_key(&rt, "select-bar-pin"),
+            expect_visible,
+            "X-259: tab={tab:?} selected={selected:?} pinned={pinned:?} expected select-bar-pin={expect_visible}"
+        );
+        if let Some(expected) = expect_label {
+            let el = find_el(&rt, "select-bar-pin");
+            let name = el
+                .accessible_name
+                .as_deref()
+                .or(el.label.as_deref())
+                .unwrap_or_default();
+            assert_eq!(
+                name, expected,
+                "X-259: select-bar-pin label for selected={selected:?} pinned={pinned:?}"
+            );
+        }
+        assert_no_horizontal_overflow(
+            &rt,
+            "sidebar-panel",
+            &format!("t117-x259-pin-{tab:?}-{selected:?}"),
+        );
+    }
+
+    /// X-259: The select bar hides Pin and Unpin whenever any selected session is archived.
+    #[test]
+    fn t117_x259_archived_selection_has_no_pin() {
+        // Archived session only (unpinned and pinned) -> no Pin/Unpin.
+        t117_assert_pin_visibility(SidebarTab::Archived, &[502], &[], false, None);
+        t117_assert_pin_visibility(SidebarTab::Archived, &[502], &[502], false, None);
+        // Mixed selection (one active + one archived) -> no Pin/Unpin.
+        t117_assert_pin_visibility(SidebarTab::Priority, &[501, 502], &[], false, None);
+        t117_assert_pin_visibility(SidebarTab::Priority, &[501, 502], &[501, 502], false, None);
+        // Active session only -> Pin when unpinned, Unpin when pinned.
+        t117_assert_pin_visibility(SidebarTab::Priority, &[501], &[], true, Some("Pin"));
+        t117_assert_pin_visibility(SidebarTab::Priority, &[501], &[501], true, Some("Unpin"));
     }
 }
 

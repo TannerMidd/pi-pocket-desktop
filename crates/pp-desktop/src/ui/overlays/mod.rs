@@ -48,12 +48,18 @@ pub(crate) fn localize_shortcut(raw: &str) -> String {
 pub(crate) const THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh"];
 pub(crate) const KEY_NEW_FOLDER: &str = "__overlay__:new_folder";
 
+/// Owner-only rule matching `pp_state::commands` (T-99): only the `"owner"` role qualifies.
+pub(crate) fn is_owner(s: &DesktopState) -> bool {
+    s.app.user.role.eq_ignore_ascii_case("owner")
+}
+
 /// Extra parity actions exposed in both the `Mod+K` Launcher and Session Menu.
 pub(crate) struct ParityActionSpec {
     id: &'static str,
     title: &'static str,
     subtitle: &'static str,
     badge: &'static str,
+    owner_only: bool,
 }
 
 pub(crate) const PARITY_LAUNCHER_ACTIONS: &[ParityActionSpec] = &[
@@ -62,96 +68,112 @@ pub(crate) const PARITY_LAUNCHER_ACTIONS: &[ParityActionSpec] = &[
         title: "Design Studio",
         subtitle: "Open interactive HTML designs, versions, comments, tweaks & design system",
         badge: "Design",
+        owner_only: false,
     },
     ParityActionSpec {
         id: "find",
         title: "Find in session (Mod+F)",
         subtitle: "Search messages, tool calls, shell output, and history in this session",
         badge: "Mod+F",
+        owner_only: false,
     },
     ParityActionSpec {
         id: "export-markdown",
         title: "Export Markdown",
         subtitle: "Export the active session transcript as Markdown",
         badge: "Export",
+        owner_only: false,
     },
     ParityActionSpec {
         id: "subagents-board",
         title: "Subagents Board",
         subtitle: "Monitor and steer active child subagent sessions",
         badge: "Board",
+        owner_only: false,
     },
     ParityActionSpec {
         id: "running-board",
         title: "Running Board",
         subtitle: "Inspect all currently running sessions, tasks, and schedules",
         badge: "Board",
+        owner_only: false,
     },
     ParityActionSpec {
         id: "people-manage",
         title: "People & Invites",
         subtitle: "Manage collaborator roles, access scopes, and invite links",
         badge: "People",
+        owner_only: false,
     },
     ParityActionSpec {
         id: "invite",
         title: "Create Invite Link",
         subtitle: "Generate a one-time join code and shareable link",
         badge: "Invite",
+        owner_only: false,
     },
     ParityActionSpec {
         id: "edit-tags",
         title: "Edit Session Tags",
         subtitle: "Add or remove shared tags on the active session",
         badge: "Tags",
+        owner_only: false,
     },
     ParityActionSpec {
         id: "filter-tags",
         title: "Filter by Tags",
         subtitle: "Filter the sessions sidebar by one or more tags",
         badge: "Tags",
+        owner_only: false,
     },
     ParityActionSpec {
         id: "agy-runs",
         title: "Antigravity Runs",
         subtitle: "Inspect, steer, or stop Antigravity runs in this session",
         badge: "Agy",
+        owner_only: false,
     },
     ParityActionSpec {
         id: "ask-someone",
         title: "Questions for Others",
         subtitle: "Manage external questions, links, and received answers",
         badge: "Ask",
+        owner_only: false,
     },
     ParityActionSpec {
         id: "cleanup",
         title: "Clean up Archived Sessions",
         subtitle: "Reclaim disk space and remove stale git worktrees",
         badge: "Cleanup",
+        owner_only: true,
     },
     ParityActionSpec {
         id: "updates",
         title: "Update Pi Pocket",
         subtitle: "Check for new releases, review notes, and update server",
         badge: "Update",
+        owner_only: true,
     },
     ParityActionSpec {
         id: "worktree-info",
         title: "Worktree Info",
         subtitle: "Inspect git worktree branch, path, and live preview status",
         badge: "Git",
+        owner_only: false,
     },
     ParityActionSpec {
         id: "trust",
         title: "Project Trust",
         subtitle: "Review workspace trust status for local skills and settings",
         badge: "Trust",
+        owner_only: true,
     },
     ParityActionSpec {
         id: "history-search",
         title: "Prompt History (Ctrl+R)",
         subtitle: "Search and insert previously sent prompts into the composer",
         badge: "Ctrl+R",
+        owner_only: false,
     },
 ];
 

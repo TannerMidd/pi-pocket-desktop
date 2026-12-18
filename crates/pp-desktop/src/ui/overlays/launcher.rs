@@ -105,10 +105,14 @@ pub(super) fn query_launcher_augmented(s: &DesktopState, query: &str) -> Vec<Lau
         .trim()
         .to_ascii_lowercase();
     let has_session = s.app.active_session.is_some();
+    let owner = super::is_owner(s);
 
     let mut extra: Vec<LauncherItem> = Vec::new();
     for spec in PARITY_LAUNCHER_ACTIONS {
         if is_state_managed_action(spec.id) {
+            continue;
+        }
+        if spec.owner_only && !owner {
             continue;
         }
         if !has_session && is_session_only_parity_action(spec.id) {
@@ -1187,6 +1191,59 @@ mod b225b_tests {
         assert_cleanup_visibility_for_role("viewer", false);
         assert_cleanup_visibility_for_role("editor", false);
         assert_cleanup_visibility_for_role("owner", true);
+    }
+
+    #[inline(never)]
+    fn t117_assert_updates_visibility_for_role(role: &str, expect_visible: bool) {
+        let (mut st, _rx) = make_launcher_state();
+        st.app.user.role = role.into();
+
+        for query in [">", ">updates", "Update Pi Pocket", "updates"] {
+            let aug_items = query_launcher_augmented(&st, query);
+            let in_aug = aug_items
+                .iter()
+                .any(|it| matches!(it.kind, LauncherItemKind::Action("updates")));
+            assert_eq!(
+                in_aug, expect_visible,
+                "X-255: query_launcher_augmented({query:?}) for role={role:?} expected updates={expect_visible}"
+            );
+        }
+
+        // Slash autocomplete for /updates
+        st.composer_edit.replace_text("/updates");
+        let mut rt = run_rt(st, (1280.0, 820.0));
+        let slash_shown = rt
+            .elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("ac-slash-updates"));
+        assert_eq!(
+            slash_shown, expect_visible,
+            "X-255: /updates slash autocomplete for role={role:?} expected visible={expect_visible}"
+        );
+
+        // Executing /updates directly
+        let handled = rt.state.execute_slash_command("/updates");
+        assert_eq!(
+            handled, expect_visible,
+            "X-255: execute_slash_command('/updates') for role={role:?} expected handled={expect_visible}"
+        );
+        assert_eq!(
+            rt.state.overlay == Some(Overlay::Updates),
+            expect_visible,
+            "X-255: /updates overlay open for role={role:?} expected {expect_visible}"
+        );
+    }
+
+    /// X-255: "Update Pi Pocket" in the launcher and `/updates` (autocomplete and execution)
+    /// are owner-only, matching T-99's owner rule.
+    #[test]
+    fn t117_x255_non_owner_has_no_update_action_or_command() {
+        t117_assert_updates_visibility_for_role("guest", false);
+        t117_assert_updates_visibility_for_role("viewer", false);
+        t117_assert_updates_visibility_for_role("editor", false);
+        t117_assert_updates_visibility_for_role("", false);
+        t117_assert_updates_visibility_for_role("owner", true);
+        t117_assert_updates_visibility_for_role("Owner", true);
     }
 }
 

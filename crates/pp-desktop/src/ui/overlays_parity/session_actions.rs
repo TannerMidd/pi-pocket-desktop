@@ -454,23 +454,25 @@ pub(super) fn push_session_actions(
                     close_parity_overlay(st);
                 },
             ))
-            .child(sheet_action_row(
-                "sa-cleanup",
-                &icons::TRASH,
-                "Remove & clean up",
-                "Delete permanently",
-                true,
-                k,
-                t,
-                move |st: &mut DesktopState| {
-                    st.open_overlay(Overlay::SessionCleanup);
-                    st.send_command(BackendCommand::CleanupPlan {
-                        ids: Some(vec![session_id]),
-                        older_than_days: None,
-                    });
-                    st.send_command(BackendCommand::CleanupJob);
-                },
-            )),
+            .children(crate::ui::overlays::is_owner(s).then(|| {
+                sheet_action_row(
+                    "sa-cleanup",
+                    &icons::TRASH,
+                    "Remove & clean up",
+                    "Delete permanently",
+                    true,
+                    k,
+                    t,
+                    move |st: &mut DesktopState| {
+                        st.open_overlay(Overlay::SessionCleanup);
+                        st.send_command(BackendCommand::CleanupPlan {
+                            ids: Some(vec![session_id]),
+                            older_than_days: None,
+                        });
+                        st.send_command(BackendCommand::CleanupJob);
+                    },
+                )
+            })),
     );
 
     let card = col().w_full().child(header).child(
@@ -1038,5 +1040,50 @@ mod tests {
         b226e_mark_unread_and_save(&prefs_path);
         b226e_restart_and_check_unread(&prefs_path);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[inline(never)]
+    fn t117_assert_cleanup_entry_points_for_role(role: &str, expect_visible: bool) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.user.role = role.into();
+        st.app.sidebar_folded = false;
+        st.app.multi_selected.insert(106);
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        st.open_overlay(Overlay::SessionActions { session_id: 106 });
+
+        let rt = run(st);
+        assert_eq!(
+            has_key(&rt, "sa-cleanup"),
+            expect_visible,
+            "X-254: row menu sa-cleanup for role={role:?} expected visible={expect_visible}"
+        );
+        assert_eq!(
+            has_key(&rt, "select-bar-cleanup"),
+            expect_visible,
+            "X-254: select bar select-bar-cleanup for role={role:?} expected visible={expect_visible}"
+        );
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "session-actions-panel",
+            &format!("t117-x254-session-actions-{role}"),
+        );
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "sidebar-panel",
+            &format!("t117-x254-select-bar-{role}"),
+        );
+    }
+
+    /// X-254: "Remove & clean up" in the row menu and "Clean up" in the select bar show for the
+    /// owner only, matching T-99's owner rule.
+    #[test]
+    fn t117_x254_non_owner_has_no_cleanup_in_row_menu_or_select_bar() {
+        t117_assert_cleanup_entry_points_for_role("guest", false);
+        t117_assert_cleanup_entry_points_for_role("viewer", false);
+        t117_assert_cleanup_entry_points_for_role("editor", false);
+        t117_assert_cleanup_entry_points_for_role("", false);
+        t117_assert_cleanup_entry_points_for_role("owner", true);
+        t117_assert_cleanup_entry_points_for_role("Owner", true);
     }
 }
