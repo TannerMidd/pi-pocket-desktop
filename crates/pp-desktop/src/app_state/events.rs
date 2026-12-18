@@ -19,6 +19,7 @@ impl DesktopState {
                     return;
                 }
                 let is_hello = matches!(sev, ServerEvent::Hello(_));
+                let is_users = matches!(sev, ServerEvent::Users(_));
                 let history_loaded = match &sev {
                     ServerEvent::HistoryLoaded {
                         conversation_id,
@@ -82,6 +83,13 @@ impl DesktopState {
                 // A live delta that did not fit asks once for a full view (ST-08).
                 if is_hello {
                     self.live_resync_asked = false;
+                    self.account_ui.name_saving = false;
+                    self.account_ui.name_prev = None;
+                    self.account_ui.avatar_busy = false;
+                    self.account_ui.avatar_prev = None;
+                }
+                if is_hello || is_users {
+                    self.sync_account_name_from_state();
                 }
                 if std::mem::take(&mut self.app.resync_needed) && !self.live_resync_asked {
                     self.live_resync_asked = true;
@@ -905,6 +913,24 @@ impl DesktopState {
                 self.regenerate_invite_on_hello = false;
                 self.access_switch_error = Some((message.clone(), external_command));
                 self.app.push_notice("warning", message);
+            }
+            BackendEvent::MyNameSaved { name } => {
+                self.on_my_name_saved(name);
+            }
+            BackendEvent::MyNameSaveFailed => {
+                self.on_my_name_save_failed();
+            }
+            BackendEvent::AvatarUpdated => {
+                self.on_avatar_updated();
+            }
+            BackendEvent::AvatarRemoved => {
+                self.on_avatar_removed();
+            }
+            BackendEvent::AvatarActionFailed => {
+                self.on_avatar_action_failed();
+            }
+            BackendEvent::SignedOut => {
+                self.on_signed_out_event();
             }
             // ── lane: appearance ──────────────────────────────────────────────
             //    appearance: add new items at the end of this lane.

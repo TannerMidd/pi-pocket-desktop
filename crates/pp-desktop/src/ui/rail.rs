@@ -170,26 +170,51 @@ fn render_account_button(s: &DesktopState, active: bool, t: &PocketTokens) -> El
     } else {
         Color::TRANSPARENT
     };
+    let avatar_border = if active {
+        t.brand.alpha(0.55)
+    } else {
+        t.hair_strong
+    };
+
+    let avatar_face = if let Some(ver) = s.avatar_version_for(&s.app.user.id, None) {
+        s.request_avatar_image(&s.app.user.id, ver);
+        let cache_key = DesktopState::avatar_image_key(&s.app.user.id, ver);
+        if let Some(img) = s.decoded_images.get(&cache_key)
+            && img.error().is_none()
+        {
+            Some(
+                el().key("rail-account-avatar-img")
+                    .size(25.0, 25.0)
+                    .radius(12.5)
+                    .clip_rounded(12.5)
+                    .fill(t.card_raised)
+                    .border(1.0, avatar_border)
+                    .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
+            )
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let avatar_core = avatar_face.unwrap_or_else(|| {
+        el().size(25.0, 25.0)
+            .radius(t.r_pill)
+            .fill(if active { t.brand_soft } else { t.card_raised })
+            .border(1.0, avatar_border)
+            .center()
+            .child(
+                text(initials)
+                    .font(TextStyle::new(10.0, 640.0).lh(12.0))
+                    .color(if active { t.brand } else { t.text })
+                    .a11y_hidden(),
+            )
+    });
 
     let avatar = el()
         .size(25.0, 25.0)
-        .radius(t.r_pill)
-        .fill(if active { t.brand_soft } else { t.card_raised })
-        .border(
-            1.0,
-            if active {
-                t.brand.alpha(0.55)
-            } else {
-                t.hair_strong
-            },
-        )
-        .center()
-        .child(
-            text(initials)
-                .font(TextStyle::new(10.0, 640.0).lh(12.0))
-                .color(if active { t.brand } else { t.text })
-                .a11y_hidden(),
-        )
+        .child(avatar_core)
         .child(
             el().size(7.5, 7.5)
                 .radius(t.r_pill)
@@ -219,6 +244,7 @@ fn render_account_button(s: &DesktopState, active: bool, t: &PocketTokens) -> El
         .hover_fill(if active { t.card_raised } else { t.card })
         .cursor(Cursor::Pointer)
         .on_press(|s: &mut DesktopState| {
+            s.sync_account_name_from_state();
             s.app.rail_dest = RailDestination::Account;
             s.app.sidebar_folded = false;
         })

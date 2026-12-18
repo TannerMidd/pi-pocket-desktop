@@ -865,6 +865,7 @@ pub fn spawn_backend_worker(
                                     &shared_connection_id,
                                 );
                             }
+                            BackendCommand::SignOut => super::cmd_account::sign_out_worker(active_client.take(), sse_shutdown.take(), &sse_link, &shared_connection_id, &scope.emit, &scope.emit_server),
                             other => {
                                 let Some(client) = active_client.clone() else {
                                     if !other.is_passive() {

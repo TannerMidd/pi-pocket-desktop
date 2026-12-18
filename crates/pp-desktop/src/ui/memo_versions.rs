@@ -135,6 +135,7 @@ pub(super) fn rail_version(s: &DesktopState) -> u64 {
     s.app.sidebar_folded.hash(&mut h);
     s.app.connection.label().hash(&mut h);
     s.app.user.name.hash(&mut h);
+    crate::ui::account::rail_avatar_memo_key(s).hash(&mut h);
     s.workspace_board.is_some().hash(&mut h);
     (s.app.inspector == InspectorTab::Design).hash(&mut h);
     design_count(s, s.app.active_session).hash(&mut h);

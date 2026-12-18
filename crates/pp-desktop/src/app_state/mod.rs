@@ -658,6 +658,8 @@ pub struct DesktopState {
     // ── lane: people ──────────────────────────────────────────────────
     //    people: add new items at the end of this lane.
     // ── end of people lane header ──
+    /// Account card "Your name" and profile photo state (P-041, P-048).
+    pub(crate) account_ui: Box<crate::ui::account::AccountUiState>,
     // ── lane: appearance ──────────────────────────────────────────────
     //    appearance: add new items at the end of this lane.
     // ── end of appearance lane header ──
@@ -1000,6 +1002,7 @@ impl DesktopState {
             // ── lane: people ──────────────────────────────────────────────────
             //    people: add new items at the end of this lane.
             // ── end of people lane header ──
+            account_ui: Box::default(),
             // ── lane: appearance ──────────────────────────────────────────────
             //    appearance: add new items at the end of this lane.
             // ── end of appearance lane header ──
