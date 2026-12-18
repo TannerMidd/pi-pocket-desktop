@@ -37,65 +37,186 @@ pub fn is_valid_presentation_mode(mode: &str) -> bool {
     matches!(mode, "open" | "folded" | "hidden")
 }
 
-fn deserialize_presentation_mode<'de, D>(
-    deserializer: D,
-) -> Result<HashMap<String, String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    struct PresentationModeVisitor;
+/// Ordered map of per-kind entry presentation modes, oldest first and newest last
+/// (web `choosePresentationMode` in `web/entry-presentation.js`, X-175 / X-268).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PresentationModes {
+    entries: Vec<(String, String)>,
+}
 
-    impl<'de> serde::de::Visitor<'de> for PresentationModeVisitor {
-        type Value = HashMap<String, String>;
+/// Iterator over `(kind, mode)` pairs in [`PresentationModes`], oldest first.
+pub struct PresentationModesIter<'a>(std::slice::Iter<'a, (String, String)>);
 
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("a map of entry kinds to presentation modes")
-        }
+impl<'a> Iterator for PresentationModesIter<'a> {
+    type Item = (&'a String, &'a String);
 
-        fn visit_unit<E>(self) -> Result<Self::Value, E>
-        where
-            E: serde::de::Error,
-        {
-            Ok(HashMap::new())
-        }
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|(k, v)| (k, v))
+    }
 
-        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-        where
-            A: serde::de::MapAccess<'de>,
-        {
-            let mut seen: HashMap<String, (usize, Option<String>)> = HashMap::new();
-            let mut seq: usize = 0;
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
 
-            while let Some((key, value)) = map.next_entry::<String, serde_json::Value>()? {
-                let valid = match value {
-                    serde_json::Value::String(mode) if is_valid_presentation_mode(&mode) => {
-                        Some(mode)
-                    }
-                    _ => None,
-                };
-                seen.insert(key, (seq, valid));
-                seq += 1;
-            }
+impl ExactSizeIterator for PresentationModesIter<'_> {}
 
-            let mut valid_entries: Vec<(usize, String, String)> = seen
-                .into_iter()
-                .filter_map(|(key, (order, mode))| mode.map(|m| (order, key, m)))
-                .collect();
-
-            if valid_entries.len() > MAX_PRESENTATION_MODES {
-                valid_entries.sort_unstable_by_key(|(order, _, _)| *order);
-                let excess = valid_entries.len() - MAX_PRESENTATION_MODES;
-                valid_entries.drain(0..excess);
-            }
-
-            Ok(valid_entries
-                .into_iter()
-                .map(|(_, key, mode)| (key, mode))
-                .collect())
+impl PresentationModes {
+    pub fn new() -> Self {
+        Self {
+            entries: Vec::new(),
         }
     }
 
-    deserializer.deserialize_any(PresentationModeVisitor)
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn get(&self, kind: &str) -> Option<&String> {
+        self.entries
+            .iter()
+            .find(|(k, _)| k == kind)
+            .map(|(_, v)| v)
+    }
+
+    pub fn contains_key(&self, kind: &str) -> bool {
+        self.entries.iter().any(|(k, _)| k == kind)
+    }
+
+    pub fn iter(&self) -> PresentationModesIter<'_> {
+        PresentationModesIter(self.entries.iter())
+    }
+
+    /// Inserts `(kind, mode)` at the end (newest), moving an existing `kind` to the end.
+    pub fn insert(&mut self, kind: String, mode: String) -> Option<String> {
+        let prev = self
+            .entries
+            .iter()
+            .position(|(k, _)| k == &kind)
+            .map(|idx| self.entries.remove(idx).1);
+        self.entries.push((kind, mode));
+        prev
+    }
+
+    /// Records `mode` for `kind` at the end (newest) and evicts the oldest entries past
+    /// [`MAX_PRESENTATION_MODES`]. Returns `false` (leaving order untouched) if `mode` is
+    /// invalid or `kind` already has `mode` (web `choosePresentationMode`, X-268).
+    pub fn choose(&mut self, kind: &str, mode: &str) -> bool {
+        if !is_valid_presentation_mode(mode) {
+            return false;
+        }
+        if self.get(kind).map(String::as_str) == Some(mode) {
+            return false;
+        }
+        self.entries.retain(|(k, _)| k != kind);
+        self.entries.push((kind.to_string(), mode.to_string()));
+        if self.entries.len() > MAX_PRESENTATION_MODES {
+            let excess = self.entries.len() - MAX_PRESENTATION_MODES;
+            self.entries.drain(0..excess);
+        }
+        true
+    }
+
+    /// Drops invalid modes and evicts the oldest entries past [`MAX_PRESENTATION_MODES`].
+    pub fn trim(&mut self) {
+        self.entries
+            .retain(|(_, mode)| is_valid_presentation_mode(mode));
+        if self.entries.len() > MAX_PRESENTATION_MODES {
+            let excess = self.entries.len() - MAX_PRESENTATION_MODES;
+            self.entries.drain(0..excess);
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a PresentationModes {
+    type Item = (&'a String, &'a String);
+    type IntoIter = PresentationModesIter<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl Serialize for PresentationModes {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+
+        let mut map = serializer.serialize_map(Some(self.entries.len()))?;
+        for (kind, mode) in &self.entries {
+            map.serialize_entry(kind, mode)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for PresentationModes {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct PresentationModeVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for PresentationModeVisitor {
+            type Value = PresentationModes;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a map of entry kinds to presentation modes")
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(PresentationModes::new())
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut seen: HashMap<String, (usize, Option<String>)> = HashMap::new();
+                let mut seq: usize = 0;
+
+                while let Some((key, value)) = map.next_entry::<String, serde_json::Value>()? {
+                    let valid = match value {
+                        serde_json::Value::String(mode) if is_valid_presentation_mode(&mode) => {
+                            Some(mode)
+                        }
+                        _ => None,
+                    };
+                    seen.insert(key, (seq, valid));
+                    seq += 1;
+                }
+
+                let mut valid_entries: Vec<(usize, String, String)> = seen
+                    .into_iter()
+                    .filter_map(|(key, (order, mode))| mode.map(|m| (order, key, m)))
+                    .collect();
+
+                valid_entries.sort_unstable_by_key(|(order, _, _)| *order);
+                if valid_entries.len() > MAX_PRESENTATION_MODES {
+                    let excess = valid_entries.len() - MAX_PRESENTATION_MODES;
+                    valid_entries.drain(0..excess);
+                }
+
+                Ok(PresentationModes {
+                    entries: valid_entries
+                        .into_iter()
+                        .map(|(_, key, mode)| (key, mode))
+                        .collect(),
+                })
+            }
+        }
+
+        deserializer.deserialize_any(PresentationModeVisitor)
+    }
 }
 
 /// A sent prompt of one conversation (web `history.js` record, X-154).
@@ -256,8 +377,8 @@ pub struct LocalPrefs {
     pub sidebar_width: Option<f32>,
     #[serde(default)]
     pub inspector_width: Option<f32>,
-    #[serde(default, deserialize_with = "deserialize_presentation_mode")]
-    pub presentation_mode: HashMap<String, String>,
+    #[serde(default)]
+    pub presentation_mode: PresentationModes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_mode: Option<String>,
     /// What each person keeps on each server (T-45). Old files have none.
@@ -387,7 +508,7 @@ impl Default for LocalPrefs {
             tag_filter: Vec::new(),
             sidebar_width: None,
             inspector_width: None,
-            presentation_mode: HashMap::new(),
+            presentation_mode: PresentationModes::new(),
             access_mode: None,
             scopes: Vec::new(),
             diff_layout: None,
@@ -779,18 +900,9 @@ impl LocalPrefs {
     }
 
     /// Drops invalid presentation modes (anything other than `open`, `folded`, or `hidden`) and
-    /// caps the map to [`MAX_PRESENTATION_MODES`] entries (X-175).
+    /// caps the ordered map to [`MAX_PRESENTATION_MODES`] newest entries (X-175, X-268).
     fn trim_presentation_mode(&mut self) {
-        self.presentation_mode
-            .retain(|_, mode| is_valid_presentation_mode(mode));
-        if self.presentation_mode.len() > MAX_PRESENTATION_MODES {
-            let mut keys: Vec<String> = self.presentation_mode.keys().cloned().collect();
-            keys.sort();
-            let excess = keys.len() - MAX_PRESENTATION_MODES;
-            for drop_key in keys.into_iter().take(excess) {
-                self.presentation_mode.remove(&drop_key);
-            }
-        }
+        self.presentation_mode.trim();
     }
 }
 

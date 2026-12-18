@@ -165,11 +165,9 @@ fn current_presentation_mode(s: &DesktopState, kind: &str) -> &'static str {
 /// kind (matching web `onPresentationMode`), invalidates transcript memos, and fetches clipped
 /// entries in the active room when switching to `"open"`.
 fn set_presentation_mode_for_kind(st: &mut DesktopState, kind: &str, mode: &str) {
-    if st.presentation_mode.get(kind).map(String::as_str) == Some(mode) {
+    if !st.presentation_mode.choose(kind, mode) {
         return;
     }
-    st.presentation_mode
-        .insert(kind.to_string(), mode.to_string());
     st.save_prefs();
 
     let active_cid = st.app.active_session;
@@ -1653,6 +1651,192 @@ mod tests {
         b318d_part_1(room.clone());
         b318d_part_2(room);
         b318d_part_3();
+    }
+
+    /// Reads the exact key/value order serialized under `"presentationMode"` in a saved prefs JSON
+    /// file (bypassing `serde_json::Value`'s alphabetical `BTreeMap` object).
+    fn saved_presentation_mode_order(path: &std::path::Path) -> Vec<(String, String)> {
+        let raw = std::fs::read_to_string(path).expect("saved prefs json should be readable");
+        let marker = "\"presentationMode\":";
+        let start = raw
+            .find(marker)
+            .expect("saved prefs json must contain presentationMode")
+            + marker.len();
+        let after = &raw[start..];
+        let open = after
+            .find('{')
+            .expect("presentationMode must serialize as a JSON object");
+        let body = &after[open + 1..];
+        let close = body
+            .find('}')
+            .expect("presentationMode object must close");
+        let inner = &body[..close];
+
+        let mut pairs = Vec::new();
+        for line in inner.lines() {
+            let trimmed = line.trim().trim_end_matches(',');
+            if trimmed.is_empty() {
+                continue;
+            }
+            let (raw_key, raw_val) = trimmed
+                .split_once(':')
+                .expect("presentationMode entry line must have key: value");
+            let key: String =
+                serde_json::from_str(raw_key.trim()).expect("key must be a JSON string");
+            let val: String =
+                serde_json::from_str(raw_val.trim()).expect("value must be a JSON string");
+            pairs.push((key, val));
+        }
+        pairs
+    }
+
+    #[inline(never)]
+    fn t122_check_order_and_noop(path: &std::path::Path) {
+        let mut st = DesktopState::default();
+        // Deliberately non-alphabetical insertion order.
+        super::set_presentation_mode_for_kind(&mut st, "x.order.z", "open");
+        super::set_presentation_mode_for_kind(&mut st, "x.order.a", "hidden");
+        super::set_presentation_mode_for_kind(&mut st, "x.order.m", "folded");
+        super::set_presentation_mode_for_kind(&mut st, "x.order.b", "open");
+        super::set_presentation_mode_for_kind(&mut st, "x.order.y", "hidden");
+
+        // Re-selecting the same mode is a no-op and must not move `x.order.z` to the end.
+        super::set_presentation_mode_for_kind(&mut st, "x.order.z", "open");
+        // Changing `x.order.a` to a different mode moves it to the end (newest).
+        super::set_presentation_mode_for_kind(&mut st, "x.order.a", "open");
+        // Invalid modes must be ignored.
+        super::set_presentation_mode_for_kind(&mut st, "x.order.bad", "slides");
+
+        st.to_local_prefs()
+            .save_to(path)
+            .expect("save order prefs");
+        let saved = saved_presentation_mode_order(path);
+        let expected: Vec<(String, String)> = vec![
+            ("x.order.z".into(), "open".into()),
+            ("x.order.m".into(), "folded".into()),
+            ("x.order.b".into(), "open".into()),
+            ("x.order.y".into(), "hidden".into()),
+            ("x.order.a".into(), "open".into()),
+        ];
+        assert_eq!(
+            saved, expected,
+            "X-268: saved presentationMode keys must be oldest-first with updates moved to end"
+        );
+    }
+
+    #[inline(never)]
+    fn t122_fill_270_and_save(path: &std::path::Path) -> Vec<(String, String)> {
+        let modes = ["open", "folded", "hidden"];
+        let mut st = DesktopState::default();
+
+        for i in 0..270usize {
+            let kind = format!("x.mod.k{i:03}");
+            super::set_presentation_mode_for_kind(&mut st, &kind, modes[i % modes.len()]);
+        }
+
+        // Runtime map must already be capped at 256 with the 14 oldest kinds evicted.
+        assert_eq!(
+            st.presentation_mode.len(),
+            256,
+            "X-268: runtime presentation_mode must cap at 256 kinds"
+        );
+        for i in 0..14usize {
+            let old = format!("x.mod.k{i:03}");
+            assert!(
+                !st.presentation_mode.contains_key(&old),
+                "X-268: oldest kind {old} must be evicted at run time past 256 kinds"
+            );
+        }
+
+        // Same-mode choice on oldest surviving kind (`k014`, currently "hidden") is a no-op.
+        assert_eq!(
+            st.presentation_mode.get("x.mod.k014").map(String::as_str),
+            Some("hidden")
+        );
+        super::set_presentation_mode_for_kind(&mut st, "x.mod.k014", "hidden");
+
+        // Changing `k014` to a different mode moves it to the end without evicting `k015`.
+        super::set_presentation_mode_for_kind(&mut st, "x.mod.k014", "open");
+        assert_eq!(st.presentation_mode.len(), 256);
+        assert!(st.presentation_mode.contains_key("x.mod.k015"));
+
+        // Adding a 257th kind evicts `k015` (now the oldest), keeping `k014` near the end.
+        super::set_presentation_mode_for_kind(&mut st, "x.mod.k270", "folded");
+        assert_eq!(st.presentation_mode.len(), 256);
+        assert!(
+            !st.presentation_mode.contains_key("x.mod.k015"),
+            "X-268: next-oldest kind k015 must be evicted once k014 moved to the end"
+        );
+        assert_eq!(
+            st.presentation_mode.get("x.mod.k014").map(String::as_str),
+            Some("open")
+        );
+        assert_eq!(
+            st.presentation_mode.get("x.mod.k270").map(String::as_str),
+            Some("folded")
+        );
+
+        st.to_local_prefs()
+            .save_to(path)
+            .expect("save capped prefs");
+
+        let mut expected: Vec<(String, String)> = (16..270usize)
+            .map(|i| (format!("x.mod.k{i:03}"), modes[i % modes.len()].to_string()))
+            .collect();
+        expected.push(("x.mod.k014".into(), "open".into()));
+        expected.push(("x.mod.k270".into(), "folded".into()));
+
+        let saved = saved_presentation_mode_order(path);
+        assert_eq!(
+            saved, expected,
+            "X-268: saved presentationMode must preserve oldest-first order at 256 cap"
+        );
+        expected
+    }
+
+    #[inline(never)]
+    fn t122_reload_and_evict_oldest(
+        path_in: &std::path::Path,
+        path_out: &std::path::Path,
+        mut prev_order: Vec<(String, String)>,
+    ) {
+        let loaded = pp_state::LocalPrefs::load_from(path_in);
+        let mut st = DesktopState::default();
+        st.hydrate_from_prefs(loaded);
+
+        assert_eq!(st.presentation_mode.len(), 256);
+        super::set_presentation_mode_for_kind(&mut st, "x.mod.k271", "open");
+        assert_eq!(st.presentation_mode.len(), 256);
+        assert!(
+            !st.presentation_mode.contains_key("x.mod.k016"),
+            "X-268: after reload, adding a new kind must evict the oldest loaded kind (k016)"
+        );
+
+        st.to_local_prefs()
+            .save_to(path_out)
+            .expect("save reloaded prefs");
+
+        prev_order.remove(0);
+        prev_order.push(("x.mod.k271".into(), "open".into()));
+        let saved = saved_presentation_mode_order(path_out);
+        assert_eq!(
+            saved, prev_order,
+            "X-268: load -> update -> save must keep oldest-first order across restart"
+        );
+    }
+
+    #[test]
+    fn t122_x268_modes_save_oldest_first_and_cap_256() {
+        let dir = std::env::temp_dir().join(format!("pp-t122-x268-{}", uuid::Uuid::new_v4()));
+        let order_path = dir.join("order.json");
+        let cap_path = dir.join("cap.json");
+        let reload_path = dir.join("reload.json");
+
+        t122_check_order_and_noop(&order_path);
+        let expected_after_cap = t122_fill_270_and_save(&cap_path);
+        t122_reload_and_evict_oldest(&cap_path, &reload_path, expected_after_cap);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
