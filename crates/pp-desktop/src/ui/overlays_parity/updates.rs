@@ -441,7 +441,7 @@ fn format_install_where(st: &UpdatesStatus) -> Option<String> {
 // ===========================================================================
 
 pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketTokens) {
-    let status = s.app.updates_status.as_ref();
+    let status = s.app.updates_status.as_deref();
     let active_step = status
         .and_then(|st| st.step.as_deref())
         .map(str::trim)
@@ -1237,7 +1237,7 @@ mod tests {
         rt.update(|st, _| {
             st.cmd_tx = Some(tx);
             st.app.demo_mode = false;
-            st.app.updates_status = Some(status);
+            st.app.updates_status = Some(Box::new(status));
             st.open_overlay(Overlay::Updates);
         });
         for _ in 0..3 {
@@ -1418,7 +1418,7 @@ mod tests {
         // Moving to a new release resets warning confirmation (cannot carry over across versions).
         rt_warn.update(|st, _| {
             st.updates.applying = false;
-            st.app.updates_status = Some(UpdatesStatus {
+            st.app.updates_status = Some(Box::new(UpdatesStatus {
                 version: "0.36.1".into(),
                 available: true,
                 latest: Some(json!({
@@ -1428,7 +1428,7 @@ mod tests {
                     "warning": true,
                 })),
                 ..UpdatesStatus::default()
-            });
+            }));
         });
         rt_warn.frame(0.05);
         assert!(

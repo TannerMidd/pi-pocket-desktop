@@ -1482,7 +1482,7 @@ mod b212e_tests {
         );
 
         // Invalid input disables Save and shows "More than $0"
-        rt.update(|st, _| st.budget_edit = TextEdit::new("0"));
+        rt.update(|st, _| *st.budget_edit = TextEdit::new("0"));
         clock += 0.1;
         rt.frame(clock);
         assert!(
@@ -1496,7 +1496,7 @@ mod b212e_tests {
         );
 
         // Valid input dispatches SetPersonBudget { person: "u-alex", budget: Some(25.5) }
-        rt.update(|st, _| st.budget_edit = TextEdit::new("25.50"));
+        rt.update(|st, _| *st.budget_edit = TextEdit::new("25.50"));
         clock += 0.1;
         rt.frame(clock);
         click_key(&mut rt, "spend-limit-save-person-u-alex", &mut clock);
@@ -1638,7 +1638,7 @@ mod b212e_tests {
         // Editing the team total limit targets the lead session (id 1) with current budget 5.0
         click_key(&mut rt, "spend-team-edit-1", &mut clock);
         assert_eq!(rt.state.budget_edit.text, "5");
-        rt.update(|st, _| st.budget_edit = TextEdit::new("9.5"));
+        rt.update(|st, _| *st.budget_edit = TextEdit::new("9.5"));
         clock += 0.1;
         rt.frame(clock);
         click_key(&mut rt, "spend-limit-save-sess-1", &mut clock);

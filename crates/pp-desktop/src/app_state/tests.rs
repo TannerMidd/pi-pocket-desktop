@@ -300,14 +300,14 @@ fn extension_matching_handles_pocket_prefixed_names_and_triggers_on_hello() {
 fn agy_steps_incremental_merge_and_polling_lifecycle() {
     let (tx, mut rx) = tokio_mpsc::unbounded_channel();
     let mut st = DesktopState::new_with_demo(Some(tx), None, false);
-    st.agy_run_viewer = Some(AgyRunViewerState {
+    st.agy_run_viewer = Some(Box::new(AgyRunViewerState {
         conv_id: 99,
         run_id: "000202".into(),
         steps: None,
         raw_mode: false,
         raw_output: None,
         steer_draft: String::new(),
-    });
+    }));
 
     st.open_overlay(Overlay::AgyRunView);
     let mut cmds = Vec::new();

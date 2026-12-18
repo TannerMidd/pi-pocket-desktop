@@ -201,14 +201,14 @@ fn render_decision_row(
 }
 
 pub(crate) fn open_agy_run_viewer(st: &mut DesktopState, conv_id: ConversationId, run_id: &str) {
-    st.agy_run_viewer = Some(AgyRunViewerState {
+    st.agy_run_viewer = Some(Box::new(AgyRunViewerState {
         conv_id,
         run_id: run_id.to_string(),
         steps: None,
         raw_mode: false,
         raw_output: None,
         steer_draft: String::new(),
-    });
+    }));
     st.send_command(BackendCommand::LoadAgySteps {
         conv_id,
         run_id: run_id.to_string(),

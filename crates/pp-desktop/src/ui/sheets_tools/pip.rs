@@ -74,7 +74,7 @@ fn pending_when(item: &InboxItem, busy: bool) -> &'static str {
 fn open_pip_full_view(st: &mut DesktopState, pip_id: ConversationId) {
     clear_pip_ui(st);
     if !st.app.rooms.contains_key(&pip_id) {
-        let mut room = st.app.pip_room.clone().unwrap_or_default();
+        let mut room = st.app.pip_room.as_deref().cloned().unwrap_or_default();
         room.header.id = pip_id;
         if room.header.title.trim().is_empty() {
             room.header.title = "PiP".to_string();
@@ -676,7 +676,7 @@ fn render_pip_waiting_strip(
 pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
     let t = k.ext::<PocketTokens>();
     let status = s.app.pip_status.as_ref();
-    let pip_room = s.app.pip_room.as_ref();
+    let pip_room = s.app.pip_room.as_deref();
     let pip_id = status
         .map(|p| p.id)
         .or_else(|| pip_room.map(|r| r.header.id).filter(|&id| id > 0));
@@ -1317,7 +1317,7 @@ mod tests {
             },
         );
         pip_room.order = vec![1, 2];
-        st.app.pip_room = Some(pip_room);
+        st.app.pip_room = Some(Box::new(pip_room));
         st.app.inspector = InspectorTab::Pip;
         (st, rx)
     }

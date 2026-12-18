@@ -240,7 +240,7 @@ fn t40_x78_typing_anth_leaves_only_matching_rows() {
         st.app
             .providers
             .push(provider("aws-bedrock", "Amazon Cloud", false, None));
-        st.providers_search_edit = rune::TextEdit::new("BEDROCK");
+        *st.providers_search_edit = rune::TextEdit::new("BEDROCK");
     });
     settle(&mut rt, 8.0);
     assert!(

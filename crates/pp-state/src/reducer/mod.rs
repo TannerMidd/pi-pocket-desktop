@@ -1,7 +1,9 @@
 use pp_protocol::types::{ConversationId, ServerEvent, UsageSnapshot};
 use serde_json::Value;
 
-use crate::state::{ActiveModal, AppState, ConnectionStatus, RoomState};
+use crate::state::{ActiveModal, AppState, ConnectionStatus};
+#[cfg(test)]
+use crate::state::RoomState;
 
 mod connection;
 mod ext;
@@ -273,7 +275,7 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             state.server_meta.subagent_models = models;
         }
         ServerEvent::UpdatesStatusLoaded(status) => {
-            state.updates_status = Some(status);
+            state.updates_status = Some(Box::new(status));
         }
         // ── lane: settings.usage ──────────────────────────────────────────
         //    settings.usage: add new items at the end of this lane.
@@ -513,7 +515,7 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             state.pip_status = status;
         }
         ServerEvent::PipView(view) => {
-            let pip_room = state.pip_room.get_or_insert_with(RoomState::default);
+            let pip_room = state.pip_room.get_or_insert_with(Box::default);
             if apply_view_payload(pip_room, *view).is_err() {
                 state.resync_needed = true;
             }
@@ -653,7 +655,7 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             {
                 state.new_session_cwd = cwd;
             }
-            state.server_meta = hello.server;
+            *state.server_meta = hello.server;
             state.folder_favorites = hello.folder_favorites;
         }
         ServerEvent::Closing => {
@@ -799,7 +801,7 @@ pub fn reset_server_scope(state: &mut AppState) {
     state.users.clear();
     state.models.clear();
     state.guard = Default::default();
-    state.server_meta = Default::default();
+    *state.server_meta = Default::default();
     state.folder_favorites.clear();
     state.usage_summary = None;
 
