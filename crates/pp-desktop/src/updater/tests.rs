@@ -633,7 +633,13 @@ fn upd_deb_and_archive_give_the_command_to_run() {
     };
     let saved = downloads.join("pi-pocket-desktop_0.2.0_amd64.deb");
     assert!(saved.is_file(), "the package is in Downloads");
-    assert_eq!(command, Some(format!("sudo apt install {}", saved.display())));
+    assert_eq!(
+        command,
+        Some(format!(
+            "sudo apt install {}",
+            apply_linux::shell_quote(&saved.display().to_string())
+        ))
+    );
     assert!(url.starts_with("https://github.com/TannerMidd/pi-pocket-desktop/releases"));
 
     let tar = dir.join("pi-pocket-desktop-linux-x86_64.tar.gz");
@@ -647,12 +653,13 @@ fn upd_deb_and_archive_give_the_command_to_run() {
         command,
         Some(format!(
             "cd {} && tar -xzf pi-pocket-desktop-linux-x86_64.tar.gz && ./pi-pocket-desktop-linux-x86_64/install.sh",
-            downloads.display()
+            apply_linux::shell_quote(&downloads.display().to_string())
         ))
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
 #[test]
 fn upd_linux_install_kind_from_the_layout() {
     let dir = test_dir("kind");
@@ -685,5 +692,183 @@ fn upd_linux_install_kind_from_the_layout() {
         InstallKind::Other,
         "a dev build"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── Seams between the core and the platform files (UPD integration) ──────
+
+/// What `finish` did: the events, the quits, and the commands it started.
+#[derive(Default)]
+struct Seen {
+    events: std::sync::Mutex<Vec<String>>,
+    quits: std::sync::atomic::AtomicUsize,
+    started: std::sync::Mutex<Vec<RestartCommand>>,
+}
+
+fn run_finish(outcome: Result<ApplyOutcome, UpdateError>, start_ok: bool) -> Arc<Seen> {
+    let seen = Arc::new(Seen::default());
+    let (a, b, c) = (seen.clone(), seen.clone(), seen.clone());
+    let emit = move |ev: crate::worker::BackendEvent| {
+        a.events.lock().expect("lock").push(format!("{ev:?}"));
+    };
+    let quit = move || {
+        b.quits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    };
+    let start = move |cmd: &RestartCommand| {
+        c.started.lock().expect("lock").push(cmd.clone());
+        if start_ok {
+            Ok(())
+        } else {
+            Err("Could not start the new version: denied".to_string())
+        }
+    };
+    wiring::finish(outcome, &emit, &quit, &start);
+    seen
+}
+
+fn quits(seen: &Seen) -> usize {
+    seen.quits.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn events(seen: &Seen) -> Vec<String> {
+    seen.events.lock().expect("lock").clone()
+}
+
+/// (a) `RestartInto` starts the command, then quits; a command that does not start keeps the
+/// app open with the error.
+#[test]
+fn upd_seam_restart_into_starts_then_quits() {
+    let cmd = RestartCommand {
+        program: PathBuf::from("/bin/sh"),
+        args: vec!["-c".into(), "true".into()],
+    };
+    let seen = run_finish(Ok(ApplyOutcome::RestartInto(cmd.clone())), true);
+    assert_eq!(*seen.started.lock().expect("lock"), vec![cmd.clone()]);
+    assert_eq!(quits(&seen), 1);
+    assert!(events(&seen).iter().any(|e| e == "AppUpdateRestarting"));
+
+    let seen = run_finish(Ok(ApplyOutcome::RestartInto(cmd)), false);
+    assert_eq!(quits(&seen), 0, "the app stays open");
+    assert!(
+        events(&seen)
+            .iter()
+            .any(|e| e.contains("AppUpdateFailed") && e.contains("denied")),
+        "{:?}",
+        events(&seen)
+    );
+}
+
+/// (b) `QuitForHelper` only quits through the normal path; it starts nothing.
+#[test]
+fn upd_seam_quit_for_helper_quits_and_starts_nothing() {
+    let seen = run_finish(Ok(ApplyOutcome::QuitForHelper), true);
+    assert_eq!(quits(&seen), 1);
+    assert!(seen.started.lock().expect("lock").is_empty(), "the helper runs already");
+    assert!(events(&seen).iter().any(|e| e == "AppUpdateRestarting"));
+}
+
+/// (c) An `Err` from `apply` (and `Manual`) keeps the app open and shows why.
+#[test]
+fn upd_seam_error_and_manual_keep_the_app_open() {
+    let seen = run_finish(
+        Err(UpdateError::Io("the update helper did not start: denied".into())),
+        true,
+    );
+    assert_eq!(quits(&seen), 0);
+    assert!(seen.started.lock().expect("lock").is_empty());
+    assert!(
+        events(&seen)
+            .iter()
+            .any(|e| e.contains("AppUpdateFailed") && e.contains("helper did not start")),
+        "{:?}",
+        events(&seen)
+    );
+
+    let seen = run_finish(
+        Ok(ApplyOutcome::Manual {
+            reason: "r".into(),
+            command: Some("c".into()),
+            url: "u".into(),
+        }),
+        true,
+    );
+    assert_eq!(quits(&seen), 0);
+    assert!(events(&seen).iter().any(|e| e.contains("AppUpdateManual")));
+}
+
+/// (a) The detached command has its own process group and null stdin, stdout and stderr, so it
+/// outlives the app. The child writes what it sees, then the test reads it.
+#[cfg(target_os = "linux")]
+#[test]
+fn upd_seam_detached_command_has_its_own_group_and_null_streams() {
+    let dir = test_dir("detached");
+    let out = dir.join("out");
+    let script = format!(
+        "exec 3> '{0}.tmp'; echo \"$$ $(ps -o pgid= -p $$ | tr -d ' ')\" >&3; readlink /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/2 >&3; exec 3>&-; mv '{0}.tmp' '{0}'",
+        out.display()
+    );
+    let cmd = RestartCommand {
+        program: PathBuf::from("/bin/sh"),
+        args: vec!["-c".into(), script],
+    };
+    let mut child = wiring::detached_command(&cmd).spawn().expect("start");
+    let status = child.wait().expect("wait");
+    assert!(status.success());
+    let text = std::fs::read_to_string(&out).expect("the child wrote its view");
+    let mut lines = text.lines();
+    let ids: Vec<&str> = lines.next().unwrap_or_default().split_whitespace().collect();
+    assert_eq!(ids.len(), 2, "{text:?}");
+    assert_eq!(ids[0], ids[1], "the command leads its own process group: {text:?}");
+    let own_group = std::fs::read_to_string("/proc/self/stat")
+        .ok()
+        .and_then(|s| s.rsplit(')').next().map(str::to_string))
+        .and_then(|s| s.split_whitespace().nth(2).map(str::to_string))
+        .unwrap_or_default();
+    assert_ne!(ids[1], own_group, "not the app's group");
+    let streams: Vec<&str> = lines.collect();
+    assert_eq!(streams, vec!["/dev/null"; 3], "{text:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// (d) The start hook reaches each platform hook with the right path.
+#[test]
+fn upd_seam_after_start_calls_each_platform_hook() {
+    let dir = test_dir("after-start");
+
+    let app = dir.join("Pi_Pocket.AppImage");
+    std::fs::write(&app, b"new").expect("app");
+    std::fs::write(dir.join("Pi_Pocket.AppImage.old"), b"old").expect("old");
+    assert_eq!(
+        after_start_on(&InstallKind::AppImage { path: app.clone() }, &dir, false),
+        None
+    );
+    assert!(app.is_file(), "the running AppImage stays");
+    assert!(!dir.join("Pi_Pocket.AppImage.old").exists(), "AppImage: .old removed");
+
+    let bundle = dir.join("Pi Pocket Desktop.app");
+    std::fs::create_dir_all(&bundle).expect("bundle");
+    std::fs::create_dir_all(dir.join(".Pi Pocket Desktop.app.old")).expect("old bundle");
+    std::fs::create_dir_all(dir.join(".Pi Pocket Desktop.app.update")).expect("staging");
+    assert_eq!(
+        after_start_on(&InstallKind::MacApp { bundle: bundle.clone() }, &dir, false),
+        None
+    );
+    assert!(bundle.is_dir(), "the running bundle stays");
+    assert!(!dir.join(".Pi Pocket Desktop.app.old").exists(), "macOS: .old removed");
+    assert!(!dir.join(".Pi Pocket Desktop.app.update").exists(), "macOS: staging removed");
+
+    let cache = dir.join("cache");
+    std::fs::create_dir_all(&cache).expect("cache");
+    let log = cache.join("update-setup.log");
+    std::fs::write(
+        cache.join("update-result.txt"),
+        format!("exit=5\nversion=0.2.0\nlog={}\n", log.display()),
+    )
+    .expect("result");
+    let result = after_start_on(&InstallKind::Other, &cache, true).expect("a Windows result");
+    assert!(!result.ok);
+    assert_eq!(result.log.as_deref(), Some(log.as_path()));
+    assert!(result.message.contains("Setup exit code 5"), "{}", result.message);
+    assert_eq!(after_start_on(&InstallKind::Other, &cache, true), None, "it shows once");
     let _ = std::fs::remove_dir_all(&dir);
 }

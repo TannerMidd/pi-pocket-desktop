@@ -157,8 +157,24 @@ async fn update(
     quit: &Arc<dyn Fn() + Send + Sync>,
     release: Release,
 ) {
-    match download_and_apply(emit, &release).await {
-        Ok(ApplyOutcome::RestartInto(cmd)) => match start_detached(&cmd) {
+    let outcome = download_and_apply(emit, &release).await;
+    finish(outcome, emit.as_ref(), quit.as_ref(), &start_detached);
+}
+
+/// What the app does with the result of an install:
+/// - `RestartInto`: start the command detached, then quit through the normal path (its server
+///   stops); a command that does not start keeps the app open with the error.
+/// - `QuitForHelper`: the helper runs already; only quit, start nothing.
+/// - `Manual`: show the steps; the app stays open.
+/// - `Err`: show the error; the app stays open and nothing changed.
+pub(crate) fn finish(
+    outcome: Result<ApplyOutcome, UpdateError>,
+    emit: &(dyn Fn(BackendEvent) + Send + Sync),
+    quit: &(dyn Fn() + Send + Sync),
+    start: &dyn Fn(&RestartCommand) -> Result<(), String>,
+) {
+    match outcome {
+        Ok(ApplyOutcome::RestartInto(cmd)) => match start(&cmd) {
             Ok(()) => {
                 emit(BackendEvent::AppUpdateRestarting);
                 quit();
@@ -216,8 +232,10 @@ async fn download_and_apply(
         .map_err(|e| UpdateError::Io(e.to_string()))?
 }
 
-/// Starts `cmd` with no window and no tie to this process, so that it outlives the app.
-fn start_detached(cmd: &RestartCommand) -> Result<(), String> {
+/// The command for `cmd` that outlives the app: its own process group (Unix), no window
+/// (Windows), and stdin, stdout and stderr on null, so that the app's end or its terminal does not
+/// stop it.
+pub(crate) fn detached_command(cmd: &RestartCommand) -> std::process::Command {
     let mut command = std::process::Command::new(&cmd.program);
     command
         .args(&cmd.args)
@@ -231,6 +249,11 @@ fn start_detached(cmd: &RestartCommand) -> Result<(), String> {
     }
     pp_protocol::proc_util::no_console(&mut command);
     command
+}
+
+/// Starts `cmd` detached ([`detached_command`]).
+pub(crate) fn start_detached(cmd: &RestartCommand) -> Result<(), String> {
+    detached_command(cmd)
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("Could not start the new version: {e}"))

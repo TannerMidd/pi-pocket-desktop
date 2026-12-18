@@ -151,7 +151,6 @@ pub enum ApplyOutcome {
     RestartInto(RestartCommand),
     /// The platform code already started a detached helper (Windows, macOS: their workers). that waits for this process to end,
     /// installs the update and starts the app again: only quit through the normal path.
-    #[allow(dead_code)]
     QuitForHelper,
     /// The app cannot install it itself: show `reason`, the `command` to copy, and `url`.
     Manual {
@@ -236,12 +235,21 @@ pub(crate) fn linux_install_kind(
 /// The hooks of the platform files at start (after the window is up): a result that an update
 /// left, and the clean-up of the old copy once the new app runs.
 pub(crate) fn after_start(kind: &InstallKind, cache: &Path) -> Option<UpdateResult> {
+    after_start_on(kind, cache, cfg!(windows))
+}
+
+/// [`after_start`] with the platform as a value, so that the tests run every branch.
+pub(crate) fn after_start_on(
+    kind: &InstallKind,
+    cache: &Path,
+    windows: bool,
+) -> Option<UpdateResult> {
     match kind {
         InstallKind::MacApp { bundle } => apply_macos::finish_pending(bundle),
         InstallKind::AppImage { path } => apply_linux::finish_pending(path),
         _ => {}
     }
-    if cfg!(windows) {
+    if windows {
         return apply_windows::take_last_result(cache);
     }
     None
@@ -526,7 +534,6 @@ pub(crate) fn asset_for<'a>(kind: &InstallKind, arch: Arch, release: &'a Release
 }
 
 /// The SHA-256 of the file at `path`, in lower-case hex (the Windows helper checks it again).
-#[allow(dead_code)]
 pub(crate) fn sha256_file(path: &Path) -> Result<String, UpdateError> {
     use std::io::Read as _;
     let mut file = std::fs::File::open(path).map_err(|e| UpdateError::Io(e.to_string()))?;
