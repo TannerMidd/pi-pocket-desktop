@@ -35,7 +35,7 @@ mod spawn;
 #[cfg(test)]
 mod tests;
 
-pub use commands::{BackendCommand, BackendEvent};
+pub use commands::{BackendCommand, BackendEvent, HiddenToken};
 pub use spawn::{LaunchConfig, spawn_backend_worker};
 
 fn user_facing_error(err: &pp_protocol::ProtocolError) -> String {

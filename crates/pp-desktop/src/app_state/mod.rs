@@ -679,6 +679,10 @@ pub struct DesktopState {
     /// another server says `connected`. Events of the old server that were on their way are
     /// dropped until then (ST-14, TR-12).
     pub leaving_server: Option<String>,
+    /// After a Connect to another server and until the worker starts the new connection
+    /// (`ConnectionStarted`): a notice in that time comes from the server that this window left,
+    /// and is dropped (X-131).
+    pub awaiting_switch: bool,
     /// Debounced off-UI-thread preferences saver (ST-13); flushes on Drop/exit.
     prefs_saver: prefs_saver::PrefsSaver,
     /// Normalized origin currently shown in `connect_url_edit` (SEC-05).
@@ -993,6 +997,7 @@ impl DesktopState {
             // ── end of protocol lane header ──
             server_compat_dismissed: None,
             leaving_server: None,
+            awaiting_switch: false,
             prefs_saver: if demo_mode || cfg!(test) {
                 prefs_saver::PrefsSaver::disabled()
             } else {
@@ -1388,7 +1393,7 @@ impl DesktopState {
 
     /// Drains all pending [`BackendEvent`]s from the background Tokio worker in one frame.
     pub fn drain_events(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.end_connect_try_if_closed();
 
         // Expire transient code-bar "Copied" feedback (X-30, 1.2 s).
         if self
@@ -1431,6 +1436,7 @@ impl DesktopState {
     /// the old server until another server says `connected`; a `connected` or `hello` that starts
     /// another server or person also forgets this window's server state (ST-14, TR-12).
     pub fn take_backend_event(&mut self, ev: BackendEvent) {
+        self.end_connect_try_if_closed();
         if let Some(left) = &self.leaving_server {
             match &ev {
                 BackendEvent::Server(ServerEvent::Connected { url }) => {
@@ -1439,13 +1445,17 @@ impl DesktopState {
                         return;
                     }
                     self.leaving_server = None;
+                    self.awaiting_switch = false;
                 }
+                BackendEvent::Server(ServerEvent::Notice(_)) if self.awaiting_switch => return,
                 BackendEvent::Server(
                     ServerEvent::Reconnecting { .. }
                     | ServerEvent::Disconnected { .. }
                     | ServerEvent::Closing
                     | ServerEvent::Notice(_),
                 )
+                | BackendEvent::ConnectionStarted { .. }
+                | BackendEvent::ConnectProbeFailed { .. }
                 | BackendEvent::DetectedServerAccess { .. }
                 | BackendEvent::AccessModeSwitched { .. }
                 | BackendEvent::AccessModeError { .. } => {}
@@ -1548,20 +1558,25 @@ impl DesktopState {
                 // late answers are dropped until the new one says `connected`.
                 let left = pp_state::normalize_server_url(&self.app.server_url);
                 self.leaving_server = None;
+                self.awaiting_switch = false;
+                self.app.connect_keeps_current = false;
                 if pp_state::normalize_server_url(url) != left {
                     self.forget_server_scope();
                     self.leaving_server = Some(left);
+                    self.awaiting_switch = true;
                 }
                 self.app.server_url = url.clone();
                 self.app.server_token = token.clone();
-                self.app.pending_connect_token =
-                    pp_state::normalize_origin(url).map(|origin| (origin, token.clone()));
+                self.set_pending_connect_token(url, token);
                 self.app.connection = ConnectionStatus::Connecting { url: url.clone() };
             }
             AppAction::SpawnLocalServer => {
                 // The local server can be the one that was left: its events are its own.
                 self.leaving_server = None;
+                self.awaiting_switch = false;
+                self.app.connect_keeps_current = false;
                 self.app.pending_connect_token = None;
+                self.app.pending_token_found = false;
                 self.app.server_token.clear();
                 self.app.connection = ConnectionStatus::Discovering;
                 self.app.connect_trial = None;

@@ -537,11 +537,23 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
                 reset_server_scope(state);
             }
             let origin = normalize_origin(&url);
-            if let Some((pending_origin, token)) = state.pending_connect_token.take() {
+            if state.connect_keeps_current {
+                // SF-01: the working connection connected again while a Connect try waits for
+                // the new address. The key of the try is not confirmed by this connection.
+            } else if let Some((pending_origin, token)) = state.pending_connect_token.take() {
+                let found = std::mem::take(&mut state.pending_token_found);
                 if origin.as_deref() == Some(pending_origin.as_str()) {
                     if token.is_empty() {
                         state.server_tokens.remove(&pending_origin);
+                        state.found_token_origins.remove(&pending_origin);
                     } else {
+                        // SF-02: every key that connects is kept for its origin; a key that the
+                        // app found itself is never shown in the Connect dialog.
+                        if found {
+                            state.found_token_origins.insert(pending_origin.clone());
+                        } else {
+                            state.found_token_origins.remove(&pending_origin);
+                        }
                         state.server_tokens.insert(pending_origin, token.clone());
                     }
                     state.server_token = token;
@@ -560,8 +572,11 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
                     .unwrap_or_default();
             }
             // Any connection ends the first try of a submitted address; the try of this
-            // address closes its Connect dialog (SB-04).
-            if let Some(trial) = state.connect_trial.take() {
+            // address closes its Connect dialog (SB-04). A try that keeps the working
+            // connection waits for its own answer (SF-01).
+            if !state.connect_keeps_current
+                && let Some(trial) = state.connect_trial.take()
+            {
                 state.connect_error = None;
                 if normalize_server_url(&trial) == normalize_server_url(&url)
                     && state.active_modal == Some(ActiveModal::Connect)
@@ -629,7 +644,8 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
 /// dialog again if the person closed it. A connection that worked before has no try, and keeps
 /// its quiet retry in the status line (SB-04).
 fn note_connect_failure(state: &mut AppState, reason: &str) {
-    if state.connect_trial.is_none() {
+    // A failure of the working connection is not the answer of a try that keeps it (SF-01).
+    if state.connect_trial.is_none() || state.connect_keeps_current {
         return;
     }
     let first = state.connect_error.is_none();
@@ -745,7 +761,8 @@ pub fn is_other_person(state: &AppState, user_id: &str) -> bool {
 /// the server clock (`seen_clock`), so the next `hello` sets it from the new server.
 ///
 /// Keeps the connection fields (`connection`, `server_url`, `server_token`, `tab_id`,
-/// `switch_seq`, `connect_trial`, `connect_error`), the notices about the connection itself,
+/// `switch_seq`, `connect_trial`, `connect_error`, `connect_keeps_current`, the in-memory keys
+/// `server_tokens` and `found_token_origins`), the notices about the connection itself,
 /// the look, and the local prefs (pins, drafts, sent history, favorite models, viewed marks,
 /// cleared work, tag filter). The other notices (with their Undo and links) belonged to the old
 /// server and go (SC-01).

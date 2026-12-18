@@ -21,12 +21,15 @@ use rune::AppHandle;
 use tokio::sync::{mpsc as tokio_mpsc, watch};
 use tracing::{info, warn};
 
-use super::{BackendCommand, BackendEvent, cmd_agy, cmd_panels, dispatch::execute_command};
+use super::{
+    BackendCommand, BackendEvent, HiddenToken, cmd_agy, cmd_panels, dispatch::execute_command,
+};
 use crate::app_state::DesktopState;
 use config::initial_access_mode;
 pub(super) use connect::post_switch;
 use connect::{
-    ServerChoice, StartedServer, set_aside, start_connection, switch_session, token_for_connect,
+    ConnectAttempts, ConnectStep, ProbeOutcome, ServerChoice, StartedServer, set_aside,
+    start_connection, switch_names_other_person, switch_session, token_for_connect,
 };
 use launcher::{
     AuthRecovery, AuthRefused, LauncherExit, ManagedChild, SpawnedServer, blocked_app_owned_update,
@@ -125,10 +128,18 @@ pub fn spawn_backend_worker(
             let mut ordered = order::OrderedQueues::default();
             // Events of a connection that is no longer the current one are dropped (ST-14, TR-12).
             let mut scope = ConnectionScope::new(emit.clone(), server_app_owned.clone());
+            // A Connect while a connection works asks the new address first (SF-01).
+            let mut attempts = ConnectAttempts::default();
+            let (probe_tx, mut probe_rx) = tokio_mpsc::unbounded_channel::<ProbeOutcome>();
+            // The person of the last `hello`: a switch to another person on the same server
+            // names no session of the person before (X-132).
+            let mut last_person: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
             // Starts a connection to `$url`. The old connection's command tasks, queues and polls
             // can no longer emit; on another server, the next connection names no session (TR-02)
-            // and the link forgets the last person (X-104).
+            // and the link forgets the last person (X-104). The window learns the address and the
+            // key first (`ConnectionStarted`): after it, no event of the old connection comes
+            // (SF-01), and the key is kept for its origin once the connection works (SF-02).
             macro_rules! connect_to {
                 ($url:expr, $token:expr, $choice:expr, $local:expr, $reset_retry:expr) => {{
                     let url: String = $url;
@@ -141,8 +152,13 @@ pub fn spawn_backend_worker(
                     }
                     ordered = order::OrderedQueues::default();
                     active_client = None;
+                    last_person = Arc::new(Mutex::new(None));
+                    (scope.emit)(BackendEvent::ConnectionStarted {
+                        url: url.clone(),
+                        token: HiddenToken(token.clone()),
+                    });
                     let wrapped = intercept_auth_refusal(
-                        scope.emit_server.clone(),
+                        note_person(scope.emit_server.clone(), last_person.clone()),
                         AuthRefused {
                             choice: $choice,
                             url: url.clone(),
@@ -327,6 +343,33 @@ pub fn spawn_backend_worker(
                             }
                         }
                     }
+                    Some(outcome) = probe_rx.recv() => {
+                        match attempts.finish(outcome) {
+                            Some(ConnectStep::Switch { url, token, person }) => {
+                                if switch_names_other_person(
+                                    &url,
+                                    &token,
+                                    person.as_deref(),
+                                    active_client.as_ref(),
+                                    last_person.lock().ok().and_then(|g| g.clone()).as_deref(),
+                                ) {
+                                    sse_link.reset();
+                                }
+                                cancel_bootstrap(&mut bootstrap_task);
+                                cancel_bootstrap(&mut access_switch_task);
+                                let choice = server_choice.next();
+                                stop_browser_frames(&mut browser_frames_task);
+                                stop_agy_polling(&mut agy_poll_task);
+                                server_app_owned.store(false, Ordering::Relaxed);
+                                connect_to!(url, token, choice, false, true);
+                            }
+                            Some(ConnectStep::Failed { url, reason }) => {
+                                warn!("Connect try failed; the open connection stays");
+                                emit(BackendEvent::ConnectProbeFailed { url, reason });
+                            }
+                            None => {}
+                        }
+                    }
                     Some(exit) = launcher_exit_rx.recv() => {
                         if watched_launcher
                             .as_ref()
@@ -402,6 +445,16 @@ pub fn spawn_backend_worker(
                             BackendCommand::App(AppAction::Connect { url, token }) => {
                                 let token =
                                     token_for_connect(&url, token, active_client.as_ref());
+                                attempts.cancel();
+                                if switch_names_other_person(
+                                    &url,
+                                    &token,
+                                    None,
+                                    active_client.as_ref(),
+                                    last_person.lock().ok().and_then(|g| g.clone()).as_deref(),
+                                ) {
+                                    sse_link.reset();
+                                }
                                 cancel_bootstrap(&mut bootstrap_task);
                                 cancel_bootstrap(&mut access_switch_task);
                                 let choice = server_choice.next();
@@ -410,7 +463,16 @@ pub fn spawn_backend_worker(
                                 server_app_owned.store(false, Ordering::Relaxed);
                                 connect_to!(url, token, choice, false, true);
                             }
+                            BackendCommand::TryConnect { url, token } => {
+                                let token =
+                                    token_for_connect(&url, token, active_client.as_ref());
+                                attempts.try_connect(url, token, probe_tx.clone());
+                            }
+                            BackendCommand::CancelConnect => {
+                                attempts.cancel();
+                            }
                             BackendCommand::App(AppAction::SpawnLocalServer) => {
+                                attempts.cancel();
                                 cancel_bootstrap(&mut access_switch_task);
                                 stop_browser_frames(&mut browser_frames_task);
                                 stop_agy_polling(&mut agy_poll_task);
@@ -463,6 +525,7 @@ pub fn spawn_backend_worker(
                                     continue;
                                 }
                                 current_access_mode = mode.clone();
+                                attempts.cancel();
                                 cancel_bootstrap(&mut bootstrap_task);
                                 cancel_bootstrap(&mut access_switch_task);
 
@@ -706,6 +769,7 @@ pub fn spawn_backend_worker(
             }
 
             drop(ordered);
+            attempts.cancel();
             cancel_bootstrap(&mut bootstrap_task);
             cancel_bootstrap(&mut access_switch_task);
             stop_browser_frames(&mut browser_frames_task);
@@ -720,6 +784,18 @@ pub fn spawn_backend_worker(
 
 type Emit = Arc<dyn Fn(BackendEvent) + Send + Sync>;
 type EmitServer = Arc<dyn Fn(ServerEvent) + Send + Sync>;
+
+/// Passes every event to `emit_srv` and keeps the person of each `hello` in `last_person`.
+fn note_person(emit_srv: EmitServer, last_person: Arc<Mutex<Option<String>>>) -> EmitServer {
+    Arc::new(move |ev: ServerEvent| {
+        if let ServerEvent::Hello(hello) = &ev
+            && let Ok(mut person) = last_person.lock()
+        {
+            *person = Some(hello.user.id.clone());
+        }
+        emit_srv(ev);
+    })
+}
 
 /// The emits of the current connection (ST-14, TR-12).
 ///

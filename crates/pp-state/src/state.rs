@@ -813,6 +813,16 @@ pub struct AppState {
     /// Readable reason of the last failure of `connect_trial`, shown in the Connect dialog
     /// ([`crate::connect_failure`], SB-04).
     pub connect_error: Option<String>,
+    /// Origins whose token in `server_tokens` the app found itself (auto-discovery, a local
+    /// start, the command line, the key of an open connection), not one the person typed. An
+    /// empty key field uses it, but the Connect dialog never shows it (SF-02).
+    pub found_token_origins: HashSet<String>,
+    /// The token of `pending_connect_token` was found by the app, not typed (SF-02).
+    pub pending_token_found: bool,
+    /// `connect_trial` is a try that keeps the working connection until the new address
+    /// answers: the server state, the stream and the status line stay on the current server, and
+    /// its events do not end the try (SF-01).
+    pub connect_keeps_current: bool,
 }
 
 impl Default for AppState {
@@ -1025,6 +1035,9 @@ impl Default for AppState {
             pending_connect_token: None,
             connect_trial: None,
             connect_error: None,
+            found_token_origins: HashSet::new(),
+            pending_token_found: false,
+            connect_keeps_current: false,
         }
     }
 }
