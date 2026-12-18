@@ -11,7 +11,7 @@
 use pp_protocol::types::{ClientEntry, ConversationId};
 use pp_state::ActivityItem;
 use rune::{Cursor, El, Tx, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 use serde_json::Value;
 
 use crate::app_state::DesktopState;
@@ -21,6 +21,7 @@ use crate::ui::icons;
 use crate::ui::overlays_parity::{
     artifact_browser_url, normalize_artifact_kind, open_artifact_in_viewer,
 };
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 
 /// Reference extracted from a completed `artifact` tool call published with `inline: true`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,9 +182,9 @@ pub(crate) fn render_inline_artifact_card(
         let open_title = art.title.clone();
         let open_type = raw_type.to_string();
         let open_version = art.version;
-        let open_btn = row()
+        let open_body = row()
             .key(format!("{card_key}-open"))
-            .role("button")
+            .min_w(24.0)
             .min_h(28.0)
             .px(11.0)
             .py(5.0)
@@ -192,9 +193,14 @@ pub(crate) fn render_inline_artifact_card(
             .radius(t.r_control)
             .fill(t.brand_fill)
             .hover_fill(t.brand_fill_hover)
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(move |st: &mut DesktopState| {
+            .child(icons::svg(&icons::EYE, 13.0, t.brand_fill_ink).a11y_hidden())
+            .child(text("Open").font(k.ty.small_medium).color(t.brand_fill_ink));
+        let open_btn = sheet_button(
+            open_body,
+            format!("Open {heading}"),
+            false,
+            k,
+            move |st: &mut DesktopState| {
                 open_artifact_in_viewer(
                     st,
                     conv_id,
@@ -204,34 +210,40 @@ pub(crate) fn render_inline_artifact_card(
                     open_version,
                     total_versions,
                 );
-            })
-            .child(icons::svg(&icons::EYE, 13.0, t.brand_fill_ink))
-            .child(text("Open").font(k.ty.small_medium).color(t.brand_fill_ink));
+            },
+        );
 
         let browser_url = artifact_browser_url(&s.app.server_url, conv_id, &art.id, art.version);
-        let browser_btn = row()
-            .key(format!("{card_key}-browser"))
-            .role("button")
-            .min_h(28.0)
-            .px(11.0)
-            .py(5.0)
-            .gap(5.0)
-            .items_center()
-            .radius(t.r_control)
-            .fill(t.well)
-            .border(1.0, t.hair_strong)
-            .hover_fill(k.c.hover)
-            .press_fill(k.c.pressed)
-            .cursor(Cursor::Pointer)
-            .hit()
+        let browser_body = kit_focus_ring(
+            row()
+                .key(format!("{card_key}-browser"))
+                .min_w(24.0)
+                .min_h(28.0)
+                .px(11.0)
+                .py(5.0)
+                .gap(5.0)
+                .items_center()
+                .radius(t.r_control)
+                .fill(t.well)
+                .border(1.0, t.hair_strong)
+                .hover_fill(k.c.hover)
+                .press_fill(k.c.pressed)
+                .cursor(Cursor::Pointer)
+                .hit()
+                .child(icons::svg(&icons::EXTERNAL, 12.5, t.muted).a11y_hidden())
+                .child(text("Open in browser").font(k.ty.small_medium).color(t.text)),
+            k,
+        );
+        let browser_btn = headless::Button::new(browser_body)
+            .label(format!("Open in browser: {heading}"))
+            .press_on_return(true)
             .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
                 if let Err(err) = tx.open_url(&browser_url) {
                     st.app
                         .push_notice("error", format!("Failed to open browser: {err:?}"));
                 }
             })
-            .child(icons::svg(&icons::EXTERNAL, 12.5, t.muted))
-            .child(text("Open in browser").font(k.ty.small_medium).color(t.text));
+            .build();
 
         col()
             .key(format!("{card_key}-body"))
@@ -469,5 +481,257 @@ mod tests {
             artifact_browser_url("http://127.0.0.1:8787", 101, "my chart/v1", 3),
             "http://127.0.0.1:8787/a/101/my%20chart%2Fv1/3"
         );
+    }
+
+    fn a11y25_color_close(a: rune::Color, b: rune::Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn a11y25_has_kit_focus_ring(
+        rt: &mut rune::Runtime<crate::app_state::DesktopState>,
+        clock: f64,
+        ring_color: rune::Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && a11y25_color_close(*color, ring_color)
+            )
+        })
+    }
+
+    #[inline(never)]
+    fn a11y25_sm06_check_inline_artifact_buttons() {
+        use pp_protocol::types::{ClientBlock, SessionArtifact, SessionListItem};
+        use pp_state::{ConnectionStatus, RoomState};
+        use rune::{A11yAuditRule, Env, Key, KeyEvent, Mods, Runtime};
+
+        use crate::app_state::{DesktopState, Overlay};
+        use crate::theme_kit::build_kit_cached_for_state;
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.user.id = "u-owner".into();
+        st.app.user.role = "owner".into();
+        st.app.sessions = vec![SessionListItem {
+            id: 101,
+            title: Some("Inline Artifact Session".into()),
+            cwd: "/tmp/work".into(),
+            updated_at: 1_765_970_000_000,
+            ..Default::default()
+        }];
+        let mut room = RoomState::default();
+        room.header.id = 101;
+        room.header.title = "Inline Artifact Session".into();
+        room.header.cwd = "/tmp/work".into();
+        room.artifacts.push(SessionArtifact {
+            id: "dash".into(),
+            title: "Layout Metrics Dashboard".into(),
+            r#type: "html".into(),
+            current: 2,
+            versions: 2,
+            ..SessionArtifact::default()
+        });
+        room.entries.insert(
+            1,
+            ClientEntry::Assistant {
+                id: 1,
+                blocks: vec![ClientBlock::ToolCall {
+                    id: "call-art-1".into(),
+                    name: "artifact".into(),
+                    args: json!({ "inline": true, "id": "dash" }),
+                    clipped: None,
+                    partial: None,
+                }],
+                stop_reason: Some("toolUse".into()),
+                error: None,
+                model: Some("faux-1".into()),
+                provider: None,
+                at: Some(1_765_970_000_000),
+                partial: None,
+            },
+        );
+        room.entries.insert(
+            2,
+            ClientEntry::ToolResult {
+                id: 2,
+                call_id: "call-art-1".into(),
+                name: "artifact".into(),
+                text: "Published".into(),
+                is_error: false,
+                at: Some(1_765_970_001_000),
+                details: Some(json!({
+                    "inline": true,
+                    "id": "dash",
+                    "title": "Layout Metrics Dashboard",
+                    "version": 2,
+                })),
+                clipped: None,
+                images: None,
+                partial: None,
+            },
+        );
+        room.order = vec![1, 2];
+        st.app.rooms.clear();
+        st.app.rooms.insert(101, room);
+        st.select_session(101);
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..6 {
+            clock += 0.05;
+            rt.frame(clock);
+        }
+
+        let open_key = "primary-iart-call-art-1-open";
+        let browser_key = "primary-iart-call-art-1-browser";
+
+        for (key, visible_prefix) in [(open_key, "Open"), (browser_key, "Open in browser")] {
+            let el = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("SM-06: missing inline artifact button `{key}`"));
+            assert_eq!(el.role, "button", "SM-06: `{key}` must expose role button");
+            assert!(
+                el.focusable,
+                "SM-06: `{key}` must be a keyboard Tab stop (focusable=true)"
+            );
+            assert!(
+                el.target[2] >= 24.0 && el.target[3] >= 24.0,
+                "SM-06: `{key}` must be >= 24x24 pt, got {}x{}",
+                el.target[2],
+                el.target[3]
+            );
+            let name = el.accessible_name.or(el.label).unwrap_or_default();
+            assert!(
+                name.starts_with(visible_prefix),
+                "SM-06: `{key}` name {name:?} must start with {visible_prefix:?}"
+            );
+            let bad: Vec<String> = rt
+                .a11y_audit()
+                .into_iter()
+                .filter(|i| {
+                    i.key.as_deref() == Some(key)
+                        && matches!(
+                            i.rule,
+                            A11yAuditRule::UnnamedControl
+                                | A11yAuditRule::LabelInNameMismatch
+                                | A11yAuditRule::SmallTarget
+                                | A11yAuditRule::FocusRoleMismatch
+                        )
+                })
+                .map(|i| format!("{i:?}"))
+                .collect();
+            assert!(
+                bad.is_empty(),
+                "SM-06: `{key}` must have zero a11y audit issues, got {bad:#?}"
+            );
+        }
+
+        // Tab to Open in browser, confirm focus ring, press Space -> requests browser URL.
+        let mut steps_browser = 0usize;
+        let mut reached_browser = false;
+        for step in 1..=400 {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            clock += 0.05;
+            rt.frame(clock);
+            if rt.presented_focus_key() == Some(browser_key) {
+                steps_browser = step;
+                reached_browser = true;
+                break;
+            }
+        }
+        eprintln!(
+            "a11y25_sm06_inline_artifact_buttons_are_tab_stops: reached `{browser_key}` in {steps_browser} Tab steps"
+        );
+        assert!(
+            reached_browser,
+            "SM-06: Tab must reach `{browser_key}` within 400 steps"
+        );
+        clock += 0.25;
+        assert!(
+            a11y25_has_kit_focus_ring(&mut rt, clock, ring_color),
+            "SM-06: focused `{browser_key}` must paint kit focus ring"
+        );
+        let _ = rt.take_url_requests();
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        let urls = rt.take_url_requests();
+        assert_eq!(
+            urls,
+            vec!["https://pocket.example.test/a/101/dash/2".to_string()],
+            "SM-06: Space on `{browser_key}` must open the artifact browser URL"
+        );
+
+        // Shift+Tab back to Open, confirm focus ring, press Return -> opens ArtifactViewer.
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods::SHIFT,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some(open_key),
+            "SM-06: Shift+Tab from `{browser_key}` must reach `{open_key}`"
+        );
+        clock += 0.25;
+        assert!(
+            a11y25_has_kit_focus_ring(&mut rt, clock, ring_color),
+            "SM-06: focused `{open_key}` must paint kit focus ring"
+        );
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.overlay,
+            Some(Overlay::ArtifactViewer),
+            "SM-06: Return on `{open_key}` must open the ArtifactViewer overlay"
+        );
+        assert_eq!(
+            rt.state
+                .artifact_viewer
+                .as_ref()
+                .map(|v| (v.artifact_id.as_str(), v.version)),
+            Some(("dash", 2)),
+            "SM-06: ArtifactViewer must open the inline artifact at version 2"
+        );
+    }
+
+    #[test]
+    fn a11y25_sm06_inline_artifact_buttons_are_tab_stops() {
+        a11y25_sm06_check_inline_artifact_buttons();
     }
 }
