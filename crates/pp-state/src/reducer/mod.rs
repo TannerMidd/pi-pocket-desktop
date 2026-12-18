@@ -608,14 +608,13 @@ pub fn normalize_origin(url: &str) -> Option<String> {
         let after_close = &after_open[close + 1..];
         let port = if after_close.is_empty() {
             default_port
-        } else if let Some(port_str) = after_close.strip_prefix(':') {
+        } else {
+            let port_str = after_close.strip_prefix(':')?;
             if port_str.is_empty() {
                 default_port
             } else {
                 port_str.parse::<u16>().ok()?
             }
-        } else {
-            return None;
         };
         (format!("[{}]", inner.to_ascii_lowercase()), port)
     } else {
@@ -915,10 +914,12 @@ mod t18_tests {
 
     #[test]
     fn t22_sec05_connected_stores_pending_token_only_for_matching_origin() {
-        let mut st = AppState::default();
-        st.server_url = "http://127.0.0.1:4001".into();
-        st.server_token = "ta".into();
-        st.pending_connect_token = Some(("http://127.0.0.1:4001".into(), "ta".into()));
+        let mut st = AppState {
+            server_url: "http://127.0.0.1:4001".into(),
+            server_token: "ta".into(),
+            pending_connect_token: Some(("http://127.0.0.1:4001".into(), "ta".into())),
+            ..Default::default()
+        };
 
         // Matching origin confirms and stores token.
         apply_server_event(
