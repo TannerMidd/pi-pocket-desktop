@@ -462,6 +462,8 @@ pub struct DesktopState {
     // ── lane: sessions.list ───────────────────────────────────────────
     //    sessions.list: add new items at the end of this lane.
     // ── end of sessions.list lane header ──
+    /// Session index / family board view state (scope, sort, dropdowns, search) (B3-26g).
+    pub(crate) session_index: Option<Box<crate::ui::boards::SessionIndexState>>,
     // ── lane: sessions.actions ────────────────────────────────────────
     //    sessions.actions: add new items at the end of this lane.
     // ── end of sessions.actions lane header ──
@@ -879,6 +881,7 @@ impl DesktopState {
             // ── lane: sessions.list ───────────────────────────────────────────
             //    sessions.list: add new items at the end of this lane.
             // ── end of sessions.list lane header ──
+            session_index: None,
             // ── lane: sessions.actions ────────────────────────────────────────
             //    sessions.actions: add new items at the end of this lane.
             // ── end of sessions.actions lane header ──
