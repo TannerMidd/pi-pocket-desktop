@@ -73,7 +73,7 @@ pub(crate) fn person_color(id: &str, s: &DesktopState) -> Color {
     colors[(hash_of(id) as usize) % colors.len()]
 }
 
-/// Avatar initials matching `web/avatar.js` `initials` (`"Tanner - Mac"` -> `"TM"`, `"alex"` -> `"AL"`).
+/// Avatar initials matching `web/avatar.js` `initials` (`"Jordan - Mac"` -> `"JM"`, `"alex"` -> `"AL"`).
 pub(crate) fn avatar_initials(name: &str) -> String {
     let words: Vec<&str> = name
         .trim()
@@ -1152,12 +1152,12 @@ mod b329a_tests {
         };
         st.app.connection_id = Some("conn-1".to_string());
         st.app.user.id = "u1".to_string();
-        st.app.user.name = "Tanner".to_string();
+        st.app.user.name = "Jordan".to_string();
         st.app.user.role = role.to_string();
         st.app.server_meta.supervised = supervised;
         st.app.users = vec![PersonSummary {
             id: "u1".to_string(),
-            name: "Tanner".to_string(),
+            name: "Jordan".to_string(),
             role: role.to_string(),
             avatar: None,
             online: true,
@@ -1492,7 +1492,7 @@ mod b329a_tests {
             s.take_backend_event(BackendEvent::Server(ServerEvent::Users(vec![
                 PersonSummary {
                     id: "u1".to_string(),
-                    name: "Tanner".to_string(),
+                    name: "Jordan".to_string(),
                     role: "owner".to_string(),
                     avatar: Some(version),
                     online: true,

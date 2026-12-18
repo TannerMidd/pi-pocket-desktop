@@ -9,7 +9,7 @@
 //! `launch_prints_no_rune_warning` fails on any warning, except the overflows in
 //! `KNOWN_OVERFLOW` that open issues own. Remove a row there when its fix merges.
 //!
-//! The live counterpart (real server, real window) is `ppd-polish-hq/harness/check-warnings`.
+//! This check covers the demo scenes only. It does not start a real server or open a real window.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

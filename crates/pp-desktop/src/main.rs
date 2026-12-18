@@ -1388,8 +1388,8 @@ mod tests {
             room.inbox = vec![InboxItem {
                 id: 401,
                 mode: "followUp".into(),
-                by: Some("u-tanner".into()),
-                name: Some("Tanner".into()),
+                by: Some("u-jordan".into()),
+                name: Some("Jordan".into()),
                 text: Some("Queued follow-up".into()),
                 label: None,
                 summary: None,

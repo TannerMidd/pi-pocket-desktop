@@ -272,7 +272,7 @@ mod tests {
             HeldItem {
                 key: "held-1".into(),
                 mode: "steer".into(),
-                by: Some("u-tanner".into()),
+                by: Some("u-jordan".into()),
                 text: "Wait until tests pass".into(),
             },
             HeldItem {
@@ -324,7 +324,7 @@ mod tests {
             HeldItem {
                 key: "mine".into(),
                 mode: "steer".into(),
-                by: Some("u-tanner".into()),
+                by: Some("u-jordan".into()),
                 text: "My held message".into(),
             },
             HeldItem {
@@ -357,7 +357,7 @@ mod tests {
         narrow.app.rooms.get_mut(&101).expect("room").held = vec![HeldItem {
             key: "long".into(),
             mode: "followUp".into(),
-            by: Some("u-tanner".into()),
+            by: Some("u-jordan".into()),
             text: "A very long held message with /a/long/path/without/spaces/that/must/truncate/cleanly.rs".into(),
         }];
         let mut rt_narrow = Runtime::new(narrow, composer_view, (360.0, 400.0), Env::new(true, 1.0));
@@ -376,7 +376,7 @@ mod tests {
             HeldItem {
                 key: "mine".into(),
                 mode: "steer".into(),
-                by: Some("u-tanner".into()),
+                by: Some("u-jordan".into()),
                 text: "My held message".into(),
             },
             HeldItem {
@@ -424,7 +424,7 @@ mod tests {
                 HeldItem {
                     key: "held-own".into(),
                     mode: "followUp".into(),
-                    by: Some("u-tanner".into()),
+                    by: Some("u-jordan".into()),
                     text: "[from: Owner] SW-B held msg 1".into(),
                 },
                 HeldItem {
@@ -500,7 +500,7 @@ mod tests {
         room.held = vec![HeldItem {
             key: "held-own".into(),
             mode: "followUp".into(),
-            by: Some("u-tanner".into()),
+            by: Some("u-jordan".into()),
             text: "[from: Owner] SW-B held msg 1".into(),
         }];
         st.edit_held_message(101, "held-own");
@@ -520,7 +520,7 @@ mod tests {
         room.held = vec![HeldItem {
             key: "held-sc03".into(),
             mode: "followUp".into(),
-            by: Some("u-tanner".into()),
+            by: Some("u-jordan".into()),
             text: "[from: Owner] held msg".into(),
         }];
         let mut rt = Runtime::new(st, composer_view, (640.0, 400.0), Env::new(true, 1.0));

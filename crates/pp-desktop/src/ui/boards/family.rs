@@ -1236,7 +1236,7 @@ mod tests {
         SessionListItem {
             id,
             title: Some(title.into()),
-            cwd: "/home/tanner/Development/pi-pocket".into(),
+            cwd: "/home/user/Development/pi-pocket".into(),
             updated_at,
             linked_from: parent.map(|pid| LinkRef { id: pid }),
             ..SessionListItem::default()
@@ -1345,7 +1345,7 @@ mod tests {
             },
             {
                 let mut s = make_session(5, "Epsilon pinned oldest", 1_700_000_000_500, None);
-                s.cwd = "/mnt/games/Development/pi-pocket-desktop-polish/crates/pp-desktop/src/ui/boards/very-long-directory-segment-without-spaces".into();
+                s.cwd = "/home/user/Development/pi-pocket-desktop-polish/crates/pp-desktop/src/ui/boards/very-long-directory-segment-without-spaces".into();
                 s
             },
         ];

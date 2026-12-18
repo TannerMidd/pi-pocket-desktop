@@ -747,8 +747,8 @@ mod a11y4_tests {
 
     #[inline(never)]
     fn check_ask_choices_and_submit_order_and_disabled() {
-        // u-tanner matches requested_by of ask-902 so mine == true (choices + submit shown).
-        let (st, mut rx) = ask_scene_state("u-tanner");
+        // u-jordan matches requested_by of ask-902 so mine == true (choices + submit shown).
+        let (st, mut rx) = ask_scene_state("u-jordan");
         let mut rt = run(st, VIEW);
         let _ = drain_commands(&mut rx);
 

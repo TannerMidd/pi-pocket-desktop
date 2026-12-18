@@ -1511,8 +1511,8 @@ mod tests {
             pp_protocol::types::InboxItem {
                 id: 701,
                 mode: "followUp".into(),
-                by: Some("u-tanner".into()),
-                name: Some("Tanner".into()),
+                by: Some("u-jordan".into()),
+                name: Some("Jordan".into()),
                 text: Some("Queued follow-up message".into()),
                 label: None,
                 summary: None,
@@ -1520,8 +1520,8 @@ mod tests {
             pp_protocol::types::InboxItem {
                 id: 702,
                 mode: "steer".into(),
-                by: Some("u-tanner".into()),
-                name: Some("Tanner".into()),
+                by: Some("u-jordan".into()),
+                name: Some("Jordan".into()),
                 text: Some("Queued steer message".into()),
                 label: None,
                 summary: None,

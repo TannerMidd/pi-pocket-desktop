@@ -961,12 +961,12 @@ mod tests {
     fn parse_sse_event_hello() {
         let json = r#"{
             "connection": "conn-123",
-            "user": {"id": "u1", "name": "Tanner", "role": "owner"},
-            "users": [{"id": "u1", "name": "Tanner", "role": "owner", "online": true}],
+            "user": {"id": "u1", "name": "Jordan", "role": "owner"},
+            "users": [{"id": "u1", "name": "Jordan", "role": "owner", "online": true}],
             "models": [{"provider": "anthropic", "id": "claude-sonnet-4", "name": "Sonnet 4", "contextWindow": 200000, "reasoning": true}],
             "guard": {"enabled": true, "ready": true},
             "server": {"pocketVersion": "0.36.1", "supervised": true, "worktreesEnabled": true},
-            "folderFavorites": ["/home/tanner/Work"],
+            "folderFavorites": ["/home/user/Work"],
             "themes": [{"id": "pocket", "name": "Pocket"}]
         }"#;
 
@@ -974,11 +974,11 @@ mod tests {
         match ev {
             ServerEvent::Hello(payload) => {
                 assert_eq!(payload.connection, "conn-123");
-                assert_eq!(payload.user.name, "Tanner");
+                assert_eq!(payload.user.name, "Jordan");
                 assert_eq!(payload.user.role, "owner");
                 assert_eq!(payload.models.len(), 1);
                 assert!(payload.guard.enabled);
-                assert_eq!(payload.folder_favorites, vec!["/home/tanner/Work"]);
+                assert_eq!(payload.folder_favorites, vec!["/home/user/Work"]);
             }
             other => panic!("unexpected event: {other:?}"),
         }
@@ -990,7 +990,7 @@ mod tests {
             {
                 "id": 42,
                 "title": "Build pp-protocol",
-                "cwd": "/mnt/games/Development/pi-pocket-rune",
+                "cwd": "/home/user/Development/pi-pocket-rune",
                 "busy": true,
                 "waiting": false,
                 "queued": 2
@@ -1047,7 +1047,7 @@ mod tests {
             },
             "stats": {"cost": 0.042, "contextTokens": 12345},
             "clients": 2,
-            "viewers": ["Tanner"]
+            "viewers": ["Jordan"]
         }"#;
 
         let ev = parse_sse_event("view", json).expect("should parse view");
@@ -1096,7 +1096,7 @@ mod tests {
                 {
                     "id": "m1",
                     "userId": "u1",
-                    "name": "Tanner",
+                    "name": "Jordan",
                     "text": "looks good",
                     "at": 1700000000000,
                     "quote": {"entryId": 101, "text": "Hello Pi"}
@@ -1117,7 +1117,7 @@ mod tests {
         let presence_json = r#"{
             "conversationId": 9,
             "people": [
-                {"id": "u1", "name": "Tanner", "role": "owner", "tabs": 2, "typing": "chat", "away": false}
+                {"id": "u1", "name": "Jordan", "role": "owner", "tabs": 2, "typing": "chat", "away": false}
             ]
         }"#;
 

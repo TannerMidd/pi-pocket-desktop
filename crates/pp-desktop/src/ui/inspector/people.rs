@@ -874,7 +874,7 @@ mod tests {
 
     #[test]
     fn b107c_p075_people_quote_dismiss_clears_and_long_quote_does_not_overflow() {
-        let long_reply = "Discuss /mnt/games/Development/pi-pocket-desktop-polish/crates/pp-desktop/src/ui/a-very-long-unbreakable-segment-for-people-quote-overflow-check-0123456789abcdef";
+        let long_reply = "Discuss /home/user/Development/pi-pocket-desktop-polish/crates/pp-desktop/src/ui/a-very-long-unbreakable-segment-for-people-quote-overflow-check-0123456789abcdef";
         let (st, mut rx) = make_state_with_reply(7, long_reply);
         let mut rt = run_ui(st, (900.0, 700.0));
 

@@ -2201,7 +2201,7 @@ impl DesktopState {
                 self.app.sessions.push(pp_protocol::types::SessionListItem {
                     id,
                     title: Some(format!("Session #{id} · Refactor worker module {}", i % 17)),
-                    cwd: format!("/mnt/games/Development/project-{}", i % 9),
+                    cwd: format!("/home/user/Development/project-{}", i % 9),
                     updated_at: 1_760_000_000_000 - (i as u64 * 60_000),
                     model: Some("claude-sonnet-4-6".into()),
                     ..Default::default()

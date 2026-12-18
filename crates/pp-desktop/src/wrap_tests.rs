@@ -9,7 +9,7 @@ use crate::app_state::DesktopState;
 use crate::text_flow::check::{assert_no_horizontal_overflow, horizontal_overflows};
 
 /// A path with no space: it can break only inside the word.
-const LONG_PATH: &str = "/mnt/games/Development/pi-pocket-desktop-polish/crates/pp-desktop/src/ui/\
+const LONG_PATH: &str = "/home/user/Development/pi-pocket-desktop-polish/crates/pp-desktop/src/ui/\
     a-very-long-directory-name-that-has-no-spaces/and-another-one-that-keeps-going-for-a-while/\
     transcript_with_a_long_file_name_that_does_not_end.rs";
 
@@ -335,7 +335,7 @@ fn antigravity_run_viewer_wraps_long_steps() {
     ] {
         assert!(has_key(&rt, part), "the viewer must render `{part}`");
     }
-    for start in ["cargo build --release", "+new /mnt", "⎿ Error:"] {
+    for start in ["cargo build --release", "+new /home", "⎿ Error:"] {
         assert!(has_text(&rt, start), "the viewer must show `{start}`");
     }
     assert_no_horizontal_overflow(&rt, "", "Q-08 Antigravity run viewer");
@@ -1390,7 +1390,7 @@ fn b118c_user_attachment_state(
 fn b118c_p068_user_entry_attachments_hide_paths_autoload_images_and_show_chips() {
     use crate::worker::{BackendCommand, BackendEvent};
 
-    let server_dir = "/mnt/games/secret-uploads/session-101";
+    let server_dir = "/srv/secret-uploads/session-101";
     let png_path = format!("{server_dir}/mockup.png");
     let pdf_path = format!("{server_dir}/architecture-spec.pdf");
     let body = format!(
@@ -1548,8 +1548,8 @@ fn b118c_p068_long_attachment_names_never_overflow() {
     );
     let body = format!(
         "Attached files (saved on the server):\n\
-         - /mnt/games/uploads/{long_png} ({long_png}, image/png, 2048 bytes)\n\
-         - /mnt/games/uploads/{long_pdf} ({long_pdf}, application/pdf, 1048576 bytes)"
+         - /srv/uploads/{long_png} ({long_png}, image/png, 2048 bytes)\n\
+         - /srv/uploads/{long_pdf} ({long_pdf}, application/pdf, 1048576 bytes)"
     );
     let (st, _cmd_rx) = b118c_user_attachment_state(
         &body,
@@ -1960,7 +1960,7 @@ fn b216a_p091_tool_step_decision_renders_allowed_and_denied_by_name() {
                     "call-allow",
                     ToolDecision {
                         allow: true,
-                        by: "Tanner".into(),
+                        by: "Jordan".into(),
                         user_id: "u-owner".into(),
                         at: 1_700_000_000_000,
                         ask: false,
@@ -1980,7 +1980,7 @@ fn b216a_p091_tool_step_decision_renders_allowed_and_denied_by_name() {
                     "call-long",
                     ToolDecision {
                         allow: true,
-                        by: format!("Tanner {LONG_PATH}"),
+                        by: format!("Jordan {LONG_PATH}"),
                         user_id: "u-owner".into(),
                         at: 1_700_000_002_000,
                         ask: false,
@@ -1999,8 +1999,8 @@ fn b216a_p091_tool_step_decision_renders_allowed_and_denied_by_name() {
     assert!(
         rt.elements()
             .iter()
-            .any(|e| !e.exiting && e.text.as_deref() == Some("Allowed by Tanner")),
-        "P-091: step with decision allow by Tanner must render `Allowed by Tanner`"
+            .any(|e| !e.exiting && e.text.as_deref() == Some("Allowed by Jordan")),
+        "P-091: step with decision allow by Jordan must render `Allowed by Jordan`"
     );
     assert!(
         rt.elements()

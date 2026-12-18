@@ -974,7 +974,7 @@ mod a11y18_tests {
         st.app.connection = ConnectionStatus::Connected {
             url: "http://127.0.0.1:8787".into(),
         };
-        st.app.user.id = "u-tanner".into();
+        st.app.user.id = "u-jordan".into();
         st.app.user.role = "owner".into();
         (st, rx)
     }
@@ -1089,7 +1089,7 @@ mod a11y18_tests {
         st.app.rooms.get_mut(&101).unwrap().held = vec![HeldItem {
             key: "held-1".into(),
             mode: "steer".into(),
-            by: Some("u-tanner".into()),
+            by: Some("u-jordan".into()),
             text: "Hold this message".into(),
         }];
         drain_cmds(&mut rx);
@@ -1354,11 +1354,11 @@ mod a11y18_tests {
         {
             let room = st.app.rooms.get_mut(&101).unwrap();
             room.turns.on = true;
-            room.turns.driver = Some("u-tanner".into());
+            room.turns.driver = Some("u-jordan".into());
             room.held = vec![HeldItem {
                 key: "h1".into(),
                 mode: "steer".into(),
-                by: Some("u-tanner".into()),
+                by: Some("u-jordan".into()),
                 text: "Held prompt".into(),
             }];
         }
@@ -1583,7 +1583,7 @@ mod a11y18_tests {
             cwd.clone(),
             ProjectTrust {
                 folder: cwd.clone(),
-                parent: Some("/mnt/games/Development".into()),
+                parent: Some("/home/user/Development".into()),
                 saved: None,
                 default_project_trust: Some(serde_json::Value::String("ask".into())),
                 trusted: false,

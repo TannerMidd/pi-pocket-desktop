@@ -5,27 +5,28 @@
 #
 # Usage:
 #   scripts/contract/live.sh                    start a seeded throwaway server, run the live tests, stop it
-#   scripts/contract/live.sh --data-dir DIR     use a server that already runs (for example a harness
-#                                               instance: /mnt/games/tmp/ppd-harness/<id>/data)
+#   scripts/contract/live.sh --data-dir DIR     use a throwaway server that already runs (DIR is its
+#                                               data folder, never your real ~/.pi-pocket)
 #   scripts/contract/live.sh --serve            start the server and keep it up (Ctrl+C stops it)
 #   scripts/contract/live.sh -- <args>          pass more arguments to the test binary
 #
 # Environment:
-#   PPD_SEED_SERVER   the harness seed script (default: /mnt/games/Development/ppd-polish-hq/harness/seed-server.ts)
-#   PI_POCKET_WEB     the Pi Pocket checkout the server runs from (default: /mnt/games/Development/pi-pocket)
-#   PP_CONTRACT_TMP   where instance folders go (default: /mnt/games/tmp/ppd-contract)
+#   PPD_SEED_SERVER   a seed script that starts and fills a throwaway server (required without
+#                     --data-dir; it is not part of this repository, so this mode is for maintainers)
+#   PI_POCKET_WEB     the Pi Pocket checkout the server runs from (default: ../pi-pocket next to this repo)
+#   PP_CONTRACT_TMP   where instance folders go (default: ${TMPDIR:-/tmp}/ppd-contract)
 #   CARGO_TARGET_DIR  as usual
 #
-# Safety: the server binds 127.0.0.2 on a free port, with HOME, PI_POCKET_DIR, and
-# PI_CODING_AGENT_DIR inside its own instance folder (see seed-server.ts). The test refuses a data
-# folder that is the real ~/.pi-pocket. No token is printed.
+# Safety: the seed script must bind 127.0.0.2 on a free port, with HOME, PI_POCKET_DIR, and
+# PI_CODING_AGENT_DIR inside its own instance folder. The test refuses a data folder that is
+# the real ~/.pi-pocket. No token is printed.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
-SEED="${PPD_SEED_SERVER:-/mnt/games/Development/ppd-polish-hq/harness/seed-server.ts}"
-WEB="${PI_POCKET_WEB:-/mnt/games/Development/pi-pocket}"
-TMP_ROOT="${PP_CONTRACT_TMP:-/mnt/games/tmp/ppd-contract}"
+SEED="${PPD_SEED_SERVER:-}"
+WEB="${PI_POCKET_WEB:-$REPO/../pi-pocket}"
+TMP_ROOT="${PP_CONTRACT_TMP:-${TMPDIR:-/tmp}/ppd-contract}"
 
 data_dir=""
 serve=0
@@ -35,7 +36,7 @@ while [[ $# -gt 0 ]]; do
         --data-dir) data_dir="$2"; shift 2 ;;
         --serve) serve=1; shift ;;
         --) shift; extra=("$@"); break ;;
-        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
         *) echo "Unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -57,7 +58,17 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+if [[ ! -f "$WEB/src/server/http/api.ts" ]]; then
+    echo "Not a Pi Pocket checkout: $WEB (set PI_POCKET_WEB)" >&2
+    exit 2
+fi
+
 if [[ -z "$data_dir" ]]; then
+    if [[ -z "$SEED" ]]; then
+        echo "PPD_SEED_SERVER is not set. Set it to a seed-server script, or pass --data-dir DIR" >&2
+        echo "with the data folder of a throwaway server that already runs." >&2
+        exit 2
+    fi
     if [[ ! -f "$SEED" ]]; then
         echo "Seed script not found: $SEED (set PPD_SEED_SERVER)" >&2
         exit 2

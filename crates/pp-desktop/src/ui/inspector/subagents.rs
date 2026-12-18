@@ -819,7 +819,7 @@ mod tests {
         st.app.sessions.push(SessionListItem {
             id: 8003,
             title: Some(format!("Running session with {unbroken_120}")),
-            cwd: "/mnt/games/Development/pi-pocket-desktop-polish".into(),
+            cwd: "/home/user/Development/pi-pocket-desktop-polish".into(),
             busy: true,
             model: Some("claude-sonnet-4-6".into()),
             step: Some(SessionStep {
@@ -962,7 +962,7 @@ mod tests {
         st.app.sessions.push(SessionListItem {
             id: 9102,
             title: Some("Guard Approval Check".into()),
-            cwd: "/mnt/games/Development/pi-pocket-desktop-polish".into(),
+            cwd: "/home/user/Development/pi-pocket-desktop-polish".into(),
             waiting: true,
             approval: Some(pp_protocol::types::SessionApprovalBrief {
                 id: "appr-sk06".into(),

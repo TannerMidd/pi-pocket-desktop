@@ -4242,3 +4242,33 @@ fn t134_x296_scope_change_drops_pip_quote_and_draft() {
     t134_x296_person_change_clears_pip();
     t134_x296_server_change_clears_pip();
 }
+
+#[test]
+fn pubfix1_new_session_without_server_folder_has_no_hard_coded_home() {
+    let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.app.server_meta.default_cwd = None;
+    st.app.server_meta.home = None;
+    st.run_named_action("new-session");
+    assert_eq!(st.app.active_modal, Some(ActiveModal::NewSession));
+    assert_eq!(st.app.new_session_cwd, "", "no server folder: the field stays empty");
+    assert_eq!(st.new_session_cwd_edit.text, "");
+    let mut browse = None;
+    while let Ok(cmd) = rx.try_recv() {
+        if let BackendCommand::App(AppAction::BrowseFs { path, .. }) = cmd {
+            browse = Some(path);
+        }
+    }
+    assert_eq!(browse, Some(None), "the browse asks the server for its own default folder");
+
+    st.app.server_meta.home = Some("/home/user".into());
+    st.run_named_action("new-session");
+    assert_eq!(st.app.new_session_cwd, "/home/user", "the server home is the fallback");
+    let mut browse = None;
+    while let Ok(cmd) = rx.try_recv() {
+        if let BackendCommand::App(AppAction::BrowseFs { path, .. }) = cmd {
+            browse = Some(path);
+        }
+    }
+    assert_eq!(browse, Some(Some("/home/user".to_string())));
+}

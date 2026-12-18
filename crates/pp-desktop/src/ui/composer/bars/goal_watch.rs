@@ -382,7 +382,7 @@ mod tests {
     #[test]
     fn b223a_p130_p132_goal_watch_bar_clear_stop_a11y_and_no_overflow() {
         let (mut st, mut rx) = connected_chat_state();
-        let long_cmd = "cargo test --workspace --locked -- /mnt/games/Development/a-very-long-path-without-spaces-that-must-wrap-cleanly/target";
+        let long_cmd = "cargo test --workspace --locked -- /home/user/Development/a-very-long-path-without-spaces-that-must-wrap-cleanly/target";
         let long_title = "Fix_pull_request_watcher_overflow_with_a_very_long_unspaced_identifier_and_extra_words";
         {
             let room = st.app.rooms.get_mut(&101).unwrap();

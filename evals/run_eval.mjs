@@ -8,8 +8,9 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const REPO_ROOT = "/mnt/games/Development/pi-pocket-rune";
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const EVAL_DIR = path.join(REPO_ROOT, "evals");
 const NATIVE_BIN = path.join(REPO_ROOT, "target/release/pi-pocket-desktop");
 const SERVER_URL = "http://127.0.0.1:8787";
@@ -313,7 +314,7 @@ async function benchmarkWeb(token) {
     keystrokeFrameMs.push(res.frame);
   }
 
-  // Clear typed draft so we don't leave junk in Tanner's live session!
+  // Clear the typed draft so that the live session keeps no test text.
   await cdp.evalJs(`(() => {
     const ta = document.querySelector('textarea');
     if (ta) { ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); }
