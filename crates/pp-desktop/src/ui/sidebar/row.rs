@@ -1221,6 +1221,13 @@ pub(super) fn render_session_row(
         let mut actions_row = row().w_full().gap(6.0);
 
         if steers {
+            let is_form = approval.form == Some(true);
+            let deny_label = if is_form { "Decline" } else { "Deny" };
+            let deny_help = if is_form {
+                "Decline it from here; answer it where it waits"
+            } else {
+                "Deny from the list; open the session to review and allow"
+            };
             let approval_id_decline = approval.id.clone();
             let decline_visual = el()
                 .key(format!("sess-decline-{section_tag}-{sess_id}-{}", approval.id))
@@ -1233,7 +1240,7 @@ pub(super) fn render_session_row(
                 .border(1.0, t.err.alpha(0.45))
                 .hover_fill(t.err.alpha(0.24))
                 .child(
-                    text("Decline")
+                    text(deny_label)
                         .font(k.ty.small_medium)
                         .color(t.err)
                         .truncate()
@@ -1241,8 +1248,8 @@ pub(super) fn render_session_row(
                 );
             actions_row = actions_row.child(row_action_button(
                 decline_visual,
-                "Decline",
-                "Decline from the list; open the session to review and allow",
+                deny_label,
+                deny_help,
                 k,
                 move |st: &mut DesktopState| {
                     st.dispatch(AppAction::RespondApproval {
@@ -1936,15 +1943,15 @@ mod tests {
         );
 
         let decline_el = find_el(&rt, "sess-decline-needs-801-appr-801");
-        assert_eq!(decline_el.role, "button", "X-14: Decline must have role button");
-        assert!(decline_el.focusable, "X-14: Decline must be Tab-focusable");
+        assert_eq!(decline_el.role, "button", "X-14: Deny must have role button");
+        assert!(decline_el.focusable, "X-14: Deny must be Tab-focusable");
         assert_eq!(
             decline_el
                 .accessible_name
                 .as_deref()
                 .or(decline_el.label.as_deref()),
-            Some("Decline"),
-            "X-14: Decline must have accessible name \"Decline\""
+            Some("Deny"),
+            "X-14/X-288: tool approval button must have accessible name \"Deny\""
         );
 
         let open_el = find_el(&rt, "sess-approval-open-needs-801-appr-801");
@@ -2557,6 +2564,112 @@ mod tests {
     fn t112_sk01_sidebar_rows_have_no_label_in_name_mismatch() {
         check_t112_sidebar_rows_a11y(300.0, "standard-300");
         check_t112_sidebar_rows_a11y(220.0, "narrow-220-truncated");
+    }
+
+    #[inline(never)]
+    fn t129_check_approval_button(
+        form: Option<bool>,
+        approval_id: &str,
+        expected_label: &str,
+        forbidden_label: &str,
+        expected_help: Option<&str>,
+    ) {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.apply_scene("home");
+        st.app.demo_mode = false;
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.sidebar_pane.set_width(240.0);
+
+        let now = 1_700_000_000_000u64;
+        let is_form = form == Some(true);
+        st.app.sessions = vec![SessionListItem {
+            id: 811,
+            title: Some("Approval Label Check".into()),
+            cwd: "/work/shop-web".into(),
+            created_at: now - 5_000,
+            updated_at: now - 1_000,
+            waiting: true,
+            approval: Some(SessionApprovalBrief {
+                id: approval_id.into(),
+                conversation_id: 811,
+                tool: if is_form { "ask".into() } else { "bash".into() },
+                subject: if is_form {
+                    "Pi asks".into()
+                } else {
+                    "ls -l ./pocket.sqlite".into()
+                },
+                reason: "Confirm next step".into(),
+                requested_by: None,
+                form,
+                at: now - 1_000,
+                count: 1,
+            }),
+            ..SessionListItem::default()
+        }];
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let _ = drain_commands(&mut rx);
+
+        let btn_key = format!("sess-decline-needs-811-{approval_id}");
+        let btn_el = find_el(&rt, &btn_key);
+        assert_eq!(
+            btn_el.accessible_name.as_deref().or(btn_el.label.as_deref()),
+            Some(expected_label),
+            "X-288 (form={form:?}): accessible name must be {expected_label:?}"
+        );
+        let btn_texts = descendant_texts(&rt, &btn_key);
+        assert!(
+            btn_texts.iter().any(|t| t == expected_label),
+            "X-288 (form={form:?}): button text must contain {expected_label:?}, got {btn_texts:?}"
+        );
+        assert!(
+            !btn_texts.iter().any(|t| t == forbidden_label),
+            "X-288 (form={form:?}): button text must not contain {forbidden_label:?}, got {btn_texts:?}"
+        );
+        if let Some(help) = expected_help {
+            assert_eq!(
+                btn_el.help.as_deref(),
+                Some(help),
+                "X-288 (form={form:?}): tooltip must match web title hint"
+            );
+        }
+
+        let row_texts = descendant_texts(&rt, "sess-row-needs-811");
+        assert!(
+            !row_texts.iter().any(|t| t == "Allow"),
+            "X-288 (form={form:?}): sidebar approval row must never show Allow: {row_texts:?}"
+        );
+
+        rt.click(&btn_key);
+        rt.frame(2.2);
+        let cmds = drain_commands(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::RespondApproval {
+                    approval_id: id,
+                    allow: false,
+                }) if id == approval_id
+            )),
+            "X-288 (form={form:?}): clicking {expected_label} must dispatch RespondApproval(allow: false): {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn t129_x288_tool_approval_says_deny() {
+        t129_check_approval_button(None, "appr-tool-none", "Deny", "Decline", None);
+        t129_check_approval_button(Some(false), "appr-tool-false", "Deny", "Decline", None);
+        t129_check_approval_button(
+            Some(true),
+            "appr-form-true",
+            "Decline",
+            "Deny",
+            Some("Decline it from here; answer it where it waits"),
+        );
     }
 }
 
