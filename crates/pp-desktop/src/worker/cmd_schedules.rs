@@ -1,3 +1,4 @@
+#[cfg(test)]
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -59,46 +60,87 @@ pub(super) async fn handle(
 // ---------------------------------------------------------------------------
 
 /// Returns the device's IANA time zone name (e.g. `"America/Chicago"`, `"Europe/Berlin"`, `"UTC"`),
-/// reading `TZ`, `/etc/localtime`, and `/etc/timezone` on Unix.
+/// checking `TZ` first, then `iana_time_zone::get_timezone()`, and finally `/etc/localtime` and
+/// `/etc/timezone` on Unix.
 pub(crate) fn device_iana_zone() -> Option<String> {
-    let tz_env = std::env::var("TZ").ok();
-    #[cfg(unix)]
-    let localtime_link = std::fs::read_link("/etc/localtime")
-        .ok()
-        .or_else(|| std::fs::canonicalize("/etc/localtime").ok());
-    #[cfg(not(unix))]
-    let localtime_link: Option<std::path::PathBuf> = None;
-
-    #[cfg(unix)]
-    let etc_timezone = std::fs::read_to_string("/etc/timezone").ok();
-    #[cfg(not(unix))]
-    let etc_timezone: Option<String> = None;
-
-    detect_iana_zone(
-        tz_env.as_deref(),
-        localtime_link.as_deref(),
-        etc_timezone.as_deref(),
+    resolve_iana_zone_lazy(
+        || std::env::var("TZ").ok(),
+        || iana_time_zone::get_timezone().ok(),
+        || {
+            #[cfg(unix)]
+            {
+                std::fs::read_link("/etc/localtime")
+                    .ok()
+                    .or_else(|| std::fs::canonicalize("/etc/localtime").ok())
+            }
+            #[cfg(not(unix))]
+            {
+                None
+            }
+        },
+        || {
+            #[cfg(unix)]
+            {
+                std::fs::read_to_string("/etc/timezone").ok()
+            }
+            #[cfg(not(unix))]
+            {
+                None
+            }
+        },
     )
 }
 
 /// Pure, testable resolver for the device IANA zone from `TZ`, `/etc/localtime` target, and `/etc/timezone`.
+#[cfg(test)]
 pub(crate) fn detect_iana_zone(
     tz_env: Option<&str>,
     localtime_link: Option<&Path>,
     etc_timezone: Option<&str>,
 ) -> Option<String> {
-    if let Some(raw) = tz_env
-        && let Some(zone) = extract_iana_zone_from_str(raw)
+    detect_iana_zone_with_system(tz_env, None, localtime_link, etc_timezone)
+}
+
+/// Pure, testable resolver for the device IANA zone in priority order:
+/// `TZ`, system zone (`iana-time-zone`), `/etc/localtime` target, and `/etc/timezone`.
+#[cfg(test)]
+pub(crate) fn detect_iana_zone_with_system(
+    tz_env: Option<&str>,
+    system_zone: Option<&str>,
+    localtime_link: Option<&Path>,
+    etc_timezone: Option<&str>,
+) -> Option<String> {
+    resolve_iana_zone_lazy(
+        || tz_env.map(str::to_owned),
+        || system_zone.map(str::to_owned),
+        || localtime_link.map(Path::to_path_buf),
+        || etc_timezone.map(str::to_owned),
+    )
+}
+
+fn resolve_iana_zone_lazy(
+    tz_env: impl FnOnce() -> Option<String>,
+    system_zone: impl FnOnce() -> Option<String>,
+    localtime_link: impl FnOnce() -> Option<std::path::PathBuf>,
+    etc_timezone: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if let Some(raw) = tz_env()
+        && let Some(zone) = extract_iana_zone_from_str(&raw)
     {
         return Some(zone);
     }
-    if let Some(link) = localtime_link
+    if let Some(raw) = system_zone()
+        && let Some(zone) = extract_iana_zone_from_str(&raw)
+    {
+        return Some(zone);
+    }
+    if let Some(link) = localtime_link()
         && let Some(s) = link.to_str()
         && let Some(zone) = extract_zoneinfo_suffix(s)
     {
         return Some(zone);
     }
-    if let Some(contents) = etc_timezone {
+    if let Some(contents) = etc_timezone() {
         for line in contents.lines() {
             let trimmed = line.trim();
             if !trimmed.is_empty()
@@ -204,6 +246,16 @@ impl TzData {
             ut_offsets: vec![offset_secs],
             is_dst: vec![false],
             posix_footer: None,
+        }
+    }
+
+    fn from_posix(posix: PosixTz) -> Self {
+        Self {
+            transitions: Vec::new(),
+            type_indices: Vec::new(),
+            ut_offsets: vec![posix.std_offset_secs],
+            is_dst: vec![false],
+            posix_footer: Some(posix),
         }
     }
 
@@ -490,44 +542,203 @@ pub(crate) fn local_tz() -> &'static TzData {
     LOCAL.get_or_init(load_local_tz_uncached)
 }
 
-fn load_local_tz_uncached() -> TzData {
-    if let Ok(tz_env) = std::env::var("TZ") {
+fn read_zoneinfo_file(zone: &str) -> Option<Vec<u8>> {
+    const DIRS: &[&str] = &[
+        "/usr/share/zoneinfo",
+        "/var/db/timezone/zoneinfo",
+        "/etc/zoneinfo",
+    ];
+    for dir in DIRS {
+        if let Ok(bytes) = std::fs::read(format!("{dir}/{zone}")) {
+            return Some(bytes);
+        }
+    }
+    None
+}
+
+#[cfg(any(windows, test))]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct WinSystemTime {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    milliseconds: u16,
+}
+
+#[cfg(any(windows, test))]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct WinTimeZoneInformation {
+    bias: i32,
+    standard_name: [u16; 32],
+    standard_date: WinSystemTime,
+    standard_bias: i32,
+    daylight_name: [u16; 32],
+    daylight_date: WinSystemTime,
+    daylight_bias: i32,
+}
+
+#[cfg(any(windows, test))]
+const WIN_TIME_ZONE_ID_STANDARD: u32 = 1;
+#[cfg(any(windows, test))]
+const WIN_TIME_ZONE_ID_DAYLIGHT: u32 = 2;
+#[cfg(any(windows, test))]
+const WIN_TIME_ZONE_ID_INVALID: u32 = u32::MAX;
+
+#[cfg(any(windows, test))]
+fn win_system_time_to_rule(st: WinSystemTime) -> Option<PosixRuleDate> {
+    if st.year != 0
+        || !(1..=12).contains(&st.month)
+        || !(1..=5).contains(&st.day)
+        || st.day_of_week > 6
+        || st.hour > 23
+        || st.minute > 59
+        || st.second > 59
+    {
+        return None;
+    }
+    let secs_of_day =
+        i64::from(st.hour) * 3600 + i64::from(st.minute) * 60 + i64::from(st.second);
+    Some(PosixRuleDate {
+        month: st.month as u8,
+        week: st.day as u8,
+        weekday: st.day_of_week as u8,
+        secs_of_day,
+    })
+}
+
+#[cfg(any(windows, test))]
+fn tz_data_from_windows_tzi(tz_id: u32, tzi: &WinTimeZoneInformation) -> Option<TzData> {
+    if tz_id == WIN_TIME_ZONE_ID_INVALID {
+        return None;
+    }
+    let base_offset_secs = -i64::from(tzi.bias) * 60;
+    let std_offset_secs = -(i64::from(tzi.bias) + i64::from(tzi.standard_bias)) * 60;
+    let dst_offset_secs = -(i64::from(tzi.bias) + i64::from(tzi.daylight_bias)) * 60;
+
+    if tzi.standard_date.month != 0
+        && tzi.daylight_date.month != 0
+        && let (Some(start_rule), Some(end_rule)) = (
+            win_system_time_to_rule(tzi.daylight_date),
+            win_system_time_to_rule(tzi.standard_date),
+        )
+    {
+        return Some(TzData::from_posix(PosixTz {
+            std_offset_secs,
+            dst: Some((dst_offset_secs, start_rule, end_rule)),
+        }));
+    }
+
+    let offset_secs = match tz_id {
+        WIN_TIME_ZONE_ID_DAYLIGHT => dst_offset_secs,
+        WIN_TIME_ZONE_ID_STANDARD => std_offset_secs,
+        _ => base_offset_secs,
+    };
+    Some(TzData::from_fixed_offset(offset_secs))
+}
+
+#[cfg(windows)]
+fn windows_local_tz() -> Option<TzData> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetTimeZoneInformation(lp_time_zone_information: *mut WinTimeZoneInformation) -> u32;
+    }
+    let mut tzi = WinTimeZoneInformation::default();
+    // SAFETY: `GetTimeZoneInformation` writes into `tzi`, whose `#[repr(C)]` layout matches
+    // Win32 `TIME_ZONE_INFORMATION`.
+    let tz_id = unsafe { GetTimeZoneInformation(&mut tzi) };
+    tz_data_from_windows_tzi(tz_id, &tzi)
+}
+
+fn resolve_local_tz(
+    tz_env: impl FnOnce() -> Option<String>,
+    system_zone: impl FnOnce() -> Option<String>,
+    mut read_file: impl FnMut(&str) -> Option<Vec<u8>>,
+    mut read_zoneinfo: impl FnMut(&str) -> Option<Vec<u8>>,
+    read_localtime: impl FnOnce() -> Option<Vec<u8>>,
+    platform_fallback: impl FnOnce() -> Option<TzData>,
+) -> TzData {
+    if let Some(tz_env) = tz_env() {
         let trimmed = tz_env.trim();
         let stripped = trimmed.strip_prefix(':').unwrap_or(trimmed).trim();
         if matches!(stripped, "UTC" | "GMT" | "Etc/UTC" | "Etc/GMT") {
             return TzData::from_fixed_offset(0);
         }
         if stripped.starts_with('/')
-            && let Ok(bytes) = std::fs::read(stripped)
+            && let Some(bytes) = read_file(stripped)
             && let Some(tz) = TzData::parse_tzif(&bytes)
         {
             return tz;
         }
         if is_valid_iana_zone(stripped)
-            && let Ok(bytes) = std::fs::read(format!("/usr/share/zoneinfo/{stripped}"))
+            && let Some(bytes) = read_zoneinfo(stripped)
             && let Some(tz) = TzData::parse_tzif(&bytes)
         {
             return tz;
         }
         if let Some(posix) = parse_posix_tz(stripped) {
-            return TzData {
-                transitions: Vec::new(),
-                type_indices: Vec::new(),
-                ut_offsets: vec![posix.std_offset_secs],
-                is_dst: vec![false],
-                posix_footer: Some(posix),
-            };
+            return TzData::from_posix(posix);
         }
     }
 
-    #[cfg(unix)]
-    if let Ok(bytes) = std::fs::read("/etc/localtime")
+    if let Some(sys_raw) = system_zone()
+        && let Some(zone) = extract_iana_zone_from_str(&sys_raw)
+    {
+        if matches!(zone.as_str(), "UTC" | "GMT" | "Etc/UTC" | "Etc/GMT") {
+            return TzData::from_fixed_offset(0);
+        }
+        if let Some(bytes) = read_zoneinfo(&zone)
+            && let Some(tz) = TzData::parse_tzif(&bytes)
+        {
+            return tz;
+        }
+    }
+
+    if let Some(bytes) = read_localtime()
         && let Some(tz) = TzData::parse_tzif(&bytes)
     {
         return tz;
     }
 
+    if let Some(tz) = platform_fallback() {
+        return tz;
+    }
+
     TzData::from_fixed_offset(0)
+}
+
+fn load_local_tz_uncached() -> TzData {
+    resolve_local_tz(
+        || std::env::var("TZ").ok(),
+        || iana_time_zone::get_timezone().ok(),
+        |path| std::fs::read(path).ok(),
+        read_zoneinfo_file,
+        || {
+            #[cfg(unix)]
+            {
+                std::fs::read("/etc/localtime").ok()
+            }
+            #[cfg(not(unix))]
+            {
+                None
+            }
+        },
+        || {
+            #[cfg(windows)]
+            {
+                windows_local_tz()
+            }
+            #[cfg(not(windows))]
+            {
+                None
+            }
+        },
+    )
 }
 
 /// Howard Hinnant's civil date to days since 1970-01-01 (exact for Gregorian calendar).
@@ -1189,5 +1400,258 @@ mod b227b_worker_tests {
         )));
 
         server_task.abort();
+    }
+
+    fn minimal_tzif_fixed_offset(offset_secs: i32) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(50);
+        bytes.extend_from_slice(b"TZif");
+        bytes.push(0); // v1
+        bytes.extend_from_slice(&[0; 15]);
+        // Header: isutcnt, isstdcnt, leapcnt, timecnt, typecnt=1, charcnt=0
+        for &count in &[0u32, 0, 0, 0, 1, 0] {
+            bytes.extend_from_slice(&count.to_be_bytes());
+        }
+        // One ttinfo entry: utoff (i32 BE), dst (u8), idx (u8)
+        bytes.extend_from_slice(&offset_secs.to_be_bytes());
+        bytes.push(0);
+        bytes.push(0);
+        bytes
+    }
+
+    #[test]
+    fn t66_x155_zone_prefers_tz_then_system_then_files() {
+        // 1. TZ wins over system zone (iana-time-zone), /etc/localtime, and /etc/timezone.
+        assert_eq!(
+            detect_iana_zone_with_system(
+                Some("Europe/Berlin"),
+                Some("America/New_York"),
+                Some(Path::new("/usr/share/zoneinfo/America/Chicago")),
+                Some("Asia/Tokyo\n"),
+            )
+            .as_deref(),
+            Some("Europe/Berlin")
+        );
+
+        // 2. When TZ is absent (or POSIX-only without IANA name), system zone wins over files.
+        assert_eq!(
+            detect_iana_zone_with_system(
+                None,
+                Some("America/New_York"),
+                Some(Path::new("/usr/share/zoneinfo/America/Chicago")),
+                Some("Asia/Tokyo\n"),
+            )
+            .as_deref(),
+            Some("America/New_York")
+        );
+        assert_eq!(
+            detect_iana_zone_with_system(
+                Some("CST6CDT,M3.2.0,M11.1.0"),
+                Some("America/Denver"),
+                Some(Path::new("/usr/share/zoneinfo/America/Chicago")),
+                Some("Asia/Tokyo\n"),
+            )
+            .as_deref(),
+            Some("America/Denver")
+        );
+
+        // 3. When TZ and system zone are absent/invalid, /etc/localtime wins over /etc/timezone.
+        assert_eq!(
+            detect_iana_zone_with_system(
+                None,
+                Some(""),
+                Some(Path::new("/usr/share/zoneinfo/America/Chicago")),
+                Some("Asia/Tokyo\n"),
+            )
+            .as_deref(),
+            Some("America/Chicago")
+        );
+
+        // 4. When TZ, system zone, and /etc/localtime fail, /etc/timezone is used.
+        assert_eq!(
+            detect_iana_zone_with_system(None, None, None, Some("# comment\nAsia/Tokyo\n"))
+                .as_deref(),
+            Some("Asia/Tokyo")
+        );
+
+        // 5. Nothing works -> None.
+        assert_eq!(detect_iana_zone_with_system(None, None, None, None), None);
+
+        // 6. Lazy short-circuit: later sources are not invoked once an earlier source succeeds.
+        let mut system_called = false;
+        let mut localtime_called = false;
+        let mut etc_tz_called = false;
+        let from_tz = resolve_iana_zone_lazy(
+            || Some("Europe/Paris".into()),
+            || {
+                system_called = true;
+                Some("America/Chicago".into())
+            },
+            || {
+                localtime_called = true;
+                None
+            },
+            || {
+                etc_tz_called = true;
+                None
+            },
+        );
+        assert_eq!(from_tz.as_deref(), Some("Europe/Paris"));
+        assert!(!system_called);
+        assert!(!localtime_called);
+        assert!(!etc_tz_called);
+
+        let from_sys = resolve_iana_zone_lazy(
+            || None,
+            || Some("America/Los_Angeles".into()),
+            || {
+                localtime_called = true;
+                None
+            },
+            || {
+                etc_tz_called = true;
+                None
+            },
+        );
+        assert_eq!(from_sys.as_deref(), Some("America/Los_Angeles"));
+        assert!(!localtime_called);
+        assert!(!etc_tz_called);
+
+        // 7. local_tz fallback chain: TZ > system zoneinfo > /etc/localtime > platform fallback > UTC.
+        let tz_env_bytes = minimal_tzif_fixed_offset(2 * 3600);
+        let sys_bytes = minimal_tzif_fixed_offset(-5 * 3600);
+        let localtime_bytes = minimal_tzif_fixed_offset(-6 * 3600);
+        let probe_secs = 1_700_000_000;
+
+        let from_tz_env = resolve_local_tz(
+            || Some("Europe/Berlin".into()),
+            || Some("America/New_York".into()),
+            |_| None,
+            |z| match z {
+                "Europe/Berlin" => Some(tz_env_bytes.clone()),
+                "America/New_York" => Some(sys_bytes.clone()),
+                _ => None,
+            },
+            || Some(localtime_bytes.clone()),
+            || Some(TzData::from_fixed_offset(9 * 3600)),
+        );
+        assert_eq!(from_tz_env.offset_secs(probe_secs), 2 * 3600);
+
+        let from_sys_zone = resolve_local_tz(
+            || None,
+            || Some("America/New_York".into()),
+            |_| None,
+            |z| (z == "America/New_York").then(|| sys_bytes.clone()),
+            || Some(localtime_bytes.clone()),
+            || Some(TzData::from_fixed_offset(9 * 3600)),
+        );
+        assert_eq!(from_sys_zone.offset_secs(probe_secs), -5 * 3600);
+
+        let from_localtime = resolve_local_tz(
+            || None,
+            || Some("America/New_York".into()),
+            |_| None,
+            |_| None,
+            || Some(localtime_bytes.clone()),
+            || Some(TzData::from_fixed_offset(9 * 3600)),
+        );
+        assert_eq!(from_localtime.offset_secs(probe_secs), -6 * 3600);
+
+        // Simulated Windows host: no TZ, no zoneinfo files, no /etc/localtime -> platform fallback.
+        let from_platform = resolve_local_tz(
+            || None,
+            || Some("Asia/Tokyo".into()),
+            |_| None,
+            |_| None,
+            || None,
+            || Some(TzData::from_fixed_offset(9 * 3600)),
+        );
+        assert_eq!(from_platform.offset_secs(probe_secs), 9 * 3600);
+
+        // Nothing works -> UTC (0).
+        let fallback_utc = resolve_local_tz(
+            || None,
+            || None,
+            |_| None,
+            |_| None,
+            || None,
+            || None,
+        );
+        assert_eq!(fallback_utc.offset_secs(probe_secs), 0);
+    }
+
+    #[test]
+    fn t66_x155_windows_tzi_converts_dst_and_fixed_offsets() {
+        // US Central (CST = UTC-6, CDT = UTC-5; 2nd Sun Mar 02:00 -> 1st Sun Nov 02:00).
+        let us_central = WinTimeZoneInformation {
+            bias: 360,
+            standard_bias: 0,
+            daylight_bias: -60,
+            daylight_date: WinSystemTime {
+                year: 0,
+                month: 3,
+                day_of_week: 0,
+                day: 2,
+                hour: 2,
+                ..WinSystemTime::default()
+            },
+            standard_date: WinSystemTime {
+                year: 0,
+                month: 11,
+                day_of_week: 0,
+                day: 1,
+                hour: 2,
+                ..WinSystemTime::default()
+            },
+            ..WinTimeZoneInformation::default()
+        };
+        let tz = tz_data_from_windows_tzi(WIN_TIME_ZONE_ID_STANDARD, &us_central)
+            .expect("US Central TZI");
+        let winter = zoned_to_unix_ms(2026, 1, 15, 12, 0, &tz).unwrap();
+        assert_eq!(local_datetime(winter, &TzData::from_fixed_offset(0)).hour, 18);
+        let summer = zoned_to_unix_ms(2026, 7, 15, 12, 0, &tz).unwrap();
+        assert_eq!(local_datetime(summer, &TzData::from_fixed_offset(0)).hour, 17);
+
+        // Southern Hemisphere: Australia/Sydney (AEST = UTC+10, AEDT = UTC+11;
+        // DST starts 1st Sun Oct 02:00, ends 1st Sun Apr 03:00).
+        let sydney = WinTimeZoneInformation {
+            bias: -600,
+            standard_bias: 0,
+            daylight_bias: -60,
+            daylight_date: WinSystemTime {
+                year: 0,
+                month: 10,
+                day_of_week: 0,
+                day: 1,
+                hour: 2,
+                ..WinSystemTime::default()
+            },
+            standard_date: WinSystemTime {
+                year: 0,
+                month: 4,
+                day_of_week: 0,
+                day: 1,
+                hour: 3,
+                ..WinSystemTime::default()
+            },
+            ..WinTimeZoneInformation::default()
+        };
+        let sydney_tz =
+            tz_data_from_windows_tzi(WIN_TIME_ZONE_ID_DAYLIGHT, &sydney).expect("Sydney TZI");
+        // Jan is southern summer (+11h); Jul is southern winter (+10h).
+        let jan = zoned_to_unix_ms(2026, 1, 15, 12, 0, &sydney_tz).unwrap();
+        assert_eq!(local_datetime(jan, &TzData::from_fixed_offset(0)).hour, 1);
+        let jul = zoned_to_unix_ms(2026, 7, 15, 12, 0, &sydney_tz).unwrap();
+        assert_eq!(local_datetime(jul, &TzData::from_fixed_offset(0)).hour, 2);
+
+        // Fixed offset with no DST: Asia/Kolkata (UTC+5:30 -> bias = -330).
+        let kolkata = WinTimeZoneInformation {
+            bias: -330,
+            ..WinTimeZoneInformation::default()
+        };
+        let kolkata_tz = tz_data_from_windows_tzi(0, &kolkata).expect("Kolkata TZI");
+        assert_eq!(kolkata_tz.offset_secs(1_700_000_000), 5 * 3600 + 30 * 60);
+
+        // Invalid return code -> None.
+        assert!(tz_data_from_windows_tzi(WIN_TIME_ZONE_ID_INVALID, &kolkata).is_none());
     }
 }
