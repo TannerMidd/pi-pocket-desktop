@@ -493,6 +493,14 @@ pub struct ReplySelection {
     pub text: String,
 }
 
+/// The passage over PiP's box (X-289, `web/pip.js` `pipQuote`): it goes quoted before the next
+/// message to PiP, with the session it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PipQuote {
+    pub text: String,
+    pub session: Option<ConversationId>,
+}
+
 /// The longest passage a quote keeps, in characters (`web/quote-text.js` `QUOTE_MAX`).
 const QUOTE_MAX: usize = 1500;
 
@@ -527,21 +535,34 @@ pub(super) enum SlashSendStart {
 }
 
 impl DesktopState {
-    /// Puts `passage` as a quote at the top of PiP's box, opens PiP, and focuses its box
-    /// (X-186, `web/pip.js` `quotePip`), and drops the selection's Reply pill.
-    pub(crate) fn ask_pip_about(&mut self, passage: &str) {
+    /// Puts `passage` of session `session` in the quote strip over PiP's box, opens PiP, and
+    /// focuses its box (X-186, X-289, `web/pip.js` `quotePip`), and drops the selection's Reply
+    /// pill.
+    pub(crate) fn ask_pip_about(&mut self, passage: &str, session: Option<ConversationId>) {
         self.reply_selection = None;
         let passage = passage.trim();
         if passage.is_empty() {
             return;
         }
-        let draft = self.pip_edit.text.trim();
-        let words = format!("{}\n\n{draft}", quote_lines(passage));
-        self.pip_edit.replace_text(words);
+        self.pip_quote = Some(Box::new(PipQuote {
+            text: passage.to_string(),
+            session,
+        }));
         self.pip_edit.focused = true;
         if self.app.inspector != pp_state::InspectorTab::Pip {
             self.open_inspector(pp_state::InspectorTab::Pip);
         }
+    }
+
+    /// Takes PiP's quote: `words` with the passage quoted first (`web/quote-text.js`
+    /// `withQuote`), and the session it came from. `None` without a quote.
+    pub(crate) fn take_pip_quote(
+        &mut self,
+        words: &str,
+    ) -> Option<(String, Option<ConversationId>)> {
+        let quote = self.pip_quote.take()?;
+        let text = format!("{}\n\n{words}", quote_lines(&quote.text));
+        Some((text.trim_end().to_string(), quote.session))
     }
 
     /// Queues a local file upload as a pending composer attachment of session `conv_id`.

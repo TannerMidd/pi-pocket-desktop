@@ -1,7 +1,7 @@
 
 use pp_protocol::types::ConversationId;
 use rune::{
-    Align, Cursor, El, SelectionChange, Side, TextSelection, Tx, col, row, text,
+    Align, Cursor, El, SelectionChange, Side, TextSelection, Tx, col, el, row, text,
 };
 use rune_kit::{Kit, headless};
 
@@ -18,15 +18,27 @@ const PILL_HEIGHT: f32 = 32.0;
 /// The space between the selected line and the pill (`web/quote-reply.js`).
 const PILL_GAP: f32 = 8.0;
 
+/// The entry id of a quote that has no entry yet (X-290): a live thought or a pending shell card.
+/// The web quotes the text only; the strip shows no entry number for it.
+pub(crate) const NO_ENTRY: u64 = 0;
+
 /// The entry id of a quote root (`web/quote-reply.js` `QUOTE_ROOT`), from the root's key: a
 /// reply body (`{pane}-asst-{id}-body`), a step body (a thought, `{pane}-…thought-{id}-{n}-body`,
 /// or a tool call, `{pane}-tc-{id}-{n}…-body`), a shell card (`{pane}-sh-{id}`), or a person's
-/// message (`{pane}-user-{id}-body`).
+/// message (`{pane}-user-{id}-body`). A live thought (`{pane}-live-thought-{n}-body`) and a
+/// pending shell card (`{pane}-sh-pend-{task}`) have no entry yet: [`NO_ENTRY`] (X-290).
 pub(crate) fn quote_root_entry(key: &str) -> Option<u64> {
     let number = |s: &str| s.parse::<u64>().ok();
     let Some(rest) = key.strip_suffix("-body") else {
-        return key.rsplit_once("-sh-").and_then(|(_, id)| number(id));
+        let (_, id) = key.rsplit_once("-sh-")?;
+        return match id.strip_prefix("pend-") {
+            Some(task) => number(task).map(|_| NO_ENTRY),
+            None => number(id),
+        };
     };
+    if let Some((_, n)) = rest.rsplit_once("-live-thought-") {
+        return number(n).map(|_| NO_ENTRY);
+    }
     if let Some(id) = rest.rsplit_once("-asst-").and_then(|(_, id)| number(id)) {
         return Some(id);
     }
@@ -239,7 +251,8 @@ pub(crate) fn render_reply_pill(
             k,
             &t,
             move |st: &mut DesktopState, tx: &mut Tx| {
-                st.ask_pip_about(&selected_now(tx).unwrap_or_else(|| passage.clone()));
+                let passage = selected_now(tx).unwrap_or_else(|| passage.clone());
+                st.ask_pip_about(&passage, Some(room_id));
                 tx.clear_text_selection();
             },
         ));
@@ -323,15 +336,61 @@ fn render_quote_strip(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
+    quote_strip_row(
+        strip_key("composer-quote-strip", index),
+        strip_key("composer-quote-dismiss", index),
+        entry_id,
+        excerpt,
+        k,
+        t,
+        move |s: &mut DesktopState| {
+            s.app.remove_quoted_entry(room_id, index);
+        },
+    )
+}
+
+/// The quote strip over PiP's box (X-289, `web/pip.js` `pip-quote-strip`), with the look and the
+/// × of the session's strips. `None` without a quote.
+pub(crate) fn render_pip_quote_strip(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Option<El> {
+    let quote = s.pip_quote.as_deref()?;
+    let strip = quote_strip_row(
+        "pip-quote-strip".to_string(),
+        "pip-quote-dismiss".to_string(),
+        NO_ENTRY,
+        &quote.text,
+        k,
+        t,
+        |s: &mut DesktopState| {
+            s.pip_quote = None;
+        },
+    );
+    Some(el().key("pip-quote-slot").w_full().px(10.0).pt(8.0).child(strip))
+}
+
+/// One quote strip: what it quotes, a one-line preview, and its × keyed `dismiss_key`.
+fn quote_strip_row(
+    key: String,
+    dismiss_key: String,
+    entry_id: u64,
+    excerpt: &str,
+    k: &Kit,
+    t: &PocketTokens,
+    on_dismiss: impl Fn(&mut DesktopState) + 'static,
+) -> El {
     let preview = single_line_preview(excerpt, "(quoted passage)");
     let lines = quote_line_count(excerpt);
-    let label = if lines > 1 {
-        format!("Quoting #{entry_id} · {lines} lines")
+    let quoting = if entry_id == NO_ENTRY {
+        "Quoting".to_string()
     } else {
         format!("Quoting #{entry_id}")
     };
+    let label = if lines > 1 {
+        format!("{quoting} · {lines} lines")
+    } else {
+        quoting
+    };
     row()
-        .key(strip_key("composer-quote-strip", index))
+        .key(key)
         .w_full()
         .items_center()
         .gap(8.0)
@@ -352,15 +411,7 @@ fn render_quote_strip(
                 .truncate()
                 .grow(1.0),
         )
-        .child(dismiss_icon_button(
-            strip_key("composer-quote-dismiss", index),
-            "Remove the quote",
-            k,
-            t,
-            move |s: &mut DesktopState| {
-                s.app.remove_quoted_entry(room_id, index);
-            },
-        ))
+        .child(dismiss_icon_button(dismiss_key, "Remove the quote", k, t, on_dismiss))
 }
 
 #[cfg(test)]
@@ -952,11 +1003,10 @@ mod tests {
             .expect("the selection is noted");
         assert!(pill(&rt).is_some());
         press(&mut rt, "reply-ask-pip", 12.0);
-        let first = passage.lines().next().unwrap_or_default().trim().to_string();
-        assert!(
-            rt.state.pip_edit.text.starts_with(&format!("> {first}")),
-            "PiP's box starts with the passage as a quote: {:?}",
-            rt.state.pip_edit.text
+        assert_eq!(
+            rt.state.pip_quote.as_deref().map(|q| q.text.as_str()),
+            Some(passage.trim()),
+            "PiP's quote strip holds the passage (X-289)"
         );
         assert_eq!(rt.state.app.inspector, pp_state::InspectorTab::Pip, "PiP opens");
         assert!(rt.state.pip_edit.focused, "PiP's box takes the focus");
@@ -1018,12 +1068,15 @@ mod tests {
         assert_eq!(root("primary-tc-2-1-body"), Some(2), "a tool step without a call id");
         assert_eq!(root("primary-sh-9"), Some(9), "a shell card");
         assert_eq!(root("primary-user-1-body"), Some(1), "the person's message");
+        assert_eq!(root("primary-live-thought-0-body"), Some(super::NO_ENTRY), "a live thought");
+        assert_eq!(root("primary-sh-pend-42"), Some(super::NO_ENTRY), "a pending shell card");
         for other in [
             "primary-md-5-0",
             "primary-sh-9-body",
             "primary-sh-9-output",
             "primary-sh-pend-abc",
-            "primary-live-thought-0-body",
+            "primary-sh-pend-42-cmd",
+            "primary-sh-pending",
             "primary-scroll",
             "primary-tc-2-1-call_read_1-cmd",
         ] {
@@ -1050,5 +1103,195 @@ mod tests {
         let gone = [[10.0, 40.0, 300.0, 20.0]];
         assert_eq!(super::pill_anchor(&gone, view), None, "no pill for a selection out of view");
         assert_eq!(super::pill_anchor(&[], view), None);
+    }
+
+    // T-131: Ask PiP keeps the passage in a strip over PiP's box and sends its session (X-289);
+    // Reply on a live thought and on a pending shell card (X-290).
+
+    const T131_PIP: ConversationId = 77;
+
+    #[inline(never)]
+    fn t131_pip_scene() -> (
+        Runtime<DesktopState>,
+        ConversationId,
+        tokio::sync::mpsc::UnboundedReceiver<BackendCommand>,
+    ) {
+        let (mut st, rx) = connected_two_rooms();
+        let room = st.app.active_session.expect("demo active session");
+        st.app.server_meta.pip = true;
+        st.app.pip_status = Some(pp_protocol::types::PipStatus {
+            id: T131_PIP,
+            busy: false,
+            ended_at: None,
+        });
+        (full_view(st), room, rx)
+    }
+
+    #[test]
+    fn t131_x289_ask_pip_shows_quote_strip_and_sends_about() {
+        let (mut rt, room, mut rx) = t131_pip_scene();
+        let block = reply_block_key(&rt);
+        select_in(&mut rt, &block, 2.5);
+        let passage = rt
+            .state
+            .reply_selection
+            .as_deref()
+            .map(|p| p.text.clone())
+            .expect("the selection is noted");
+        press(&mut rt, "reply-ask-pip", 12.0);
+        assert!(
+            !rt.state.pip_edit.text.contains('>'),
+            "the passage stays out of PiP's box: {:?}",
+            rt.state.pip_edit.text
+        );
+        let strip = rt
+            .elements()
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("pip-quote-strip"))
+            .map(|e| e.rect)
+            .expect("a quote strip shows over PiP's box");
+        let input = crate::text_flow::check::rect_of(&rt, "pip-composer");
+        assert!(strip[1] + strip[3] <= input[1] + 0.5, "the strip is over the box: {strip:?} {input:?}");
+        assert!(
+            rt.elements().iter().any(|e| !e.exiting
+                && e.key.as_deref() == Some("pip-quote-dismiss")
+                && e.role == "button"),
+            "the strip has its \u{d7}"
+        );
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "pip-quote-slot",
+            "PiP's quote strip with a long passage",
+        );
+
+        drain_sends(&mut rx);
+        rt.update(|s, _| s.pip_edit.replace_text("why is this so?"));
+        press(&mut rt, "pip-ask-btn", 16.0);
+        let quoted = passage
+            .trim()
+            .split('\n')
+            .map(|l| if l.is_empty() { ">".to_string() } else { format!("> {l}") })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let sent: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|cmd| format!("{cmd:?}"))
+            .filter(|cmd| cmd.contains(&format!("id: {T131_PIP},")))
+            .collect();
+        assert_eq!(sent.len(), 1, "one message goes to PiP: {sent:?}");
+        let want_text = format!("{quoted}\n\nwhy is this so?");
+        assert!(
+            sent[0].contains(&format!("text: {want_text:?}")),
+            "the quote goes first: {}",
+            sent[0]
+        );
+        assert!(
+            sent[0].contains(&format!("about: Some({room})")),
+            "the source session goes with it: {}",
+            sent[0]
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("pip-quote-strip")),
+            "the strip goes with the message"
+        );
+    }
+
+    #[test]
+    fn t131_x289_pip_quote_strip_dismiss_drops_it() {
+        let (mut rt, _room, _rx) = t131_pip_scene();
+        let block = reply_block_key(&rt);
+        select_in(&mut rt, &block, 2.5);
+        press(&mut rt, "reply-ask-pip", 12.0);
+        press(&mut rt, "pip-quote-dismiss", 16.0);
+        assert!(rt.state.pip_quote.is_none(), "the \u{d7} drops PiP's quote");
+    }
+
+    #[inline(never)]
+    fn t131_live_thought_scene() -> (
+        Runtime<DesktopState>,
+        ConversationId,
+        tokio::sync::mpsc::UnboundedReceiver<BackendCommand>,
+    ) {
+        let (mut st, rx) = connected_two_rooms();
+        let room = st.app.active_session.expect("demo active session");
+        st.app.thinking_mode = pp_state::ThinkingMode::Open;
+        let r = st.app.rooms.get_mut(&room).expect("active room");
+        r.live.busy = true;
+        r.live_blocks = vec![pp_protocol::types::ClientBlock::Thinking {
+            text: "Weighing the LIVE_THOUGHT_WORDS before the answer".into(),
+            redacted: None,
+            partial: Some(true),
+        }];
+        (full_view(st), room, rx)
+    }
+
+    #[test]
+    fn t131_x290_reply_on_live_thought() {
+        let (mut rt, room, _rx) = t131_live_thought_scene();
+        let body = shown_key_ending(&rt, "-live-thought-0-body");
+        select_in(&mut rt, &body, 2.5);
+        let pick = rt
+            .state
+            .reply_selection
+            .as_deref()
+            .cloned()
+            .expect("a selection inside a live thought is noted");
+        assert_eq!((pick.conv_id, pick.entry_id), (room, 0), "no entry yet");
+        assert!(pick.text.contains("LIVE_THOUGHT_WORDS"), "{}", pick.text);
+        assert!(pill(&rt).is_some(), "a selection inside a live thought shows the pill");
+        press(&mut rt, "reply-quote-pill", 12.0);
+        assert_eq!(
+            rt.state.app.quoted_entry_of(room),
+            Some(&(0, pick.text.clone())),
+            "Reply quotes the live thought's passage"
+        );
+        assert!(
+            rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("Quoting")),
+            "the strip shows no entry number for a passage with no entry"
+        );
+    }
+
+    #[inline(never)]
+    fn t131_pending_shell_scene() -> (
+        Runtime<DesktopState>,
+        ConversationId,
+        tokio::sync::mpsc::UnboundedReceiver<BackendCommand>,
+    ) {
+        let (mut st, rx) = connected_two_rooms();
+        let room = st.app.active_session.expect("demo active session");
+        let r = st.app.rooms.get_mut(&room).expect("active room");
+        r.live.busy = true;
+        r.live.tools.push(pp_protocol::types::ClientToolSlot {
+            call_id: "sh-88".into(),
+            task_id: Some(88),
+            name: "pocket.shell".into(),
+            status: "running".into(),
+            output: None,
+            details: Some(serde_json::json!({ "command": "cargo build --release" })),
+        });
+        (full_view(st), room, rx)
+    }
+
+    #[test]
+    fn t131_x290_reply_on_pending_shell_card() {
+        let (mut rt, room, _rx) = t131_pending_shell_scene();
+        let card = shown_key_ending(&rt, "-sh-pend-88");
+        select_in(&mut rt, &card, 2.5);
+        let pick = rt
+            .state
+            .reply_selection
+            .as_deref()
+            .cloned()
+            .expect("a selection inside a pending shell card is noted");
+        assert_eq!((pick.conv_id, pick.entry_id), (room, 0), "no entry yet");
+        assert!(pick.text.contains("cargo build --release"), "{}", pick.text);
+        assert!(pill(&rt).is_some(), "a selection inside a pending shell card shows the pill");
+        press(&mut rt, "reply-quote-pill", 12.0);
+        assert_eq!(
+            rt.state.app.quoted_entry_of(room),
+            Some(&(0, pick.text.clone())),
+            "Reply quotes the pending card's passage"
+        );
     }
 }

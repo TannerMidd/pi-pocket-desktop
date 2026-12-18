@@ -37,7 +37,7 @@ use self::bars::{
     render_driver_bar, render_goal_watch_bar, render_held_bar_for_state, render_parent_bar,
     render_plan_bar, render_queued_inbox_strip_for_state, render_quote_strips,
 };
-pub(crate) use self::bars::{note_quote_selection, render_reply_pill};
+pub(crate) use self::bars::{note_quote_selection, render_pip_quote_strip, render_reply_pill};
 use self::toolbar::render_composer_toolbar;
 use self::trust_bar::render_trust_bar;
 
