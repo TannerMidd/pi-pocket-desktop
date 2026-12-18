@@ -122,6 +122,12 @@ fn cleanup_clock_now_ms(s: &DesktopState) -> u64 {
         .unwrap_or(0)
 }
 
+/// Age filter sent on cleanup-plan requests without explicit session `ids` (X-272).
+/// The server requires an integer in `0..=3650`, where `0` selects "Any" age.
+fn age_request(s: &DesktopState) -> Option<u32> {
+    Some(s.cleanup_age_days)
+}
+
 impl DesktopState {
     /// Updates `cleanup_ui.age_clock_ms` at most once per minute while `Overlay::SessionCleanup`
     /// is open, scheduling a keyed wake on the next minute boundary (X-222).
@@ -884,7 +890,7 @@ fn render_worktree_inventory_section(
                 )
             )
         };
-        let older_days = (s.cleanup_age_days > 0).then_some(s.cleanup_age_days);
+        let older_days = age_request(s);
         let ids_bulk = eligible_session_ids.clone();
         section = section.child(
             row().w_full().flex_wrap().gap(6.0).child(cleanup_button(
@@ -917,7 +923,7 @@ fn render_worktree_inventory_section(
         );
     } else {
         let mut list = col().key("cleanup-inv-folders").w_full().min_w(0.0).gap(6.0);
-        let older_days = (s.cleanup_age_days > 0).then_some(s.cleanup_age_days);
+        let older_days = age_request(s);
         for (idx, item) in inv.folders.iter().enumerate() {
             let session_id = ownership_session_id(&item.ownership);
             let is_session = session_id.is_some();
@@ -1820,7 +1826,7 @@ fn render_database_purge_section(
         section = section.child(text(last_line).font(k.ty.small).color(t.muted).flow());
     }
 
-    let older_days = (s.cleanup_age_days > 0).then_some(s.cleanup_age_days);
+    let older_days = age_request(s);
     let busy = ui.purge_busy;
 
     if let Some(sched) = scheduled_purge {
@@ -2054,7 +2060,7 @@ pub(super) fn push_session_cleanup(
                 st.cleanup_ui.plan_error = None;
                 st.send_command(BackendCommand::CleanupPlan {
                     ids: None,
-                    older_than_days: (days > 0).then_some(days),
+                    older_than_days: age_request(st),
                 });
             },
         ));
@@ -3148,5 +3154,444 @@ mod tests {
             "X-222: minute clock tick must produce zero live_only warnings, got: {:?}",
             rt.live_only_warnings()
         );
+    }
+
+    fn t124_two_eligible_inventory() -> WorktreeInventory {
+        let make_folder = |sid: u64| WorktreeFolderEntry {
+            name: format!("wt-{sid}"),
+            path: format!("/srv/data/worktrees/wt-{sid}"),
+            kind: "session".to_string(),
+            ownership: json!({
+                "status": "session",
+                "sessionId": sid,
+                "title": format!("Archived worktree {sid}"),
+                "archived": true,
+                "ownerName": "Tanner"
+            }),
+            branch: Some(format!("pocket/wt-{sid}")),
+            source: None,
+            repo_path: Some("/srv/repos/app".to_string()),
+            last_activity_at: Some(1_764_900_000_000),
+            last_activity_source: "session".to_string(),
+            bytes: Some(4096),
+            bytes_truncated: false,
+            git_state: "clean".to_string(),
+            eligible_for_removal: true,
+            protected_reason: None,
+            git_registered: Some(true),
+            git_locked: Some(false),
+        };
+        WorktreeInventory {
+            scanned_at: 1_765_000_000_000,
+            root_path: "/srv/data/worktrees".to_string(),
+            root_error: None,
+            roots: vec![],
+            folders: vec![make_folder(101), make_folder(102)],
+            stale_registrations: vec![],
+            branches: vec![],
+            repos: vec![],
+            summary: WorktreeInventorySummary {
+                folder_count: 2,
+                eligible_count: 2,
+                eligible_bytes: 8192,
+                eligible_bytes_truncated: false,
+                protected_count: 0,
+                orphan_count: 0,
+                ambiguous_count: 0,
+                total_disk_bytes: 8192,
+                total_disk_bytes_truncated: false,
+                stale_registration_count: 0,
+                leftover_branch_count: 0,
+                live_branch_count: 0,
+            },
+            limits: WorktreeInventoryLimits::default(),
+            errors: vec![],
+        }
+    }
+
+    fn t124_drain_commands(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<BackendCommand>,
+    ) -> Vec<BackendCommand> {
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            cmds.push(cmd);
+        }
+        cmds
+    }
+
+    #[inline(never)]
+    fn t124_check_age_pills() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.app.demo_mode = false;
+        st.cleanup_age_days = 30;
+        st.cleanup_plan = Some(CleanupPlanResponse {
+            sessions: vec![],
+            storage: json!({ "fileBytes": 4096 }),
+            job: None,
+            auto_cleanup: None,
+        });
+        st.open_overlay(Overlay::SessionCleanup);
+
+        let mut rt = run_cleanup(st, (1280.0, 800.0));
+        let mut t = 2.5;
+        for days in [0_u32, 7, 30, 90] {
+            let key = format!("cleanup-age-{days}");
+            rt.click(&key);
+            t += 0.5;
+            rt.frame(t);
+            let cmds = t124_drain_commands(&mut rx);
+            let mut matched = false;
+            for cmd in cmds {
+                if let BackendCommand::CleanupPlan {
+                    ids,
+                    older_than_days,
+                } = cmd
+                {
+                    assert_eq!(ids, None, "X-272: age pill {key} must send ids: None");
+                    assert_eq!(
+                        older_than_days,
+                        Some(days),
+                        "X-272: age pill {key} must send older_than_days: Some({days})"
+                    );
+                    matched = true;
+                }
+            }
+            assert!(
+                matched,
+                "X-272: clicking {key} must dispatch BackendCommand::CleanupPlan"
+            );
+        }
+    }
+
+    #[inline(never)]
+    fn t124_check_inventory_bulk_remove_any_age() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.app.demo_mode = false;
+        st.cleanup_age_days = 0;
+        st.cleanup_plan = Some(CleanupPlanResponse {
+            sessions: vec![],
+            storage: json!({ "fileBytes": 4096 }),
+            job: None,
+            auto_cleanup: None,
+        });
+        st.cleanup_ui.inventory = Some(t124_two_eligible_inventory());
+        st.open_overlay(Overlay::SessionCleanup);
+
+        let mut rt = run_cleanup(st, (1280.0, 800.0));
+        scroll_and_click(&mut rt, "cleanup-scroll", "cleanup-inv-remove-all");
+        let cmds = t124_drain_commands(&mut rx);
+        let mut matched = false;
+        for cmd in cmds {
+            if let BackendCommand::CleanupInventoryRemoveWorktrees {
+                ids,
+                older_than_days,
+            } = cmd
+            {
+                assert_eq!(ids, vec![101, 102]);
+                assert_eq!(
+                    older_than_days,
+                    Some(0),
+                    "X-272: cleanup-inv-remove-all with Any age must pass older_than_days: Some(0)"
+                );
+                matched = true;
+            }
+        }
+        assert!(
+            matched,
+            "X-272: clicking cleanup-inv-remove-all must dispatch CleanupInventoryRemoveWorktrees"
+        );
+    }
+
+    #[inline(never)]
+    fn t124_check_inventory_single_remove_any_age() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.app.demo_mode = false;
+        st.cleanup_age_days = 0;
+        st.cleanup_plan = Some(CleanupPlanResponse {
+            sessions: vec![],
+            storage: json!({ "fileBytes": 4096 }),
+            job: None,
+            auto_cleanup: None,
+        });
+        st.cleanup_ui.inventory = Some(t124_two_eligible_inventory());
+        st.open_overlay(Overlay::SessionCleanup);
+
+        let mut rt = run_cleanup(st, (1280.0, 800.0));
+        scroll_and_click(&mut rt, "cleanup-scroll", "cleanup-inv-rm-101");
+        let cmds = t124_drain_commands(&mut rx);
+        let mut matched = false;
+        for cmd in cmds {
+            if let BackendCommand::CleanupInventoryRemoveWorktrees {
+                ids,
+                older_than_days,
+            } = cmd
+            {
+                assert_eq!(ids, vec![101]);
+                assert_eq!(
+                    older_than_days,
+                    Some(0),
+                    "X-272: cleanup-inv-rm-101 with Any age must pass older_than_days: Some(0)"
+                );
+                matched = true;
+            }
+        }
+        assert!(
+            matched,
+            "X-272: clicking cleanup-inv-rm-101 must dispatch CleanupInventoryRemoveWorktrees"
+        );
+    }
+
+    #[inline(never)]
+    fn t124_check_purge_cancel_any_age() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.app.demo_mode = false;
+        st.cleanup_age_days = 0;
+        st.cleanup_plan = Some(CleanupPlanResponse {
+            sessions: vec![],
+            storage: json!({ "fileBytes": 10_485_760, "pendingPurge": 4 }),
+            job: None,
+            auto_cleanup: None,
+        });
+        st.apply_backend_event(BackendEvent::CleanupPurgeScheduled(ScheduledPurge {
+            sessions: 4,
+            compact: true,
+            requested_at: 1_765_000_000_000,
+        }));
+        st.open_overlay(Overlay::SessionCleanup);
+
+        let mut rt = run_cleanup(st, (1280.0, 800.0));
+        scroll_and_click(&mut rt, "cleanup-scroll", "cleanup-purge-cancel");
+        let cmds = t124_drain_commands(&mut rx);
+        let mut matched = false;
+        for cmd in cmds {
+            if let BackendCommand::CleanupCancelPurge { older_than_days } = cmd {
+                assert_eq!(
+                    older_than_days,
+                    Some(0),
+                    "X-272: cleanup-purge-cancel with Any age must pass older_than_days: Some(0)"
+                );
+                matched = true;
+            }
+        }
+        assert!(
+            matched,
+            "X-272: clicking cleanup-purge-cancel must dispatch CleanupCancelPurge"
+        );
+    }
+
+    #[inline(never)]
+    fn t124_check_purge_confirm_compact_any_age() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.app.demo_mode = false;
+        st.cleanup_age_days = 0;
+        st.cleanup_plan = Some(CleanupPlanResponse {
+            sessions: vec![],
+            storage: json!({
+                "fileBytes": 100_000_000,
+                "pendingPurge": 4,
+                "largeDatabase": true,
+                "estimatedCompactBytes": 50_000_000,
+                "availableBytes": 500_000_000
+            }),
+            job: None,
+            auto_cleanup: None,
+        });
+        st.cleanup_ui.purge_confirm_compact = true;
+        st.open_overlay(Overlay::SessionCleanup);
+
+        let mut rt = run_cleanup(st, (1280.0, 800.0));
+        scroll_and_click(&mut rt, "cleanup-scroll", "cleanup-purge-confirm-compact");
+        let cmds = t124_drain_commands(&mut rx);
+        let mut matched = false;
+        for cmd in cmds {
+            if let BackendCommand::CleanupSchedulePurge {
+                compact,
+                older_than_days,
+            } = cmd
+            {
+                assert!(compact);
+                assert_eq!(
+                    older_than_days,
+                    Some(0),
+                    "X-272: cleanup-purge-confirm-compact with Any age must pass older_than_days: Some(0)"
+                );
+                matched = true;
+            }
+        }
+        assert!(
+            matched,
+            "X-272: clicking cleanup-purge-confirm-compact must dispatch CleanupSchedulePurge"
+        );
+    }
+
+    #[inline(never)]
+    fn t124_check_purge_only_any_age() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.app.demo_mode = false;
+        st.cleanup_age_days = 0;
+        st.cleanup_plan = Some(CleanupPlanResponse {
+            sessions: vec![],
+            storage: json!({
+                "fileBytes": 10_485_760,
+                "pendingPurge": 4,
+                "freeBytes": 2_097_152
+            }),
+            job: None,
+            auto_cleanup: None,
+        });
+        st.open_overlay(Overlay::SessionCleanup);
+
+        let mut rt = run_cleanup(st, (1280.0, 800.0));
+        scroll_and_click(&mut rt, "cleanup-scroll", "cleanup-purge-only");
+        let cmds = t124_drain_commands(&mut rx);
+        let mut matched = false;
+        for cmd in cmds {
+            if let BackendCommand::CleanupSchedulePurge {
+                compact,
+                older_than_days,
+            } = cmd
+            {
+                assert!(!compact);
+                assert_eq!(
+                    older_than_days,
+                    Some(0),
+                    "X-272: cleanup-purge-only with Any age must pass older_than_days: Some(0)"
+                );
+                matched = true;
+            }
+        }
+        assert!(
+            matched,
+            "X-272: clicking cleanup-purge-only must dispatch CleanupSchedulePurge"
+        );
+    }
+
+    #[inline(never)]
+    fn t124_check_purge_compact_direct_any_age() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.app.demo_mode = false;
+        st.cleanup_age_days = 0;
+        st.cleanup_plan = Some(CleanupPlanResponse {
+            sessions: vec![],
+            storage: json!({
+                "fileBytes": 10_485_760,
+                "pendingPurge": 4,
+                "freeBytes": 2_097_152
+            }),
+            job: None,
+            auto_cleanup: None,
+        });
+        st.open_overlay(Overlay::SessionCleanup);
+
+        let mut rt = run_cleanup(st, (1280.0, 800.0));
+        scroll_and_click(&mut rt, "cleanup-scroll", "cleanup-purge-compact");
+        let cmds = t124_drain_commands(&mut rx);
+        let mut matched = false;
+        for cmd in cmds {
+            if let BackendCommand::CleanupSchedulePurge {
+                compact,
+                older_than_days,
+            } = cmd
+            {
+                assert!(compact);
+                assert_eq!(
+                    older_than_days,
+                    Some(0),
+                    "X-272: cleanup-purge-compact with Any age must pass older_than_days: Some(0)"
+                );
+                matched = true;
+            }
+        }
+        assert!(
+            matched,
+            "X-272: clicking cleanup-purge-compact must dispatch CleanupSchedulePurge"
+        );
+    }
+
+    #[inline(never)]
+    fn t124_check_launcher_cleanup_any_age() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.app.demo_mode = false;
+        st.cleanup_age_days = 0;
+        st.run_named_action("cleanup");
+
+        let cmds = t124_drain_commands(&mut rx);
+        let mut matched = false;
+        for cmd in cmds {
+            if let BackendCommand::CleanupPlan {
+                ids,
+                older_than_days,
+            } = cmd
+            {
+                assert_eq!(ids, None);
+                assert_eq!(
+                    older_than_days,
+                    Some(0),
+                    "X-272: launcher cleanup with Any age must send older_than_days: Some(0)"
+                );
+                matched = true;
+            }
+        }
+        assert!(
+            matched,
+            "X-272: launcher cleanup action must dispatch BackendCommand::CleanupPlan"
+        );
+    }
+
+    #[test]
+    fn t124_x272_any_age_sends_zero_days() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.app.demo_mode = false;
+        st.cleanup_age_days = 30;
+        st.cleanup_plan = Some(CleanupPlanResponse {
+            sessions: vec![],
+            storage: json!({ "fileBytes": 4096 }),
+            job: None,
+            auto_cleanup: None,
+        });
+        st.open_overlay(Overlay::SessionCleanup);
+
+        let mut rt = run_cleanup(st, (1280.0, 800.0));
+        rt.click("cleanup-age-0");
+        rt.frame(2.5);
+
+        assert_eq!(
+            rt.state.cleanup_age_days, 0,
+            "X-272: pressing Any pill must set cleanup_age_days to 0"
+        );
+        let cmds = t124_drain_commands(&mut rx);
+        let plan_cmd = cmds.into_iter().find_map(|cmd| match cmd {
+            BackendCommand::CleanupPlan {
+                ids,
+                older_than_days,
+            } => Some((ids, older_than_days)),
+            _ => None,
+        });
+        assert_eq!(
+            plan_cmd,
+            Some((None, Some(0))),
+            "X-272: pressing cleanup-age-0 must send CleanupPlan with ids: None and older_than_days: Some(0)"
+        );
+    }
+
+    #[test]
+    fn t124_x272_no_plan_without_ids_sends_none() {
+        t124_check_age_pills();
+        t124_check_inventory_bulk_remove_any_age();
+        t124_check_inventory_single_remove_any_age();
+        t124_check_purge_cancel_any_age();
+        t124_check_purge_confirm_compact_any_age();
+        t124_check_purge_only_any_age();
+        t124_check_purge_compact_direct_any_age();
+        t124_check_launcher_cleanup_any_age();
     }
 }
