@@ -890,7 +890,7 @@ fn populate_home_base(state: &mut AppState) {
     };
 
     *state.server_meta = ServerMeta {
-        pocket_version: Some("0.14.2".into()),
+        pocket_version: Some(pp_protocol::compat::TESTED_SERVER_VERSION.into()),
         supervised: true,
         started_at: Some(NOW_MS - 7_200_000),
         home: Some("/home/tanner".into()),
