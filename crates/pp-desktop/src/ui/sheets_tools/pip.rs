@@ -1,32 +1,697 @@
+use std::collections::HashSet;
+
 use pp_protocol::types::{
-    ClientBlock, ClientEntry,
+    ClientBlock, ClientEntry, ConversationId, InboxItem, ModelRef, ModelSummary,
 };
-use pp_state::{AppAction, RoomState, SendMode};
-use rune::{
-    El, ScrollSpec, Tx, col,
-    el, row, text,
-};
+use pp_state::{AppAction, InspectorTab, RoomState, SendMode};
+use rune::{El, Icon, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Kit, ScrollBar, TextInput};
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
-use crate::ui::markdown::{plain_md, reply_md};
-
-use super::widgets::{badge_pill, primary_icon_button, secondary_icon_button, danger_icon_button};
+use crate::ui::markdown::reply_md;
+use crate::ui::overlays::THINKING_LEVELS;
+use crate::ui::sheets_settings::widgets::{
+    badge_pill, choice_pill, compact_btn, compact_icon_btn, danger_compact_icon_btn,
+    format_tokens, primary_icon_btn, secondary_btn, sheet_button, sheet_toggle,
+};
 
 // ---------------------------------------------------------------------------
 // 10. Docked PiP Meta-Assistant Inspector Panel
 // ---------------------------------------------------------------------------
 
+const SCOPE_PIP: &str = "__pip__:panel";
+const KEY_CONFIRM_FRESH: &str = "confirm_fresh";
+const KEY_MODEL_OPEN: &str = "model_open";
+const KEY_MODEL_SHOW_ALL: &str = "model_show_all";
+
+fn pip_flag(s: &DesktopState, key: &str) -> bool {
+    s.surface_pending
+        .get(SCOPE_PIP)
+        .and_then(|m| m.get(key))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn set_pip_flag(st: &mut DesktopState, key: &str, value: bool) {
+    st.surface_pending
+        .entry(SCOPE_PIP.to_string())
+        .or_default()
+        .insert(key.to_string(), serde_json::Value::from(value));
+}
+
+fn clear_pip_ui(st: &mut DesktopState) {
+    st.surface_pending.remove(SCOPE_PIP);
+}
+
+/// Strips the `[from: Name] ` prefix the server adds in multi-user rooms (`web/pip.js:657, 1308`).
+fn strip_from_prefix(raw: &str) -> &str {
+    let Some(rest) = raw.strip_prefix("[from: ") else {
+        return raw;
+    };
+    let Some(close) = rest.find("] ") else {
+        return raw;
+    };
+    let name = &rest[..close];
+    if name.is_empty() || name.len() > 60 || name.contains('\n') {
+        return raw;
+    }
+    &rest[close + 2..]
+}
+
+fn pending_when(item: &InboxItem, busy: bool) -> &'static str {
+    if !busy {
+        "Waiting for PiP"
+    } else if item.mode == "steer" {
+        "PiP reads this at its next pause"
+    } else {
+        "PiP reads this when it finishes"
+    }
+}
+
+fn open_pip_full_view(st: &mut DesktopState, pip_id: ConversationId) {
+    clear_pip_ui(st);
+    if !st.app.rooms.contains_key(&pip_id) {
+        let mut room = st.app.pip_room.clone().unwrap_or_default();
+        room.header.id = pip_id;
+        if room.header.title.trim().is_empty() {
+            room.header.title = "PiP".to_string();
+        }
+        room.header.pip = Some(true);
+        st.app.rooms.insert(pip_id, room);
+    } else if let Some(room) = st.app.rooms.get_mut(&pip_id) {
+        room.header.pip = Some(true);
+    }
+    if st.app.inspector == InspectorTab::Pip {
+        st.open_inspector(InspectorTab::Pip);
+    }
+    st.select_session(pip_id);
+}
+
+fn resolve_pip_thinking_levels(s: &DesktopState, pip_room: Option<&RoomState>) -> Option<Vec<String>> {
+    let agent = pip_room.map(|r| &r.agent)?;
+    let current_summary = agent.model.as_ref().and_then(|cm| {
+        s.app
+            .models
+            .iter()
+            .find(|m| m.provider == cm.provider && m.id == cm.model_id)
+    });
+
+    if let Some(m) = current_summary {
+        if !m.reasoning {
+            return None;
+        }
+        if !m.levels.is_empty() {
+            return Some(m.levels.clone());
+        }
+        if let Some(lvls) = agent.levels.as_ref()
+            && !lvls.is_empty()
+        {
+            return Some(lvls.clone());
+        }
+        return Some(THINKING_LEVELS.iter().map(|s| (*s).to_string()).collect());
+    }
+
+    if agent.reasoning == Some(true) {
+        if let Some(lvls) = agent.levels.as_ref()
+            && !lvls.is_empty()
+        {
+            return Some(lvls.clone());
+        }
+        return Some(THINKING_LEVELS.iter().map(|s| (*s).to_string()).collect());
+    }
+
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pip_header_icon_btn(
+    key: &str,
+    icon: &'static Icon,
+    icon_size: f32,
+    label: &str,
+    help: &str,
+    disabled: bool,
+    danger: bool,
+    k: &Kit,
+    t: &PocketTokens,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let mut body = row()
+        .key(key)
+        .size(26.0, 26.0)
+        .center()
+        .radius(t.r_control)
+        .help(help)
+        .fill(if danger { t.err_soft } else { t.card })
+        .border(
+            1.0,
+            if danger {
+                t.err.alpha(0.45)
+            } else {
+                t.hair_strong
+            },
+        )
+        .child(icons::svg(icon, icon_size, if danger { t.err } else { t.muted }).a11y_hidden());
+    if !disabled {
+        body = body.hover_fill(if danger {
+            t.err.alpha(0.22)
+        } else {
+            k.c.hover
+        });
+    }
+    sheet_button(body, label, disabled, k, on_press)
+}
+
+fn pip_context_badge(s: &DesktopState, pip_room: &RoomState, k: &Kit, t: &PocketTokens) -> Option<El> {
+    let window = pip_room.agent.context_window.filter(|&w| w > 0)?;
+    let used = pip_room.stats.context_tokens?;
+    let at = s.app.server_meta.pip_compact_at;
+    let limit = if at > 0 { at.min(window) } else { window };
+    if limit == 0 {
+        return None;
+    }
+    let pct = (((used as f64) / (limit as f64)) * 100.0)
+        .round()
+        .clamp(0.0, 100.0) as u32;
+    let approx = if pip_room.stats.context_estimated == Some(true) {
+        "~"
+    } else {
+        ""
+    };
+    let (fg, bg) = if pct >= 85 {
+        (t.err, t.err_soft)
+    } else if pct >= 65 {
+        (t.warn, t.warn_soft)
+    } else {
+        (t.muted, t.well)
+    };
+    let tip = format!(
+        "{approx}{} of {} tokens in PiP's context.",
+        format_tokens(used),
+        format_tokens(limit)
+    );
+    Some(
+        el().key("pip-context-badge")
+            .px(6.0)
+            .py(2.0)
+            .radius(t.r_pill)
+            .fill(bg)
+            .help(tip)
+            .child(
+                text(format!("{approx}{pct}%"))
+                    .font(k.ty.small.mono())
+                    .color(fg),
+            ),
+    )
+}
+
+fn render_pip_model_bar(
+    s: &DesktopState,
+    pip_id: ConversationId,
+    pip_room: Option<&RoomState>,
+    disabled: bool,
+    open: bool,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let agent = pip_room.map(|r| &r.agent);
+    let model_label = agent
+        .and_then(|a| a.model_name.as_deref())
+        .filter(|n| !n.trim().is_empty())
+        .or_else(|| {
+            agent
+                .and_then(|a| a.model.as_ref())
+                .map(|m| m.model_id.as_str())
+        })
+        .unwrap_or("Choose model");
+    let raw_thinking = agent
+        .map(|a| a.thinking_level.as_str())
+        .unwrap_or("")
+        .trim();
+    let thinking = (!raw_thinking.is_empty() && raw_thinking != "off").then_some(raw_thinking);
+    let unavailable = agent.is_some_and(|a| a.model.is_some() && !a.available);
+
+    let a11y_label = match (thinking, unavailable) {
+        (Some(lvl), false) => format!("PiP model: {model_label}, thinking {lvl}"),
+        (None, true) => format!("PiP model: {model_label}, unavailable"),
+        (Some(lvl), true) => format!("PiP model: {model_label}, thinking {lvl}, unavailable"),
+        (None, false) => format!("PiP model: {model_label}"),
+    };
+
+    let mut chip_body = row()
+        .key("pip-model-btn")
+        .grow(1.0)
+        .min_w(0.0)
+        .px(8.0)
+        .py(4.0)
+        .gap(5.0)
+        .items_center()
+        .radius(t.r_control)
+        .fill(if open { t.brand_soft } else { t.well })
+        .border(
+            1.0,
+            if unavailable {
+                t.warn.alpha(0.5)
+            } else if open {
+                t.brand.alpha(0.45)
+            } else {
+                t.hair
+            },
+        )
+        .help(if disabled {
+            "Wait for PiP to finish before changing model or thinking."
+        } else {
+            "Change PiP's model and thinking level"
+        })
+        .child(
+            icons::svg(&icons::CPU, 12.0, if open { t.brand } else { t.muted }).a11y_hidden(),
+        )
+        .child(
+            text(model_label)
+                .font(k.ty.small_medium)
+                .color(t.text)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        );
+    if !disabled {
+        chip_body = chip_body.hover_fill(if open { t.brand_soft } else { k.c.hover });
+    }
+    if unavailable {
+        chip_body = chip_body.child(badge_pill("unavailable", t.warn, t.warn_soft, k, t));
+    } else if let Some(lvl) = thinking {
+        chip_body = chip_body.child(badge_pill(lvl, t.brand, t.brand_soft, k, t));
+    }
+    chip_body = chip_body.child(icons::svg(&icons::CHEVRON_DOWN, 12.0, t.muted).a11y_hidden());
+
+    let model_btn = sheet_button(chip_body, a11y_label, disabled, k, move |st| {
+        let was_open = pip_flag(st, KEY_MODEL_OPEN);
+        set_pip_flag(st, KEY_MODEL_OPEN, !was_open);
+        if !was_open {
+            set_pip_flag(st, KEY_CONFIRM_FRESH, false);
+        }
+    });
+
+    let mut bar = row()
+        .key(format!("pip-model-bar-{pip_id}"))
+        .w_full()
+        .min_w(0.0)
+        .px(10.0)
+        .py(6.0)
+        .gap(6.0)
+        .items_center()
+        .fill(t.card)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
+        .child(model_btn);
+
+    if let Some(room) = pip_room
+        && let Some(ctx_badge) = pip_context_badge(s, room, k, t)
+    {
+        bar = bar.child(ctx_badge);
+    }
+
+    bar
+}
+
+fn render_pip_model_picker(
+    s: &DesktopState,
+    pip_id: ConversationId,
+    pip_room: Option<&RoomState>,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let current_model = pip_room.and_then(|r| r.agent.model.as_ref());
+    let current_thinking = pip_room
+        .map(|r| r.agent.thinking_level.as_str())
+        .filter(|lvl| !lvl.trim().is_empty())
+        .unwrap_or("off");
+
+    let mut card = col()
+        .key("pip-model-picker")
+        .w_full()
+        .min_w(0.0)
+        .px(10.0)
+        .py(8.0)
+        .gap(8.0)
+        .fill(t.card_raised)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair);
+
+    // 1. Thinking level row (when the active PiP model supports reasoning)
+    if let Some(levels) = resolve_pip_thinking_levels(s, pip_room) {
+        let mut pills = row().w_full().min_w(0.0).gap(4.0).flex_wrap().items_center();
+        for lvl in levels {
+            let active = current_thinking == lvl;
+            let lvl_dispatch = lvl.clone();
+            pills = pills.child(choice_pill(
+                format!("pip-thinking-{lvl}"),
+                &lvl,
+                active,
+                k,
+                t,
+                move |st| {
+                    st.dispatch(AppAction::Configure {
+                        id: pip_id,
+                        model: None,
+                        thinking_level: Some(lvl_dispatch.clone()),
+                        cwd: None,
+                    });
+                },
+            ));
+        }
+        card = card.child(
+            col()
+                .w_full()
+                .min_w(0.0)
+                .gap(4.0)
+                .child(text("Thinking").font(k.ty.small_medium).color(t.muted))
+                .child(pills),
+        );
+    }
+
+    // 2. Models list (deduped, respecting scoped models with toggle)
+    let mut seen: HashSet<(&str, &str)> = HashSet::with_capacity(s.app.models.len());
+    let mut unique: Vec<&ModelSummary> = Vec::with_capacity(s.app.models.len());
+    for m in &s.app.models {
+        if seen.insert((m.provider.as_str(), m.id.as_str())) {
+            unique.push(m);
+        }
+    }
+    let has_scoped = unique.iter().any(|m| m.scoped == Some(true));
+    let show_all = !has_scoped || pip_flag(s, KEY_MODEL_SHOW_ALL);
+    let visible: Vec<&ModelSummary> = unique
+        .into_iter()
+        .filter(|m| show_all || m.scoped == Some(true))
+        .collect();
+
+    let mut header = row()
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .items_center()
+        .child(
+            text("Model")
+                .font(k.ty.small_medium)
+                .color(t.muted)
+                .grow(1.0)
+                .min_w(0.0),
+        );
+    if has_scoped {
+        let scope_label = if show_all { "All" } else { "Scoped" };
+        let scope_body = row()
+            .key("pip-model-scope-toggle")
+            .px(7.0)
+            .py(2.0)
+            .radius(t.r_pill)
+            .fill(if show_all { t.brand_soft } else { t.well })
+            .border(
+                1.0,
+                if show_all {
+                    t.brand.alpha(0.45)
+                } else {
+                    t.hair
+                },
+            )
+            .hover_fill(k.c.hover)
+            .child(
+                text(scope_label)
+                    .font(k.ty.small_medium)
+                    .color(if show_all { t.brand } else { t.muted }),
+            );
+        header = header.child(sheet_toggle(
+            scope_body,
+            if show_all {
+                "Show scoped models only"
+            } else {
+                "Show all models"
+            },
+            None,
+            show_all,
+            k,
+            |st| {
+                let cur = pip_flag(st, KEY_MODEL_SHOW_ALL);
+                set_pip_flag(st, KEY_MODEL_SHOW_ALL, !cur);
+            },
+        ));
+    }
+    header = header.child(pip_header_icon_btn(
+        "pip-model-refresh",
+        &icons::RELOAD,
+        12.0,
+        "Refresh models",
+        "Refresh models",
+        false,
+        false,
+        k,
+        t,
+        |st| {
+            st.dispatch(AppAction::RefreshModels);
+        },
+    ));
+
+    let mut list_col = col().w_full().min_w(0.0).gap(3.0);
+    if visible.is_empty() {
+        list_col = list_col.child(
+            text("No models available. Refresh models or configure a provider.")
+                .font(k.ty.small)
+                .color(t.muted)
+                .flow(),
+        );
+    } else {
+        for m in visible {
+            let is_current = current_model
+                .is_some_and(|cm| cm.provider == m.provider && cm.model_id == m.id);
+            let display_name = if m.name.trim().is_empty() {
+                m.id.as_str()
+            } else {
+                m.name.as_str()
+            };
+            let subtitle = if m.context_window > 0 {
+                format!("{} · {}", m.provider, format_tokens(m.context_window))
+            } else {
+                m.provider.clone()
+            };
+            let provider_owned = m.provider.clone();
+            let model_id_owned = m.id.clone();
+            let mut row_body = row()
+                .key(format!("pip-model-row-{}-{}", m.provider, m.id))
+                .w_full()
+                .min_w(0.0)
+                .px(8.0)
+                .py(5.0)
+                .gap(6.0)
+                .items_center()
+                .radius(t.r_row)
+                .fill(if is_current { t.brand_soft } else { t.card })
+                .border(
+                    1.0,
+                    if is_current {
+                        t.brand.alpha(0.45)
+                    } else {
+                        t.hair
+                    },
+                )
+                .hover_fill(if is_current { t.brand_soft } else { k.c.hover })
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            text(display_name)
+                                .font(k.ty.small_medium)
+                                .color(if is_current { t.brand } else { t.text })
+                                .truncate(),
+                        )
+                        .child(
+                            text(subtitle)
+                                .font(k.ty.small)
+                                .color(t.muted)
+                                .truncate(),
+                        ),
+                );
+            if is_current {
+                row_body =
+                    row_body.child(icons::svg(&icons::CHECK, 12.5, t.brand).a11y_hidden());
+            }
+            let a11y = format!("{display_name} ({})", m.provider);
+            list_col = list_col.child(sheet_button(row_body, a11y, false, k, move |st| {
+                set_pip_flag(st, KEY_MODEL_OPEN, false);
+                st.dispatch(AppAction::Configure {
+                    id: pip_id,
+                    model: Some(ModelRef {
+                        provider: provider_owned.clone(),
+                        model_id: model_id_owned.clone(),
+                    }),
+                    thinking_level: None,
+                    cwd: None,
+                });
+            }));
+        }
+    }
+
+    let list_scroll = col()
+        .key("pip-model-list-scroll")
+        .w_full()
+        .min_w(0.0)
+        .max_h(190.0)
+        .scroll(ScrollSpec::default())
+        .child(list_col)
+        .scroll_bar(k);
+
+    card.child(header).child(list_scroll)
+}
+
+fn render_pip_fresh_confirm(pip_id: ConversationId, k: &Kit, t: &PocketTokens) -> El {
+    col()
+        .key("pip-fresh-confirm")
+        .w_full()
+        .min_w(0.0)
+        .px(10.0)
+        .py(8.0)
+        .gap(6.0)
+        .fill(t.warn_soft)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.warn.alpha(0.35))
+        .child(text("Start fresh?").font(k.ty.small_medium).color(t.text))
+        .child(
+            text("PiP forgets this conversation. You can still read it.")
+                .font(k.ty.small)
+                .color(t.muted)
+                .flow(),
+        )
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .gap(6.0)
+                .flex_wrap()
+                .items_center()
+                .child(secondary_btn(
+                    "pip-fresh-cancel",
+                    "Cancel",
+                    k,
+                    t,
+                    |st| {
+                        set_pip_flag(st, KEY_CONFIRM_FRESH, false);
+                    },
+                ))
+                .child(danger_compact_icon_btn(
+                    "pip-fresh-confirm-btn",
+                    &icons::RELOAD,
+                    12.0,
+                    "Start fresh",
+                    k,
+                    t,
+                    move |st| {
+                        set_pip_flag(st, KEY_CONFIRM_FRESH, false);
+                        st.dispatch(AppAction::Reset(pip_id));
+                    },
+                )),
+        )
+}
+
+fn render_pip_waiting_strip(
+    pip_id: ConversationId,
+    waiting_items: &[&InboxItem],
+    busy: bool,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let mut strip = col()
+        .key("pip-waiting-strip")
+        .w_full()
+        .min_w(0.0)
+        .px(10.0)
+        .py(6.0)
+        .gap(6.0)
+        .fill(t.card)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair);
+
+    for item in waiting_items {
+        let submission_id = item.id;
+        let preview = match item.label.as_deref().filter(|l| !l.trim().is_empty()) {
+            Some(label) => match item.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(summary) => format!("▸ {label}: {summary}"),
+                None => format!("▸ {label}"),
+            },
+            None => {
+                let cleaned = strip_from_prefix(item.text.as_deref().unwrap_or("")).trim();
+                if cleaned.is_empty() {
+                    "Queued message".to_string()
+                } else {
+                    cleaned.to_string()
+                }
+            }
+        };
+
+        let withdraw_btn = compact_btn(
+            format!("pip-withdraw-{submission_id}"),
+            "Withdraw",
+            k,
+            t,
+            move |st| {
+                st.dispatch(AppAction::Withdraw {
+                    id: pip_id,
+                    submission_id,
+                });
+            },
+        );
+
+        strip = strip.child(
+            col()
+                .key(format!("pip-pending-{submission_id}"))
+                .w_full()
+                .min_w(0.0)
+                .px(8.0)
+                .py(6.0)
+                .gap(4.0)
+                .radius(t.r_row)
+                .fill(t.card_raised)
+                .border(1.0, t.hair)
+                .child(text(preview).font(k.ty.small).color(t.text).flow())
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .items_center()
+                        .child(
+                            text(pending_when(item, busy))
+                                .font(k.ty.small)
+                                .color(t.muted)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .flow(),
+                        )
+                        .child(withdraw_btn),
+                ),
+        );
+    }
+
+    strip
+}
+
 pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
     let t = k.ext::<PocketTokens>();
     let status = s.app.pip_status.as_ref();
-    let pip_id = status.map(|p| p.id);
+    let pip_room = s.app.pip_room.as_ref();
+    let pip_id = status
+        .map(|p| p.id)
+        .or_else(|| pip_room.map(|r| r.header.id).filter(|&id| id > 0));
     let pip_busy =
-        status.is_some_and(|p| p.busy) || s.app.pip_room.as_ref().is_some_and(RoomState::is_busy);
+        status.is_some_and(|p| p.busy) || pip_room.is_some_and(RoomState::is_busy);
+    let pip_compacting = pip_room.is_some_and(|r| !r.live.compactions.is_empty());
+    let approvals = pip_room.map(|r| r.approvals.as_slice()).unwrap_or(&[]);
+    let entries = pip_room.map(RoomState::ordered_entries).unwrap_or_default();
+    let has_entries = !entries.is_empty();
 
-    let (dot_color, state_label, state_fg, state_bg) = if pip_busy {
+    let (dot_color, state_label, state_fg, state_bg) = if !approvals.is_empty() {
+        (t.warn, "Needs you", t.warn, t.warn_soft)
+    } else if pip_compacting {
+        (t.brand, "Compacting", t.brand, t.brand_soft)
+    } else if pip_busy {
         (t.brand, "Working", t.brand, t.brand_soft)
     } else if pip_id.is_some() {
         (t.ok, "Ready", t.ok, t.ok_soft)
@@ -37,15 +702,16 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
     let mut status_bar = row()
         .key("pip-status-bar")
         .w_full()
-        .px(10.0)
-        .py(8.0)
-        .gap(8.0)
+        .min_w(0.0)
+        .px(8.0)
+        .py(7.0)
+        .gap(5.0)
         .items_center()
         .fill(t.card)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-        .child(icons::svg(&icons::PIP, 14.5, dot_color))
+        .child(icons::svg(&icons::PIP, 14.5, dot_color).a11y_hidden())
         .child(
-            text("PiP Meta-Assistant")
+            text("PiP")
                 .font(k.ty.ui_medium)
                 .color(t.text)
                 .grow(1.0)
@@ -56,11 +722,14 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
 
     if let Some(id) = pip_id {
         if pip_busy {
-            status_bar = status_bar.child(danger_icon_button(
+            status_bar = status_bar.child(pip_header_icon_btn(
                 "pip-stop-btn",
                 &icons::STOP,
-                12.5,
+                12.0,
                 "Stop",
+                "Stop PiP",
+                false,
+                true,
                 k,
                 &t,
                 move |st| {
@@ -68,8 +737,57 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
                 },
             ));
         }
+        status_bar = status_bar
+            .child(pip_header_icon_btn(
+                "pip-compact-btn",
+                &icons::COMPACT,
+                13.0,
+                "Compact",
+                "Compact older messages",
+                pip_busy || pip_compacting || !has_entries,
+                false,
+                k,
+                &t,
+                move |st| {
+                    set_pip_flag(st, KEY_CONFIRM_FRESH, false);
+                    set_pip_flag(st, KEY_MODEL_OPEN, false);
+                    st.dispatch(AppAction::Compact(id));
+                },
+            ))
+            .child(pip_header_icon_btn(
+                "pip-fresh-btn",
+                &icons::RELOAD,
+                13.0,
+                "Start fresh",
+                "Start fresh: PiP forgets this conversation",
+                pip_busy || !has_entries,
+                false,
+                k,
+                &t,
+                |st| {
+                    let was = pip_flag(st, KEY_CONFIRM_FRESH);
+                    set_pip_flag(st, KEY_CONFIRM_FRESH, !was);
+                    if !was {
+                        set_pip_flag(st, KEY_MODEL_OPEN, false);
+                    }
+                },
+            ))
+            .child(pip_header_icon_btn(
+                "pip-full-view-btn",
+                &icons::EXTERNAL,
+                13.0,
+                "Open full view",
+                "Open full view",
+                false,
+                false,
+                k,
+                &t,
+                move |st| {
+                    open_pip_full_view(st, id);
+                },
+            ));
     } else {
-        status_bar = status_bar.child(secondary_icon_button(
+        status_bar = status_bar.child(compact_icon_btn(
             "pip-start-btn",
             &icons::SPARKLE,
             13.0,
@@ -82,32 +800,35 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
         ));
     }
 
+    let model_open = pip_flag(s, KEY_MODEL_OPEN);
+    let confirm_fresh = pip_flag(s, KEY_CONFIRM_FRESH);
+    let model_disabled = pip_busy || pip_compacting;
+
     // Conversation feed from `s.app.pip_room` (bounded scroll)
-    let mut feed_inner = col().w_full().padding(10.0).gap(10.0);
-    if let Some(pip_room) = s.app.pip_room.as_ref() {
-        let entries = pip_room.ordered_entries();
-        if entries.is_empty() && pip_room.live_blocks.is_empty() {
+    let mut feed_inner = col().w_full().min_w(0.0).padding(10.0).gap(10.0);
+    if let Some(room) = pip_room {
+        if entries.is_empty() && room.live_blocks.is_empty() {
             feed_inner = feed_inner.child(
                 col().w_full().min_w(0.0).py(32.0).center().child(
                     col().w_full().min_w(0.0).child(
                         text("Ask PiP to coordinate sessions, inspect extensions, or answer meta-questions.")
                             .font(k.ty.small)
                             .color(t.muted)
-                            .wrap(),
+                            .flow(),
                     ),
                 ),
             );
         } else {
-            for entry in entries {
-                if let Some(item_el) = render_pip_entry(entry, k, &t) {
+            for entry in &entries {
+                if let Some(item_el) = render_pip_entry(entry, s, pip_id, k, &t) {
                     feed_inner = feed_inner.child(item_el);
                 }
             }
-            for (b_idx, blk) in pip_room.live_blocks.iter().enumerate() {
+            for (b_idx, blk) in room.live_blocks.iter().enumerate() {
                 if let ClientBlock::Text { text: txt } = blk
                     && !txt.trim().is_empty()
                 {
-                    let md = reply_md(txt, s, None, k)
+                    let md = reply_md(txt, s, pip_id, k)
                         .streaming(true)
                         .key(format!("pip-live-{b_idx}"))
                         .selectable(true)
@@ -129,14 +850,14 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
         }
     } else {
         feed_inner = feed_inner.child(
-            col().w_full().py(36.0).center().gap(8.0).child(
+            col().w_full().min_w(0.0).py(36.0).center().gap(8.0).child(
                 col().w_full().min_w(0.0).child(
                     text(
                         "PiP is your cross-session meta-assistant. Send a question below to begin.",
                     )
                     .font(k.ty.small)
                     .color(t.muted)
-                    .wrap(),
+                    .flow(),
                 ),
             ),
         );
@@ -145,11 +866,30 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
     let feed_scroll = col()
         .key("pip-feed-scroll")
         .w_full()
+        .min_w(0.0)
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(feed_inner)
         .scroll_bar(k);
+
+    // Waiting (queued) PiP messages owned by this person (P-212)
+    let my_id = s.app.user.id.as_str();
+    let waiting_items: Vec<&InboxItem> = pip_room
+        .map(|r| {
+            r.inbox
+                .iter()
+                .filter(|item| {
+                    let mode_ok = item.mode == "steer" || item.mode == "followUp";
+                    let owner_ok = match item.by.as_deref() {
+                        Some(by) if !my_id.is_empty() => by == my_id,
+                        _ => true,
+                    };
+                    mode_ok && owner_ok
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     // Bottom composer
     let pip_input = TextInput::new(&s.pip_edit)
@@ -161,13 +901,14 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
         })
         .build(k);
 
-    let ask_btn = primary_icon_button("pip-ask-btn", &icons::SEND, 13.0, "Ask PiP", k, &t, |st| {
+    let ask_btn = primary_icon_btn("pip-ask-btn", &icons::SEND, 13.0, "Ask PiP", k, &t, |st| {
         submit_pip_prompt(st);
     });
 
     let composer = row()
         .key("pip-composer")
         .w_full()
+        .min_w(0.0)
         .padding(10.0)
         .gap(8.0)
         .items_center()
@@ -181,14 +922,96 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
         )
         .child(ask_btn);
 
-    col()
+    let mut root = col()
         .key("pip-inspector")
         .w_full()
+        .min_w(0.0)
         .grow(1.0)
         .min_h(0.0)
-        .child(status_bar)
-        .child(feed_scroll)
-        .child(composer)
+        .child(status_bar);
+
+    if let Some(id) = pip_id {
+        root = root.child(render_pip_model_bar(
+            s,
+            id,
+            pip_room,
+            model_disabled,
+            model_open && !model_disabled,
+            k,
+            &t,
+        ));
+        if model_open && !model_disabled {
+            root = root.child(render_pip_model_picker(s, id, pip_room, k, &t));
+        }
+        if confirm_fresh {
+            root = root.child(render_pip_fresh_confirm(id, k, &t));
+        }
+    }
+
+    root = root.child(feed_scroll);
+
+    if let Some(id) = pip_id
+        && !waiting_items.is_empty()
+    {
+        root = root.child(render_pip_waiting_strip(
+            id,
+            &waiting_items,
+            pip_busy,
+            k,
+            &t,
+        ));
+    }
+
+    if let Some(id) = pip_id
+        && let Some(first_approval) = approvals.first()
+    {
+        let tool = first_approval.tool.as_str();
+        root = root.child(
+            row()
+                .key("pip-approval-strip")
+                .w_full()
+                .min_w(0.0)
+                .px(10.0)
+                .py(7.0)
+                .gap(6.0)
+                .items_center()
+                .fill(t.warn_soft)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.warn.alpha(0.35))
+                .child(icons::svg(&icons::SHIELD, 13.5, t.warn).a11y_hidden())
+                .child(
+                    text(format!("PiP waits for your approval: {tool}"))
+                        .font(k.ty.small)
+                        .color(t.text)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .flow(),
+                )
+                .child(compact_btn(
+                    "pip-approval-review",
+                    "Review",
+                    k,
+                    &t,
+                    move |st| {
+                        open_pip_full_view(st, id);
+                    },
+                )),
+        );
+    }
+
+    root.child(composer)
+}
+
+fn parse_pip_compact(prompt: &str) -> Option<Option<&str>> {
+    let rest = prompt.strip_prefix("/compact")?;
+    if rest.is_empty() {
+        return Some(None);
+    }
+    let first = rest.chars().next()?;
+    if !first.is_whitespace() {
+        return None;
+    }
+    let focus = rest.trim();
+    Some((!focus.is_empty()).then_some(focus))
 }
 
 fn submit_pip_prompt(st: &mut DesktopState) {
@@ -196,10 +1019,37 @@ fn submit_pip_prompt(st: &mut DesktopState) {
     if prompt.is_empty() {
         return;
     }
-    if let Some(pip_id) = st.app.pip_status.as_ref().map(|p| p.id) {
+    let pip_id = st
+        .app
+        .pip_status
+        .as_ref()
+        .map(|p| p.id)
+        .or_else(|| st.app.pip_room.as_ref().map(|r| r.header.id).filter(|&id| id > 0));
+
+    if let Some(focus) = parse_pip_compact(&prompt) {
+        if let Some(id) = pip_id {
+            st.pip_edit.clear();
+            match focus {
+                Some(instructions) => st.dispatch(AppAction::CompactWithInstructions {
+                    id,
+                    instructions: Some(instructions.to_string()),
+                }),
+                None => st.dispatch(AppAction::Compact(id)),
+            }
+        } else {
+            st.dispatch(AppAction::TogglePip(true));
+            st.app.push_notice(
+                "error",
+                "PiP is not ready yet. Try again in a moment.",
+            );
+        }
+        return;
+    }
+
+    if let Some(id) = pip_id {
         st.pip_edit.clear();
         st.dispatch(AppAction::Submit {
-            id: pip_id,
+            id,
             text: prompt,
             mode: SendMode::Steer,
         });
@@ -212,7 +1062,13 @@ fn submit_pip_prompt(st: &mut DesktopState) {
     }
 }
 
-fn render_pip_entry(entry: &ClientEntry, k: &Kit, t: &PocketTokens) -> Option<El> {
+fn render_pip_entry(
+    entry: &ClientEntry,
+    s: &DesktopState,
+    pip_id: Option<ConversationId>,
+    k: &Kit,
+    t: &PocketTokens,
+) -> Option<El> {
     match entry {
         ClientEntry::User { id, text: msg, .. } => Some(
             col()
@@ -230,7 +1086,7 @@ fn render_pip_entry(entry: &ClientEntry, k: &Kit, t: &PocketTokens) -> Option<El
                     col()
                         .w_full()
                         .min_w(0.0)
-                        .child(text(msg).font(k.ty.ui).color(t.text).wrap()),
+                        .child(text(strip_from_prefix(msg)).font(k.ty.ui).color(t.text).flow()),
                 ),
         ),
         ClientEntry::Assistant {
@@ -253,7 +1109,7 @@ fn render_pip_entry(entry: &ClientEntry, k: &Kit, t: &PocketTokens) -> Option<El
                 match blk {
                     ClientBlock::Text { text: txt } if !txt.trim().is_empty() => {
                         had_content = true;
-                        let md = plain_md(txt.trim(), k)
+                        let md = reply_md(txt.trim(), s, pip_id, k)
                             .key(format!("pip-md-{id}-{idx}"))
                             .selectable(true)
                             .wrap_anywhere(true)
@@ -282,12 +1138,35 @@ fn render_pip_entry(entry: &ClientEntry, k: &Kit, t: &PocketTokens) -> Option<El
                     col()
                         .w_full()
                         .min_w(0.0)
-                        .child(text(err_txt).font(k.ty.small).color(t.err).wrap()),
+                        .child(text(err_txt).font(k.ty.small).color(t.err).flow()),
                 );
             }
 
             had_content.then_some(card)
         }
+        ClientEntry::Reset { id, .. } => Some(
+            col()
+                .key(format!("pip-reset-{id}"))
+                .w_full()
+                .min_w(0.0)
+                .px(8.0)
+                .py(4.0)
+                .child(text("Fresh start").font(k.ty.small).color(t.muted).flow()),
+        ),
+        ClientEntry::Compaction { id, .. } => Some(
+            col()
+                .key(format!("pip-compact-{id}"))
+                .w_full()
+                .min_w(0.0)
+                .px(8.0)
+                .py(4.0)
+                .child(
+                    text("Earlier messages summarized")
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .flow(),
+                ),
+        ),
         ClientEntry::Note { id, text: msg, .. } | ClientEntry::TurnNote { id, text: msg, .. }
             if !msg.trim().is_empty() =>
         {
@@ -298,10 +1177,560 @@ fn render_pip_entry(entry: &ClientEntry, k: &Kit, t: &PocketTokens) -> Option<El
                     .min_w(0.0)
                     .px(8.0)
                     .py(4.0)
-                    .child(text(msg).font(k.ty.small).color(t.muted).wrap()),
+                    .child(text(msg).font(k.ty.small).color(t.muted).flow()),
             )
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{
+        AgentConfigView, ClientBlock, ClientEntry, InboxItem, ModelRef, ModelSummary, PipStatus,
+        SessionListItem,
+    };
+    use pp_state::{AppAction, InspectorTab, RoomState};
+    use rune::{Env, Runtime};
+    use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::worker::BackendCommand;
+
+    const PIP_ID: u64 = 77;
+    const SESSION_ID: u64 = 101;
+    const VIEW: (f32, f32) = (1280.0, 860.0);
+
+    fn pip_state() -> (DesktopState, UnboundedReceiver<BackendCommand>) {
+        let (tx, rx) = unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.user.id = "u-owner".to_string();
+        st.app.user.name = "Owner".to_string();
+        st.app.user.role = "owner".to_string();
+        st.app.sessions.push(SessionListItem {
+            id: SESSION_ID,
+            title: Some("Main work".to_string()),
+            cwd: "/tmp/work".to_string(),
+            updated_at: 1_765_000_000_000,
+            ..Default::default()
+        });
+        st.app.sessions.push(SessionListItem {
+            id: 102,
+            title: Some("Other session".to_string()),
+            cwd: "/tmp/other".to_string(),
+            updated_at: 1_765_000_000_000,
+            ..Default::default()
+        });
+        let mut main_room = RoomState::default();
+        main_room.header.id = SESSION_ID;
+        main_room.header.title = "Main work".to_string();
+        st.app.rooms.insert(SESSION_ID, main_room);
+        st.app.active_session = Some(SESSION_ID);
+
+        st.app.models = vec![
+            ModelSummary {
+                provider: "anthropic".to_string(),
+                id: "claude-sonnet-4-6".to_string(),
+                name: "Claude Sonnet 4.6".to_string(),
+                context_window: 200_000,
+                reasoning: true,
+                images: true,
+                levels: vec![
+                    "off".to_string(),
+                    "low".to_string(),
+                    "medium".to_string(),
+                    "high".to_string(),
+                ],
+                scoped: Some(true),
+                sign_in: Some(false),
+            },
+            ModelSummary {
+                provider: "openai".to_string(),
+                id: "gpt-5.4".to_string(),
+                name: "GPT-5.4".to_string(),
+                context_window: 256_000,
+                reasoning: true,
+                images: true,
+                levels: vec!["off".to_string(), "high".to_string()],
+                scoped: Some(false),
+                sign_in: Some(false),
+            },
+        ];
+
+        st.app.pip_status = Some(PipStatus {
+            id: PIP_ID,
+            busy: false,
+            ended_at: None,
+        });
+
+        let mut pip_room = RoomState::default();
+        pip_room.header.id = PIP_ID;
+        pip_room.header.title = "PiP".to_string();
+        pip_room.header.pip = Some(true);
+        pip_room.agent = AgentConfigView {
+            model: Some(ModelRef {
+                provider: "anthropic".to_string(),
+                model_id: "claude-sonnet-4-6".to_string(),
+            }),
+            model_name: Some("Claude Sonnet 4.6".to_string()),
+            thinking_level: "medium".to_string(),
+            available: true,
+            context_window: Some(200_000),
+            reasoning: Some(true),
+            levels: Some(vec![
+                "off".to_string(),
+                "low".to_string(),
+                "medium".to_string(),
+                "high".to_string(),
+            ]),
+            ..Default::default()
+        };
+        pip_room.entries.insert(
+            1,
+            ClientEntry::User {
+                id: 1,
+                text: "What needs me?".to_string(),
+                images: 0,
+                from: Some("Owner".to_string()),
+                files: None,
+                at: None,
+                presentation: None,
+            },
+        );
+        pip_room.entries.insert(
+            2,
+            ClientEntry::Assistant {
+                id: 2,
+                blocks: vec![ClientBlock::Text {
+                    text: format!(
+                        "Check [the file](src/app.ts:7) and [Other session](/{}/102).",
+                        "s"
+                    ),
+                }],
+                stop_reason: Some("endTurn".to_string()),
+                error: None,
+                model: Some("claude-sonnet-4-6".to_string()),
+                provider: Some("anthropic".to_string()),
+                at: None,
+                partial: None,
+            },
+        );
+        pip_room.order = vec![1, 2];
+        st.app.pip_room = Some(pip_room);
+        st.app.inspector = InspectorTab::Pip;
+        (st, rx)
+    }
+
+    fn run(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn settle(rt: &mut Runtime<DesktopState>, from: f64) {
+        for step in 1..=3 {
+            rt.frame(from + step as f64 * 0.1);
+        }
+    }
+
+    fn drain(rx: &mut UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
+        let mut out = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            out.push(cmd);
+        }
+        out
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    #[test]
+    fn b336a_p215_start_fresh_sends_reset() {
+        let (st, mut rx) = pip_state();
+        let mut rt = run(st, VIEW);
+        drain(&mut rx);
+
+        assert!(
+            has_key(&rt, "pip-fresh-btn"),
+            "PiP header must have a Start fresh button"
+        );
+        assert!(
+            !has_key(&rt, "pip-fresh-confirm"),
+            "Start fresh confirmation must be hidden before pressing Start fresh"
+        );
+
+        rt.click("pip-fresh-btn");
+        settle(&mut rt, 2.0);
+        assert!(
+            has_key(&rt, "pip-fresh-confirm"),
+            "pressing Start fresh must open inline confirmation"
+        );
+        assert!(
+            drain(&mut rx).is_empty(),
+            "first click on Start fresh must ask for confirmation before sending Reset"
+        );
+
+        // Cancel dismisses confirmation without sending Reset.
+        rt.click("pip-fresh-cancel");
+        settle(&mut rt, 2.2);
+        assert!(!has_key(&rt, "pip-fresh-confirm"));
+        assert!(drain(&mut rx).is_empty());
+
+        // Re-open and confirm sends AppAction::Reset(PIP_ID).
+        rt.click("pip-fresh-btn");
+        settle(&mut rt, 2.4);
+        assert!(has_key(&rt, "pip-fresh-confirm"));
+        rt.click("pip-fresh-confirm-btn");
+        settle(&mut rt, 2.5);
+        assert!(
+            !has_key(&rt, "pip-fresh-confirm"),
+            "confirming Start fresh must close the confirmation strip"
+        );
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::Reset(id)) if *id == PIP_ID)),
+            "confirming Start fresh must dispatch AppAction::Reset({PIP_ID}), got: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn b336a_p212_queued_message_has_withdraw() {
+        let (mut st, mut rx) = pip_state();
+        if let Some(room) = st.app.pip_room.as_mut() {
+            room.live.busy = true;
+            room.inbox = vec![
+                InboxItem {
+                    id: 401,
+                    mode: "steer".to_string(),
+                    by: Some("u-owner".to_string()),
+                    name: Some("Owner".to_string()),
+                    text: Some("[from: Owner] Focus on the failing test first".to_string()),
+                    label: None,
+                    summary: None,
+                },
+                InboxItem {
+                    id: 402,
+                    mode: "followUp".to_string(),
+                    by: Some("u-other".to_string()),
+                    name: Some("Guest".to_string()),
+                    text: Some("Someone else's queued note".to_string()),
+                    label: None,
+                    summary: None,
+                },
+            ];
+        }
+        let mut rt = run(st, VIEW);
+        drain(&mut rx);
+
+        assert!(
+            has_key(&rt, "pip-pending-401"),
+            "own queued PiP message must appear in the waiting list"
+        );
+        assert!(
+            !has_key(&rt, "pip-pending-402"),
+            "another person's queued message must not show as yours"
+        );
+        assert!(
+            has_key(&rt, "pip-withdraw-401"),
+            "queued PiP message must expose a Withdraw button"
+        );
+
+        rt.click("pip-withdraw-401");
+        settle(&mut rt, 2.0);
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::Withdraw {
+                    id,
+                    submission_id
+                }) if *id == PIP_ID && *submission_id == 401
+            )),
+            "clicking Withdraw must dispatch AppAction::Withdraw for PiP, got: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn b336a_x61_pip_reply_renders_link_as_link() {
+        let (st, mut rx) = pip_state();
+        let mut rt = run(st, VIEW);
+        drain(&mut rx);
+
+        let file_pos = rt.find("src/app.ts:7");
+        assert!(
+            file_pos.is_some(),
+            "X-61: file link in PiP reply must render as a clickable link, not plain text"
+        );
+        let session_url = format!("/{}/102", "s");
+        let session_pos = rt.find(&session_url);
+        assert!(
+            session_pos.is_some(),
+            "X-61: session link in PiP reply must render as a clickable link, not plain text"
+        );
+
+        // Clicking the session link switches to session 102 while keeping PiP open.
+        let (sx, sy) = session_pos.unwrap();
+        rt.pointer_move(sx, sy);
+        rt.frame(2.1);
+        rt.pointer_down(sx, sy);
+        rt.pointer_up(sx, sy);
+        rt.frame(2.2);
+        assert_eq!(rt.state.app.active_session, Some(102));
+        drain(&mut rx);
+
+        // Clicking the file link opens the file in the viewer for PiP's conversation.
+        let (x, y) = rt
+            .find("src/app.ts:7")
+            .expect("file link still visible in PiP");
+        rt.pointer_move(x, y);
+        rt.frame(2.3);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(2.4);
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::ViewFile { id, path })
+                    if *id == PIP_ID && path == "src/app.ts"
+            )),
+            "clicking file link in PiP reply must dispatch ViewFile for PiP, got: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn b336a_p214_compact_button_and_slash_compact_send_compact() {
+        let (st, mut rx) = pip_state();
+        let mut rt = run(st, VIEW);
+        drain(&mut rx);
+
+        assert!(
+            has_key(&rt, "pip-compact-btn"),
+            "PiP header must have a Compact button"
+        );
+        rt.click("pip-compact-btn");
+        settle(&mut rt, 2.0);
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::Compact(id)) if *id == PIP_ID)),
+            "clicking Compact must dispatch AppAction::Compact({PIP_ID}), got: {cmds:?}"
+        );
+
+        // `/compact focus words` in PiP composer dispatches CompactWithInstructions.
+        rt.update(|st, _| {
+            st.pip_edit.replace_text("/compact keep the release checklist");
+            super::submit_pip_prompt(st);
+        });
+        settle(&mut rt, 2.5);
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::CompactWithInstructions { id, instructions })
+                    if *id == PIP_ID
+                        && instructions.as_deref() == Some("keep the release checklist")
+            )),
+            "typing `/compact <focus>` must dispatch CompactWithInstructions, got: {cmds:?}"
+        );
+        assert!(rt.state.pip_edit.text.is_empty());
+    }
+
+    #[test]
+    fn b336a_p216_model_and_thinking_selector_sends_configure() {
+        let (st, mut rx) = pip_state();
+        let mut rt = run(st, VIEW);
+        drain(&mut rx);
+
+        assert!(
+            has_key(&rt, "pip-model-btn"),
+            "PiP panel must expose a model and thinking button"
+        );
+        assert!(!has_key(&rt, "pip-model-picker"));
+        rt.click("pip-model-btn");
+        settle(&mut rt, 2.0);
+        assert!(
+            has_key(&rt, "pip-model-picker"),
+            "clicking PiP model button must open the inline model & thinking selector"
+        );
+
+        // Switch thinking level to high.
+        assert!(has_key(&rt, "pip-thinking-high"));
+        rt.click("pip-thinking-high");
+        settle(&mut rt, 2.4);
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::Configure {
+                    id,
+                    model: None,
+                    thinking_level: Some(lvl),
+                    cwd: None,
+                }) if *id == PIP_ID && lvl == "high"
+            )),
+            "selecting thinking level must dispatch Configure for PiP, got: {cmds:?}"
+        );
+
+        // Toggle "Show all" so unscoped openai/gpt-5.4 is visible, then choose it.
+        rt.click("pip-model-scope-toggle");
+        settle(&mut rt, 2.8);
+        assert!(has_key(&rt, "pip-model-row-openai-gpt-5.4"));
+        rt.click("pip-model-row-openai-gpt-5.4");
+        settle(&mut rt, 3.2);
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::Configure {
+                    id,
+                    model: Some(m),
+                    thinking_level: None,
+                    cwd: None,
+                }) if *id == PIP_ID && m.provider == "openai" && m.model_id == "gpt-5.4"
+            )),
+            "selecting a model must dispatch Configure for PiP, got: {cmds:?}"
+        );
+        assert!(
+            !has_key(&rt, "pip-model-picker"),
+            "selecting a model must close the inline picker"
+        );
+    }
+
+    #[test]
+    fn b336a_p217_open_full_view_switches_to_pip_conversation() {
+        let (st, mut rx) = pip_state();
+        let mut rt = run(st, VIEW);
+        drain(&mut rx);
+
+        assert!(
+            has_key(&rt, "pip-full-view-btn"),
+            "PiP header must have an Open full view button"
+        );
+        rt.click("pip-full-view-btn");
+        settle(&mut rt, 2.0);
+
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(PIP_ID),
+            "Open full view must open PiP's conversation in the main transcript"
+        );
+        assert_eq!(
+            rt.state.app.inspector,
+            InspectorTab::None,
+            "Open full view must close the PiP inspector"
+        );
+        assert!(
+            rt.state
+                .app
+                .rooms
+                .get(&PIP_ID)
+                .is_some_and(|r| r.header.pip == Some(true)),
+            "Open full view must seed PiP's room in rooms with header.pip = Some(true)"
+        );
+        let cmds = drain(&mut rx);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::TogglePip(false)))),
+            "Open full view must unsubscribe the PiP inspector view, got: {cmds:?}"
+        );
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::SwitchSession(Some(id))) if *id == PIP_ID)),
+            "Open full view must send SwitchSession(Some({PIP_ID})), got: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn b336a_pip_layout_has_no_horizontal_overflow_and_buttons_are_accessible() {
+        let (mut st, _rx) = pip_state();
+        st.inspector_pane.set_width(280.0);
+        if let Some(room) = st.app.pip_room.as_mut() {
+            room.inbox = vec![InboxItem {
+                id: 501,
+                mode: "steer".to_string(),
+                by: Some("u-owner".to_string()),
+                name: Some("Owner".to_string()),
+                text: Some(
+                    "Please inspect /very/long/unbroken/path/that/cannot/wrap/at/spaces/file_name_long.rs"
+                        .to_string(),
+                ),
+                label: None,
+                summary: None,
+            }];
+            room.stats.context_tokens = Some(48_000);
+        }
+        let mut rt = run(st, (1120.0, 800.0));
+        assert_no_horizontal_overflow(&rt, "pip-inspector", "pip narrow inspector (280pt)");
+
+        // Open confirmation and model picker and re-check horizontal overflow.
+        rt.click("pip-fresh-btn");
+        settle(&mut rt, 2.0);
+        assert_no_horizontal_overflow(
+            &rt,
+            "pip-inspector",
+            "pip narrow inspector with start-fresh confirm",
+        );
+
+        rt.click("pip-model-btn");
+        settle(&mut rt, 2.5);
+        assert_no_horizontal_overflow(
+            &rt,
+            "pip-inspector",
+            "pip narrow inspector with model picker open",
+        );
+
+        // Also check busy state at 280pt (Stop + Compact + Start fresh + Open full view in header).
+        rt.update(|st, _| {
+            if let Some(p) = st.app.pip_status.as_mut() {
+                p.busy = true;
+            }
+        });
+        settle(&mut rt, 3.0);
+        assert!(has_key(&rt, "pip-stop-btn"));
+        assert_no_horizontal_overflow(
+            &rt,
+            "pip-inspector",
+            "pip narrow inspector while busy (4 header action buttons)",
+        );
+        rt.update(|st, _| {
+            if let Some(p) = st.app.pip_status.as_mut() {
+                p.busy = false;
+            }
+        });
+        settle(&mut rt, 3.4);
+
+        // Verify T-46 button accessibility on new controls.
+        let elements = rt.elements();
+        for (key, expected_name) in [
+            ("pip-compact-btn", "Compact"),
+            ("pip-fresh-btn", "Start fresh"),
+            ("pip-full-view-btn", "Open full view"),
+            ("pip-withdraw-501", "Withdraw"),
+        ] {
+            let el = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("expected element with key `{key}`"));
+            assert_eq!(el.role, "button", "control `{key}` must expose role=button");
+            assert!(el.focusable, "control `{key}` must be keyboard focusable");
+            let name = el
+                .accessible_name
+                .clone()
+                .or_else(|| el.label.clone())
+                .unwrap_or_default();
+            assert_eq!(
+                name, expected_name,
+                "control `{key}` must expose accessible name `{expected_name}`"
+            );
+        }
     }
 }
 
