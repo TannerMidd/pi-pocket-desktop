@@ -3,14 +3,17 @@ use std::collections::{HashMap, HashSet};
 use pp_protocol::types::{ConversationId, SubagentBoardEntry, SubagentRunsOn};
 use pp_state::family::FamilyIndex;
 use pp_state::AppAction;
-use rune::{Color, Cursor, El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
+use rune::{
+    Color, Cursor, El, Key, KeyEvent, Mods, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row,
+    text,
+};
 use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::sheet_button;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
 use crate::worker::BackendCommand;
 
 use super::{
@@ -444,36 +447,42 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
     for (val, label, count, accent) in filter_defs {
         let active = filter == val || (val.is_empty() && filter == "all");
         let val_owned = val.to_string();
-        pills = pills.child(
-            row()
-                .key(format!("sub-filter-{label}"))
-                .h(26.0)
-                .px(10.0)
-                .gap(5.5)
-                .items_center()
-                .radius(t.r_pill)
-                .fill(if active { t.card_raised } else { t.card })
-                .border(1.0, if active { accent.alpha(0.55) } else { t.hair })
-                .hover_fill(t.card_raised)
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut DesktopState| {
-                    s.subagents_board_filter = val_owned.clone();
-                })
-                .child(
-                    text(label)
-                        .font(if active {
-                            k.ty.small_medium
-                        } else {
-                            k.ty.small
-                        })
-                        .color(if active { accent } else { t.muted }),
-                )
-                .child(
-                    text(count.to_string())
-                        .font(TextStyle::new(10.0, 560.0).mono().lh(12.0))
-                        .color(if active { t.text } else { t.faint }),
-                ),
-        );
+        let pill_body = row()
+            .key(format!("sub-filter-{label}"))
+            .min_w(24.0)
+            .min_h(24.0)
+            .h(26.0)
+            .px(10.0)
+            .gap(5.5)
+            .items_center()
+            .radius(t.r_pill)
+            .fill(if active { t.card_raised } else { t.card })
+            .border(1.0, if active { accent.alpha(0.55) } else { t.hair })
+            .hover_fill(t.card_raised)
+            .child(
+                text(label)
+                    .font(if active {
+                        k.ty.small_medium
+                    } else {
+                        k.ty.small
+                    })
+                    .color(if active { accent } else { t.muted }),
+            )
+            .child(
+                text(count.to_string())
+                    .font(TextStyle::new(10.0, 560.0).mono().lh(12.0))
+                    .color(if active { t.text } else { t.faint }),
+            );
+        pills = pills.child(sheet_toggle(
+            pill_body,
+            format!("{label} {count}"),
+            None,
+            active,
+            k,
+            move |s: &mut DesktopState| {
+                s.subagents_board_filter = val_owned.clone();
+            },
+        ));
     }
 
     let filter_bar = col()
@@ -596,6 +605,33 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                 );
 
             // Group header row
+            let group_title_btn = sheet_button(
+                row()
+                    .key(format!("sub-group-title-{pid}"))
+                    .fluid()
+                    .min_h(24.0)
+                    .px(5.0)
+                    .py(2.0)
+                    .gap(5.0)
+                    .items_center()
+                    .radius(t.r_row)
+                    .hover_fill(t.card_raised)
+                    .help(format!("Open {}", group.parent_title))
+                    .child(
+                        text(&group.parent_title)
+                            .font(k.ty.ui_medium)
+                            .color(t.text)
+                            .truncate()
+                            .fluid(),
+                    )
+                    .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, t.muted).a11y_hidden()),
+                group.parent_title.clone(),
+                false,
+                k,
+                move |s: &mut DesktopState| {
+                    s.switch_to_session(pid);
+                },
+            );
             let mut gh_left = row()
                 .grow(1.0)
                 .flex_basis(180.0)
@@ -603,29 +639,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                 .max_w_full()
                 .gap(6.0)
                 .items_center()
-                .child(
-                    row()
-                        .key(format!("sub-group-title-{pid}"))
-                        .fluid()
-                        .px(5.0)
-                        .py(2.0)
-                        .gap(5.0)
-                        .items_center()
-                        .radius(t.r_row)
-                        .hover_fill(t.card_raised)
-                        .cursor(Cursor::Pointer)
-                        .on_press(move |s: &mut DesktopState| {
-                            s.switch_to_session(pid);
-                        })
-                        .child(
-                            text(&group.parent_title)
-                                .font(k.ty.ui_medium)
-                                .color(t.text)
-                                .truncate()
-                                .fluid(),
-                        )
-                        .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, t.muted)),
-                );
+                .child(group_title_btn);
 
             if !group.parent_folder.is_empty() {
                 gh_left = gh_left.child(
@@ -707,28 +721,34 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                 let cid = ag.conv_id;
                 let selected = s.subagents_board_selected == Some(cid);
                 let (fg, bg) = ag.state.colors(&t);
-                cell_row = cell_row.child(
-                    el().key(format!("sub-cell-{cid}"))
-                        .size(26.0, 26.0)
-                        .center()
-                        .radius(t.r_row)
-                        .fill(bg)
-                        .border(
-                            if selected { 2.0 } else { 1.0 },
-                            if selected {
-                                t.focus_ring
-                            } else {
-                                fg.alpha(0.42)
-                            },
-                        )
-                        .hover_fill(fg.alpha(0.24))
-                        .cursor(Cursor::Pointer)
-                        .help(format!("{} · {}", ag.name, ag.state.label()))
-                        .on_press(move |s: &mut DesktopState| {
-                            s.subagents_board_selected = Some(cid);
-                        })
-                        .child(work_state_icon(ag.state, 12.5, &t)),
-                );
+                let cell_label = format!("{}, {}", ag.name, ag.state.label());
+                let cell_body = el()
+                    .key(format!("sub-cell-{cid}"))
+                    .size(26.0, 26.0)
+                    .center()
+                    .radius(t.r_row)
+                    .fill(bg)
+                    .border(
+                        if selected { 2.0 } else { 1.0 },
+                        if selected {
+                            t.focus_ring
+                        } else {
+                            fg.alpha(0.42)
+                        },
+                    )
+                    .hover_fill(fg.alpha(0.24))
+                    .help(format!("{} · {}", ag.name, ag.state.label()))
+                    .child(work_state_icon(ag.state, 12.5, &t).a11y_hidden());
+                cell_row = cell_row.child(sheet_toggle(
+                    cell_body,
+                    cell_label,
+                    None,
+                    selected,
+                    k,
+                    move |s: &mut DesktopState| {
+                        s.subagents_board_selected = Some(cid);
+                    },
+                ));
             }
             grid = grid.child(cell_row);
 
@@ -739,27 +759,30 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                 } else {
                     "Show newest 32".to_string()
                 };
-                grid = grid.child(
-                    row().pt(2.0).child(
-                        el().key(format!("sub-cells-toggle-{pid}"))
-                            .h(22.0)
-                            .px(9.0)
-                            .center()
-                            .radius(t.r_pill)
-                            .fill(t.well)
-                            .border(1.0, t.hair)
-                            .hover_fill(t.card_raised)
-                            .cursor(Cursor::Pointer)
-                            .on_press(move |s: &mut DesktopState| {
-                                toggle_board_expanded(s, toggle_key.clone());
-                            })
-                            .child(
-                                text(pill_label)
-                                    .font(TextStyle::new(10.5, 560.0).mono().lh(13.0))
-                                    .color(t.muted),
-                            ),
-                    ),
+                let cells_toggle = sheet_button(
+                    el().key(format!("sub-cells-toggle-{pid}"))
+                        .min_w(24.0)
+                        .min_h(24.0)
+                        .h(24.0)
+                        .px(9.0)
+                        .center()
+                        .radius(t.r_pill)
+                        .fill(t.well)
+                        .border(1.0, t.hair)
+                        .hover_fill(t.card_raised)
+                        .child(
+                            text(&pill_label)
+                                .font(TextStyle::new(10.5, 560.0).mono().lh(13.0))
+                                .color(t.muted),
+                        ),
+                    pill_label,
+                    false,
+                    k,
+                    move |s: &mut DesktopState| {
+                        toggle_board_expanded(s, toggle_key.clone());
+                    },
                 );
+                grid = grid.child(row().pt(2.0).child(cells_toggle));
             }
             card = card.child(grid);
 
@@ -809,6 +832,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                         .child(
                             el().size(18.0, 18.0)
                                 .center()
+                                .a11y_hidden()
                                 .child(work_state_icon(ag.state, 13.5, &t)),
                         )
                         .child(
@@ -850,6 +874,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                         .key(format!("sub-tile-{cid}"))
                         .w_full()
                         .min_w(0.0)
+                        .min_h(24.0)
                         .px(11.0)
                         .py(8.0)
                         .gap(4.0)
@@ -865,8 +890,24 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                         )
                         .hover_fill(t.card_raised)
                         .cursor(Cursor::Pointer)
+                        .hit()
+                        .focusable(true)
+                        .role("button")
+                        .checked(selected)
                         .on_press(move |s: &mut DesktopState| {
                             s.subagents_board_selected = Some(cid);
+                        })
+                        .on_key(move |s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
+                            if ev.mods != Mods::NONE || !tx.key_on_focused() {
+                                return false;
+                            }
+                            let activate = matches!(&ev.key, Key::Enter)
+                                || matches!(&ev.key, Key::Text(ch) if ch == " ");
+                            if !activate {
+                                return false;
+                            }
+                            s.subagents_board_selected = Some(cid);
+                            true
                         })
                         .child(tile_top);
 
@@ -887,7 +928,7 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                             ),
                         );
                     }
-                    tiles_col = tiles_col.child(tile);
+                    tiles_col = tiles_col.child(kit_focus_ring(tile, k));
                 }
 
                 if hidden_tiles > 0
@@ -899,10 +940,11 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                     } else {
                         "Show fewer".to_string()
                     };
-                    tiles_col = tiles_col.child(
+                    let tiles_toggle = sheet_button(
                         row()
                             .key(format!("sub-tiles-toggle-{pid}"))
                             .w_full()
+                            .min_h(24.0)
                             .h(28.0)
                             .px(10.0)
                             .gap(5.0)
@@ -911,13 +953,16 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                             .fill(t.well)
                             .border(1.0, t.hair)
                             .hover_fill(t.card_raised)
-                            .cursor(Cursor::Pointer)
-                            .on_press(move |s: &mut DesktopState| {
-                                toggle_board_expanded(s, toggle_key.clone());
-                            })
-                            .child(text(btn_label).font(k.ty.small_medium).color(t.muted))
-                            .child(icons::svg(&icons::CHEVRON_DOWN, 12.5, t.muted)),
+                            .child(text(&btn_label).font(k.ty.small_medium).color(t.muted))
+                            .child(icons::svg(&icons::CHEVRON_DOWN, 12.5, t.muted).a11y_hidden()),
+                        btn_label,
+                        false,
+                        k,
+                        move |s: &mut DesktopState| {
+                            toggle_board_expanded(s, toggle_key.clone());
+                        },
                     );
+                    tiles_col = tiles_col.child(tiles_toggle);
                 }
 
                 card = card.child(tiles_col);
@@ -1215,11 +1260,12 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                     .min_w(0.0)
                     .gap(3.0)
                     .child(text("Parent session").font(k.ty.small).color(t.faint))
-                    .child(
+                    .child(sheet_button(
                         row()
                             .key(format!("sub-detail-parent-{pid}"))
                             .w_full()
                             .min_w(0.0)
+                            .min_h(24.0)
                             .px(8.0)
                             .py(4.0)
                             .gap(5.0)
@@ -1227,10 +1273,6 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                             .radius(t.r_row)
                             .fill(t.well)
                             .hover_fill(t.card_raised)
-                            .cursor(Cursor::Pointer)
-                            .on_press(move |s: &mut DesktopState| {
-                                s.switch_to_session(pid);
-                            })
                             .child(
                                 text(&ag.parent_title)
                                     .font(k.ty.small_medium)
@@ -1240,8 +1282,14 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                                     .shrink()
                                     .min_w(0.0),
                             )
-                            .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, t.link)),
-                    ),
+                            .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, t.link).a11y_hidden()),
+                        ag.parent_title.clone(),
+                        false,
+                        k,
+                        move |s: &mut DesktopState| {
+                            s.switch_to_session(pid);
+                        },
+                    )),
             );
 
         if let Some((mname, thinking, other)) = ag.model_label() {
@@ -1306,12 +1354,13 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
             .flex_wrap()
             .gaps(6.0, 6.0)
             .items_center()
-            .child(
+            .child(sheet_button(
                 row()
                     .key(format!("sub-detail-open-{cid}"))
                     .grow(1.0)
                     .flex_basis(130.0)
                     .min_w(0.0)
+                    .min_h(24.0)
                     .h(28.0)
                     .px(10.0)
                     .gap(5.0)
@@ -1320,10 +1369,6 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                     .fill(t.brand_soft)
                     .border(1.0, t.brand.alpha(0.45))
                     .hover_fill(t.brand.alpha(0.24))
-                    .cursor(Cursor::Pointer)
-                    .on_press(move |s: &mut DesktopState| {
-                        s.open_subagent(cid);
-                    })
                     .child(
                         text("Open transcript")
                             .font(k.ty.small_medium)
@@ -1331,8 +1376,14 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
                             .truncate()
                             .fluid(),
                     )
-                    .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.5, t.brand)),
-            );
+                    .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.5, t.brand).a11y_hidden()),
+                "Open transcript",
+                false,
+                k,
+                move |s: &mut DesktopState| {
+                    s.open_subagent(cid);
+                },
+            ));
 
         if matches!(
             ag.state,
@@ -1840,5 +1891,252 @@ mod tests {
             );
         }
         assert!(answered, "Allow must answer appr-9002");
+    }
+
+    fn a11y10_live_el(rt: &Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("AY-10: missing element `{key}`"))
+    }
+
+    fn a11y10_assert_control(rt: &Runtime<DesktopState>, key: &str, expected_prefix: Option<&str>) {
+        let el = a11y10_live_el(rt, key);
+        assert_eq!(
+            el.role, "button",
+            "AY-10: `{key}` must have role button, got {:?}",
+            el.role
+        );
+        assert!(
+            el.focusable,
+            "AY-10: `{key}` must be a Tab stop (focusable)"
+        );
+        let name = el.accessible_name.or(el.label).unwrap_or_default();
+        assert!(
+            !name.trim().is_empty(),
+            "AY-10: `{key}` must have a non-empty accessible name"
+        );
+        if let Some(prefix) = expected_prefix {
+            assert!(
+                name.starts_with(prefix),
+                "AY-10: `{key}` accessible name {name:?} must start with {prefix:?}"
+            );
+        }
+        assert!(
+            el.rect[2] >= 24.0 - 0.5 && el.rect[3] >= 24.0 - 0.5,
+            "AY-10: `{key}` must be at least 24x24 pt, got {:?}",
+            el.rect
+        );
+    }
+
+    fn a11y10_tab_to(rt: &mut Runtime<DesktopState>, target: &str, clock: &mut f64) -> usize {
+        for step in 1..=400 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+            if rt.presented_focus_key() == Some(target) {
+                eprintln!("a11y10 subagents Tab to `{target}`: {step} presses");
+                return step;
+            }
+        }
+        panic!(
+            "AY-10: Tab did not reach `{target}` within 400 presses (last focus: {:?})",
+            rt.presented_focus_key()
+        );
+    }
+
+    fn a11y10_press_key(rt: &mut Runtime<DesktopState>, key: rune::Key, clock: &mut f64) {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: rune::Mods::NONE,
+        });
+        *clock += 0.05;
+        rt.frame(*clock);
+    }
+
+    #[inline(never)]
+    fn a11y10_check_subagents_board_controls() {
+        let mut rt = run_board(subagents_board_state(), (1280.0, 800.0));
+        let mut clock = 3.0;
+
+        for (key, prefix) in [
+            ("sub-filter-All", Some("All")),
+            ("sub-filter-Waiting", Some("Waiting")),
+            ("sub-filter-Failed", Some("Failed")),
+            ("sub-filter-Working", Some("Working")),
+            ("sub-filter-Stopped", Some("Stopped")),
+            ("sub-filter-Done", Some("Done")),
+            ("sub-group-title-101", None),
+            ("sub-cell-9001", Some("desktop-app-review")),
+            ("sub-cell-9002", Some("approval-runner-with-long-agent-name")),
+            ("sub-cell-9003", Some("failed-worker")),
+            ("sub-tile-9001", Some("desktop-app-review")),
+            ("sub-tile-9002", Some("approval-runner-with-long-agent-name")),
+            ("sub-tile-open-9001", Some("Open")),
+            ("sub-tiles-toggle-101", Some("Show")),
+            ("sub-detail-parent-101", None),
+            ("sub-detail-open-9001", Some("Open transcript")),
+        ] {
+            a11y10_assert_control(&rt, key, prefix);
+        }
+
+        let defects: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("sub-"))
+            })
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    rune::A11yAuditRule::UnnamedControl
+                        | rune::A11yAuditRule::LabelInNameMismatch
+                        | rune::A11yAuditRule::SmallTarget
+                        | rune::A11yAuditRule::FocusRoleMismatch
+                        | rune::A11yAuditRule::UnnamedImage
+                        | rune::A11yAuditRule::DuplicateSiblingName
+                )
+            })
+            .map(|i| format!("{:?} {:?}: {}", i.key, i.rule, i.detail))
+            .collect();
+        assert!(
+            defects.is_empty(),
+            "AY-10: subagents board controls have a11y defects: {defects:#?}"
+        );
+
+        // Return on filter pill activates it; Space on All clears the filter.
+        a11y10_tab_to(&mut rt, "sub-filter-Waiting", &mut clock);
+        a11y10_press_key(&mut rt, rune::Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.subagents_board_filter, "waiting",
+            "AY-10: Return on sub-filter-Waiting must select waiting filter"
+        );
+        a11y10_tab_to(&mut rt, "sub-filter-All", &mut clock);
+        a11y10_press_key(&mut rt, rune::Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            rt.state.subagents_board_filter, "",
+            "AY-10: Space on sub-filter-All must reset filter"
+        );
+
+        // Return on matrix cell selects that agent.
+        a11y10_tab_to(&mut rt, "sub-cell-9002", &mut clock);
+        a11y10_press_key(&mut rt, rune::Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.subagents_board_selected,
+            Some(9002),
+            "AY-10: Return on sub-cell-9002 must select agent 9002"
+        );
+
+        // Space on tile selects that agent; Tab also reaches sub-tile-open inside it.
+        a11y10_tab_to(&mut rt, "sub-tile-9003", &mut clock);
+        a11y10_press_key(&mut rt, rune::Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            rt.state.subagents_board_selected,
+            Some(9003),
+            "AY-10: Space on sub-tile-9003 must select agent 9003"
+        );
+        a11y10_tab_to(&mut rt, "sub-tile-open-9003", &mut clock);
+
+        // Return on tiles toggle expands tiles.
+        a11y10_tab_to(&mut rt, "sub-tiles-toggle-101", &mut clock);
+        a11y10_press_key(&mut rt, rune::Key::Enter, &mut clock);
+        assert!(
+            super::is_board_expanded(&rt.state, "tiles:101"),
+            "AY-10: Return on sub-tiles-toggle-101 must expand tiles"
+        );
+
+        // Return on detail open transcript opens that subagent.
+        a11y10_tab_to(&mut rt, "sub-detail-open-9003", &mut clock);
+        a11y10_press_key(&mut rt, rune::Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(9003),
+            "AY-10: Return on sub-detail-open-9003 must open subagent 9003"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y10_check_subagents_cells_toggle_and_parent_links() {
+        let mut st = subagents_board_state();
+        for i in 0..20u64 {
+            st.app.subagents_board.push(SubagentBoardEntry {
+                id: 101,
+                conversation_id: 9200 + i,
+                name: format!("extra-agent-{i}"),
+                asked: Some("Extra check".into()),
+                answered_at: Some(1_797_536_200_000 + i * 1_000),
+                ..Default::default()
+            });
+        }
+        let mut rt = run_board(st, (1280.0, 800.0));
+        let mut clock = 3.0;
+
+        a11y10_assert_control(&rt, "sub-cells-toggle-101", Some("+"));
+        a11y10_tab_to(&mut rt, "sub-cells-toggle-101", &mut clock);
+        a11y10_press_key(&mut rt, rune::Key::Enter, &mut clock);
+        assert!(
+            super::is_board_expanded(&rt.state, "cells:101"),
+            "AY-10: Return on sub-cells-toggle-101 must expand cells"
+        );
+
+        a11y10_tab_to(&mut rt, "sub-detail-parent-101", &mut clock);
+        a11y10_press_key(&mut rt, rune::Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(101),
+            "AY-10: Space on sub-detail-parent-101 must switch to parent session 101"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y10_check_subagents_group_title_keyboard() {
+        let mut rt = run_board(subagents_board_state(), (1280.0, 800.0));
+        let mut clock = 3.0;
+        a11y10_tab_to(&mut rt, "sub-group-title-101", &mut clock);
+        a11y10_press_key(&mut rt, rune::Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(101),
+            "AY-10: Return on sub-group-title-101 must switch to session 101"
+        );
+        assert!(
+            rt.state.workspace_board.is_none(),
+            "AY-10: switching to parent session must close board"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y10_check_subagents_budget_zero() {
+        use crate::ui::a11y_budget_tests::{Counts, View, measure_prefixes};
+
+        let got = measure_prefixes(
+            View::SubagentsBoard,
+            (1280.0, 800.0),
+            &[
+                "sub-filter-",
+                "sub-tile-",
+                "sub-cell-",
+                "sub-detail-",
+                "sub-group-title-",
+            ],
+        );
+        assert_eq!(
+            got,
+            Counts::default(),
+            "AY-10: SubagentsBoard a11y counts for sub-* prefixes must be 0, got {got:?}"
+        );
+    }
+
+    #[test]
+    fn a11y10_subagents_board_controls_are_tab_stops() {
+        a11y10_check_subagents_board_controls();
+        a11y10_check_subagents_cells_toggle_and_parent_links();
+        a11y10_check_subagents_group_title_keyboard();
+        a11y10_check_subagents_budget_zero();
     }
 }
