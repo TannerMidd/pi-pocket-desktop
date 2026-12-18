@@ -1293,6 +1293,7 @@ mod tests {
                     by_name: None,
                     pending,
                     proposal,
+                    ..MemoryLesson::default()
                 }],
                 ..MemoryView::default()
             });
@@ -1379,6 +1380,7 @@ mod tests {
                         by_name: None,
                         pending: false,
                         proposal: None,
+                        ..MemoryLesson::default()
                     }],
                     ..MemoryView::default()
                 },
@@ -1427,6 +1429,7 @@ mod tests {
                 forget: None,
                 by_pi: true,
                 by_name: None,
+                ..MemoryProposal::default()
             }),
         );
         let (tx_prop, mut rx_prop) = tokio_mpsc::unbounded_channel();
@@ -1632,7 +1635,9 @@ mod tests {
                     forget: Some(true),
                     by_pi: true,
                     by_name: None,
+                    ..MemoryProposal::default()
                 }),
+                ..MemoryLesson::default()
             }],
             ..MemoryView::default()
         });
