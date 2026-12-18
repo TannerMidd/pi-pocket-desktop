@@ -5,6 +5,7 @@ mod keys;
 mod links;
 mod notify;
 mod prefs_writer;
+mod proc_tree;
 mod qr;
 mod quit_signals;
 mod text_flow;

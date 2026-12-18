@@ -38,7 +38,6 @@ use super::{
 use crate::app_state::DesktopState;
 use config::initial_access_mode;
 pub(super) use connect::post_switch;
-pub(super) use launcher::ProcessTreeGuard;
 use connect::{
     ConnectAttempts, ConnectStep, ProbeOutcome, ServerChoice, StartedServer, set_aside,
     start_connection, switch_names_other_person, switch_session, token_for_connect,

@@ -9,8 +9,8 @@ use pp_protocol::{PocketClient, ProtocolError, ServerEvent, compat, discovery};
 use serde_json::Value;
 use tracing::warn;
 
-use super::spawn::ProcessTreeGuard;
 use super::{BackendCommand, BackendEvent, user_facing_error};
+use crate::proc_tree::ProcessTreeGuard;
 
 /// Runs the `BackendCommand`s of the `updates` area (`settings.server` lane).
 pub(super) async fn handle(
@@ -284,13 +284,18 @@ async fn run_npm_install_within(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(not(unix))]
+    // X-257: the child is killed when it drops, on every platform.
     cmd.kill_on_drop(true);
     let child = cmd
         .spawn()
         .map_err(|err| format!("Could not run npm install: {err}"))?;
-    let mut tree = ProcessTreeGuard::new(child.id());
-    let out = match tokio::time::timeout(limit, child.wait_with_output()).await {
+    let pid = child.id();
+    let mut run = std::pin::pin!(tokio::time::timeout(limit, child.wait_with_output()));
+    // X-257: declared after `run`, so it drops first when the task stops: the tree is listed
+    // and killed while npm still runs. A kill of npm first (`kill_on_drop`) gives its children
+    // a new parent, and no walk finds them after that.
+    let mut tree = ProcessTreeGuard::new(pid);
+    let out = match run.as_mut().await {
         Ok(Ok(out)) => {
             tree.disarm();
             out
@@ -731,6 +736,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     impl FakeNpm {
         fn new() -> Self {
+            Self::with_script(FAKE_NPM)
+        }
+
+        fn with_script(script: &str) -> Self {
             let prefix =
                 std::env::temp_dir().join(format!("ppd-connfix8-npm-{}", uuid::Uuid::new_v4()));
             let bin = prefix.join("bin");
@@ -739,7 +748,7 @@ mod tests {
             std::fs::create_dir_all(&cli_dir).expect("npm folder");
             std::os::unix::fs::symlink("/bin/sh", bin.join("node")).expect("node stand-in");
             let cli = cli_dir.join("npm-cli.js");
-            std::fs::write(&cli, FAKE_NPM).expect("npm stand-in");
+            std::fs::write(&cli, script).expect("npm stand-in");
             Self { prefix, cli }
         }
 
@@ -783,7 +792,7 @@ mod tests {
     /// Fails when a process of `pids` still runs after a bound for a loaded machine; a failed
     /// test kills them.
     #[cfg(target_os = "linux")]
-    async fn assert_tree_gone(pids: [u32; 2], label: &str) {
+    async fn assert_tree_gone<const N: usize>(pids: [u32; N], label: &str) {
         for _ in 0..300 {
             if !pids.iter().any(|&pid| runs(pid)) {
                 return;
@@ -831,5 +840,48 @@ mod tests {
         );
         assert_tree_gone(tree, "CONN-FIX-8: an npm install past its limit").await;
         assert!(super::NPM_INSTALL_LIMIT >= std::time::Duration::from_secs(20 * 60));
+    }
+
+    // ── CONN-FIX-9 ───────────────────────────────────────────────────────────────────────────
+
+    /// A stand-in npm with a child and a grandchild: a subshell that starts `sleep`. It writes
+    /// the pid of the grandchild beside it too.
+    #[cfg(target_os = "linux")]
+    const FAKE_NPM_TREE: &str = "echo $$ > \"$0.self\"\n\
+         ( sleep 600 & echo $! > \"$0.gtmp\" && mv \"$0.gtmp\" \"$0.grand\"; wait ) &\n\
+         echo $! > \"$0.tmp\" && mv \"$0.tmp\" \"$0.child\"\n\
+         wait\n";
+
+    /// X-257: the future of the install drops while npm runs (its task stops, also without an
+    /// abort): npm, its child and its grandchild stop. npm is killed on its drop
+    /// (`kill_on_drop`), and the tree kill runs first, so the walk still finds the grandchild.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn connfix9_x257_install_child_killed_on_drop() {
+        let npm = FakeNpm::with_script(FAKE_NPM_TREE);
+        let node = npm.node();
+        let args = vec![std::ffi::OsString::from("install")];
+        let mut run = Box::pin(super::run_npm_install(&node, &args));
+        let [npm_pid, child] = tokio::select! {
+            result = &mut run => panic!("the stand-in npm ended: {result:?}"),
+            tree = npm.tree() => tree,
+        };
+        let grand_file = npm.cli.with_extension("js.grand");
+        let mut grand = 0;
+        for _ in 0..500 {
+            if let Some(pid) = std::fs::read_to_string(&grand_file)
+                .ok()
+                .and_then(|text| text.trim().parse::<u32>().ok())
+            {
+                grand = pid;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(grand != 0, "the stand-in npm starts its grandchild");
+        assert!(runs(npm_pid) && runs(child) && runs(grand));
+
+        drop(run);
+        assert_tree_gone([npm_pid, child, grand], "X-257: a dropped npm install").await;
     }
 }
