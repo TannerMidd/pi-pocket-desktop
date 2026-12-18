@@ -640,7 +640,34 @@ pub(super) fn render_session_row(
         right_cluster = right_cluster.child(fam_pill);
     }
 
-    if sess.updated_at > 0 && ref_now_ms > 0 {
+    let alt_num = if s.alt_held {
+        s.app
+            .ordered_sessions_for_shortcuts()
+            .iter()
+            .take(9)
+            .position(|each| each.id == sess_id)
+            .map(|pos| pos + 1)
+    } else {
+        None
+    };
+
+    if let Some(num) = alt_num {
+        right_cluster = right_cluster.child(
+            el().key(format!("sess-alt-num-{section_tag}-{sess_id}"))
+                .min_w(16.0)
+                .h(16.0)
+                .px(4.0)
+                .center()
+                .radius(4.0)
+                .fill(t.well)
+                .border(1.0, t.hair_strong)
+                .child(
+                    text(num.to_string())
+                        .font(TextStyle::new(10.0, 620.0).mono().lh(12.0))
+                        .color(t.text),
+                ),
+        );
+    } else if sess.updated_at > 0 && ref_now_ms > 0 {
         let age = relative_age(sess.updated_at, ref_now_ms);
         right_cluster = right_cluster.child(
             text(age)
