@@ -83,10 +83,10 @@ impl DesktopState {
                 // A live delta that did not fit asks once for a full view (ST-08).
                 if is_hello {
                     self.live_resync_asked = false;
-                    self.account_name_saving = false;
-                    self.account_name_prev = None;
-                    self.account_avatar_busy = false;
-                    self.account_avatar_prev = None;
+                    self.account_ui.name_saving = false;
+                    self.account_ui.name_prev = None;
+                    self.account_ui.avatar_busy = false;
+                    self.account_ui.avatar_prev = None;
                 }
                 if is_hello || is_users {
                     self.sync_account_name_from_state();

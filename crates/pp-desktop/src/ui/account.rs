@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use pp_state::{ActiveModal, AppAction, ConnectionStatus, RailDestination};
 use rune::{
-    Color, Cursor, El, FileDialogOptions, Icon, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el,
-    row, text,
+    Color, Cursor, El, FileDialogOptions, Icon, ScrollSpec, SurfaceFit, TextEdit, TextStyle, Tx,
+    col, el, row, text,
 };
 use rune_kit::{Kit, ScrollBar, TextInput, headless};
 
@@ -17,6 +17,23 @@ use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 use crate::ui::sidebar::{ToolTrailing, render_sidebar_section_label, render_tool_row};
 use crate::worker::BackendCommand;
 use crate::worker::cmd_account::normalize_account_name;
+
+/// Boxed UI state for the Account sidebar page (kept off `DesktopState`'s inline stack frame).
+#[derive(Default)]
+pub struct AccountUiState {
+    /// Account card "Your name" text field (P-041).
+    pub name_edit: TextEdit,
+    /// Last `app.user.name` synced into `name_edit` so server updates do not clobber local typing (P-041).
+    pub name_synced: String,
+    /// True while `POST /api/me { name }` is in flight (P-041).
+    pub name_saving: bool,
+    /// Previous name before an optimistic save, restored if the server rejects it (P-041).
+    pub name_prev: Option<String>,
+    /// True while uploading or removing the user's profile photo (P-048).
+    pub avatar_busy: bool,
+    /// Previous avatar version before an optimistic removal, restored if the server rejects it (P-048).
+    pub avatar_prev: Option<u64>,
+}
 
 static LOGOUT_ICON: Icon = Icon {
     name: "logout",
@@ -133,20 +150,20 @@ impl DesktopState {
         });
     }
 
-    /// Syncs `account_name_edit` with `self.app.user.name` when the user has no unsaved local edit.
+    /// Syncs `account_ui.name_edit` with `self.app.user.name` when the user has no unsaved local edit.
     pub fn sync_account_name_from_state(&mut self) {
         let server_name = self.app.user.name.clone();
-        let untouched = self.account_name_edit.text == self.account_name_synced
-            || self.account_name_edit.text.trim().is_empty();
-        self.account_name_synced = server_name.clone();
+        let untouched = self.account_ui.name_edit.text == self.account_ui.name_synced
+            || self.account_ui.name_edit.text.trim().is_empty();
+        self.account_ui.name_synced = server_name.clone();
         if untouched && !server_name.is_empty() {
-            self.account_name_edit.replace_text(&server_name);
+            self.account_ui.name_edit.replace_text(&server_name);
         }
     }
 
-    /// Saves the display name in `account_name_edit` via `POST /api/me { name }` (P-041).
+    /// Saves the display name in `account_ui.name_edit` via `POST /api/me { name }` (P-041).
     pub fn save_account_name(&mut self) {
-        let name = normalize_account_name(&self.account_name_edit.text);
+        let name = normalize_account_name(&self.account_ui.name_edit.text);
         if name.is_empty() {
             self.app.push_notice("warning", "Enter a name.");
             return;
@@ -162,22 +179,22 @@ impl DesktopState {
         {
             person.name = name.clone();
         }
-        self.account_name_edit.replace_text(&name);
-        self.account_name_synced = name.clone();
+        self.account_ui.name_edit.replace_text(&name);
+        self.account_ui.name_synced = name.clone();
 
         if self.app.demo_mode || self.cmd_tx.is_none() {
             self.app.push_notice("info", "Name saved.");
             return;
         }
 
-        self.account_name_prev = Some(prev);
-        self.account_name_saving = true;
+        self.account_ui.name_prev = Some(prev);
+        self.account_ui.name_saving = true;
         self.send_command(BackendCommand::SetMyName { name });
     }
 
     pub(crate) fn on_my_name_saved(&mut self, name: String) {
-        self.account_name_saving = false;
-        self.account_name_prev = None;
+        self.account_ui.name_saving = false;
+        self.account_ui.name_prev = None;
         self.app.user.name = name.clone();
         if !self.app.user.id.is_empty()
             && let Some(person) = self
@@ -188,16 +205,16 @@ impl DesktopState {
         {
             person.name = name.clone();
         }
-        if self.account_name_edit.text == self.account_name_synced {
-            self.account_name_edit.replace_text(&name);
+        if self.account_ui.name_edit.text == self.account_ui.name_synced {
+            self.account_ui.name_edit.replace_text(&name);
         }
-        self.account_name_synced = name;
+        self.account_ui.name_synced = name;
         self.app.push_notice("info", "Name saved.");
     }
 
     pub(crate) fn on_my_name_save_failed(&mut self) {
-        self.account_name_saving = false;
-        if let Some(prev) = self.account_name_prev.take() {
+        self.account_ui.name_saving = false;
+        if let Some(prev) = self.account_ui.name_prev.take() {
             self.app.user.name = prev.clone();
             if !self.app.user.id.is_empty()
                 && let Some(person) = self
@@ -208,10 +225,10 @@ impl DesktopState {
             {
                 person.name = prev.clone();
             }
-            if self.account_name_edit.text == self.account_name_synced {
-                self.account_name_edit.replace_text(&prev);
+            if self.account_ui.name_edit.text == self.account_ui.name_synced {
+                self.account_ui.name_edit.replace_text(&prev);
             }
-            self.account_name_synced = prev;
+            self.account_ui.name_synced = prev;
         }
     }
 
@@ -222,8 +239,8 @@ impl DesktopState {
                 .push_notice("info", "Connect to a server to change your profile photo.");
             return;
         }
-        self.account_avatar_busy = true;
-        self.account_avatar_prev = None;
+        self.account_ui.avatar_busy = true;
+        self.account_ui.avatar_prev = None;
         self.send_command(BackendCommand::UploadAvatar { path });
     }
 
@@ -242,20 +259,20 @@ impl DesktopState {
             self.app.push_notice("info", "Profile photo removed.");
             return;
         }
-        self.account_avatar_prev = prev;
-        self.account_avatar_busy = true;
+        self.account_ui.avatar_prev = prev;
+        self.account_ui.avatar_busy = true;
         self.send_command(BackendCommand::RemoveAvatar);
     }
 
     pub(crate) fn on_avatar_updated(&mut self) {
-        self.account_avatar_busy = false;
-        self.account_avatar_prev = None;
+        self.account_ui.avatar_busy = false;
+        self.account_ui.avatar_prev = None;
         self.app.push_notice("info", "Profile photo updated.");
     }
 
     pub(crate) fn on_avatar_removed(&mut self) {
-        self.account_avatar_busy = false;
-        self.account_avatar_prev = None;
+        self.account_ui.avatar_busy = false;
+        self.account_ui.avatar_prev = None;
         if !self.app.user.id.is_empty()
             && let Some(person) = self
                 .app
@@ -269,8 +286,8 @@ impl DesktopState {
     }
 
     pub(crate) fn on_avatar_action_failed(&mut self) {
-        self.account_avatar_busy = false;
-        if let Some(prev) = self.account_avatar_prev.take()
+        self.account_ui.avatar_busy = false;
+        if let Some(prev) = self.account_ui.avatar_prev.take()
             && !self.app.user.id.is_empty()
             && let Some(person) = self
                 .app
@@ -316,12 +333,12 @@ impl DesktopState {
 
         self.forget_server_scope();
         self.app.user = Default::default();
-        self.account_name_edit.clear();
-        self.account_name_synced.clear();
-        self.account_name_saving = false;
-        self.account_name_prev = None;
-        self.account_avatar_busy = false;
-        self.account_avatar_prev = None;
+        self.account_ui.name_edit.clear();
+        self.account_ui.name_synced.clear();
+        self.account_ui.name_saving = false;
+        self.account_ui.name_prev = None;
+        self.account_ui.avatar_busy = false;
+        self.account_ui.avatar_prev = None;
 
         self.app.connection = ConnectionStatus::Disconnected;
         self.app.connect_trial = None;
@@ -383,9 +400,9 @@ pub(crate) fn account_memo_key(s: &DesktopState) -> u64 {
     s.app.users.len().hash(&mut h);
     s.app.models.len().hash(&mut h);
     s.app.usage_summary.hash(&mut h);
-    s.account_name_edit.text.hash(&mut h);
-    s.account_name_saving.hash(&mut h);
-    s.account_avatar_busy.hash(&mut h);
+    s.account_ui.name_edit.text.hash(&mut h);
+    s.account_ui.name_saving.hash(&mut h);
+    s.account_ui.avatar_busy.hash(&mut h);
     rail_avatar_memo_key(s).hash(&mut h);
     h.finish()
 }
@@ -558,7 +575,7 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
             .child(icons::svg(&UPLOAD_ICON, 12.5, t.muted).a11y_hidden())
             .child(text(upload_label).font(k.ty.small_medium).color(t.text)),
         upload_label,
-        s.account_avatar_busy,
+        s.account_ui.avatar_busy,
         k,
         |_st: &mut DesktopState, tx: &mut Tx| {
             tx.open_file(
@@ -617,7 +634,7 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
                 .child(icons::svg(&icons::TRASH, 12.0, t.muted).a11y_hidden())
                 .child(text("Remove photo").font(k.ty.small_medium).color(t.muted)),
             "Remove photo",
-            s.account_avatar_busy,
+            s.account_ui.avatar_busy,
             k,
             |st: &mut DesktopState| {
                 st.remove_avatar();
@@ -626,8 +643,8 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
         photo_actions = photo_actions.child(remove_btn);
     }
 
-    let save_disabled = s.account_name_saving || s.account_name_edit.text.trim().is_empty();
-    let save_label = if s.account_name_saving {
+    let save_disabled = s.account_ui.name_saving || s.account_ui.name_edit.text.trim().is_empty();
+    let save_label = if s.account_ui.name_saving {
         "Saving…"
     } else {
         "Save"
@@ -674,13 +691,13 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
                         .shrink()
                         .min_w(0.0)
                         .child(
-                            TextInput::new(&s.account_name_edit)
+                            TextInput::new(&s.account_ui.name_edit)
                                 .label("Your name")
                                 .placeholder(user_name)
                                 .width(None)
                                 .height(30.0)
-                                .disabled(s.account_name_saving)
-                                .on_edit(|st: &mut DesktopState| &mut st.account_name_edit)
+                                .disabled(s.account_ui.name_saving)
+                                .on_edit(|st: &mut DesktopState| &mut st.account_ui.name_edit)
                                 .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
                                     st.save_account_name();
                                 })
@@ -1149,7 +1166,7 @@ mod b329a_tests {
         assert_eq!(normalize_account_name("  Ada   Lovelace \n"), "Ada Lovelace");
 
         let (mut st, mut rx) = connected_account_state("owner", true);
-        st.account_name_edit.replace_text("  Ada   Lovelace  ");
+        st.account_ui.name_edit.replace_text("  Ada   Lovelace  ");
         let mut rt = run_ui(st, (1280.0, 800.0));
         while rx.try_recv().is_ok() {}
 
@@ -1193,7 +1210,7 @@ mod b329a_tests {
         for ev in events {
             rt.update(|s, _| s.take_backend_event(ev));
         }
-        assert!(!rt.state.account_name_saving);
+        assert!(!rt.state.account_ui.name_saving);
 
         // Subsequent SSE `users` event updates `app.user.name` and rendered UI too.
         rt.update(|s, _| {
