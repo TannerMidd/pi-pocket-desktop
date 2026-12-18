@@ -429,6 +429,38 @@ pub struct SendingMessage {
     pub fingerprint: String,
 }
 
+/// `true` when an uploaded attachment MIME type can render a thumbnail preview
+/// (`web/composer-drafts.js` `chipOf`: `/^image\/(?!heic|heif)/`).
+pub(crate) fn is_previewable_image_mime(mime: &str) -> bool {
+    let lower = mime.trim().to_ascii_lowercase();
+    let Some(sub) = lower.strip_prefix("image/") else {
+        return false;
+    };
+    !sub.starts_with("heic") && !sub.starts_with("heif")
+}
+
+/// Returns the server upload path of a restored image attachment that has no preview yet (X-191).
+pub(crate) fn restored_image_upload_path(att: &PendingAttachment) -> Option<&str> {
+    if att.uploading || att.error.is_some() || att.preview_key.is_some() {
+        return None;
+    }
+    let uploaded = att.uploaded.as_ref()?;
+    if uploaded.path.is_empty() {
+        return None;
+    }
+    let mime = if att.mime.is_empty() {
+        uploaded.mime.as_str()
+    } else {
+        att.mime.as_str()
+    };
+    is_previewable_image_mime(mime).then_some(uploaded.path.as_str())
+}
+
+/// Cache key (`file:{conv_id}:{path}`) used for a restored attachment thumbnail fetched from the server.
+pub(crate) fn restored_attachment_preview_key(conv_id: ConversationId, path: &str) -> String {
+    format!("file:{conv_id}:{path}")
+}
+
 /// `true` when `edit` names a file with `@` (a file pill, or `@path/with.ext`), as the
 /// "Send @files along" strip of the composer.
 pub(crate) fn mentions_files(edit: &TextEdit) -> bool {
@@ -543,6 +575,61 @@ impl DesktopState {
         self.pending_attachments
             .retain(|a| a.local_id != local_id);
         self.pending_attachments.remove_source_path(local_id);
+    }
+
+    /// Binds already-cached server previews for restored image attachments of `conv_id`, and
+    /// queues a deduplicated `FetchFileImage` for any restored image whose preview is not loaded
+    /// or known-failed yet (X-191).
+    pub(crate) fn sync_restored_attachment_previews(&mut self, conv_id: ConversationId) {
+        if self.pending_attachments.of(conv_id).is_empty() {
+            return;
+        }
+        let mut to_request = Vec::new();
+        for att in self.pending_attachments.of_mut(conv_id) {
+            let Some(path) = restored_image_upload_path(att) else {
+                continue;
+            };
+            let key = restored_attachment_preview_key(conv_id, path);
+            if let Some(img) = self.decoded_images.get(&key) {
+                if img.error().is_none() {
+                    att.preview_key = Some(key);
+                }
+            } else if !self.image_fetch_failed.contains(&key) {
+                to_request.push(path.to_string());
+            }
+        }
+        for path in to_request {
+            self.request_file_image(conv_id, &path);
+        }
+    }
+
+    /// Sets `preview_key` on any restored image attachment in `conv_id` whose uploaded server path
+    /// matches a `file:{conv_id}:{path}` cache entry that just loaded (X-191).
+    pub(crate) fn attach_restored_preview_for_key(&mut self, key: &str) {
+        let Some(rest) = key.strip_prefix("file:") else {
+            return;
+        };
+        let Some((cid_s, path)) = rest.split_once(':') else {
+            return;
+        };
+        let Ok(conv_id) = cid_s.parse::<ConversationId>() else {
+            return;
+        };
+        if self.pending_attachments.of(conv_id).is_empty() {
+            return;
+        }
+        if self
+            .decoded_images
+            .get(key)
+            .is_none_or(|img| img.error().is_some())
+        {
+            return;
+        }
+        for att in self.pending_attachments.of_mut(conv_id) {
+            if restored_image_upload_path(att) == Some(path) {
+                att.preview_key = Some(key.to_string());
+            }
+        }
     }
 
     /// Handles clipboard paste into the composer input: files and images become attachment
@@ -756,6 +843,9 @@ impl DesktopState {
         self.composer_edit.replace_text(&draft);
         self.app.set_active_draft(draft);
         self.pending_attachments.show(self.app.active_session);
+        if let Some(id) = self.app.active_session {
+            self.sync_restored_attachment_previews(id);
+        }
         self.autocomplete_idx = 0;
         self.autocomplete_hide_slash = false;
         self.autocomplete_hidden_mention = None;

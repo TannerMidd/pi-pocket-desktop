@@ -40,7 +40,9 @@ pub use agy::{AgyRunViewerState, merge_agy_steps_response};
 pub use composer::{ComposerInputState, ReplySelection, SendingMessage, SessionAttachments};
 #[cfg(test)]
 pub(crate) use composer::broken_pastes;
-pub(crate) use composer::mentions_files;
+pub(crate) use composer::{
+    mentions_files, restored_attachment_preview_key, restored_image_upload_path,
+};
 use agy::format_agy_diff_value;
 pub use design::{DesignBackdrop, DesignStudioState, DesignTab, DesignViewport};
 pub use sessions::FindState;
