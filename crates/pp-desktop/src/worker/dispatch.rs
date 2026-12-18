@@ -132,7 +132,8 @@ async fn handle_command(
         // ── end of composer.send lane header ──
         cmd @ (BackendCommand::ForkSession { .. }
         | BackendCommand::ResendEntry { .. }
-        | BackendCommand::SubmitWithAttachments { .. }) => {
+        | BackendCommand::SubmitWithAttachments { .. }
+        | BackendCommand::SubmitToPip { .. }) => {
             cmd_composer::handle(client, emit, emit_srv, cmd).await?;
         }
         // ── lane: composer.queue ──────────────────────────────────────────

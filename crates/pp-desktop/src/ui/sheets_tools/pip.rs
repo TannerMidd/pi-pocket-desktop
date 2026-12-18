@@ -17,6 +17,7 @@ use crate::ui::sheets_settings::widgets::{
     badge_pill, choice_pill, compact_btn, compact_icon_btn, danger_compact_icon_btn,
     format_tokens, primary_icon_btn, secondary_btn, sheet_button, sheet_toggle,
 };
+use crate::worker::BackendCommand;
 
 // ---------------------------------------------------------------------------
 // 10. Docked PiP Meta-Assistant Inspector Panel
@@ -998,6 +999,10 @@ pub fn render_pip_inspector(s: &DesktopState, k: &Kit) -> El {
         );
     }
 
+    if let Some(strip) = crate::ui::composer::render_pip_quote_strip(s, k, &t) {
+        root = root.child(strip);
+    }
+
     root.child(composer)
 }
 
@@ -1016,7 +1021,7 @@ fn parse_pip_compact(prompt: &str) -> Option<Option<&str>> {
 
 fn submit_pip_prompt(st: &mut DesktopState) {
     let prompt = st.pip_edit.text.trim().to_string();
-    if prompt.is_empty() {
+    if prompt.is_empty() && st.pip_quote.is_none() {
         return;
     }
     let pip_id = st
@@ -1048,11 +1053,22 @@ fn submit_pip_prompt(st: &mut DesktopState) {
 
     if let Some(id) = pip_id {
         st.pip_edit.clear();
-        st.dispatch(AppAction::Submit {
-            id,
-            text: prompt,
-            mode: SendMode::Steer,
-        });
+        // The quote goes first, with the session it came from (X-289, `web/pip.js` `send`).
+        match st.take_pip_quote(&prompt) {
+            Some((text, about)) if !st.app.demo_mode && st.cmd_tx.is_some() => {
+                st.send_command(BackendCommand::SubmitToPip {
+                    id,
+                    text,
+                    mode: SendMode::Steer,
+                    about,
+                });
+            }
+            quoted => st.dispatch(AppAction::Submit {
+                id,
+                text: quoted.map_or(prompt, |(text, _)| text),
+                mode: SendMode::Steer,
+            }),
+        }
     } else {
         st.dispatch(AppAction::TogglePip(true));
         st.app.push_notice(

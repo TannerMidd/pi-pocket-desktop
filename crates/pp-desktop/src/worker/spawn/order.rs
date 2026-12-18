@@ -110,6 +110,7 @@ fn conversation_of(cmd: &BackendCommand) -> Option<ConversationId> {
         B::ForkSession { id, .. }
         | B::ResendEntry { id, .. }
         | B::SubmitWithAttachments { id, .. }
+        | B::SubmitToPip { id, .. }
         | B::SetGoal { id, .. }
         | B::ClearGoal { id }
         | B::WatchPr { id, .. }
