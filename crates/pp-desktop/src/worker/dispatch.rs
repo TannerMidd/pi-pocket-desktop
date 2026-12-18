@@ -162,6 +162,9 @@ async fn handle_command(
         | BackendCommand::MarkAskSomeoneUsed { .. }) => {
             cmd_extensions::handle(client, emit, emit_srv, cmd).await?;
         }
+        cmd @ BackendCommand::DownloadArtifact { .. } => {
+            super::cmd_artifacts::handle(client, emit_srv, cmd).await?;
+        }
         // ── lane: transcript.live ─────────────────────────────────────────
         //    transcript.live: add new items at the end of this lane.
         // ── end of transcript.live lane header ──
