@@ -6,9 +6,9 @@ use pp_state::AppAction;
 use tracing::warn;
 
 use super::{
-    BackendCommand, BackendEvent, actions, cmd_agy, cmd_composer, cmd_conversation, cmd_design,
-    cmd_extensions, cmd_panels, cmd_sessions, cmd_settings, cmd_shell, cmd_tasks, cmd_tools,
-    cmd_updates, user_facing_error,
+    BackendCommand, BackendEvent, actions, cmd_agy, cmd_cleanup, cmd_composer, cmd_conversation,
+    cmd_design, cmd_extensions, cmd_panels, cmd_sessions, cmd_settings, cmd_shell, cmd_tasks,
+    cmd_tools, cmd_updates, user_facing_error,
 };
 
 /// Runs a single [`BackendCommand`], turning errors into `ServerEvent::ActionError` ONLY for
@@ -89,6 +89,15 @@ async fn handle_command(
         | BackendCommand::CleanupRemove { .. }
         | BackendCommand::CleanupJob) => {
             cmd_extensions::handle(client, emit, emit_srv, cmd).await?;
+        }
+        cmd @ (BackendCommand::CleanupWorktreeInventory
+        | BackendCommand::CleanupInventoryRemoveWorktrees { .. }
+        | BackendCommand::CleanupAutoStatus
+        | BackendCommand::CleanupAutoPreview { .. }
+        | BackendCommand::CleanupAutoConfig { .. }
+        | BackendCommand::CleanupSchedulePurge { .. }
+        | BackendCommand::CleanupCancelPurge { .. }) => {
+            cmd_cleanup::handle(client, emit, emit_srv, cmd).await?;
         }
         // ── lane: sessions.find ───────────────────────────────────────────
         //    sessions.find: add new items at the end of this lane.

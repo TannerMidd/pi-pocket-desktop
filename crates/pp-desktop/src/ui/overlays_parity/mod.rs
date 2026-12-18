@@ -32,6 +32,7 @@ pub(crate) use self::artifacts::{
     artifact_browser_url, normalize_artifact_kind, open_artifact_in_viewer,
 };
 use self::ask_someone::push_ask_someone;
+pub(crate) use self::cleanup::CleanupUiState;
 use self::cleanup::push_session_cleanup;
 use self::find::push_find;
 use self::history_search::push_history_search;

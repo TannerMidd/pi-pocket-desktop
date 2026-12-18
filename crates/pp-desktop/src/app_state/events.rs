@@ -222,10 +222,89 @@ impl DesktopState {
             // ── end of sessions.actions lane header ──
             BackendEvent::CleanupPlanLoaded(plan) => {
                 self.cleanup_job = plan.job.clone();
+                if let Some(auto_val) = plan.auto_cleanup.as_ref()
+                    && let Ok(status) =
+                        serde_json::from_value::<pp_protocol::types::AutoCleanupStatus>(
+                            auto_val.clone(),
+                        )
+                {
+                    if status.config.idle_days > 0 {
+                        self.cleanup_ui.auto_selected_days = status.config.idle_days;
+                    }
+                    self.cleanup_ui.auto_status = Some(status);
+                }
+                if plan.storage.is_object() {
+                    self.cleanup_ui.scheduled_purge = plan
+                        .storage
+                        .get("scheduledPurge")
+                        .filter(|v| !v.is_null())
+                        .and_then(|v| {
+                            serde_json::from_value::<pp_protocol::types::ScheduledPurge>(v.clone())
+                                .ok()
+                        });
+                }
                 self.cleanup_plan = Some(plan);
             }
             BackendEvent::CleanupJobLoaded(job) => {
                 self.cleanup_job = job.job;
+            }
+            BackendEvent::CleanupWorktreeInventoryLoaded(inventory) => {
+                self.cleanup_ui.inventory_scanning = false;
+                self.cleanup_ui.inventory_error = None;
+                self.cleanup_ui.inventory = Some(inventory);
+            }
+            BackendEvent::CleanupWorktreeInventoryFailed { error } => {
+                self.cleanup_ui.inventory_scanning = false;
+                self.cleanup_ui.inventory_removing_label = None;
+                self.cleanup_ui.inventory_error = Some(error);
+            }
+            BackendEvent::CleanupInventoryRemoveDone => {
+                self.cleanup_ui.inventory_removing_label = None;
+            }
+            BackendEvent::CleanupAutoStatusLoaded(status) => {
+                self.cleanup_ui.auto_loading_status = false;
+                self.cleanup_ui.auto_saving = false;
+                self.cleanup_ui.auto_confirm_enable = false;
+                self.cleanup_ui.auto_error = None;
+                if status.config.idle_days > 0 {
+                    self.cleanup_ui.auto_selected_days = status.config.idle_days;
+                }
+                self.cleanup_ui.auto_status = Some(status);
+            }
+            BackendEvent::CleanupAutoPreviewLoaded {
+                preview,
+                open_confirm,
+            } => {
+                self.cleanup_ui.auto_loading_preview = false;
+                self.cleanup_ui.auto_error = None;
+                self.cleanup_ui.auto_preview = Some(preview);
+                if open_confirm {
+                    self.cleanup_ui.auto_confirm_enable = true;
+                }
+            }
+            BackendEvent::CleanupAutoFailed { error } => {
+                self.cleanup_ui.auto_loading_status = false;
+                self.cleanup_ui.auto_loading_preview = false;
+                self.cleanup_ui.auto_saving = false;
+                self.cleanup_ui.auto_error = Some(error);
+            }
+            BackendEvent::CleanupPurgeScheduled(scheduled) => {
+                self.cleanup_ui.purge_busy = false;
+                self.cleanup_ui.purge_confirm_compact = false;
+                self.cleanup_ui.purge_error = None;
+                self.cleanup_ui.scheduled_purge = Some(scheduled);
+            }
+            BackendEvent::CleanupPurgeCancelled { cancelled } => {
+                self.cleanup_ui.purge_busy = false;
+                self.cleanup_ui.purge_confirm_compact = false;
+                self.cleanup_ui.purge_error = None;
+                if cancelled {
+                    self.cleanup_ui.scheduled_purge = None;
+                }
+            }
+            BackendEvent::CleanupPurgeFailed { error } => {
+                self.cleanup_ui.purge_busy = false;
+                self.cleanup_ui.purge_error = Some(error);
             }
             BackendEvent::WorktreeRemoved { conv_id } => {
                 let branch = self

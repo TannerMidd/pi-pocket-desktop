@@ -475,6 +475,8 @@ pub struct DesktopState {
     pub change_folder_session: Option<ConversationId>,
     /// What the Undo of the last "Dismissed …" notice of a failed run puts back (X-160).
     pub undo_dismiss_seen: Vec<sessions::DismissedSeen>,
+    /// Worktree inventory, auto clean-up settings/preview, and purge scheduling state (P-018).
+    pub(crate) cleanup_ui: Box<crate::ui::overlays_parity::CleanupUiState>,
     // ── lane: sessions.find ───────────────────────────────────────────
     //    sessions.find: add new items at the end of this lane.
     // ── end of sessions.find lane header ──
@@ -889,6 +891,7 @@ impl DesktopState {
             worktree_remove_dirty: None,
             change_folder_session: None,
             undo_dismiss_seen: Vec::new(),
+            cleanup_ui: Box::default(),
             // ── lane: sessions.find ───────────────────────────────────────────
             //    sessions.find: add new items at the end of this lane.
             // ── end of sessions.find lane header ──
@@ -1575,6 +1578,7 @@ impl DesktopState {
         self.ask_someone_requested.clear();
         self.cleanup_plan = None;
         self.cleanup_job = None;
+        *self.cleanup_ui = Default::default();
         self.invite_qr_pixels = None;
         self.tag_edit_ids.clear();
         self.undo_archive_ids.clear();

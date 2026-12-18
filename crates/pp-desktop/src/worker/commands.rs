@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use pp_protocol::types::{CustomProviderInput, ListedModel};
+use pp_protocol::types::{
+    AutoCleanupPreview, AutoCleanupStatus, CustomProviderInput, ListedModel, ScheduledPurge,
+    WorktreeInventory,
+};
 use pp_protocol::{
     AgyRunSummary, AgyStepsResponse, Attachment, CleanupJobResponse, CleanupPlanResponse,
     ClientEntry, ConversationId, DesignArtifactSummary, DesignCheckResponse, DesignDetailResponse,
@@ -60,6 +63,34 @@ pub enum BackendCommand {
         ids: Vec<ConversationId>,
     },
     CleanupJob,
+    /// Scans Pocket's managed worktree roots, stale Git records, and retained branches (P-018).
+    CleanupWorktreeInventory,
+    /// Removes eligible worktree(s) from the inventory and refreshes inventory & plan (P-018).
+    CleanupInventoryRemoveWorktrees {
+        ids: Vec<ConversationId>,
+        older_than_days: Option<u32>,
+    },
+    /// Reads automatic worktree cleanup status (P-018).
+    CleanupAutoStatus,
+    /// Previews which archived worktrees qualify for automatic cleanup (P-018).
+    CleanupAutoPreview {
+        idle_days: Option<u32>,
+        open_confirm: bool,
+    },
+    /// Updates automatic worktree cleanup config (`enabled` and/or `idle_days`, P-018).
+    CleanupAutoConfig {
+        enabled: Option<bool>,
+        idle_days: Option<u32>,
+    },
+    /// Schedules a database purge (and optional compaction) for the next server restart (P-018).
+    CleanupSchedulePurge {
+        compact: bool,
+        older_than_days: Option<u32>,
+    },
+    /// Cancels a scheduled database purge (P-018).
+    CleanupCancelPurge {
+        older_than_days: Option<u32>,
+    },
     // ── lane: sessions.find ───────────────────────────────────────────
     //    sessions.find: add new items at the end of this lane.
     // ── end of sessions.find lane header ──
@@ -818,12 +849,19 @@ impl BackendCommand {
             // ── end of sessions.actions lane header ──
             Self::LoadSessionTags
             | Self::CleanupPlan { .. }
-            | Self::CleanupJob => true,
+            | Self::CleanupJob
+            | Self::CleanupAutoStatus => true,
             Self::SetFolderFavorite { .. }
             | Self::CreateFolder { .. }
             | Self::UpdateSessionTags { .. }
             | Self::CleanupWorktrees { .. }
-            | Self::CleanupRemove { .. } => false,
+            | Self::CleanupRemove { .. }
+            | Self::CleanupWorktreeInventory
+            | Self::CleanupInventoryRemoveWorktrees { .. }
+            | Self::CleanupAutoPreview { .. }
+            | Self::CleanupAutoConfig { .. }
+            | Self::CleanupSchedulePurge { .. }
+            | Self::CleanupCancelPurge { .. } => false,
             // ── lane: sessions.find ───────────────────────────────────────────
             //    sessions.find: add new items at the end of this lane.
             // ── end of sessions.find lane header ──
@@ -1043,6 +1081,35 @@ pub enum BackendEvent {
     /// Worktree removal failed for another reason; clears busy state (P-026).
     WorktreeRemoveFailed {
         conv_id: ConversationId,
+    },
+    /// Worktree inventory scan completed (P-018).
+    CleanupWorktreeInventoryLoaded(WorktreeInventory),
+    /// Worktree inventory scan or removal failed with a user-facing message (P-018).
+    CleanupWorktreeInventoryFailed {
+        error: String,
+    },
+    /// Inventory worktree removal finished (P-018).
+    CleanupInventoryRemoveDone,
+    /// Automatic worktree cleanup status loaded or updated (P-018).
+    CleanupAutoStatusLoaded(AutoCleanupStatus),
+    /// Automatic worktree cleanup scope preview loaded (P-018).
+    CleanupAutoPreviewLoaded {
+        preview: AutoCleanupPreview,
+        open_confirm: bool,
+    },
+    /// Automatic worktree cleanup request failed with a user-facing message (P-018).
+    CleanupAutoFailed {
+        error: String,
+    },
+    /// Database purge scheduled for next server restart (P-018).
+    CleanupPurgeScheduled(ScheduledPurge),
+    /// Scheduled database purge cancelled (P-018).
+    CleanupPurgeCancelled {
+        cancelled: bool,
+    },
+    /// Scheduling or cancelling a database purge failed with a user-facing message (P-018).
+    CleanupPurgeFailed {
+        error: String,
     },
     // ── lane: sessions.find ───────────────────────────────────────────
     //    sessions.find: add new items at the end of this lane.
