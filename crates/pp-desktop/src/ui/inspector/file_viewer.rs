@@ -158,7 +158,6 @@ fn viewer_action_btn(
     key: &str,
     icon: &'static Icon,
     label_text: &str,
-    a11y_label: &str,
     tooltip: &str,
     k: &Kit,
     t: &PocketTokens,
@@ -177,7 +176,7 @@ fn viewer_action_btn(
         .help(tooltip)
         .child(icons::svg(icon, 12.5, t.muted).a11y_hidden())
         .child(text(label_text).font(k.ty.small_medium).color(t.text));
-    sheet_button(body, a11y_label, false, k, on_press)
+    sheet_button(body, label_text, false, k, on_press)
 }
 
 /// Splits `code` into `(1-based line number, byte_start, byte_end)` tuples excluding `\n` and
@@ -696,7 +695,6 @@ pub(super) fn render_file_viewer(
             "file-viewer-attach",
             &icons::CLIP,
             "Attach to composer",
-            "Attach to composer",
             "Mention this file in the composer",
             k,
             t,
@@ -709,7 +707,6 @@ pub(super) fn render_file_viewer(
             action_bar = action_bar.child(viewer_action_btn(
                 "file-viewer-reveal",
                 &icons::FOLDER,
-                "Show in file manager",
                 "Show in file manager",
                 "Show in file manager",
                 k,

@@ -656,6 +656,8 @@ pub struct DesktopState {
     /// invalidate the enclosing `inspector-window` memo immediately (B3-35a, P-201).
     pub files_tree_ui_gen: std::rc::Rc<std::cell::Cell<u64>>,
     /// Per-conversation Markdown preview toggle override `(file_path, preview_on)` (P-202).
+    /// Boxed to keep `DesktopState` stack frames compact in debug test builds.
+    #[allow(clippy::box_collection)]
     pub file_viewer_preview: Box<HashMap<ConversationId, (String, bool)>>,
     /// Monotonic counter bumped on each `open_file_in_viewer` jump so re-clicking the same
     /// `path:line` link remounts the scroll anchor (X-58).
