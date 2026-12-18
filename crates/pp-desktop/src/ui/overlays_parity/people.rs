@@ -224,26 +224,37 @@ pub(crate) fn render_access_mode_panel(
                             .min_w(0.0)
                             .child(text(cmd).font(k.ty.mono).color(t.text).truncate()),
                     )
-                    .child(
-                        row()
-                            .key(format!("{key_prefix}-copy-cmd"))
-                            .px(8.0)
-                            .py(3.5)
-                            .gap(4.0)
-                            .items_center()
-                            .radius(t.r_control)
-                            .fill(t.card)
-                            .border(1.0, t.hair_strong)
-                            .hover_fill(k.c.hover)
-                            .cursor(Cursor::Pointer)
-                            .hit()
+                    .child({
+                        let copy_cmd_body = kit_focus_ring(
+                            row()
+                                .key(format!("{key_prefix}-copy-cmd"))
+                                .min_w(24.0)
+                                .min_h(24.0)
+                                .px(8.0)
+                                .py(4.0)
+                                .gap(4.0)
+                                .items_center()
+                                .justify_center()
+                                .radius(t.r_control)
+                                .fill(t.card)
+                                .border(1.0, t.hair_strong)
+                                .hover_fill(k.c.hover)
+                                .help("Copy CLI command")
+                                .cursor(Cursor::Pointer)
+                                .hit()
+                                .child(icons::svg(&icons::COPY, 11.5, t.muted).a11y_hidden())
+                                .child(text("Copy cmd").font(k.ty.small).color(t.text)),
+                            k,
+                        );
+                        headless::Button::new(copy_cmd_body)
+                            .label("Copy cmd")
+                            .press_on_return(true)
                             .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
                                 tx.copy(cmd_copy.clone());
                                 st.app.push_notice("info", "Copied CLI command");
                             })
-                            .child(icons::svg(&icons::COPY, 11.5, t.muted))
-                            .child(text("Copy cmd").font(k.ty.small).color(t.text)),
-                    ),
+                            .build()
+                    }),
             );
         }
 
@@ -569,45 +580,65 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                     .gap(6.0)
                     .flex_wrap()
                     .items_center()
-                    .child(
-                        row()
-                            .key("invite-copy-code")
-                            .px(10.0)
-                            .py(5.5)
-                            .gap(5.0)
-                            .items_center()
-                            .radius(t.r_control)
-                            .fill(t.brand_fill)
-                            .hover_fill(t.brand_fill_hover)
-                            .cursor(Cursor::Pointer)
-                            .hit()
+                    .child({
+                        let copy_code_body = kit_focus_ring(
+                            row()
+                                .key("invite-copy-code")
+                                .min_w(24.0)
+                                .min_h(24.0)
+                                .px(10.0)
+                                .py(5.5)
+                                .gap(5.0)
+                                .items_center()
+                                .justify_center()
+                                .radius(t.r_control)
+                                .fill(t.brand_fill)
+                                .hover_fill(t.brand_fill_hover)
+                                .cursor(Cursor::Pointer)
+                                .hit()
+                                .child(icons::svg(&icons::COPY, 12.5, t.brand_fill_ink).a11y_hidden())
+                                .child(text("Copy code").font(k.ty.small_medium).color(t.brand_fill_ink)),
+                            k,
+                        );
+                        headless::Button::new(copy_code_body)
+                            .label("Copy code")
+                            .press_on_return(true)
                             .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
                                 tx.copy(code_copy.clone());
                                 st.app.push_notice("info", "Copied invite code");
                             })
-                            .child(icons::svg(&icons::COPY, 12.5, t.brand_fill_ink))
-                            .child(text("Copy code").font(k.ty.small_medium).color(t.brand_fill_ink)),
-                    )
-                    .child(
-                        row()
-                            .key("invite-copy-url")
-                            .px(10.0)
-                            .py(5.5)
-                            .gap(5.0)
-                            .items_center()
-                            .radius(t.r_control)
-                            .fill(t.well)
-                            .border(1.0, t.hair_strong)
-                            .hover_fill(k.c.hover)
-                            .cursor(Cursor::Pointer)
-                            .hit()
+                            .build()
+                    })
+                    .child({
+                        let copy_url_body = kit_focus_ring(
+                            row()
+                                .key("invite-copy-url")
+                                .min_w(24.0)
+                                .min_h(24.0)
+                                .px(10.0)
+                                .py(5.5)
+                                .gap(5.0)
+                                .items_center()
+                                .justify_center()
+                                .radius(t.r_control)
+                                .fill(t.well)
+                                .border(1.0, t.hair_strong)
+                                .hover_fill(k.c.hover)
+                                .cursor(Cursor::Pointer)
+                                .hit()
+                                .child(icons::svg(&icons::COPY, 12.5, t.muted).a11y_hidden())
+                                .child(text("Copy link").font(k.ty.small_medium).color(t.text)),
+                            k,
+                        );
+                        headless::Button::new(copy_url_body)
+                            .label("Copy link")
+                            .press_on_return(true)
                             .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
                                 tx.copy(url_copy.clone());
                                 st.app.push_notice("info", "Copied invite link");
                             })
-                            .child(icons::svg(&icons::COPY, 12.5, t.muted))
-                            .child(text("Copy link").font(k.ty.small_medium).color(t.text)),
-                    ),
+                            .build()
+                    }),
             )
             .child(
                 col()
@@ -745,26 +776,38 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                                 .min_w(0.0)
                                 .child(text(alt).font(k.ty.mono).color(t.muted).truncate()),
                         )
-                        .child(
-                            row()
-                                .key(format!("invite-alt-copy-{idx}"))
-                                .px(8.0)
-                                .py(3.5)
-                                .gap(4.0)
-                                .items_center()
-                                .radius(t.r_control)
-                                .fill(t.well)
-                                .border(1.0, t.hair)
-                                .hover_fill(k.c.hover)
-                                .cursor(Cursor::Pointer)
-                                .hit()
+                        .child({
+                            let alt_label = format!("Copy {alt}");
+                            let copy_alt_body = kit_focus_ring(
+                                row()
+                                    .key(format!("invite-alt-copy-{idx}"))
+                                    .min_w(24.0)
+                                    .min_h(24.0)
+                                    .px(8.0)
+                                    .py(4.0)
+                                    .gap(4.0)
+                                    .items_center()
+                                    .justify_center()
+                                    .radius(t.r_control)
+                                    .fill(t.well)
+                                    .border(1.0, t.hair)
+                                    .hover_fill(k.c.hover)
+                                    .help(alt_label.clone())
+                                    .cursor(Cursor::Pointer)
+                                    .hit()
+                                    .child(icons::svg(&icons::COPY, 11.5, t.muted).a11y_hidden())
+                                    .child(text("Copy").font(k.ty.small).color(t.text)),
+                                k,
+                            );
+                            headless::Button::new(copy_alt_body)
+                                .label(alt_label)
+                                .press_on_return(true)
                                 .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
                                     tx.copy(alt_copy.clone());
                                     st.app.push_notice("info", "Copied LAN invite link");
                                 })
-                                .child(icons::svg(&icons::COPY, 11.5, t.muted))
-                                .child(text("Copy").font(k.ty.small).color(t.text)),
-                        ),
+                                .build()
+                        }),
                 );
             }
             inv_card = inv_card.child(alts);
@@ -1350,6 +1393,222 @@ mod t135_tests {
     fn a11y19_x305_copy_url_is_tab_stop_24pt() {
         a11y19_check_copy_url(false, rune::Key::Enter);
         a11y19_check_copy_url(true, rune::Key::Text(" ".into()));
+    }
+}
+
+#[cfg(test)]
+mod a11y22_tests {
+    use pp_protocol::types::{InviteResponse, ServerAccessInfo};
+    use pp_state::{ActiveModal, ConnectionStatus};
+    use rune::{A11yAuditRule, Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+
+    use crate::app_state::{DesktopState, Overlay};
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::theme_kit::build_kit_cached_for_state;
+
+    const VIEW: (f32, f32) = (1280.0, 800.0);
+
+    fn settle(rt: &mut Runtime<DesktopState>, clock: &mut f64) {
+        for _ in 0..4 {
+            *clock += 0.25;
+            rt.frame(*clock);
+        }
+    }
+
+    fn press_key(rt: &mut Runtime<DesktopState>, key: Key, clock: &mut f64) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::NONE,
+        });
+        *clock += 0.25;
+        rt.frame(*clock);
+    }
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn has_kit_focus_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring_color: Color) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn tab_to(rt: &mut Runtime<DesktopState>, target: &str, clock: &mut f64, ring_color: Color) {
+        let mut reached = false;
+        for _ in 0..96 {
+            press_key(rt, Key::Tab, clock);
+            if rt.presented_focus_key() == Some(target) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(
+            reached,
+            "X-318: Tab must reach `{target}`; last focused = {:?}",
+            rt.presented_focus_key()
+        );
+        *clock += 0.25;
+        assert!(
+            has_kit_focus_ring(rt, *clock, ring_color),
+            "X-318: focused `{target}` must paint the kit focus ring"
+        );
+    }
+
+    fn assert_copy_button(rt: &Runtime<DesktopState>, key: &str, expected_prefix: &str) {
+        let el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("X-318: missing live element `{key}`"));
+        assert_eq!(el.role, "button", "X-318: `{key}` must expose role button");
+        assert!(el.focusable, "X-318: `{key}` must be a Tab stop");
+        assert!(
+            el.target[2] >= 24.0 && el.target[3] >= 24.0,
+            "X-318: `{key}` hit target must be >= 24x24 pt, got {}x{}",
+            el.target[2],
+            el.target[3]
+        );
+        let name = el.accessible_name.or(el.label).unwrap_or_default();
+        assert!(
+            name.starts_with(expected_prefix),
+            "X-318: `{key}` name {name:?} must start with {expected_prefix:?}"
+        );
+        let bad: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key.as_deref() == Some(key)
+                    && matches!(
+                        i.rule,
+                        A11yAuditRule::UnnamedControl
+                            | A11yAuditRule::LabelInNameMismatch
+                            | A11yAuditRule::SmallTarget
+                            | A11yAuditRule::FocusRoleMismatch
+                    )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "X-318: `{key}` must have zero a11y audit issues, got {bad:#?}"
+        );
+    }
+
+    #[inline(never)]
+    fn check_invite_copy_buttons() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.user.id = "u-me".into();
+        st.app.user.role = "owner".into();
+        st.app.server_meta.access = Some(ServerAccessInfo {
+            mode: "cloudflare".into(),
+            url: Some("https://pocket-access.example.test".into()),
+        });
+        st.access_switch_error = Some((
+            "Run manually in terminal".into(),
+            Some("pi-pocket --access lan".into()),
+        ));
+        st.app.active_invite = Some(InviteResponse {
+            code: "1234567890".into(),
+            minutes: 60,
+            url: "https://pocket-access.example.test/join/1234567890".into(),
+            local: false,
+            svg: None,
+            alternatives: vec!["http://192.168.1.50:8787/join/1234567890".into()],
+            ..InviteResponse::default()
+        });
+        st.overlay = Some(Overlay::Invite);
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, VIEW, Env::new(true, 1.0));
+        let mut clock = 0.0;
+        settle(&mut rt, &mut clock);
+
+        assert_copy_button(&rt, "invite-access-copy-url", "Copy");
+        assert_copy_button(&rt, "invite-access-copy-cmd", "Copy cmd");
+        assert_copy_button(&rt, "invite-copy-code", "Copy code");
+        assert_copy_button(&rt, "invite-copy-url", "Copy link");
+        assert_copy_button(&rt, "invite-alt-copy-0", "Copy");
+        assert_no_horizontal_overflow(&rt, "invite-", "A11Y-22 invite modal");
+
+        for (key, activate, notice) in [
+            ("invite-access-copy-cmd", Key::Enter, "Copied CLI command"),
+            ("invite-copy-code", Key::Enter, "Copied invite code"),
+            ("invite-copy-url", Key::Text(" ".into()), "Copied invite link"),
+            ("invite-alt-copy-0", Key::Enter, "Copied LAN invite link"),
+        ] {
+            tab_to(&mut rt, key, &mut clock, ring_color);
+            rt.state.app.notices.clear();
+            press_key(&mut rt, activate.clone(), &mut clock);
+            assert!(
+                rt.state.app.notices.iter().any(|n| n.message.contains(notice)),
+                "X-318: {activate:?} on `{key}` must push notice {notice:?}, got {:?}",
+                rt.state.app.notices
+            );
+        }
+    }
+
+    #[inline(never)]
+    fn check_connect_copy_cmd_button() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.user.id = "u-me".into();
+        st.app.user.role = "owner".into();
+        st.access_switch_error = Some((
+            "Run manually in terminal".into(),
+            Some("pi-pocket --access cloudflare".into()),
+        ));
+        st.app.active_modal = Some(ActiveModal::Connect);
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, VIEW, Env::new(true, 1.0));
+        let mut clock = 0.0;
+        settle(&mut rt, &mut clock);
+
+        assert_copy_button(&rt, "connect-access-copy-cmd", "Copy cmd");
+        tab_to(&mut rt, "connect-access-copy-cmd", &mut clock, ring_color);
+        rt.state.app.notices.clear();
+        press_key(&mut rt, Key::Text(" ".into()), &mut clock);
+        assert!(
+            rt.state
+                .app
+                .notices
+                .iter()
+                .any(|n| n.message.contains("Copied CLI command")),
+            "X-318: Space on `connect-access-copy-cmd` must copy CLI command, got {:?}",
+            rt.state.app.notices
+        );
+    }
+
+    #[test]
+    fn a11y22_x318_invite_copy_buttons_are_tab_stops_24pt() {
+        check_invite_copy_buttons();
+        check_connect_copy_cmd_button();
     }
 }
 
