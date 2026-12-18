@@ -777,6 +777,10 @@ mod tests {
         st.app.user.id = "u-me".into();
         st.app.user.name = "Tester".into();
         st.app.user.role = "owner".into();
+        st.app
+            .server_meta
+            .extra
+            .insert("collab".into(), serde_json::json!(2));
         st.app.sessions.push(SessionListItem {
             id: 101,
             title: Some("Discuss test".into()),

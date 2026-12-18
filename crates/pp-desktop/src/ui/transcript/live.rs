@@ -173,8 +173,8 @@ fn is_shell_task_slot(slot: &ClientToolSlot) -> bool {
             || slot.name.eq_ignore_ascii_case("shell"))
 }
 
-/// The live line, while the room works, compacts, or waits for a limit; it draws last, under
-/// the approvals, the run failure, and the post-turn footer (web `transcript.js`, X-120).
+/// The live line, while the room is busy or compacting; it draws last, under the approvals,
+/// the run failure, and the post-turn footer (web `transcript.js:1967-1975`, X-120, X-153).
 pub(super) fn render_live_tail(
     s: &DesktopState,
     room: &RoomState,
@@ -182,11 +182,7 @@ pub(super) fn render_live_tail(
     k: &Kit,
     t: &PocketTokens,
 ) -> Option<El> {
-    let has_active_live_line = room.live.busy
-        || !room.live.compactions.is_empty()
-        || room.live.limit.is_some()
-        || !room.live_blocks.is_empty()
-        || !room.live.tools.is_empty();
+    let has_active_live_line = room.live.busy || !room.live.compactions.is_empty();
     if !has_active_live_line {
         return None;
     }
@@ -2781,6 +2777,107 @@ mod tests {
         a11y4_check_stop_return_and_rate_limit_buttons();
         a11y4_check_stopped_early_continue_is_tab_stop();
         a11y4_check_budget_prefixes_zero();
+    }
+
+    #[inline(never)]
+    fn t64_x153_check_idle_pending_shell_and_active_cases() {
+        use pp_state::InspectorTab;
+        use rune::{Env, Runtime};
+
+        let has_key = |rt: &Runtime<DesktopState>, key: &str| -> bool {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+        };
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.inspector = InspectorTab::None;
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.approvals.clear();
+        room.surfaces.clear();
+        room.live.busy = false;
+        room.live.compactions.clear();
+        room.live.limit = None;
+        room.live.generation = None;
+        room.live_blocks.clear();
+        room.live.tools = vec![ClientToolSlot {
+            call_id: "sh-slot-64".into(),
+            task_id: Some(64),
+            name: "pocket.shell".into(),
+            status: "running".into(),
+            output: Some("running...".into()),
+            details: Some(serde_json::json!({ "command": "cargo check" })),
+        }];
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 900.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..3 {
+            rt.frame(step as f64 * 0.25);
+        }
+
+        assert!(
+            has_key(&rt, "primary-sh-pending"),
+            "setup: pending `!` shell row must show in the idle room"
+        );
+        assert!(
+            !has_key(&rt, "primary-liveline"),
+            "X-153: an idle room with only a pending `!` shell slot must not draw the live line"
+        );
+
+        // When the room becomes busy, the live line draws.
+        rt.update(|s, _| {
+            let room = s.app.rooms.get_mut(&101).expect("room 101");
+            room.live.busy = true;
+            room.entries_rev = room.entries_rev.wrapping_add(1);
+        });
+        rt.frame(1.0);
+        rt.frame(1.25);
+        assert!(
+            has_key(&rt, "primary-liveline"),
+            "X-153: a busy room must draw the live line"
+        );
+
+        // When idle again but compacting, the live line still draws.
+        rt.update(|s, _| {
+            let room = s.app.rooms.get_mut(&101).expect("room 101");
+            room.live.busy = false;
+            room.live.compactions = vec![serde_json::from_value(serde_json::json!({
+                "reason": "manual"
+            }))
+            .expect("compaction")];
+            room.entries_rev = room.entries_rev.wrapping_add(1);
+        });
+        rt.frame(1.5);
+        rt.frame(1.75);
+        assert!(
+            has_key(&rt, "primary-liveline"),
+            "X-153: a compacting room must draw the live line"
+        );
+
+        // When compaction finishes and room is idle (still with pending shell slot), live line hides.
+        rt.update(|s, _| {
+            let room = s.app.rooms.get_mut(&101).expect("room 101");
+            room.live.compactions.clear();
+            room.entries_rev = room.entries_rev.wrapping_add(1);
+        });
+        rt.frame(2.0);
+        rt.frame(2.25);
+        assert!(
+            !has_key(&rt, "primary-liveline"),
+            "X-153: after compaction ends in an idle room, live line must hide"
+        );
+    }
+
+    #[test]
+    fn t64_x153_idle_pending_shell_draws_no_live_line() {
+        t64_x153_check_idle_pending_shell_and_active_cases();
     }
 }
 

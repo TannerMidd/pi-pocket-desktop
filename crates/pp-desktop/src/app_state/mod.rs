@@ -565,6 +565,8 @@ pub struct DesktopState {
     /// notes new rows while it draws.
     pub(crate) pane_scroll:
         std::cell::RefCell<HashMap<String, crate::ui::transcript::PaneScrollState>>,
+    /// Saved reading place per session for `primary-scroll` (X-145).
+    pub(crate) transcript_places: Box<crate::ui::transcript::TranscriptScrollPlaces>,
     // ── lane: transcript.tools ────────────────────────────────────────
     //    transcript.tools: add new items at the end of this lane.
     // ── end of transcript.tools lane header ──
@@ -977,6 +979,7 @@ impl DesktopState {
             reply_selection: None,
             pip_quote: None,
             pane_scroll: std::cell::RefCell::new(HashMap::new()),
+            transcript_places: Box::default(),
             // ── lane: transcript.tools ────────────────────────────────────────
             //    transcript.tools: add new items at the end of this lane.
             // ── end of transcript.tools lane header ──
@@ -1688,6 +1691,7 @@ impl DesktopState {
         self.highlighted_entry_id = None;
         self.scroll_to_entry_id = None;
         self.pending_scroll_to_entry = None;
+        self.transcript_places.clear();
         self.lightbox_image_key = None;
         self.artifact_viewer = None;
         self.artifact_contents.clear();

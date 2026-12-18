@@ -222,20 +222,19 @@ fn t51_x120_live_line_is_last_below_pending_shells_and_approvals() {
 
 #[test]
 fn t51_x120_run_failure_and_stopped_line_sit_above_the_live_line() {
-    // A rate limit keeps the live line up while the room is idle: the failure box shows too.
+    // Compaction keeps the live line up while the room is idle: the failure box shows too.
     let mut st = room_state(vec![user(1, "Compact please.")]);
     if let Some(sess) = st.app.sessions.iter_mut().find(|s| s.id == 101) {
         sess.failed = Some(true);
         sess.failure = Some("RUN_FAILURE_TEXT from the gateway".into());
     }
     let room = st.app.rooms.get_mut(&101).expect("room 101");
-    room.live.limit = Some(
+    room.live.compactions = vec![
         serde_json::from_value(json!({
-            "until": START_MS + 3_600_000,
-            "reason": "Rate limited",
+            "reason": "manual",
         }))
-        .expect("limit"),
-    );
+        .expect("compaction"),
+    ];
     room.entries_rev = room.entries_rev.wrapping_add(1);
 
     let rt = run(st, (1280.0, 1400.0));

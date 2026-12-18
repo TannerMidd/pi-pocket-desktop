@@ -15,8 +15,10 @@ mod user;
 mod util;
 mod wells;
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use pp_protocol::types::{ApprovalRequest, ClientEntry, ConversationId};
 use pp_state::{
@@ -81,20 +83,166 @@ pub(crate) fn live_memo_second(s: &DesktopState, room: &RoomState) -> Option<i64
     (room.is_busy() && s.now_secs.is_finite()).then(|| s.now_secs.floor() as i64)
 }
 
-thread_local! {
-    /// The session the `primary-scroll` stick was last armed for (T-53).
-    static PRIMARY_STICK_SESSION: std::cell::Cell<Option<ConversationId>> =
-        const { std::cell::Cell::new(None) };
+/// A session's saved reading place in `primary-scroll` when the reader left it above its bottom
+/// (X-145, web `transcriptPlace`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct SavedScrollPlace {
+    pub(crate) offset_y: f64,
+    pub(crate) far_from_bottom: bool,
+    pub(crate) transcript_limit: usize,
 }
 
-/// True once each time the session on screen changes (T-53, SE-01). Every session shares the
-/// one `primary-scroll` viewport, so a stick that the person released by reading higher up in
-/// the session before would carry over: a session whose rows fit the window could then never
-/// follow its new rows. As on the web, `poll` opens each session at its bottom, following it.
-pub(crate) fn primary_session_switched(s: &DesktopState) -> bool {
+#[derive(Debug, Clone, Copy, Default)]
+struct PrimaryScrollSample {
+    conv_id: Option<ConversationId>,
+    offset_y: f32,
+    max_y: f32,
+    viewport_h: f32,
+    valid: bool,
+}
+
+/// Per-window scroll-place memory for `primary-scroll` (X-145, T-53).
+///
+/// Tracks which session `primary-scroll` last showed, remembers the reading offset when the person
+/// leaves a session scrolled above its bottom, and restores that place (or opens at the bottom for
+/// an unseen / at-bottom session) on return.
+#[derive(Debug, Default)]
+pub(crate) struct TranscriptScrollPlaces {
+    active_session: Option<ConversationId>,
+    pending_restore: Option<ConversationId>,
+    saved: HashMap<ConversationId, SavedScrollPlace>,
+    live_sample: Rc<Cell<PrimaryScrollSample>>,
+    drawn_conv: Rc<Cell<Option<ConversationId>>>,
+    drawn_limit: Cell<usize>,
+}
+
+impl TranscriptScrollPlaces {
+    pub(crate) fn clear(&mut self) {
+        self.active_session = None;
+        self.pending_restore = None;
+        self.saved.clear();
+        self.live_sample.set(PrimaryScrollSample::default());
+        self.drawn_conv.set(None);
+        self.drawn_limit.set(0);
+    }
+
+    pub(crate) fn note_drawn(&self, conv_id: ConversationId, transcript_limit: usize) {
+        self.drawn_conv.set(Some(conv_id));
+        self.drawn_limit.set(transcript_limit);
+    }
+
+    pub(crate) fn saved_far_from_bottom(&self, conv_id: ConversationId) -> bool {
+        self.saved
+            .get(&conv_id)
+            .is_some_and(|place| place.far_from_bottom)
+    }
+
+    pub(crate) fn clear_saved_for(&mut self, conv_id: Option<ConversationId>) {
+        if let Some(cid) = conv_id {
+            self.saved.remove(&cid);
+        }
+        self.live_sample.set(PrimaryScrollSample::default());
+    }
+
+    fn save_current_if_for(
+        &mut self,
+        prev_id: ConversationId,
+        primary_pane: Option<&PaneScrollState>,
+    ) {
+        let sample = self.live_sample.get();
+        if !sample.valid || sample.conv_id != Some(prev_id) {
+            return;
+        }
+        let max_y = sample.max_y.max(0.0);
+        let offset_y = sample.offset_y.clamp(0.0, max_y);
+        let dist_from_bottom = (max_y - offset_y).max(0.0);
+        // Content fits in the viewport, or the reader was at the bottom -> open at bottom next time.
+        if max_y <= 1.0 || dist_from_bottom <= 2.0 {
+            self.saved.remove(&prev_id);
+        } else {
+            let far_from_bottom = primary_pane
+                .filter(|pane| pane.conv_id == prev_id)
+                .map(|pane| pane.far_from_bottom)
+                .unwrap_or_else(|| dist_from_bottom > sample.viewport_h.max(0.0));
+            self.saved.insert(
+                prev_id,
+                SavedScrollPlace {
+                    offset_y: f64::from(offset_y),
+                    far_from_bottom,
+                    transcript_limit: self.drawn_limit.get(),
+                },
+            );
+        }
+    }
+
+    fn on_primary_unmount(
+        &mut self,
+        active_session: Option<ConversationId>,
+        primary_pane: Option<&PaneScrollState>,
+    ) {
+        if let Some(cid) = active_session {
+            self.save_current_if_for(cid, primary_pane);
+            self.live_sample.set(PrimaryScrollSample::default());
+            self.drawn_conv.set(None);
+            self.pending_restore = Some(cid);
+        } else {
+            self.live_sample.set(PrimaryScrollSample::default());
+            self.drawn_conv.set(None);
+        }
+    }
+}
+
+/// Saves the outgoing session's reading place and restores the incoming session's place (or opens
+/// at its bottom when unseen or left at the bottom, X-145, T-53). Never takes keyboard focus.
+pub(crate) fn primary_session_switched(s: &mut DesktopState, tx: &mut Tx) -> bool {
     let now = s.app.active_session;
-    let before = PRIMARY_STICK_SESSION.with(|cell| cell.replace(now));
-    now.is_some() && before != now
+    let prev = s.transcript_places.active_session;
+    if prev != now {
+        if let Some(prev_id) = prev {
+            let primary_pane = s.pane_scroll.get_mut().get("primary").cloned();
+            s.transcript_places
+                .save_current_if_for(prev_id, primary_pane.as_ref());
+        }
+        s.transcript_places.active_session = now;
+        s.transcript_places
+            .live_sample
+            .set(PrimaryScrollSample::default());
+        s.transcript_places.drawn_conv.set(None);
+        s.transcript_places.pending_restore = now;
+    }
+
+    let Some(target) = s.transcript_places.pending_restore else {
+        return false;
+    };
+    if s.app.active_session != Some(target) {
+        s.transcript_places.pending_restore = None;
+        return false;
+    }
+    let room_ready = s.workspace_board.is_none()
+        && s.app
+            .rooms
+            .get(&target)
+            .is_some_and(|room| room.missing.is_none());
+    if !room_ready {
+        return false;
+    }
+
+    s.transcript_places.pending_restore = None;
+
+    if s.scroll_to_entry_id.is_some() {
+        return false;
+    }
+
+    if let Some(place) = s.transcript_places.saved.get(&target).copied() {
+        if place.transcript_limit > s.transcript_limit {
+            s.transcript_limit = place.transcript_limit;
+        }
+        tx.release_stick_bottom("primary-scroll");
+        tx.scroll_to_instant_f64("primary-scroll", 0.0, place.offset_y);
+    } else {
+        tx.scroll_to_bottom_instant("primary-scroll");
+    }
+    true
 }
 
 #[derive(Clone, Copy)]
@@ -149,6 +297,10 @@ pub fn render_transcript_pane(
 
     if let Some(missing) = room.missing.as_deref() {
         return render_missing_state(missing, conv_id, pane_key, k, &t);
+    }
+
+    if pane_key == "primary" {
+        s.transcript_places.note_drawn(conv_id, s.transcript_limit);
     }
 
     let mut content = col()
@@ -233,6 +385,7 @@ pub fn render_transcript_pane(
                 live_memo_second(s, room),
                 extras_sig,
             );
+            let is_collab = s.is_collab_mode();
             let segments_ver = (
                 (
                     conv_id,
@@ -259,6 +412,7 @@ pub fn render_transcript_pane(
                     s.decoded_images.len(),
                     s.image_requests_inflight.len(),
                     has_ask_someone,
+                    is_collab,
                     s.app.user.id.as_str(),
                     s.app.user.name.as_str(),
                     s.app.server_meta.reactions.len(),
@@ -329,11 +483,12 @@ pub fn render_transcript_pane(
     let order_len = room.order.len();
     let (far_from_bottom, approvals_in_view, new_while_away) = {
         let mut map = s.pane_scroll.borrow_mut();
+        let saved_far = pane_key == "primary" && s.transcript_places.saved_far_from_bottom(conv_id);
         let slot = map
             .entry(pane_key.to_string())
             .or_insert_with(|| PaneScrollState {
                 conv_id,
-                far_from_bottom: false,
+                far_from_bottom: saved_far,
                 approvals_in_view: None,
                 seen_last_entry_id: last_entry_id,
                 seen_order_len: order_len,
@@ -341,7 +496,7 @@ pub fn render_transcript_pane(
             });
         if slot.conv_id != conv_id {
             slot.conv_id = conv_id;
-            slot.far_from_bottom = false;
+            slot.far_from_bottom = saved_far;
             slot.approvals_in_view = None;
             slot.seen_last_entry_id = last_entry_id;
             slot.seen_order_len = order_len;
@@ -432,38 +587,53 @@ pub fn render_transcript_pane(
         .metrics
         .focus_ring
         .unwrap_or_else(|| rune_kit::FocusRingMetrics::kit(k));
+    let mut scroll_col = col()
+        .key(format!("{pane_key}-scroll"))
+        .label("Transcript")
+        .focusable(true)
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .items_center()
+        .scroll(ScrollSpec { stick_bottom: true })
+        .on_far_from_bottom_if(0.0, None, move |st: &mut DesktopState, far| {
+            let slot = st
+                .pane_scroll
+                .get_mut()
+                .entry(pane_for_far.clone())
+                .or_default();
+            let changed = slot.far_from_bottom != far || (!far && slot.new_while_away);
+            slot.far_from_bottom = far;
+            if !far {
+                slot.new_while_away = false;
+            }
+            changed
+        })
+        .on_unmount(move |st: &mut DesktopState, tx: &mut Tx| {
+            let removed = st.pane_scroll.get_mut().remove(&pane_for_unmount);
+            if pane_for_unmount == "primary" {
+                st.transcript_places
+                    .on_primary_unmount(st.app.active_session, removed.as_ref());
+            }
+            tx.live_only();
+        })
+        .child(content);
+    if pane_key == "primary" {
+        let sample = Rc::clone(&s.transcript_places.live_sample);
+        let drawn = Rc::clone(&s.transcript_places.drawn_conv);
+        scroll_col = scroll_col.chain_scroll_offset(move |pos: rune::ScrollPos| {
+            let cid = drawn.get();
+            sample.set(PrimaryScrollSample {
+                conv_id: cid,
+                offset_y: pos.offset[1],
+                max_y: pos.max[1],
+                viewport_h: pos.viewport[1],
+                valid: cid.is_some(),
+            });
+        });
+    }
     let viewport = k
-        .focus_ring(
-            col()
-                .key(format!("{pane_key}-scroll"))
-                .label("Transcript")
-                .focusable(true)
-                .grow(1.0)
-                .min_h(0.0)
-                .w_full()
-                .items_center()
-                .scroll(ScrollSpec { stick_bottom: true })
-                .on_far_from_bottom_if(0.0, None, move |st: &mut DesktopState, far| {
-                    let slot = st
-                        .pane_scroll
-                        .get_mut()
-                        .entry(pane_for_far.clone())
-                        .or_default();
-                    let changed = slot.far_from_bottom != far || (!far && slot.new_while_away);
-                    slot.far_from_bottom = far;
-                    if !far {
-                        slot.new_while_away = false;
-                    }
-                    changed
-                })
-                .on_unmount(move |st: &mut DesktopState, tx: &mut Tx| {
-                    st.pane_scroll.get_mut().remove(&pane_for_unmount);
-                    tx.live_only();
-                })
-                .child(content),
-            fr.width,
-            -fr.width,
-        )
+        .focus_ring(scroll_col, fr.width, -fr.width)
         .pocket_scroll_bar(k);
 
     let mut root = col()
@@ -609,6 +779,7 @@ fn render_transcript_segments_col(
 
     let linked_sig = linked_sessions_sig(s, room);
     let pres_sig = presentation_mode_sig(s);
+    let is_collab = s.is_collab_mode();
 
     // Render pre-compaction history entries above a clear divider when loaded
     if !history_rows.is_empty() {
@@ -630,6 +801,7 @@ fn render_transcript_segments_col(
                 img_sig,
                 user_sig,
                 pres_sig,
+                is_collab,
                 theme_key,
             );
             seg_col = push_seg(
@@ -743,6 +915,7 @@ fn render_transcript_segments_col(
                         latest_busy,
                         img_sig,
                         has_ask_someone,
+                        is_collab,
                         subagents_len,
                         user_sig,
                         theme_key,
@@ -846,6 +1019,7 @@ fn render_transcript_segments_col(
                         is_latest,
                         latest_busy,
                         has_ask_someone,
+                        is_collab,
                         subagents_len,
                         theme_key,
                     ),
@@ -1308,6 +1482,9 @@ fn render_jump_pill(
                 slot.far_from_bottom = false;
                 slot.new_while_away = false;
                 slot.approvals_in_view = Some(true);
+            }
+            if pane_for_press == "primary" {
+                st.transcript_places.clear_saved_for(st.app.active_session);
             }
             tx.scroll_to_bottom(scroll_key.clone());
         });
@@ -3109,5 +3286,150 @@ mod tests {
     fn t77_st23_missing_keeps_route_and_shows_message() {
         t77_missing_active_with_server_message();
         t77_missing_empty_fallback_and_other_id_silent();
+    }
+
+    #[inline(never)]
+    fn t64_x145_run_session_place_scenario() {
+        let mut rt = t53_app();
+        // Add a second long session 202 so we can switch between two long sessions.
+        rt.update(|st, _| {
+            let mut room_b = st.app.rooms[&101].clone();
+            room_b.header.id = 202;
+            room_b.header.title = "Second long session".into();
+            st.app.rooms.insert(202, room_b);
+            st.app.sessions.push(pp_protocol::types::SessionListItem {
+                id: 202,
+                title: Some("Second long session".into()),
+                ..Default::default()
+            });
+        });
+        advance(&mut rt, 1.5, 6);
+
+        assert_eq!(rt.state.app.active_session, Some(101));
+        let (_, max_a) = rt.scroll_max_f64("primary-scroll").unwrap_or((0.0, 0.0));
+        assert!(
+            max_a > 1200.0,
+            "setup: session 101 must be more than 1 screen tall (max_a={max_a})"
+        );
+
+        // Scroll session A (101) up to a mid-transcript offset far from the bottom.
+        let place_a = 220.0_f64;
+        rt.update(|_, tx| {
+            tx.release_stick_bottom("primary-scroll");
+            tx.scroll_to_instant_f64("primary-scroll", 0.0, place_a);
+        });
+        advance(&mut rt, 3.0, 6);
+        let (_, off_a_before) = rt.scroll_offset_f64("primary-scroll").unwrap_or((0.0, 0.0));
+        assert!(
+            (off_a_before - place_a).abs() < 2.0,
+            "setup: session 101 must be at {place_a}, got {off_a_before}"
+        );
+        assert!(
+            has_key(&rt, "primary-jump-pill"),
+            "setup: Jump to bottom must show while reading higher up in session 101"
+        );
+
+        // Switch to unseen session B (202): must open at its bottom with stick_bottom armed.
+        rt.update(|st, _| st.select_session(202));
+        advance(&mut rt, 5.0, 6);
+        assert_eq!(rt.state.app.active_session, Some(202));
+        let (_, off_b) = rt.scroll_offset_f64("primary-scroll").unwrap_or((0.0, 0.0));
+        let (_, max_b) = rt.scroll_max_f64("primary-scroll").unwrap_or((0.0, 0.0));
+        assert!(
+            (max_b - off_b).abs() < 4.0,
+            "X-145: unseen session B must open at its bottom (off={off_b}, max={max_b})"
+        );
+        assert!(
+            !has_key(&rt, "primary-jump-pill"),
+            "X-145: Jump to bottom must be hidden at the bottom of session B"
+        );
+
+        // Switch back to session A (101): must restore place_a, keep Jump to bottom, and not take focus.
+        rt.update(|st, _| st.select_session(101));
+        advance(&mut rt, 7.0, 6);
+        assert_eq!(rt.state.app.active_session, Some(101));
+        let (_, off_a_after) = rt.scroll_offset_f64("primary-scroll").unwrap_or((0.0, 0.0));
+        assert!(
+            (off_a_after - place_a).abs() < 2.0,
+            "X-145: returning to session A must restore its saved place {place_a}, got {off_a_after}"
+        );
+        assert_eq!(
+            rt.scroll_pinned("primary-scroll"),
+            Some(false),
+            "X-145: restored session A must stay unpinned"
+        );
+        assert!(
+            has_key(&rt, "primary-jump-pill"),
+            "X-145: Jump to bottom must show on return to a scrolled-up session"
+        );
+        assert_ne!(
+            rt.presented_focus_key(),
+            Some("primary-scroll"),
+            "X-145: restoring a reading place must not take keyboard focus"
+        );
+
+        // Scroll B up too, then bounce between scrolled-up B and scrolled-up A: both keep their
+        // own places and Jump to bottom stays visible.
+        let place_b = 80.0_f64;
+        rt.update(|st, _| st.select_session(202));
+        advance(&mut rt, 9.0, 6);
+        rt.update(|_, tx| {
+            tx.release_stick_bottom("primary-scroll");
+            tx.scroll_to_instant_f64("primary-scroll", 0.0, place_b);
+        });
+        advance(&mut rt, 11.0, 6);
+
+        rt.update(|st, _| st.select_session(101));
+        advance(&mut rt, 13.0, 6);
+        let (_, off_a_again) = rt.scroll_offset_f64("primary-scroll").unwrap_or((0.0, 0.0));
+        assert!(
+            (off_a_again - place_a).abs() < 2.0,
+            "X-145: session A must still restore {place_a} when coming from scrolled-up B, got {off_a_again}"
+        );
+        assert!(
+            has_key(&rt, "primary-jump-pill"),
+            "X-145: Jump to bottom must show when switching from scrolled-up B to scrolled-up A"
+        );
+
+        rt.update(|st, _| st.select_session(202));
+        advance(&mut rt, 15.0, 6);
+        let (_, off_b_again) = rt.scroll_offset_f64("primary-scroll").unwrap_or((0.0, 0.0));
+        assert!(
+            (off_b_again - place_b).abs() < 2.0,
+            "X-145: session B must restore its own saved place {place_b}, got {off_b_again}"
+        );
+        assert!(
+            has_key(&rt, "primary-jump-pill"),
+            "X-145: Jump to bottom must show on return to scrolled-up B"
+        );
+
+        // Return to A, jump to bottom via the pill, switch away and back -> A opens at bottom now.
+        rt.update(|st, _| st.select_session(101));
+        advance(&mut rt, 17.0, 6);
+        click_key(&mut rt, "primary-jump-pill", 19.0);
+        advance(&mut rt, 21.0, 8);
+        assert!(
+            !has_key(&rt, "primary-jump-pill"),
+            "X-145: Jump to bottom must hide after jumping to bottom in A"
+        );
+        rt.update(|st, _| st.select_session(777));
+        advance(&mut rt, 23.0, 6);
+        rt.update(|st, _| st.select_session(101));
+        advance(&mut rt, 25.0, 6);
+        let (_, off_a_bottom) = rt.scroll_offset_f64("primary-scroll").unwrap_or((0.0, 0.0));
+        let (_, max_a_bottom) = rt.scroll_max_f64("primary-scroll").unwrap_or((0.0, 0.0));
+        assert!(
+            (max_a_bottom - off_a_bottom).abs() < 4.0,
+            "X-145: session A left at its bottom must reopen at its bottom (off={off_a_bottom}, max={max_a_bottom})"
+        );
+        assert!(
+            !has_key(&rt, "primary-jump-pill"),
+            "X-145: Jump to bottom must stay hidden when reopening a session left at its bottom"
+        );
+    }
+
+    #[test]
+    fn t64_x145_place_kept_per_session() {
+        t64_x145_run_session_place_scenario();
     }
 }
