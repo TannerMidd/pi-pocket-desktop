@@ -789,7 +789,8 @@ pub(super) fn render_family_more_row(
     k: &Kit,
 ) -> El {
     let lead_id = lead.id;
-    let label = format!("{count} more linked sessions of {}", lead.display_title());
+    // The name starts with the text the button shows (label-in-name, CO-01).
+    let label = format!("+{count} more linked sessions of {}", lead.display_title());
     let visual = row()
         .key(format!("sess-fam-more-{section_tag}-{lead_id}"))
         .w_full()
@@ -809,7 +810,11 @@ pub(super) fn render_family_more_row(
     let more = row_action_button(visual, label.clone(), &label, k, move |st: &mut DesktopState| {
         open_family(st, lead_id, filter.as_str());
     });
-    row().w_full().pl(14.0).child(more)
+    row()
+        .key(format!("sess-fam-more-wrap-{section_tag}-{lead_id}"))
+        .w_full()
+        .pl(14.0)
+        .child(more)
 }
 
 #[allow(clippy::too_many_arguments)]

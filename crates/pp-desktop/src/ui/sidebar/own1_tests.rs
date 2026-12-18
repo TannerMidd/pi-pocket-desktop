@@ -191,9 +191,10 @@ fn own1a_more_than_five_linked_sessions_fold_into_more() {
         })
         .count();
     assert_eq!(kids, 5, "at most 5 sessions of a family show in a group");
+    // OWN-1d (CO-01): the name starts with the visible "+3 more" (label-in-name).
     assert_eq!(
         name_of(&rt, "sess-fam-more-working-900"),
-        "3 more linked sessions of Pi Pocket (Bot Boogaloo)"
+        "+3 more linked sessions of Pi Pocket (Bot Boogaloo)"
     );
 
     rt.click("sess-fam-more-working-900");
@@ -395,4 +396,89 @@ fn own1c_working_rows_and_the_working_head_draw_the_stepping_square() {
     let rt = run(st);
     assert!(has_key(&rt, "lead-working-working-900"), "the lead row draws the square");
     assert!(has_key(&rt, "row-working-ready-900"), "the lead's own row draws the square");
+}
+
+/// The direct children of `sidebar-grouped-list` that have no key (their path ends in `#n`).
+fn unkeyed_list_children(rt: &Runtime<DesktopState>) -> Vec<String> {
+    let els = rt.elements();
+    let list = els
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("sidebar-grouped-list"))
+        .expect("sidebar-grouped-list")
+        .path
+        .clone();
+    let inside = format!("{list}/");
+    els.iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.path.strip_prefix(&inside))
+        .filter(|rest| !rest.contains('/') && rest.starts_with('#'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// OWN-1d, CO-03: every dynamic child of the Priority list has a key, so a linked session that
+/// moves to another group (Mark all read) shifts no unkeyed sibling (Rune's key warning).
+#[test]
+fn own1d_co03_priority_list_children_are_keyed_when_a_child_moves() {
+    let mut rt = run(state_with(payload(), &[900, 904]));
+    rt.enable_key_warnings();
+    rt.invalidate();
+    rt.frame(2.0);
+    let _ = rect_of(&rt, "sess-row-ready-kid-900-904");
+    let _ = rect_of(&rt, "sess-lead-working-900");
+    assert_eq!(unkeyed_list_children(&rt), Vec::<String>::new(), "before: no unkeyed child");
+
+    rt.click("sec-ready-mark-all-read");
+    let mut warnings = Vec::new();
+    for step in 0..4 {
+        rt.frame(2.5 + f64::from(step) * 0.25);
+        warnings.extend(rt.key_warnings().unwrap_or(&[]).iter().cloned());
+    }
+    let _ = rect_of(&rt, "sess-row-working-kid-900-904");
+    assert_eq!(unkeyed_list_children(&rt), Vec::<String>::new(), "after: no unkeyed child");
+    assert!(
+        !warnings.iter().any(|w| w.contains("unkeyed sibling shift")),
+        "no unkeyed sibling shift: {warnings:#?}"
+    );
+}
+
+/// OWN-1d, CO-01: the "+N more" button's name starts with the text it shows (label-in-name).
+#[test]
+fn own1d_co01_more_button_name_starts_with_its_text() {
+    let mut sessions = payload();
+    for id in 920..924 {
+        sessions.push(SessionListItem {
+            id,
+            title: Some(format!("Worker {id}")),
+            cwd: "/work/pi-pocket".into(),
+            created_at: NOW - 9_000,
+            updated_at: NOW - 100_000 + id,
+            linked_from: Some(LinkRef { id: 900 }),
+            busy: true,
+            ..SessionListItem::default()
+        });
+    }
+    let rt = run(state_with(sessions, &[911]));
+
+    assert_eq!(
+        name_of(&rt, "sess-fam-more-working-900"),
+        "+3 more linked sessions of Pi Pocket (Bot Boogaloo)"
+    );
+    let issues: Vec<String> = rt
+        .a11y_audit()
+        .into_iter()
+        .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("sess-fam-more-")))
+        .map(|i| format!("{:?} on {:?}: {}", i.rule, i.key, i.detail))
+        .collect();
+    assert!(issues.is_empty(), "the +N more button has no a11y issue: {issues:?}");
+    assert_eq!(unkeyed_list_children(&rt), Vec::<String>::new(), "the +N more row has a key");
+
+    // Quiet folded with the open session in it, and the "Show more" buttons: all keyed.
+    let mut st = state_with(payload(), &[911]);
+    st.quiet_expanded = false;
+    st.app.active_session = Some(910);
+    st.sidebar_limit = 2;
+    let rt = run(st);
+    let _ = rect_of(&rt, "sess-row-quiet-910");
+    assert_eq!(unkeyed_list_children(&rt), Vec::<String>::new(), "folded Quiet and caps");
 }

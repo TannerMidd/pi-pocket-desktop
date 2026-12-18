@@ -328,7 +328,13 @@ fn render_priority_items(
                             .pb(3.0),
                     );
                 }
-                list = list.child(row().w_full().pl(14.0).child(kid));
+                list = list.child(
+                    row()
+                        .key(format!("sess-kid-wrap-{tag}-{id}"))
+                        .w_full()
+                        .pl(14.0)
+                        .child(kid),
+                );
             }
             PriorityItem::Lead(lead) => {
                 list = list.child(render_lead_row(lead, priority, family, slot_tag, t, k));
