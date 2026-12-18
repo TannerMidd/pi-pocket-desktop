@@ -4,7 +4,14 @@ on:
   push:
     tags:
       - "v*"
+  # A manual run is a dry run: it builds every package and runs `prepare-release` for the tag in
+  # `inputs.tag`, but it never creates a tag or a release (`publish-release` runs on a tag only).
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "The tag that the dry run checks (notes file, version, pre-release)"
+        default: "v0.1.0-alpha.1"
+        type: string
 
 permissions:
   contents: read
@@ -234,22 +241,27 @@ jobs:
           path: dist/pi-pocket-desktop-windows-x64-setup.exe
           if-no-files-found: error
 
-  publish-release:
-    if: startsWith(github.ref, 'refs/tags/v')
+  # Every check of a release, on a tag and in a dry run, with read-only permissions. Its artifact
+  # `release-meta` holds SHA256SUMS, the resolved notes and the release settings.
+  prepare-release:
     needs: [build-linux, build-macos, build-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      contents: write
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           sparse-checkout: .github/release-notes
 
-      - name: The tag matches the app version
-        env:
-          TAG: ${{ github.ref_name }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: release-artifacts
+          pattern: pi-pocket-desktop-*
+          merge-multiple: true
+
+      - name: Check the tag, the files and the notes; write SHA256SUMS
         run: |
           set -euo pipefail
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
@@ -258,47 +270,96 @@ jobs:
             exit 1
           fi
 
-      # The release text is `.github/release-notes/<tag>.md` when it exists, followed by the
-      # notes that GitHub generates (the merged pull requests since the last tag).
-      - name: Find the release notes
-        id: notes
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
+          # Exactly the 9 release files, no more and no fewer.
+          expected=(
+            "pi-pocket-desktop-linux-x86_64.tar.gz"
+            "pi-pocket-desktop-x86_64.AppImage"
+            "pi-pocket-desktop_${version}_amd64.deb"
+            "pi-pocket-desktop-macos-arm64.tar.gz"
+            "pi-pocket-desktop-macos-arm64.dmg"
+            "pi-pocket-desktop-macos-x64.tar.gz"
+            "pi-pocket-desktop-macos-x64.dmg"
+            "pi-pocket-desktop-windows-x64.zip"
+            "pi-pocket-desktop-windows-x64-setup.exe"
+          )
+          found="$(cd release-artifacts && find . -mindepth 1 -printf '%P\n' | sort)"
+          wanted="$(printf '%s\n' "${expected[@]}" | sort)"
+          if [[ "$found" != "$wanted" ]]; then
+            echo "::error::The release files differ from the 9 expected files."
+            diff <(echo "$wanted") <(echo "$found") || true
+            exit 1
+          fi
+
+          mkdir -p release-meta
+          (cd release-artifacts && sha256sum -- "${expected[@]}") > release-meta/SHA256SUMS
+          cat release-meta/SHA256SUMS
+
+          # The release text is `.github/release-notes/<tag>.md` when it exists, followed by the
+          # notes that GitHub generates (the merged pull requests since the last tag).
           notes=".github/release-notes/${TAG}.md"
           if [[ -s "$notes" ]]; then
+            cp "$notes" release-meta/RELEASE-NOTES.md
             echo "Release notes: $notes"
           else
             echo "::warning::No $notes: the release text is only the generated notes."
-            notes=""
           fi
-          echo "path=$notes" >> "$GITHUB_OUTPUT"
+          if grep -q '<!--' release-meta/RELEASE-NOTES.md 2>/dev/null; then
+            echo "::warning::The notes still hold an HTML comment (a marker to fill)."
+          fi
 
+          # A tag with a hyphen (`v0.1.0-alpha.1`, `v0.2.0-rc.1`) is a pre-release, not "Latest".
+          prerelease=false
+          [[ "$TAG" == *-* ]] && prerelease=true
+          printf 'tag=%s\nprerelease=%s\n' "$TAG" "$prerelease" > release-meta/release.env
+
+          flags=(--verify-tag --title "$TAG" --generate-notes)
+          [[ -f release-meta/RELEASE-NOTES.md ]] && flags+=(--notes-file RELEASE-NOTES.md)
+          [[ "$prerelease" == true ]] && flags+=(--prerelease)
+          echo "The release that publish-release makes for this tag (the same as):"
+          echo "gh release create $TAG ${flags[*]} ${expected[*]} SHA256SUMS"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-meta
+          path: release-meta/
+          if-no-files-found: error
+
+  # The only job with write permission. It runs on a pushed `v*` tag only, never in a dry run.
+  publish-release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [prepare-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: release-artifacts
+          pattern: pi-pocket-desktop-*
           merge-multiple: true
 
-      - name: Write SHA256SUMS
-        working-directory: release-artifacts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-meta
+          path: release-meta
+
+      - name: Check the files against SHA256SUMS
+        id: meta
         run: |
           set -euo pipefail
-          # Every kind of package that the build jobs make; a kind that is missing is skipped.
-          shopt -s nullglob
-          files=(*.tar.gz *.zip *.AppImage *.deb *.dmg *.exe)
-          if [[ ${#files[@]} -eq 0 ]]; then
-            echo "::error::No release files were downloaded."
-            exit 1
+          (cd release-artifacts && sha256sum -c ../release-meta/SHA256SUMS)
+          cp release-meta/SHA256SUMS release-artifacts/
+          cat release-meta/release.env >> "$GITHUB_OUTPUT"
+          if [[ -f release-meta/RELEASE-NOTES.md ]]; then
+            echo "notes=release-meta/RELEASE-NOTES.md" >> "$GITHUB_OUTPUT"
           fi
-          sha256sum -- "${files[@]}" > SHA256SUMS
-          cat SHA256SUMS
 
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
+          tag_name: ${{ steps.meta.outputs.tag }}
           files: release-artifacts/*
-          body_path: ${{ steps.notes.outputs.path }}
+          body_path: ${{ steps.meta.outputs.notes }}
           generate_release_notes: true
-          # A tag with a hyphen (`v0.1.0-alpha.1`, `v0.2.0-rc.1`) is a pre-release, not "Latest".
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ steps.meta.outputs.prerelease }}
           fail_on_unmatched_files: true
