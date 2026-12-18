@@ -270,12 +270,14 @@ impl DesktopState {
     }
 
     /// Opens the Connect modal, filling the token field only with a token remembered for the
-    /// URL field's normalized origin (SEC-05).
+    /// URL field's normalized origin (SEC-05). A token that the app found itself never shows
+    /// (SF-02): an empty key field uses it.
     pub fn open_connect_modal(&mut self) {
         self.connect_url_edit.replace_text(&self.app.server_url);
         let origin = pp_state::normalize_origin(&self.connect_url_edit.text);
         let token = origin
             .as_deref()
+            .filter(|o| !self.app.found_token_origins.contains(*o))
             .and_then(|o| self.app.server_tokens.get(o))
             .map(String::as_str)
             .unwrap_or("");
@@ -297,14 +299,22 @@ impl DesktopState {
             return;
         }
         self.connect_url_origin = new_origin.clone();
-        if let Some(saved) = new_origin
+        let saved = new_origin
             .as_deref()
             .and_then(|o| self.app.server_tokens.get(o))
             .filter(|t| !t.is_empty())
-            .cloned()
-        {
-            self.connect_token_edit.replace_text(&saved);
+            .cloned();
+        let found = new_origin
+            .as_deref()
+            .is_some_and(|o| self.app.found_token_origins.contains(o));
+        if let Some(saved) = saved.as_deref().filter(|_| !found) {
+            self.connect_token_edit.replace_text(saved);
             self.connect_token_origin = new_origin;
+            self.connect_token_hint = false;
+        } else if saved.is_some() {
+            // SF-02: the app knows a key for this server, but it never shows it.
+            self.connect_token_edit.clear();
+            self.connect_token_origin = None;
             self.connect_token_hint = false;
         } else {
             self.connect_token_edit.clear();
@@ -319,5 +329,100 @@ impl DesktopState {
         if !self.connect_token_edit.text.trim().is_empty() {
             self.connect_token_hint = false;
         }
+    }
+
+    /// The token of a Connect that the person submits waits for its first connection
+    /// (`pending_connect_token`, SEC-05). It counts as found by the app (SF-02) when it is the
+    /// key that the app found itself for that origin.
+    pub(crate) fn set_pending_connect_token(&mut self, url: &str, token: &str) {
+        let origin = pp_state::normalize_origin(url);
+        self.app.pending_token_found = !token.is_empty()
+            && origin.as_deref().is_some_and(|o| {
+                self.app.found_token_origins.contains(o)
+                    && self.app.server_tokens.get(o).map(String::as_str) == Some(token)
+            });
+        self.app.pending_connect_token = origin.map(|o| (o, token.to_string()));
+    }
+
+    /// Submits a Connect while a connection works (SF-01). Nothing of the working connection
+    /// changes: the worker asks the new address first (`TryConnect`), and switches only when it
+    /// answers (`ConnectionStarted`). The dialog stays open and shows the try.
+    pub(crate) fn try_connect(&mut self, url: String, token: String) {
+        self.set_pending_connect_token(&url, &token);
+        self.app.connect_error = None;
+        self.app.connect_trial = Some(url.clone());
+        self.app.connect_keeps_current = true;
+        self.app.active_modal = Some(ActiveModal::Connect);
+        self.send_command(BackendCommand::TryConnect { url, token });
+    }
+
+    /// The worker starts a connection (`BackendEvent::ConnectionStarted`). Its key waits for the
+    /// first `connected` to be kept for its origin; a key that the person did not submit is one
+    /// that the app found (SF-02). The switch of a Connect try happens here, and only here: the
+    /// window forgets the old server now, and the dialog stays open until the new server says
+    /// `connected` (SF-01).
+    pub(crate) fn on_connection_started(&mut self, url: String, token: String) {
+        self.awaiting_switch = false;
+        let is_try = self
+            .app
+            .connect_trial
+            .as_deref()
+            .is_some_and(|t| pp_state::normalize_server_url(t) == pp_state::normalize_server_url(&url));
+        if self.app.connect_keeps_current && !is_try {
+            // The worker connects the working server again while the try waits.
+            return;
+        }
+        let origin = pp_state::normalize_origin(&url);
+        let submitted = self
+            .app
+            .pending_connect_token
+            .as_ref()
+            .is_some_and(|(o, t)| Some(o) == origin.as_ref() && *t == token);
+        if !submitted {
+            self.app.pending_connect_token = origin.map(|o| (o, token.clone()));
+            self.app.pending_token_found = true;
+        }
+        if self.app.connect_keeps_current {
+            self.app.connect_keeps_current = false;
+            if pp_state::starts_other_server(&self.app, &url) {
+                self.forget_server_scope();
+            }
+            self.app.server_url = url.clone();
+            self.app.server_token = token;
+            self.app.connection = pp_state::ConnectionStatus::Connecting { url };
+            self.app.active_modal = Some(ActiveModal::Connect);
+        }
+    }
+
+    /// The new address of a Connect try did not answer (SF-01): the dialog shows why, and the
+    /// working connection stays as it is. Nothing tries the address again.
+    pub(crate) fn on_connect_probe_failed(&mut self, url: &str, reason: &str) {
+        let is_try = self
+            .app
+            .connect_trial
+            .as_deref()
+            .is_some_and(|t| pp_state::normalize_server_url(t) == pp_state::normalize_server_url(url));
+        if !self.app.connect_keeps_current || !is_try {
+            return;
+        }
+        self.app.connect_error = Some(pp_state::readable_connection_error(reason));
+        self.app.pending_connect_token = None;
+        self.app.pending_token_found = false;
+    }
+
+    /// The person closed the Connect dialog during a try that keeps the working connection
+    /// (SF-01): the try ends, in the worker too, and the working connection stays. Returns `true`
+    /// when a try ended.
+    pub(crate) fn end_connect_try_if_closed(&mut self) -> bool {
+        if !self.app.connect_keeps_current || self.app.active_modal == Some(ActiveModal::Connect) {
+            return false;
+        }
+        self.app.connect_keeps_current = false;
+        self.app.connect_trial = None;
+        self.app.connect_error = None;
+        self.app.pending_connect_token = None;
+        self.app.pending_token_found = false;
+        self.send_command(BackendCommand::CancelConnect);
+        true
     }
 }

@@ -509,6 +509,15 @@ pub enum BackendCommand {
     // ── lane: protocol ────────────────────────────────────────────────
     //    protocol: add new items at the end of this lane.
     // ── end of protocol lane header ──
+    /// A Connect while a connection works (SF-01): the worker first asks the new address with
+    /// the key (`GET /api/me`), and switches only when it answers. The worker loop runs it.
+    TryConnect {
+        url: String,
+        token: String,
+    },
+    /// The person closed the Connect dialog: a `TryConnect` that is still under way ends, and
+    /// the working connection stays (SF-01). The worker loop runs it.
+    CancelConnect,
 }
 
 /// Classifies an [`AppAction`] as passive/background (`true`) vs. user-initiated (`false`).
@@ -906,6 +915,7 @@ impl BackendCommand {
             // ── lane: protocol ────────────────────────────────────────────────
             //    protocol: add new items at the end of this lane.
             // ── end of protocol lane header ──
+            Self::TryConnect { .. } | Self::CancelConnect => true,
         }
     }
 }
@@ -1311,4 +1321,27 @@ pub enum BackendEvent {
     // ── lane: protocol ────────────────────────────────────────────────
     //    protocol: add new items at the end of this lane.
     // ── end of protocol lane header ──
+    /// The worker starts a connection to `url` with `token`, from any source: the Connect
+    /// dialog, auto-discovery, a local start, the command line, or a key from `config.json`.
+    /// The events of the connection before it can no longer arrive after this one (SF-01, SF-02).
+    ConnectionStarted {
+        url: String,
+        token: HiddenToken,
+    },
+    /// The new address of a `TryConnect` did not answer, or refused the key: the working
+    /// connection stays (SF-01).
+    ConnectProbeFailed {
+        url: String,
+        reason: String,
+    },
+}
+
+/// A server key in a worker event. Its `Debug` text never shows the key.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HiddenToken(pub String);
+
+impl std::fmt::Debug for HiddenToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HiddenToken(..)")
+    }
 }

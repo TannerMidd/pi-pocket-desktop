@@ -59,24 +59,11 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
 
     let status_banner = match (&s.app.connect_trial, &s.app.connect_error) {
         (Some(url), Some(reason)) => connect_error_banner(url, reason, k, t),
-        _ => row()
-            .key("connect-status")
-            .w_full()
-            .px(12.0)
-            .py(9.0)
-            .gap(8.0)
-            .items_center()
-            .radius(t.r_card)
-            .fill(status_bg)
-            .border(1.0, status_dot.alpha(0.35))
-            .child(el().size(8.0, 8.0).radius(t.r_pill).fill(status_dot))
-            .child(
-                text(status_detail)
-                    .font(k.ty.small_medium)
-                    .color(t.text)
-                    .grow(1.0)
-                    .flow(),
-            ),
+        // SF-01: the working connection stays while the new address is asked.
+        (Some(url), None) if s.app.connect_keeps_current => {
+            status_row(t.link, t.card, format!("Connecting to {url}…"), k, t)
+        }
+        _ => status_row(status_dot, status_bg, status_detail, k, t),
     };
 
     let url_field = col()
@@ -231,6 +218,28 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
     );
 }
 
+/// One line of connection status with its colored dot.
+fn status_row(dot: rune::Color, bg: rune::Color, detail: String, k: &Kit, t: &PocketTokens) -> El {
+    row()
+        .key("connect-status")
+        .w_full()
+        .px(12.0)
+        .py(9.0)
+        .gap(8.0)
+        .items_center()
+        .radius(t.r_card)
+        .fill(bg)
+        .border(1.0, dot.alpha(0.35))
+        .child(el().size(8.0, 8.0).radius(t.r_pill).fill(dot))
+        .child(
+            text(detail)
+                .font(k.ty.small_medium)
+                .color(t.text)
+                .grow(1.0)
+                .flow(),
+        )
+}
+
 /// The error of a first connection that failed (SB-04): what went wrong with the host, then a
 /// short reason and what to do. It stays until the next submit or a connection.
 fn connect_error_banner(url: &str, reason: &str, k: &Kit, t: &PocketTokens) -> El {
@@ -301,6 +310,11 @@ fn submit_connect(st: &mut DesktopState) {
     };
     let live = !st.app.demo_mode && st.cmd_tx.is_some();
     st.app.connect_error = None;
+    if live && st.app.connection.is_connected() && st.app.connection_id.is_some() {
+        // SF-01: a connection works. It stays until the new address answers.
+        st.try_connect(url, token);
+        return;
+    }
     st.dispatch(AppAction::Connect {
         url: url.clone(),
         token,

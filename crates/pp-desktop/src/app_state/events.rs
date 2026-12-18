@@ -1062,6 +1062,12 @@ impl DesktopState {
             // ── lane: protocol ────────────────────────────────────────────────
             //    protocol: add new items at the end of this lane.
             // ── end of protocol lane header ──
+            BackendEvent::ConnectionStarted { url, token } => {
+                self.on_connection_started(url, token.0);
+            }
+            BackendEvent::ConnectProbeFailed { url, reason } => {
+                self.on_connect_probe_failed(&url, &reason);
+            }
         }
     }
 }

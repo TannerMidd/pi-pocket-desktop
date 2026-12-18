@@ -107,6 +107,18 @@ fn on_server_a() -> (DesktopState, UnboundedReceiver<BackendCommand>) {
     (st, rx)
 }
 
+/// Server A of [`on_server_a`] after its stream dropped: no connection works, so a Connect goes
+/// to the new address at once and its failures show in the dialog (SB-04). With a working
+/// connection, a Connect asks the new address first (SF-01, the `connfix2_*` tests).
+fn on_server_a_offline() -> (DesktopState, UnboundedReceiver<BackendCommand>) {
+    let (mut st, rx) = on_server_a();
+    st.take_backend_event(server(ServerEvent::Reconnecting {
+        attempt: 1,
+        reason: "stream closed by server".into(),
+    }));
+    (st, rx)
+}
+
 /// Opens the Connect dialog, types `url` in the Server URL field, and presses Connect.
 fn submit_in_dialog(rt: &mut Runtime<DesktopState>, url: &str) {
     rt.update(|s, _tx| s.run_named_action("connect"));
@@ -136,7 +148,7 @@ fn sent_connect(rx: &mut UnboundedReceiver<BackendCommand>, url: &str) -> bool {
 
 #[test]
 fn connfix_sb04_unreachable_submit_keeps_dialog_open_with_readable_error() {
-    let (st, mut rx) = on_server_a();
+    let (st, mut rx) = on_server_a_offline();
     let mut rt = view_runtime(st, (1280.0, 800.0));
     submit_in_dialog(&mut rt, UNREACHABLE);
     assert!(
@@ -204,7 +216,7 @@ fn connfix_sb04_unreachable_submit_keeps_dialog_open_with_readable_error() {
 
 #[test]
 fn connfix_sb04_failure_opens_a_closed_dialog_again_once() {
-    let (st, _rx) = on_server_a();
+    let (st, _rx) = on_server_a_offline();
     let mut rt = view_runtime(st, (1280.0, 800.0));
     submit_in_dialog(&mut rt, UNREACHABLE);
     // The person closes the dialog while it connects.
@@ -264,7 +276,7 @@ fn connfix_sb04_reconnect_of_a_working_connection_keeps_the_status_line_retry() 
 fn connfix_sb04_long_host_error_wraps_inside_the_dialog_at_900x700() {
     let host = format!("{}.example.internal", "very-long-server-name".repeat(12));
     let url = format!("https://{host}:8443");
-    let (st, _rx) = on_server_a();
+    let (st, _rx) = on_server_a_offline();
     let mut rt = view_runtime(st, (900.0, 700.0));
     submit_in_dialog(&mut rt, &url);
     deliver(
@@ -365,6 +377,14 @@ fn connfix_sc01_connect_to_another_server_clears_the_old_server_notices() {
     assert!(has_text(&rt, "Archived 1 session") || has_text(&rt, "Pi finished"));
 
     submit_in_dialog(&mut rt, "http://127.0.0.1:4002");
+    // The new address answered: the worker switches (SF-01).
+    deliver(
+        &mut rt,
+        BackendEvent::ConnectionStarted {
+            url: "http://127.0.0.1:4002".into(),
+            token: crate::worker::HiddenToken(String::new()),
+        },
+    );
     deliver(
         &mut rt,
         server(ServerEvent::Connected {
@@ -466,7 +486,7 @@ fn connfix_sc01_switch_keeps_the_notice_about_the_new_connection() {
 
 #[test]
 fn connfix_sb04_refused_key_keeps_the_dialog_with_the_t09_words() {
-    let (st, _rx) = on_server_a();
+    let (st, _rx) = on_server_a_offline();
     let mut rt = view_runtime(st, (1280.0, 800.0));
     submit_in_dialog(&mut rt, "http://127.0.0.1:4002");
     deliver(
@@ -487,7 +507,7 @@ fn connfix_sb04_refused_key_keeps_the_dialog_with_the_t09_words() {
 
 #[test]
 fn connfix_sb04_resubmit_after_error_starts_a_new_try() {
-    let (st, mut rx) = on_server_a();
+    let (st, mut rx) = on_server_a_offline();
     let mut rt = view_runtime(st, (1280.0, 800.0));
     submit_in_dialog(&mut rt, UNREACHABLE);
     deliver(
@@ -551,9 +571,10 @@ fn connfix_sd01_empty_key_to_a_remembered_origin_keeps_its_key() {
     rt.click("connect-submit");
     settle(&mut rt, 2);
 
+    // The connection works: the Connect asks the server first (SF-01).
     let mut sent = Vec::new();
     while let Ok(cmd) = rx.try_recv() {
-        if let BackendCommand::App(pp_state::AppAction::Connect { url, token }) = cmd {
+        if let BackendCommand::TryConnect { url, token } = cmd {
             sent.push((url, token));
         }
     }
@@ -564,6 +585,13 @@ fn connfix_sd01_empty_key_to_a_remembered_origin_keeps_its_key() {
     );
     assert_eq!(rt.state.connect_token_edit.text, "", "the key does not show");
 
+    deliver(
+        &mut rt,
+        BackendEvent::ConnectionStarted {
+            url: "http://127.0.0.1:4001".into(),
+            token: crate::worker::HiddenToken("tok-a".into()),
+        },
+    );
     deliver(
         &mut rt,
         server(ServerEvent::Connected {
@@ -581,4 +609,514 @@ fn connfix_sd01_empty_key_to_a_remembered_origin_keeps_its_key() {
     );
     assert!(rt.state.app.connection.is_connected());
     assert_eq!(rt.state.app.active_modal, None);
+}
+
+// ── CONN-FIX-2 ───────────────────────────────────────────────────────────────────────────────
+//
+// SF-01: a Connect while a connection works keeps that connection until the new address
+// answers. The worker asks the new address first (`TryConnect`), then switches
+// (`ConnectionStarted`), or tells why it could not (`ConnectProbeFailed`). The tests below give
+// the window the events that the worker gives; `worker/spawn/connect.rs` tests the worker side
+// against mock servers.
+//
+// SF-02: every key that connects is kept in memory for its origin, also a key that the app
+// found itself, and the dialog never shows a found key.
+
+const SERVER_A: &str = "http://127.0.0.1:4001";
+
+/// Server A of [`on_server_a`] with session 7 in the list and open.
+fn on_server_a_with_a_session() -> (DesktopState, UnboundedReceiver<BackendCommand>) {
+    let (mut st, rx) = on_server_a();
+    st.take_backend_event(server(ServerEvent::Sessions(vec![
+        pp_protocol::SessionListItem {
+            id: 7,
+            title: Some("Polish audit on server A".into()),
+            updated_at: 1_765_970_000_000,
+            ..Default::default()
+        },
+    ])));
+    st.take_backend_event(server(ServerEvent::FilesLoaded {
+        conversation_id: 7,
+        files: Vec::new(),
+    }));
+    st.app.active_session = Some(7);
+    (st, rx)
+}
+
+fn drain(rx: &mut UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
+    let mut out = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        out.push(cmd);
+    }
+    out
+}
+
+fn tries(cmds: &[BackendCommand]) -> Vec<(String, String)> {
+    cmds.iter()
+        .filter_map(|cmd| match cmd {
+            BackendCommand::TryConnect { url, token } => Some((url.clone(), token.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn connects(cmds: &[BackendCommand]) -> Vec<String> {
+    cmds.iter()
+        .filter_map(|cmd| match cmd {
+            BackendCommand::App(pp_state::AppAction::Connect { url, .. }) => Some(url.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn started(url: &str, token: &str) -> BackendEvent {
+    BackendEvent::ConnectionStarted {
+        url: url.into(),
+        token: crate::worker::HiddenToken(token.into()),
+    }
+}
+
+/// Fails unless the window still shows server A as it was: connected, session 7 listed and open.
+fn assert_still_on_a(rt: &Runtime<DesktopState>, label: &str) {
+    let app = &rt.state.app;
+    assert_eq!(
+        app.connection,
+        ConnectionStatus::Connected {
+            url: SERVER_A.into()
+        },
+        "{label}: the status stays on A"
+    );
+    assert_eq!(app.server_url, SERVER_A, "{label}");
+    assert!(
+        app.sessions.iter().any(|s| s.id == 7),
+        "{label}: the sessions of A stay: {:?}",
+        app.sessions.iter().map(|s| s.id).collect::<Vec<_>>()
+    );
+    assert_eq!(app.active_session, Some(7), "{label}: the open session stays");
+    assert!(app.rooms.contains_key(&7), "{label}: the room of A stays");
+    assert_eq!(
+        app.connection_id.as_deref(),
+        Some("conn-alice"),
+        "{label}: the connection of A stays"
+    );
+}
+
+/// SF-01 (1): connected to A, the person submits an unreachable address. A stays as it is, the
+/// dialog shows the error, and nothing tries the address again.
+#[test]
+fn connfix2_sf01_unreachable_try_keeps_the_working_connection() {
+    let (st, mut rx) = on_server_a_with_a_session();
+    let mut rt = view_runtime(st, (1280.0, 800.0));
+    submit_in_dialog(&mut rt, UNREACHABLE);
+
+    let cmds = drain(&mut rx);
+    assert!(
+        connects(&cmds).is_empty(),
+        "SF-01: no Connect may tear down A before the new address answers"
+    );
+    assert_eq!(tries(&cmds).len(), 1, "one try of the new address");
+    assert_eq!(tries(&cmds)[0].0, UNREACHABLE);
+    assert_still_on_a(&rt, "SF-01 while the try waits");
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
+    assert!(
+        has_text(&rt, "Connecting to http://127.0.0.2:9"),
+        "the dialog shows the try: {:?}",
+        texts(&rt)
+    );
+
+    // A stays usable while the try waits: its events still count.
+    deliver(
+        &mut rt,
+        server(ServerEvent::FilesLoaded {
+            conversation_id: 8,
+            files: Vec::new(),
+        }),
+    );
+    assert!(rt.state.app.rooms.contains_key(&8), "A's events still apply");
+
+    // The worker's probe found no server.
+    deliver(
+        &mut rt,
+        BackendEvent::ConnectProbeFailed {
+            url: UNREACHABLE.into(),
+            reason: RAW_CONNECT_ERROR.into(),
+        },
+    );
+    settle(&mut rt, 3);
+    assert_still_on_a(&rt, "SF-01 after the failure");
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
+    assert!(
+        has_text(&rt, "Cannot reach 127.0.0.2:9"),
+        "SF-01: the dialog shows the error: {:?}",
+        texts(&rt)
+    );
+    assert_no_raw_transport_text(&rt, "SF-01 failure");
+    assert!(
+        !has_text(&rt, "Reconnecting"),
+        "SF-01: the status line does not retry the new address: {:?}",
+        texts(&rt)
+    );
+    assert!(
+        has_text(&rt, "Polish audit on server A"),
+        "SF-01: the session list of A shows behind the dialog"
+    );
+    assert_eq!(rt.state.connect_url_edit.text, UNREACHABLE, "the address stays");
+    let cmds = drain(&mut rx);
+    assert!(
+        connects(&cmds).is_empty() && tries(&cmds).is_empty(),
+        "SF-01: nothing tries the address again"
+    );
+
+    // A blip of A's own stream is A's state, not the error of the try.
+    deliver(
+        &mut rt,
+        server(ServerEvent::Reconnecting {
+            attempt: 1,
+            reason: "stream closed by server".into(),
+        }),
+    );
+    deliver(
+        &mut rt,
+        server(ServerEvent::Connected {
+            url: SERVER_A.into(),
+        }),
+    );
+    settle(&mut rt, 2);
+    assert!(has_text(&rt, "Cannot reach 127.0.0.2:9"));
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
+    assert!(rt.state.app.connection.is_connected());
+}
+
+/// SF-01 (2): after a failed try, a reachable address answers: only then the window forgets A,
+/// and the dialog closes when B says `connected`.
+#[test]
+fn connfix2_sf01_reachable_try_switches_only_when_the_new_server_answers() {
+    let (mut st, mut rx) = on_server_a_with_a_session();
+    st.take_backend_event(notice("Pi finished · Work on A", None));
+    let mut rt = view_runtime(st, (1280.0, 800.0));
+    submit_in_dialog(&mut rt, UNREACHABLE);
+    deliver(
+        &mut rt,
+        BackendEvent::ConnectProbeFailed {
+            url: UNREACHABLE.into(),
+            reason: "Cannot reach the server".into(),
+        },
+    );
+    assert_eq!(tries(&drain(&mut rx)).len(), 1);
+
+    // The person corrects the address in the open dialog.
+    let server_b = "http://127.0.0.1:4002";
+    rt.update(move |s, _tx| {
+        s.connect_url_edit.replace_text(server_b);
+        s.sync_connect_url_origin();
+        s.connect_token_edit.replace_text("tok-b");
+        s.on_connect_token_changed();
+    });
+    rt.click("connect-submit");
+    settle(&mut rt, 2);
+    let cmds = drain(&mut rx);
+    assert!(connects(&cmds).is_empty());
+    assert_eq!(
+        tries(&cmds),
+        vec![(server_b.to_string(), "tok-b".to_string())]
+    );
+    assert!(!has_text(&rt, "Cannot reach"), "a new submit clears the old error");
+    assert_still_on_a(&rt, "SF-01 while B is asked");
+
+    // B answered: the worker switches.
+    deliver(&mut rt, started(server_b, "tok-b"));
+    settle(&mut rt, 2);
+    let app = &rt.state.app;
+    assert!(app.sessions.is_empty(), "the switch forgets A's sessions");
+    assert_eq!(app.active_session, None);
+    assert!(app.rooms.is_empty());
+    assert_eq!(app.connection_id, None);
+    assert!(
+        app.notices.iter().all(|n| !n.message.contains("Work on A")),
+        "SC-01: the notices of A go at the switch"
+    );
+    assert_eq!(
+        app.connection,
+        ConnectionStatus::Connecting {
+            url: server_b.into()
+        }
+    );
+    assert_eq!(app.active_modal, Some(ActiveModal::Connect), "open until B connects");
+
+    deliver(
+        &mut rt,
+        server(ServerEvent::Connected {
+            url: server_b.into(),
+        }),
+    );
+    deliver(&mut rt, hello("alice"));
+    settle(&mut rt, 3);
+    let app = &rt.state.app;
+    assert_eq!(app.active_modal, None, "B connected: the dialog closes");
+    assert_eq!(
+        app.connection,
+        ConnectionStatus::Connected {
+            url: server_b.into()
+        }
+    );
+    assert_eq!(app.server_url, server_b);
+    assert_eq!(
+        app.server_tokens.get(server_b).map(String::as_str),
+        Some("tok-b"),
+        "the key of B is kept for B"
+    );
+    assert!(!app.connect_keeps_current && app.connect_trial.is_none());
+}
+
+/// SF-01 (3): the person closes the dialog while the try waits. The try ends in the worker, A
+/// stays, and a late answer of the try changes nothing.
+#[test]
+fn connfix2_sf01_closing_the_dialog_ends_the_try_and_keeps_a() {
+    let (st, mut rx) = on_server_a_with_a_session();
+    let mut rt = view_runtime(st, (1280.0, 800.0));
+    submit_in_dialog(&mut rt, UNREACHABLE);
+    assert_eq!(tries(&drain(&mut rx)).len(), 1);
+
+    // The close button of the dialog.
+    rt.update(|s, _tx| crate::ui::overlays::close_active_modal(s));
+    rt.update(|s, _tx| {
+        s.drain_events();
+    });
+    settle(&mut rt, 2);
+    let cmds = drain(&mut rx);
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, BackendCommand::CancelConnect)),
+        "SF-01: the worker is told to end the try: {cmds:?}"
+    );
+    assert!(connects(&cmds).is_empty() && tries(&cmds).is_empty());
+    assert_still_on_a(&rt, "SF-01 after close");
+    assert_eq!(rt.state.app.connect_trial, None);
+    assert!(!rt.state.app.connect_keeps_current);
+
+    // A late failure or a late reconnect of A opens nothing.
+    deliver(
+        &mut rt,
+        BackendEvent::ConnectProbeFailed {
+            url: UNREACHABLE.into(),
+            reason: "Cannot reach the server".into(),
+        },
+    );
+    deliver(
+        &mut rt,
+        server(ServerEvent::Reconnecting {
+            attempt: 1,
+            reason: RAW_CONNECT_ERROR.into(),
+        }),
+    );
+    settle(&mut rt, 2);
+    assert_eq!(rt.state.app.active_modal, None, "a closed try opens no dialog");
+    assert_eq!(rt.state.app.connect_error, None);
+    let cmds = drain(&mut rx);
+    assert!(
+        connects(&cmds).is_empty() && tries(&cmds).is_empty(),
+        "no command for the address stays: {cmds:?}"
+    );
+    assert!(rt.state.app.sessions.iter().any(|s| s.id == 7));
+}
+
+/// SF-01 (4): with no working connection (A dropped), the present behavior stays: the Connect
+/// goes at once, and the dialog keeps the error. A guard: it passes on the old code too.
+#[test]
+fn connfix2_sf01_no_working_connection_keeps_the_present_behavior() {
+    let (st, mut rx) = on_server_a_offline();
+    let mut rt = view_runtime(st, (1280.0, 800.0));
+    submit_in_dialog(&mut rt, UNREACHABLE);
+    let cmds = drain(&mut rx);
+    assert_eq!(connects(&cmds), vec![UNREACHABLE.to_string()]);
+    assert!(tries(&cmds).is_empty());
+    assert!(!rt.state.app.connect_keeps_current);
+
+    deliver(&mut rt, started(UNREACHABLE, ""));
+    deliver(
+        &mut rt,
+        server(ServerEvent::Reconnecting {
+            attempt: 1,
+            reason: RAW_CONNECT_ERROR.into(),
+        }),
+    );
+    settle(&mut rt, 3);
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
+    assert!(has_text(&rt, "Cannot reach 127.0.0.2:9"), "{:?}", texts(&rt));
+
+    // Closed after the error: the address that never worked opens the dialog once only.
+    rt.update(|s, _tx| s.app.active_modal = None);
+    deliver(
+        &mut rt,
+        server(ServerEvent::Reconnecting {
+            attempt: 2,
+            reason: RAW_CONNECT_ERROR.into(),
+        }),
+    );
+    settle(&mut rt, 2);
+    assert_eq!(rt.state.app.active_modal, None);
+}
+
+/// X-131: after a Connect to another server and before the worker starts the new connection, a
+/// late notice of the old server's work is dropped; the notices of the new connection show.
+#[test]
+fn connfix2_x131_late_notice_of_the_old_server_does_not_show() {
+    let (mut st, _rx) = on_server_a_offline();
+    st.dispatch(pp_state::AppAction::Connect {
+        url: "http://127.0.0.1:4002".into(),
+        token: "tok-b".into(),
+    });
+    st.take_backend_event(notice("Saved notes of session 7 on A", None));
+    assert!(
+        st.app.notices.iter().all(|n| !n.message.contains("on A")),
+        "X-131: a late notice of A must not show: {:?}",
+        st.app.notices
+    );
+
+    st.take_backend_event(started("http://127.0.0.1:4002", "tok-b"));
+    st.take_backend_event(server(ServerEvent::Notice(NoticeEvent {
+        level: "error".into(),
+        message: "Pi Pocket server did not start in time; retrying".into(),
+        link: None,
+    })));
+    st.take_backend_event(server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4002".into(),
+    }));
+    st.take_backend_event(notice("Pi finished · Work on B", None));
+    let left: Vec<&str> = st.app.notices.iter().map(|n| n.message.as_str()).collect();
+    assert!(left.contains(&"Pi finished · Work on B"), "{left:?}");
+    assert!(
+        left.contains(&"Pi Pocket server did not start in time; retrying"),
+        "{left:?}"
+    );
+}
+
+/// SF-02 (5): the app found the key of the local server (auto-discovery). A failed try of another
+/// address, then a submit of the local address with an empty key field: the try carries the
+/// found key, and the switch keeps the window on the local server with no refused key.
+#[test]
+fn connfix2_sf02_found_key_is_used_for_an_empty_key_field_after_a_failed_try() {
+    let local = "http://127.0.0.2:45903";
+    let (tx, mut rx) = unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    // What the worker gives after auto-discovery.
+    st.take_backend_event(started(local, "disc-tok"));
+    st.take_backend_event(server(ServerEvent::Connected { url: local.into() }));
+    st.take_backend_event(hello("owner"));
+    assert_eq!(
+        st.app
+            .server_tokens
+            .get("http://127.0.0.2:45903")
+            .map(String::as_str),
+        Some("disc-tok"),
+        "SF-02: the found key is kept for its origin"
+    );
+    let mut rt = view_runtime(st, (1280.0, 800.0));
+
+    submit_in_dialog(&mut rt, UNREACHABLE);
+    deliver(
+        &mut rt,
+        BackendEvent::ConnectProbeFailed {
+            url: UNREACHABLE.into(),
+            reason: "Cannot reach the server".into(),
+        },
+    );
+    drain(&mut rx);
+
+    // Back to the local address: the key field is empty, the found key is not shown.
+    rt.update(move |s, _tx| {
+        s.connect_url_edit.replace_text(local);
+        s.sync_connect_url_origin();
+    });
+    settle(&mut rt, 2);
+    assert_eq!(rt.state.connect_token_edit.text, "", "a found key never shows");
+    assert!(
+        !has_text(&rt, "Enter the key for this server"),
+        "the app knows the key: no hint"
+    );
+    rt.click("connect-submit");
+    settle(&mut rt, 2);
+    assert_eq!(
+        tries(&drain(&mut rx)),
+        vec![(local.to_string(), "disc-tok".to_string())],
+        "SF-02: the empty key field uses the found key"
+    );
+
+    deliver(&mut rt, started(local, "disc-tok"));
+    deliver(&mut rt, server(ServerEvent::Connected { url: local.into() }));
+    settle(&mut rt, 3);
+    assert!(rt.state.app.connection.is_connected());
+    assert_eq!(rt.state.app.active_modal, None, "connected: the dialog closes");
+    assert!(!has_text(&rt, "The server refused this key"));
+    assert!(
+        rt.state
+            .app
+            .found_token_origins
+            .contains("http://127.0.0.2:45903"),
+        "the key stays a found key"
+    );
+}
+
+/// SF-02 (6): a found key is in memory only: not in the saved prefs, not in the key field, not in
+/// the debug text of the worker event. A local start never takes the key of a remote origin.
+#[test]
+fn connfix2_sf02_found_key_is_never_saved_or_shown() {
+    let (tx, _rx) = unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    // A remote server that the person typed a key for.
+    st.dispatch(pp_state::AppAction::Connect {
+        url: "https://remote.example.com".into(),
+        token: "remote-secret".into(),
+    });
+    st.take_backend_event(started("https://remote.example.com", "remote-secret"));
+    st.take_backend_event(server(ServerEvent::Connected {
+        url: "https://remote.example.com".into(),
+    }));
+    // Then the person starts the local server: the launcher's key.
+    st.dispatch(pp_state::AppAction::SpawnLocalServer);
+    let ev = started("http://127.0.0.1:8787", "spawn-secret-77");
+    assert!(
+        !format!("{ev:?}").contains("spawn-secret-77"),
+        "the debug text of the event hides the key"
+    );
+    st.take_backend_event(ev);
+    st.take_backend_event(server(ServerEvent::Connected {
+        url: "http://127.0.0.1:8787".into(),
+    }));
+    assert_eq!(
+        st.app
+            .server_tokens
+            .get("http://127.0.0.1:8787")
+            .map(String::as_str),
+        Some("spawn-secret-77"),
+        "SF-02: the launcher's key is kept for the local origin"
+    );
+    assert_eq!(
+        st.app
+            .server_tokens
+            .get("https://remote.example.com:443")
+            .map(String::as_str),
+        Some("remote-secret")
+    );
+    assert_eq!(st.app.server_token, "spawn-secret-77", "never the remote key");
+
+    let prefs = serde_json::to_string(&st.to_local_prefs()).expect("prefs");
+    assert!(
+        !prefs.contains("spawn-secret-77") && !prefs.contains("remote-secret"),
+        "SF-02: keys are never saved: {prefs}"
+    );
+
+    st.run_named_action("connect");
+    assert_eq!(st.connect_url_edit.text, "http://127.0.0.1:8787");
+    assert_eq!(st.connect_token_edit.text, "", "SF-02: a found key never shows");
+    st.connect_url_edit.replace_text("https://remote.example.com");
+    st.sync_connect_url_origin();
+    assert_eq!(
+        st.connect_token_edit.text, "remote-secret",
+        "T-22: a typed key comes back for its origin"
+    );
+    st.connect_url_edit.replace_text("http://127.0.0.1:8787/");
+    st.sync_connect_url_origin();
+    assert_eq!(st.connect_token_edit.text, "");
+    assert!(!st.connect_token_hint);
 }

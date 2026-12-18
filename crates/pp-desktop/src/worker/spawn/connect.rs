@@ -1,7 +1,8 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use pp_protocol::{ConversationId, PocketClient, ServerEvent, sse::SseLink};
-use tokio::sync::watch;
+use pp_protocol::{ConversationId, PocketClient, ProtocolError, ServerEvent, sse::SseLink};
+use tokio::sync::{mpsc as tokio_mpsc, watch};
 use tracing::warn;
 
 use super::super::events_loop;
@@ -78,6 +79,151 @@ pub(super) fn token_for_connect(url: &str, token: String, active: Option<&Pocket
         client.token().to_string()
     } else {
         token
+    }
+}
+
+/// How long the probe of a new address waits for its answer (SF-01).
+const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Asks `url` with `token` who the person is (`GET /api/me`: the answer that the `hello` of a
+/// new connection gives), before the worker leaves a working connection (SF-01). One request, no
+/// retry. `Ok` holds the id of the person that the key names. `Err` holds the reason, in words
+/// that `pp_state::readable_connection_error` keeps.
+pub(super) async fn probe_server(url: &str, token: &str) -> Result<Option<String>, String> {
+    let client = PocketClient::new(url, token).map_err(|e| format!("Invalid server URL: {e}"))?;
+    match tokio::time::timeout(PROBE_TIMEOUT, client.me()).await {
+        Err(_) => Err(pp_state::REQUEST_TIMED_OUT.to_string()),
+        Ok(Ok(hello)) => Ok(Some(hello.user.id)),
+        Ok(Err(ProtocolError::Api {
+            status: 401 | 403, ..
+        })) => Err(pp_protocol::sse::AUTH_REFUSED_REASON.to_string()),
+        Ok(Err(ProtocolError::Api { status, .. })) => {
+            Err(format!("Request failed (HTTP {status})"))
+        }
+        Ok(Err(err)) => Err(super::super::user_facing_error(&err)),
+    }
+}
+
+/// The answer of one probe, with the number of its try.
+#[derive(Debug)]
+pub(super) struct ProbeOutcome {
+    number: u64,
+    result: Result<Option<String>, String>,
+}
+
+/// What the worker does when a probe answers.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ConnectStep {
+    /// The new address answered and took the key: switch to it now. `person` is the id that
+    /// the key names.
+    Switch {
+        url: String,
+        token: String,
+        person: Option<String>,
+    },
+    /// The new address did not answer or refused the key. The working connection stays.
+    Failed { url: String, reason: String },
+}
+
+/// A probe under way.
+struct PendingTry {
+    number: u64,
+    url: String,
+    token: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// The Connect tries that keep a working connection (SF-01).
+///
+/// The worker keeps one event stream. A Connect while that stream works does not end it: the
+/// worker first sends one probe ([`probe_server`]) to the new address. Only an answer switches
+/// (the worker then runs the normal connect). A failure leaves the working connection as it is,
+/// and nothing tries the new address again. A newer try, a cancel (the person closed the
+/// dialog), or another server choice ends the try: its answer is then dropped.
+#[derive(Default)]
+pub(super) struct ConnectAttempts {
+    number: u64,
+    pending: Option<PendingTry>,
+}
+
+impl ConnectAttempts {
+    /// Starts a try of `url` with `token`; it ends the try before it. The answer comes on `tx`.
+    pub(super) fn try_connect(
+        &mut self,
+        url: String,
+        token: String,
+        tx: tokio_mpsc::UnboundedSender<ProbeOutcome>,
+    ) {
+        self.cancel();
+        self.number = self.number.wrapping_add(1);
+        let number = self.number;
+        let (probe_url, probe_token) = (url.clone(), token.clone());
+        let task = tokio::spawn(async move {
+            let result = probe_server(&probe_url, &probe_token).await;
+            let _ = tx.send(ProbeOutcome { number, result });
+        });
+        self.pending = Some(PendingTry {
+            number,
+            url,
+            token,
+            task,
+        });
+    }
+
+    /// Ends the try under way. Returns `true` when there was one.
+    pub(super) fn cancel(&mut self) -> bool {
+        match self.pending.take() {
+            Some(pending) => {
+                pending.task.abort();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `true` while a try waits for its answer.
+    #[cfg(test)]
+    pub(super) fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// What to do with `outcome`, or `None` when its try ended before (stale or cancelled).
+    pub(super) fn finish(&mut self, outcome: ProbeOutcome) -> Option<ConnectStep> {
+        let pending = self.pending.take_if(|p| p.number == outcome.number)?;
+        Some(match outcome.result {
+            Ok(person) => ConnectStep::Switch {
+                url: pending.url,
+                token: pending.token,
+                person,
+            },
+            Err(reason) => ConnectStep::Failed {
+                url: pending.url,
+                reason,
+            },
+        })
+    }
+}
+
+/// `true` when a switch to `url` with `token` names another person than the open connection,
+/// so the first connection must not name the session of the person before (X-132). `person` is
+/// the id that the probe got for the key; without it, another key on the same server counts as
+/// another person. Another server resets the link anyway (`ConnectionScope::begin`).
+pub(super) fn switch_names_other_person(
+    url: &str,
+    token: &str,
+    person: Option<&str>,
+    active: Option<&PocketClient>,
+    last_person: Option<&str>,
+) -> bool {
+    let Some(active) = active else {
+        return false;
+    };
+    if pp_state::normalize_server_url(url) != pp_state::normalize_server_url(active.base_url()) {
+        return false;
+    }
+    match (person, last_person) {
+        (Some(new), Some(old)) => new != old,
+        _ => token != active.token(),
     }
 }
 
@@ -525,5 +671,278 @@ mod tests {
             token_for_connect("http://127.0.0.1:8787", String::new(), None),
             ""
         );
+    }
+
+    // ── CONN-FIX-2 ───────────────────────────────────────────────────────────────────────
+
+    /// A mock Pi Pocket server for the probe: it answers the `me` request with a `hello` of
+    /// `alice` when the key is `Bearer <key>`, else 401. It sends each request line and its
+    /// `Authorization` header. With `hold`, it reads the request and never answers.
+    async fn me_server(
+        key: &'static str,
+        hold: bool,
+    ) -> (
+        String,
+        tokio::sync::mpsc::UnboundedReceiver<(String, Option<String>)>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 2048];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = sock.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let head = String::from_utf8_lossy(&buf).to_string();
+                let line = head.lines().next().unwrap_or("").to_string();
+                let auth = head.lines().find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("authorization")
+                        .then(|| v.trim().to_string())
+                });
+                let ok = auth.as_deref() == Some(format!("Bearer {key}").as_str());
+                let _ = tx.send((line, auth));
+                if hold {
+                    held.push(sock);
+                    continue;
+                }
+                let (status, json) = if ok {
+                    (
+                        "200 OK",
+                        r#"{"connection":"","user":{"id":"alice","name":"Alice","role":"owner"}}"#,
+                    )
+                } else {
+                    ("401 Unauthorized", r#"{"error":"Unauthorized"}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        (format!("http://{addr}"), rx, task)
+    }
+
+    /// The next request that the mock server got.
+    async fn next_seen(
+        seen: &mut tokio::sync::mpsc::UnboundedReceiver<(String, Option<String>)>,
+    ) -> (String, Option<String>) {
+        tokio::time::timeout(std::time::Duration::from_secs(20), seen.recv())
+            .await
+            .expect("the probe reached the server")
+            .expect("the mock server runs")
+    }
+
+    /// An address where nothing listens.
+    async fn closed_url() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        format!("http://{addr}")
+    }
+
+    async fn next_outcome(
+        rx: &mut tokio_mpsc::UnboundedReceiver<ProbeOutcome>,
+    ) -> Option<ProbeOutcome> {
+        tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv())
+            .await
+            .expect("the probe ends")
+    }
+
+    /// SF-01 (1), worker side: the probe of an address where no server answers fails once with
+    /// the T-09 words; nothing tries the address again and no switch comes.
+    #[tokio::test]
+    async fn connfix2_sf01_probe_of_an_unreachable_address_fails_once() {
+        let url = closed_url().await;
+        let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+        let mut attempts = ConnectAttempts::default();
+        attempts.try_connect(url.clone(), "tok".into(), tx);
+        let outcome = next_outcome(&mut rx).await.expect("one answer");
+        let step = attempts.finish(outcome);
+        assert_eq!(
+            step,
+            Some(ConnectStep::Failed {
+                url,
+                reason: pp_state::CANNOT_REACH_SERVER.into()
+            }),
+            "SF-01: an unreachable address must not switch"
+        );
+        assert!(!attempts.is_pending());
+        assert!(
+            next_outcome(&mut rx).await.is_none(),
+            "SF-01: one request, no retry"
+        );
+    }
+
+    /// SF-01 (2), worker side: a server that answers with the key gives a switch, with the key
+    /// and the person that the key names. The probe sends the key.
+    #[tokio::test]
+    async fn connfix2_sf01_probe_of_a_reachable_server_switches_with_its_key() {
+        let (url, mut seen, server) = me_server("tok-b", false).await;
+        let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+        let mut attempts = ConnectAttempts::default();
+        attempts.try_connect(url.clone(), "tok-b".into(), tx);
+        let outcome = next_outcome(&mut rx).await.expect("one answer");
+        assert_eq!(
+            attempts.finish(outcome),
+            Some(ConnectStep::Switch {
+                url,
+                token: "tok-b".into(),
+                person: Some("alice".into()),
+            })
+        );
+        let (line, auth) = next_seen(&mut seen).await;
+        server.abort();
+        assert!(line.starts_with("GET ") && line.contains("/me "), "{line}");
+        assert_eq!(auth.as_deref(), Some("Bearer tok-b"));
+    }
+
+    /// SF-01: a server that refuses the key gives the T-09 words of a refused key, no switch.
+    #[tokio::test]
+    async fn connfix2_sf01_probe_with_a_refused_key_does_not_switch() {
+        let (url, _seen, server) = me_server("right", false).await;
+        let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+        let mut attempts = ConnectAttempts::default();
+        attempts.try_connect(url.clone(), "wrong".into(), tx);
+        let outcome = next_outcome(&mut rx).await.expect("one answer");
+        server.abort();
+        assert_eq!(
+            attempts.finish(outcome),
+            Some(ConnectStep::Failed {
+                url,
+                reason: pp_protocol::sse::AUTH_REFUSED_REASON.into()
+            })
+        );
+    }
+
+    /// SF-01 (3), worker side: the person closes the dialog while the probe waits. The try ends:
+    /// its task stops, and no answer and no switch come.
+    #[tokio::test]
+    async fn connfix2_sf01_cancel_ends_the_waiting_try() {
+        let (url, mut seen, server) = me_server("tok", true).await;
+        let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+        let mut attempts = ConnectAttempts::default();
+        attempts.try_connect(url, "tok".into(), tx);
+        next_seen(&mut seen).await;
+        assert!(attempts.is_pending());
+
+        assert!(attempts.cancel(), "a try was under way");
+        assert!(!attempts.is_pending());
+        assert!(
+            next_outcome(&mut rx).await.is_none(),
+            "SF-01: a cancelled try sends no answer (its task ended)"
+        );
+        assert!(!attempts.cancel(), "nothing is left to cancel");
+        server.abort();
+    }
+
+    /// SF-01: a newer try ends the older one. An answer of the older try that was on its way
+    /// is dropped; the answer of the newer one counts.
+    #[tokio::test]
+    async fn connfix2_sf01_answer_of_an_older_try_is_dropped() {
+        let (url, mut seen, server) = me_server("tok", true).await;
+        let (tx, _rx) = tokio_mpsc::unbounded_channel();
+        let mut attempts = ConnectAttempts::default();
+        attempts.try_connect(url.clone(), "old".into(), tx.clone());
+        next_seen(&mut seen).await;
+        let first = attempts.number;
+        attempts.try_connect(url.clone(), "new".into(), tx);
+        let second = attempts.number;
+        server.abort();
+
+        assert_eq!(
+            attempts.finish(ProbeOutcome {
+                number: first,
+                result: Ok(Some("alice".into())),
+            }),
+            None,
+            "the older try ended"
+        );
+        assert!(attempts.is_pending(), "the newer try still waits");
+        assert_eq!(
+            attempts.finish(ProbeOutcome {
+                number: second,
+                result: Ok(Some("alice".into())),
+            }),
+            Some(ConnectStep::Switch {
+                url,
+                token: "new".into(),
+                person: Some("alice".into()),
+            })
+        );
+    }
+
+    /// SF-02 (5), worker side: the found key that the window gives for an empty key field reaches
+    /// the server, and the server takes it: no 401. With no key, the server refuses.
+    #[tokio::test]
+    async fn connfix2_sf02_probe_carries_the_found_key() {
+        let (url, mut seen, server) = me_server("disc-tok", false).await;
+        assert_eq!(probe_server(&url, "disc-tok").await, Ok(Some("alice".into())));
+        let (_, auth) = next_seen(&mut seen).await;
+        assert_eq!(auth.as_deref(), Some("Bearer disc-tok"));
+        assert_eq!(
+            probe_server(&url, "").await,
+            Err(pp_protocol::sse::AUTH_REFUSED_REASON.to_string()),
+            "without the found key the server refuses (the SF-02 defect)"
+        );
+        server.abort();
+    }
+
+    /// X-132: a switch to the same server with the key of another person names no session of the
+    /// person before. The same person (or a probe that names them) keeps the session.
+    #[test]
+    fn connfix2_x132_another_person_on_the_same_server_starts_with_no_session() {
+        let active = PocketClient::new("http://127.0.0.1:4001", "key-ada").unwrap();
+        let url = "http://127.0.0.1:4001/";
+        // The probe names another person.
+        assert!(switch_names_other_person(
+            url,
+            "key-bob",
+            Some("bob"),
+            Some(&active),
+            Some("ada")
+        ));
+        // The probe names the same person with another key.
+        assert!(!switch_names_other_person(
+            url,
+            "key-ada-2",
+            Some("ada"),
+            Some(&active),
+            Some("ada")
+        ));
+        // No probe (no working connection): another key counts as another person.
+        assert!(switch_names_other_person(
+            url,
+            "key-bob",
+            None,
+            Some(&active),
+            Some("ada")
+        ));
+        assert!(!switch_names_other_person(
+            url,
+            "key-ada",
+            None,
+            Some(&active),
+            None
+        ));
+        // Another server: the scope resets the link anyway.
+        assert!(!switch_names_other_person(
+            "http://127.0.0.1:4002",
+            "key-bob",
+            None,
+            Some(&active),
+            Some("ada")
+        ));
+        assert!(!switch_names_other_person(url, "key-bob", None, None, None));
     }
 }

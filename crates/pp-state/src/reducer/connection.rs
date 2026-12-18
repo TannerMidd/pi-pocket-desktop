@@ -374,4 +374,84 @@ mod tests {
         );
         assert!(st.notices.last().is_some_and(|n| !n.connection));
     }
+
+    /// SF-01: while a try keeps the working connection, a reconnect of that connection does not
+    /// confirm the key of the try, does not end the try, and its failures are not the try's error.
+    #[test]
+    fn connfix2_sf01_working_connection_events_do_not_touch_a_try() {
+        let mut st = connected("http://127.0.0.1:4001");
+        st.server_tokens
+            .insert("http://127.0.0.1:4001".into(), "tok-a".into());
+        st.server_token = "tok-a".into();
+        st.active_modal = Some(ActiveModal::Connect);
+        st.connect_trial = Some("http://127.0.0.1:4001".into());
+        st.connect_keeps_current = true;
+        st.pending_connect_token = Some(("http://127.0.0.1:4001".into(), "tok-new".into()));
+
+        apply_server_event(
+            &mut st,
+            ServerEvent::Reconnecting {
+                attempt: 1,
+                reason: RAW.into(),
+            },
+        );
+        assert_eq!(st.connect_error, None, "A's failure is not the try's error");
+        apply_server_event(
+            &mut st,
+            ServerEvent::Connected {
+                url: "http://127.0.0.1:4001".into(),
+            },
+        );
+        assert_eq!(
+            st.server_tokens
+                .get("http://127.0.0.1:4001")
+                .map(String::as_str),
+            Some("tok-a"),
+            "SF-01: the key of the try waits for its own answer"
+        );
+        assert_eq!(st.server_token, "tok-a");
+        assert!(st.pending_connect_token.is_some());
+        assert_eq!(st.connect_trial.as_deref(), Some("http://127.0.0.1:4001"));
+        assert_eq!(st.active_modal, Some(ActiveModal::Connect));
+    }
+
+    /// SF-02: a found key that connects is kept for its origin and marked as found; a typed key
+    /// for the same origin later clears the mark.
+    #[test]
+    fn connfix2_sf02_connected_keeps_a_found_key_and_marks_it() {
+        let mut st = AppState {
+            pending_connect_token: Some(("http://127.0.0.2:45903".into(), "disc-tok".into())),
+            pending_token_found: true,
+            ..Default::default()
+        };
+        apply_server_event(
+            &mut st,
+            ServerEvent::Connected {
+                url: "http://127.0.0.2:45903".into(),
+            },
+        );
+        assert_eq!(
+            st.server_tokens
+                .get("http://127.0.0.2:45903")
+                .map(String::as_str),
+            Some("disc-tok")
+        );
+        assert!(st.found_token_origins.contains("http://127.0.0.2:45903"));
+        assert!(!st.pending_token_found);
+
+        st.pending_connect_token = Some(("http://127.0.0.2:45903".into(), "typed".into()));
+        apply_server_event(
+            &mut st,
+            ServerEvent::Connected {
+                url: "http://127.0.0.2:45903/".into(),
+            },
+        );
+        assert!(!st.found_token_origins.contains("http://127.0.0.2:45903"));
+        assert_eq!(
+            st.server_tokens
+                .get("http://127.0.0.2:45903")
+                .map(String::as_str),
+            Some("typed")
+        );
+    }
 }
