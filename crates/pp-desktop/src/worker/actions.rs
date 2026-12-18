@@ -28,12 +28,13 @@ pub(super) async fn handle_action(
         // that makes a session (`CreateSession`, `Fork`, `ContinuePiSession`, `ForkSession`,
         // `ResendEntry`) emits `BackendEvent::SwitchedToNewSession`, and `select_session` sends
         // the one `SwitchSession` with the next counter value. The worker loop still grows the
-        // counter for `ForkSession` and `ResendEntry` too (`spawn.rs`): that leaves gaps, which
+        // counter for `ForkSession` and `ResendEntry` too (`spawn/mod.rs`): that leaves gaps, which
         // are harmless, because the server needs growing numbers, not consecutive ones.
+        // The worker loop runs `SwitchSession` itself (`spawn/connect.rs` `switch_session`, TR-02):
+        // it owns the wanted-session slot and the reconnect wake. This arm serves a direct
+        // `execute_command` call and posts the same way: a failed switch is no error.
         AppAction::SwitchSession(id) => {
-            if let Some(cid) = conn_id {
-                client.switch_conversation(&cid, id, seq).await?;
-            }
+            super::spawn::post_switch(&client, conn_id.as_deref(), id, seq).await;
         }
         AppAction::CreateSession {
             cwd,

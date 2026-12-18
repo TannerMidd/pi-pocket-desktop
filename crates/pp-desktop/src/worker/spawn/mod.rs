@@ -21,7 +21,8 @@ use tracing::{info, warn};
 use super::{BackendCommand, BackendEvent, cmd_agy, cmd_panels, dispatch::execute_command};
 use crate::app_state::DesktopState;
 use config::initial_access_mode;
-use connect::start_connection;
+pub(super) use connect::post_switch;
+use connect::{ServerChoice, StartedServer, set_aside, start_connection, switch_session};
 use launcher::{
     SpawnedServer, blocked_app_owned_update, guard_app_owned_update_event, probe_local_server,
     shutdown_managed_child, try_spawn_and_wait,
@@ -73,8 +74,10 @@ pub fn spawn_backend_worker(
                 Arc::new(Mutex::new(HashMap::new()));
             let mut active_client: Option<PocketClient> = None;
             let mut sse_shutdown: Option<watch::Sender<bool>> = None;
-            type BootstrapResult = Option<SpawnedServer>;
-            enum AccessSwitchOutcome {
+            // Each start result carries the number of its server choice (TR-18).
+            type BootstrapResult = (u64, Option<SpawnedServer>);
+            type AccessSwitchOutcome = (u64, AccessSwitch);
+            enum AccessSwitch {
                 Switched {
                     child: tokio::process::Child,
                     url: String,
@@ -102,6 +105,9 @@ pub fn spawn_backend_worker(
             let mut access_switch_task: Option<tokio::task::JoinHandle<()>> = None;
             let mut switch_seq: u64 = 0;
             let mut desktop_theme_polling = false;
+            // The session that each new connection names, kept across connections (TR-02).
+            let sse_link = pp_protocol::sse::SseLink::default();
+            let mut server_choice = ServerChoice::default();
 
             let cancel_bootstrap = |slot: &mut Option<tokio::task::JoinHandle<()>>| {
                 if let Some(handle) = slot.take() {
@@ -115,7 +121,8 @@ pub fn spawn_backend_worker(
                                     access_mode: String,
                                     ui_handle: AppHandle<DesktopState>,
                                     emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync>,
-                                    tx: tokio_mpsc::UnboundedSender<BootstrapResult>| {
+                                    tx: tokio_mpsc::UnboundedSender<BootstrapResult>,
+                                    number: u64| {
                 if let Some(prev) = slot.take() {
                     prev.abort();
                 }
@@ -128,7 +135,7 @@ pub fn spawn_backend_worker(
                         &emit_srv,
                     )
                     .await;
-                    let _ = tx.send(result);
+                    let _ = tx.send((number, result));
                 }));
             };
 
@@ -160,6 +167,7 @@ pub fn spawn_backend_worker(
                     &shared_connection_id,
                     &last_desktop_theme_stamp,
                     &emit_server,
+                    &sse_link,
                 );
             } else if let Some((url, token, detected_access)) =
                 probe_local_server(cfg.data_dir.as_deref()).await
@@ -178,6 +186,7 @@ pub fn spawn_backend_worker(
                     &shared_connection_id,
                     &last_desktop_theme_stamp,
                     &emit_server,
+                    &sse_link,
                 );
             } else if cfg.auto_spawn {
                 launch_bootstrap(
@@ -188,6 +197,7 @@ pub fn spawn_backend_worker(
                     ui.clone(),
                     emit_server.clone(),
                     bootstrap_tx.clone(),
+                    server_choice.next(),
                 );
             } else {
                 emit_server(ServerEvent::Disconnected {
@@ -204,7 +214,15 @@ pub fn spawn_backend_worker(
             // Command dispatch + periodic desktop theme sync loop
             loop {
                 tokio::select! {
-                    Some(bootstrap_result) = bootstrap_rx.recv() => {
+                    Some((number, bootstrap_result)) = bootstrap_rx.recv() => {
+                        let place = server_choice.place(number, spawned_child.is_some());
+                        if place != StartedServer::Connect {
+                            // TR-18: the person chose another server after this start.
+                            if let Some(stale) = bootstrap_result {
+                                set_aside(place, stale.child, &mut spawned_child);
+                            }
+                            continue;
+                        }
                         bootstrap_task = None;
                         if let Some(SpawnedServer { child, url, token, app_owned }) = bootstrap_result {
                             spawned_child = Some(child);
@@ -218,13 +236,22 @@ pub fn spawn_backend_worker(
                                 &shared_connection_id,
                                 &last_desktop_theme_stamp,
                                 &emit_server,
+                                &sse_link,
                             );
                         }
                     }
-                    Some(switch_outcome) = access_switch_rx.recv() => {
+                    Some((number, switch_outcome)) = access_switch_rx.recv() => {
+                        let place = server_choice.place(number, spawned_child.is_some());
+                        if place != StartedServer::Connect {
+                            // TR-18: the person chose another server after this switch started.
+                            if let AccessSwitch::Switched { child, .. } = switch_outcome {
+                                set_aside(place, child, &mut spawned_child);
+                            }
+                            continue;
+                        }
                         access_switch_task = None;
                         match switch_outcome {
-                            AccessSwitchOutcome::Switched {
+                            AccessSwitch::Switched {
                                 child,
                                 url,
                                 token,
@@ -243,6 +270,7 @@ pub fn spawn_backend_worker(
                                     &shared_connection_id,
                                     &last_desktop_theme_stamp,
                                     &emit_server,
+                                    &sse_link,
                                 );
                                 emit(BackendEvent::AccessModeSwitched {
                                     mode: mode.clone(),
@@ -253,7 +281,7 @@ pub fn spawn_backend_worker(
                                     ),
                                 });
                             }
-                            AccessSwitchOutcome::Failed {
+                            AccessSwitch::Failed {
                                 mode,
                                 message,
                                 external_command,
@@ -300,6 +328,7 @@ pub fn spawn_backend_worker(
                             BackendCommand::App(AppAction::Connect { url, token }) => {
                                 cancel_bootstrap(&mut bootstrap_task);
                                 cancel_bootstrap(&mut access_switch_task);
+                                server_choice.next();
                                 stop_browser_frames(&mut browser_frames_task);
                                 stop_agy_polling(&mut agy_poll_task);
                                 server_app_owned.store(false, Ordering::Relaxed);
@@ -312,6 +341,7 @@ pub fn spawn_backend_worker(
                                     &shared_connection_id,
                                     &last_desktop_theme_stamp,
                                     &emit_server,
+                                    &sse_link,
                                 );
                             }
                             BackendCommand::App(AppAction::SpawnLocalServer) => {
@@ -329,6 +359,7 @@ pub fn spawn_backend_worker(
                                         });
                                     }
                                     cancel_bootstrap(&mut bootstrap_task);
+                                    server_choice.next();
                                     server_app_owned.store(false, Ordering::Relaxed);
                                     start_connection(
                                         url,
@@ -339,6 +370,7 @@ pub fn spawn_backend_worker(
                                         &shared_connection_id,
                                         &last_desktop_theme_stamp,
                                         &emit_server,
+                                        &sse_link,
                                     );
                                 } else if bootstrap_task
                                     .as_ref()
@@ -361,6 +393,7 @@ pub fn spawn_backend_worker(
                                         ui.clone(),
                                         emit_server.clone(),
                                         bootstrap_tx.clone(),
+                                        server_choice.next(),
                                     );
                                 }
                             }
@@ -390,6 +423,7 @@ pub fn spawn_backend_worker(
                                     let ui_handle = ui.clone();
                                     let emit_srv = emit_server.clone();
                                     let tx = access_switch_tx.clone();
+                                    let number = server_choice.next();
                                     access_switch_task = Some(tokio::spawn(async move {
                                         emit_srv(ServerEvent::Notice(NoticeEvent {
                                             level: "info".into(),
@@ -409,13 +443,13 @@ pub fn spawn_backend_worker(
                                         .await
                                         {
                                             Some(SpawnedServer { child, url, token, app_owned }) => {
-                                                let _ = tx.send(AccessSwitchOutcome::Switched {
+                                                let _ = tx.send((number, AccessSwitch::Switched {
                                                     child,
                                                     url,
                                                     token,
                                                     mode,
                                                     app_owned,
-                                                });
+                                                }));
                                             }
                                             None => {
                                                 let hint = match mode.as_str() {
@@ -424,14 +458,14 @@ pub fn spawn_backend_worker(
                                                     "lan" => "Ensure a local network interface is connected.",
                                                     _ => "Check your local Pi Pocket server installation.",
                                                 };
-                                                let _ = tx.send(AccessSwitchOutcome::Failed {
+                                                let _ = tx.send((number, AccessSwitch::Failed {
                                                     mode: mode.clone(),
                                                     message: format!(
                                                         "Failed to start Pi Pocket server in {} mode. {hint}",
                                                         access_mode_label(&mode)
                                                     ),
                                                     external_command: None,
-                                                });
+                                                }));
                                             }
                                         }
                                     }));
@@ -451,6 +485,7 @@ pub fn spawn_backend_worker(
                                     let ui_handle = ui.clone();
                                     let emit_srv = emit_server.clone();
                                     let tx = access_switch_tx.clone();
+                                    let number = server_choice.next();
                                     access_switch_task = Some(tokio::spawn(async move {
                                         match try_spawn_and_wait(
                                             &repo_dir,
@@ -462,23 +497,23 @@ pub fn spawn_backend_worker(
                                         .await
                                         {
                                             Some(SpawnedServer { child, url, token, app_owned }) => {
-                                                let _ = tx.send(AccessSwitchOutcome::Switched {
+                                                let _ = tx.send((number, AccessSwitch::Switched {
                                                     child,
                                                     url,
                                                     token,
                                                     mode,
                                                     app_owned,
-                                                });
+                                                }));
                                             }
                                             None => {
-                                                let _ = tx.send(AccessSwitchOutcome::Failed {
+                                                let _ = tx.send((number, AccessSwitch::Failed {
                                                     mode: mode.clone(),
                                                     message: format!(
                                                         "Failed to start Pi Pocket server in {} mode.",
                                                         access_mode_label(&mode)
                                                     ),
                                                     external_command: None,
-                                                });
+                                                }));
                                             }
                                         }
                                     }));
@@ -546,6 +581,16 @@ pub fn spawn_backend_worker(
                                 );
                                 agy_poll_task = Some((sd_tx, handle));
                             }
+                            BackendCommand::App(AppAction::SwitchSession(id)) => {
+                                switch_seq += 1;
+                                switch_session(
+                                    active_client.clone(),
+                                    id,
+                                    switch_seq,
+                                    &sse_link,
+                                    &shared_connection_id,
+                                );
+                            }
                             other => {
                                 let Some(client) = active_client.clone() else {
                                     if !other.is_passive() {
@@ -566,8 +611,7 @@ pub fn spawn_backend_worker(
                                 let bg_map = bg_attempt_ids.clone();
                                 if matches!(
                                     other,
-                                    BackendCommand::App(AppAction::SwitchSession(_))
-                                        | BackendCommand::ForkSession { .. }
+                                    BackendCommand::ForkSession { .. }
                                         | BackendCommand::ResendEntry { .. }
                                 ) {
                                     switch_seq += 1;
