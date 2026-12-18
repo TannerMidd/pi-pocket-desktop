@@ -719,10 +719,10 @@ mod own2_tests {
 
     #[test]
     fn own2_x353_peek_line_preview_kinds() {
-        let user = json!({ "kind": "user", "text": "Hello", "from": "Tanner" });
+        let user = json!({ "kind": "user", "text": "Hello", "from": "Jordan" });
         assert_eq!(
             peek_line_preview(&user),
-            Some((Some("Tanner".to_string()), "Hello".to_string()))
+            Some((Some("Jordan".to_string()), "Hello".to_string()))
         );
         let shell = json!({ "kind": "shell", "command": "ls -la", "status": "done" });
         assert_eq!(peek_line_preview(&shell), Some((None, "$ ls -la".to_string())));
