@@ -21,6 +21,9 @@ use tracing::{info, warn};
 
 use super::start_guard::{ServerStops, StartedChild, wait_for_stops};
 use crate::app_state::DesktopState;
+#[cfg(all(test, target_os = "linux"))]
+pub(super) use crate::proc_tree::process_runs;
+use crate::proc_tree::kill_child_tree;
 
 /// Gracefully shuts down a Desktop-managed `pi-pocket --desktop` launcher process.
 ///
@@ -37,103 +40,13 @@ pub(super) async fn shutdown_managed_child(mut child: tokio::process::Child) {
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// Waits [`STOP_GRACE`] for `child` to quit. Then it kills `child` and every process under it
-/// (CONN-FIX-7): a launcher killed alone leaves its server running, which holds the port and the
-/// data folder.
+/// (CONN-FIX-7; on every platform since CONN-FIX-9, X-252): a launcher killed alone leaves its
+/// server running, which holds the port and the data folder.
 async fn stop_after_grace(child: &mut tokio::process::Child) {
     if tokio::time::timeout(STOP_GRACE, child.wait()).await.is_ok() {
         return;
     }
-    let tree = child.id().map(processes_under).unwrap_or_default();
-    let _ = child.kill().await;
-    let _ = child.wait().await;
-    kill_processes(&tree).await;
-}
-
-/// The processes under `pid`, found with the process-tree walk of T-03
-/// ([`is_pid_or_descendant`]). Only Linux lists them; elsewhere the list is empty.
-fn processes_under(pid: u32) -> Vec<u32> {
-    #[cfg(target_os = "linux")]
-    {
-        let Ok(entries) = std::fs::read_dir("/proc") else {
-            return Vec::new();
-        };
-        entries
-            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
-            .filter(|&other| other != pid && is_pid_or_descendant(other, pid))
-            .collect()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = pid;
-        Vec::new()
-    }
-}
-
-/// Kills a process and every process under it when it drops, unless it was disarmed
-/// (CONN-FIX-8): for a command whose task can stop or time out, such as the managed npm install.
-/// The list of the tree is read before the kill, so no child is left to run on.
-pub(in crate::worker) struct ProcessTreeGuard(Option<u32>);
-
-impl ProcessTreeGuard {
-    pub(in crate::worker) fn new(pid: Option<u32>) -> Self {
-        Self(pid)
-    }
-
-    /// The process ended by itself: the drop kills nothing.
-    pub(in crate::worker) fn disarm(&mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for ProcessTreeGuard {
-    fn drop(&mut self) {
-        let Some(pid) = self.0.take() else {
-            return;
-        };
-        let mut pids = processes_under(pid);
-        pids.insert(0, pid);
-        #[cfg(unix)]
-        let _ = std::process::Command::new("kill")
-            .arg("-KILL")
-            .args(pids.iter().map(u32::to_string))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-        #[cfg(not(unix))]
-        let _ = pids;
-    }
-}
-
-/// `true` while `pid` runs (Linux); a zombie does not run.
-#[cfg(target_os = "linux")]
-pub(super) fn process_runs(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        stat.rsplit_once(')')
-            .is_some_and(|(_, rest)| !rest.trim_start().starts_with(['Z', 'X']))
-    })
-}
-
-/// Kills the processes `pids` (SIGKILL) and waits a short time until they end.
-async fn kill_processes(pids: &[u32]) {
-    if pids.is_empty() {
-        return;
-    }
-    let _ = tokio::process::Command::new("kill")
-        .arg("-KILL")
-        .args(pids.iter().map(u32::to_string))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .await;
-    #[cfg(target_os = "linux")]
-    for _ in 0..40 {
-        if !pids.iter().any(|&pid| process_runs(pid)) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    kill_child_tree(child).await;
 }
 
 /// Notification that a watched Desktop-managed launcher exited on its own (TR-16).
