@@ -408,11 +408,18 @@ pub(crate) fn mentions_files(edit: &TextEdit) -> bool {
     })
 }
 
+/// The longest passage a quote keeps, in characters (`web/quote-text.js` `QUOTE_MAX`).
+const QUOTE_MAX: usize = 1500;
+
+/// A passage as quote lines, all of them (P-138, `web/quote-text.js` `quoteLines`).
 fn quote_lines(quote: &str) -> String {
-    quote
-        .lines()
-        .take(4)
-        .map(|l| format!("> {l}"))
+    let text = quote.trim().replace("\r\n", "\n").replace('\r', "\n");
+    let cut = match text.char_indices().nth(QUOTE_MAX) {
+        Some((at, _)) => format!("{}…", text[..at].trim_end()),
+        None => text,
+    };
+    cut.split('\n')
+        .map(|l| if l.is_empty() { ">".to_string() } else { format!("> {l}") })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -780,6 +787,10 @@ impl DesktopState {
             return;
         }
         let expanded = self.composer_input.expand(id, &raw);
+        if self.app.quoted_entry_of(id).is_some() && expanded.starts_with(['/', '!']) {
+            self.app.push_notice("info", "A quote cannot go with a command. Remove the quotes to run it.");
+            return;
+        }
 
         // Direct shell execution (`!!cmd` hidden, `!cmd` in context)
         if let Some(cmd) = expanded.strip_prefix("!!") {
