@@ -1821,3 +1821,203 @@ fn t17_st13_pending_prefs_flush_on_exit() {
         Some("unsaved before quit")
     );
 }
+
+// ── T-16: Design tab reloads artifacts only when room.artifacts changes (ST-12) ─
+
+fn t16_design_view(
+    conv_id: u64,
+    full: bool,
+    artifacts: Option<serde_json::Value>,
+) -> BackendEvent {
+    let mut obj = serde_json::json!({
+        "full": full,
+        "conversation": {"id": conv_id, "title": "Design room", "cwd": "/w"},
+    });
+    if let Some(list) = artifacts {
+        obj["artifacts"] = list;
+    }
+    let payload: pp_protocol::types::ViewPayload =
+        serde_json::from_value(obj).expect("view payload");
+    BackendEvent::Server(ServerEvent::View(Box::new(payload)))
+}
+
+fn t16_count_load_design_artifacts(
+    rx: &mut tokio_mpsc::UnboundedReceiver<BackendCommand>,
+    conv_id: u64,
+) -> usize {
+    let mut count = 0;
+    while let Ok(cmd) = rx.try_recv() {
+        if matches!(cmd, BackendCommand::LoadDesignArtifacts { conv_id: cid } if cid == conv_id) {
+            count += 1;
+        }
+    }
+    count
+}
+
+#[test]
+fn t16_st12_design_tab_reloads_artifacts_only_when_signature_changes() {
+    let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.app.active_session = Some(88);
+    st.app.inspector = InspectorTab::Design;
+
+    let hero_v1 = serde_json::json!([{
+        "id": "landing-hero",
+        "title": "Landing Hero",
+        "type": "html",
+        "versions": [{"version": 1, "size": 1024, "createdAt": 1000}],
+    }]);
+
+    // First full view plus 9 streamed views with unchanged artifacts (both omitted and repeated).
+    st.apply_backend_event(t16_design_view(88, true, Some(hero_v1.clone())));
+    for i in 0..9 {
+        let arts = if i % 2 == 0 {
+            None
+        } else {
+            Some(hero_v1.clone())
+        };
+        st.apply_backend_event(t16_design_view(88, false, arts));
+    }
+
+    let initial_loads = t16_count_load_design_artifacts(&mut rx, 88);
+    assert!(
+        initial_loads <= 1,
+        "10 views with the same artifacts must send at most one LoadDesignArtifacts, got {initial_loads}"
+    );
+    assert_eq!(
+        initial_loads, 1,
+        "first view with artifacts should trigger one initial LoadDesignArtifacts"
+    );
+
+    // New version of the same artifact triggers exactly one more LoadDesignArtifacts.
+    let hero_v2 = serde_json::json!([{
+        "id": "landing-hero",
+        "title": "Landing Hero",
+        "type": "html",
+        "versions": [
+            {"version": 1, "size": 1024, "createdAt": 1000},
+            {"version": 2, "size": 2048, "createdAt": 2000}
+        ],
+    }]);
+    st.apply_backend_event(t16_design_view(88, false, Some(hero_v2.clone())));
+    assert_eq!(
+        t16_count_load_design_artifacts(&mut rx, 88),
+        1,
+        "view with a new artifact version must send one more LoadDesignArtifacts"
+    );
+
+    // More streamed views at v2 send nothing.
+    for _ in 0..3 {
+        st.apply_backend_event(t16_design_view(88, false, None));
+        st.apply_backend_event(t16_design_view(88, false, Some(hero_v2.clone())));
+    }
+    assert_eq!(t16_count_load_design_artifacts(&mut rx, 88), 0);
+
+    // Adding a second artifact triggers one reload; removing it triggers one reload.
+    let hero_and_card = serde_json::json!([
+        {
+            "id": "landing-hero",
+            "title": "Landing Hero",
+            "type": "html",
+            "versions": [
+                {"version": 1, "size": 1024, "createdAt": 1000},
+                {"version": 2, "size": 2048, "createdAt": 2000}
+            ],
+        },
+        {
+            "id": "pricing-card",
+            "title": "Pricing Card",
+            "type": "html",
+            "versions": [{"version": 1, "size": 512, "createdAt": 3000}],
+        }
+    ]);
+    st.apply_backend_event(t16_design_view(88, false, Some(hero_and_card)));
+    assert_eq!(t16_count_load_design_artifacts(&mut rx, 88), 1);
+
+    st.apply_backend_event(t16_design_view(88, false, Some(hero_v2)));
+    assert_eq!(t16_count_load_design_artifacts(&mut rx, 88), 1);
+}
+
+#[test]
+fn t16_st12_open_design_studio_and_ext_event_still_reload_artifacts() {
+    let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.init_image_cache(Arc::new(|| {}));
+    st.app.active_session = Some(88);
+
+    let hero_v1 = serde_json::json!([{
+        "id": "landing-hero",
+        "title": "Landing Hero",
+        "type": "html",
+        "versions": [{"version": 1, "size": 1024, "createdAt": 1000}],
+    }]);
+    // Seed room artifacts before opening Design tab.
+    st.apply_backend_event(t16_design_view(88, true, Some(hero_v1.clone())));
+    assert_eq!(t16_count_load_design_artifacts(&mut rx, 88), 0);
+
+    // Opening the Design tab must send LoadDesignArtifacts (design.rs:247).
+    st.open_design_studio(None);
+    assert_eq!(t16_count_load_design_artifacts(&mut rx, 88), 1);
+
+    // 10 streamed views with the same artifacts after tab open send 0 extra reloads.
+    for _ in 0..10 {
+        st.apply_backend_event(t16_design_view(88, false, Some(hero_v1.clone())));
+    }
+    assert_eq!(t16_count_load_design_artifacts(&mut rx, 88), 0);
+
+    // Design `ext` event (`comments`) must still reload artifacts (design.rs:378).
+    st.apply_backend_event(BackendEvent::Server(ServerEvent::ExtEvent(
+        pp_protocol::types::ExtSseEvent {
+            module: "design".into(),
+            event: "comments".into(),
+            data: serde_json::json!({ "conversation": 88, "artifact": "landing-hero" }),
+        },
+    )));
+    assert_eq!(t16_count_load_design_artifacts(&mut rx, 88), 1);
+
+    // Reopening the Design tab must still reload artifacts.
+    st.open_design_studio(None);
+    assert_eq!(t16_count_load_design_artifacts(&mut rx, 88), 1);
+}
+
+#[test]
+fn t16_st12_design_artifact_signatures_are_per_conversation() {
+    let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.app.inspector = InspectorTab::Design;
+
+    let hero_v1 = serde_json::json!([{
+        "id": "hero",
+        "title": "Hero",
+        "type": "html",
+        "versions": [{"version": 1, "size": 100, "createdAt": 1000}],
+    }]);
+    let hero_v2 = serde_json::json!([{
+        "id": "hero",
+        "title": "Hero",
+        "type": "html",
+        "versions": [
+            {"version": 1, "size": 100, "createdAt": 1000},
+            {"version": 2, "size": 200, "createdAt": 2000}
+        ],
+    }]);
+
+    st.app.active_session = Some(88);
+    st.apply_backend_event(t16_design_view(88, true, Some(hero_v1.clone())));
+    st.apply_backend_event(t16_design_view(88, false, Some(hero_v1.clone())));
+    assert_eq!(t16_count_load_design_artifacts(&mut rx, 88), 1);
+
+    // Conversation 89 tracks its own signature independently.
+    st.app.active_session = Some(89);
+    st.apply_backend_event(t16_design_view(89, true, Some(hero_v1.clone())));
+    st.apply_backend_event(t16_design_view(89, false, Some(hero_v1.clone())));
+    assert_eq!(t16_count_load_design_artifacts(&mut rx, 89), 1);
+
+    // Returning to 88 keeps 88's cached signature until artifacts actually change.
+    st.app.active_session = Some(88);
+    st.apply_backend_event(t16_design_view(88, false, Some(hero_v1)));
+    assert_eq!(t16_count_load_design_artifacts(&mut rx, 88), 0);
+
+    st.apply_backend_event(t16_design_view(88, false, Some(hero_v2)));
+    assert_eq!(t16_count_load_design_artifacts(&mut rx, 88), 1);
+}

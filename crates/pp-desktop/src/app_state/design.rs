@@ -86,6 +86,9 @@ impl DesignBackdrop {
     }
 }
 
+/// Compact signature of `room.artifacts` (ids and newest versions) per conversation (ST-12).
+pub type DesignArtifactsSignature = Vec<(String, u32, u32)>;
+
 /// State for the native Design Studio (`InspectorTab::Design`).
 pub struct DesignStudioState {
     pub tab: DesignTab,
@@ -94,6 +97,7 @@ pub struct DesignStudioState {
     pub viewport: DesignViewport,
     pub backdrop: DesignBackdrop,
     pub artifacts_by_room: HashMap<ConversationId, Vec<DesignArtifactSummary>>,
+    pub artifacts_signature_by_room: HashMap<ConversationId, DesignArtifactsSignature>,
     pub artifacts_loading: bool,
     pub artifacts_error: Option<String>,
     pub detail_by_key: HashMap<(ConversationId, String), DesignDetailResponse>,
@@ -121,6 +125,7 @@ impl Default for DesignStudioState {
             viewport: DesignViewport::Desktop,
             backdrop: DesignBackdrop::Auto,
             artifacts_by_room: HashMap::new(),
+            artifacts_signature_by_room: HashMap::new(),
             artifacts_loading: false,
             artifacts_error: None,
             detail_by_key: HashMap::new(),
@@ -142,6 +147,30 @@ impl Default for DesignStudioState {
 }
 
 impl DesktopState {
+    /// Computes the `(id, current, versions)` signature of `room.artifacts` for `conv_id` (ST-12).
+    fn design_artifacts_signature(&self, conv_id: ConversationId) -> DesignArtifactsSignature {
+        self.app
+            .rooms
+            .get(&conv_id)
+            .map(|room| {
+                room.artifacts
+                    .iter()
+                    .map(|art| (art.id.clone(), art.current, art.versions))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Sends `LoadDesignArtifacts` for `conv_id` only when `room.artifacts` changed since the
+    /// last recorded signature for that conversation (ST-12).
+    pub(super) fn maybe_reload_design_artifacts(&mut self, conv_id: ConversationId) {
+        let sig = self.design_artifacts_signature(conv_id);
+        if self.design.artifacts_signature_by_room.get(&conv_id) != Some(&sig) {
+            self.design.artifacts_signature_by_room.insert(conv_id, sig);
+            self.send_command(BackendCommand::LoadDesignArtifacts { conv_id });
+        }
+    }
+
     /// Returns HTML design artifacts for `conv_id`, merging the server's Design API list
     /// with any HTML artifacts already present in `room.artifacts`.
     pub fn design_artifacts_for(&self, conv_id: ConversationId) -> Vec<DesignArtifactSummary> {
@@ -244,6 +273,8 @@ impl DesktopState {
         self.design.artifacts_error = None;
         self.design.system_loading = true;
         self.design.system_error = None;
+        let sig = self.design_artifacts_signature(conv_id);
+        self.design.artifacts_signature_by_room.insert(conv_id, sig);
         self.send_command(BackendCommand::LoadDesignArtifacts { conv_id });
         self.send_command(BackendCommand::LoadDesignSystem { conv_id });
 

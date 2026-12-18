@@ -132,7 +132,7 @@ impl DesktopState {
                         self.prefetch_visible_entry_images(cid);
                         self.maybe_load_room_extensions(cid, false);
                         if self.app.inspector == InspectorTab::Design {
-                            self.send_command(BackendCommand::LoadDesignArtifacts { conv_id: cid });
+                            self.maybe_reload_design_artifacts(cid);
                         }
                     }
                 }
