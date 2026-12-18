@@ -684,7 +684,7 @@ dependencies = [
 
 [[package]]
 name = "pp-desktop"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "iana-time-zone",
  "pp-protocol",
@@ -703,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "pp-protocol"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "dirs",
  "futures-util",
@@ -718,7 +718,7 @@ dependencies = [
 
 [[package]]
 name = "pp-state"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "pp-protocol",
  "serde",

@@ -379,7 +379,19 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
     })
 }
 
+/// What the app is: the name and the package version, which is the release tag without its `v`
+/// (`pi-pocket-desktop 0.1.0-alpha.1` for the tag `v0.1.0-alpha.1`).
+fn version_line() -> String {
+    format!("pi-pocket-desktop {}", env!("CARGO_PKG_VERSION"))
+}
+
 fn main() {
+    if std::env::args().skip(1).any(|arg| arg == "--version" || arg == "-V") {
+        println!("{}", version_line());
+
+        return;
+    }
+
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -387,6 +399,7 @@ fn main() {
         )
         .try_init();
 
+    tracing::info!("{}", version_line());
     // Wayland `app_id` and X11 `WM_CLASS`: docks match the window to `pi-pocket-desktop.desktop`.
     // Rune ignores it on macOS and Windows.
     rune::set_app_id(notify::APP_ID);
@@ -403,6 +416,17 @@ mod tests {
     use pp_state::InspectorTab;
     use rune::Env;
     use rune::{Key, KeyEvent};
+
+    #[test]
+    fn rel1_version_line_names_the_app_and_the_workspace_version() {
+        let line = version_line();
+        assert_eq!(line, format!("pi-pocket-desktop {}", env!("CARGO_PKG_VERSION")));
+        // A release tag is `v` + this version; a pre-release tag has a hyphen (`v0.1.0-alpha.1`).
+        let version = line.strip_prefix("pi-pocket-desktop ").unwrap();
+        let core = version.split('-').next().unwrap();
+        assert_eq!(core.split('.').count(), 3, "version must be SemVer: {version}");
+        assert!(core.split('.').all(|n| n.parse::<u64>().is_ok()), "version must be SemVer: {version}");
+    }
 
     fn test_cfg() -> LaunchConfig {
         LaunchConfig {

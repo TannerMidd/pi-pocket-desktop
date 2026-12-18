@@ -163,6 +163,17 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/release-notes
 
+      - name: The tag matches the app version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [[ "$TAG" != "v$version" ]]; then
+            echo "::error::The tag $TAG does not match the workspace version $version (Cargo.toml)."
+            exit 1
+          fi
+
       # The release text is `.github/release-notes/<tag>.md` when it exists, followed by the
       # notes that GitHub generates (the merged pull requests since the last tag).
       - name: Find the release notes
