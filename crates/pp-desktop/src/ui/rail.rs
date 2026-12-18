@@ -145,8 +145,8 @@ fn render_nav_item(spec: NavItemSpec<'_>, on_click: impl Fn(&mut DesktopState) +
     button_body = rail_button(button_body, name, spec.tooltip, spec.active);
 
     if let Some((count, badge_fg, badge_bg)) = spec.badge {
-        button_body =
-            button_body.child(render_badge_pill(count, badge_fg, badge_bg, t).absolute(30.0, 2.0));
+        button_body = button_body
+            .child(render_badge_pill(count, badge_fg, badge_bg, t).pin(None, Some(2.0), Some(2.0), None));
     }
 
     row()
@@ -1087,5 +1087,91 @@ mod tests {
     fn a11y26_x332_rail_working_mark_uses_folder_color() {
         a11y26_x332_check_rail_working_mark("pocket-dark");
         a11y26_x332_check_rail_working_mark("pocket-light");
+    }
+
+    #[test]
+    fn t143_x347_rail_badge_three_digits_fits() {
+        use pp_protocol::types::{ConversationHeader, SessionArtifact, SessionListItem};
+        use pp_state::{InspectorTab, RoomState};
+
+        let mut st = DesktopState::default();
+        let cid = 101;
+        st.app.active_session = Some(cid);
+        st.app.inspector = InspectorTab::None;
+        st.app.sessions.push(SessionListItem {
+            id: cid,
+            title: Some("Design test".into()),
+            cwd: "/tmp/repo".into(),
+            ..SessionListItem::default()
+        });
+        let mut room = RoomState {
+            header: ConversationHeader {
+                id: cid,
+                kind: "session".into(),
+                title: "Design test".into(),
+                cwd: "/tmp/repo".into(),
+                ..ConversationHeader::default()
+            },
+            ..RoomState::default()
+        };
+        for i in 0..123 {
+            room.artifacts.push(SessionArtifact {
+                id: format!("art-{i}"),
+                title: format!("Artifact {i}"),
+                r#type: "html".into(),
+                versions: 1,
+                current: 1,
+                size: 128,
+                updated_at: 1_765_970_000_000 + i as u64,
+                ..SessionArtifact::default()
+            });
+        }
+        st.app.rooms.insert(cid, room);
+        assert_eq!(st.design_artifacts_for(cid).len(), 123);
+
+        let rt = run(st);
+        let all = rt.elements();
+        let design_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("rail-dest-Design"))
+            .expect("X-347: rail-dest-Design must render");
+        let is_descendant = |mut idx: usize, anc: usize| -> bool {
+            while let Some(p) = all[idx].parent {
+                if p == anc {
+                    return true;
+                }
+                idx = p;
+            }
+            false
+        };
+        let badge_text = all
+            .iter()
+            .enumerate()
+            .find(|(idx, e)| {
+                !e.exiting
+                    && is_descendant(*idx, design_idx)
+                    && e.text.as_deref() == Some("99+")
+            })
+            .expect("X-347: 123 artifacts must display 99+ badge under rail-dest-Design");
+        let badge_pill_idx = all[badge_text.0].parent.expect("badge pill parent");
+        let button_body_idx = all[badge_pill_idx].parent.expect("button body parent");
+        eprintln!(
+            "T-143 X-347: rail-dest-Design={:?} button_body={:?} inset={:?} badge_pill={:?}",
+            all[design_idx].rect,
+            all[button_body_idx].rect,
+            all[button_body_idx].inset,
+            all[badge_pill_idx].rect,
+        );
+
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "rail-dest-Design",
+            "X-347 rail Design 3-digit badge",
+        );
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "rail",
+            "X-347 rail 3-digit badge",
+        );
     }
 }

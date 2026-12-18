@@ -142,6 +142,15 @@ fn render_presence_strip(room: &RoomState, k: &Kit, t: &PocketTokens) -> El {
         .map(|p| p.name.as_str())
         .collect();
 
+    let pills_scroll = col()
+        .key("people-presence-scroll")
+        .w_full()
+        .min_w(0.0)
+        .max_h(120.0)
+        .scroll(ScrollSpec::default())
+        .child(pills)
+        .pocket_scroll_bar(k);
+
     let mut strip = col()
         .key("people-presence")
         .w_full()
@@ -149,7 +158,7 @@ fn render_presence_strip(room: &RoomState, k: &Kit, t: &PocketTokens) -> El {
         .py(8.0)
         .gap(5.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-        .child(pills);
+        .child(pills_scroll);
 
     if !typing_names.is_empty() {
         let label = if typing_names.len() == 1 {
@@ -480,7 +489,7 @@ fn render_people_chat(
                 .key("people-chat-scroll")
                 .w_full()
                 .grow(1.0)
-                .min_h(0.0)
+                .min_h(80.0)
                 .scroll(ScrollSpec { stick_bottom: true })
                 .child(messages)
                 .pocket_scroll_bar(k),
@@ -1364,6 +1373,102 @@ mod tests {
     fn a11y8_people_and_agents_controls_are_tab_stops() {
         a11y8_check_people_controls();
         a11y8_check_agents_controls();
+    }
+
+    const T143_X348_CHILD_ENV: &str = "PPD_T143_X348_CHILD";
+    const T143_X348_CHILD_DONE: &str = "t143-x348-done";
+
+    #[inline(never)]
+    fn run_x348_people_scene(inspector_w: f32, viewport: (f32, f32), label: &str) {
+        use pp_protocol::types::{ChatMessage, PresencePerson};
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.inspector_pane.set_width(inspector_w);
+        st.open_inspector(InspectorTab::People);
+        st.app.people_tab = PeopleTab::Chat;
+        let cid = st.app.active_session.expect("active session");
+        if let Some(room) = st.app.rooms.get_mut(&cid) {
+            room.presence = (0..123)
+                .map(|i| PresencePerson {
+                    id: format!("u-{i}"),
+                    name: format!("Person {i}"),
+                    role: "member".into(),
+                    tabs: 1,
+                    away: Some(i % 7 == 0),
+                    typing: None,
+                })
+                .collect();
+            room.chat = (0..8)
+                .map(|i| ChatMessage {
+                    id: format!("c-{i}"),
+                    user_id: format!("u-{}", i % 3),
+                    name: format!("Person {}", i % 3),
+                    text: format!("Side chat message #{i} discussing the deployment steps."),
+                    at: 1_765_970_000_000 + i as u64 * 1000,
+                    kind: None,
+                    mentions: None,
+                    quote: None,
+                })
+                .collect();
+        }
+        let rt = run_ui(st, viewport);
+        let chat_scroll = crate::text_flow::check::rect_of(&rt, "people-chat-scroll");
+        let presence_rect = crate::text_flow::check::rect_of(&rt, "people-presence");
+        eprintln!(
+            "T-143 X-348 [{label}]: people-presence={presence_rect:?} people-chat-scroll={chat_scroll:?}"
+        );
+        assert!(
+            chat_scroll[3] >= 80.0,
+            "X-348 ({label}): people-chat-scroll must have visible height >= 80 pt with 123 presence rows, got {:.1} pt ({chat_scroll:?})",
+            chat_scroll[3]
+        );
+        assert_no_horizontal_overflow(&rt, "people-tab", label);
+    }
+
+    #[test]
+    fn t143_x348_people_chat_scroll_child() {
+        if std::env::var(T143_X348_CHILD_ENV).as_deref() != Ok("1") {
+            return;
+        }
+        run_x348_people_scene(280.0, (1280.0, 800.0), "280pt-1280x800");
+        run_x348_people_scene(460.0, (1280.0, 800.0), "460pt-1280x800");
+        run_x348_people_scene(280.0, (860.0, 560.0), "280pt-860x560");
+        eprintln!("{T143_X348_CHILD_DONE}");
+    }
+
+    #[test]
+    fn t143_x348_people_chat_scroll_has_height_no_warning() {
+        let child = concat!(module_path!(), "::t143_x348_people_chat_scroll_child");
+        let child = child.split_once("::").map_or(child, |(_, rest)| rest);
+        let exe = std::env::current_exe().expect("test binary path");
+        let out = std::process::Command::new(exe)
+            .args(["--exact", child, "--nocapture", "--test-threads=1"])
+            .env(T143_X348_CHILD_ENV, "1")
+            .env_remove("RUNE_PERF_WARN")
+            .output()
+            .expect("spawn X-348 child test");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "X-348 child failed ({}):\n{stderr}",
+            out.status
+        );
+        assert!(
+            stderr.lines().any(|l| l.trim() == T143_X348_CHILD_DONE),
+            "X-348 child did not finish:\n{stderr}"
+        );
+        let rune_warnings: Vec<&str> = stderr
+            .lines()
+            .filter(|l| l.starts_with("rune: "))
+            .collect();
+        assert!(
+            rune_warnings.is_empty(),
+            "X-348: People panel with 123 presence rows printed {} Rune warning(s):\n{}",
+            rune_warnings.len(),
+            rune_warnings.join("\n")
+        );
     }
 }
 

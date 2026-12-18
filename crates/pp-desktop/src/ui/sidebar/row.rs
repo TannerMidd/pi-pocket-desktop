@@ -5,8 +5,8 @@ use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::family::{FamilyIndex, relative_age};
 use pp_state::{AppAction, Need, Priority, SessionMark, folder_color_hex};
 use rune::{
-    Color, Cursor, Drag, El, ElementInfo, Key, KeyEvent, Mods, Phase, TextStyle, Tx, col, el, row,
-    text,
+    Color, Cursor, Drag, El, ElementInfo, Key, KeyEvent, KeyPlatform, Mods, Phase, TextStyle, Tx,
+    col, el, row, text,
 };
 use rune_kit::{Kit, headless};
 
@@ -238,9 +238,14 @@ fn handle_row_plain_press(st: &mut DesktopState, sess_id: ConversationId) {
     st.select_session(sess_id);
 }
 
-fn is_mod_drag(d: &Drag) -> bool {
+fn is_mod_drag(d: &Drag, platform: KeyPlatform) -> bool {
     let m = d.press_mods();
-    (m.cmd || m.ctrl) && !m.alt && !m.shift && !d.touch()
+    crate::keys::mod_held(m, platform) && !m.alt && !m.shift && !d.touch()
+}
+
+fn is_mac_ctrl_click(d: &Drag, platform: KeyPlatform) -> bool {
+    let m = d.press_mods();
+    platform == KeyPlatform::Mac && m.ctrl && !m.cmd && !m.alt && !m.shift && !d.touch()
 }
 
 fn apply_mod_drag_at(st: &mut DesktopState, seq: u64, wy: f32, elements: &[ElementInfo]) {
@@ -277,7 +282,33 @@ fn apply_mod_drag_at(st: &mut DesktopState, seq: u64, wy: f32, elements: &[Eleme
 }
 
 fn handle_row_drag(st: &mut DesktopState, sess_id: ConversationId, d: &mut Drag, tx: &mut Tx) {
-    if !is_mod_drag(d) {
+    let platform = tx.key_platform();
+    if is_mac_ctrl_click(d, platform) {
+        match d.phase {
+            Phase::Down => {
+                SELECTION_TRACK.with(|cell| {
+                    cell.borrow_mut().suppress_press = Some(sess_id);
+                });
+            }
+            Phase::Move => {}
+            Phase::Up => {
+                let moved_past_slop = d.dx.abs() > 4.0 || d.dy.abs() > 4.0;
+                let inside = d.x >= 0.0 && d.x <= d.w && d.y >= 0.0 && d.y <= d.h;
+                if !d.cancelled() && !moved_past_slop && inside {
+                    st.open_overlay(Overlay::SessionActions {
+                        session_id: sess_id,
+                    });
+                } else {
+                    SELECTION_TRACK.with(|cell| {
+                        cell.borrow_mut().suppress_press = None;
+                    });
+                }
+            }
+        }
+        return;
+    }
+
+    if !is_mod_drag(d, platform) {
         if d.phase == Phase::Down {
             SELECTION_TRACK.with(|cell| {
                 cell.borrow_mut().suppress_press = None;
@@ -1191,9 +1222,12 @@ pub(super) fn render_session_row(
                     });
                     return true;
                 }
-                if ev.mods.cmd || ev.mods.ctrl {
+                if crate::keys::mod_held(ev.mods, tx.key_platform()) {
                     toggle_row_selection(st, sess_id);
                     return true;
+                }
+                if tx.key_platform() == KeyPlatform::Mac && ev.mods.ctrl {
+                    return false;
                 }
                 handle_row_plain_press(st, sess_id);
                 true
@@ -3432,5 +3466,167 @@ mod a11y17_ring_tests {
             check_unread_dot_ring(palette_id);
             check_surface_dots_soft_ring(palette_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod t143_tests {
+    use pp_protocol::types::{SessionApprovalBrief, SessionListItem};
+    use rune::{Env, Key, KeyEvent, KeyPlatform, Mods, PhysicalInput, Runtime};
+
+    use crate::app_state::{DesktopState, Overlay};
+
+    fn make_state() -> DesktopState {
+        let mut st = DesktopState::default();
+        st.app.sidebar_folded = false;
+        st.app.sessions = vec![
+            SessionListItem {
+                id: 101,
+                title: Some("Session 101".into()),
+                cwd: "/tmp/proj".into(),
+                updated_at: 2_000,
+                waiting: true,
+                approval: Some(SessionApprovalBrief {
+                    id: "appr-101".into(),
+                    conversation_id: 101,
+                    tool: "bash".into(),
+                    subject: "run".into(),
+                    reason: String::new(),
+                    requested_by: None,
+                    form: None,
+                    at: 1_900,
+                    count: 1,
+                }),
+                ..SessionListItem::default()
+            },
+            SessionListItem {
+                id: 102,
+                title: Some("Session 102".into()),
+                cwd: "/tmp/proj".into(),
+                updated_at: 1_900,
+                ended_at: Some(1_900),
+                ..SessionListItem::default()
+            },
+        ];
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        st
+    }
+
+    fn run_rt(st: DesktopState, platform: KeyPlatform) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 900.0),
+            Env::new(true, 1.0),
+        );
+        rt.set_key_platform(platform);
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn click_key_with_mods(rt: &mut Runtime<DesktopState>, key: &str, mods: Mods, clock: &mut f64) {
+        let (x, y) = rt
+            .find(key)
+            .unwrap_or_else(|| panic!("expected element `{key}`"));
+        rt.physical_input(PhysicalInput::Modifiers(mods));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        *clock += 0.05;
+        rt.frame(*clock);
+        rt.physical_input(PhysicalInput::Modifiers(Mods::NONE));
+    }
+
+    fn press(rt: &mut Runtime<DesktopState>, key: Key, mods: Mods, clock: &mut f64) {
+        rt.key(KeyEvent { key, mods });
+        *clock += 0.05;
+        rt.frame(*clock);
+    }
+
+    #[inline(never)]
+    fn check_macos_ctrl_click_opens_menu_not_toggle() {
+        let mut rt = run_rt(make_state(), KeyPlatform::Mac);
+        let mut clock = 2.5;
+
+        // Control+click on macOS must open the row menu (SessionActions) and NOT toggle multi-selection.
+        click_key_with_mods(&mut rt, "sess-main-needs-101", Mods::CTRL, &mut clock);
+        assert!(
+            rt.state.app.multi_selected.is_empty(),
+            "X-345: macOS Control+click must not toggle multi-selection; got {:?}",
+            rt.state.app.multi_selected
+        );
+        assert_eq!(
+            rt.state.overlay,
+            Some(Overlay::SessionActions { session_id: 101 }),
+            "X-345: macOS Control+click must open SessionActions menu for row 101"
+        );
+        assert_eq!(
+            rt.state.app.active_session, None,
+            "X-345: macOS Control+click must not switch active session"
+        );
+
+        // Close overlay and verify Cmd+click on macOS STILL toggles multi-selection.
+        rt.state.overlay = None;
+        clock += 0.05;
+        rt.frame(clock);
+        click_key_with_mods(&mut rt, "sess-main-needs-101", Mods::CMD, &mut clock);
+        assert!(
+            rt.state.app.multi_selected.contains(&101),
+            "X-345: macOS Cmd+click must toggle multi-selection"
+        );
+        assert_eq!(
+            rt.state.overlay, None,
+            "X-345: macOS Cmd+click must not open SessionActions"
+        );
+
+        // Keyboard Control+Enter on macOS must NOT toggle multi-selection, while Cmd+Enter DOES.
+        rt.update(|_, tx| tx.focus("sess-main-ready-102", true));
+        clock += 0.05;
+        rt.frame(clock);
+        press(&mut rt, Key::Enter, Mods::CTRL, &mut clock);
+        assert!(
+            !rt.state.app.multi_selected.contains(&102),
+            "X-345: macOS Control+Enter must not toggle multi-selection"
+        );
+        press(&mut rt, Key::Enter, Mods::CMD, &mut clock);
+        assert!(
+            rt.state.app.multi_selected.contains(&102),
+            "X-345: macOS Cmd+Enter must toggle multi-selection"
+        );
+    }
+
+    #[inline(never)]
+    fn check_non_mac_ctrl_click_toggles_selection(platform: KeyPlatform) {
+        let mut rt = run_rt(make_state(), platform);
+        let mut clock = 2.5;
+
+        click_key_with_mods(&mut rt, "sess-main-needs-101", Mods::CTRL, &mut clock);
+        assert!(
+            rt.state.app.multi_selected.contains(&101),
+            "X-345 ({platform:?}): Ctrl+click must toggle multi-selection"
+        );
+        assert_eq!(
+            rt.state.overlay, None,
+            "X-345 ({platform:?}): Ctrl+click must not open SessionActions"
+        );
+
+        // Keyboard Ctrl+Enter must also toggle on Linux and Windows.
+        rt.update(|_, tx| tx.focus("sess-main-ready-102", true));
+        clock += 0.05;
+        rt.frame(clock);
+        press(&mut rt, Key::Enter, Mods::CTRL, &mut clock);
+        assert!(
+            rt.state.app.multi_selected.contains(&102),
+            "X-345 ({platform:?}): Ctrl+Enter must toggle multi-selection"
+        );
+    }
+
+    #[test]
+    fn t143_x345_macos_ctrl_click_is_context_not_toggle() {
+        check_macos_ctrl_click_opens_menu_not_toggle();
+        check_non_mac_ctrl_click_toggles_selection(KeyPlatform::Linux);
+        check_non_mac_ctrl_click_toggles_selection(KeyPlatform::Windows);
     }
 }
