@@ -4,7 +4,7 @@ mod context;
 mod providers;
 mod settings;
 mod usage;
-mod widgets;
+pub(crate) mod widgets;
 
 pub use self::context::render_context_info_enhanced;
 pub use self::providers::{CustomProviderFormState, render_providers_modal};
