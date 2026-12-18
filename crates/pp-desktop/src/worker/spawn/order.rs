@@ -64,7 +64,7 @@ fn runs_alongside(cmd: &BackendCommand) -> bool {
 fn conversation_of(cmd: &BackendCommand) -> Option<ConversationId> {
     use BackendCommand as B;
     match cmd {
-        B::App(action) => match action {
+        B::App(
             AppAction::UpdateSession { id, .. }
             | AppAction::Fork { id, .. }
             | AppAction::Configure { id, .. }
@@ -103,9 +103,8 @@ fn conversation_of(cmd: &BackendCommand) -> Option<ConversationId> {
             | AppAction::TogglePin { id, .. }
             | AppAction::SaveNotes { id, .. }
             | AppAction::RunExtensionCommand { id, .. }
-            | AppAction::StopExtensionCommand { id, .. } => Some(*id),
-            _ => None,
-        },
+            | AppAction::StopExtensionCommand { id, .. },
+        ) => Some(*id),
         B::ForkSession { id, .. }
         | B::ResendEntry { id, .. }
         | B::SubmitWithAttachments { id, .. } => Some(*id),
