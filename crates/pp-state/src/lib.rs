@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod demo;
 pub mod family;
+pub mod paths;
 pub mod prefs;
 pub mod reducer;
 pub mod state;
