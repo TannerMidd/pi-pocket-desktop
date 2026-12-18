@@ -490,17 +490,18 @@ pub(super) async fn handle_action(
         // ── lane: boards.team ─────────────────────────────────────────────
         //    boards.team: add new items at the end of this lane.
         // ── end of boards.team lane header ──
+        // `seq` is the peeks counter of the worker loop (TR-05). With no open connection this
+        // sends nothing: the next `hello` subscribes again (TR-04).
         AppAction::SubscribePeeks(ids) => {
             if let Some(cid) = conn_id {
-                client.subscribe_peeks(&cid, &ids).await?;
+                client.subscribe_peeks(&cid, &ids, seq).await?;
             }
         }
+        // The board subscription is `BackendCommand::SubscribeSubagents`, which has its own
+        // order number (TR-05).
         AppAction::LoadSubagentsBoard => {
             let entries = client.get_subagents_board().await?;
             emit(ServerEvent::SubagentsBoardLoaded(entries));
-            if let Some(cid) = conn_id {
-                let _ = client.subscribe_subagents(&cid, true).await;
-            }
         }
         // ── lane: panels.changes ──────────────────────────────────────────
         //    panels.changes: add new items at the end of this lane.
@@ -720,9 +721,11 @@ pub(super) async fn handle_action(
         // ── lane: pip_voice ───────────────────────────────────────────────
         //    pip_voice: add new items at the end of this lane.
         // ── end of pip_voice lane header ──
+        // `seq` is the PiP counter of the worker loop (TR-05). With no open connection this sends
+        // nothing: the next `hello` turns the PiP view on again (TR-04).
         AppAction::TogglePip(on) => {
             if let Some(cid) = conn_id {
-                let pip = client.toggle_pip(&cid, on).await?;
+                let pip = client.toggle_pip(&cid, on, seq).await?;
                 emit(ServerEvent::PipUpdated(pip));
             }
         }

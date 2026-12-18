@@ -66,7 +66,6 @@ async fn passive_commands_never_emit_action_error_while_user_actions_do() {
         Arc::new(move |sev| emit(BackendEvent::Server(sev)))
     };
 
-    let sub_seq = Arc::new(AtomicU64::new(0));
     let bg_map = Arc::new(Mutex::new(HashMap::new()));
 
     let passive_cmds = vec![
@@ -118,9 +117,7 @@ async fn passive_commands_never_emit_action_error_while_user_actions_do() {
         execute_command(
             client.clone(),
             Some("conn-1".into()),
-            "tab-1".into(),
             1,
-            sub_seq.clone(),
             bg_map.clone(),
             cmd,
             &emit,
@@ -184,9 +181,7 @@ async fn passive_commands_never_emit_action_error_while_user_actions_do() {
     execute_command(
         client,
         Some("conn-1".into()),
-        "tab-1".into(),
         1,
-        sub_seq,
         bg_map,
         user_cmd,
         &emit,
@@ -368,9 +363,7 @@ impl SwitchRig {
             execute_command(
                 self.client.clone(),
                 st.app.connection_id.clone(),
-                "tab-1".into(),
                 self.switch_seq,
-                Arc::new(AtomicU64::new(0)),
                 Arc::new(Mutex::new(HashMap::new())),
                 cmd,
                 &emit,
@@ -686,9 +679,7 @@ async fn b107a_run_queued(
         execute_command(
             client.clone(),
             Some("conn-1".into()),
-            "tab-1".into(),
             1,
-            Arc::new(AtomicU64::new(0)),
             Arc::new(Mutex::new(HashMap::new())),
             cmd,
             &emit,
@@ -833,9 +824,7 @@ async fn t02_tr02_switch_409_emits_no_action_error() {
     execute_command(
         client,
         Some("conn-closed".into()),
-        "tab-1".into(),
         1,
-        Arc::new(AtomicU64::new(0)),
         Arc::new(Mutex::new(HashMap::new())),
         BackendCommand::App(AppAction::SwitchSession(Some(9))),
         &emit,
@@ -930,7 +919,6 @@ async fn b108a_p196_stop_task_routes_by_kind_and_reloads_board() {
         ("pi.tool", 14u64, "/c/42/abort"),
     ];
 
-    let sub_seq = Arc::new(AtomicU64::new(0));
     let bg_map = Arc::new(Mutex::new(HashMap::new()));
 
     for (kind, task_id, expected_route) in cases {
@@ -947,9 +935,7 @@ async fn b108a_p196_stop_task_routes_by_kind_and_reloads_board() {
         execute_command(
             client.clone(),
             Some("conn-1".into()),
-            "tab-1".into(),
             1,
-            sub_seq.clone(),
             bg_map.clone(),
             cmd,
             &emit,
@@ -1012,9 +998,7 @@ async fn b219d_p088_stop_shell_posts_stop_route() {
     execute_command(
         client,
         Some("conn-1".into()),
-        "tab-1".into(),
         1,
-        Arc::new(AtomicU64::new(0)),
         Arc::new(Mutex::new(HashMap::new())),
         cmd,
         &emit,
@@ -1056,9 +1040,7 @@ async fn b219d_p088_stop_shell_posts_stop_route() {
     execute_command(
         err_client,
         Some("conn-1".into()),
-        "tab-1".into(),
         1,
-        Arc::new(AtomicU64::new(0)),
         Arc::new(Mutex::new(HashMap::new())),
         BackendCommand::StopShell {
             conv_id: 42,
@@ -1145,9 +1127,7 @@ fn t08_run(queues: &mut super::spawn::OrderedQueues, client: &PocketClient, cmd:
         execute_command(
             client,
             Some("conn-1".into()),
-            "tab-1".into(),
             1,
-            Arc::new(AtomicU64::new(0)),
             Arc::new(Mutex::new(HashMap::new())),
             cmd,
             &emit,
@@ -1342,9 +1322,7 @@ async fn b107d_p144_edit_queued_posts_and_restores_into_composer() {
     execute_command(
         client,
         Some("conn-1".into()),
-        "tab-1".into(),
         1,
-        Arc::new(AtomicU64::new(0)),
         Arc::new(Mutex::new(HashMap::new())),
         cmd,
         &emit,
@@ -1410,9 +1388,7 @@ async fn b107d_p145_edit_held_posts_and_restores_into_composer() {
     execute_command(
         client,
         Some("conn-1".into()),
-        "tab-1".into(),
         1,
-        Arc::new(AtomicU64::new(0)),
         Arc::new(Mutex::new(HashMap::new())),
         cmd,
         &emit,
@@ -1499,9 +1475,7 @@ fn t18_run(
         execute_command(
             client,
             Some("conn-1".into()),
-            "tab-1".into(),
             1,
-            Arc::new(AtomicU64::new(0)),
             Arc::new(Mutex::new(HashMap::new())),
             cmd,
             &emit,
@@ -1611,4 +1585,173 @@ async fn t18_st14_late_answers_of_the_old_server_are_dropped() {
     drop(queues);
     server_a.abort();
     server_b.abort();
+}
+
+/// The subscription posts that a mock server got: `(route, connection, seq, on or ids)`, in
+/// the order of arrival. It answers each with 200.
+type SubscriptionLog = Arc<Mutex<Vec<(String, String, u64, serde_json::Value)>>>;
+
+async fn spawn_mock_subscription_server() -> (String, SubscriptionLog, tokio::task::JoinHandle<()>)
+{
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let log: SubscriptionLog = Arc::new(Mutex::new(Vec::new()));
+    let log_srv = log.clone();
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let log = log_srv.clone();
+            tokio::spawn(async move {
+                let (head, body) = read_request(&mut sock).await;
+                let first_line = head.lines().next().unwrap_or("").to_string();
+                // Without the `/api` part: see `spawn_mock_switch_server`.
+                let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                let route = path.strip_prefix("/api").unwrap_or(path).to_string();
+                let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                let connection = v["connection"].as_str().unwrap_or("").to_string();
+                let seq = v["seq"].as_u64().unwrap_or(0);
+                let what = v.get("on").or_else(|| v.get("ids")).cloned().unwrap_or_default();
+                log.lock().unwrap().push((route, connection, seq, what));
+                let json = r#"{"pip":null}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}"), log, handle)
+}
+
+/// Runs `cmds` as the worker loop does: the order number is taken in command order
+/// (`spawn/mod.rs`); the requests then run in `run_order`, as parallel tasks can.
+async fn run_subscriptions(
+    client: &PocketClient,
+    conn_id: Option<&str>,
+    cmds: Vec<BackendCommand>,
+    run_order: &[usize],
+) {
+    let mut seqs = super::cmd_panels::SubscriptionSeqs::default();
+    let switch_seq = 0;
+    let numbered: Vec<(u64, BackendCommand)> = cmds
+        .into_iter()
+        .map(|cmd| (seqs.next(&cmd).unwrap_or(switch_seq), cmd))
+        .collect();
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = Arc::new(|_| {});
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = Arc::new(|_| {});
+    for &i in run_order {
+        let (seq, cmd) = numbered[i].clone();
+        execute_command(
+            client.clone(),
+            conn_id.map(str::to_string),
+            seq,
+            Arc::new(Mutex::new(HashMap::new())),
+            cmd,
+            &emit,
+            &emit_srv,
+        )
+        .await;
+    }
+}
+
+/// TR-05: two `TogglePip` commands carry strictly growing `seq` values, also when the later
+/// one reaches the server first; the server keeps the newer "off".
+#[tokio::test]
+async fn t19_tr05_toggle_pip_seq_grows_in_command_order() {
+    let (base_url, log, server) = spawn_mock_subscription_server().await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+    run_subscriptions(
+        &client,
+        Some("conn-1"),
+        vec![
+            BackendCommand::App(AppAction::TogglePip(true)),
+            BackendCommand::App(AppAction::TogglePip(false)),
+        ],
+        &[1, 0],
+    )
+    .await;
+    let posts = log.lock().unwrap().clone();
+    assert_eq!(posts.len(), 2, "{posts:?}");
+    assert!(posts.iter().all(|(route, conn, ..)| route == "/pip" && conn == "conn-1"));
+    let on_seq = posts.iter().find(|p| p.3 == serde_json::json!(true)).unwrap().2;
+    let off_seq = posts.iter().find(|p| p.3 == serde_json::json!(false)).unwrap().2;
+    assert!(on_seq >= 1 && off_seq > on_seq, "{posts:?}");
+    // The server drops a `seq` that is not above the last one it took (`app.ts` `setPip`).
+    let mut last = 0;
+    let mut state = None;
+    for (_, _, seq, on) in &posts {
+        if *seq > last {
+            last = *seq;
+            state = Some(on.clone());
+        }
+    }
+    assert_eq!(state, Some(serde_json::json!(false)), "the newer off wins");
+    server.abort();
+}
+
+/// TR-05: each subscription kind has its own counter, and other commands take none.
+#[tokio::test]
+async fn t19_tr05_each_subscription_kind_counts_alone() {
+    let (base_url, log, server) = spawn_mock_subscription_server().await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+    run_subscriptions(
+        &client,
+        Some("conn-1"),
+        vec![
+            BackendCommand::SubscribeSubagents { on: true },
+            BackendCommand::App(AppAction::SubscribePeeks(vec![4, 5])),
+            BackendCommand::SubscribeSubagents { on: false },
+            BackendCommand::App(AppAction::SubscribePeeks(Vec::new())),
+            BackendCommand::App(AppAction::TogglePip(true)),
+        ],
+        &[0, 1, 2, 3, 4],
+    )
+    .await;
+    let posts: Vec<(String, u64)> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(route, _, seq, _)| (route.clone(), *seq))
+        .collect();
+    assert_eq!(
+        posts,
+        vec![
+            ("/subagents".to_string(), 1),
+            ("/peeks".to_string(), 1),
+            ("/subagents".to_string(), 2),
+            ("/peeks".to_string(), 2),
+            ("/pip".to_string(), 1),
+        ]
+    );
+    let mut seqs = super::cmd_panels::SubscriptionSeqs::default();
+    assert_eq!(seqs.next(&BackendCommand::LoadSubagentsBoard), None);
+    assert_eq!(seqs.next(&BackendCommand::App(AppAction::SwitchSession(Some(3)))), None);
+    server.abort();
+}
+
+/// TR-04: with no open connection, no subscription goes out (no tab-id fallback); the next
+/// `hello` sends it.
+#[tokio::test]
+async fn t19_tr04_no_connection_sends_no_subscription() {
+    let (base_url, log, server) = spawn_mock_subscription_server().await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+    run_subscriptions(
+        &client,
+        None,
+        vec![
+            BackendCommand::SubscribeSubagents { on: true },
+            BackendCommand::App(AppAction::SubscribePeeks(vec![4])),
+            BackendCommand::App(AppAction::TogglePip(true)),
+        ],
+        &[0, 1, 2],
+    )
+    .await;
+    assert!(log.lock().unwrap().is_empty(), "{:?}", log.lock().unwrap());
+    server.abort();
 }

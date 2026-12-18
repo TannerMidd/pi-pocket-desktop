@@ -9,7 +9,7 @@ pub(super) use order::{Lane, OrderedQueues, lane_of};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -71,7 +71,6 @@ pub fn spawn_backend_worker(
             };
 
             let shared_connection_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-            let subagents_seq = Arc::new(AtomicU64::new(0));
             let last_desktop_theme_stamp: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
             let bg_attempt_ids: Arc<Mutex<HashMap<(ConversationId, u64), String>>> =
                 Arc::new(Mutex::new(HashMap::new()));
@@ -107,6 +106,7 @@ pub fn spawn_backend_worker(
                 tokio_mpsc::unbounded_channel::<AccessSwitchOutcome>();
             let mut access_switch_task: Option<tokio::task::JoinHandle<()>> = None;
             let mut switch_seq: u64 = 0;
+            let mut subscription_seqs = cmd_panels::SubscriptionSeqs::default();
             let mut desktop_theme_polling = false;
             // The session that each new connection names, kept across connections (TR-02).
             let sse_link = pp_protocol::sse::SseLink::default();
@@ -577,8 +577,6 @@ pub fn spawn_backend_worker(
                                     .and_then(|g| g.clone());
                                 let emit_ev = scope.emit.clone();
                                 let emit_srv = scope.emit_server.clone();
-                                let tab = tab_id.clone();
-                                let sub_seq = subagents_seq.clone();
                                 let bg_map = bg_attempt_ids.clone();
                                 if matches!(
                                     other,
@@ -587,7 +585,7 @@ pub fn spawn_backend_worker(
                                 ) {
                                     switch_seq += 1;
                                 }
-                                let seq = switch_seq;
+                                let seq = subscription_seqs.next(&other).unwrap_or(switch_seq);
                                 let guard_update = server_app_owned.load(Ordering::Relaxed)
                                     && matches!(other, BackendCommand::ApplyUpdates { .. });
                                 let lane = order::lane_of(&other);
@@ -601,7 +599,7 @@ pub fn spawn_backend_worker(
                                         return;
                                     }
                                     execute_command(
-                                        client, conn_id, tab, seq, sub_seq, bg_map, other,
+                                        client, conn_id, seq, bg_map, other,
                                         &emit_ev, &emit_srv,
                                     )
                                     .await;

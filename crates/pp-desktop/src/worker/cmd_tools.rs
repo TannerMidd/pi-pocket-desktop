@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use pp_protocol::{PocketClient, ServerEvent};
 use serde_json::Value;
@@ -8,12 +7,8 @@ use tracing::warn;
 use super::{BackendCommand, BackendEvent};
 
 /// Runs the `BackendCommand`s of the `tools` and `boards` areas.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle(
     client: PocketClient,
-    conn_id: Option<String>,
-    tab_id: String,
-    subagents_seq: Arc<AtomicU64>,
     emit: &Arc<dyn Fn(BackendEvent) + Send + Sync>,
     emit_srv: &Arc<dyn Fn(ServerEvent) + Send + Sync>,
     cmd: BackendCommand,
@@ -34,13 +29,6 @@ pub(super) async fn handle(
             at,
         } => {
             client.set_subagent_hidden(conv_id, hidden, at).await?;
-        }
-        BackendCommand::SubscribeSubagents { on } => {
-            let my_seq = subagents_seq.fetch_add(1, Ordering::SeqCst) + 1;
-            let connection = conn_id.as_deref().unwrap_or(tab_id.as_str());
-            if subagents_seq.load(Ordering::SeqCst) == my_seq {
-                client.subscribe_subagents(connection, on).await?;
-            }
         }
         BackendCommand::LoadRunningBoard => {
             let board = client.get_running_board().await?;
