@@ -26,6 +26,9 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
     if s.tick_notices(now, tx) {
         changed = true;
     }
+    if s.tick_revert_pending(now, tx) {
+        changed = true;
+    }
 
     if let Some(eid) = s.scroll_to_entry_id.take() {
         let mut target_key = format!("primary-entry-{eid}");
