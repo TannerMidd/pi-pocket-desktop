@@ -1,3 +1,4 @@
+mod artifact;
 mod body;
 mod body_agents;
 mod body_files;
@@ -510,6 +511,22 @@ pub(crate) fn render_tool_card(
             k,
             t,
         ));
+    }
+
+    if let Some(extras) = artifact::render_step_extras(
+        s,
+        room,
+        entry_id,
+        call_id,
+        &stable_id,
+        &lower,
+        args,
+        details,
+        pane_key,
+        k,
+        t,
+    ) {
+        card = card.child(extras);
     }
 
     if is_open {

@@ -1,4 +1,3 @@
-
 use rune::{El, col, text};
 use rune_kit::Kit;
 use serde_json::Value;
@@ -18,10 +17,57 @@ pub(super) fn append_other_args(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
+    let lower = name.to_ascii_lowercase();
+
+    // Browser calls show the full multi-line script when expanded (P-097, web/transcript-activity.js:847).
+    if lower == "browser"
+        && let Some(script) = args
+            .get("script")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+    {
+        body = body.child(render_mono_well(
+            format!("{pane_key}-tc-{stable_id}-script"),
+            script,
+            k,
+            t,
+        ));
+        return body;
+    }
+
+    // Artifact calls show the full content or edits payload when expanded (web/transcript-activity.js:839).
+    if matches!(lower.as_str(), "artifact" | "artifact_inline") {
+        if let Some(content) = args
+            .get("content")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            body = body.child(render_mono_well(
+                format!("{pane_key}-tc-{stable_id}-art-content"),
+                content,
+                k,
+                t,
+            ));
+            return body;
+        }
+        if let Some(edits) = args.get("edits").filter(|v| !v.is_null())
+            && let Ok(pretty) = serde_json::to_string_pretty(edits)
+        {
+            body = body.child(render_mono_well(
+                format!("{pane_key}-tc-{stable_id}-art-edits"),
+                &pretty,
+                k,
+                t,
+            ));
+            return body;
+        }
+    }
+
     if let Some(arg_summary) = format_tool_args_summary(name, args) {
         body = body.child(
             col().key(format!("{pane_key}-tc-{stable_id}-args"))
                 .w_full()
+                .min_w(0.0)
                 .px(10.0)
                 .py(6.0)
                 .radius(t.r_row)
