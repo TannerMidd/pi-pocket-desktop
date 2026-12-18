@@ -32,6 +32,9 @@ const WIDE_SEARCH_INLINE_WIDTH: f32 = 820.0;
 /// Board width below which the session matrix stacks its 3 columns inside each card.
 const NARROW_MATRIX_WIDTH: f32 = 640.0;
 
+/// Board width below which timeline lane labels stack above their tracks.
+const NARROW_TIMELINE_WIDTH: f32 = 540.0;
+
 /// Namespace inside `DesktopState::surface_text_edits` for the Running Board search box.
 const RUNNING_SEARCH_KEY: &str = "__board:running-search";
 
@@ -147,6 +150,117 @@ fn selected_timeline_row(s: &DesktopState) -> Option<ConversationId> {
         .get(RUNNING_UI_SCOPE)
         .and_then(|m| m.get("selected_row"))
         .and_then(serde_json::Value::as_u64)
+}
+
+fn toggle_timeline_row(s: &mut DesktopState, cid: ConversationId) {
+    let cur = selected_timeline_row(s);
+    let entry = s
+        .surface_pending
+        .entry(RUNNING_UI_SCOPE.to_string())
+        .or_default();
+    entry.remove("selected_sched");
+    if cur == Some(cid) {
+        entry.remove("selected_row");
+    } else {
+        entry.insert("selected_row".to_string(), serde_json::json!(cid));
+    }
+}
+
+fn selected_schedule_key(s: &DesktopState) -> Option<&str> {
+    s.surface_pending
+        .get(RUNNING_UI_SCOPE)
+        .and_then(|m| m.get("selected_sched"))
+        .and_then(serde_json::Value::as_str)
+}
+
+fn toggle_selected_schedule(s: &mut DesktopState, key: String, cid: ConversationId) {
+    let same = selected_schedule_key(s) == Some(key.as_str());
+    let entry = s
+        .surface_pending
+        .entry(RUNNING_UI_SCOPE.to_string())
+        .or_default();
+    if same {
+        entry.remove("selected_sched");
+        entry.remove("selected_row");
+    } else {
+        entry.insert(
+            "selected_sched".to_string(),
+            serde_json::Value::String(key),
+        );
+        entry.insert("selected_row".to_string(), serde_json::json!(cid));
+    }
+}
+
+fn clear_selected_schedule(s: &mut DesktopState) {
+    if let Some(map) = s.surface_pending.get_mut(RUNNING_UI_SCOPE) {
+        map.remove("selected_sched");
+    }
+}
+
+fn timeline_expanded_override(s: &DesktopState) -> Option<bool> {
+    s.surface_pending
+        .get(RUNNING_UI_SCOPE)
+        .and_then(|m| m.get("timeline_expanded"))
+        .and_then(serde_json::Value::as_bool)
+}
+
+fn set_timeline_expanded(s: &mut DesktopState, expanded: bool) {
+    s.surface_pending
+        .entry(RUNNING_UI_SCOPE.to_string())
+        .or_default()
+        .insert(
+            "timeline_expanded".to_string(),
+            serde_json::Value::Bool(expanded),
+        );
+}
+
+fn format_schedule_set_by(
+    s: &DesktopState,
+    by: Option<&str>,
+    requested_by: Option<&str>,
+) -> String {
+    let resolve_user = |uid: &str| -> String {
+        if !s.app.user.id.is_empty() && s.app.user.id == uid {
+            return "you".to_string();
+        }
+        s.app
+            .users
+            .iter()
+            .find(|u| u.id == uid)
+            .map(|u| u.name.clone())
+            .unwrap_or_else(|| "someone".to_string())
+    };
+    if let Some(uid) = by {
+        return resolve_user(uid);
+    }
+    match requested_by {
+        Some(uid) => format!("Pi, for {}", resolve_user(uid)),
+        None => "Pi".to_string(),
+    }
+}
+
+fn format_schedule_held_why(s: &DesktopState, held: &str, by: Option<&str>) -> String {
+    if let Some(rest) = held.strip_prefix("they ")
+        && let Some(uid) = by
+    {
+        let who = s
+            .app
+            .users
+            .iter()
+            .find(|u| u.id == uid)
+            .map(|u| u.name.as_str())
+            .unwrap_or("The person who set it up");
+        return format!("{who} {rest}");
+    }
+    held.to_string()
+}
+
+fn timeline_tick_labels(win_hours: u32) -> &'static [&'static str] {
+    match win_hours {
+        72 => &["Now", "+12h", "+1d", "+1d 12h", "+2d", "+2d 12h"],
+        168 => &["Now", "+1d", "+2d", "+3d", "+4d", "+5d", "+6d"],
+        _ => &["Now", "+3h", "+6h", "+9h", "+12h", "+15h", "+18h", "+21h"],
+    }
 }
 
 fn contains_ci(haystack: &str, needle_lower: &str) -> bool {
@@ -441,10 +555,12 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
     let narrow_header = board_w < NARROW_HEADER_WIDTH;
     let wide_search_inline = board_w >= WIDE_SEARCH_INLINE_WIDTH;
     let narrow_matrix = board_w < NARROW_MATRIX_WIDTH;
+    let narrow_timeline = board_w < NARROW_TIMELINE_WIDTH;
     let search_query = running_search_query(s).to_string();
     let needle = search_query.trim().to_ascii_lowercase();
     let active_filter = running_filter(s);
     let highlighted_row = selected_timeline_row(s);
+    let selected_sched = selected_schedule_key(s).map(str::to_string);
 
     // Search field over sessions, tasks, and schedules (P-193)
     let fallback_edit = TextEdit::new(&search_query);
@@ -901,7 +1017,6 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
     }
 
     // Lane 4: Upcoming schedules
-    #[allow(dead_code)]
     struct SchedRow {
         conv_id: ConversationId,
         sched_id: String,
@@ -1452,6 +1567,715 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
     }
     body = body.child(filter_bar);
 
+    // Schedule timeline with range selector (P-195)
+    if !matrix_rows.is_empty() {
+        let next_active_sched = filtered_sched_indices
+            .iter()
+            .map(|&i| &sched_rows[i])
+            .find(|sc| !sc.paused && sc.held.is_none() && sc.next > 0);
+        let tl_expanded = timeline_expanded_override(s)
+            .unwrap_or(shown_matrix_indices.len() <= 4 && !sched_rows.is_empty());
+        let tl_title = if next_active_sched.is_some() {
+            "Coming up"
+        } else {
+            "Timeline"
+        };
+        let tl_summary = match next_active_sched {
+            Some(sc) => format!(
+                "{} · {}",
+                format_future_delta(sc.next, now_ms),
+                strip_markdown_preview(&sc.text)
+            ),
+            None => "No upcoming runs".to_string(),
+        };
+
+        let tl_toggle = sheet_toggle(
+            row()
+                .key("running-tl-toggle")
+                .grow(1.0)
+                .fluid()
+                .gap(6.0)
+                .items_center()
+                .px(6.0)
+                .py(3.0)
+                .radius(t.r_row)
+                .hover_fill(t.well)
+                .child(icons::svg(
+                    if tl_expanded {
+                        &icons::CHEVRON_DOWN
+                    } else {
+                        &icons::CHEVRON_RIGHT
+                    },
+                    13.0,
+                    t.muted,
+                ))
+                .child(text(tl_title).font(k.ty.ui_medium).color(t.text))
+                .child(
+                    text(&tl_summary)
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .truncate()
+                        .grow(1.0)
+                        .fluid(),
+                ),
+            format!("{tl_title}: {tl_summary}"),
+            None,
+            tl_expanded,
+            k,
+            move |st: &mut DesktopState| {
+                set_timeline_expanded(st, !tl_expanded);
+            },
+        );
+
+        let mut tl_range_seg = row()
+            .key("running-tl-range")
+            .padding(2.0)
+            .gap(2.0)
+            .radius(t.r_control)
+            .fill(t.well)
+            .border(1.0, t.hair);
+        for (hours, label) in [(24u32, "24h"), (72u32, "3d"), (168u32, "7d")] {
+            let active = win_hours == hours;
+            tl_range_seg = tl_range_seg.child(sheet_toggle(
+                el().key(format!("running-tl-range-{label}"))
+                    .h(20.0)
+                    .px(7.0)
+                    .center()
+                    .radius(t.r_row)
+                    .fill(if active {
+                        t.card_raised
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .border(
+                        1.0,
+                        if active {
+                            t.hair_strong
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                    )
+                    .hover_fill(t.card)
+                    .child(
+                        text(label)
+                            .font(if active {
+                                k.ty.small_medium
+                            } else {
+                                k.ty.small
+                            })
+                            .color(if active { t.text } else { t.muted }),
+                    ),
+                label,
+                None,
+                active,
+                k,
+                move |st: &mut DesktopState| {
+                    st.running_board_window_hours = hours;
+                },
+            ));
+        }
+
+        let mut tl_card = col()
+            .key("running-timeline")
+            .w_full()
+            .min_w(0.0)
+            .radius(t.r_card)
+            .fill(t.card)
+            .border(1.0, t.hair)
+            .child(
+                row()
+                    .key("running-tl-head")
+                    .w_full()
+                    .min_w(0.0)
+                    .px(10.0)
+                    .py(8.0)
+                    .gaps(6.0, 8.0)
+                    .items_center()
+                    .flex_wrap()
+                    .child(tl_toggle)
+                    .child(tl_range_seg),
+            );
+
+        if tl_expanded {
+            let span_ms = (win_hours as u64).saturating_mul(3_600_000).max(1);
+            let past_ms = ((span_ms as f64) * 0.14) as u64;
+            let t0 = now_ms.saturating_sub(past_ms);
+            let t1 = t0.saturating_add(span_ms);
+
+            let ticks = timeline_tick_labels(win_hours);
+            let mut axis = row()
+                .key("running-tl-axis")
+                .grow(1.0)
+                .w_full()
+                .min_w(0.0)
+                .h(18.0)
+                .items_center();
+            for tick_lbl in ticks {
+                axis = axis.child(
+                    el().grow(1.0).min_w(0.0).child(
+                        text(*tick_lbl)
+                            .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
+                            .color(t.faint)
+                            .truncate()
+                            .fluid(),
+                    ),
+                );
+            }
+
+            let measured_axis_w = rune::memo::layout_with("running-tl-axis", |r: [f32; 4]| r[2]);
+            let fallback_track_w = if narrow_timeline {
+                (board_w - 64.0).clamp(80.0, 260.0)
+            } else {
+                (board_w - 220.0).clamp(80.0, 420.0)
+            };
+            let track_w = measured_axis_w.unwrap_or(fallback_track_w).max(60.0);
+            let now_x = (track_w * 0.14).clamp(0.0, (track_w - 2.0).max(0.0));
+
+            let mut grid = col()
+                .key("running-tl-grid")
+                .w_full()
+                .min_w(0.0)
+                .px(12.0)
+                .py(8.0)
+                .gap(6.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.hair);
+
+            if narrow_timeline {
+                grid = grid.child(axis);
+            } else {
+                grid = grid.child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(10.0)
+                        .items_center()
+                        .child(el().w(140.0).shrink().min_w(0.0))
+                        .child(axis),
+                );
+            }
+
+            if shown_matrix_indices.is_empty() {
+                grid = grid.child(
+                    text("Nothing to show here.")
+                        .font(k.ty.small)
+                        .color(t.faint)
+                        .flow(),
+                );
+            } else {
+                for &idx in &shown_matrix_indices {
+                    let mr = &matrix_rows[idx];
+                    let cid = mr.id;
+                    let lit = highlighted_row == Some(cid);
+
+                    let lane_label = sheet_toggle(
+                        row()
+                            .key(format!("running-tl-lane-label-{cid}"))
+                            .w_full()
+                            .min_w(0.0)
+                            .h(24.0)
+                            .px(6.0)
+                            .gap(6.0)
+                            .items_center()
+                            .radius(t.r_row)
+                            .fill(if lit { t.card_raised } else { Color::TRANSPARENT })
+                            .hover_fill(t.well)
+                            .child(
+                                el().size(6.0, 6.0).radius(3.0).fill(if mr.approvals > 0 {
+                                    t.warn
+                                } else if mr.busy {
+                                    t.brand
+                                } else {
+                                    t.spark
+                                }),
+                            )
+                            .child(
+                                text(&mr.title)
+                                    .font(if lit { k.ty.small_medium } else { k.ty.small })
+                                    .color(if lit { t.text } else { t.muted })
+                                    .truncate()
+                                    .grow(1.0)
+                                    .fluid(),
+                            ),
+                        mr.title.clone(),
+                        None,
+                        lit,
+                        k,
+                        move |st: &mut DesktopState| {
+                            toggle_timeline_row(st, cid);
+                        },
+                    );
+
+                    let mut track = el()
+                        .key(format!("running-tl-track-{cid}"))
+                        .grow(1.0)
+                        .w_full()
+                        .min_w(0.0)
+                        .h(26.0)
+                        .radius(4.0)
+                        .fill(if lit {
+                            t.well
+                        } else {
+                            t.well.alpha(0.45)
+                        })
+                        .clip_rounded(4.0)
+                        .child(
+                            el().absolute(0.0, 0.0)
+                                .w(now_x)
+                                .h(26.0)
+                                .fill(t.card_raised.alpha(0.35)),
+                        )
+                        .child(el().absolute(now_x, 0.0).w(1.5).h(26.0).fill(t.brand));
+
+                    if mr.busy || !mr.task_indices.is_empty() {
+                        let bar_w = (now_x * 0.85).clamp(6.0, now_x.max(6.0)).min(now_x);
+                        let bar_left = (now_x - bar_w).max(0.0);
+                        let bar_color = if mr.approvals > 0 { t.warn } else { t.brand };
+                        track = track.child(
+                            el().absolute(bar_left, 10.0)
+                                .w(bar_w)
+                                .h(6.0)
+                                .radius(3.0)
+                                .fill(bar_color),
+                        );
+                    }
+
+                    let pin_box = 16.0f32;
+                    let max_pin_x = (track_w - pin_box).max(0.0);
+                    for &si in &mr.sched_indices {
+                        let sc = &sched_rows[si];
+                        let skey = schedule_confirm_key(sc.conv_id, &sc.sched_id);
+                        let is_selected = selected_sched.as_deref() == Some(skey.as_str());
+                        let is_repeat = sc.repeat.is_some() || sc.has_every;
+                        let pin_color = if sc.held.is_some() {
+                            t.warn
+                        } else if is_repeat {
+                            t.spark
+                        } else {
+                            t.link
+                        };
+                        for (occ_idx, &ts) in sc.upcoming.iter().enumerate() {
+                            if ts < t0 || ts > t1 {
+                                continue;
+                            }
+                            let frac =
+                                ((ts - t0) as f64 / span_ms as f64).clamp(0.0, 1.0) as f32;
+                            let pin_x = (frac * max_pin_x).clamp(0.0, max_pin_x);
+                            let skey_click = skey.clone();
+                            let sc_cid = sc.conv_id;
+                            let dot_sz = if is_selected { 10.0 } else { 8.0 };
+                            let dot_r = if is_repeat { 2.0 } else { dot_sz * 0.5 };
+                            let pin_dot = el()
+                                .size(dot_sz, dot_sz)
+                                .radius(dot_r)
+                                .fill(if is_repeat || sc.held.is_some() {
+                                    pin_color
+                                } else {
+                                    t.card
+                                })
+                                .border(
+                                    if is_selected { 2.0 } else { 1.5 },
+                                    if is_selected { t.text } else { pin_color },
+                                );
+                            let when_hint = format_future_delta(ts, now_ms);
+                            let sc_preview = strip_markdown_preview(&sc.text);
+                            track = track.child(sheet_button(
+                                el().key(format!(
+                                    "running-tl-pin-{}-{}-{occ_idx}",
+                                    sc.conv_id, sc.sched_id
+                                ))
+                                .absolute(pin_x, 5.0)
+                                .size(pin_box, pin_box)
+                                .center()
+                                .radius(8.0)
+                                .hover_fill(pin_color.alpha(0.18))
+                                .help(format!("{sc_preview} · {when_hint}"))
+                                .child(pin_dot),
+                                format!("{sc_preview} ({when_hint})"),
+                                false,
+                                k,
+                                move |st: &mut DesktopState| {
+                                    toggle_selected_schedule(st, skey_click.clone(), sc_cid);
+                                },
+                            ));
+                        }
+                    }
+
+                    let lane_row = if narrow_timeline {
+                        col()
+                            .key(format!("running-tl-lane-{cid}"))
+                            .w_full()
+                            .min_w(0.0)
+                            .gap(3.0)
+                            .child(lane_label)
+                            .child(track)
+                    } else {
+                        row()
+                            .key(format!("running-tl-lane-{cid}"))
+                            .w_full()
+                            .min_w(0.0)
+                            .gap(10.0)
+                            .items_center()
+                            .child(col().w(140.0).shrink().min_w(0.0).child(lane_label))
+                            .child(track)
+                    };
+                    grid = grid.child(lane_row);
+                }
+            }
+
+            let legend_item = |dot_fill: Color, dot_border: Color, radius: f32, lbl: &str| {
+                row()
+                    .gap(4.0)
+                    .items_center()
+                    .child(
+                        el().size(7.0, 7.0)
+                            .radius(radius)
+                            .fill(dot_fill)
+                            .border(1.2, dot_border),
+                    )
+                    .child(text(lbl).font(k.ty.small).color(t.faint))
+            };
+            grid = grid.child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .pt(4.0)
+                    .gaps(4.0, 12.0)
+                    .items_center()
+                    .flex_wrap()
+                    .child(legend_item(t.card, t.link, 4.0, "once"))
+                    .child(legend_item(t.spark, t.spark, 2.0, "repeats"))
+                    .child(legend_item(t.warn, t.warn, 4.0, "held"))
+                    .child(legend_item(t.brand, t.brand, 2.0, "at work"))
+                    .child(legend_item(t.warn, t.warn, 2.0, "waits for you")),
+            );
+
+            tl_card = tl_card.child(grid);
+        }
+
+        body = body.child(tl_card);
+    }
+
+    // Schedule detail pane (P-195) when a schedule is selected from the timeline, matrix, or lane
+    if let Some(sel_key) = selected_sched.as_deref()
+        && let Some(sc) = sched_rows
+            .iter()
+            .find(|sc| schedule_confirm_key(sc.conv_id, &sc.sched_id) == sel_key)
+    {
+        let cid = sc.conv_id;
+        let sid_pause = sc.sched_id.clone();
+        let sid_cancel = sc.sched_id.clone();
+        let next_paused = !sc.paused;
+        let confirming = is_schedule_delete_armed(s, cid, &sc.sched_id);
+        let repeat_label = if sc.repeat.is_some() {
+            "Repeats"
+        } else {
+            "Goes out"
+        };
+        let repeat_val = sc
+            .repeat
+            .as_deref()
+            .filter(|x| !x.is_empty())
+            .unwrap_or("once");
+        let next_val = if sc.paused {
+            "paused".to_string()
+        } else {
+            format_future_delta(sc.next, now_ms)
+        };
+        let set_by_val =
+            format_schedule_set_by(s, sc.by.as_deref(), sc.requested_by.as_deref());
+
+        let fact_cell = |label: &str, val: String, mono: bool| {
+            col()
+                .min_w(90.0)
+                .max_w_full()
+                .fluid()
+                .gap(1.0)
+                .child(
+                    text(label)
+                        .font(TextStyle::new(10.0, 600.0).mono().lh(12.0))
+                        .color(t.faint),
+                )
+                .child(
+                    text(val)
+                        .font(if mono {
+                            TextStyle::new(11.5, 500.0).mono().lh(15.0)
+                        } else {
+                            k.ty.small
+                        })
+                        .color(t.text)
+                        .flow(),
+                )
+        };
+
+        let mut facts = row()
+            .w_full()
+            .min_w(0.0)
+            .gaps(8.0, 16.0)
+            .flex_wrap()
+            .child(fact_cell(repeat_label, repeat_val.to_string(), false))
+            .child(fact_cell("Next", next_val, false));
+        if !sc.zone.is_empty() {
+            facts = facts.child(fact_cell("Zone", sc.zone.clone(), false));
+        }
+        facts = facts.child(fact_cell("Set by", set_by_val, false));
+        if let Some(created) = sc.created_at
+            && now_ms > 0
+            && created > 0
+        {
+            facts = facts.child(fact_cell("Set up", relative_age(created, now_ms), false));
+        }
+        if sc.has_every || sc.runs > 0 {
+            let runs_str = format!(
+                "{} {}",
+                sc.runs,
+                if sc.runs == 1 { "time" } else { "times" }
+            );
+            facts = facts.child(fact_cell("Went out", runs_str, false));
+        }
+        if sc.skipped > 0 {
+            facts = facts.child(fact_cell("Skipped", format!("{}×", sc.skipped), false));
+        }
+        facts = facts.child(fact_cell("Id", sc.sched_id.clone(), true));
+
+        let delete_label = if confirming { "Delete?" } else { "Delete" };
+        let delete_a11y = if confirming {
+            format!("Delete? Confirm deleting schedule {}", sc.sched_id)
+        } else {
+            format!("Delete schedule {}", sc.sched_id)
+        };
+        let detail_delete_btn = kit_focus_ring(
+            el().key("running-detail-delete-btn")
+                .h(26.0)
+                .px(10.0)
+                .center()
+                .radius(t.r_row)
+                .fill(if confirming { t.err_soft } else { t.well })
+                .border(
+                    1.0,
+                    if confirming {
+                        t.err.alpha(0.55)
+                    } else {
+                        t.hair
+                    },
+                )
+                .hover_fill(if confirming {
+                    t.err.alpha(0.24)
+                } else {
+                    t.err_soft
+                })
+                .cursor(Cursor::Pointer)
+                .hit()
+                .role("button")
+                .focusable(true)
+                .press_on_return()
+                .label(delete_a11y)
+                .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+                    if press_delete_schedule(st, cid, &sid_cancel, Some(tx)) {
+                        clear_selected_schedule(st);
+                    }
+                })
+                .child(text(delete_label).font(k.ty.small_medium).color(t.err)),
+            k,
+        );
+
+        let mut detail_pane = col()
+            .key("running-schedule-detail")
+            .w_full()
+            .min_w(0.0)
+            .px(14.0)
+            .py(12.0)
+            .gap(10.0)
+            .radius(t.r_card)
+            .fill(t.card_raised)
+            .border(1.0, t.spark.alpha(0.45))
+            .child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .items_center()
+                    .child(sheet_button(
+                        row()
+                            .key("running-detail-open-session")
+                            .grow(1.0)
+                            .fluid()
+                            .gap(6.0)
+                            .items_center()
+                            .px(4.0)
+                            .py(2.0)
+                            .radius(t.r_row)
+                            .hover_fill(t.well)
+                            .child(icons::svg(&icons::CLOCK, 14.0, t.spark))
+                            .child(
+                                text(&sc.session_title)
+                                    .font(k.ty.ui_medium)
+                                    .color(t.text)
+                                    .truncate()
+                                    .grow(1.0)
+                                    .fluid(),
+                            ),
+                        sc.session_title.clone(),
+                        false,
+                        k,
+                        move |st: &mut DesktopState| {
+                            if cid != 0 {
+                                st.switch_to_session(cid);
+                            }
+                        },
+                    ))
+                    .child(sheet_button(
+                        el().key("running-detail-close")
+                            .size(26.0, 26.0)
+                            .center()
+                            .radius(t.r_row)
+                            .fill(t.card)
+                            .border(1.0, t.hair)
+                            .hover_fill(t.well)
+                            .help("Close details")
+                            .child(icons::svg(&icons::CLOSE, 12.5, t.muted).a11y_hidden()),
+                        "Close details",
+                        false,
+                        k,
+                        clear_selected_schedule,
+                    )),
+            );
+
+        if sc.paused {
+            detail_pane = detail_pane.child(
+                el().w_full()
+                    .min_w(0.0)
+                    .px(10.0)
+                    .py(6.0)
+                    .radius(t.r_row)
+                    .fill(t.well)
+                    .border(1.0, t.hair)
+                    .child(
+                        text("Paused — sends nothing until resumed.")
+                            .font(k.ty.small)
+                            .color(t.muted)
+                            .flow(),
+                    ),
+            );
+        }
+        if let Some(held_raw) = sc.held.as_deref() {
+            let why = format_schedule_held_why(s, held_raw, sc.by.as_deref());
+            detail_pane = detail_pane.child(
+                el().w_full()
+                    .min_w(0.0)
+                    .px(10.0)
+                    .py(6.0)
+                    .radius(t.r_row)
+                    .fill(t.warn_soft)
+                    .border(1.0, t.warn.alpha(0.42))
+                    .child(
+                        text(format!("Held: {why}. Cancels at run time unless resolved."))
+                            .font(k.ty.small)
+                            .color(t.warn)
+                            .flow(),
+                    ),
+            );
+        }
+
+        detail_pane = detail_pane
+            .child(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .px(10.0)
+                    .py(8.0)
+                    .radius(t.r_row)
+                    .fill(t.well)
+                    .border(1.0, t.hair)
+                    .child(text(&sc.text).font(k.ty.ui).color(t.text).flow()),
+            )
+            .child(facts);
+
+        if sc.upcoming.len() > 1 {
+            let mut up_row = row()
+                .w_full()
+                .min_w(0.0)
+                .gaps(4.0, 6.0)
+                .items_center()
+                .flex_wrap();
+            for &ts in sc.upcoming.iter().take(5) {
+                up_row = up_row.child(small_pill(
+                    format_future_delta(ts, now_ms),
+                    t.spark,
+                    t.spark.alpha(0.14),
+                    t.spark.alpha(0.35),
+                    &t,
+                ));
+            }
+            detail_pane = detail_pane.child(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(4.0)
+                    .child(
+                        text("COMING UP")
+                            .font(TextStyle::new(10.0, 600.0).mono().lh(12.0))
+                            .color(t.faint),
+                    )
+                    .child(up_row),
+            );
+        }
+
+        let pause_lbl = if sc.paused { "Resume" } else { "Pause" };
+        detail_pane = detail_pane.child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .gaps(6.0, 8.0)
+                .items_center()
+                .flex_wrap()
+                .child(sheet_button(
+                    el().key("running-detail-open-btn")
+                        .h(26.0)
+                        .px(10.0)
+                        .center()
+                        .radius(t.r_row)
+                        .fill(t.card)
+                        .border(1.0, t.hair)
+                        .hover_fill(t.well)
+                        .child(text("Open session").font(k.ty.small_medium).color(t.text)),
+                    "Open session",
+                    false,
+                    k,
+                    move |st: &mut DesktopState| {
+                        if cid != 0 {
+                            st.switch_to_session(cid);
+                        }
+                    },
+                ))
+                .child(sheet_button(
+                    el().key("running-detail-pause-btn")
+                        .h(26.0)
+                        .px(10.0)
+                        .center()
+                        .radius(t.r_row)
+                        .fill(t.card)
+                        .border(1.0, t.hair)
+                        .hover_fill(t.well)
+                        .child(text(pause_lbl).font(k.ty.small_medium).color(t.muted)),
+                    pause_lbl,
+                    false,
+                    k,
+                    move |st: &mut DesktopState| {
+                        if cid != 0 {
+                            st.dispatch(AppAction::PauseSchedule {
+                                id: cid,
+                                schedule_id: sid_pause.clone(),
+                                paused: next_paused,
+                            });
+                        }
+                    },
+                ))
+                .child(detail_delete_btn),
+        );
+
+        body = body.child(detail_pane);
+    }
+
     // Session matrix (P-194): unified view per session (Session | Status | Now & schedule)
     let mut matrix_sec = col()
         .key("running-matrix")
@@ -1701,6 +2525,8 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                     format_future_delta(sc.next, now_ms)
                 };
                 let sc_preview = strip_markdown_preview(&sc.text);
+                let skey = schedule_confirm_key(sc_cid, &sc.sched_id);
+                let is_selected = selected_sched.as_deref() == Some(skey.as_str());
                 detail_cell = detail_cell.child(sheet_button(
                     row()
                         .key(format!("running-matrix-sched-{sc_cid}-{}", sc.sched_id))
@@ -1711,7 +2537,15 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                         .px(6.0)
                         .py(3.0)
                         .radius(t.r_row)
-                        .fill(t.well)
+                        .fill(if is_selected { t.card_raised } else { t.well })
+                        .border(
+                            1.0,
+                            if is_selected {
+                                t.spark.alpha(0.50)
+                            } else {
+                                Color::TRANSPARENT
+                            },
+                        )
                         .hover_fill(t.card_raised)
                         .child(
                             text(&sc_preview)
@@ -1749,10 +2583,8 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                     sc_preview.clone(),
                     false,
                     k,
-                    move |s: &mut DesktopState| {
-                        if sc_cid != 0 {
-                            s.switch_to_session(sc_cid);
-                        }
+                    move |st: &mut DesktopState| {
+                        toggle_selected_schedule(st, skey.clone(), sc_cid);
                     },
                 ));
             }
@@ -1815,7 +2647,6 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             matrix_sec = matrix_sec.child(matrix_row_el);
         }
     }
-    body = body.child(matrix_sec);
 
     // Render Waiting for approval lane (if non-empty, place at top for urgency)
     if !approval_rows.is_empty() {
@@ -2251,6 +3082,8 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 k,
             );
 
+            let skey_lane = schedule_confirm_key(cid, &sc.sched_id);
+            let sc_lane_preview = strip_markdown_preview(&sc.text);
             sched_lane = sched_lane.child(
                 col()
                     .key(format!("running-sched-{cid}-{}", sc.sched_id))
@@ -2261,22 +3094,24 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                     .gap(6.0)
                     .radius(t.r_card)
                     .fill(t.card)
-                    .border(1.0, t.hair)
+                    .border(
+                        1.0,
+                        if selected_sched.as_deref() == Some(skey_lane.as_str()) {
+                            t.spark.alpha(0.50)
+                        } else {
+                            t.hair
+                        },
+                    )
                     .hover_fill(t.card_raised)
-                    .child(
+                    .child(sheet_button(
                         row()
+                            .key(format!("running-sched-select-{cid}-{}", sc.sched_id))
                             .w_full()
                             .min_w(0.0)
                             .gap(8.0)
                             .items_center()
-                            .cursor(Cursor::Pointer)
-                            .on_press(move |s: &mut DesktopState| {
-                                if cid != 0 {
-                                    s.switch_to_session(cid);
-                                }
-                            })
                             .child(
-                                text(strip_markdown_preview(&sc.text))
+                                text(&sc_lane_preview)
                                     .font(k.ty.ui)
                                     .color(t.text)
                                     .truncate()
@@ -2285,20 +3120,36 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                             )
                             .child(small_pill(
                                 when_txt,
-                                if sc.paused { t.muted } else { t.spark },
+                                if sc.paused {
+                                    t.muted
+                                } else if sc.held.is_some() {
+                                    t.warn
+                                } else {
+                                    t.spark
+                                },
                                 if sc.paused {
                                     t.well
+                                } else if sc.held.is_some() {
+                                    t.warn_soft
                                 } else {
                                     t.spark.alpha(0.14)
                                 },
                                 if sc.paused {
                                     t.hair
+                                } else if sc.held.is_some() {
+                                    t.warn.alpha(0.42)
                                 } else {
                                     t.spark.alpha(0.35)
                                 },
                                 &t,
                             )),
-                    )
+                        sc_lane_preview.clone(),
+                        false,
+                        k,
+                        move |st: &mut DesktopState| {
+                            toggle_selected_schedule(st, skey_lane.clone(), cid);
+                        },
+                    ))
                     .child(
                         row()
                             .w_full()
@@ -2339,6 +3190,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
         }
     }
     body = body.child(sched_lane);
+    body = body.child(matrix_sec);
 
     // Render Recent Runs timeline lane
     let mut recent_lane = col()
@@ -3564,5 +4416,121 @@ mod tests {
             "P-194: re-clicking active chip must reset filter to All"
         );
         assert_no_horizontal_overflow(&rt, "workspace-board-running", "P-194 filter chips");
+    }
+
+    #[inline(never)]
+    fn b335c_p195_timeline_board(vp: (f32, f32)) -> Runtime<DesktopState> {
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        st.workspace_board = Some(WorkspaceBoard::Running);
+        let now = 1_760_000_000_000u64;
+        let hour = 3_600_000u64;
+        st.app.running_board = Some(RunningBoard {
+            now,
+            sessions: vec![],
+            schedules: vec![
+                json!({
+                    "id": "sched-soon",
+                    "session": 101,
+                    "sessionTitle": "Near Session",
+                    "text": "Hourly health check",
+                    "next": now + 2 * hour,
+                    "upcoming": [now + 2 * hour, now + 14 * hour],
+                    "repeat": "every 12 hours",
+                    "every": { "hours": 12 },
+                    "zone": "UTC",
+                    "runs": 5
+                }),
+                json!({
+                    "id": "sched-later",
+                    "session": 102,
+                    "sessionTitle": "Weekly Session",
+                    "text": "Weekly dependency audit",
+                    "next": now + 100 * hour,
+                    "upcoming": [now + 100 * hour],
+                    "repeat": "every week",
+                    "every": { "days": 7 },
+                    "zone": "America/Chicago",
+                    "runs": 3
+                }),
+            ],
+        });
+        run_board(st, vp)
+    }
+
+    #[test]
+    fn b335c_p195_timeline_shows_range() {
+        let mut rt = b335c_p195_timeline_board((1440.0, 900.0));
+        assert!(
+            has_key(&rt, "running-timeline"),
+            "P-195: Running board must render schedule timeline"
+        );
+        assert!(
+            rt.duplicate_keys().is_empty(),
+            "duplicate keys: {:?}",
+            rt.duplicate_keys()
+        );
+        // At default 24h range, 2h schedule pin is shown, 100h schedule pin is out of range.
+        assert!(
+            has_key(&rt, "running-tl-pin-101-sched-soon-0"),
+            "P-195: 2h schedule pin must show in 24h range"
+        );
+        assert!(
+            !has_key(&rt, "running-tl-pin-102-sched-later-0"),
+            "P-195: 100h schedule pin must NOT show in 24h range"
+        );
+
+        // Switching timeline range to 7d brings the 100h schedule pin into view.
+        rt.click("running-tl-range-7d");
+        rt.frame(0.1);
+        assert_eq!(rt.state.running_board_window_hours, 168);
+        assert!(
+            has_key(&rt, "running-tl-pin-102-sched-later-0"),
+            "P-195: 100h schedule pin must show after switching to 7d range"
+        );
+
+        // Clicking a timeline pin opens the schedule detail pane with schedule facts & actions.
+        rt.click("running-tl-pin-102-sched-later-0");
+        rt.frame(0.1);
+        assert!(
+            has_key(&rt, "running-schedule-detail"),
+            "P-195: clicking a schedule pin must open the schedule detail pane"
+        );
+        let detail_txt = element_text_inside(&rt, "running-schedule-detail");
+        assert!(
+            detail_txt.contains("Weekly dependency audit")
+                && detail_txt.contains("America/Chicago")
+                && detail_txt.contains("every week")
+                && detail_txt.contains("sched-later"),
+            "P-195: detail pane must show schedule text, zone, repeat, and id; got: {detail_txt}"
+        );
+        assert!(
+            has_key(&rt, "running-detail-open-btn")
+                && has_key(&rt, "running-detail-pause-btn")
+                && has_key(&rt, "running-detail-delete-btn"),
+            "P-195: detail pane must expose Open, Pause, and Delete actions"
+        );
+        assert_no_horizontal_overflow(&rt, "workspace-board-running", "P-195 timeline + detail");
+
+        // Closing the detail pane hides it.
+        rt.click("running-detail-close");
+        rt.frame(0.1);
+        assert!(
+            !has_key(&rt, "running-schedule-detail"),
+            "P-195: Close details must hide the schedule detail pane"
+        );
+
+        // Narrow viewport layout check with timeline expanded and detail pane open.
+        let mut rt_narrow = b335c_p195_timeline_board((900.0, 700.0));
+        rt_narrow.click("running-tl-pin-101-sched-soon-0");
+        rt_narrow.frame(0.1);
+        assert!(
+            has_key(&rt_narrow, "running-schedule-detail"),
+            "P-195: detail pane must open at narrow width too"
+        );
+        assert_no_horizontal_overflow(
+            &rt_narrow,
+            "workspace-board-running",
+            "P-195 narrow timeline + detail",
+        );
     }
 }
