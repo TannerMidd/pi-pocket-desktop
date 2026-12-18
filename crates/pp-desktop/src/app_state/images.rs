@@ -186,7 +186,7 @@ impl DesktopState {
         if let Some(intrinsic) = svg_intrinsic_size_from_source(source) {
             self.svg_rasters.intrinsic_sizes.insert(key.clone(), intrinsic);
         }
-        let rasters = &mut self.svg_rasters;
+        let rasters = &mut *self.svg_rasters;
         if rasters.drawn.contains(&key) || rasters.jobs.iter().any(|(k, _)| *k == key) {
             return;
         }
