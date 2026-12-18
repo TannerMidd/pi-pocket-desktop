@@ -1655,3 +1655,159 @@ fn t13_st08_misfit_sends_one_resync_per_connection() {
     st.apply_backend_event(misfit());
     assert_eq!(t13_resyncs(&mut rx), 1, "a new connection can ask again");
 }
+
+// ── T-17: prefs off UI thread, debounced; private modes; .bak; X-68 ──────────
+
+#[test]
+fn t17_x68_to_local_prefs_never_writes_access_mode() {
+    let (tx, _rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.access_mode = "cloudflare".into();
+
+    let prefs = st.to_local_prefs();
+    assert_eq!(
+        prefs.access_mode, None,
+        "X-68: access_mode must not be written to LocalPrefs"
+    );
+
+    // An old prefs.json that still carries accessMode must continue to deserialize cleanly.
+    let parsed: pp_state::LocalPrefs =
+        serde_json::from_str(r#"{"themeId":"lantern","accessMode":"cloudflare"}"#)
+            .expect("legacy prefs with accessMode must still parse");
+    assert_eq!(parsed.theme_id, "lantern");
+    assert_eq!(parsed.access_mode.as_deref(), Some("cloudflare"));
+}
+
+#[test]
+fn t17_x68_access_mode_switched_does_not_trigger_prefs_save() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let saves = Arc::new(AtomicUsize::new(0));
+    let saves_clone = Arc::clone(&saves);
+
+    let (tx, _rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.set_prefs_saver_for_test(
+        Duration::from_millis(20),
+        Arc::new(move |_| {
+            saves_clone.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }),
+    );
+
+    st.apply_backend_event(BackendEvent::AccessModeSwitched {
+        mode: "cloudflare".into(),
+        url: Some("https://example.trycloudflare.com".into()),
+        message: "Switched to Cloudflare".into(),
+    });
+    assert_eq!(st.access_mode, "cloudflare");
+
+    // Dropping flushes any pending dirty save immediately; none must have been queued.
+    drop(st);
+    assert_eq!(
+        saves.load(Ordering::SeqCst),
+        0,
+        "AccessModeSwitched must not trigger save_prefs"
+    );
+}
+
+#[test]
+fn t17_st13_fifty_draft_changes_coalesce_to_one_background_save() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+
+    let ui_thread = std::thread::current().id();
+    let (done_tx, done_rx) = mpsc::channel::<(std::thread::ThreadId, pp_state::LocalPrefs)>();
+    let saves = Arc::new(Mutex::new(Vec::<pp_state::LocalPrefs>::new()));
+    let saves_clone = Arc::clone(&saves);
+    let done_tx = Mutex::new(done_tx);
+
+    let (tx, _rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.app.active_session = Some(42);
+    st.set_prefs_saver_for_test(
+        prefs_saver::PREFS_SAVE_DEBOUNCE,
+        Arc::new(move |prefs| {
+            saves_clone.lock().unwrap().push(prefs.clone());
+            let _ = done_tx
+                .lock()
+                .unwrap()
+                .send((std::thread::current().id(), prefs.clone()));
+            Ok(())
+        }),
+    );
+
+    for i in 0..50 {
+        st.composer_edit.replace_text(format!("draft {i}"));
+        st.save_current_draft();
+    }
+
+    assert!(
+        saves.lock().unwrap().is_empty(),
+        "50 draft changes inside the 500 ms debounce window must not write synchronously"
+    );
+
+    let (writer_thread, snapshot) = done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("debounced background save must fire after 500 ms");
+    assert_ne!(
+        writer_thread, ui_thread,
+        "prefs save must run off the UI thread"
+    );
+    assert_eq!(
+        snapshot.drafts.get(&42).map(String::as_str),
+        Some("draft 49")
+    );
+
+    drop(st);
+    let recorded = saves.lock().unwrap();
+    assert_eq!(
+        recorded.len(),
+        1,
+        "50 draft changes inside the debounce window must produce at most one save"
+    );
+}
+
+#[test]
+fn t17_st13_pending_prefs_flush_on_exit() {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    let ui_thread = std::thread::current().id();
+    let saves = Arc::new(Mutex::new(Vec::<(
+        std::thread::ThreadId,
+        pp_state::LocalPrefs,
+    )>::new()));
+    let saves_clone = Arc::clone(&saves);
+
+    let (tx, _rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.app.active_session = Some(77);
+    // Very long debounce so only shutdown/Drop can trigger the flush.
+    st.set_prefs_saver_for_test(
+        Duration::from_secs(60),
+        Arc::new(move |prefs| {
+            saves_clone
+                .lock()
+                .unwrap()
+                .push((std::thread::current().id(), prefs.clone()));
+            Ok(())
+        }),
+    );
+
+    st.composer_edit.replace_text("unsaved before quit");
+    st.save_current_draft();
+    assert!(saves.lock().unwrap().is_empty());
+
+    // Existing shutdown path drops DesktopState, which must flush dirty prefs before returning.
+    drop(st);
+    let recorded = saves.lock().unwrap();
+    assert_eq!(recorded.len(), 1, "Drop must flush dirty prefs on exit");
+    assert_ne!(recorded[0].0, ui_thread);
+    assert_eq!(
+        recorded[0].1.drafts.get(&77).map(String::as_str),
+        Some("unsaved before quit")
+    );
+}

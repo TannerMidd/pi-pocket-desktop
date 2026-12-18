@@ -26,6 +26,7 @@ mod images;
 mod invite;
 mod launcher;
 mod notices;
+mod prefs_saver;
 mod sessions;
 mod slash;
 mod viewer;
@@ -586,6 +587,8 @@ pub struct DesktopState {
     /// another server says `connected`. Events of the old server that were on their way are
     /// dropped until then (ST-14, TR-12).
     pub leaving_server: Option<String>,
+    /// Debounced off-UI-thread preferences saver (ST-13); flushes on Drop/exit.
+    prefs_saver: prefs_saver::PrefsSaver,
 }
 
 impl Default for DesktopState {
@@ -847,6 +850,11 @@ impl DesktopState {
             // ── end of protocol lane header ──
             server_compat_dismissed: None,
             leaving_server: None,
+            prefs_saver: if demo_mode || cfg!(test) {
+                prefs_saver::PrefsSaver::disabled()
+            } else {
+                prefs_saver::PrefsSaver::new_default()
+            },
         };
 
         if !demo_mode && !cfg!(test) {
@@ -1023,7 +1031,8 @@ impl DesktopState {
             sidebar_width: Some(self.sidebar_pane.width()),
             inspector_width: Some(self.inspector_pane.width()),
             presentation_mode: self.presentation_mode.clone(),
-            access_mode: Some(self.access_mode.clone()),
+            // X-68 / SEC-01: access mode belongs to the running server and is never persisted.
+            access_mode: None,
             // Lanes: a package appends new items only at the end of its own lane.
             // ── lane: sessions.list ───────────────────────────────────────────
             //    sessions.list: add new items at the end of this lane.
@@ -1124,13 +1133,22 @@ impl DesktopState {
         }
     }
 
-    /// Persists current local preferences to disk on the writer thread, so a press never waits
-    /// for the disk (X-98). No-op in demo/headless scene mode.
+    /// Marks local preferences dirty and wakes the debounced background saver (ST-13, X-98).
+    /// No-op in demo/headless scene mode; the UI thread never writes the file.
     pub fn save_prefs(&self) {
-        if self.app.demo_mode || cfg!(test) {
+        if self.app.demo_mode || !self.prefs_saver.is_enabled() {
             return;
         }
-        crate::prefs_writer::save(self.to_local_prefs());
+        self.prefs_saver.mark_dirty(self.to_local_prefs());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_prefs_saver_for_test(
+        &mut self,
+        debounce: std::time::Duration,
+        sink: prefs_saver::PrefsSaveSink,
+    ) {
+        self.prefs_saver = prefs_saver::PrefsSaver::with_sink(debounce, sink);
     }
 
     /// Selects a theme by ID (including `"desktop"` for Omarchy live theme sync),
