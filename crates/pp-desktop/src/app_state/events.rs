@@ -77,9 +77,13 @@ impl DesktopState {
                 let activity_jobs_before =
                     crate::ui::sidebar::capture_activity_jobs_before(&self.app, &sev);
                 let themes_listed = is_hello || matches!(sev, ServerEvent::Themes(_));
+                let memory_rev_before = self.app.memory_rev;
                 apply_server_event(&mut self.app, sev);
                 if themes_listed {
                     self.request_theme_stylesheets();
+                }
+                if self.app.memory_rev != memory_rev_before {
+                    crate::ui::sheets_tools::on_memory_changed(self);
                 }
                 if updates_status_arrived {
                     self.on_updates_status_updated();

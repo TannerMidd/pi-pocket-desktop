@@ -297,7 +297,9 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
         // ── lane: tools.memory_schedules ──────────────────────────────────
         //    tools.memory_schedules: add new items at the end of this lane.
         // ── end of tools.memory_schedules lane header ──
-        ServerEvent::MemoryChanged => {}
+        ServerEvent::MemoryChanged => {
+            state.memory_rev = state.memory_rev.wrapping_add(1);
+        }
         ServerEvent::MemoryLoaded {
             conversation_id,
             view,

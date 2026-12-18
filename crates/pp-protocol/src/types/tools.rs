@@ -1,6 +1,15 @@
 use super::*;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryLessonSource {
+    #[serde(default, alias = "conversationId")]
+    pub id: ConversationId,
+    #[serde(default)]
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryProposal {
     #[serde(default)]
@@ -11,9 +20,11 @@ pub struct MemoryProposal {
     pub by_pi: bool,
     #[serde(default)]
     pub by_name: Option<String>,
+    #[serde(default)]
+    pub mine: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryLesson {
     pub id: String,
@@ -25,9 +36,19 @@ pub struct MemoryLesson {
     #[serde(default)]
     pub by_pi: bool,
     #[serde(default)]
+    pub by: Option<String>,
+    #[serde(default)]
     pub by_name: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_u64_lenient")]
+    pub created_at: Option<u64>,
+    #[serde(default, deserialize_with = "de_opt_u64_lenient")]
+    pub updated_at: Option<u64>,
     #[serde(default)]
     pub pending: bool,
+    #[serde(default)]
+    pub from: Option<MemoryLessonSource>,
+    #[serde(default)]
+    pub mine: bool,
     #[serde(default)]
     pub proposal: Option<MemoryProposal>,
 }

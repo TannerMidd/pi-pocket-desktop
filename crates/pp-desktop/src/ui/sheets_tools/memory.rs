@@ -62,6 +62,8 @@ pub(crate) struct MemorySheetState {
     pub edit_error: Option<String>,
     /// Lesson currently armed for two-tap Remove confirmation: `(conv_id, lesson_id)` (P-174).
     pub confirm_remove: Option<(ConversationId, String)>,
+    /// Last `app.memory_rev` for which an automatic reload was handled (X-165).
+    pub reloaded_rev: u64,
 }
 
 impl MemorySheetState {
@@ -101,6 +103,107 @@ impl MemorySheetState {
 
     pub(crate) fn clear_remove_confirm(&mut self) {
         self.confirm_remove = None;
+    }
+}
+
+fn room_has_memory_lesson_card(room: &pp_state::RoomState) -> bool {
+    room.entries.values().any(|entry| {
+        matches!(
+            entry,
+            pp_protocol::types::ClientEntry::ToolResult {
+                name,
+                details: Some(d),
+                ..
+            } if name.eq_ignore_ascii_case("memory")
+                && d.get("lesson")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|id| !id.trim().is_empty())
+        )
+    })
+}
+
+/// Reloads memory data once per `app.memory_rev` bump when the Memory sheet is open
+/// or when the active room displays a memory lesson card (X-165).
+pub(crate) fn on_memory_changed(st: &mut DesktopState) {
+    let rev = st.app.memory_rev;
+    if rev == st.memory_ui.reloaded_rev {
+        return;
+    }
+    st.memory_ui.reloaded_rev = rev;
+    if st.app.demo_mode {
+        return;
+    }
+    let Some(room) = st.app.active_room() else {
+        return;
+    };
+    let cid = room.header.id;
+    let has_card = room_has_memory_lesson_card(room);
+    let sheet_open = st.app.active_modal == Some(pp_state::ActiveModal::Memory);
+    if sheet_open {
+        let pending_cid = pending_all_target(st, cid);
+        let active_mem = room.memory.as_ref();
+        let pending_mem = st
+            .app
+            .rooms
+            .get(&pending_cid)
+            .and_then(|r| r.memory.as_ref());
+        let owner = is_owner(st, active_mem, pending_mem);
+        let show_pending_all = owner && st.memory_ui.pending_all;
+        let load_cid = if show_pending_all { pending_cid } else { cid };
+        st.dispatch(AppAction::LoadMemory {
+            id: load_cid,
+            pending_all: show_pending_all,
+        });
+        if has_card && (show_pending_all || load_cid != cid) {
+            st.dispatch(AppAction::LoadMemory {
+                id: cid,
+                pending_all: false,
+            });
+        }
+    } else if has_card {
+        st.dispatch(AppAction::LoadMemory {
+            id: cid,
+            pending_all: false,
+        });
+    }
+}
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Civil date `(year, month, day)` from UTC epoch days (Howard Hinnant's algorithm).
+fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    (year, m as u32, d as u32)
+}
+
+fn format_lesson_time(ts_ms: u64, now_ms: u64) -> String {
+    let secs = now_ms.saturating_sub(ts_ms) / 1000;
+    if now_ms >= ts_ms && secs < 45 {
+        "now".to_string()
+    } else if now_ms >= ts_ms && secs < 3_600 {
+        format!("{}m ago", (secs + 30) / 60)
+    } else if now_ms >= ts_ms && secs < 86_400 {
+        format!("{}h ago", (secs + 1_800) / 3_600)
+    } else if now_ms >= ts_ms && secs < 86_400 * 30 {
+        format!("{}d ago", (secs + 43_200) / 86_400)
+    } else {
+        let days = (ts_ms / 86_400_000) as i64;
+        let (year, month, day) = civil_from_days(days);
+        format!("{year:04}-{month:02}-{day:02}")
     }
 }
 
@@ -1075,19 +1178,30 @@ fn render_memory_lesson_card(
         _ => (t.brand, t.brand_soft),
     };
 
+    let me_id = s.app.user.id.trim();
+    let is_me = !me_id.is_empty() && lesson.by.as_deref() == Some(me_id);
+    let by_name = lesson
+        .by_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
     let author_label = if lesson.by_pi {
-        Some(("by Pi".to_string(), t.spark))
+        if !is_me
+            && let Some(name) = by_name
+        {
+            Some((format!("by Pi for {name}"), t.spark))
+        } else {
+            Some(("by Pi".to_string(), t.spark))
+        }
+    } else if is_me {
+        Some(("by you".to_string(), t.muted))
     } else {
-        lesson
-            .by_name
-            .as_deref()
-            .filter(|n| !n.trim().is_empty())
-            .map(|n| (format!("by {}", n.trim()), t.muted))
+        by_name.map(|n| (format!("by {n}"), t.muted))
     };
 
     let is_editing = s.memory_ui.is_editing(cid, &lesson.id);
     let is_armed = s.memory_ui.is_remove_armed(cid, &lesson.id);
-    let can_edit = can_write && !pending_all;
+    let can_edit = can_write && !pending_all && (owner || lesson.mine);
     let can_remove = can_edit && !(owner && lesson.pending);
 
     let mut meta = row()
@@ -1320,14 +1434,113 @@ fn render_memory_lesson_card(
         );
     }
 
+    let updated_ts = lesson.updated_at.filter(|&v| v > 0);
+    let created_ts = lesson.created_at.filter(|&v| v > 0);
+    let time_label = if let Some(ts) = updated_ts.filter(|&v| Some(v) != created_ts) {
+        Some(format!("Updated {}", format_lesson_time(ts, now_epoch_ms())))
+    } else {
+        updated_ts
+            .or(created_ts)
+            .map(|ts| format_lesson_time(ts, now_epoch_ms()))
+    };
+
+    if lesson.from.is_some() || time_label.is_some() {
+        let mut source_row = row()
+            .key(format!("mem-card-source-{}", lesson.id))
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .flex_wrap()
+            .items_center();
+
+        if let Some(from) = lesson.from.as_ref() {
+            let target_id = from.id;
+            let from_title = if from.title.trim().is_empty() {
+                format!("Session #{target_id}")
+            } else {
+                from.title.trim().to_string()
+            };
+            let btn_body = row()
+                .key(format!("mem-from-{}", lesson.id))
+                .max_w_full()
+                .min_w(0.0)
+                .fluid()
+                .px(6.0)
+                .py(2.0)
+                .gap(4.0)
+                .items_center()
+                .radius(t.r_control)
+                .hover_fill(k.c.hover)
+                .child(text("from").font(k.ty.small).color(t.muted))
+                .child(
+                    text(&from_title)
+                        .font(k.ty.small_medium)
+                        .color(t.link)
+                        .truncate()
+                        .fluid(),
+                );
+            source_row = source_row.child(sheet_button(
+                btn_body,
+                format!("Open session {from_title}"),
+                false,
+                k,
+                move |st| {
+                    st.app.active_modal = None;
+                    st.memory_ui.cancel_edit();
+                    st.memory_ui.clear_remove_confirm();
+                    st.select_session(target_id);
+                },
+            ));
+        }
+
+        if let Some(ts_txt) = time_label {
+            if lesson.from.is_some() {
+                source_row = source_row.child(text("·").font(k.ty.small).color(t.muted));
+            }
+            source_row = source_row.child(
+                text(ts_txt)
+                    .key(format!("mem-time-{}", lesson.id))
+                    .font(k.ty.small)
+                    .color(t.muted),
+            );
+        }
+
+        card = card.child(source_row);
+    }
+
     if lesson.pending || lesson.proposal.is_some() {
         let proposal = lesson.proposal.as_ref();
         let prop_text = proposal.and_then(|p| p.text.clone());
         let prop_forget = proposal.and_then(|p| p.forget);
-        let banner_msg = if prop_forget == Some(true) {
-            "Proposed removal of this lesson".to_string()
-        } else if let Some(ref updated) = prop_text {
-            format!("Proposed update: {updated}")
+        let banner_msg = if let Some(p) = proposal {
+            let who = if p.by_pi {
+                Some("Pi")
+            } else if p.mine {
+                Some("You")
+            } else {
+                p.by_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+            };
+            let verb = if p.by_pi || !p.mine {
+                "proposes"
+            } else {
+                "propose"
+            };
+            if prop_forget == Some(true) {
+                match who {
+                    Some(w) => format!("{w} {verb} forgetting this lesson."),
+                    None => "Proposed removal of this lesson".to_string(),
+                }
+            } else if let Some(ref updated) = prop_text {
+                match who {
+                    Some(w) => format!("{w} {verb}: {updated}"),
+                    None => format!("Proposed update: {updated}"),
+                }
+            } else {
+                "Pending approval before Pi applies this lesson".to_string()
+            }
         } else {
             "Pending approval before Pi applies this lesson".to_string()
         };
@@ -1404,12 +1617,41 @@ fn render_memory_lesson_card(
                     .child(discard_btn),
             );
         } else {
+            let viewer = s.app.user.role.eq_ignore_ascii_case("viewer");
+            let withdrawing = !viewer && proposal.is_some_and(|p| p.mine);
             proposal_banner = proposal_banner.child(
                 text("Waiting for owner approval.")
                     .font(k.ty.small)
                     .color(t.muted)
                     .flow(),
             );
+            if withdrawing {
+                let lid_withdraw = lesson.id.clone();
+                let withdraw_btn = secondary_icon_btn(
+                    format!("mem-withdraw-{}", lesson.id),
+                    &icons::CLOSE,
+                    12.5,
+                    "Withdraw",
+                    k,
+                    t,
+                    move |st| {
+                        st.dispatch(AppAction::DiscardMemory {
+                            id: cid,
+                            lesson_id: lid_withdraw.clone(),
+                            pending_all: false,
+                        });
+                    },
+                );
+                proposal_banner = proposal_banner.child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(8.0)
+                        .flex_wrap()
+                        .items_center()
+                        .child(withdraw_btn),
+                );
+            }
         }
 
         card = card.child(proposal_banner);
@@ -1497,6 +1739,7 @@ mod b227a_tests {
             by_name: Some("Tanner".to_string()),
             pending,
             proposal: None,
+            ..MemoryLesson::default()
         }
     }
 
@@ -1885,7 +2128,9 @@ mod b227a_tests {
                         forget: None,
                         by_pi: true,
                         by_name: None,
+                        ..MemoryProposal::default()
                     }),
+                    ..MemoryLesson::default()
                 },
                 sample_lesson("l2", "everywhere", "Second lesson for edit state", false),
             ],
@@ -2065,6 +2310,541 @@ mod b227a_tests {
                 }) if lesson_id == "l2"
             )),
             "second Return on Remove? must dispatch RemoveMemory, got: {cmds:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod t71_tests {
+    use pp_protocol::types::{
+        ClientEntry, MemoryLesson, MemoryLessonSource, MemoryProposal, MemoryView, PipStatus,
+        ServerEvent,
+    };
+    use pp_state::{ActiveModal, AppAction};
+    use rune::{Env, Runtime};
+    use serde_json::json;
+    use tokio::sync::mpsc;
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+    use crate::worker::{BackendCommand, BackendEvent};
+
+    const VIEW: (f32, f32) = (1280.0, 800.0);
+    const NARROW_VIEW: (f32, f32) = (720.0, 600.0);
+
+    fn run(st: DesktopState, view: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, view, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn settle(rt: &mut Runtime<DesktopState>, from: f64) {
+        for step in 1..=4 {
+            rt.frame(from + step as f64 * 0.25);
+        }
+    }
+
+    fn click_key(rt: &mut Runtime<DesktopState>, key: &str, clock: f64) {
+        let r = rect_of(rt, key);
+        assert!(
+            r[2] > 0.0 && r[3] > 0.0,
+            "`{key}` must have non-zero rect: {r:?}"
+        );
+        rt.click(key);
+        settle(rt, clock);
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .into_iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn find_el(rt: &Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("expected element with key `{key}`"))
+    }
+
+    fn all_texts(rt: &Runtime<DesktopState>) -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text)
+            .collect()
+    }
+
+    fn drain_cmds(rx: &mut mpsc::UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
+        let mut out = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            out.push(cmd);
+        }
+        out
+    }
+
+    fn make_memory_state(
+        role: &str,
+        user_id: &str,
+        view: MemoryView,
+    ) -> (DesktopState, mpsc::UnboundedReceiver<BackendCommand>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.user.id = user_id.to_string();
+        st.app.user.role = role.to_string();
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.memory = Some(view);
+        st.app.active_modal = Some(ActiveModal::Memory);
+        (st, rx)
+    }
+
+    #[test]
+    fn t71_x165_memory_event_reloads_open_sheet_once() {
+        let view = MemoryView {
+            owner: true,
+            can_write: true,
+            lessons: vec![MemoryLesson {
+                id: "l1".into(),
+                text: "Initial lesson".into(),
+                scope: "project".into(),
+                mine: true,
+                ..MemoryLesson::default()
+            }],
+            ..MemoryView::default()
+        };
+        let (mut st, mut rx) = make_memory_state("owner", "u-owner", view);
+        st.app.pip_status = Some(PipStatus {
+            id: 999,
+            busy: false,
+            ended_at: None,
+        });
+        let mut rt = run(st, VIEW);
+        let _ = drain_cmds(&mut rx);
+
+        // 1. MemoryChanged while sheet is open bumps memory_rev and dispatches LoadMemory once.
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::Server(ServerEvent::MemoryChanged));
+        });
+        assert_eq!(rt.state.app.memory_rev, 1);
+
+        let mut loads: Vec<(u64, bool)> = drain_cmds(&mut rx)
+            .into_iter()
+            .filter_map(|c| match c {
+                BackendCommand::App(AppAction::LoadMemory { id, pending_all }) => {
+                    Some((id, pending_all))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            loads,
+            vec![(101, false)],
+            "open Memory sheet must reload once on MemoryChanged"
+        );
+
+        // 2. Rendering more frames must NOT reload again (not per frame).
+        for step in 1..=6 {
+            rt.frame(2.0 + step as f64 * 0.25);
+        }
+        let extra_loads: Vec<_> = drain_cmds(&mut rx)
+            .into_iter()
+            .filter(|c| matches!(c, BackendCommand::App(AppAction::LoadMemory { .. })))
+            .collect();
+        assert!(
+            extra_loads.is_empty(),
+            "subsequent frames must not dispatch LoadMemory, got: {extra_loads:?}"
+        );
+
+        // 3. In Pending (all sessions) mode, MemoryChanged reloads pending_all on PiP once.
+        rt.update(|s, _| {
+            s.memory_ui.pending_all = true;
+            s.apply_backend_event(BackendEvent::Server(ServerEvent::MemoryChanged));
+        });
+        assert_eq!(rt.state.app.memory_rev, 2);
+        loads = drain_cmds(&mut rx)
+            .into_iter()
+            .filter_map(|c| match c {
+                BackendCommand::App(AppAction::LoadMemory { id, pending_all }) => {
+                    Some((id, pending_all))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            loads,
+            vec![(999, true)],
+            "open Pending (all) sheet must reload pending_all on PiP once"
+        );
+
+        // 4. When Memory sheet is closed (and room has no memory lesson card), no reload fires.
+        rt.update(|s, _| {
+            s.app.active_modal = None;
+            s.apply_backend_event(BackendEvent::Server(ServerEvent::MemoryChanged));
+        });
+        assert_eq!(rt.state.app.memory_rev, 3);
+        let closed_loads: Vec<_> = drain_cmds(&mut rx)
+            .into_iter()
+            .filter(|c| matches!(c, BackendCommand::App(AppAction::LoadMemory { .. })))
+            .collect();
+        assert!(
+            closed_loads.is_empty(),
+            "closed Memory sheet without lesson cards must not reload, got: {closed_loads:?}"
+        );
+
+        // 5. When active room has a memory lesson card, MemoryChanged reloads it once.
+        rt.update(|s, _| {
+            let room = s.app.rooms.get_mut(&101).expect("room 101");
+            room.entries.insert(
+                501,
+                ClientEntry::ToolResult {
+                    id: 501,
+                    call_id: "call-mem".into(),
+                    name: "memory".into(),
+                    text: "Saved lesson".into(),
+                    is_error: false,
+                    at: None,
+                    details: Some(json!({ "lesson": "l1" })),
+                    clipped: None,
+                    images: None,
+                    partial: None,
+                },
+            );
+            s.apply_backend_event(BackendEvent::Server(ServerEvent::MemoryChanged));
+        });
+        assert_eq!(rt.state.app.memory_rev, 4);
+        loads = drain_cmds(&mut rx)
+            .into_iter()
+            .filter_map(|c| match c {
+                BackendCommand::App(AppAction::LoadMemory { id, pending_all }) => {
+                    Some((id, pending_all))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            loads,
+            vec![(101, false)],
+            "active room with a memory lesson card must reload once on MemoryChanged"
+        );
+    }
+
+    fn assert_member_permissions_scenario() {
+        let view = MemoryView {
+            owner: false,
+            can_write: true,
+            lessons: vec![
+                MemoryLesson {
+                    id: "l-other".into(),
+                    text: "Owner's lesson".into(),
+                    scope: "project".into(),
+                    by: Some("u-owner".into()),
+                    by_name: Some("Tanner".into()),
+                    mine: false,
+                    ..MemoryLesson::default()
+                },
+                MemoryLesson {
+                    id: "l-mine".into(),
+                    text: "Member's own lesson".into(),
+                    scope: "project".into(),
+                    by: Some("u-member".into()),
+                    by_name: Some("Alex".into()),
+                    mine: true,
+                    ..MemoryLesson::default()
+                },
+            ],
+            ..MemoryView::default()
+        };
+        let (st, _rx) = make_memory_state("member", "u-member", view);
+        let rt = run(st, VIEW);
+
+        assert!(
+            !has_key(&rt, "mem-edit-l-other"),
+            "member must NOT see Edit on another person's lesson"
+        );
+        assert!(
+            !has_key(&rt, "mem-rm-l-other"),
+            "member must NOT see Remove on another person's lesson"
+        );
+        assert!(
+            has_key(&rt, "mem-edit-l-mine"),
+            "member must see Edit on their own lesson"
+        );
+        assert!(
+            has_key(&rt, "mem-rm-l-mine"),
+            "member must see Remove on their own lesson"
+        );
+
+        let texts = all_texts(&rt);
+        assert!(
+            texts.iter().any(|t| t == "by you"),
+            "lesson authored by current user must show 'by you', got: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "by Tanner"),
+            "lesson authored by another user must show their name, got: {texts:?}"
+        );
+    }
+
+    fn assert_owner_can_edit_others_scenario() {
+        let view = MemoryView {
+            owner: true,
+            can_write: true,
+            lessons: vec![MemoryLesson {
+                id: "l-other".into(),
+                text: "Member lesson".into(),
+                scope: "project".into(),
+                by: Some("u-member".into()),
+                by_name: Some("Alex".into()),
+                mine: false,
+                ..MemoryLesson::default()
+            }],
+            ..MemoryView::default()
+        };
+        let (st, _rx) = make_memory_state("owner", "u-owner", view);
+        let rt = run(st, VIEW);
+        assert!(has_key(&rt, "mem-edit-l-other"));
+        assert!(has_key(&rt, "mem-rm-l-other"));
+    }
+
+    #[test]
+    fn t71_x166_member_sees_no_edit_on_others_lesson() {
+        assert_member_permissions_scenario();
+        assert_owner_can_edit_others_scenario();
+    }
+
+    fn assert_member_withdraw_scenario() {
+        let view = MemoryView {
+            owner: false,
+            can_write: true,
+            lessons: vec![
+                MemoryLesson {
+                    id: "l-own-prop".into(),
+                    text: "Existing lesson".into(),
+                    scope: "project".into(),
+                    by: Some("u-member".into()),
+                    by_name: Some("Alex".into()),
+                    mine: true,
+                    proposal: Some(MemoryProposal {
+                        text: Some("Proposed cleaner wording".into()),
+                        forget: None,
+                        by_pi: false,
+                        by_name: Some("Alex".into()),
+                        mine: true,
+                    }),
+                    ..MemoryLesson::default()
+                },
+                MemoryLesson {
+                    id: "l-other-prop".into(),
+                    text: "Another lesson".into(),
+                    scope: "project".into(),
+                    by: Some("u-owner".into()),
+                    by_name: Some("Tanner".into()),
+                    mine: false,
+                    proposal: Some(MemoryProposal {
+                        text: Some("Pi suggestion".into()),
+                        forget: None,
+                        by_pi: true,
+                        by_name: Some("Tanner".into()),
+                        mine: false,
+                    }),
+                    ..MemoryLesson::default()
+                },
+            ],
+            ..MemoryView::default()
+        };
+        let (st, mut rx) = make_memory_state("member", "u-member", view);
+        let mut rt = run(st, VIEW);
+        let _ = drain_cmds(&mut rx);
+
+        assert!(
+            has_key(&rt, "mem-withdraw-l-own-prop"),
+            "member must see Withdraw on their own pending proposal"
+        );
+        let withdraw_el = find_el(&rt, "mem-withdraw-l-own-prop");
+        assert_eq!(withdraw_el.role, "button");
+        assert!(withdraw_el.focusable);
+        assert!(
+            !has_key(&rt, "mem-approve-l-own-prop"),
+            "member must not see Approve"
+        );
+        assert!(
+            !has_key(&rt, "mem-discard-l-own-prop"),
+            "member must not see owner Discard"
+        );
+        assert!(
+            !has_key(&rt, "mem-withdraw-l-other-prop"),
+            "member must not see Withdraw on someone else's proposal"
+        );
+
+        click_key(&mut rt, "mem-withdraw-l-own-prop", 2.0);
+        let cmds = drain_cmds(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::DiscardMemory {
+                    id: 101,
+                    lesson_id,
+                    pending_all: false,
+                }) if lesson_id == "l-own-prop"
+            )),
+            "clicking Withdraw must dispatch DiscardMemory, got: {cmds:?}"
+        );
+    }
+
+    fn assert_viewer_no_withdraw_scenario() {
+        let view = MemoryView {
+            owner: false,
+            can_write: false,
+            lessons: vec![MemoryLesson {
+                id: "l-v".into(),
+                text: "Lesson".into(),
+                scope: "project".into(),
+                proposal: Some(MemoryProposal {
+                    text: Some("Edit".into()),
+                    mine: true,
+                    ..MemoryProposal::default()
+                }),
+                ..MemoryLesson::default()
+            }],
+            ..MemoryView::default()
+        };
+        let (st, _rx) = make_memory_state("viewer", "u-viewer", view);
+        let rt = run(st, VIEW);
+        assert!(
+            !has_key(&rt, "mem-withdraw-l-v"),
+            "viewer must not see Withdraw"
+        );
+    }
+
+    #[test]
+    fn t71_x166_own_proposal_has_withdraw() {
+        assert_member_withdraw_scenario();
+        assert_viewer_no_withdraw_scenario();
+    }
+
+    #[test]
+    fn t71_x166_from_session_link_opens_session_and_decodes_full_fields() {
+        // 1. Full server payload decodes all X-166 fields; minimal payload still decodes via defaults.
+        let full_json = json!({
+            "project": { "name": "pi-pocket" },
+            "owner": false,
+            "canWrite": true,
+            "limits": { "project": 40, "everywhere": 30, "session": 20, "text": 300 },
+            "lessons": [{
+                "id": "abc12",
+                "text": "Run cargo test --workspace --locked",
+                "scope": "project",
+                "byPi": true,
+                "by": "u-alice",
+                "byName": "Alice",
+                "createdAt": 1_700_000_000_000_u64,
+                "updatedAt": 1_700_100_000_000_u64,
+                "pending": false,
+                "from": { "id": 202, "title": "Refactor auth flow" },
+                "mine": true,
+                "proposal": {
+                    "text": "Run cargo test --workspace --locked before commit",
+                    "byPi": false,
+                    "byName": "Alice",
+                    "mine": true
+                }
+            }]
+        });
+        let parsed: MemoryView = serde_json::from_value(full_json).expect("decode full MemoryView");
+        let lesson = &parsed.lessons[0];
+        assert_eq!(lesson.by.as_deref(), Some("u-alice"));
+        assert_eq!(lesson.created_at, Some(1_700_000_000_000));
+        assert_eq!(lesson.updated_at, Some(1_700_100_000_000));
+        assert!(lesson.mine);
+        assert_eq!(
+            lesson.from,
+            Some(MemoryLessonSource {
+                id: 202,
+                title: "Refactor auth flow".into(),
+            })
+        );
+        assert!(lesson.proposal.as_ref().is_some_and(|p| p.mine));
+
+        let minimal: MemoryLesson =
+            serde_json::from_value(json!({ "id": "m1", "text": "Minimal" }))
+                .expect("decode minimal lesson");
+        assert!(!minimal.mine);
+        assert!(minimal.by.is_none());
+        assert!(minimal.from.is_none());
+        assert!(minimal.created_at.is_none());
+        assert!(minimal.updated_at.is_none());
+
+        // 2. Render with `from`, `byPi` for another user, and dates; verify narrow layout and click navigation.
+        let long_title =
+            "Refactor_auth_flow_with_a_very_long_unbroken_session_title_0123456789_abcdefghij";
+        let view = MemoryView {
+            owner: true,
+            can_write: true,
+            lessons: vec![MemoryLesson {
+                id: "l-src".into(),
+                text: "Always check contract tests".into(),
+                scope: "project".into(),
+                by_pi: true,
+                by: Some("u-alice".into()),
+                by_name: Some("Alice".into()),
+                created_at: Some(1_700_000_000_000),
+                updated_at: Some(1_700_100_000_000),
+                from: Some(MemoryLessonSource {
+                    id: 202,
+                    title: long_title.into(),
+                }),
+                mine: true,
+                ..MemoryLesson::default()
+            }],
+            ..MemoryView::default()
+        };
+        let (st, mut rx) = make_memory_state("owner", "u-owner", view);
+        let mut rt = run(st, NARROW_VIEW);
+        let _ = drain_cmds(&mut rx);
+
+        assert_no_horizontal_overflow(&rt, "memory-modal-card", "memory card with long from link");
+        let texts = all_texts(&rt);
+        assert!(
+            texts.iter().any(|t| t == "by Pi for Alice"),
+            "byPi for another user must show 'by Pi for Alice', got: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("2023-11-16")),
+            "lesson card must render formatted updatedAt date, got: {texts:?}"
+        );
+
+        let from_btn = find_el(&rt, "mem-from-l-src");
+        assert_eq!(from_btn.role, "button");
+        assert!(from_btn.focusable);
+        let from_name = from_btn
+            .accessible_name
+            .clone()
+            .or(from_btn.label.clone())
+            .unwrap_or_default();
+        assert!(
+            !from_name.trim().is_empty(),
+            "from link button must have non-empty accessible name"
+        );
+
+        click_key(&mut rt, "mem-from-l-src", 2.0);
+        assert_eq!(
+            rt.state.app.active_modal, None,
+            "clicking from link must close Memory sheet"
+        );
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(202),
+            "clicking from link must switch to session 202"
+        );
+        let cmds = drain_cmds(&mut rx);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::SwitchSession(Some(202))))),
+            "clicking from link must dispatch SwitchSession(Some(202)), got: {cmds:?}"
         );
     }
 }
