@@ -25,8 +25,9 @@ use crate::app_state::{ActiveResizeGuide, DesktopState, ResizeKind};
 use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
 
 /// Root view of Pi Pocket Desktop (`AppSpec::view`).
-pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
+pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     let k = build_kit_cached_for_state(s);
+    crate::theme_kit::apply_view_defaults(cx, &k);
     let t = k.ext::<PocketTokens>().into_owned();
     let theme_key = s.theme_memo_key();
 
