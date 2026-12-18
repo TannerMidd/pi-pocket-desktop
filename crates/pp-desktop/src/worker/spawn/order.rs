@@ -316,6 +316,7 @@ mod tests {
             },
             BackendCommand::ApplyUpdates {
                 confirm_warning: false,
+                allow_busy: false,
             },
             BackendCommand::App(AppAction::SwitchSession(Some(4))),
         ] {

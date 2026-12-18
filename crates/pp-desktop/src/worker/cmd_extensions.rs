@@ -83,25 +83,6 @@ pub(super) async fn handle(
                 });
             }
         }
-        BackendCommand::LoadUpdatesStatus => {
-            let status = client.get_updates_status().await?;
-            emit_srv(ServerEvent::UpdatesStatusLoaded(status));
-        }
-        BackendCommand::CheckUpdates => {
-            let status = client.check_updates().await?;
-            emit_srv(ServerEvent::UpdatesStatusLoaded(status));
-        }
-        BackendCommand::ApplyUpdates { confirm_warning } => {
-            let _ = client.apply_updates(confirm_warning).await?;
-            if let Ok(status) = client.get_updates_status().await {
-                emit_srv(ServerEvent::UpdatesStatusLoaded(status));
-            }
-            emit_srv(ServerEvent::Notice(pp_protocol::types::NoticeEvent {
-                level: "info".into(),
-                link: None,
-                message: "Update started.".into(),
-            }));
-        }
         BackendCommand::CleanupPlan {
             ids,
             older_than_days,

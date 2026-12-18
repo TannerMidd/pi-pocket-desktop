@@ -42,6 +42,7 @@ use self::people::{push_invite, push_people};
 use self::session_actions::push_session_actions;
 use self::tags::{push_edit_tags, push_filter_tags};
 use self::trust::push_trust;
+pub(crate) use self::updates::UpdatesUiState;
 use self::updates::push_updates;
 use self::worktree::push_worktree;
 
