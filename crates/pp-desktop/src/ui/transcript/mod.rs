@@ -587,6 +587,11 @@ pub fn render_transcript_pane(
         .metrics
         .focus_ring
         .unwrap_or_else(|| rune_kit::FocusRingMetrics::kit(k));
+    // SM-03: Rune's focus scroll-into-view uses only the viewport's scroll_margin and does not
+    // expand the revealed rect by the focused control's outer focus ring. Reserve ring width +
+    // outward offset (+ 2 pt breathing room) so Tab-scrolled transcript controls never clip their
+    // focus ring at the scroll viewport edge.
+    let ring_headroom = (fr.width + fr.offset.max(0.0) + 2.0).max(4.0);
     let mut scroll_col = col()
         .key(format!("{pane_key}-scroll"))
         .label("Transcript")
@@ -596,6 +601,7 @@ pub fn render_transcript_pane(
         .w_full()
         .items_center()
         .scroll(ScrollSpec { stick_bottom: true })
+        .scroll_margin(ring_headroom)
         .on_far_from_bottom_if(0.0, None, move |st: &mut DesktopState, far| {
             let slot = st
                 .pane_scroll
@@ -3431,5 +3437,94 @@ mod tests {
     #[test]
     fn t64_x145_place_kept_per_session() {
         t64_x145_run_session_place_scenario();
+    }
+
+    #[inline(never)]
+    fn a11y25_sm03_check_ring_headroom() {
+        let mut st = long_demo_state();
+        st.app.demo_mode = false;
+        st.transcript_limit = 100;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = pp_state::ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        let kit = crate::theme_kit::build_kit_cached_for_state(&st);
+        let fr = kit
+            .metrics
+            .focus_ring
+            .unwrap_or_else(|| rune_kit::FocusRingMetrics::kit(&kit));
+        let ring_extent = fr.width + fr.offset.max(0.0);
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..8 {
+            clock += 0.05;
+            rt.frame(clock);
+        }
+
+        let (_, max_y) = rt.scroll_max_f64("primary-scroll").unwrap_or((0.0, 0.0));
+        assert!(
+            max_y > 1200.0,
+            "SM-03 setup: transcript must be taller than the viewport (max_y={max_y})"
+        );
+
+        let target = "primary-user-1-more";
+        assert!(
+            has_key(&rt, target),
+            "SM-03 setup: `{target}` must be mounted in the transcript"
+        );
+        let mut steps = 0usize;
+        let mut reached = false;
+        for step in 1..=400 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.05;
+            rt.frame(clock);
+            if rt.presented_focus_key() == Some(target) {
+                steps = step;
+                reached = true;
+                break;
+            }
+        }
+        eprintln!("a11y25_sm03_focus_scroll_keeps_ring_headroom: reached `{target}` in {steps} Tab steps");
+        assert!(
+            reached,
+            "SM-03: Tab must reach `{target}` within 400 steps (last focus: {:?})",
+            rt.presented_focus_key()
+        );
+        // Settle any scroll glide.
+        for _ in 0..16 {
+            clock += 0.05;
+            rt.frame(clock);
+        }
+
+        let (_, off_y) = rt.scroll_offset_f64("primary-scroll").unwrap_or((0.0, 0.0));
+        assert!(
+            off_y > 1.0,
+            "SM-03 setup: `{target}` should sit past the top padding so scroll-into-view lands at off_y > 1 (got {off_y})"
+        );
+
+        let scroll_rect = crate::text_flow::check::rect_of(&rt, "primary-scroll");
+        let btn_rect = crate::text_flow::check::rect_of(&rt, target);
+        let headroom = btn_rect[1] - scroll_rect[1];
+        assert!(
+            headroom >= ring_extent,
+            "SM-03: Tab scroll-into-view of `{target}` clipped its focus ring at top of `primary-scroll`: \
+             btn_top={} scroll_top={} headroom={headroom:.2} < ring_extent={ring_extent:.2}",
+            btn_rect[1],
+            scroll_rect[1]
+        );
+    }
+
+    #[test]
+    fn a11y25_sm03_focus_scroll_keeps_ring_headroom() {
+        a11y25_sm03_check_ring_headroom();
     }
 }
