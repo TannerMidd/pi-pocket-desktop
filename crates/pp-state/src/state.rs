@@ -8,7 +8,8 @@ use pp_protocol::types::{
     ConversationStats, CustomProviderRow, DesktopTheme, ExtensionSettingsSchema,
     ExtensionsResponse, FileViewResponse, FsBrowseResponse, GalleryIndexResponse,
     GalleryUpdatePreview, GoalState, GuardStatus, HeldItem, HooksResponse, InboxItem,
-    InviteResponse, MemoryView, ModelRef, ModelSummary, NotesEvent, PeekSummary, PersonSummary,
+    InviteResponse, MemoryView, ModelRef, ModelSummary, NotesEvent, NoticeLink, PeekSummary,
+    PersonSummary,
     PiCliSessionItem, PinItem, PipStatus, PlanState, PresencePerson, PromptTemplate, ProviderRow,
     RunningBoard, ScheduleItem, ServerMeta, SessionArtifact, SessionListItem, SharesResponse,
     SpendSummary, SubagentBoardEntry, SubagentSummary, SurfaceView, TurnsState, UpdatesStatus,
@@ -297,6 +298,46 @@ fn keep_bounded_notices(notices: Vec<UiNotice>) -> Vec<UiNotice> {
         .collect()
 }
 
+/// Infers a replacement group for unlabeled `"info"` notices so repeated status updates
+/// of the same kind replace each other instead of stacking.
+fn info_notice_kind(message: &str) -> Option<String> {
+    let trimmed = message.trim();
+    if trimmed == "Copied" || trimmed.starts_with("Copied ") {
+        return Some("copied".to_string());
+    }
+    if trimmed.starts_with("Compacting") || trimmed.starts_with("Compacted") {
+        return Some("compact".to_string());
+    }
+    if trimmed.starts_with("Restored ") {
+        return Some("restored".to_string());
+    }
+    if trimmed.starts_with("Jumped to ") {
+        return Some("jumped".to_string());
+    }
+    if trimmed == "Notes saved" || trimmed.starts_with("Saved ") {
+        return Some("saved".to_string());
+    }
+    if trimmed.starts_with("Exported ") {
+        return Some("exported".to_string());
+    }
+    if trimmed.starts_with("Press Esc again") {
+        return Some("esc-stop".to_string());
+    }
+    if trimmed.starts_with("Usage: /") {
+        return Some("slash-usage".to_string());
+    }
+    if trimmed.starts_with("Added ") {
+        return Some("added-prompt".to_string());
+    }
+    if let Some(rest) = trimmed.strip_prefix("Pi finished · ") {
+        let session = rest.split(':').next().unwrap_or(rest).trim();
+        if !session.is_empty() {
+            return Some(format!("pi-finished:{session}"));
+        }
+    }
+    None
+}
+
 /// Ephemeral floating toast notice shown in the UI.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiNotice {
@@ -305,7 +346,12 @@ pub struct UiNotice {
     pub message: String,
     /// Optional action button label (e.g. `"Undo"`). Labeled notices keep their place over bursts.
     pub label: Option<String>,
-    /// Total lifetime in seconds (4.5s info/warning, 7.0s action, 9.0s error).
+    /// Optional navigation link (e.g. mention notice opening a session's chat).
+    pub link: Option<NoticeLink>,
+    /// True when triggered directly by a local user action (copy, archive, save, …).
+    /// Action feedback takes front priority over queued background/server notices.
+    pub user_action: bool,
+    /// Total lifetime in seconds (4.5s info/warning, 7.0s action/link, 9.0s error).
     pub life_secs: f64,
     /// Remaining lifetime in seconds (ticks down only while shown in front and not hovered).
     pub remaining_secs: f64,
@@ -1075,11 +1121,11 @@ impl AppState {
         ordered
     }
 
-    /// Pushes a UI toast notice, applying web-parity retention (`kept()` in `notices.js`):
-    /// at most 2 errors and up to `3 - errors.len()` other unlabeled notices, while preserving
-    /// any labeled action notice (such as Undo).
+    /// Pushes a local user-action UI toast notice, applying web-parity retention (`kept()` in
+    /// `notices.js`): at most 2 errors and up to `3 - errors.len()` other unlabeled notices,
+    /// while preserving any labeled action notice (such as Undo).
     pub fn push_notice(&mut self, level: impl Into<String>, message: impl Into<String>) {
-        self.push_notice_with_action(level, message, None);
+        self.push_notice_inner(level, message, None, None, true);
     }
 
     /// Pushes a UI toast notice carrying an action button label (e.g. `"Undo"`, 7.0s TTL).
@@ -1089,34 +1135,53 @@ impl AppState {
         message: impl Into<String>,
         label: impl Into<String>,
     ) {
-        self.push_notice_with_action(level, message, Some(label.into()));
+        self.push_notice_inner(level, message, Some(label.into()), None, true);
     }
 
-    fn push_notice_with_action(
+    /// Pushes a server/background notice (such as `"Pi finished"` or a chat mention with a link).
+    /// Local user-action feedback takes front priority over queued server notices.
+    pub fn push_server_notice(
+        &mut self,
+        level: impl Into<String>,
+        message: impl Into<String>,
+        link: Option<NoticeLink>,
+    ) {
+        self.push_notice_inner(level, message, None, link, false);
+    }
+
+    fn push_notice_inner(
         &mut self,
         level: impl Into<String>,
         message: impl Into<String>,
         label: Option<String>,
+        link: Option<NoticeLink>,
+        user_action: bool,
     ) {
         let level = level.into();
         let message = message.into();
-        // Replace transient progress notices (e.g. "Compacting…" -> "Compacted.")
-        if message.starts_with("Compacted") {
-            self.notices.retain(|n| !n.message.starts_with("Compacting"));
-        }
         // Replace an existing labeled action notice with the same label (e.g. consecutive Undo)
         if let Some(ref lbl) = label {
-            self.notices.retain(|n| n.label.as_deref() != Some(lbl.as_str()));
+            self.notices
+                .retain(|n| n.label.as_deref() != Some(lbl.as_str()));
         }
-        // Avoid duplicate consecutive messages
-        if self
-            .notices
-            .last()
-            .is_some_and(|n| n.message == message && n.label == label)
+        // Info notices of the same kind replace each other instead of stacking.
+        if label.is_none()
+            && link.is_none()
+            && level.eq_ignore_ascii_case("info")
+            && let Some(kind) = info_notice_kind(&message)
         {
-            return;
+            self.notices.retain(|n| {
+                !(n.label.is_none()
+                    && n.link.is_none()
+                    && n.level.eq_ignore_ascii_case("info")
+                    && info_notice_kind(&n.message).as_deref() == Some(kind.as_str()))
+            });
         }
-        let life_secs = notice_life_secs(&level, label.is_some());
+        // Replace any existing identical notice so re-triggering refreshes its timer and order.
+        self.notices.retain(|n| {
+            !(n.level == level && n.message == message && n.label == label && n.link == link)
+        });
+        let life_secs = notice_life_secs(&level, label.is_some() || link.is_some());
         let id = self.next_notice_id;
         self.next_notice_id = self.next_notice_id.saturating_add(1);
         self.notices.push(UiNotice {
@@ -1124,6 +1189,8 @@ impl AppState {
             level,
             message,
             label,
+            link,
+            user_action,
             life_secs,
             remaining_secs: life_secs,
             created_at: None,
@@ -1131,9 +1198,11 @@ impl AppState {
         self.notices = keep_bounded_notices(std::mem::take(&mut self.notices));
     }
 
-    /// Returns the front notice to display, matching `app.js:498-500`:
-    /// keeps a currently hovered notice in place; otherwise prioritizes a labeled action
-    /// (Undo), falling back to the oldest queued notice (FIFO).
+    /// Returns the front notice to display:
+    /// 1. Keeps a currently hovered notice in place.
+    /// 2. Prioritizes the newest labeled action notice (e.g. Undo).
+    /// 3. Prioritizes the newest local user-action feedback notice (e.g. `"Copied reply"`).
+    /// 4. Falls back to the oldest queued background/server notice (FIFO).
     pub fn front_notice(&self, held_id: Option<u64>) -> Option<&UiNotice> {
         if let Some(hid) = held_id
             && let Some(n) = self.notices.iter().find(|n| n.id == hid)
@@ -1142,13 +1211,20 @@ impl AppState {
         }
         self.notices
             .iter()
+            .rev()
             .find(|n| n.label.is_some())
+            .or_else(|| self.notices.iter().rev().find(|n| n.user_action))
             .or_else(|| self.notices.first())
     }
 
     /// Dismisses a notice by ID.
     pub fn dismiss_notice(&mut self, id: u64) {
         self.notices.retain(|n| n.id != id);
+    }
+
+    /// Dismisses every queued notice.
+    pub fn clear_notices(&mut self) {
+        self.notices.clear();
     }
 
     /// Returns the draft composer text for the active session, or empty string.

@@ -635,6 +635,15 @@ pub struct PeekSummary {
     pub approvals: Vec<SessionApprovalBrief>,
 }
 
+/// Navigation target carried by a `notice` event (e.g. a chat mention).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeLink {
+    pub conversation_id: ConversationId,
+    #[serde(default)]
+    pub sheet: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoticeEvent {
@@ -781,4 +790,31 @@ pub struct ToolDecision {
     /// It answered an ask form (`host.ask`).
     #[serde(default)]
     pub ask: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn t04_st22_notice_link_parses_conversation_and_sheet() {
+        let mention: NoticeLink =
+            serde_json::from_str(r#"{"conversationId":42,"sheet":"chat"}"#).unwrap();
+        assert_eq!(
+            mention,
+            NoticeLink {
+                conversation_id: 42,
+                sheet: Some("chat".into()),
+            }
+        );
+
+        let session_only: NoticeLink = serde_json::from_str(r#"{"conversationId":7}"#).unwrap();
+        assert_eq!(
+            session_only,
+            NoticeLink {
+                conversation_id: 7,
+                sheet: None,
+            }
+        );
+    }
 }

@@ -1042,4 +1042,60 @@ mod tests {
         }
         assert_eq!(state.switch_seq, 2);
     }
+
+    #[test]
+    fn t04_l036_action_notice_front_over_queued_pi_finished_and_clear_all() {
+        let mut st = AppState::new();
+        for (title, body, tag) in [
+            (
+                "Pi finished · Billing Webhook",
+                "Reviewed retry backoff constants.",
+                "done-10",
+            ),
+            (
+                "Pi finished · Security Audit",
+                "Checked all response headers.",
+                "done-11",
+            ),
+        ] {
+            apply_server_event(
+                &mut st,
+                ServerEvent::Notify(pp_protocol::types::EmbedderNotifyEvent {
+                    title: title.into(),
+                    body: body.into(),
+                    url: String::new(),
+                    tag: tag.into(),
+                    urgency: "normal".into(),
+                }),
+            );
+        }
+        assert_eq!(st.notices.len(), 2);
+
+        st.push_notice("info", "Copied reply");
+        assert_eq!(st.notices.len(), 3);
+        assert_eq!(
+            st.front_notice(None).map(|n| n.message.as_str()),
+            Some("Copied reply"),
+            "local action feedback must jump ahead of queued background notices"
+        );
+
+        // Another info notice of the same kind ("Copied …") replaces the earlier copy toast.
+        st.push_notice("info", "Copied export path");
+        assert_eq!(
+            st.notices
+                .iter()
+                .filter(|n| n.message.starts_with("Copied"))
+                .count(),
+            1,
+            "same-kind copy info notices must replace each other"
+        );
+        assert_eq!(
+            st.front_notice(None).map(|n| n.message.as_str()),
+            Some("Copied export path")
+        );
+
+        st.clear_notices();
+        assert!(st.notices.is_empty());
+        assert!(st.front_notice(None).is_none());
+    }
 }

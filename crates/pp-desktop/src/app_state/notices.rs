@@ -1,6 +1,7 @@
 //! Floating notices (toasts): undo, hover, dismiss, and expiry.
 
-use pp_protocol::types::ConversationId;
+use pp_protocol::types::{ConversationId, NoticeLink};
+use pp_state::{InspectorTab, PeopleTab};
 use rune::{Tx, WakeKey};
 
 use super::DesktopState;
@@ -71,11 +72,53 @@ impl DesktopState {
 
     /// Clears all active notices and associated Undo/timer state.
     pub fn clear_all_notices(&mut self) {
-        self.app.notices.clear();
+        self.app.clear_notices();
         self.undo_archive_ids.clear();
         self.notice_hovered_id = None;
         self.notice_active_id = None;
         self.notice_active_deadline = None;
+    }
+
+    /// Follows a notice's link (e.g. a chat mention): dismisses the notice, switches to the
+    /// linked session, and opens the requested inspector sheet (`"chat"` → People / Chat tab).
+    pub fn open_notice_link(&mut self, notice_id: u64, link: NoticeLink) {
+        if notice_id != 0 {
+            self.dismiss_notice_by_id(notice_id);
+        }
+        self.select_session(link.conversation_id);
+        match link.sheet.as_deref() {
+            Some("chat") => {
+                self.app.people_tab = PeopleTab::Chat;
+                if self.app.inspector != InspectorTab::People {
+                    self.open_inspector(InspectorTab::People);
+                } else {
+                    self.sync_notes_editor();
+                }
+            }
+            Some("notes") => {
+                self.app.people_tab = PeopleTab::Notes;
+                if self.app.inspector != InspectorTab::People {
+                    self.open_inspector(InspectorTab::People);
+                } else {
+                    self.sync_notes_editor();
+                }
+            }
+            Some("pins") => {
+                self.app.people_tab = PeopleTab::Pins;
+                if self.app.inspector != InspectorTab::People {
+                    self.open_inspector(InspectorTab::People);
+                } else {
+                    self.sync_notes_editor();
+                }
+            }
+            Some("files") if self.app.inspector != InspectorTab::Files => {
+                self.open_inspector(InspectorTab::Files);
+            }
+            Some("changes") if self.app.inspector != InspectorTab::Changes => {
+                self.open_inspector(InspectorTab::Changes);
+            }
+            _ => {}
+        }
     }
 
     /// Advances the front notice countdown on logical clock `now` and schedules the exact
@@ -157,5 +200,47 @@ impl DesktopState {
             tx.wake_at_key(Self::NOTICE_WAKE_KEY, deadline);
             return changed;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn t04_st22_open_notice_link_switches_session_and_opens_chat_tab() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let target_id = st
+            .app
+            .sessions
+            .iter()
+            .map(|s| s.id)
+            .find(|id| Some(*id) != st.app.active_session)
+            .expect("second demo session");
+        st.app.inspector = InspectorTab::None;
+        st.app.people_tab = PeopleTab::Notes;
+
+        let link = NoticeLink {
+            conversation_id: target_id,
+            sheet: Some("chat".into()),
+        };
+        st.app
+            .push_server_notice("info", "Ada mentioned you in the chat", Some(link.clone()));
+        let notice_id = st.app.notices.last().expect("linked notice").id;
+        assert_eq!(
+            st.app.notices.last().unwrap().life_secs,
+            pp_state::NOTICE_ACTION_TTL_SECS
+        );
+
+        st.open_notice_link(notice_id, link);
+
+        assert_eq!(st.app.active_session, Some(target_id));
+        assert_eq!(st.app.inspector, InspectorTab::People);
+        assert_eq!(st.app.people_tab, PeopleTab::Chat);
+        assert!(
+            !st.app.notices.iter().any(|n| n.id == notice_id),
+            "following a notice link must dismiss the notice"
+        );
     }
 }
