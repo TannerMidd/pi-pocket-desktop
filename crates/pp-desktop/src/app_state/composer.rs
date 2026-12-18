@@ -427,6 +427,10 @@ pub struct SendingMessage {
     /// What went (words with quote, and file paths): the same message sent again keeps its
     /// request id, so the server finds a first send that did go instead of posting a second.
     pub fingerprint: String,
+    /// `true` when sent from PiP's inspector box (X-297): restores into `pip_edit` and `pip_quote`.
+    pub from_pip: bool,
+    /// The quote that went with a PiP send, so a failure gives it back (`web/pip.js` `giveBackQuote`).
+    pub pip_quote: Option<PipQuote>,
 }
 
 /// `true` when an uploaded attachment MIME type can render a thumbnail preview
@@ -555,14 +559,11 @@ impl DesktopState {
     }
 
     /// Takes PiP's quote: `words` with the passage quoted first (`web/quote-text.js`
-    /// `withQuote`), and the session it came from. `None` without a quote.
-    pub(crate) fn take_pip_quote(
-        &mut self,
-        words: &str,
-    ) -> Option<(String, Option<ConversationId>)> {
-        let quote = self.pip_quote.take()?;
+    /// `withQuote`), and the original quote for `about` and failure restore. `None` without a quote.
+    pub(crate) fn take_pip_quote(&mut self, words: &str) -> Option<(String, PipQuote)> {
+        let quote = *self.pip_quote.take()?;
         let text = format!("{}\n\n{words}", quote_lines(&quote.text));
-        Some((text.trim_end().to_string(), quote.session))
+        Some((text.trim_end().to_string(), quote))
     }
 
     /// Queues a local file upload as a pending composer attachment of session `conv_id`.
@@ -903,7 +904,9 @@ impl DesktopState {
 
     /// `true` while a message of session `id` waits for the server's answer.
     pub fn is_sending(&self, id: ConversationId) -> bool {
-        self.sending_messages.values().any(|m| m.conv_id == id)
+        self.sending_messages
+            .values()
+            .any(|m| !m.from_pip && m.conv_id == id)
     }
 
     /// Resets an unused `SendMode::Interrupt` back to `SendMode::Steer` when the active room
@@ -955,6 +958,8 @@ impl DesktopState {
                 quotes: Vec::new(),
                 attachments: Vec::new(),
                 fingerprint,
+                from_pip: false,
+                pip_quote: None,
             },
         );
         SlashSendStart::Live(request_id)
@@ -1137,6 +1142,8 @@ impl DesktopState {
                 quotes,
                 attachments: sent,
                 fingerprint,
+                from_pip: false,
+                pip_quote: None,
             },
         );
         self.send_command(BackendCommand::SubmitWithAttachments {
@@ -1151,7 +1158,10 @@ impl DesktopState {
 
     /// The server accepted the message `request_id`: forget its sending record.
     pub fn submit_accepted(&mut self, conv_id: ConversationId, request_id: &str) {
-        self.sending_messages.remove(request_id);
+        let from_pip = self
+            .sending_messages
+            .remove(request_id)
+            .is_some_and(|m| m.from_pip);
         if self
             .retry_requests
             .get(&conv_id)
@@ -1159,7 +1169,7 @@ impl DesktopState {
         {
             self.retry_requests.remove(&conv_id);
         }
-        if self.app.send_mode == SendMode::Interrupt {
+        if !from_pip && self.app.send_mode == SendMode::Interrupt {
             self.app.send_mode = SendMode::Steer;
         }
     }
@@ -1172,6 +1182,10 @@ impl DesktopState {
                 .push_notice("error", format!("Message not sent: {error}"));
             return;
         };
+        if msg.from_pip {
+            crate::ui::sheets_tools::restore_failed_pip_send(self, conv_id, request_id, msg, error);
+            return;
+        }
         self.retry_requests
             .insert(conv_id, (msg.fingerprint, request_id.to_string()));
 

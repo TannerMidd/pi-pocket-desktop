@@ -1666,6 +1666,8 @@ impl DesktopState {
         pp_state::reset_server_scope(&mut self.app);
         self.forget_server_notices();
         self.composer_edit.replace_text("");
+        self.pip_edit.clear();
+        self.pip_quote = None;
         self.overlay = None;
         self.decoded_images.clear();
         self.image_requests_inflight.clear();

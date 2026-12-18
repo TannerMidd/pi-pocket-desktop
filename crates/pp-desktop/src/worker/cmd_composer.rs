@@ -105,11 +105,24 @@ pub(super) async fn handle(
             text,
             mode,
             about,
+            request_id,
         } => {
-            let req_id = PocketClient::new_request_id();
-            client
-                .submit_about(id, &text, &req_id, Some(mode.as_api_str()), about)
-                .await?;
+            // The answer goes to PiP's box, which gives words and quote back on a failure (X-297):
+            // so a failure is no `ActionError` banner too.
+            let sent = client
+                .submit_about(id, &text, &request_id, Some(mode.as_api_str()), about)
+                .await;
+            emit(match sent {
+                Ok(_) => BackendEvent::SubmitAccepted {
+                    conv_id: id,
+                    request_id,
+                },
+                Err(err) => BackendEvent::SubmitFailed {
+                    conv_id: id,
+                    request_id,
+                    error: super::user_facing_error(&err),
+                },
+            });
         }
         BackendCommand::UploadAttachment {
             conv_id,

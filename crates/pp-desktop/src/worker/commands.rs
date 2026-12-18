@@ -163,12 +163,15 @@ pub enum BackendCommand {
         /// "Send @files along": the files the message names with `@` go along.
         inline_files: bool,
     },
-    /// A message to PiP with a quote's source session `about` (X-289, `web/pip.js` `send`).
+    /// A message to PiP with a quote's source session `about` (X-289, X-297, `web/pip.js` `send`).
+    /// The worker answers with [`BackendEvent::SubmitAccepted`] or [`BackendEvent::SubmitFailed`].
     SubmitToPip {
         id: ConversationId,
         text: String,
         mode: SendMode,
         about: Option<ConversationId>,
+        /// Kept for the same message until the server accepts it.
+        request_id: String,
     },
     // ── lane: composer.queue ──────────────────────────────────────────
     //    composer.queue: add new items at the end of this lane.

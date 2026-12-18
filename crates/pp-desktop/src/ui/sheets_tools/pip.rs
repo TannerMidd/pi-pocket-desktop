@@ -1052,22 +1052,47 @@ fn submit_pip_prompt(st: &mut DesktopState) {
     }
 
     if let Some(id) = pip_id {
+        if st.sending_messages.values().any(|m| m.from_pip) {
+            return;
+        }
         st.pip_edit.clear();
         // The quote goes first, with the session it came from (X-289, `web/pip.js` `send`).
-        match st.take_pip_quote(&prompt) {
-            Some((text, about)) if !st.app.demo_mode && st.cmd_tx.is_some() => {
-                st.send_command(BackendCommand::SubmitToPip {
-                    id,
-                    text,
-                    mode: SendMode::Steer,
-                    about,
-                });
-            }
-            quoted => st.dispatch(AppAction::Submit {
+        let (final_text, pip_quote) = match st.take_pip_quote(&prompt) {
+            Some((text, quote)) => (text, Some(quote)),
+            None => (prompt.clone(), None),
+        };
+        if !st.app.demo_mode && st.cmd_tx.is_some() {
+            let about = pip_quote.as_ref().and_then(|q| q.session);
+            let fingerprint = format!("pip\u{0}{final_text}\u{0}{about:?}");
+            let request_id = match st.retry_requests.remove(&id) {
+                Some((kept_fingerprint, kept_id)) if kept_fingerprint == fingerprint => kept_id,
+                _ => pp_protocol::PocketClient::new_request_id(),
+            };
+            st.sending_messages.insert(
+                request_id.clone(),
+                crate::app_state::SendingMessage {
+                    conv_id: id,
+                    text: prompt,
+                    quotes: Vec::new(),
+                    attachments: Vec::new(),
+                    fingerprint,
+                    from_pip: true,
+                    pip_quote,
+                },
+            );
+            st.send_command(BackendCommand::SubmitToPip {
                 id,
-                text: quoted.map_or(prompt, |(text, _)| text),
+                text: final_text,
                 mode: SendMode::Steer,
-            }),
+                about,
+                request_id,
+            });
+        } else {
+            st.dispatch(AppAction::Submit {
+                id,
+                text: final_text,
+                mode: SendMode::Steer,
+            });
         }
     } else {
         st.dispatch(AppAction::TogglePip(true));
@@ -1076,6 +1101,41 @@ fn submit_pip_prompt(st: &mut DesktopState) {
             "Starting PiP assistant… try sending again in a moment.",
         );
     }
+}
+
+/// A PiP send did not go (X-297, `web/pip.js:1114-1124`): give its words back to PiP's box
+/// (keeping anything typed since) and give its quote back to PiP's strip (unless another quote
+/// took its place meanwhile). Says so in an error notice.
+pub(crate) fn restore_failed_pip_send(
+    st: &mut DesktopState,
+    conv_id: ConversationId,
+    request_id: &str,
+    msg: crate::app_state::SendingMessage,
+    error: &str,
+) {
+    st.retry_requests
+        .insert(conv_id, (msg.fingerprint, request_id.to_string()));
+    if let Some(quote) = msg.pip_quote
+        && st.pip_quote.is_none()
+    {
+        st.pip_quote = Some(Box::new(quote));
+    }
+    if !msg.text.is_empty() {
+        if st.pip_edit.text.trim().is_empty() {
+            st.pip_edit.replace_text(&msg.text);
+        } else {
+            let added = format!("{}\n\n", msg.text);
+            let (anchor, focus) = (st.pip_edit.anchor, st.pip_edit.focus);
+            st.pip_edit.set_selection(0, 0);
+            st.pip_edit.insert(&added);
+            st.pip_edit
+                .set_selection(anchor + added.len(), focus + added.len());
+        }
+    }
+    st.app.push_notice(
+        "error",
+        format!("Message not sent: {error}. Your message is back in PiP's box."),
+    );
 }
 
 fn render_pip_entry(
@@ -1747,6 +1807,295 @@ mod tests {
                 "control `{key}` must expose accessible name `{expected_name}`"
             );
         }
+    }
+
+    // ── T-134: failed PiP send gives back words and quote (X-297) ──────────
+
+    fn t134_run_pip_cmd(
+        cmd: BackendCommand,
+        status: &'static str,
+        resp_body: &'static str,
+    ) -> (Vec<crate::worker::BackendEvent>, String) {
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build current-thread tokio runtime");
+        rt.block_on(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind loopback mock server");
+            let addr = listener.local_addr().expect("local addr");
+            let req_body = Arc::new(Mutex::new(String::new()));
+            let req_body_srv = req_body.clone();
+            let server = tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf: Vec<u8> = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let body = loop {
+                        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&buf[..end]).to_string();
+                            let len = head
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())?
+                                })
+                                .unwrap_or(0);
+                            while buf.len() < end + 4 + len {
+                                let n = sock.read(&mut chunk).await.unwrap_or(0);
+                                if n == 0 {
+                                    break;
+                                }
+                                buf.extend_from_slice(&chunk[..n]);
+                            }
+                            let body_end = (end + 4 + len).min(buf.len());
+                            break String::from_utf8_lossy(&buf[end + 4..body_end]).to_string();
+                        }
+                        let n = sock.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            break String::new();
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    };
+                    *req_body_srv.lock().unwrap() = body;
+                    let reply = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                }
+            });
+
+            let url = format!("http://{addr}");
+            let client =
+                pp_protocol::PocketClient::new(&url, "t134-token").expect("mock client");
+            let events: Arc<Mutex<Vec<crate::worker::BackendEvent>>> =
+                Arc::new(Mutex::new(Vec::new()));
+            let emit: Arc<dyn Fn(crate::worker::BackendEvent) + Send + Sync> = {
+                let events = events.clone();
+                Arc::new(move |ev| events.lock().unwrap().push(ev))
+            };
+            let emit_srv: Arc<dyn Fn(pp_protocol::types::ServerEvent) + Send + Sync> = {
+                let emit = emit.clone();
+                Arc::new(move |sev| emit(crate::worker::BackendEvent::Server(sev)))
+            };
+            crate::worker::dispatch::execute_command(
+                client,
+                Some("conn-t134".into()),
+                1,
+                Arc::new(Mutex::new(HashMap::new())),
+                cmd,
+                &emit,
+                &emit_srv,
+            )
+            .await;
+            let _ = server.await;
+            let captured_events = events.lock().unwrap().clone();
+            let captured_body = req_body.lock().unwrap().clone();
+            (captured_events, captured_body)
+        })
+    }
+
+    #[inline(never)]
+    fn t134_x297_quoted_send_failure_and_retry() {
+        let (st, mut rx) = pip_state();
+        let mut rt = run(st, VIEW);
+        drain(&mut rx);
+
+        rt.update(|s, _| {
+            s.ask_pip_about("failing passage", Some(SESSION_ID));
+            s.pip_edit.replace_text("why did this fail?");
+        });
+        settle(&mut rt, 2.0);
+        assert!(
+            has_key(&rt, "pip-quote-strip"),
+            "quote strip must be visible before send"
+        );
+
+        rt.click("pip-ask-btn");
+        settle(&mut rt, 2.5);
+        assert!(rt.state.pip_edit.text.is_empty());
+        assert!(rt.state.pip_quote.is_none());
+        assert!(!has_key(&rt, "pip-quote-strip"));
+
+        let cmds = drain(&mut rx);
+        assert_eq!(cmds.len(), 1, "one send command must be emitted: {cmds:?}");
+        let (events, first_body) = t134_run_pip_cmd(
+            cmds.into_iter().next().unwrap(),
+            "500 Internal Server Error",
+            r#"{"error":"PiP is overloaded"}"#,
+        );
+        rt.update(|s, _| {
+            for ev in events {
+                s.take_backend_event(ev);
+            }
+        });
+        settle(&mut rt, 3.0);
+
+        assert_eq!(
+            rt.state.pip_edit.text, "why did this fail?",
+            "X-297: failed PiP send must give the typed words back to PiP's box"
+        );
+        assert_eq!(
+            rt.state.pip_quote.as_deref(),
+            Some(&crate::app_state::PipQuote {
+                text: "failing passage".to_string(),
+                session: Some(SESSION_ID),
+            }),
+            "X-297: failed PiP send must give the quote and its source session back"
+        );
+        assert!(
+            has_key(&rt, "pip-quote-strip"),
+            "X-297: quote strip must reappear when the failed send gives the quote back"
+        );
+        assert_no_horizontal_overflow(
+            &rt,
+            "pip-inspector",
+            "pip inspector after failed send restores quote strip",
+        );
+        let err_notices: Vec<&str> = rt
+            .state
+            .app
+            .notices
+            .iter()
+            .filter(|n| n.level == "error")
+            .map(|n| n.message.as_str())
+            .collect();
+        assert_eq!(
+            err_notices.len(),
+            1,
+            "X-297: failed PiP send must show one error notice (no duplicate ActionError): {err_notices:?}"
+        );
+        assert!(
+            err_notices[0].contains("PiP is overloaded"),
+            "error notice must explain why the send failed: {:?}",
+            err_notices[0]
+        );
+
+        // Retrying the restored send succeeds, keeps the box empty, and reuses requestId.
+        rt.click("pip-ask-btn");
+        settle(&mut rt, 3.5);
+        let retry_cmds = drain(&mut rx);
+        assert_eq!(retry_cmds.len(), 1);
+        let (ok_events, retry_body) = t134_run_pip_cmd(
+            retry_cmds.into_iter().next().unwrap(),
+            "200 OK",
+            r#"{"submissionId":1,"requestId":"ok"}"#,
+        );
+        rt.update(|s, _| {
+            for ev in ok_events {
+                s.take_backend_event(ev);
+            }
+        });
+        settle(&mut rt, 4.0);
+        assert!(rt.state.pip_edit.text.is_empty());
+        assert!(rt.state.pip_quote.is_none());
+        let first_json: serde_json::Value =
+            serde_json::from_str(&first_body).expect("first submit body JSON");
+        let retry_json: serde_json::Value =
+            serde_json::from_str(&retry_body).expect("retry submit body JSON");
+        assert_eq!(
+            first_json.get("requestId"),
+            retry_json.get("requestId"),
+            "retrying the same failed PiP send should reuse its requestId"
+        );
+        assert_eq!(
+            retry_json.pointer("/about/session").and_then(|v| v.as_u64()),
+            Some(SESSION_ID),
+            "retried PiP send must still include the restored quote's source session"
+        );
+    }
+
+    #[inline(never)]
+    fn t134_x297_plain_send_failure_and_concurrent_typing() {
+        let (mut st, mut rx) = pip_state();
+        st.pip_edit.replace_text("plain pip question");
+        super::submit_pip_prompt(&mut st);
+        assert!(st.pip_edit.text.is_empty());
+
+        // User starts typing a second note while the first send is in flight.
+        st.pip_edit.replace_text("typed while sending");
+
+        let cmds = drain(&mut rx);
+        assert_eq!(cmds.len(), 1, "one send command must be emitted");
+        let (events, _) = t134_run_pip_cmd(
+            cmds.into_iter().next().unwrap(),
+            "500 Internal Server Error",
+            r#"{"error":"Server busy"}"#,
+        );
+        for ev in events {
+            st.take_backend_event(ev);
+        }
+        assert_eq!(
+            st.pip_edit.text, "plain pip question\n\ntyped while sending",
+            "X-297: failed plain PiP send must give words back above anything typed since"
+        );
+        assert!(st.pip_quote.is_none());
+    }
+
+    #[inline(never)]
+    fn t134_x297_failure_preserves_newer_quote_and_respects_scope_change() {
+        let (mut st, mut rx) = pip_state();
+        st.ask_pip_about("first passage", Some(SESSION_ID));
+        st.pip_edit.replace_text("first question");
+        super::submit_pip_prompt(&mut st);
+        let cmds = drain(&mut rx);
+        assert_eq!(cmds.len(), 1);
+
+        // Another quote took its place meanwhile: giveBackQuote must not overwrite it.
+        st.ask_pip_about("newer passage", Some(102));
+        let (events, _) = t134_run_pip_cmd(
+            cmds.into_iter().next().unwrap(),
+            "500 Internal Server Error",
+            r#"{"error":"Temporary failure"}"#,
+        );
+        for ev in events {
+            st.take_backend_event(ev);
+        }
+        assert_eq!(
+            st.pip_quote.as_deref(),
+            Some(&crate::app_state::PipQuote {
+                text: "newer passage".to_string(),
+                session: Some(102),
+            }),
+            "a newer quote placed during send must not be clobbered by a failed older send"
+        );
+        assert_eq!(st.pip_edit.text, "first question");
+
+        // Scope change while a send is in flight: late failure must not leak words or quote.
+        super::submit_pip_prompt(&mut st);
+        let cmds2 = drain(&mut rx);
+        assert_eq!(cmds2.len(), 1);
+        st.forget_server_scope();
+        let (late_events, _) = t134_run_pip_cmd(
+            cmds2.into_iter().next().unwrap(),
+            "500 Internal Server Error",
+            r#"{"error":"Old server failed"}"#,
+        );
+        for ev in late_events {
+            st.take_backend_event(ev);
+        }
+        assert!(
+            st.pip_edit.text.is_empty(),
+            "late failure after scope change must not leak old words into PiP's box"
+        );
+        assert!(
+            st.pip_quote.is_none(),
+            "late failure after scope change must not leak old quote into PiP's strip"
+        );
+    }
+
+    #[test]
+    fn t134_x297_failed_pip_send_gives_back_words_and_quote() {
+        t134_x297_quoted_send_failure_and_retry();
+        t134_x297_plain_send_failure_and_concurrent_typing();
+        t134_x297_failure_preserves_newer_quote_and_respects_scope_change();
     }
 }
 
