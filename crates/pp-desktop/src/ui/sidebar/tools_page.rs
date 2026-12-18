@@ -185,7 +185,7 @@ pub(crate) fn render_tool_row(
 }
 
 pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> El {
-    let pal = s.app.active_palette();
+    let resolved_theme = crate::theme_kit::PocketTheme::from_state(s);
     let header = row()
         .key("sidebar-tools-header")
         .w_full()
@@ -324,7 +324,7 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             "tool-appearance",
             &icons::PALETTE,
             "Appearance & Themes",
-            &format!("{} · {}", s.app.look.label(), pal.name),
+            &format!("{} · {}", s.active_look_label(), resolved_theme.name),
             ToolTrailing::None,
             t,
             |st: &mut DesktopState| st.run_named_action("appearance"),
@@ -415,5 +415,225 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
         .child(header)
         .child(el().w_full().h(1.0).fill(t.hair))
         .child(body)
+}
+
+#[cfg(test)]
+mod t135_tests {
+    use std::collections::HashMap;
+
+    use pp_protocol::types::{DesktopTheme, ServerEvent, ThemeInfo};
+    use pp_state::{RailDestination, ThemeLook};
+    use rune::{Env, Runtime};
+    use serde_json::Value;
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::worker::BackendEvent;
+
+    fn server_themes() -> Vec<ThemeInfo> {
+        serde_json::from_str(
+            r##"[
+              {"id": "pocket", "name": "Pocket", "builtIn": true,
+               "css": ["/themes/pocket/r1/theme.css"], "fonts": [], "rev": "r1", "usable": true},
+              {"id": "swk-studio", "name": "SW-K Studio",
+               "description": "Stylesheet-only server look",
+               "builtIn": false, "css": ["/themes/swk-studio/s1/theme.css"],
+               "fonts": [], "rev": "s1", "usable": true},
+              {"id": "swk-pair", "name": "SW-K Pair",
+               "description": "Server color pair",
+               "builtIn": false, "css": [],
+               "colors": {
+                 "mode": "dark",
+                 "background": "#0b1120",
+                 "foreground": "#f1f5f9",
+                 "accent": "#f97316",
+                 "red": "#e11d48",
+                 "yellow": "#eab308",
+                 "green": "#10b981",
+                 "cyan": "#06b6d4",
+                 "blue": "#2563eb",
+                 "magenta": "#a855f7"
+               },
+               "colorsLight": {
+                 "mode": "light",
+                 "background": "#f8fafc",
+                 "foreground": "#0f172a",
+                 "accent": "#0284c7",
+                 "red": "#be123c",
+                 "yellow": "#a16207",
+                 "green": "#047857",
+                 "cyan": "#0e7490",
+                 "blue": "#1d4ed8",
+                 "magenta": "#7e22ce"
+               },
+               "fonts": [], "rev": "p1", "usable": true}
+            ]"##,
+        )
+        .expect("server themes parse")
+    }
+
+    fn custom_desktop_theme() -> DesktopTheme {
+        let mut colors = HashMap::new();
+        colors.insert("mode".into(), "dark".into());
+        colors.insert("background".into(), "#191724".into());
+        colors.insert("foreground".into(), "#e0def4".into());
+        colors.insert("accent".into(), "#c4a7e7".into());
+        colors.insert("red".into(), "#eb6f92".into());
+        colors.insert("yellow".into(), "#f6c177".into());
+        colors.insert("green".into(), "#9ccfd8".into());
+        colors.insert("cyan".into(), "#31748f".into());
+        colors.insert("blue".into(), "#56949f".into());
+        colors.insert("magenta".into(), "#ea9a97".into());
+        DesktopTheme {
+            name: "Rose Pine".into(),
+            stamp: "rose-pine-custom".into(),
+            colors,
+            ..DesktopTheme::default()
+        }
+    }
+
+    fn is_descendant_of(all: &[rune::ElementInfo], mut idx: usize, anc: usize) -> bool {
+        if idx == anc {
+            return true;
+        }
+        while let Some(p) = all[idx].parent {
+            if p == anc {
+                return true;
+            }
+            idx = p;
+        }
+        false
+    }
+
+    fn find_a11y_node<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
+        if node.get("key").and_then(Value::as_str) == Some(key) {
+            return Some(node);
+        }
+        node.get("children")
+            .and_then(Value::as_array)
+            .and_then(|kids| kids.iter().find_map(|c| find_a11y_node(c, key)))
+    }
+
+    #[inline(never)]
+    fn rendered_tools_appearance_subtitle(
+        look: Result<ThemeLook, &str>,
+        theme_id: &str,
+        desktop: Option<DesktopTheme>,
+    ) -> (String, String) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_folded = false;
+        st.app.rail_dest = RailDestination::Tools;
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::Themes(server_themes())));
+        st.app.desktop_theme = desktop;
+        match look {
+            Ok(builtin) => st.choose_look(builtin),
+            Err(server_look) => st.choose_server_look(server_look),
+        }
+        st.select_theme_id(theme_id);
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.25);
+        }
+        assert_no_horizontal_overflow(&rt, "tool-appearance", "T-135 tools appearance row");
+
+        let all = rt.elements();
+        let row_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("tool-appearance"))
+            .expect("tool-appearance row rendered");
+        let subtitle = all
+            .iter()
+            .enumerate()
+            .filter(|(idx, e)| !e.exiting && is_descendant_of(&all, *idx, row_idx))
+            .filter_map(|(_, e)| e.text.clone())
+            .find(|txt| txt != "Appearance & Themes")
+            .expect("tool-appearance subtitle text present");
+
+        let a11y: Value = serde_json::from_str(&rt.accessibility_json().to_string())
+            .expect("valid accessibility json");
+        let a11y_desc = find_a11y_node(&a11y, "tool-appearance")
+            .and_then(|n| n.get("description"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+
+        (subtitle, a11y_desc)
+    }
+
+    #[test]
+    fn t135_x295_tools_appearance_subtitle_names_active_theme() {
+        struct Case {
+            look: Result<ThemeLook, &'static str>,
+            theme_id: &'static str,
+            desktop: Option<DesktopTheme>,
+            expected: &'static str,
+            label: &'static str,
+        }
+
+        let cases = [
+            Case {
+                look: Err("swk-studio"),
+                theme_id: "swk-pair",
+                desktop: None,
+                expected: "SW-K Studio · SW-K Pair",
+                label: "server look + server dark palette",
+            },
+            Case {
+                look: Err("swk-studio"),
+                theme_id: "swk-pair@light",
+                desktop: None,
+                expected: "SW-K Studio · SW-K Pair · light",
+                label: "server look + server light palette",
+            },
+            Case {
+                look: Ok(ThemeLook::Pocket),
+                theme_id: "swk-pair",
+                desktop: None,
+                expected: "Pocket · SW-K Pair",
+                label: "built-in look + server palette",
+            },
+            Case {
+                look: Ok(ThemeLook::Pocket),
+                theme_id: "desktop",
+                desktop: Some(custom_desktop_theme()),
+                expected: "Pocket · Rose Pine",
+                label: "built-in look + desktop palette",
+            },
+            Case {
+                look: Err("swk-studio"),
+                theme_id: "tokyo-night",
+                desktop: None,
+                expected: "SW-K Studio · Tokyo Night",
+                label: "server look + built-in palette",
+            },
+            Case {
+                look: Ok(ThemeLook::Lantern),
+                theme_id: "tokyo-night",
+                desktop: None,
+                expected: "Lantern · Tokyo Night",
+                label: "built-in Lantern look + built-in palette",
+            },
+        ];
+
+        for case in &cases {
+            let (subtitle, a11y_desc) = rendered_tools_appearance_subtitle(
+                case.look,
+                case.theme_id,
+                case.desktop.clone(),
+            );
+            assert_eq!(
+                subtitle, case.expected,
+                "X-295 ({}): Tools Appearance subtitle must name active look and palette",
+                case.label
+            );
+            assert_eq!(
+                a11y_desc, case.expected,
+                "X-295 ({}): Tools Appearance a11y description must match active look and palette",
+                case.label
+            );
+        }
+    }
 }
 
