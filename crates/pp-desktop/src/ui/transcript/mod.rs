@@ -220,6 +220,9 @@ pub fn render_transcript_pane(
                 linked_sessions_sig(s, room),
                 s.image_fetch_failed.len(),
                 room.authors.len(),
+                users_sig(s),
+                room.files.len(),
+                room.prompts.len(),
                 live_memo_second(s, room),
             );
             let segments_ver = (
@@ -570,12 +573,8 @@ fn render_transcript_segments_col(
             let eid = hist_entry.id();
             let is_highlighted = s.highlighted_entry_id == Some(eid);
             let img_sig = entry_image_state_sig(s, conv_id, hist_entry);
-            let user_sig = matches!(hist_entry, ClientEntry::User { .. }).then(|| {
-                (
-                    linked_sessions_sig(s, room),
-                    room.authors.contains_key(&eid.to_string()),
-                )
-            });
+            let user_sig = matches!(hist_entry, ClientEntry::User { .. })
+                .then(|| user_entry_sig(s, room, eid, linked_sessions_sig(s, room)));
             let memo_ver = (
                 conv_id,
                 eid,
@@ -669,10 +668,10 @@ fn render_transcript_segments_col(
                 let latest_busy = is_latest && room_busy;
                 let img_sig = entry_image_state_sig(s, conv_id, entry);
                 let subagents_len = room.subagents.len();
-                // What a person's row draws from outside the entry: linked session titles and
-                // whether a person typed it (`authors`).
+                // What a person's row draws from outside the entry: linked session titles,
+                // author resolution (`authors` + `users`), session files (`@path`), and skills.
                 let user_sig = matches!(entry, ClientEntry::User { .. })
-                    .then(|| (linked_sig, room.authors.contains_key(&eid.to_string())));
+                    .then(|| user_entry_sig(s, room, eid, linked_sig));
                 let memo_ver = (
                     (
                         conv_id,
@@ -1006,6 +1005,42 @@ pub(crate) fn loaded_parts(room: &RoomState) -> Vec<TranscriptPart<'_>> {
             }
         })
         .collect()
+}
+
+/// Digest of the server's users list so late-arriving `users` events re-render memoized user
+/// author labels (P-062).
+fn users_sig(s: &DesktopState) -> (usize, u64) {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for u in &s.app.users {
+        u.id.hash(&mut h);
+        u.name.hash(&mut h);
+    }
+    (s.app.users.len(), h.finish())
+}
+
+/// Digest of external state read by a user row: linked session titles, author resolution
+/// (`room.authors` + `s.app.users`), session files (`@file` mentions), and room skills (B2-18b).
+fn user_entry_sig(
+    s: &DesktopState,
+    room: &RoomState,
+    eid: u64,
+    linked_sig: (usize, u64),
+) -> ((usize, u64), u64, usize, usize) {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let author_id = room.authors.get(&eid.to_string()).map(String::as_str);
+    author_id.hash(&mut h);
+    if let Some(aid) = author_id {
+        s.app
+            .users
+            .iter()
+            .find(|u| u.id == aid)
+            .map(|u| u.name.as_str())
+            .hash(&mut h);
+    }
+    s.app.users.len().hash(&mut h);
+    s.app.user.id.hash(&mut h);
+    s.app.user.name.hash(&mut h);
+    (linked_sig, h.finish(), room.files.len(), room.prompts.len())
 }
 
 /// The linked sessions a row can name: each linked address, its session, and that session's title

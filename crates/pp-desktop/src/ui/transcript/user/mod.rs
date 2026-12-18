@@ -44,35 +44,6 @@ pub(crate) fn render_user_entry(
         return render_agent_cards(s, room, id, &cards, at, pane_key, k, t);
     }
 
-    let is_multiplayer = room.clients > 1 || room.authors.len() > 1 || room.presence.len() > 1;
-    let is_subagent_room = room.header.kind == "subagent";
-    let author_from_room = room.authors.get(&id.to_string()).map(String::as_str);
-    let effective_from = author_from_room
-        .or(from)
-        .filter(|f| !f.trim().is_empty());
-    let resolved_author = effective_from
-        .map(|f| {
-            s.app
-                .users
-                .iter()
-                .find(|u| u.id == f)
-                .map(|u| u.name.as_str())
-                .or_else(|| {
-                    if !s.app.user.id.is_empty() && s.app.user.id == f {
-                        Some(s.app.user.name.as_str())
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or(f)
-        })
-        .or_else(|| is_subagent_room.then_some("Main agent"));
-    let show_author = resolved_author.is_some_and(|author| {
-        let is_self = (!s.app.user.id.is_empty() && effective_from == Some(s.app.user.id.as_str()))
-            || (!s.app.user.name.is_empty() && author == s.app.user.name);
-        is_multiplayer || !is_self
-    });
-
     let attachments = build_attachment_strip(images, files, pane_key, id, k, t);
     let entry_images_el = render_entry_images(s, conv_id, id, images, body, pane_key, k, t);
     let time_str = at.map(format_clock_hm);
@@ -108,7 +79,17 @@ pub(crate) fn render_user_entry(
     );
 
     render_user_look_body(
-        s, id, split_attachments(body).0, pane_key, metrics, show_author, resolved_author,
-        entry_images_el, attachments, actions_row, k, t,
+        s,
+        room,
+        id,
+        split_attachments(body).0,
+        from,
+        pane_key,
+        metrics,
+        entry_images_el,
+        attachments,
+        actions_row,
+        k,
+        t,
     )
 }
