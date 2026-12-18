@@ -19,6 +19,8 @@ use crate::ui::account::render_account_page;
 use crate::ui::icons;
 
 use self::activity::render_activity_page;
+#[allow(unused_imports)]
+pub(crate) use self::groups::{clear_undo_mark_read, has_undo_mark_read, undo_mark_all_read};
 use self::sessions_page::render_sessions_page;
 use self::tools_page::render_tools_page;
 pub(super) use self::tools_page::{

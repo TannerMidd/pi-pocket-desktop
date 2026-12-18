@@ -2,10 +2,7 @@ use std::collections::HashMap;
 
 use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::family::{FamilyIndex, relative_age};
-use pp_state::{
-    AppAction,
-    folder_color_hex,
-};
+use pp_state::{AppAction, Need, Priority, Slot, folder_color_hex};
 use rune::{Color, Cursor, El, Mods, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 
@@ -26,17 +23,16 @@ enum RowStatus {
     Quiet,
 }
 
-fn classify_row_status(sess: &SessionListItem, is_unread: bool) -> RowStatus {
-    if sess.approval.is_some() {
-        RowStatus::Approval
-    } else if sess.is_failed() || sess.has_failed_agents() || sess.limited.is_some() {
-        RowStatus::Failed
-    } else if sess.busy || sess.waiting || sess.background.unwrap_or(0) > 0 {
-        RowStatus::Working
-    } else if is_unread {
-        RowStatus::Ready
-    } else {
-        RowStatus::Quiet
+fn classify_row_status(sess: &SessionListItem, priority: &Priority<'_>) -> RowStatus {
+    match priority.need_of(sess) {
+        Some(Need::Ask) => RowStatus::Approval,
+        Some(Need::Failed | Need::Agents) => RowStatus::Failed,
+        None => match priority.slot_of(sess) {
+            Slot::Needs => RowStatus::Approval,
+            Slot::Working => RowStatus::Working,
+            Slot::Ready => RowStatus::Ready,
+            Slot::Quiet => RowStatus::Quiet,
+        },
     }
 }
 
@@ -103,9 +99,44 @@ pub(super) fn render_session_row_with_family(
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
+    let priority = Priority::new(&s.app);
+    render_session_row_with_priority(
+        s,
+        sess,
+        &priority,
+        family,
+        by_id,
+        ref_now_ms,
+        section_tag,
+        needs_wash,
+        show_unarchive,
+        allow_inline_expand,
+        is_child_row,
+        t,
+        k,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_session_row_with_priority(
+    s: &DesktopState,
+    sess: &SessionListItem,
+    priority: &Priority<'_>,
+    family: &FamilyIndex,
+    by_id: &HashMap<ConversationId, &SessionListItem>,
+    ref_now_ms: u64,
+    section_tag: &str,
+    needs_wash: bool,
+    show_unarchive: bool,
+    allow_inline_expand: bool,
+    is_child_row: bool,
+    t: &PocketTokens,
+    k: &Kit,
+) -> El {
     let row_el = render_session_row(
         s,
         sess,
+        priority,
         family,
         ref_now_ms,
         section_tag,
@@ -159,6 +190,7 @@ pub(super) fn render_session_row_with_family(
         kids_col = kids_col.child(render_session_row(
             s,
             child,
+            priority,
             family,
             ref_now_ms,
             &format!("{section_tag}-kid-{sess_id}"),
@@ -202,6 +234,7 @@ pub(super) fn render_session_row_with_family(
 pub(super) fn render_session_row(
     s: &DesktopState,
     sess: &SessionListItem,
+    priority: &Priority<'_>,
     family: &FamilyIndex,
     ref_now_ms: u64,
     section_tag: &str,
@@ -218,13 +251,10 @@ pub(super) fn render_session_row(
     let is_selected = s.app.multi_selected.contains(&sess_id);
     let folder_color = color_u32(folder_color_hex(&sess.cwd));
 
-    let seen = s.app.seen_at.get(&sess_id).copied().unwrap_or(0);
-    let is_unread = sess
-        .ended_at
-        .is_some_and(|e| e.max(sess.updated_at) > seen)
-        || sess.chat_at.is_some_and(|c| c > seen);
+    let is_unread = priority.unread(sess);
+    let has_new_chat = priority.chat_unread(sess);
 
-    let status = classify_row_status(sess, is_unread);
+    let status = classify_row_status(sess, priority);
     let active_kids = family.active_kids(sess_id);
     let direct_kids = family.children_of(sess_id).len();
     let linked_count = active_kids.max(direct_kids);
@@ -263,11 +293,19 @@ pub(super) fn render_session_row(
         );
 
     if is_pinned {
-        title_row = title_row.child(icons::svg(&icons::STAR, 11.0, t.warn));
+        title_row = title_row.child(
+            icons::svg(&icons::STAR, 11.0, t.warn)
+                .key(format!("sess-pin-{section_tag}-{sess_id}")),
+        );
     }
 
     if is_unread && !is_active {
-        title_row = title_row.child(el().size(6.0, 6.0).radius(t.r_pill).fill(t.brand));
+        title_row = title_row.child(
+            el().key(format!("sess-unread-dot-{section_tag}-{sess_id}"))
+                .size(6.0, 6.0)
+                .radius(t.r_pill)
+                .fill(t.brand),
+        );
     }
 
     // Subtitle row: folder basename (+ optional worktree branch); tags live on their own wrapped row
@@ -299,6 +337,23 @@ pub(super) fn render_session_row(
                     .grow(1.0)
                     .fluid(),
             );
+    }
+
+    if has_new_chat {
+        sub_row = sub_row.child(
+            el().key(format!("sess-new-chat-{section_tag}-{sess_id}"))
+                .px(5.0)
+                .py(0.5)
+                .radius(t.r_pill)
+                .fill(t.brand_soft)
+                .border(1.0, t.brand.alpha(0.42))
+                .help("New chat messages")
+                .child(
+                    text("New chat")
+                        .font(TextStyle::new(9.5, 580.0).lh(12.0))
+                        .color(t.brand),
+                ),
+        );
     }
 
     let tags_row = if tags.is_empty() {
@@ -553,7 +608,13 @@ pub(super) fn render_session_row(
     }
 
     if is_active {
-        main_row = main_row.child(el().w(2.5).h(22.0).radius(t.r_pill).fill(t.brand));
+        main_row = main_row.child(
+            el().key(format!("sess-active-bar-{section_tag}-{sess_id}"))
+                .w(2.5)
+                .h(22.0)
+                .radius(t.r_pill)
+                .fill(t.brand),
+        );
     }
 
     main_row = main_row
