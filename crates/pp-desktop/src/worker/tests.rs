@@ -2576,7 +2576,7 @@ async fn b224a_p049_send_typing_posts_and_swallows_errors() {
         }
     });
 
-    let client = PocketClient::new(&format!("http://{addr}"), "test-token").unwrap();
+    let client = PocketClient::new(format!("http://{addr}"), "test-token").unwrap();
     let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
     let events_ev = events.clone();
     let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> =
