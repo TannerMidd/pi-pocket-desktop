@@ -4,10 +4,15 @@ use serde_json::Value;
 use crate::state::{AppState, ConnectionStatus, RoomState};
 
 mod ext;
+mod paging;
 mod segments;
 mod sessions;
 mod view;
 
+pub use paging::{
+    EARLIER_CONTEXT_ROWS, HISTORY_REQUEST_KEY, apply_context_page, apply_history_page,
+    earlier_anchor, loaded_from, loaded_segments, tag_history_page,
+};
 pub use segments::{ActivityItem, TranscriptSegment, build_transcript_segments};
 pub use sessions::{PriorityBuckets, filter_sessions, group_sessions_priority};
 pub use view::apply_live_message_delta;
@@ -111,9 +116,7 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             page,
         } => {
             let room = state.rooms.entry(conversation_id).or_default();
-            room.history_entries = page.entries;
-            room.history_has_more = page.has_more;
-            room.history_next_before = page.next_before;
+            apply_history_page(room, page);
         }
         // ── lane: conversation ────────────────────────────────────────────
         //    conversation: add new items at the end of this lane.
