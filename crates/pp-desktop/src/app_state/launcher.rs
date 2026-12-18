@@ -667,6 +667,19 @@ impl DesktopState {
         true
     }
 
+    /// The app quits (CONN-FIX-7b): the worker stops every server process tree that this app
+    /// started. Returns the signal that the worker sets when they ended, or `None` when no
+    /// worker runs (demo, tests): then the quit waits for nothing.
+    pub(crate) fn stop_servers_for_quit(&mut self) -> Option<crate::worker::QuitSignal> {
+        if self.app.demo_mode {
+            return None;
+        }
+        let done = crate::worker::QuitSignal::default();
+        let tx = self.cmd_tx.as_ref()?;
+        tx.send(BackendCommand::StopServersForQuit { done: done.clone() }).ok()?;
+        Some(done)
+    }
+
     /// Cancel of a local start that keeps the working connection (X-161): the window stops
     /// waiting and stays on the working server, and the dialog stays open. The worker ends the
     /// start, and the server that it spawned stops with its process tree (X-171).

@@ -4,11 +4,15 @@ mod connect;
 pub(crate) mod connfix6_probe;
 #[cfg(all(test, target_os = "linux"))]
 mod connfix7_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod connfix7b_tests;
 mod launcher;
 mod order;
+mod quit;
 mod start_guard;
 
 pub use config::LaunchConfig;
+pub use quit::{QUIT_SERVER_WAIT, QuitSignal};
 #[cfg(test)]
 pub(super) use order::{Lane, OrderedQueues, lane_of};
 
@@ -43,6 +47,7 @@ use launcher::{
     probe_local_server, resolve_auth_refusal, shutdown_any_child, take_any_child,
     try_spawn_and_wait, watch_managed_child,
 };
+use quit::stop_for_quit;
 use start_guard::ServerStops;
 
 /// The result of a local start of the person: its number, and the server or why it failed.
@@ -102,25 +107,50 @@ async fn end_local_start(
     }
 }
 
-/// Ends the start tasks when the worker ends (the app quits, CONN-FIX-7), and waits until the
-/// stops of their servers ended: no process tree of a start stays.
-async fn end_worker_starts(
-    tasks: Vec<tokio::task::JoinHandle<()>>,
-    results: &mut tokio_mpsc::UnboundedReceiver<LocalStartResult>,
-    stops: &ServerStops,
-) {
-    for task in &tasks {
-        task.abort();
+/// What a Start press of the person does (X-161, CONN-FIX-7b).
+#[derive(Debug, PartialEq, Eq)]
+enum StartPress {
+    /// The start of the person with this number runs: the press waits for it again.
+    Join(u64),
+    /// The first start of the app runs: the press waits for it.
+    AlreadyStarting,
+    /// A local server answers that this app does not start or stop now: connect to it.
+    Found {
+        url: String,
+        token: String,
+        access: Option<String>,
+    },
+    /// No local server runs: start one.
+    Spawn,
+}
+
+/// Plans a Start press. `task_runs`: a start task runs; `person_start`: the number of the
+/// start of the person that runs; `stopping`: this app stops a server now. `probe` looks for a
+/// running local server.
+///
+/// A start that runs wins over the probe (CONN-FIX-7b): the probe can find the server of that
+/// start before the start task saw it answer, and a connect to it ends the start task, whose
+/// `StartedChild` then stops the server that the app just connected to. A server that this app
+/// stops now is not one to connect to (CONN-FIX-7).
+async fn plan_start_press<P, Fut>(
+    task_runs: bool,
+    person_start: Option<u64>,
+    stopping: bool,
+    probe: P,
+) -> StartPress
+where
+    P: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Option<(String, String, Option<String>)>>,
+{
+    match (task_runs, person_start) {
+        (true, Some(number)) => return StartPress::Join(number),
+        (true, None) => return StartPress::AlreadyStarting,
+        (false, _) => {}
     }
-    for task in tasks {
-        let _ = task.await;
+    if !stopping && let Some((url, token, access)) = probe().await {
+        return StartPress::Found { url, token, access };
     }
-    while let Ok((_, result)) = results.try_recv() {
-        if let Ok(server) = result {
-            stops.stop_child(server.child);
-        }
-    }
-    stops.idle().await;
+    StartPress::Spawn
 }
 
 /// The reason of a failed local start, in words for a person.
@@ -499,6 +529,8 @@ pub fn spawn_backend_worker(
             // The stops of server processes that run in the background: a new start waits for
             // them (CONN-FIX-7).
             let stops = ServerStops::default();
+            // Set when the app quits (CONN-FIX-7b): it learns when the servers stopped.
+            let mut quit_done: Option<QuitSignal> = None;
 
             // Starts a connection to `$url`. The old connection's command tasks, queues and polls
             // can no longer emit; on another server, the next connection names no session (TR-02)
@@ -925,6 +957,12 @@ pub fn spawn_backend_worker(
                                 server_app_owned.store(false, Ordering::Relaxed);
                                 connect_to!(url, token, choice, false, true);
                             }
+                            BackendCommand::StopServersForQuit { done } => {
+                                // CONN-FIX-7b: the app quits; the end of the loop stops the
+                                // servers of this app.
+                                quit_done = Some(done);
+                                break;
+                            }
                             BackendCommand::TryConnect { url, token } => {
                                 let token =
                                     token_for_connect(&url, token, active_client.as_ref());
@@ -964,6 +1002,7 @@ pub fn spawn_backend_worker(
                                         .is_ok_and(|g| g.is_some());
                                 // X-206: an access switch that runs stops first, kept or not.
                                 let begin = begin_local_start(&mut access_run, keep);
+                                let switch_stopped = begin.switch_ended.is_some();
                                 if let Some(ev) = begin.switch_ended {
                                     emit(ev);
                                 }
@@ -974,15 +1013,15 @@ pub fn spawn_backend_worker(
                                 let running = bootstrap_task
                                     .as_ref()
                                     .is_some_and(|handle| !handle.is_finished());
-                                // CONN-FIX-7: a server that this app stops now is not one to
-                                // connect to; the start waits for its stop.
-                                let found = if stops.running() == 0 {
-                                    probe_local_server(cfg.data_dir.as_deref()).await
-                                } else {
-                                    None
-                                };
-                                if let Some((url, token, detected_access)) = found {
-                                    if let Some(mode) = detected_access {
+                                // CONN-FIX-7: a server that this app stops now (also the server
+                                // of the switch that just stopped) is not one to connect to.
+                                let stopping = stops.running() > 0 || switch_stopped;
+                                let press = plan_start_press(running, local_running, stopping, || {
+                                    probe_local_server(cfg.data_dir.as_deref())
+                                })
+                                .await;
+                                if let StartPress::Found { url, token, access } = press {
+                                    if let Some(mode) = access {
                                         current_access_mode = mode.clone();
                                         emit(BackendEvent::DetectedServerAccess {
                                             mode,
@@ -996,17 +1035,15 @@ pub fn spawn_backend_worker(
                                     let choice = server_choice.next();
                                     server_app_owned.store(false, Ordering::Relaxed);
                                     connect_to!(url, token, choice, true, true);
-                                } else if running && local_running.is_some() {
-                                    // A start of the person runs (it can be one that was
-                                    // cancelled): wait for it again.
-                                    let number = local_running.unwrap_or_default();
+                                } else if let StartPress::Join(number) = press {
+                                    // A start of the person runs: wait for it again.
                                     let base = if keep {
                                         server_choice.current()
                                     } else {
                                         server_choice.next()
                                     };
                                     local_wait = Some(LocalWait { number, base, keep });
-                                } else if running {
+                                } else if press == StartPress::AlreadyStarting {
                                     emit_server(ServerEvent::Notice(NoticeEvent {
                                         level: "info".into(),
                                         link: None,
@@ -1315,10 +1352,32 @@ pub fn spawn_backend_worker(
             if let Some(sd) = sse_shutdown.take() {
                 let _ = sd.send(true);
             }
-            // CONN-FIX-7: a start that runs stops, with the process tree of its server.
+            // CONN-FIX-7, CONN-FIX-7b: every start that runs, and every server that this app
+            // started, stops with its process tree. A server that the app found stays.
             let tasks = bootstrap_task.take().into_iter().chain(access_run.task.take()).collect();
-            end_worker_starts(tasks, &mut local_start_rx, &stops).await;
-            shutdown_any_child(&mut watched_launcher, &mut spawned_child).await;
+            let managed = take_any_child(&mut watched_launcher, &mut spawned_child)
+                .into_iter()
+                .chain(take_any_child(&mut watched_launcher, &mut spawned_child))
+                .collect();
+            let queued = || {
+                let mut servers = Vec::new();
+                while let Ok((_, result)) = local_start_rx.try_recv() {
+                    servers.extend(result.ok().map(|server| server.child));
+                }
+                while let Ok((_, result)) = bootstrap_rx.try_recv() {
+                    servers.extend(result.map(|server| server.child));
+                }
+                while let Ok((_, outcome)) = access_switch_rx.try_recv() {
+                    if let AccessSwitch::Switched { child, .. } = outcome {
+                        servers.push(child);
+                    }
+                }
+                servers
+            };
+            stop_for_quit(tasks, queued, managed, &stops).await;
+            if let Some(done) = quit_done {
+                done.set();
+            }
         });
     });
 }
