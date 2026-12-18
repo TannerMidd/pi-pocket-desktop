@@ -327,6 +327,11 @@ impl ServerChoice {
         self.current
     }
 
+    /// The number of the current choice; it starts no new one (X-161).
+    pub(super) fn current(&self) -> u64 {
+        self.current
+    }
+
     /// What the worker does with a server that the start task of choice `number` made.
     /// `have_child`: the worker already manages a server process.
     pub(super) fn place(&self, number: u64, have_child: bool) -> StartedServer {
