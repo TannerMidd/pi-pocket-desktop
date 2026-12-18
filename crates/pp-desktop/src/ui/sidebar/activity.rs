@@ -92,6 +92,29 @@ fn running_board_subtitle(board: Option<&RunningBoard>) -> String {
     }
 }
 
+/// Compact memo key for the Activity page's board tiles (`running_board` active count,
+/// active subagents count, and which workspace board is open). Returns `None` outside
+/// the Activity page so other sidebar tabs pay zero work, and ignores unchanged poll
+/// fields (such as `running_board.now`) so unchanged polls never rebuild the sidebar.
+pub(crate) fn activity_boards_memo_key(s: &DesktopState) -> Option<(Option<usize>, usize, u8)> {
+    if s.app.rail_dest != pp_state::RailDestination::Activity {
+        return None;
+    }
+    let running_count = s.app.running_board.as_ref().map(running_board_active_count);
+    let subagents_active = s
+        .app
+        .subagents_board
+        .iter()
+        .filter(|sub| matches!(sub.derived_state(), "working" | "waiting"))
+        .count();
+    let open_board = match s.workspace_board {
+        Some(WorkspaceBoard::Subagents) => 1,
+        Some(WorkspaceBoard::Running) => 2,
+        _ => 0,
+    };
+    Some((running_count, subagents_active, open_board))
+}
+
 fn render_stat_tile(label: &str, value: usize, accent: Color, t: &PocketTokens, k: &Kit) -> El {
     col()
         .grow(1.0)
@@ -574,12 +597,10 @@ mod tests {
             "staying on Activity page must not dispatch LoadRunningBoard again: {extra_cmds:?}"
         );
 
-        // Delivering RunningBoardLoaded populates state; reopening Activity (which changes
-        // `sidebar_ver`) renders the loaded count and must NOT re-dispatch LoadRunningBoard.
-        // Note: in-place refresh while staying on Activity requires `sidebar_ver` in
-        // `ui/mod.rs` to hash `s.app.running_board` (tracked in `issues/INBOX.md`).
-        rt.state
-            .take_backend_event(BackendEvent::Server(ServerEvent::RunningBoardLoaded(
+        // Delivering RunningBoardLoaded immediately refreshes the open Activity sidebar
+        // without needing to navigate away, and reopening Activity must not re-fetch.
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::RunningBoardLoaded(
                 RunningBoard {
                     now: 1_760_000_000_000,
                     sessions: vec![RunningBoardSession {
@@ -610,10 +631,8 @@ mod tests {
                     schedules: vec![],
                 },
             )));
-        rt.click("rail-dest-Sessions");
+        });
         rt.frame(3.0);
-        rt.click("rail-dest-Activity");
-        rt.frame(4.0);
 
         let loaded_texts = texts_inside(&rt, "activity-board-running");
         assert!(
@@ -622,6 +641,12 @@ mod tests {
                 .any(|t| t == "2 active runs & scheduled jobs"),
             "after RunningBoardLoaded, tile must show '2 active runs & scheduled jobs', got: {loaded_texts:?}"
         );
+
+        // Leaving and reopening Activity with the board already loaded must not re-fetch.
+        rt.click("rail-dest-Sessions");
+        rt.frame(4.0);
+        rt.click("rail-dest-Activity");
+        rt.frame(5.0);
         let reopen_cmds = drain_cmds(&mut rx);
         assert!(
             !reopen_cmds
@@ -632,9 +657,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "unowned D:ui/mod.rs:79-113 (issues/INBOX.md, B2-26h): sidebar-panel memo version \
-                omits s.app.running_board, so RunningBoardLoaded does not invalidate an already-open \
-                Activity sidebar until another sidebar_ver input changes"]
     fn b226h_l025_live_running_board_loaded_invalidates_open_activity_sidebar() {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut st = DesktopState::new_with_demo(Some(tx), None, false);
@@ -649,8 +671,8 @@ mod tests {
                 .any(|t| t == "…")
         );
 
-        rt.state
-            .take_backend_event(BackendEvent::Server(ServerEvent::RunningBoardLoaded(
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::RunningBoardLoaded(
                 RunningBoard {
                     now: 1_760_000_000_000,
                     sessions: vec![RunningBoardSession {
@@ -672,12 +694,140 @@ mod tests {
                     schedules: vec![],
                 },
             )));
+        });
         rt.frame(2.0);
 
         let texts = texts_inside(&rt, "activity-board-running");
         assert!(
             texts.iter().any(|t| t == "1 active run or scheduled job"),
             "open Activity sidebar must refresh immediately on RunningBoardLoaded, got: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn b226h_l025_sidebar_ver_tracks_boards_and_stays_stable_across_unchanged_polls() {
+        use pp_protocol::types::SubagentBoardEntry;
+
+        use crate::app_state::WorkspaceBoard;
+        use crate::ui::sidebar_memo_version;
+
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        st.app.rail_dest = RailDestination::Activity;
+        st.app.sidebar_folded = false;
+
+        let mut rt = run_activity(st, (1280.0, 800.0));
+        let v_unloaded_1 = sidebar_memo_version(&rt.state);
+        rt.frame(1.0);
+        let v_unloaded_2 = sidebar_memo_version(&rt.state);
+        assert_eq!(
+            v_unloaded_1, v_unloaded_2,
+            "2 frames with the same unloaded board must produce the same sidebar_ver"
+        );
+
+        let board_at = |now: u64, task_count: usize| RunningBoard {
+            now,
+            sessions: vec![RunningBoardSession {
+                id: 201,
+                title: "Audit".into(),
+                busy: false,
+                approvals: 0,
+                cwd: "/repo/app".into(),
+                model: None,
+                spent: 0.0,
+                tasks: (0..task_count)
+                    .map(|idx| RunningBoardTask {
+                        id: idx as u64 + 1,
+                        kind: "pocket.background".into(),
+                        label: format!("running in the background: job {}", idx + 1),
+                        status: "running".into(),
+                        ..RunningBoardTask::default()
+                    })
+                    .collect(),
+            }],
+            schedules: vec![],
+        };
+
+        // RunningBoardLoaded changes sidebar_ver from unloaded to loaded (even for 0 items).
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::RunningBoardLoaded(
+                board_at(1_760_000_000_000, 0),
+            )));
+        });
+        rt.frame(2.0);
+        let v_zero_1 = sidebar_memo_version(&rt.state);
+        assert_ne!(
+            v_zero_1, v_unloaded_1,
+            "unloaded -> 0 loaded must invalidate"
+        );
+        assert!(
+            texts_inside(&rt, "activity-board-running")
+                .iter()
+                .any(|t| t == "0 active runs & scheduled jobs")
+        );
+
+        // Two frames (and a poll tick with a newer `now` and identical counts) keep the same sidebar_ver.
+        rt.frame(3.0);
+        assert_eq!(
+            sidebar_memo_version(&rt.state),
+            v_zero_1,
+            "2 frames with the same board must give the same sidebar_ver"
+        );
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::RunningBoardLoaded(
+                board_at(1_760_000_002_000, 0),
+            )));
+        });
+        rt.frame(4.0);
+        assert_eq!(
+            sidebar_memo_version(&rt.state),
+            v_zero_1,
+            "unchanged poll tick (newer board.now, same counts) must not change sidebar_ver"
+        );
+
+        // Count change invalidates sidebar_ver.
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::RunningBoardLoaded(
+                board_at(1_760_000_004_000, 2),
+            )));
+        });
+        rt.frame(5.0);
+        let v_two = sidebar_memo_version(&rt.state);
+        assert_ne!(v_two, v_zero_1, "0 -> 2 running board jobs must invalidate");
+
+        // SubagentsBoardLoaded invalidates sidebar_ver and refreshes the Subagents Board tile.
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::SubagentsBoardLoaded(
+                vec![SubagentBoardEntry {
+                    id: 501,
+                    name: "helper".into(),
+                    conversation_id: 201,
+                    busy: true,
+                    ..SubagentBoardEntry::default()
+                }],
+            )));
+        });
+        rt.frame(6.0);
+        let v_sub = sidebar_memo_version(&rt.state);
+        assert_ne!(
+            v_sub, v_two,
+            "SubagentsBoardLoaded active count must invalidate"
+        );
+        assert!(
+            texts_inside(&rt, "activity-board-subagents")
+                .iter()
+                .any(|t| t == "1 active across workspace"),
+            "open Activity sidebar must refresh Subagents Board tile on SubagentsBoardLoaded"
+        );
+
+        // Workspace board change invalidates sidebar_ver.
+        rt.update(|s, _tx| {
+            s.workspace_board = Some(WorkspaceBoard::Running);
+        });
+        rt.frame(7.0);
+        let v_open_running = sidebar_memo_version(&rt.state);
+        assert_ne!(
+            v_open_running, v_sub,
+            "opening WorkspaceBoard::Running must invalidate sidebar_ver"
         );
     }
 

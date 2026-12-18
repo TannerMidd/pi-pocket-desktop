@@ -26,6 +26,42 @@ use rune_kit::Kit;
 use crate::app_state::{ActiveResizeGuide, DesktopState, ResizeKind};
 use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
 
+/// Memo version of `sidebar-panel` (`render_sidebar`). Kept cheap so unchanged poll ticks
+/// produce the exact same hash and do not rebuild the sidebar.
+pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (
+        (
+            s.app.sessions_rev,
+            s.app.active_session,
+            s.app.rail_dest as u8,
+            s.app.sidebar_tab as u8,
+            s.app.sidebar_search.as_str(),
+            s.sidebar_search_edit.text.as_str(),
+        ),
+        (
+            s.quiet_expanded,
+            s.sidebar_limit,
+            s.recent_filter_pinned,
+            s.app.expanded_families.len(),
+            s.app.multi_selected.len(),
+            s.app.tag_filter.len(),
+            s.app.session_tags.len(),
+        ),
+        (
+            s.app.connection.label(),
+            s.app.guard.enabled,
+            s.app.guard.ready,
+            s.app.guard.available,
+            sidebar::activity_boards_memo_key(s),
+        ),
+    )
+        .hash(&mut h);
+    h.finish()
+}
+
 /// Root view of Pi Pocket Desktop (`AppSpec::view`).
 pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     let k = build_kit_cached_for_state(s);
@@ -76,32 +112,7 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     });
 
     if let Some(sb_width) = sb_width {
-        let sidebar_ver = (
-            (
-                s.app.sessions_rev,
-                s.app.active_session,
-                s.app.rail_dest as u8,
-                s.app.sidebar_tab as u8,
-                s.app.sidebar_search.as_str(),
-                s.sidebar_search_edit.text.as_str(),
-            ),
-            (
-                s.quiet_expanded,
-                s.sidebar_limit,
-                s.recent_filter_pinned,
-                s.app.expanded_families.len(),
-                s.app.multi_selected.len(),
-                s.app.tag_filter.len(),
-                s.app.session_tags.len(),
-            ),
-            (
-                s.app.connection.label(),
-                s.app.guard.enabled,
-                s.app.guard.ready,
-                s.app.guard.available,
-                theme_key,
-            ),
-        );
+        let sidebar_ver = (sidebar_memo_version(s), theme_key);
         nav_window = nav_window.child(
             col()
                 .key("sidebar-slot")
