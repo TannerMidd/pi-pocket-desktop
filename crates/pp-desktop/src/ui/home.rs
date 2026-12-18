@@ -1179,32 +1179,38 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         );
     }
 
+    let footer_link_with_sep = |link: El| {
+        row()
+            .gap(4.0)
+            .items_center()
+            .child(link)
+            .child(text("·").font(k.ty.small).color(t.faint))
+    };
+
     let footer_links = row()
         .key("home-neofetch-links")
+        .fluid()
         .gap(4.0)
         .items_center()
         .flex_wrap()
-        .child(render_inline_link(
+        .child(footer_link_with_sep(render_inline_link(
             "home-link-providers",
             "Providers",
             &t,
             |s: &mut DesktopState| s.run_named_action("providers"),
-        ))
-        .child(text("·").font(k.ty.small).color(t.faint))
-        .child(render_inline_link(
+        )))
+        .child(footer_link_with_sep(render_inline_link(
             "home-link-extensions",
             "Extensions",
             &t,
             |s: &mut DesktopState| s.run_named_action("extensions"),
-        ))
-        .child(text("·").font(k.ty.small).color(t.faint))
-        .child(render_inline_link(
+        )))
+        .child(footer_link_with_sep(render_inline_link(
             "home-link-settings",
             "Settings",
             &t,
             |s: &mut DesktopState| s.run_named_action("settings"),
-        ))
-        .child(text("·").font(k.ty.small).color(t.faint))
+        )))
         .child(render_inline_link(
             "home-link-shortcuts",
             "Shortcuts",
@@ -1603,6 +1609,170 @@ mod tests {
                 home_issues.is_empty(),
                 "Home a11y audit at {vp:?} (needs_provider={needs_prov}) failed: {home_issues:#?}"
             );
+        }
+    }
+
+    #[test]
+    fn t47_home_footer_fits_at_800_900_and_1280() {
+        for (vp, label) in [
+            ((800.0, 600.0), "SA-01 home footer 800x600"),
+            ((900.0, 700.0), "SA-01 home footer 900x700"),
+            ((1280.0, 800.0), "SA-01 home footer 1280x800"),
+        ] {
+            let rt = run_home(home_state(), vp);
+            assert_no_horizontal_overflow(&rt, "home-neofetch-bottom", label);
+
+            let bottom = rect_of(&rt, "home-neofetch-bottom");
+            let links = rect_of(&rt, "home-neofetch-links");
+            let shortcuts = rect_of(&rt, "home-link-shortcuts");
+
+            assert!(
+                links[0] + links[2] <= bottom[0] + bottom[2] + 1.0
+                    && links[1] + links[3] <= bottom[1] + bottom[3] + 1.0,
+                "{label}: footer links {links:?} overflow footer bottom {bottom:?}"
+            );
+            assert!(
+                shortcuts[0] >= 0.0 && shortcuts[0] + shortcuts[2] <= vp.0 + 1.0,
+                "{label}: Shortcuts link {shortcuts:?} runs outside window {vp:?}"
+            );
+            assert!(
+                shortcuts[0] >= bottom[0] - 1.0
+                    && shortcuts[0] + shortcuts[2] <= bottom[0] + bottom[2] + 1.0
+                    && shortcuts[1] >= bottom[1] - 1.0
+                    && shortcuts[1] + shortcuts[3] <= bottom[1] + bottom[3] + 1.0,
+                "{label}: Shortcuts link {shortcuts:?} runs outside footer bottom {bottom:?}"
+            );
+
+            // Every "·" separator inside home-neofetch-links must stay attached after a link on
+            // the same line so a wrapped line never starts with "·".
+            let link_rects: Vec<[f32; 4]> = [
+                "home-link-providers",
+                "home-link-extensions",
+                "home-link-settings",
+                "home-link-shortcuts",
+            ]
+            .into_iter()
+            .map(|k| rect_of(&rt, k))
+            .collect();
+
+            let dots: Vec<[f32; 4]> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| {
+                    !e.exiting
+                        && e.text.as_deref() == Some("·")
+                        && e.path.contains("home-neofetch-links")
+                })
+                .map(|e| e.rect)
+                .collect();
+            assert_eq!(
+                dots.len(),
+                3,
+                "{label}: expected 3 footer link separators, found {}",
+                dots.len()
+            );
+            for dot in dots {
+                let dot_cy = dot[1] + dot[3] * 0.5;
+                let has_preceding_link = link_rects.iter().any(|r| {
+                    let link_cy = r[1] + r[3] * 0.5;
+                    (dot_cy - link_cy).abs() < 12.0 && r[0] + r[2] <= dot[0] + 1.0
+                });
+                assert!(
+                    has_preceding_link,
+                    "{label}: separator {dot:?} starts a line without a preceding link (links={link_rects:?})"
+                );
+            }
+
+            let swatches = rect_of(&rt, "home-neofetch-swatches");
+            let providers = rect_of(&rt, "home-link-providers");
+            if vp.0 >= 1280.0 {
+                // Wide desktop: swatches on the left, all footer links on the same row.
+                let swatches_cy = swatches[1] + swatches[3] * 0.5;
+                let providers_cy = providers[1] + providers[3] * 0.5;
+                assert!(
+                    (swatches_cy - providers_cy).abs() < 12.0
+                        && providers[0] > swatches[0] + swatches[2],
+                    "{label}: expected links {providers:?} beside swatches {swatches:?}"
+                );
+                assert!(
+                    (shortcuts[1] - providers[1]).abs() < 2.0,
+                    "{label}: expected all footer links on one line (providers={providers:?}, shortcuts={shortcuts:?})"
+                );
+            } else if vp.0 <= 800.0 {
+                // At 800x600: links wrap onto a second row below swatches and Shortcuts wraps cleanly.
+                assert!(
+                    providers[1] > swatches[1] + swatches[3],
+                    "{label}: expected links {providers:?} below swatches {swatches:?}"
+                );
+                assert!(
+                    shortcuts[1] > providers[1] + 10.0,
+                    "{label}: expected Shortcuts {shortcuts:?} to wrap onto a second links line below Providers {providers:?}"
+                );
+            } else {
+                // At 900x700: links sit below swatches on a single unbroken line.
+                assert!(
+                    providers[1] > swatches[1] + swatches[3],
+                    "{label}: expected links {providers:?} below swatches {swatches:?}"
+                );
+                assert!(
+                    (shortcuts[1] - providers[1]).abs() < 2.0,
+                    "{label}: expected all footer links on one line (providers={providers:?}, shortcuts={shortcuts:?})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn t47_home_footer_narrow_wrap_keeps_separators_with_links() {
+        for vp in [(740.0, 600.0), (800.0, 600.0)] {
+            let label = format!("SA-01 narrow wrap {}x{}", vp.0, vp.1);
+            let rt = run_home(home_state(), vp);
+            assert_no_horizontal_overflow(&rt, "home-neofetch-bottom", &label);
+
+            let bottom = rect_of(&rt, "home-neofetch-bottom");
+            let link_rects: Vec<[f32; 4]> = [
+                "home-link-providers",
+                "home-link-extensions",
+                "home-link-settings",
+                "home-link-shortcuts",
+            ]
+            .into_iter()
+            .map(|k| rect_of(&rt, k))
+            .collect();
+
+            for r in &link_rects {
+                assert!(
+                    r[0] >= bottom[0] - 1.0 && r[0] + r[2] <= bottom[0] + bottom[2] + 1.0,
+                    "{label}: link {r:?} outside footer bottom {bottom:?}"
+                );
+                assert!(
+                    r[0] >= 0.0 && r[0] + r[2] <= vp.0 + 1.0,
+                    "{label}: link {r:?} outside window {vp:?}"
+                );
+            }
+
+            let dots: Vec<[f32; 4]> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| {
+                    !e.exiting
+                        && e.text.as_deref() == Some("·")
+                        && e.path.contains("home-neofetch-links")
+                })
+                .map(|e| e.rect)
+                .collect();
+            assert_eq!(dots.len(), 3, "{label}: expected 3 separators");
+            for dot in dots {
+                let dot_cy = dot[1] + dot[3] * 0.5;
+                let has_preceding_link = link_rects.iter().any(|r| {
+                    let link_cy = r[1] + r[3] * 0.5;
+                    (dot_cy - link_cy).abs() < 12.0 && r[0] + r[2] <= dot[0] + 1.0
+                });
+                assert!(
+                    has_preceding_link,
+                    "{label}: separator {dot:?} starts a line without a preceding link (links={link_rects:?})"
+                );
+            }
         }
     }
 }
