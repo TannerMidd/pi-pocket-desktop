@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use pp_protocol::types::{BranchStatus, ChangedFile, ConversationId, PiEditedFile};
 use pp_state::{AppAction, DiffLayout, RoomState};
-use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, el, row, text};
+use rune::{Color, El, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 use rune_kit::diff::DiffMode;
 
@@ -13,6 +13,7 @@ use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
 
 use self::diff::render_diff_area;
 use self::row::render_changed_file_row_for_state;
@@ -281,10 +282,16 @@ fn render_tree_node(
             &icons::CHEVRON_DOWN
         };
         let label = format!("{}/", dir.name);
+        let files_word = if file_count == 1 { "file" } else { "files" };
+        let dir_a11y = format!(
+            "{label} {file_count} {files_word}, {}",
+            if collapsed { "expand" } else { "collapse" }
+        );
 
-        let dir_row = row()
+        let dir_body = row()
             .key(format!("chg-dir-{}", dir.full_path))
             .w_full()
+            .min_h(24.0)
             .pl(6.0 + dir_indent)
             .pr(8.0)
             .py(3.5)
@@ -292,22 +299,8 @@ fn render_tree_node(
             .items_center()
             .radius(t.r_row)
             .hover_fill(k.c.hover)
-            .cursor(Cursor::Pointer)
-            .hit()
-            .role("button")
-            .focusable(true)
-            .press_on_return()
-            .expanded(!collapsed)
-            .label(format!(
-                "{} folder {}",
-                if collapsed { "Expand" } else { "Collapse" },
-                dir.full_path
-            ))
-            .on_press(move |st: &mut DesktopState| {
-                st.toggle_changes_dir(&dir_path);
-            })
-            .child(icons::svg(chevron, 11.0, t.muted))
-            .child(icons::svg(&icons::FOLDER, 12.0, t.muted))
+            .child(icons::svg(chevron, 11.0, t.muted).a11y_hidden())
+            .child(icons::svg(&icons::FOLDER, 12.0, t.muted).a11y_hidden())
             .child(
                 text(label)
                     .font(k.ty.small_medium)
@@ -321,6 +314,10 @@ fn render_tree_node(
                     .font(k.ty.small)
                     .color(t.faint),
             );
+        let dir_row = sheet_button(dir_body, dir_a11y, false, k, move |st: &mut DesktopState| {
+            st.toggle_changes_dir(&dir_path);
+        })
+        .expanded(!collapsed);
         out.push(dir_row);
 
         if !collapsed {
@@ -460,21 +457,17 @@ fn render_pi_only_section(
     for (idx, each) in pi_only.iter().enumerate() {
         let display_path = pp_state::paths::short_path(&each.path, home);
         let entry_id = each.entry_id;
-        let mut item = row()
+        let pi_a11y = format!("{display_path} show — jump to Pi's edit in the transcript");
+        let item_body = row()
             .key(format!("chg-pi-only-{idx}-{}", each.entry_id))
             .w_full()
+            .min_h(24.0)
             .px(8.0)
             .py(5.0)
             .gap(8.0)
             .items_center()
             .radius(t.r_row)
             .hover_fill(k.c.hover)
-            .cursor(Cursor::Pointer)
-            .hit()
-            .role("button")
-            .focusable(true)
-            .press_on_return()
-            .label(format!("Show edit for {display_path}"))
             .help("Jump to Pi's edit in the transcript")
             .child(
                 text(display_path)
@@ -486,12 +479,16 @@ fn render_pi_only_section(
             )
             .child(text("show").font(k.ty.small).color(t.muted));
 
-        if entry_id != 0 {
-            item = item.on_press(move |st: &mut DesktopState| {
+        let item = sheet_button(
+            item_body,
+            pi_a11y,
+            entry_id == 0,
+            k,
+            move |st: &mut DesktopState| {
                 st.highlighted_entry_id = Some(entry_id);
                 st.scroll_to_entry_id = Some(entry_id);
-            });
-        }
+            },
+        );
         list = list.child(item);
     }
 
@@ -556,10 +553,11 @@ pub(crate) fn render_changes_tab(
     let can_next = total_files > 1 && current_idx + 1 < total_files;
 
     let prev_btn = {
-        let fg = if can_prev { t.text } else { t.faint };
-        let icon_fg = if can_prev { t.muted } else { t.faint };
-        let mut btn = row()
+        let target = current_idx.saturating_sub(1);
+        let body = row()
             .key("changes-prev-file")
+            .min_w(24.0)
+            .min_h(24.0)
             .px(7.0)
             .py(4.0)
             .gap(3.5)
@@ -567,27 +565,27 @@ pub(crate) fn render_changes_tab(
             .radius(t.r_control)
             .fill(if can_prev { t.card } else { Color::TRANSPARENT })
             .border(1.0, if can_prev { t.hair_strong } else { t.hair })
-            .child(icons::svg(&icons::BACK, 12.5, icon_fg))
-            .child(text("Prev").font(k.ty.small_medium).color(fg));
-        if can_prev {
-            let target = current_idx - 1;
-            btn = btn
-                .hover_fill(t.card_raised)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .help("Previous changed file (k)")
-                .on_press(move |st: &mut DesktopState| {
-                    select_diff_file_at(st, cid, target);
-                });
-        }
-        btn
+            .hover_fill(t.card_raised)
+            .help("Previous changed file (k)")
+            .child(icons::svg(&icons::BACK, 12.5, t.muted).a11y_hidden())
+            .child(text("Prev").font(k.ty.small_medium).color(t.text));
+        sheet_button(
+            body,
+            "Prev changed file",
+            !can_prev,
+            k,
+            move |st: &mut DesktopState| {
+                select_diff_file_at(st, cid, target);
+            },
+        )
     };
 
     let next_btn = {
-        let fg = if can_next { t.text } else { t.faint };
-        let icon_fg = if can_next { t.muted } else { t.faint };
-        let mut btn = row()
+        let target = current_idx + 1;
+        let body = row()
             .key("changes-next-file")
+            .min_w(24.0)
+            .min_h(24.0)
             .px(7.0)
             .py(4.0)
             .gap(3.5)
@@ -595,26 +593,28 @@ pub(crate) fn render_changes_tab(
             .radius(t.r_control)
             .fill(if can_next { t.card } else { Color::TRANSPARENT })
             .border(1.0, if can_next { t.hair_strong } else { t.hair })
-            .child(text("Next").font(k.ty.small_medium).color(fg))
-            .child(icons::svg(&icons::CHEVRON_RIGHT, 12.5, icon_fg));
-        if can_next {
-            let target = current_idx + 1;
-            btn = btn
-                .hover_fill(t.card_raised)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .help("Next changed file (j)")
-                .on_press(move |st: &mut DesktopState| {
-                    select_diff_file_at(st, cid, target);
-                });
-        }
-        btn
+            .hover_fill(t.card_raised)
+            .help("Next changed file (j)")
+            .child(text("Next").font(k.ty.small_medium).color(t.text))
+            .child(icons::svg(&icons::CHEVRON_RIGHT, 12.5, t.muted).a11y_hidden());
+        sheet_button(
+            body,
+            "Next changed file",
+            !can_next,
+            k,
+            move |st: &mut DesktopState| {
+                select_diff_file_at(st, cid, target);
+            },
+        )
     };
 
-    let wrap_toggle = row()
+    let wrap_body = row()
         .key("changes-wrap-toggle")
+        .min_w(24.0)
+        .min_h(24.0)
         .px(8.0)
         .py(4.0)
+        .items_center()
         .radius(t.r_control)
         .fill(if s.diff_wrap { t.brand_soft } else { t.card })
         .border(
@@ -630,27 +630,31 @@ pub(crate) fn render_changes_tab(
         } else {
             t.card_raised
         })
-        .cursor(Cursor::Pointer)
-        .hit()
-        .role("button")
-        .focusable(true)
-        .press_on_return()
-        .label("Wrap long lines")
         .help("Toggle soft line wrap (w)")
-        .on_press(|st: &mut DesktopState| {
-            st.diff_wrap = !st.diff_wrap;
-            st.diff_state.set_wrap(st.diff_wrap);
-        })
         .child(
             text("Wrap")
                 .font(k.ty.small_medium)
                 .color(if s.diff_wrap { t.brand } else { t.text }),
         );
+    let wrap_toggle = sheet_toggle(
+        wrap_body,
+        "Wrap long lines",
+        None,
+        s.diff_wrap,
+        k,
+        |st: &mut DesktopState| {
+            st.diff_wrap = !st.diff_wrap;
+            st.diff_state.set_wrap(st.diff_wrap);
+            st.bump_changes_ui();
+        },
+    );
 
     let layout_segment = |layout: DiffLayout, key: &'static str, help: &'static str| {
         let active = s.app.diff_layout == layout;
-        row()
+        let body = row()
             .key(key)
+            .min_w(24.0)
+            .min_h(24.0)
             .px(7.0)
             .py(3.0)
             .items_center()
@@ -665,21 +669,22 @@ pub(crate) fn render_changes_tab(
             } else {
                 t.card_raised
             })
-            .cursor(Cursor::Pointer)
-            .hit()
-            .role("button")
-            .focusable(true)
-            .press_on_return()
-            .label(format!("{} diff layout", layout.label()))
             .help(help)
-            .on_press(move |st: &mut DesktopState| {
-                st.set_diff_layout(layout);
-            })
             .child(
                 text(layout.label())
                     .font(k.ty.small_medium)
                     .color(if active { t.brand } else { t.muted }),
-            )
+            );
+        sheet_toggle(
+            body,
+            format!("{} diff layout", layout.label()),
+            None,
+            active,
+            k,
+            move |st: &mut DesktopState| {
+                st.set_diff_layout(layout);
+            },
+        )
     };
 
     let mode_toggle = row()
@@ -711,7 +716,8 @@ pub(crate) fn render_changes_tab(
     let refresh_btn =
         icon_small_button(&icons::RELOAD, "Refresh", k, t, move |st: &mut DesktopState| {
             st.dispatch(AppAction::LoadChanges(cid));
-        });
+        })
+        .key("changes-refresh");
 
     let viewed_badge = if total_files > 0 {
         let all_done = viewed_count == total_files;
@@ -1577,5 +1583,432 @@ mod tests {
             "pi_only group must also render alongside uncommitted changed files"
         );
         assert_no_horizontal_overflow(&rt, "inspector-slot", "T-36 X-24 pi_only narrow 280pt");
+    }
+
+    const A11Y7_PREFIXES: &[&str] = &[
+        "chg-", "changes-", "diff-", "open-", "revert-", "all", "All", "toggle",
+    ];
+    const A11Y7_TAB_BOUND: usize = 400;
+
+    fn a11y7_demo_state() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = pp_state::ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.user.id = "u-me".into();
+        st.app.user.role = "owner".into();
+        st.open_inspector(InspectorTab::Changes);
+        st
+    }
+
+    fn a11y7_step_key(rt: &mut Runtime<DesktopState>, clock: &mut f64, key: rune::Key) {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: rune::Mods::NONE,
+        });
+        for _ in 0..3 {
+            *clock += 0.25;
+            rt.frame(*clock);
+        }
+    }
+
+    fn a11y7_tab_to(rt: &mut Runtime<DesktopState>, clock: &mut f64, target: &str) -> usize {
+        let mut seen = Vec::new();
+        for step in 1..=A11Y7_TAB_BOUND {
+            a11y7_step_key(rt, clock, rune::Key::Tab);
+            let now = rt.presented_focus_key().map(str::to_owned);
+            if now.as_deref() == Some(target) {
+                eprintln!("A11Y-7 Tab to `{target}`: {step} presses");
+                return step;
+            }
+            seen.push(now.unwrap_or_else(|| "<none>".into()));
+        }
+        panic!(
+            "AY-07: {A11Y7_TAB_BOUND} Tab presses never reached `{target}`; focus visited: {}",
+            seen.join(", ")
+        );
+    }
+
+    fn a11y7_live(rt: &Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("AY-07: missing live element `{key}`"))
+    }
+
+    fn a11y7_assert_target_24(el: &rune::ElementInfo, key: &str) {
+        assert!(
+            el.target[2] >= 24.0 && el.target[3] >= 24.0,
+            "AY-07: `{key}` hit target {:?} must be at least 24x24 pt",
+            el.target
+        );
+    }
+
+    #[inline(never)]
+    fn a11y7_check_demo_tab_stops_and_targets() {
+        let mut rt = Runtime::new(
+            a11y7_demo_state(),
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..6 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+
+        // At file 0, Prev is a disabled named button (T-121 pattern), not an unnamed raw hit.
+        let prev = a11y7_live(&rt, "changes-prev-file");
+        assert_eq!(prev.role, "button", "AY-07: `changes-prev-file` must have role button");
+        assert!(prev.disabled, "AY-07: `changes-prev-file` must be disabled on the first file");
+        assert!(!prev.focusable, "AY-07: disabled `changes-prev-file` must not be a Tab stop");
+        let prev_name = prev.accessible_name.as_deref().unwrap_or("");
+        assert!(
+            prev_name.starts_with("Prev"),
+            "AY-07: `changes-prev-file` name {prev_name:?} must start with \"Prev\""
+        );
+
+        let mut visited: Vec<String> = Vec::new();
+        let mut first_key: Option<String> = None;
+        for step in 1..=A11Y7_TAB_BOUND {
+            a11y7_step_key(&mut rt, &mut clock, rune::Key::Tab);
+            let cur = rt
+                .presented_focus_key()
+                .map_or_else(|| "<none>".to_owned(), str::to_owned);
+            if step == 1 {
+                first_key = Some(cur.clone());
+            } else if first_key.as_deref() == Some(cur.as_str()) {
+                eprintln!("A11Y-7 full Tab cycle in InspectorChanges: {} stops", visited.len());
+                break;
+            }
+            visited.push(cur);
+        }
+        eprintln!("A11Y-7 visited {} Tab stops in InspectorChanges", visited.len());
+        let changes_stops: Vec<&str> = visited
+            .iter()
+            .filter(|k| A11Y7_PREFIXES.iter().any(|p| k.starts_with(p)))
+            .map(String::as_str)
+            .collect();
+        eprintln!(
+            "A11Y-7 Changes panel Tab stops ({}): {:?}",
+            changes_stops.len(),
+            changes_stops
+        );
+
+        let required = [
+            "changes-next-file",
+            "changes-wrap-toggle",
+            "changes-mode-auto",
+            "changes-mode-unified",
+            "changes-mode-split",
+            "chg-dir-crates",
+            "chg-dir-crates/pp-desktop/src/view",
+            "chg-viewed-crates/pp-desktop/src/view/composer.rs",
+            "chg-select-crates/pp-desktop/src/view/composer.rs",
+            "open-crates/pp-desktop/src/view/composer.rs",
+            "revert-crates/pp-desktop/src/view/composer.rs",
+            "chg-viewed-crates/pp-desktop/src/view/transcript.rs",
+            "chg-select-crates/pp-desktop/src/view/transcript.rs",
+            "open-crates/pp-desktop/src/view/transcript.rs",
+            "revert-crates/pp-desktop/src/view/transcript.rs",
+            "chg-dir-crates/pp-state/src",
+            "chg-viewed-crates/pp-state/src/reducer.rs",
+            "chg-select-crates/pp-state/src/reducer.rs",
+            "open-crates/pp-state/src/reducer.rs",
+            "revert-crates/pp-state/src/reducer.rs",
+            "toggle",
+            "diff-header-viewed",
+            "All",
+        ];
+
+        for key in required {
+            assert!(
+                visited.iter().any(|k| k == key),
+                "AY-07: `{key}` must be a Tab stop in InspectorChanges; visited: {:?}",
+                visited
+                    .iter()
+                    .filter(|k| A11Y7_PREFIXES.iter().any(|p| k.starts_with(p)))
+                    .collect::<Vec<_>>()
+            );
+            let el = a11y7_live(&rt, key);
+            assert!(el.focusable, "AY-07: `{key}` must be focusable");
+            a11y7_assert_target_24(&el, key);
+        }
+
+        let viewed_chk = a11y7_live(&rt, "chg-viewed-crates/pp-desktop/src/view/composer.rs");
+        assert_eq!(
+            viewed_chk.role, "checkbox",
+            "AY-07: file viewed toggle must have role checkbox"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y7_check_keyboard_activation() {
+        let mut rt = Runtime::new(
+            a11y7_demo_state(),
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..6 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        let cid = rt.state.app.active_session.expect("active demo session");
+
+        // Next file with Space, then Prev file with Return.
+        a11y7_tab_to(&mut rt, &mut clock, "changes-next-file");
+        let before_path = rt.state.app.rooms[&cid].selected_diff_path.clone();
+        a11y7_step_key(&mut rt, &mut clock, rune::Key::Text(" ".into()));
+        let after_next = rt.state.app.rooms[&cid].selected_diff_path.clone();
+        assert_ne!(
+            after_next, before_path,
+            "AY-07: Space on `changes-next-file` must advance to the next file"
+        );
+
+        let prev = a11y7_live(&rt, "changes-prev-file");
+        assert!(!prev.disabled && prev.focusable, "AY-07: Prev must enable on file 1");
+        a11y7_assert_target_24(&prev, "changes-prev-file");
+        a11y7_tab_to(&mut rt, &mut clock, "changes-prev-file");
+        a11y7_step_key(&mut rt, &mut clock, rune::Key::Enter);
+        assert_eq!(
+            rt.state.app.rooms[&cid].selected_diff_path, before_path,
+            "AY-07: Return on `changes-prev-file` must return to the first file"
+        );
+
+        // File viewed checkbox: Space toggles on, Return toggles off.
+        let composer_path = "crates/pp-desktop/src/view/composer.rs";
+        let viewed_key = format!("chg-viewed-{composer_path}");
+        a11y7_tab_to(&mut rt, &mut clock, &viewed_key);
+        assert!(!rt.state.app.is_diff_viewed(cid, composer_path));
+        a11y7_step_key(&mut rt, &mut clock, rune::Key::Text(" ".into()));
+        assert!(
+            rt.state.app.is_diff_viewed(cid, composer_path),
+            "AY-07: Space on `{viewed_key}` must mark the file viewed"
+        );
+        a11y7_step_key(&mut rt, &mut clock, rune::Key::Enter);
+        assert!(
+            !rt.state.app.is_diff_viewed(cid, composer_path),
+            "AY-07: Return on `{viewed_key}` must mark the file unviewed"
+        );
+
+        // File select row: Return selects composer.rs.
+        let select_key = format!("chg-select-{composer_path}");
+        a11y7_tab_to(&mut rt, &mut clock, &select_key);
+        a11y7_step_key(&mut rt, &mut clock, rune::Key::Enter);
+        assert_eq!(
+            rt.state.app.rooms[&cid].selected_diff_path.as_deref(),
+            Some(composer_path),
+            "AY-07: Return on `{select_key}` must select the file"
+        );
+
+        // Diff header Viewed toggle: Space marks viewed, Return unmarks.
+        a11y7_tab_to(&mut rt, &mut clock, "diff-header-viewed");
+        a11y7_step_key(&mut rt, &mut clock, rune::Key::Text(" ".into()));
+        assert!(
+            rt.state.app.is_diff_viewed(cid, composer_path),
+            "AY-07: Space on `diff-header-viewed` must mark the file viewed"
+        );
+        a11y7_step_key(&mut rt, &mut clock, rune::Key::Enter);
+        assert!(
+            !rt.state.app.is_diff_viewed(cid, composer_path),
+            "AY-07: Return on `diff-header-viewed` must mark the file unviewed"
+        );
+
+        // Diff header collapse toggle: Space collapses, Return expands.
+        a11y7_tab_to(&mut rt, &mut clock, "toggle");
+        assert!(!rt.state.diff_state.collapsed(0));
+        a11y7_step_key(&mut rt, &mut clock, rune::Key::Text(" ".into()));
+        assert!(
+            rt.state.diff_state.collapsed(0),
+            "AY-07: Space on diff `toggle` must collapse the file"
+        );
+        a11y7_step_key(&mut rt, &mut clock, rune::Key::Enter);
+        assert!(
+            !rt.state.diff_state.collapsed(0),
+            "AY-07: Return on diff `toggle` must expand the file"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y7_check_multi_hunk_and_pi_only() {
+        use pp_protocol::types::PiEditedFile;
+
+        let patch = [
+            "diff --git a/src/multi.rs b/src/multi.rs",
+            "--- a/src/multi.rs",
+            "+++ b/src/multi.rs",
+            "@@ -1,3 +1,3 @@",
+            " line 1",
+            "-line 2",
+            "+line 2 edited",
+            " line 3",
+            "@@ -32,3 +32,3 @@",
+            " line 32",
+            "-line 33",
+            "+line 33 edited",
+            " line 34",
+            "",
+        ]
+        .join("\n");
+        let (mut rt, _rx) = changes_runtime_with_files(
+            vec![ChangedFile {
+                path: "src/multi.rs".into(),
+                kind: "modified".into(),
+                added: Some(2),
+                removed: Some(2),
+                by_pi: false,
+                ..ChangedFile::default()
+            }],
+            Some("src/multi.rs"),
+            Some(patch),
+            (1280.0, 800.0),
+        );
+        rt.update(|s, _| {
+            if let Some(room) = s.app.rooms.get_mut(&101)
+                && let Some(changes) = room.changes.as_mut()
+            {
+                changes.pi_only = vec![PiEditedFile {
+                    path: "src/touched.rs".into(),
+                    entry_id: 42,
+                }];
+            }
+            s.bump_changes_ui();
+        });
+        for _ in 0..4 {
+            rt.frame(0.25);
+        }
+
+        for key in ["Down", "Up", "all", "chg-pi-only-0-42"] {
+            let el = a11y7_live(&rt, key);
+            assert!(el.focusable, "AY-07: `{key}` must be focusable");
+            a11y7_assert_target_24(&el, key);
+        }
+        let all_el = a11y7_live(&rt, "all");
+        let all_name = all_el.accessible_name.as_deref().unwrap_or("");
+        assert!(
+            all_name.to_ascii_lowercase().starts_with("28 unchanged lines"),
+            "AY-07: `all` label {all_name:?} must start with visible text \"28 unchanged lines\""
+        );
+        let pi_el = a11y7_live(&rt, "chg-pi-only-0-42");
+        let pi_name = pi_el.accessible_name.as_deref().unwrap_or("");
+        assert!(
+            pi_name.starts_with("src/touched.rs"),
+            "AY-07: `chg-pi-only-0-42` label {pi_name:?} must start with visible text"
+        );
+    }
+
+    #[test]
+    fn a11y7_changes_controls_are_tab_stops() {
+        a11y7_check_demo_tab_stops_and_targets();
+        a11y7_check_keyboard_activation();
+        a11y7_check_multi_hunk_and_pi_only();
+    }
+
+    #[inline(never)]
+    fn a11y7_check_visible_names_and_narrow_fit() {
+        let mut rt = Runtime::new(
+            a11y7_demo_state(),
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..6 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+
+        for (key, expected_prefix) in [
+            ("chg-dir-crates", "crates/ 4"),
+            ("chg-dir-crates/pp-desktop/src/view", "pp-desktop/src/view/ 2"),
+            ("chg-dir-crates/pp-state/src", "pp-state/src/ 2"),
+        ] {
+            let el = a11y7_live(&rt, key);
+            let name = el.accessible_name.as_deref().unwrap_or("");
+            assert!(
+                name.starts_with(expected_prefix),
+                "AY-07: `{key}` name {name:?} must start with visible text {expected_prefix:?}"
+            );
+            assert!(
+                name.to_ascii_lowercase().contains("collapse"),
+                "AY-07: expanded `{key}` name {name:?} must mention collapse"
+            );
+        }
+
+        // Collapsing a folder flips the accessible name to mention expand while keeping the prefix.
+        rt.click("chg-dir-crates/pp-state/src");
+        for _ in 0..3 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        let folded = a11y7_live(&rt, "chg-dir-crates/pp-state/src");
+        let folded_name = folded.accessible_name.as_deref().unwrap_or("");
+        assert!(
+            folded_name.starts_with("pp-state/src/ 2")
+                && folded_name.to_ascii_lowercase().contains("expand"),
+            "AY-07: collapsed folder name {folded_name:?} must start with visible text and say expand"
+        );
+
+        // Diff header Viewed starts with "Viewed" both unviewed and viewed.
+        let unviewed = a11y7_live(&rt, "diff-header-viewed");
+        let unviewed_name = unviewed.accessible_name.as_deref().unwrap_or("");
+        assert!(
+            unviewed_name.starts_with("Viewed"),
+            "AY-07: unviewed `diff-header-viewed` name {unviewed_name:?} must start with \"Viewed\""
+        );
+        rt.click("diff-header-viewed");
+        for _ in 0..3 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        let viewed = a11y7_live(&rt, "diff-header-viewed");
+        let viewed_name = viewed.accessible_name.as_deref().unwrap_or("");
+        assert!(
+            viewed_name.starts_with("Viewed"),
+            "AY-07: viewed `diff-header-viewed` name {viewed_name:?} must start with \"Viewed\""
+        );
+
+        // DiffView unchanged-lines "all" button (hunk 1, >20 hidden lines) starts with its visible count text.
+        let all_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("all") && e.role == "button")
+            .expect("AY-07: missing expandable `all` button in demo diff");
+        let all_name = all_el.accessible_name.as_deref().unwrap_or("");
+        assert!(
+            all_name.to_ascii_lowercase().starts_with("132 unchanged lines"),
+            "AY-07: `all` name {all_name:?} must start with \"132 unchanged lines\""
+        );
+
+        // Narrow width must still fit without horizontal overflow after 24pt targets.
+        rt.update(|s, _| {
+            s.inspector_pane.set_width(280.0);
+        });
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert_no_horizontal_overflow(&rt, "changes-file-strip", "AY-07 narrow 280pt file strip");
+    }
+
+    #[test]
+    fn a11y7_changes_names_start_with_visible_text() {
+        a11y7_check_visible_names_and_narrow_fit();
+        let got = crate::ui::a11y_budget_tests::measure_prefixes(
+            crate::ui::a11y_budget_tests::View::InspectorChanges,
+            (1280.0, 800.0),
+            A11Y7_PREFIXES,
+        );
+        assert_eq!(
+            got,
+            crate::ui::a11y_budget_tests::Counts::default(),
+            "AY-07: InspectorChanges A11Y-7 prefixes must have zero audit issues and zero raw hits"
+        );
     }
 }
