@@ -654,18 +654,27 @@ impl DesktopState {
     }
 
     /// The person closed the Connect dialog during a try that keeps the working connection
-    /// (SF-01): the try ends, in the worker too, and the working connection stays. Returns `true`
-    /// when a try ended.
+    /// (SF-01): the try ends, in the worker too, and the working connection stays. An access
+    /// switch that started in the dialog stops too (SL-01): the worker stops a switch that keeps
+    /// the working connection and says so (X-225); "Switching…" ends with that event. Returns
+    /// `true` when a try or a switch ended.
     pub(crate) fn end_connect_try_if_closed(&mut self) -> bool {
-        if !self.app.connect_keeps_current || self.app.active_modal == Some(ActiveModal::Connect) {
+        if self.app.active_modal == Some(ActiveModal::Connect) {
             return false;
         }
-        self.app.connect_keeps_current = false;
-        self.local_start_try = false;
-        self.app.connect_trial = None;
-        self.app.connect_error = None;
-        self.app.pending_connect_token = None;
-        self.app.pending_token_found = false;
+        let end_try = self.app.connect_keeps_current;
+        let end_switch = std::mem::take(&mut self.access_switch_from_connect);
+        if !end_try && !end_switch {
+            return false;
+        }
+        if end_try {
+            self.app.connect_keeps_current = false;
+            self.local_start_try = false;
+            self.app.connect_trial = None;
+            self.app.connect_error = None;
+            self.app.pending_connect_token = None;
+            self.app.pending_token_found = false;
+        }
         self.send_command(BackendCommand::CancelConnect);
         true
     }

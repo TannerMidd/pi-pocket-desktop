@@ -497,6 +497,24 @@ fn current_switch_outcome(
     None
 }
 
+/// What the worker does when `CancelConnect` comes while an access switch to `mode` runs
+/// (CONN-FIX-10 tests): the event that it sends, and whether a late outcome of that switch still
+/// acts. `keep`: the switch keeps the working connection (X-170).
+#[cfg(test)]
+pub(crate) fn cancel_connect_during_switch(mode: &str, keep: bool) -> (Option<BackendEvent>, bool) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    rt.block_on(async {
+        let mut access_run = AccessSwitchRun::new(ServerStops::default());
+        let run = access_run.next_run();
+        access_run.start(tokio::spawn(std::future::pending()), mode.to_string(), keep);
+        let answer = access_run.stop(SwitchStop::ConnectDialog);
+        (answer, access_run.take_outcome(run))
+    })
+}
+
 /// Spawns the background Tokio runtime thread that drives SSE streaming and HTTP actions.
 pub fn spawn_backend_worker(
     cfg: LaunchConfig,

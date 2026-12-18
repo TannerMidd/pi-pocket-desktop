@@ -128,8 +128,18 @@ impl DesktopState {
         }
         self.access_mode = mode.clone();
         self.access_switching = true;
+        self.access_switch_from_connect = false;
         self.access_switch_error = None;
         self.regenerate_invite_on_hello = regenerate_invite;
         self.send_command(BackendCommand::SwitchAccessMode { mode });
+    }
+
+    /// An access switch from the chips of the Connect dialog (SL-01). While a connection works,
+    /// a close of the dialog stops the switch ([`Self::end_connect_try_if_closed`]).
+    pub fn request_access_mode_switch_in_connect(&mut self, mode: impl Into<String>) {
+        self.request_access_mode_switch(mode, false);
+        self.access_switch_from_connect = self.access_switching
+            && self.app.connection.is_connected()
+            && self.app.connection_id.is_some();
     }
 }

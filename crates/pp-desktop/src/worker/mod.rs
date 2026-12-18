@@ -48,6 +48,8 @@ pub use commands::{BackendCommand, BackendEvent, HiddenToken};
 pub use spawn::{LaunchConfig, QUIT_SERVER_WAIT, QuitSignal, spawn_backend_worker};
 #[cfg(test)]
 pub(crate) use spawn::connfix6_probe;
+#[cfg(test)]
+pub(crate) use spawn::cancel_connect_during_switch;
 
 /// Normalized server origin for tagging server-scoped worker notices (X-162).
 pub(crate) fn server_origin_of(url: &str) -> Option<String> {
