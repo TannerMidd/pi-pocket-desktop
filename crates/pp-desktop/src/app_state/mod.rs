@@ -327,6 +327,7 @@ pub struct DesktopState {
     pub image_requests_inflight: HashSet<String>,
     pub browser_frame_meta: HashMap<ConversationId, (u64, u32, u32)>,
     pub browser_frame_rev: u64,
+    pub browser_fit: bool,
 
     // Workspace boards, team bar, and subagent/running board state
     pub workspace_board: Option<WorkspaceBoard>,
@@ -789,6 +790,7 @@ impl DesktopState {
             image_requests_inflight: HashSet::new(),
             browser_frame_meta: HashMap::new(),
             browser_frame_rev: 0,
+            browser_fit: true,
             workspace_board: None,
             team_bar_open: HashMap::new(),
             team_bar_show_finished: HashMap::new(),

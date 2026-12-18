@@ -4,8 +4,8 @@ use pp_protocol::types::{
 };
 use pp_state::{AppAction, RoomState};
 use rune::{
-    Color, Cursor, El, Icon, PointerEvent, ScrollSpec, SurfaceFit, SurfacePlace, TextEdit, Tx, col,
-    el, row, text,
+    Color, Cursor, Drag, El, Icon, Key, KeyEvent, Phase, PointerEvent, ScrollSpec, SurfaceFit,
+    SurfacePlace, TextEdit, Tx, col, el, row, text,
 };
 use rune_kit::{Kit, ScrollBar, TextInput};
 use serde_json::json;
@@ -14,6 +14,7 @@ use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
 use crate::worker::BackendCommand;
 
 use super::widgets::{badge_pill, primary_icon_button, secondary_button, secondary_icon_button};
@@ -153,7 +154,7 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
         .child(
             el().key("browser-url-slot")
                 .grow(1.0)
-                .min_w(0.0)
+                .fluid()
                 .child(url_input),
         )
         .child(go_btn);
@@ -195,10 +196,43 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
             }))
     };
 
+    let fit_on = s.browser_fit;
+    let fit_body = row()
+        .key("browser-fit-toggle")
+        .px(9.0)
+        .py(4.0)
+        .radius(t.r_control)
+        .fill(if fit_on { t.brand_soft } else { t.well })
+        .border(
+            1.0,
+            if fit_on {
+                t.brand.alpha(0.5)
+            } else {
+                t.hair
+            },
+        )
+        .hover_fill(if fit_on { t.brand_soft } else { k.c.hover })
+        .child(
+            text("Fit")
+                .font(k.ty.small_medium)
+                .color(if fit_on { t.brand } else { t.muted }),
+        );
+    let fit_toggle = sheet_toggle(
+        fit_body,
+        "Fit",
+        Some("Scale the page image to the panel width"),
+        fit_on,
+        k,
+        |st: &mut DesktopState| {
+            st.browser_fit = !st.browser_fit;
+        },
+    );
+
     let presets_row = row()
         .key("browser-presets-row")
         .w_full()
         .gap(8.0)
+        .flex_wrap()
         .items_center()
         .child(text("Viewport").font(k.ty.small).color(t.muted))
         .child(
@@ -212,7 +246,8 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
                 .child(preset_pill("desktop", "Desktop"))
                 .child(preset_pill("tablet", "Tablet"))
                 .child(preset_pill("mobile", "Mobile")),
-        );
+        )
+        .child(fit_toggle);
 
     let mut controls = col()
         .key("browser-controls")
@@ -348,8 +383,11 @@ pub fn render_browser_inspector(s: &DesktopState, room: &RoomState, k: &Kit) -> 
         .child(console_scroll)
 }
 
-fn map_browser_pointer_to_frame(
-    ev: PointerEvent,
+fn map_browser_local_to_frame(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
     frame_w: u32,
     frame_h: u32,
 ) -> Option<(i32, i32)> {
@@ -357,17 +395,141 @@ fn map_browser_pointer_to_frame(
     let fh = frame_h.max(1);
     if let Some([sx, sy]) = SurfaceFit::Fit.source_point(
         SurfacePlace::CENTRED,
-        [ev.w, ev.h],
+        [w, h],
         (fw, fh),
-        [ev.x, ev.y],
+        [x, y],
     ) {
-        Some((sx.round() as i32, sy.round() as i32))
-    } else if ev.w > 0.0 && ev.h > 0.0 {
-        let nx = (ev.x / ev.w).clamp(0.0, 1.0);
-        let ny = (ev.y / ev.h).clamp(0.0, 1.0);
-        Some(((nx * fw as f32).round() as i32, (ny * fh as f32).round() as i32))
+        Some((
+            (sx.round() as i32).clamp(0, fw as i32),
+            (sy.round() as i32).clamp(0, fh as i32),
+        ))
+    } else if w > 0.0 && h > 0.0 {
+        let nx = (x / w).clamp(0.0, 1.0);
+        let ny = (y / h).clamp(0.0, 1.0);
+        Some((
+            (nx * fw as f32).round() as i32,
+            (ny * fh as f32).round() as i32,
+        ))
     } else {
         None
+    }
+}
+
+fn map_browser_pointer_to_frame(
+    ev: PointerEvent,
+    frame_w: u32,
+    frame_h: u32,
+) -> Option<(i32, i32)> {
+    map_browser_local_to_frame(ev.x, ev.y, ev.w, ev.h, frame_w, frame_h)
+}
+
+fn is_cmd_shortcut_char(ev: &KeyEvent, ch: char) -> bool {
+    if ev.is_command(ch) {
+        return true;
+    }
+    let primary_or_ctrl = ev.mods.primary() || ev.mods.ctrl;
+    if !primary_or_ctrl || ev.mods.alt {
+        return false;
+    }
+    if let Key::Text(c) = &ev.key
+        && c.len() == 1
+    {
+        let lower = ch.to_ascii_lowercase();
+        let b = c.as_bytes()[0];
+        if (b as char).to_ascii_lowercase() == lower {
+            return true;
+        }
+        if lower.is_ascii_lowercase() && b == (lower as u8 - b'a' + 1) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Keys the app keeps even while the browser stage has keyboard focus: capture-phase shortcuts
+/// (`Cmd/Ctrl` + `K/B/F/M///R/N`) and `Alt` navigation/panel shortcuts (`keys.rs` & web `appKey`).
+fn is_browser_stage_app_shortcut(ev: &KeyEvent) -> bool {
+    if !ev.mods.alt
+        && ['k', 'b', 'f', 'm', '/', 'r', 'n']
+            .into_iter()
+            .any(|ch| is_cmd_shortcut_char(ev, ch))
+    {
+        return true;
+    }
+
+    let mod_key = ev.mods.primary() || ev.mods.ctrl || matches!(ev.key, Key::Command(_));
+    if ev.mods.alt && !mod_key {
+        match &ev.key {
+            Key::Text(c) if c.len() == 1 => {
+                let b = c.as_bytes()[0];
+                if (b'1'..=b'9').contains(&b) {
+                    return true;
+                }
+                if matches!(
+                    (b as char).to_ascii_lowercase(),
+                    'n' | 'e' | 'p' | 'b' | 'a' | 't' | 'v'
+                ) {
+                    return true;
+                }
+            }
+            Key::Up | Key::Down => return true,
+            _ => {}
+        }
+    }
+
+    false
+}
+
+/// Maps a Rune `KeyEvent` on the focused browser stage into a `/browser/input` payload, or `None`
+/// when the key must stay with the app (Tab navigation, app shortcuts, paste chord, or unmapped).
+fn browser_stage_key_event(ev: &KeyEvent, alt_graph: bool) -> Option<serde_json::Value> {
+    if matches!(ev.key, Key::Tab) || is_browser_stage_app_shortcut(ev) {
+        return None;
+    }
+
+    let ctrl = ev.mods.ctrl || (!cfg!(target_os = "macos") && ev.mods.cmd);
+    let meta = ev.mods.logo || (cfg!(target_os = "macos") && ev.mods.cmd);
+    let modifiers = if ev.mods.alt { 1 } else { 0 }
+        | if ctrl { 2 } else { 0 }
+        | if meta { 4 } else { 0 }
+        | if ev.mods.shift { 8 } else { 0 };
+
+    match &ev.key {
+        Key::Text(s) => {
+            if s.is_empty() {
+                return None;
+            }
+            // Web `browser-panel.js:440-450`: AltGr (Ctrl+Alt), Option on macOS, or multi-unit
+            // composed text inserts text directly rather than sending a key chord.
+            let option_mac = cfg!(target_os = "macos") && ev.mods.alt && !ev.mods.ctrl && !meta;
+            let is_altgr = alt_graph || (ctrl && ev.mods.alt);
+            if s.encode_utf16().count() > 1 || option_mac || is_altgr {
+                return Some(json!({ "type": "text", "text": s }));
+            }
+            Some(json!({ "type": "key", "key": s, "modifiers": modifiers }))
+        }
+        Key::Command(ch) => Some(json!({
+            "type": "key",
+            "key": ch.to_string(),
+            "modifiers": modifiers
+        })),
+        Key::Enter => Some(json!({ "type": "key", "key": "Enter", "modifiers": modifiers })),
+        Key::Backspace => Some(json!({ "type": "key", "key": "Backspace", "modifiers": modifiers })),
+        Key::Delete => Some(json!({ "type": "key", "key": "Delete", "modifiers": modifiers })),
+        Key::Escape => Some(json!({ "type": "key", "key": "Escape", "modifiers": modifiers })),
+        Key::Left => Some(json!({ "type": "key", "key": "ArrowLeft", "modifiers": modifiers })),
+        Key::Right => Some(json!({ "type": "key", "key": "ArrowRight", "modifiers": modifiers })),
+        Key::Up => Some(json!({ "type": "key", "key": "ArrowUp", "modifiers": modifiers })),
+        Key::Down => Some(json!({ "type": "key", "key": "ArrowDown", "modifiers": modifiers })),
+        Key::Home => Some(json!({ "type": "key", "key": "Home", "modifiers": modifiers })),
+        Key::End => Some(json!({ "type": "key", "key": "End", "modifiers": modifiers })),
+        Key::PageUp => Some(json!({ "type": "key", "key": "PageUp", "modifiers": modifiers })),
+        Key::PageDown => Some(json!({ "type": "key", "key": "PageDown", "modifiers": modifiers })),
+        Key::Insert => Some(json!({ "type": "key", "key": "Insert", "modifiers": modifiers })),
+        Key::Function(n) if (1..=12).contains(n) => {
+            Some(json!({ "type": "key", "key": format!("F{n}"), "modifiers": modifiers }))
+        }
+        _ => None,
     }
 }
 
@@ -381,7 +543,14 @@ fn render_browser_live_stage(
 ) -> El {
     let frame_key = format!("browser:{cid}");
     let frame_meta = s.browser_frame_meta.get(&cid).copied();
-    let (frame_seq, frame_w, frame_h) = frame_meta.unwrap_or((0, 1280, 800));
+    let (frame_seq, frame_w, frame_h) = frame_meta
+        .or_else(|| {
+            s.decoded_images
+                .get(&frame_key)
+                .and_then(|img| img.size())
+                .map(|[w, h]| (0, w.max(1), h.max(1)))
+        })
+        .unwrap_or((0, 1280, 800));
     let is_open = bstate.is_some_and(|b| b.open);
 
     let meta_badge = if let Some((_seq, w, h)) = frame_meta {
@@ -473,50 +642,139 @@ fn render_browser_live_stage(
 
     let viewport_box = if let Some(img) = s.decoded_images.get(&frame_key) {
         let _ = frame_seq;
-        el().key("browser-live-frame")
-            .w_full()
-            .h(300.0)
-            .radius(10.0)
-            .fill(t.desk)
-            .border(1.0, t.hair_strong)
-            .clip_rounded(10.0)
-            .pixels_fit(img.pixels(), SurfaceFit::Fit)
-            .cursor(Cursor::Pointer)
-            .hit()
-            .help("Click to interact with live browser page (right-click for context click)")
-            .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
-                if let Some(ev) = tx.press_point() {
-                    let (_, fw, fh) = st
-                        .browser_frame_meta
-                        .get(&cid)
-                        .copied()
-                        .unwrap_or((0, 1280, 800));
-                    if let Some((x, y)) = map_browser_pointer_to_frame(ev, fw, fh) {
-                        st.send_command(BackendCommand::SendBrowserInput {
-                            conv_id: cid,
-                            events: vec![json!({ "type": "click", "x": x, "y": y })],
-                        });
-                    }
-                }
-            })
-            .on_secondary_press_local(move |st: &mut DesktopState, ev: PointerEvent, _tx: &mut Tx| {
-                let (_, fw, fh) = st
-                    .browser_frame_meta
-                    .get(&cid)
-                    .copied()
-                    .unwrap_or((0, 1280, 800));
-                if let Some((x, y)) = map_browser_pointer_to_frame(ev, fw, fh) {
+        let base = if s.browser_fit {
+            let aspect = frame_w.max(1) as f32 / frame_h.max(1) as f32;
+            el().key("browser-live-frame")
+                .w_full()
+                .aspect_ratio(aspect)
+        } else {
+            el().key("browser-live-frame")
+                .w(frame_w.max(1) as f32)
+                .h(frame_h.max(1) as f32)
+        };
+        let interactive_stage = kit_focus_ring(
+            base.role("region")
+                .label("Live browser page")
+                .fill(t.desk)
+                .pixels_fit(img.pixels(), SurfaceFit::Fit)
+                .cursor(Cursor::Pointer)
+                .focusable(true)
+                .focus_on_press()
+                .hit()
+                .help("Click or drag on the page; once focused, keys go to the page (Tab leaves)"),
+            k,
+        )
+        .on_drag(move |st: &mut DesktopState, d: &mut Drag, tx: &mut Tx| {
+            let (_, fw, fh) = st
+                .browser_frame_meta
+                .get(&cid)
+                .copied()
+                .unwrap_or((0, 1280, 800));
+            let Some((x, y)) = map_browser_local_to_frame(d.x, d.y, d.w, d.h, fw, fh) else {
+                return;
+            };
+            let count = d.clicks.clamp(1, 3);
+            let frame_tag = (d.frame_id() & 0x00ff_ffff) as f32;
+            match d.phase {
+                Phase::Down => {
+                    tx.focus("browser-live-frame", false);
+                    d.set_data_rect([0.0, 0.0, x as f32, y as f32]);
                     st.send_command(BackendCommand::SendBrowserInput {
                         conv_id: cid,
                         events: vec![json!({
-                            "type": "click",
+                            "type": "mouse",
+                            "action": "down",
                             "x": x,
                             "y": y,
-                            "button": "right"
+                            "count": count
                         })],
                     });
                 }
-            })
+                Phase::Move => {
+                    let [has_moved, last_frame, last_x, last_y] = d.data_rect();
+                    if has_moved > 0.5 && last_frame == frame_tag {
+                        return;
+                    }
+                    if last_x as i32 == x && last_y as i32 == y {
+                        return;
+                    }
+                    d.set_data_rect([1.0, frame_tag, x as f32, y as f32]);
+                    st.send_command(BackendCommand::SendBrowserInput {
+                        conv_id: cid,
+                        events: vec![json!({
+                            "type": "mouse",
+                            "action": "move",
+                            "x": x,
+                            "y": y,
+                            "pressed": true
+                        })],
+                    });
+                }
+                Phase::Up => {
+                    st.send_command(BackendCommand::SendBrowserInput {
+                        conv_id: cid,
+                        events: vec![json!({
+                            "type": "mouse",
+                            "action": "up",
+                            "x": x,
+                            "y": y,
+                            "count": count
+                        })],
+                    });
+                }
+            }
+        })
+        .on_secondary_press_local(move |st: &mut DesktopState, ev: PointerEvent, tx: &mut Tx| {
+            tx.focus("browser-live-frame", false);
+            let (_, fw, fh) = st
+                .browser_frame_meta
+                .get(&cid)
+                .copied()
+                .unwrap_or((0, 1280, 800));
+            if let Some((x, y)) = map_browser_pointer_to_frame(ev, fw, fh) {
+                st.send_command(BackendCommand::SendBrowserInput {
+                    conv_id: cid,
+                    events: vec![json!({
+                        "type": "click",
+                        "x": x,
+                        "y": y,
+                        "button": "right"
+                    })],
+                });
+            }
+        })
+        .on_key(move |st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| -> bool {
+            let Some(payload) =
+                browser_stage_key_event(ev, tx.key_modifier_state().alt_graph())
+            else {
+                return false;
+            };
+            st.send_command(BackendCommand::SendBrowserInput {
+                conv_id: cid,
+                events: vec![payload],
+            });
+            true
+        });
+
+        let container = col()
+            .key("browser-stage-scroll")
+            .w_full()
+            .min_h(0.0)
+            .radius(10.0)
+            .fill(t.desk)
+            .border(1.0, t.hair_strong)
+            .clip_rounded(10.0);
+        if s.browser_fit {
+            container
+                .max_h(440.0)
+                .scroll(ScrollSpec::default())
+                .child(interactive_stage)
+        } else {
+            container
+                .h(300.0)
+                .scroll_xy()
+                .child(interactive_stage)
+        }
     } else {
         col()
             .key("browser-live-placeholder")
@@ -583,7 +841,7 @@ fn render_browser_live_stage(
     let tk_send = type_key;
 
     let type_input = TextInput::new(edit_ref)
-        .placeholder("Type text into focused page element…")
+        .placeholder("Type into the page…")
         .width(None)
         .on_edit(move |st: &mut DesktopState| {
             st.surface_text_edits.entry(tk_edit.clone()).or_default()
@@ -612,7 +870,7 @@ fn render_browser_live_stage(
         .child(
             el().key("browser-type-slot")
                 .grow(1.0)
-                .min_w(0.0)
+                .fluid()
                 .child(type_input),
         )
         .child(primary_icon_button(
@@ -882,4 +1140,515 @@ fn render_console_entry(idx: usize, entry: &BrowserConsoleEntry, k: &Kit, t: &Po
 
     box_el
 }
+
+#[cfg(test)]
+mod b213c_tests {
+    use std::sync::Arc;
+
+    use pp_protocol::types::BrowserState;
+    use pp_state::InspectorTab;
+    use rune::{Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+    use serde_json::Value;
+    use tokio::sync::mpsc;
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+    use crate::worker::{BackendCommand, BackendEvent};
+
+    const VIEW: (f32, f32) = (1280.0, 800.0);
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc: u32 = 0xffff_ffff;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn adler32(data: &[u8]) -> u32 {
+        let mut s1: u32 = 1;
+        let mut s2: u32 = 0;
+        for &b in data {
+            s1 = (s1 + u32::from(b)) % 65_521;
+            s2 = (s2 + s1) % 65_521;
+        }
+        (s2 << 16) | s1
+    }
+
+    fn png_chunk(tag: &[u8; 4], payload: &[u8], out: &mut Vec<u8>) {
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        out.extend_from_slice(tag);
+        out.extend_from_slice(payload);
+        let mut crc_buf = Vec::with_capacity(4 + payload.len());
+        crc_buf.extend_from_slice(tag);
+        crc_buf.extend_from_slice(payload);
+        out.extend_from_slice(&crc32(&crc_buf).to_be_bytes());
+    }
+
+    /// Minimal valid RGB PNG with the given dimensions (small enough to decode in <1 ms).
+    fn make_solid_png(width: u32, height: u32) -> Vec<u8> {
+        let mut row_bytes = Vec::with_capacity(width as usize * 3 + 1);
+        row_bytes.push(0); // filter: None
+        for _ in 0..width {
+            row_bytes.extend_from_slice(&[0x33, 0x66, 0x99]);
+        }
+        let mut raw = Vec::with_capacity(row_bytes.len() * height as usize);
+        for _ in 0..height {
+            raw.extend_from_slice(&row_bytes);
+        }
+        let mut zlib = Vec::with_capacity(raw.len() + 16);
+        zlib.push(0x78);
+        zlib.push(0x01);
+        for (idx, chunk) in raw.chunks(65_535).enumerate() {
+            let is_last = (idx + 1) * 65_535 >= raw.len();
+            zlib.push(if is_last { 0x01 } else { 0x00 });
+            let len = chunk.len() as u16;
+            zlib.extend_from_slice(&len.to_le_bytes());
+            zlib.extend_from_slice(&(!len).to_le_bytes());
+            zlib.extend_from_slice(chunk);
+        }
+        zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB
+
+        let mut out = Vec::with_capacity(zlib.len() + 64);
+        out.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+        png_chunk(b"IHDR", &ihdr, &mut out);
+        png_chunk(b"IDAT", &zlib, &mut out);
+        png_chunk(b"IEND", &[], &mut out);
+        out
+    }
+
+    #[inline(never)]
+    fn build_browser_runtime(
+        inspector_width: f32,
+        frame_dims: Option<(u32, u32)>,
+        png_dims: Option<(u32, u32)>,
+    ) -> (Runtime<DesktopState>, mpsc::UnboundedReceiver<BackendCommand>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.init_image_cache(Arc::new(|| {}));
+        st.inspector_pane.set_width(inspector_width);
+        st.open_inspector(InspectorTab::Browser);
+
+        if let Some(room) = st.app.rooms.get_mut(&101) {
+            room.browser = Some(BrowserState {
+                available: true,
+                open: true,
+                url: "http://localhost:5173".into(),
+                title: "Demo Page".into(),
+                preset: Some("desktop".into()),
+                ..BrowserState::default()
+            });
+        }
+
+        if let Some((fw, fh)) = frame_dims {
+            let (pw, ph) = png_dims.unwrap_or((16, 10));
+            let bytes = make_solid_png(pw, ph);
+            st.apply_backend_event(BackendEvent::BrowserFrame {
+                conv_id: 101,
+                seq: 1,
+                width: fw,
+                height: fh,
+                jpeg: bytes,
+            });
+            if let Some(img) = st.decoded_images.get("browser:101") {
+                let _ = img.wait();
+            }
+        }
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, VIEW, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.25);
+        }
+        (rt, rx)
+    }
+
+    fn drain_browser_inputs(rx: &mut mpsc::UnboundedReceiver<BackendCommand>) -> Vec<Value> {
+        let mut out = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            if let BackendCommand::SendBrowserInput { conv_id: 101, events } = cmd {
+                out.extend(events);
+            }
+        }
+        out
+    }
+
+    fn is_descendant(elements: &[rune::ElementInfo], mut idx: usize, ancestor: usize) -> bool {
+        loop {
+            if idx == ancestor {
+                return true;
+            }
+            match elements[idx].parent {
+                Some(p) => idx = p,
+                None => return false,
+            }
+        }
+    }
+
+    fn find_el(rt: &Runtime<DesktopState>, key: &str) -> Option<rune::ElementInfo> {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    #[test]
+    fn b213c_l031_placeholder_fits_at_1280() {
+        let (mut rt, _rx) = build_browser_runtime(460.0, Some((1280, 800)), Some((16, 10)));
+        assert_no_horizontal_overflow(&rt, "browser-inspector", "L-031 browser inspector at 1280x800");
+
+        let elements = rt.elements();
+        let slot_idx = elements
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("browser-type-slot"))
+            .expect("browser-type-slot must exist");
+        let slot_rect = elements[slot_idx].rect;
+
+        // Find the clipped `value` row inside the TextInput under `browser-type-slot`.
+        let value_rect = elements
+            .iter()
+            .enumerate()
+            .find(|(idx, e)| {
+                !e.exiting
+                    && e.key.as_deref() == Some("value")
+                    && is_descendant(&elements, *idx, slot_idx)
+            })
+            .map(|(_, e)| e.rect)
+            .unwrap_or(slot_rect);
+
+        let snap = rt.frame_snapshot(1.5);
+        let placeholder_run = snap
+            .snapshot
+            .commands
+            .iter()
+            .find_map(|cmd| match cmd {
+                PaintCommand::Text(run)
+                    if run.placeholder
+                        && run
+                            .element_index
+                            .is_some_and(|i| i < elements.len() && is_descendant(&elements, i, slot_idx)) =>
+                {
+                    Some(run)
+                }
+                _ => None,
+            })
+            .expect("browser page-text input must paint a placeholder run");
+
+        let last = placeholder_run
+            .clusters
+            .last()
+            .expect("placeholder run must have shaped clusters");
+        let text_right = placeholder_run.baseline_origin[0] + last.x + last.advance;
+        let box_right = value_rect[0] + value_rect[2];
+
+        assert!(
+            text_right <= box_right + 0.5,
+            "L-031: browser page-text placeholder {:?} clips at 1280x800 \
+             (text_right={text_right:.1} > value_box_right={box_right:.1}, value_rect={value_rect:?})",
+            placeholder_run.display
+        );
+    }
+
+    #[test]
+    fn b213c_p199_drag_sends_down_move_up() {
+        let (mut rt, mut rx) = build_browser_runtime(460.0, Some((1280, 800)), Some((16, 10)));
+        let _ = drain_browser_inputs(&mut rx);
+
+        let frame = rect_of(&rt, "browser-live-frame");
+        let x0 = frame[0] + frame[2] * 0.2;
+        let y0 = frame[1] + frame[3] * 0.3;
+        let x1 = frame[0] + frame[2] * 0.4;
+        let y1 = frame[1] + frame[3] * 0.4;
+        let x2 = frame[0] + frame[2] * 0.55;
+        let y2 = frame[1] + frame[3] * 0.5;
+        let x3 = frame[0] + frame[2] * 0.7;
+        let y3 = frame[1] + frame[3] * 0.6;
+        let x4 = frame[0] + frame[2] * 0.85;
+        let y4 = frame[1] + frame[3] * 0.75;
+
+        // Frame 1: pointer down
+        rt.pointer_down(x0, y0);
+        rt.frame(2.0);
+        // Frame 2: three rapid moves inside a single frame (must throttle to 1 move for this frame)
+        rt.pointer_move(x1, y1);
+        rt.pointer_move(x2, y2);
+        rt.pointer_move(x3, y3);
+        rt.frame(2.016);
+        // Frame 3: another move on the next frame
+        rt.pointer_move(x4, y4);
+        rt.frame(2.032);
+        // Frame 4: pointer up
+        rt.pointer_up(x4, y4);
+        rt.frame(2.048);
+
+        let events = drain_browser_inputs(&mut rx);
+        assert!(
+            events.len() >= 3,
+            "P-199: drag must send mouse down, throttled moves, and up; got {events:?}"
+        );
+        assert_eq!(events[0]["type"], "mouse", "first event must be mouse down: {events:?}");
+        assert_eq!(events[0]["action"], "down", "first event action must be down: {events:?}");
+
+        let last = events.last().expect("at least 3 events");
+        assert_eq!(last["type"], "mouse", "last event must be mouse up: {events:?}");
+        assert_eq!(last["action"], "up", "last event action must be up: {events:?}");
+
+        let moves: Vec<&Value> = events
+            .iter()
+            .filter(|ev| ev["type"] == "mouse" && ev["action"] == "move")
+            .collect();
+        assert_eq!(
+            moves.len(),
+            2,
+            "P-199: 3 moves in frame 2 + 1 move in frame 3 must throttle to 2 move events; got {events:?}"
+        );
+        for mv in &moves {
+            assert_eq!(
+                mv["pressed"],
+                Value::Bool(true),
+                "drag move must carry pressed=true: {mv:?}"
+            );
+        }
+        let down_x = events[0]["x"].as_i64().unwrap_or(-1);
+        let up_x = last["x"].as_i64().unwrap_or(-1);
+        assert!(
+            up_x > down_x,
+            "drag coordinates must advance across the frame (down_x={down_x}, up_x={up_x})"
+        );
+    }
+
+    #[test]
+    fn b213c_p199_stage_keys_forward_and_respect_tab_and_shortcuts() {
+        let (mut rt, mut rx) = build_browser_runtime(460.0, Some((1280, 800)), Some((16, 10)));
+        let _ = drain_browser_inputs(&mut rx);
+
+        let frame = rect_of(&rt, "browser-live-frame");
+        let cx = frame[0] + frame[2] * 0.5;
+        let cy = frame[1] + frame[3] * 0.5;
+
+        // Click the stage so it takes keyboard focus.
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(2.0);
+        let _ = drain_browser_inputs(&mut rx);
+
+        let stage = find_el(&rt, "browser-live-frame").expect("stage must exist");
+        assert!(stage.focusable, "P-199: browser-live-frame must be focusable");
+        assert!(stage.focused, "P-199: clicking browser-live-frame must focus it");
+
+        // Regular key, named key with modifier, and AltGr/Ctrl+Alt typing rule (:444).
+        rt.key(KeyEvent {
+            key: Key::Text("a".into()),
+            mods: Mods::NONE,
+        });
+        rt.frame(2.1);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::NONE,
+        });
+        rt.frame(2.2);
+        rt.key(KeyEvent {
+            key: Key::Down,
+            mods: Mods::SHIFT,
+        });
+        rt.frame(2.3);
+        rt.key(KeyEvent {
+            key: Key::Text("@".into()),
+            mods: Mods::CTRL | Mods::ALT,
+        });
+        rt.frame(2.4);
+
+        let sent = drain_browser_inputs(&mut rx);
+        assert_eq!(sent.len(), 4, "expected 4 forwarded key/text events; got {sent:?}");
+        assert_eq!(sent[0]["type"], "key");
+        assert_eq!(sent[0]["key"], "a");
+        assert_eq!(sent[0]["modifiers"], 0);
+        assert_eq!(sent[1]["type"], "key");
+        assert_eq!(sent[1]["key"], "Enter");
+        assert_eq!(sent[2]["type"], "key");
+        assert_eq!(sent[2]["key"], "ArrowDown");
+        assert_eq!(sent[2]["modifiers"], 8);
+        assert_eq!(
+            sent[3]["type"], "text",
+            "web :444 typing rule: Ctrl+Alt+char must send type=text; got {:?}",
+            sent[3]
+        );
+        assert_eq!(sent[3]["text"], "@");
+
+        // App shortcuts must NOT be sent to the page.
+        for ev in [
+            KeyEvent {
+                key: Key::Command('k'),
+                mods: Mods::CMD,
+            },
+            KeyEvent {
+                key: Key::Command('b'),
+                mods: Mods::CMD,
+            },
+            KeyEvent {
+                key: Key::Text("b".into()),
+                mods: Mods::ALT,
+            },
+            KeyEvent {
+                key: Key::Text("1".into()),
+                mods: Mods::ALT,
+            },
+        ] {
+            rt.key(ev);
+            rt.frame(2.5);
+        }
+        let shortcut_events = drain_browser_inputs(&mut rx);
+        assert!(
+            shortcut_events.is_empty(),
+            "P-199: app shortcuts must not be forwarded to the page; got {shortcut_events:?}"
+        );
+
+        // Non-app Command chords (e.g. Ctrl/Cmd+A select all) and Escape go to the page.
+        rt.key(KeyEvent {
+            key: Key::Command('a'),
+            mods: Mods::CMD,
+        });
+        rt.frame(2.55);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::NONE,
+        });
+        rt.frame(2.58);
+        let page_chord_events = drain_browser_inputs(&mut rx);
+        assert_eq!(
+            page_chord_events.len(),
+            2,
+            "Cmd/Ctrl+A and Escape must forward to the page: {page_chord_events:?}"
+        );
+        assert_eq!(page_chord_events[0]["type"], "key");
+        assert_eq!(page_chord_events[0]["key"], "a");
+        assert!(
+            page_chord_events[0]["modifiers"].as_i64().unwrap_or(0) != 0,
+            "Cmd/Ctrl+A must carry modifier bits: {:?}",
+            page_chord_events[0]
+        );
+        assert_eq!(page_chord_events[1]["type"], "key");
+        assert_eq!(page_chord_events[1]["key"], "Escape");
+
+        // Tab must NOT be forwarded to the page and must move focus away from the stage.
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods::NONE,
+        });
+        rt.frame(2.6);
+        let tab_events = drain_browser_inputs(&mut rx);
+        assert!(
+            tab_events.is_empty(),
+            "P-199: Tab must not be forwarded to the page; got {tab_events:?}"
+        );
+        let stage_after_tab = find_el(&rt, "browser-live-frame").expect("stage must exist");
+        assert!(
+            !stage_after_tab.focused,
+            "P-199: Tab must leave browser-live-frame focus"
+        );
+    }
+
+    #[inline(never)]
+    fn assert_fit_case(inspector_w: f32, frame_dims: (u32, u32), png_dims: (u32, u32)) {
+        let (mut rt, _rx) = build_browser_runtime(inspector_w, Some(frame_dims), Some(png_dims));
+        assert_no_horizontal_overflow(&rt, "browser-inspector", "X-13 browser fit layout");
+
+        let toggle = find_el(&rt, "browser-fit-toggle")
+            .expect("X-13: Fit switch (`browser-fit-toggle`) must exist");
+        assert_eq!(toggle.role, "button", "Fit switch must have role button");
+        assert!(toggle.focusable, "Fit switch must be Tab-focusable");
+        assert_eq!(
+            toggle.accessible_name.as_deref(),
+            Some("Fit"),
+            "Fit switch must have accessible name Fit"
+        );
+
+        let stage_rect = rect_of(&rt, "browser-live-stage");
+        let expected_w = stage_rect[2] - 20.0; // px(10.0) on the stage wrapper
+        let snap = rt.frame_snapshot(1.5);
+        let elements = rt.elements();
+        let frame_idx = elements
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("browser-live-frame"))
+            .expect("browser-live-frame must exist");
+
+        let img_rect = snap
+            .snapshot
+            .commands
+            .iter()
+            .find_map(|cmd| match cmd {
+                PaintCommand::Image {
+                    element_index: Some(i),
+                    rect,
+                    ..
+                } if *i == frame_idx => Some(*rect),
+                _ => None,
+            })
+            .expect("browser-live-frame must paint an Image command");
+
+        assert!(
+            (img_rect[2] - expected_w).abs() <= 4.0,
+            "X-13: with Fit on, image width ({:.1}) must scale to panel stage width ({:.1}) for {:?}",
+            img_rect[2],
+            expected_w,
+            frame_dims
+        );
+
+        let expected_ratio = frame_dims.0 as f32 / frame_dims.1 as f32;
+        let actual_ratio = img_rect[2] / img_rect[3].max(1.0);
+        assert!(
+            (actual_ratio - expected_ratio).abs() <= 0.08,
+            "X-13: fitted image aspect ratio ({actual_ratio:.3}) must match frame ratio ({expected_ratio:.3})"
+        );
+
+        // Toggle Fit OFF and verify the image switches out of fit-to-panel scaling.
+        let tx = toggle.rect[0] + toggle.rect[2] * 0.5;
+        let ty = toggle.rect[1] + toggle.rect[3] * 0.5;
+        rt.pointer_down(tx, ty);
+        rt.pointer_up(tx, ty);
+        rt.frame(2.0);
+        let unscaled_rect = rect_of(&rt, "browser-live-frame");
+        assert!(
+            (unscaled_rect[2] - frame_dims.0 as f32).abs() <= 4.0,
+            "X-13: toggling Fit off must render 1:1 natural frame width ({}) instead of {:.1}",
+            frame_dims.0,
+            unscaled_rect[2]
+        );
+
+        // Toggle Fit back ON and verify it scales back to panel width.
+        let toggle2 = find_el(&rt, "browser-fit-toggle").expect("Fit switch must stay present");
+        rt.pointer_down(
+            toggle2.rect[0] + toggle2.rect[2] * 0.5,
+            toggle2.rect[1] + toggle2.rect[3] * 0.5,
+        );
+        rt.pointer_up(
+            toggle2.rect[0] + toggle2.rect[2] * 0.5,
+            toggle2.rect[1] + toggle2.rect[3] * 0.5,
+        );
+        rt.frame(2.5);
+        let refit_rect = rect_of(&rt, "browser-live-frame");
+        assert!(
+            (refit_rect[2] - expected_w).abs() <= 4.0,
+            "X-13: toggling Fit back on must scale frame width ({:.1}) back to panel width ({:.1})",
+            refit_rect[2],
+            expected_w
+        );
+    }
+
+    #[test]
+    fn b213c_x13_fit_scales_to_panel() {
+        assert_fit_case(640.0, (1280, 800), (16, 10));
+        assert_fit_case(460.0, (390, 844), (13, 28));
+    }
+}
+
 
