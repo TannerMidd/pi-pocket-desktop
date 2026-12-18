@@ -3,7 +3,10 @@ use std::collections::{HashMap, HashSet};
 
 use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::family::{FamilyIndex, relative_age};
-use pp_state::{AppAction, Need, Priority, SessionMark, folder_color_hex};
+use pp_state::{
+    AppAction, Need, Priority, RowStatus, SessionMark, Slot, failing_count, folder_color_hex,
+    live_subagents,
+};
 use rune::{
     Color, Cursor, Drag, El, ElementInfo, Key, KeyEvent, Mods, Phase, TextStyle, Tx, col, el, row,
     text,
@@ -462,7 +465,39 @@ fn draft_label(s: &DesktopState, sess: &SessionListItem, released: bool) -> Opti
     None
 }
 
-fn render_status_mark(mark: SessionMark, folder_color: Color, t: &PocketTokens) -> El {
+/// The Priority group a row is drawn in, from its section tag (`None` outside Priority).
+fn slot_of_tag(section_tag: &str) -> Option<Slot> {
+    let head = section_tag.split('-').next().unwrap_or("");
+    match head {
+        "needs" => Some(Slot::Needs),
+        "ready" => Some(Slot::Ready),
+        "working" => Some(Slot::Working),
+        "quiet" => Some(Slot::Quiet),
+        _ => None,
+    }
+}
+
+/// What a row's subagent chip says on hover (web `subagentsTip`, `web/sessions.js:898-904`).
+fn subagents_tip(sess: &SessionListItem) -> String {
+    let counts = sess.subagents.as_ref();
+    let get = |kind: &str| counts.and_then(|c| c.get(kind)).copied().unwrap_or(0);
+    let kinds = [
+        ("working", get("working")),
+        ("waiting", get("waiting")),
+        ("failed", failing_count(sess)),
+    ];
+    let shown: Vec<String> = kinds
+        .iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(kind, n)| format!("{n} {kind}"))
+        .collect();
+    let total: u32 = kinds.iter().map(|(_, n)| n).sum();
+    format!("{} subagent{}", shown.join(" · "), if total == 1 { "" } else { "s" })
+}
+
+/// The state mark at the start of a row (web `state-mark`): the one place a row draws it, so a
+/// shared animated mark can take its place.
+fn row_state_mark(mark: SessionMark, folder_color: Color, t: &PocketTokens) -> El {
     match mark {
         SessionMark::Waiting => el()
             .size(16.0, 16.0)
@@ -695,7 +730,7 @@ pub(super) fn render_lead_row(
         .items_center()
         .radius(6.0)
         .child(
-            render_status_mark(priority.session_mark(lead), folder_color, t)
+            row_state_mark(priority.session_mark(lead), folder_color, t)
                 .opacity(0.45)
                 .a11y_hidden(),
         )
@@ -948,6 +983,24 @@ pub(super) fn render_session_row(
     let released = is_released(s, sess);
 
     let mark = priority.session_mark(sess);
+    // OWN-1b (web `sessionStatus`, `rowStatus`, `web/sessions.js:1346-1390`): the state in words,
+    // and what it says to assistive technology.
+    let slot = slot_of_tag(section_tag);
+    let unseen = priority.finished_unseen(sess);
+    let marked = priority.marked(sess);
+    let limit = slot == Some(Slot::Working) && sess.limited.is_some();
+    let status: Option<RowStatus> = if limit {
+        None
+    } else {
+        priority.row_status(sess, slot, released)
+    };
+    let state_label = status.map_or_else(|| priority.mark_label(sess), |st| st.label());
+    let live = live_subagents(sess);
+    let failed_agents = failing_count(sess);
+    let agents_said = failed_agents > 0
+        && !(sess.is_failed() && (unseen || marked))
+        && !(slot == Some(Slot::Working) && sess.limited.is_some());
+    let fork = !sess.waiting && (live > 0 || (failed_agents > 0 && !agents_said));
     // OWN-1a: the count is the family's sessions that are not archived (web `descendantCount`,
     // `web/session-tree.js:79`), as the topbar's "N linked"; archived links alone show 0.
     let active_kids = family.active_kids(sess_id);
@@ -995,7 +1048,13 @@ pub(super) fn render_session_row(
         );
     }
 
-    if is_unread && !is_active {
+    // Web `unread-dot` (`web/sessions.js:1484-1494`): a new chat or Mark unread, where the state
+    // word does not say it already; a run that ended unseen says "Run ended" instead.
+    if (has_new_chat || marked)
+        && !is_active
+        && slot != Some(Slot::Needs)
+        && !status.is_some_and(|st| st.shows_unread)
+    {
         title_row = title_row.child(
             el().key(format!("sess-unread-dot-{section_tag}-{sess_id}"))
                 .size(6.0, 6.0)
@@ -1173,6 +1232,81 @@ pub(super) fn render_session_row(
         Some(chip_row)
     };
 
+    if fork {
+        let shown = if live > 0 { live } else { failed_agents };
+        let (fill, fg) = if live > 0 {
+            (t.brand_soft, t.brand)
+        } else {
+            (t.err_soft, t.err)
+        };
+        title_row = title_row.child(
+            row()
+                .key(format!("sess-fork-{section_tag}-{sess_id}"))
+                .h(18.0)
+                .px(6.0)
+                .gap(3.0)
+                .items_center()
+                .radius(t.r_pill)
+                .fill(fill)
+                .help(subagents_tip(sess))
+                .child(icons::svg(&icons::FORK, 10.0, fg).a11y_hidden())
+                .child(
+                    text(shown.to_string())
+                        .key(format!("sess-fork-count-{section_tag}-{sess_id}"))
+                        .font(TextStyle::new(10.5, 600.0).lh(13.0))
+                        .color(fg),
+                ),
+        );
+    }
+
+    let background = sess.background.unwrap_or(0);
+    if background > 0 {
+        let help = if background == 1 {
+            "1 command runs in the background".to_string()
+        } else {
+            format!("{background} commands run in the background")
+        };
+        title_row = title_row.child(
+            row()
+                .key(format!("sess-bg-{section_tag}-{sess_id}"))
+                .h(18.0)
+                .px(6.0)
+                .gap(3.0)
+                .items_center()
+                .radius(t.r_pill)
+                .fill(t.well)
+                .help(help)
+                .child(icons::svg(&icons::TERMINAL, 10.0, t.muted).a11y_hidden())
+                .child(
+                    text(background.to_string())
+                        .key(format!("sess-bg-count-{section_tag}-{sess_id}"))
+                        .font(TextStyle::new(10.5, 600.0).lh(13.0))
+                        .color(t.muted),
+                ),
+        );
+    }
+
+    // OWN-1b (web `session-side`): subagents, background commands, and the state word end the
+    // title line, so the folder line under it keeps its width.
+    // "Released" and "New chat" have their own badges under the title.
+    if let Some(st) = status.filter(|st| !matches!(st.text, "Released" | "New chat")) {
+        let color = if st.alert {
+            t.err
+        } else if mark == SessionMark::Waiting {
+            t.warn
+        } else if st.shows_unread || mark == SessionMark::Fresh {
+            t.text
+        } else {
+            t.muted
+        };
+        title_row = title_row.child(
+            text(st.text)
+                .key(format!("sess-status-{section_tag}-{sess_id}"))
+                .font(TextStyle::new(11.5, 500.0).lh(14.0))
+                .color(color),
+        );
+    }
+
     let mut text_col = col()
         .grow(1.0)
         .shrink()
@@ -1198,6 +1332,7 @@ pub(super) fn render_session_row(
 
     // Right cluster: linked-session family pill + relative age + hover ⋯ (or Unarchive)
     let mut right_cluster = row().gap(4.0).items_center();
+
 
     if direct_kids > 0 && !is_child_row {
         right_cluster = right_cluster.child(render_family_pill(
@@ -1308,16 +1443,23 @@ pub(super) fn render_session_row(
     // Main clickable session row header: named from its visible content (title first, then
     // optional pinned mark, folder, state, and age) rather than an explicit label that would
     // hide the title from AccessKit's label-in-name check (SK-01).
+    // OWN-1b: the row's state for assistive technology (web: the mark's `aria-label`).
+    let main_base = row()
+        .key(format!("sess-main-{section_tag}-{sess_id}"))
+        .w_full()
+        .gap(7.0)
+        .items_center()
+        .radius(6.0)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .role("button");
+    let main_base = if state_label.is_empty() {
+        main_base
+    } else {
+        main_base.description_static(state_label)
+    };
     let mut main_row = kit_focus_ring(
-        row()
-            .key(format!("sess-main-{section_tag}-{sess_id}"))
-            .w_full()
-            .gap(7.0)
-            .items_center()
-            .radius(6.0)
-            .cursor(Cursor::Pointer)
-            .focusable(true)
-            .role("button")
+        main_base
             .on_press(move |st: &mut DesktopState| {
                 handle_row_plain_press(st, sess_id);
             })
@@ -1409,7 +1551,7 @@ pub(super) fn render_session_row(
     }
 
     main_row = main_row
-        .child(render_status_mark(mark, folder_color, t))
+        .child(row_state_mark(mark, folder_color, t))
         .child(text_col)
         .child(right_cluster);
 

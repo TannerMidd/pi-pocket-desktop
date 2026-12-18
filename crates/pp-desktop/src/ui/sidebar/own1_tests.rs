@@ -237,3 +237,111 @@ fn own1a_family_count_is_the_non_archived_sessions() {
         "Priority does not fold inline"
     );
 }
+
+/// The words of the a11y node `key` (its description), from the accessibility tree.
+fn description_of(rt: &Runtime<DesktopState>, key: &str) -> Option<String> {
+    fn find<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if node.get("key").and_then(serde_json::Value::as_str) == Some(key) {
+            return Some(node);
+        }
+        node.get("children")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|kids| kids.iter().find_map(|c| find(c, key)))
+    }
+    let tree: serde_json::Value =
+        serde_json::from_str(&rt.accessibility_json().to_string()).expect("a11y json");
+    let node = find(&tree, key).unwrap_or_else(|| panic!("`{key}` in the a11y tree"));
+    node.get("description")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+}
+
+fn set(rt: &mut Runtime<DesktopState>, id: u64, clock: f64, f: impl FnOnce(&mut SessionListItem)) {
+    let sess = rt
+        .state
+        .app
+        .sessions
+        .iter_mut()
+        .find(|s| s.id == id)
+        .expect("session");
+    f(sess);
+    rt.state.app.sessions_rev = rt.state.app.sessions_rev.wrapping_add(1);
+    rt.invalidate();
+    rt.frame(clock);
+}
+
+/// OWN-1b, point 2 (web `sessionStatus`, `web/sessions.js:1233-1257`): a lead whose turn ended
+/// unseen, with only background commands left, says "Working" ("Running commands in the
+/// background") with a terminal chip of 20, and no unread dot; "Run ended" shows only when the
+/// background work ends. Before: the solid unread dot alone, as if finished.
+#[test]
+fn own1b_idle_with_background_says_working_until_the_work_ends() {
+    let sessions: Vec<SessionListItem> = payload()
+        .into_iter()
+        .filter(|s| s.linked_from.is_none())
+        .collect();
+    let mut rt = run(state_with(sessions, &[900]));
+
+    let _ = rect_of(&rt, "sess-row-ready-900");
+    assert_eq!(text_of(&rt, "sess-status-ready-900"), "Working");
+    assert_eq!(
+        description_of(&rt, "sess-main-ready-900").as_deref(),
+        Some("Running commands in the background")
+    );
+    assert_eq!(text_of(&rt, "sess-bg-count-ready-900"), "20");
+    assert!(!has_key(&rt, "sess-unread-dot-ready-900"), "the word says it; no unread dot");
+
+    set(&mut rt, 900, 2.5, |s| s.background = None);
+    assert_eq!(text_of(&rt, "sess-status-ready-900"), "Run ended");
+    assert!(!has_key(&rt, "sess-bg-ready-900"), "no background chip when nothing runs");
+    assert!(!has_key(&rt, "sess-unread-dot-ready-900"), "\"Run ended\" says it is unread");
+}
+
+/// OWN-1b (web `stateMark` `:953-955`, `sessionStatus` `:1233-1246`): a lead whose turn ended
+/// unseen, with linked sessions at work, says "Working" ("Its linked sessions are working").
+#[test]
+fn own1b_lead_of_working_links_says_its_linked_sessions_are_working() {
+    let rt = run(state_with(payload(), &[900]));
+
+    let _ = rect_of(&rt, "sess-row-ready-900");
+    assert_eq!(text_of(&rt, "sess-status-ready-900"), "Working");
+    assert_eq!(
+        description_of(&rt, "sess-main-ready-900").as_deref(),
+        Some("Its linked sessions are working")
+    );
+    // In the Working group the group says it (web: no status word there).
+    assert!(!has_key(&rt, "sess-status-working-kid-900-901"));
+    assert_eq!(description_of(&rt, "sess-main-working-kid-900-901").as_deref(), Some("Working"));
+}
+
+/// OWN-1b (web `:1453-1466`): a session with working subagents shows their count on a fork chip.
+#[test]
+fn own1b_working_subagents_show_their_count() {
+    let rt = run(state_with(payload(), &[911]));
+
+    assert_eq!(text_of(&rt, "sess-fork-count-working-kid-900-903"), "2");
+    assert_eq!(text_of(&rt, "sess-bg-count-working-kid-900-904"), "1");
+    assert_eq!(text_of(&rt, "sess-bg-count-working-900"), "20");
+}
+
+/// OWN-1b (web `sessionStatus` `:1233-1236`, `:1256-1260`): all background commands queued say
+/// "Queued"; a truly idle session says nothing; an unread one says "Run ended".
+#[test]
+fn own1b_queued_idle_and_unread_words() {
+    let mut sessions = payload();
+    if let Some(s) = sessions.iter_mut().find(|s| s.id == 910) {
+        s.background = Some(2);
+        s.background_queued = Some(2);
+    }
+    let mut rt = run(state_with(sessions, &[911]));
+
+    assert_eq!(text_of(&rt, "sess-status-working-910"), "Queued");
+    assert_eq!(text_of(&rt, "sess-status-ready-911"), "Run ended");
+    set(&mut rt, 910, 2.5, |s| {
+        s.background = None;
+        s.background_queued = None;
+    });
+    let _ = rect_of(&rt, "sess-row-quiet-910");
+    assert!(!has_key(&rt, "sess-status-quiet-910"), "a truly idle session says nothing");
+    assert_eq!(description_of(&rt, "sess-main-quiet-910"), None);
+}

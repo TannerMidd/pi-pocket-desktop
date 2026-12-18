@@ -19,7 +19,10 @@ pub use demo::*;
 pub use family::*;
 pub use pp_protocol::types;
 pub use prefs::*;
-pub use priority::{Need, Priority, SeenClock, SessionMark, Slot, Work, WorkCounts, session_mark};
+pub use priority::{
+    Need, Priority, RowStatus, SeenClock, SessionMark, Slot, Work, WorkCounts, failing_count,
+    live_subagents, session_mark,
+};
 pub use priority_rows::{
     FAMILY_SHOWN, PriorityItem, PriorityRow, family_filter, family_items, first_items, priority_rows,
     row_count,

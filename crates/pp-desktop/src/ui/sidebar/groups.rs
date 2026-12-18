@@ -1761,7 +1761,9 @@ mod tests {
             "sess-failed-needs-kid-102-108",
             "sess-step-working-102",
             "sess-fam-att-working-102",
-            "sess-unread-dot-ready-104",
+            // OWN-1b: 104's run ended unseen, so its row says "Run ended" (web `sessionStatus`
+            // `:1256-1257`) and draws no unread dot (web `unread-dot`, `:1484-1494`).
+            "sess-status-ready-104",
         ] {
             let found = rt.elements().iter().any(|e| {
                 !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with(key))

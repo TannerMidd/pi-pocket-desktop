@@ -88,6 +88,61 @@ impl SessionMark {
     }
 }
 
+/// A session's state in words, as its row shows it (web `sessionStatus`,
+/// `web/sessions.js:1198-1261`). A run end does not say the task succeeded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowStatus {
+    /// The word the row shows.
+    pub text: &'static str,
+    /// What it says to assistive technology, when it says more than `text`.
+    pub label: Option<&'static str>,
+    /// A failure: drawn in the error colour.
+    pub alert: bool,
+    /// Work goes on there (web `indicated`).
+    pub indicated: bool,
+    /// The word says the session is unread, so the row shows no unread dot as well.
+    pub shows_unread: bool,
+}
+
+impl RowStatus {
+    const fn word(text: &'static str) -> Self {
+        Self {
+            text,
+            label: None,
+            alert: false,
+            indicated: false,
+            shows_unread: false,
+        }
+    }
+
+    const fn labelled(text: &'static str, label: &'static str) -> Self {
+        Self {
+            label: Some(label),
+            ..Self::word(text)
+        }
+    }
+
+    /// The words for assistive technology (web `status?.label ?? status?.text`).
+    pub fn label(&self) -> &'static str {
+        self.label.unwrap_or(self.text)
+    }
+}
+
+/// Failed subagents that nobody dealt with, from the counts only (web `failing`).
+pub fn failing_count(session: &SessionListItem) -> u32 {
+    session.subagents.as_ref().map_or(0, |counts| {
+        let failed = counts.get("failed").copied().unwrap_or(0);
+        failed.saturating_sub(counts.get("dealt").copied().unwrap_or(0))
+    })
+}
+
+/// Subagents working or waiting (web `live`, `web/sessions.js:1346`).
+pub fn live_subagents(session: &SessionListItem) -> u32 {
+    session.subagents.as_ref().map_or(0, |counts| {
+        counts.get("working").copied().unwrap_or(0) + counts.get("waiting").copied().unwrap_or(0)
+    })
+}
+
 /// Whether `session` has any subagents currently working or waiting.
 fn has_live_subagents(session: &SessionListItem) -> bool {
     session.subagents.as_ref().is_some_and(|counts| {
@@ -450,6 +505,94 @@ impl<'a> Priority<'a> {
             _ if background > 0 => Some(Work::Waiting),
             _ => None,
         }
+    }
+
+    /// The words of `session`'s mark for assistive technology (web `stateMark` `label`): a
+    /// session that works only because its linked sessions do says so.
+    pub fn mark_label(&self, session: &SessionListItem) -> &'static str {
+        let mark = self.session_mark(session);
+        if mark == SessionMark::Working && !session.busy && !has_live_subagents(session) {
+            "Its linked sessions are working"
+        } else {
+            mark.label()
+        }
+    }
+
+    /// The state `session`'s row says in words (web `sessionStatus`, `web/sessions.js:1198-1261`),
+    /// drawn in the Priority group `slot` (`None` outside Priority), `released` when its worktree
+    /// is released. A session in Working says nothing more there; one with background commands
+    /// says "Working" until they end, and "Run ended" only then.
+    pub fn row_status(
+        &self,
+        session: &SessionListItem,
+        slot: Option<Slot>,
+        released: bool,
+    ) -> Option<RowStatus> {
+        let marked = self.marked(session);
+        let unseen = self.finished_unseen(session);
+        let unread = self.chat_unread(session);
+        let mark = self.session_mark(session);
+
+        if session.waiting {
+            return Some(match (&session.approval, &session.card) {
+                (Some(ask), _) if ask.form == Some(true) => {
+                    RowStatus::labelled("Question", "Waiting for an answer")
+                }
+                (Some(_), _) => RowStatus::labelled("Approval", "Waiting for approval"),
+                (None, Some(_)) => RowStatus::labelled("Input", "Waiting for input"),
+                (None, None) => RowStatus::word("Waiting"),
+            });
+        }
+        if session.is_failed() && (unseen || marked) {
+            return Some(RowStatus {
+                alert: true,
+                ..RowStatus::labelled("Failed", "Failed, not read")
+            });
+        }
+        let failed = failing_count(session);
+        if failed > 0 {
+            return Some(RowStatus {
+                alert: true,
+                ..RowStatus::word(if failed == 1 { "Agent failed" } else { "Agents failed" })
+            });
+        }
+        if session.limited.is_some() {
+            return Some(RowStatus::labelled("At limit", mark.label()));
+        }
+        let background = session.background.unwrap_or(0);
+        if mark == SessionMark::Working || background > 0 {
+            if mark != SessionMark::Working && session.background_queued == Some(background) {
+                return Some(RowStatus::word("Queued"));
+            }
+            if slot == Some(Slot::Working) {
+                return None;
+            }
+            let label = if mark == SessionMark::Working {
+                self.mark_label(session)
+            } else {
+                "Running commands in the background"
+            };
+            return Some(RowStatus {
+                indicated: true,
+                ..RowStatus::labelled("Working", label)
+            });
+        }
+        if session.is_failed() {
+            return Some(RowStatus::word("Failed"));
+        }
+        if released {
+            return Some(RowStatus::labelled("Released", "Worktree released, read-only"));
+        }
+        if unseen {
+            return Some(RowStatus {
+                shows_unread: true,
+                ..RowStatus::word(if session.stopped.is_some() { "Stopped" } else { "Run ended" })
+            });
+        }
+        (unread || marked).then(|| RowStatus {
+            shows_unread: true,
+            ..RowStatus::word(if unread { "New chat" } else { "Unread" })
+        })
     }
 
     /// How many sessions that are not archived work and wait (web `workCounts`): the rail and
@@ -1088,5 +1231,62 @@ mod tests {
             ),
             SessionMark::FailedSeen
         );
+    }
+
+    /// OWN-1b: web `sessionStatus` (`web/sessions.js:1198-1261`), case by case: the word, its
+    /// label, and when "Run ended" shows.
+    #[test]
+    fn own1b_row_status_matches_web_session_status() {
+        let s = |id| SessionListItem {
+            id,
+            updated_at: NOW - 1_000,
+            ended_at: Some(NOW - 5_000),
+            ..SessionListItem::default()
+        };
+        let mut counts_working = HashMap::new();
+        counts_working.insert("working".to_string(), 1);
+        let mut counts_failed = HashMap::new();
+        counts_failed.insert("failed".to_string(), 2);
+        let sessions = vec![
+            SessionListItem { background: Some(3), ..s(1) },
+            SessionListItem { background: Some(2), background_queued: Some(2), ..s(2) },
+            SessionListItem { busy: true, ..s(3) },
+            SessionListItem { subagents: Some(counts_working), ..s(4) },
+            SessionListItem { busy: true, ..s(5) },
+            SessionListItem { linked_from: Some(LinkRef { id: 6 }), ..s(51) },
+            s(6),
+            s(7),
+            SessionListItem { subagents: Some(counts_failed), ..s(8) },
+            SessionListItem { limited: Some(NOW + 60_000), ..s(9) },
+            SessionListItem { waiting: true, approval: Some(approval("a", 1)), ..s(10) },
+        ];
+        // 51 works for its lead 6; 7 ended after the person last looked.
+        let mut sessions = sessions;
+        sessions.iter_mut().find(|x| x.id == 51).unwrap().busy = true;
+        let seen: Vec<(u64, u64)> = [1, 2, 3, 4, 5, 51, 6, 8, 9, 10]
+            .into_iter()
+            .map(|id| (id, NOW))
+            .collect();
+        let state = state_with(sessions, &seen, 0);
+        let p = Priority::at(&state, super::local_now_ms());
+        let st = |id: u64, slot: Option<Slot>| {
+            let sess = state.sessions.iter().find(|x| x.id == id).unwrap();
+            p.row_status(sess, slot, false).map(|r| (r.text, r.label()))
+        };
+
+        assert_eq!(st(1, None), Some(("Working", "Running commands in the background")));
+        assert_eq!(st(1, Some(Slot::Working)), None, "Working says it already");
+        assert_eq!(st(2, None), Some(("Queued", "Queued")));
+        assert_eq!(st(3, None), Some(("Working", "Working")));
+        assert_eq!(st(4, Some(Slot::Ready)), Some(("Working", "Working")));
+        assert_eq!(st(6, None), Some(("Working", "Its linked sessions are working")));
+        assert_eq!(st(7, None), Some(("Run ended", "Run ended")));
+        assert_eq!(st(8, None), Some(("Agents failed", "Agents failed")));
+        assert_eq!(st(9, None), Some(("At limit", "Waiting to retry")));
+        assert_eq!(st(10, None), Some(("Approval", "Waiting for approval")));
+        let lead = state.sessions.iter().find(|x| x.id == 6).unwrap();
+        assert_eq!(p.mark_label(lead), "Its linked sessions are working");
+        let busy = state.sessions.iter().find(|x| x.id == 5).unwrap();
+        assert_eq!(p.mark_label(busy), "Working");
     }
 }
