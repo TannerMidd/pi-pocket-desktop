@@ -34,11 +34,6 @@ impl SessionAttachments {
         self.lists.retain(|_, list| !list.is_empty());
     }
 
-    /// The session whose list the composer shows.
-    pub fn shown(&self) -> Option<ConversationId> {
-        self.shown
-    }
-
     /// The attachments of session `id`.
     pub fn of(&self, id: ConversationId) -> &[PendingAttachment] {
         self.lists.get(&id).map_or(&[], Vec::as_slice)
