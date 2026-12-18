@@ -13,8 +13,8 @@ use crate::ui::icons;
 use crate::worker::BackendCommand;
 
 use super::{
-    WorkState, action_chip, format_future_delta, icon_action_chip, model_badge, reference_now_ms,
-    small_pill, strip_markdown_preview, work_state_icon,
+    WorkState, action_chip, format_future_delta, icon_action_chip, model_badge, open_room,
+    reference_now_ms, small_pill, strip_markdown_preview, work_state_icon,
 };
 
 // ---------------------------------------------------------------------------
@@ -510,7 +510,12 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             });
         }
     }
-    for (&cid, room) in &s.app.rooms {
+    // A room that the person left gets no views (X-236): only the open room adds its approvals.
+    let open = s
+        .app
+        .active_session
+        .and_then(|cid| open_room(s, cid).map(|room| (cid, room)));
+    if let Some((cid, room)) = open {
         for a in &room.approvals {
             if seen_approvals.insert(a.id.clone()) {
                 let target_cid = a.conversation_id.unwrap_or(cid);
@@ -648,7 +653,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             }
         }
     }
-    for (&cid, room) in &s.app.rooms {
+    if let Some((cid, room)) = open {
         for task in &room.background {
             let is_running = task.status.eq_ignore_ascii_case("running") || task.queued;
             if is_running && seen_tasks.insert((cid, task.task_id)) {
@@ -726,7 +731,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             });
         }
     }
-    for (&cid, room) in &s.app.rooms {
+    if let Some((cid, room)) = open {
         for sc in &room.schedules {
             if seen_sched.insert((cid, sc.id.clone())) {
                 let paused = sc
@@ -2026,5 +2031,92 @@ mod tests {
             )),
             "clicking Stop on a task without conversation_id must fall back to board session 101, got: {cmds:?}"
         );
+    }
+
+    /// A room for the Running board with one approval, one running job and one schedule, all
+    /// named after `tag`.
+    fn t107_room(conv_id: u64, tag: &str) -> pp_state::RoomState {
+        let mut room = pp_state::RoomState::default();
+        room.header.id = conv_id;
+        room.header.title = format!("Session {tag}");
+        room.approvals.push(pp_protocol::types::ApprovalRequest {
+            id: format!("appr-{tag}"),
+            conversation_id: Some(conv_id),
+            tool: "bash".into(),
+            subject: format!("call {tag}"),
+            ..Default::default()
+        });
+        room.background = vec![pp_protocol::types::BackgroundTaskItem {
+            id: format!("t-{conv_id}"),
+            task_id: conv_id,
+            command: format!("job {tag}"),
+            status: "running".into(),
+            ..Default::default()
+        }];
+        room.schedules = vec![
+            serde_json::from_value(json!({
+                "id": format!("sched-{tag}"),
+                "text": format!("schedule {tag}"),
+                "next": 1_760_000_900_000u64,
+                "zone": "UTC",
+            }))
+            .expect("schedule item"),
+        ];
+        room
+    }
+
+    /// The Running board while session 101 is open and session 202 was left. The global lists
+    /// (session list, running board) have no approval, job or schedule.
+    #[inline(never)]
+    fn t107_open_and_left_board() -> Runtime<DesktopState> {
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        st.workspace_board = Some(WorkspaceBoard::Running);
+        st.app.active_session = Some(101);
+        st.app.rooms.clear();
+        st.app.rooms.insert(101, t107_room(101, "open"));
+        st.app.rooms.insert(202, t107_room(202, "left"));
+        st.app.sessions = [101u64, 202]
+            .into_iter()
+            .map(|id| SessionListItem {
+                id,
+                title: Some(format!("Session {id}")),
+                updated_at: 1_760_000_000_000,
+                ..Default::default()
+            })
+            .collect();
+        st.app.running_board = Some(RunningBoard {
+            now: 1_760_000_000_000,
+            sessions: vec![],
+            schedules: vec![],
+        });
+        run_board(st, (1280.0, 900.0))
+    }
+
+    /// X-236: the Running board reads approvals, jobs and schedules from the global lists, as
+    /// the web (`running-fetch.js`). A left room is stale: a call answered elsewhere, a job that
+    /// ended, a schedule that went do not stay. The open room still adds its own rows.
+    #[test]
+    fn t107_x236_running_board_reads_no_left_room() {
+        let rt = t107_open_and_left_board();
+        for key in [
+            "running-appr-appr-open",
+            "running-task-bg-101-101",
+            "running-sched-101-sched-open",
+        ] {
+            assert!(has_key(&rt, key), "the open room adds `{key}`");
+        }
+        for key in [
+            "running-appr-appr-left",
+            "running-task-bg-202-202",
+            "running-sched-202-sched-left",
+        ] {
+            assert!(!has_key(&rt, key), "a left room must not add `{key}`");
+        }
+        for needle in ["call left", "job left", "schedule left"] {
+            assert!(
+                !has_text_containing(&rt, needle),
+                "stale text `{needle}` on the board"
+            );
+        }
     }
 }

@@ -14,7 +14,7 @@ use crate::worker::BackendCommand;
 use super::{
     TEAM_BAR_ACTIVE_LIMIT, TEAM_BAR_FINISHED_LIMIT,
     TEAM_BAR_FINISHED_WINDOW_MS, TeamItem, TeamKind, WorkState, action_chip,
-    icon_action_chip, model_badge, peek_snippet,
+    icon_action_chip, model_badge, open_room, peek_snippet,
     reference_now_ms, strip_markdown_preview, work_state_icon,
 };
 
@@ -100,6 +100,9 @@ impl TeamApproval {
     }
 }
 
+/// The approval that `conv_id` waits on: from the open `room` (the full card), else from the
+/// session list (its own row, or the oldest call of the open room's session, web `team-bar.js`
+/// `subagentCall`). Never from a room that the person left: it gets no views (X-236).
 fn lookup_team_approval(
     s: &DesktopState,
     room: Option<&RoomState>,
@@ -110,7 +113,7 @@ fn lookup_team_approval(
     {
         return Some(TeamApproval::from_request(a, conv_id));
     }
-    if let Some(target_room) = s.app.rooms.get(&conv_id)
+    if let Some(target_room) = open_room(s, conv_id)
         && let Some(a) = target_room
             .approvals
             .iter()
@@ -130,11 +133,6 @@ fn lookup_team_approval(
         && a.conversation_id == conv_id
     {
         return Some(TeamApproval::from_brief(a, conv_id));
-    }
-    for r in s.app.rooms.values() {
-        if let Some(a) = r.approvals.iter().find(|a| a.conversation_id == Some(conv_id)) {
-            return Some(TeamApproval::from_request(a, conv_id));
-        }
     }
     None
 }
@@ -161,8 +159,16 @@ struct LiveJob {
     queued: bool,
 }
 
+/// The jobs of worker `conv_id` that run now. Its room's job list counts only when it is the open
+/// room, or when its Stop confirm is open (that asks for the list, web `team-bar.js` `StopConfirm`).
+/// Else the list of a room that the person left is stale (X-236): the running board counts.
 fn worker_live_jobs(s: &DesktopState, conv_id: ConversationId) -> Vec<LiveJob> {
-    if let Some(r) = s.app.rooms.get(&conv_id) {
+    let listed = if s.team_bar_stop_confirm == Some(conv_id) {
+        s.app.rooms.get(&conv_id)
+    } else {
+        open_room(s, conv_id)
+    };
+    if let Some(r) = listed {
         let jobs: Vec<LiveJob> = r
             .background
             .iter()
@@ -2418,5 +2424,128 @@ mod tests {
         rt.update(|s, _tx| s.app.user.role = "owner".into());
         rt.frame(0.3);
         assert!(has_key(&rt, "team-allow-201"), "the owner gets Allow again");
+    }
+
+    /// The kept room of worker 201, which the person left: it gets no views, so its rows are old.
+    fn t107_left_worker_room(approval_id: Option<&str>, job: Option<&str>) -> RoomState {
+        let mut room = RoomState::default();
+        room.header.id = 201;
+        if let Some(id) = approval_id {
+            room.approvals.push(ApprovalRequest {
+                id: id.into(),
+                conversation_id: Some(201),
+                tool: "bash".into(),
+                subject: "git push".into(),
+                ..Default::default()
+            });
+        }
+        if let Some(command) = job {
+            room.background = vec![BackgroundTaskItem {
+                id: "t-31".into(),
+                task_id: 31,
+                command: command.into(),
+                status: "running".into(),
+                ..Default::default()
+            }];
+        }
+        room
+    }
+
+    /// Worker 201 waits on `appr-new` in the session list. Allows it from the team bar, and
+    /// returns the row text and the commands sent.
+    #[inline(never)]
+    fn t107_allow_worker_call(keep_left_room: bool) -> (String, Vec<BackendCommand>) {
+        let (mut st, mut rx) = base_state();
+        let mut w = linked_worker(201, "Build worker");
+        w.waiting = true;
+        w.busy = true;
+        w.approval = Some(brief_approval("appr-new", 201, "bash", "git status", None, None));
+        st.app.sessions.push(w);
+        if keep_left_room {
+            st.app
+                .rooms
+                .insert(201, t107_left_worker_room(Some("appr-old"), None));
+        }
+        let mut rt = run_app(st, (1280.0, 900.0));
+        drain_cmds(&mut rx);
+        let row_text = element_text_inside(&rt, "team-row-201");
+        rt.click("team-allow-201");
+        rt.frame(0.016);
+        (row_text, drain_cmds(&mut rx))
+    }
+
+    /// X-236: the team bar takes a worker's approval from the session list, as the web
+    /// (`team-bar.js` `waitWords`). The old call in the worker's left room does not hide the new
+    /// one, and no room at all is needed.
+    #[test]
+    fn t107_x236_left_room_approval_shows_from_session_list() {
+        for keep_left_room in [false, true] {
+            let (row_text, cmds) = t107_allow_worker_call(keep_left_room);
+            assert!(
+                row_text.contains("git status") && !row_text.contains("git push"),
+                "left room kept: {keep_left_room}; the row must show the new call: {row_text:?}"
+            );
+            assert!(
+                cmds.iter().any(|c| matches!(
+                    c,
+                    BackendCommand::RespondApprovalWithValues { id, allow: true, .. }
+                        if id == "appr-new"
+                )),
+                "left room kept: {keep_left_room}; Allow must answer appr-new: {cmds:?}"
+            );
+            assert!(
+                !cmds.iter().any(|c| matches!(
+                    c,
+                    BackendCommand::RespondApprovalWithValues { id, .. } if id == "appr-old"
+                )),
+                "left room kept: {keep_left_room}; the old call must not be answered: {cmds:?}"
+            );
+        }
+    }
+
+    /// X-236: a call answered in another window leaves the session list. The worker's left room
+    /// still holds it, and the team bar must not offer it.
+    #[test]
+    fn t107_x236_answered_elsewhere_leaves_board() {
+        let (mut st, _rx) = base_state();
+        let mut w = linked_worker(201, "Build worker");
+        w.busy = true;
+        st.app.sessions.push(w);
+        st.app
+            .rooms
+            .insert(201, t107_left_worker_room(Some("appr-old"), None));
+
+        let rt = run_app(st, (1280.0, 900.0));
+        assert!(has_key(&rt, "team-row-201"), "the busy worker shows");
+        for key in [
+            "team-allow-201",
+            "team-deny-201",
+            "team-approval-open-201",
+        ] {
+            assert!(!has_key(&rt, key), "an answered call must not show `{key}`");
+        }
+        let row_text = element_text_inside(&rt, "team-row-201");
+        assert!(!row_text.contains("git push"), "stale call text: {row_text:?}");
+    }
+
+    /// X-236: the job list in a worker's left room is old. An idle worker whose session list
+    /// reports no job gets no "Stop jobs" from it (web: `session.background`).
+    #[test]
+    fn t107_x236_left_room_jobs_do_not_keep_a_worker_running() {
+        let (mut st, _rx) = base_state();
+        let mut w = linked_worker(201, "Idle runner");
+        w.background = Some(0);
+        st.app.sessions.push(w);
+        st.app
+            .rooms
+            .insert(201, t107_left_worker_room(None, Some("vite dev")));
+
+        let rt = run_app(st, (1280.0, 900.0));
+        assert!(
+            !has_key(&rt, "team-stop-201"),
+            "a stale job list must not offer Stop jobs"
+        );
+        let bar_text = element_text_inside(&rt, "team-bar-101");
+        assert!(!bar_text.contains("vite dev"), "stale job text: {bar_text:?}");
     }
 }
