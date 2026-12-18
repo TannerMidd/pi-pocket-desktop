@@ -75,7 +75,6 @@ fn t72_x168_measure_state_sizes() {
             subagents_board_search,
             subagents_board_selected,
             running_board_window_hours,
-            recent_filter_pinned,
             ask_drafts,
             ask_other_drafts,
             next_attachment_id,

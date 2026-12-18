@@ -339,7 +339,6 @@ pub struct DesktopState {
     pub subagents_board_search: String,
     pub subagents_board_selected: Option<ConversationId>,
     pub running_board_window_hours: u32,
-    pub recent_filter_pinned: bool,
 
     // AskCard form drafts & composer attachments
     pub ask_drafts: HashMap<String, HashMap<String, String>>,
@@ -804,7 +803,6 @@ impl DesktopState {
             subagents_board_search: String::new(),
             subagents_board_selected: None,
             running_board_window_hours: 24,
-            recent_filter_pinned: false,
             ask_drafts: HashMap::new(),
             ask_other_drafts: HashMap::new(),
             next_attachment_id: 1,

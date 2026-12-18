@@ -33,6 +33,9 @@ use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
 pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
     use std::hash::{Hash, Hasher};
 
+    let sidebar_width_bucket =
+        (s.sidebar_pane.width().clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH) / 8.0).floor() as u32;
+
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (
         (
@@ -46,7 +49,7 @@ pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
         (
             s.quiet_expanded,
             s.sidebar_limit,
-            s.recent_filter_pinned,
+            sidebar_width_bucket,
             s.app.expanded_families.len(),
             s.app.multi_selected.len(),
             s.app.tag_filter.len(),
