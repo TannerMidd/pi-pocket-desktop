@@ -703,7 +703,10 @@ mod tests {
         assert!(rt.state.app.seen_clock.is_unread(106), "marked unread here");
         assert_eq!(rt.state.app.seen_at, seen_before, "no seen mark changes");
         let _ = rect_of(&rt, "sess-row-ready-106");
-        let _ = rect_of(&rt, "sess-unread-dot-ready-106");
+        // OWN-1b (web `sessionStatus` `:1260`, `unread-dot` `:1484-1494`): the row says
+        // "Unread" in words, so it draws no unread dot as well.
+        let _ = rect_of(&rt, "sess-status-ready-106");
+        assert!(!has_key(&rt, "sess-unread-dot-ready-106"));
         assert!(!has_key(&rt, "sess-row-quiet-106"));
 
         // The sheet now offers Mark read, which clears the mark again.
