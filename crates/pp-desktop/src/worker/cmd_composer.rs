@@ -100,6 +100,17 @@ pub(super) async fn handle(
                 },
             });
         }
+        BackendCommand::SubmitToPip {
+            id,
+            text,
+            mode,
+            about,
+        } => {
+            let req_id = PocketClient::new_request_id();
+            client
+                .submit_about(id, &text, &req_id, Some(mode.as_api_str()), about)
+                .await?;
+        }
         BackendCommand::UploadAttachment {
             conv_id,
             local_id,

@@ -15,6 +15,15 @@ struct SubmitBody<'a> {
     /// The files the message mentions with `@` go along with it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     inline_files: bool,
+    /// The session a quoted passage came from (Ask PiP): the server tells PiP, unseen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    about: Option<SubmitAbout>,
+}
+
+/// `about` of a submit body (`web/pip.js` `send`): `{ session }`.
+#[derive(Serialize)]
+struct SubmitAbout {
+    session: ConversationId,
 }
 
 #[derive(Serialize)]
@@ -71,6 +80,31 @@ impl PocketClient {
                 mode,
                 attachments,
                 inline_files,
+                about: None,
+            },
+        )
+        .await
+    }
+
+    /// POST `/api/c/:id/submit` to PiP with `about: { session }` when `about` is set: the session
+    /// a quoted passage came from (`web/pip.js` `send`), which the server tells PiP, unseen.
+    pub async fn submit_about(
+        &self,
+        id: ConversationId,
+        text: &str,
+        request_id: &str,
+        mode: Option<&str>,
+        about: Option<ConversationId>,
+    ) -> Result<SubmitResponse, ProtocolError> {
+        self.post_json(
+            &format!("/api/c/{id}/submit"),
+            &SubmitBody {
+                text,
+                request_id,
+                mode,
+                attachments: &[],
+                inline_files: false,
+                about: about.map(|session| SubmitAbout { session }),
             },
         )
         .await
@@ -210,6 +244,33 @@ mod tests {
             "POST",
             "/api/c/2/submit",
             Some(json!({"text": "hi", "requestId": "r2", "mode": "steer"})),
+        );
+    }
+
+    #[tokio::test]
+    async fn t131_x289_submit_about_sends_the_source_session() {
+        let (client, server) = mock(r#"{"submissionId":11,"requestId":"r3"}"#).await;
+        client
+            .submit_about(7, "> a passage\n\nwhy?", "r3", Some("steer"), Some(101))
+            .await
+            .unwrap();
+        server.await.unwrap().assert_call(
+            "POST",
+            "/api/c/7/submit",
+            Some(json!({
+                "text": "> a passage\n\nwhy?",
+                "requestId": "r3",
+                "mode": "steer",
+                "about": {"session": 101},
+            })),
+        );
+
+        let (client, server) = mock(r#"{"submissionId":12,"requestId":"r4"}"#).await;
+        client.submit_about(7, "hi", "r4", None, None).await.unwrap();
+        server.await.unwrap().assert_call(
+            "POST",
+            "/api/c/7/submit",
+            Some(json!({"text": "hi", "requestId": "r4"})),
         );
     }
 

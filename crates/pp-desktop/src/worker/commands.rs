@@ -163,6 +163,13 @@ pub enum BackendCommand {
         /// "Send @files along": the files the message names with `@` go along.
         inline_files: bool,
     },
+    /// A message to PiP with a quote's source session `about` (X-289, `web/pip.js` `send`).
+    SubmitToPip {
+        id: ConversationId,
+        text: String,
+        mode: SendMode,
+        about: Option<ConversationId>,
+    },
     // ── lane: composer.queue ──────────────────────────────────────────
     //    composer.queue: add new items at the end of this lane.
     // ── end of composer.queue lane header ──
@@ -951,7 +958,8 @@ impl BackendCommand {
             // ── end of composer.send lane header ──
             Self::ForkSession { .. }
             | Self::ResendEntry { .. }
-            | Self::SubmitWithAttachments { .. } => false,
+            | Self::SubmitWithAttachments { .. }
+            | Self::SubmitToPip { .. } => false,
             // ── lane: composer.queue ──────────────────────────────────────────
             //    composer.queue: add new items at the end of this lane.
             // ── end of composer.queue lane header ──
