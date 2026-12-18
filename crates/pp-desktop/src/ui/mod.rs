@@ -881,12 +881,9 @@ mod tests {
         );
         let ws = rect_of(rt, "root-workspace");
         assert!(ws[0] + ws[2] <= w + 0.5, "{label}: root-workspace {ws:?} wider than {w}");
-        // The composer toolbar does not shrink its model chip below about 540 pt, with or
-        // without the inspector (INBOX row of B1-06a; the composer belongs to another
-        // package). Every other element of the workspace must stay in its parent.
         let found: Vec<String> = horizontal_overflows(rt)
             .into_iter()
-            .filter(|o| o.within("root-workspace") && !o.within("composer-toolbar"))
+            .filter(|o| o.within("root-workspace"))
             .map(|o| o.to_string())
             .collect();
         assert!(
