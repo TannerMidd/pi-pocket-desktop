@@ -2376,3 +2376,391 @@ fn t22_sec05_connect_click_submit_and_narrow_hint_layout() {
         "T-22 SEC-05 Connect modal with origin-change hint at 390x844",
     );
 }
+
+#[test]
+fn t28_x23_artifacts_overview_groups_by_session_in_first_seen_order() {
+    use pp_protocol::types::{ArtifactOverviewEntry, SessionListItem};
+    use pp_state::ActiveModal;
+
+    use crate::text_flow::check::rect_of;
+
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    st.apply_scene("chat");
+    st.app.server_meta.home = Some("/home/owner".into());
+    st.app.sessions = vec![
+        SessionListItem {
+            id: 10,
+            title: None,
+            cwd: "/home/owner/projects/beta-app".into(),
+            ..SessionListItem::default()
+        },
+        SessionListItem {
+            id: 20,
+            title: Some("Alpha Analytics".into()),
+            cwd: "/home/owner/projects/alpha-analytics".into(),
+            ..SessionListItem::default()
+        },
+    ];
+    // Session 20 appears first, then session 10, then another entry for session 20.
+    // Expected first-seen group order: [20 (count 2), 10 (count 1)].
+    st.app.artifacts = vec![
+        ArtifactOverviewEntry {
+            session: 20,
+            session_title: "Alpha Analytics".into(),
+            id: "revenue-chart".into(),
+            title: "Revenue Chart".into(),
+            kind_type: "html".into(),
+            current: 3,
+            versions: 3,
+            size: 4096,
+            updated_at: 3_000,
+        },
+        ArtifactOverviewEntry {
+            session: 10,
+            session_title: String::new(),
+            id: "diagram".into(),
+            title: "System Diagram".into(),
+            kind_type: "svg".into(),
+            current: 1,
+            versions: 1,
+            size: 1024,
+            updated_at: 2_000,
+        },
+        ArtifactOverviewEntry {
+            session: 20,
+            session_title: "Alpha Analytics".into(),
+            id: "notes".into(),
+            title: "Architecture Notes".into(),
+            kind_type: "markdown".into(),
+            current: 2,
+            versions: 2,
+            size: 2048,
+            updated_at: 1_000,
+        },
+    ];
+    st.app.active_modal = Some(ActiveModal::Artifacts);
+
+    let rt = run(st, (1280.0, 800.0));
+
+    assert!(
+        has_key(&rt, "art-group-head-20"),
+        "X-23: overview must render a group header for first-seen session 20"
+    );
+    assert!(
+        has_key(&rt, "art-group-head-10"),
+        "X-23: overview must render a group header for second-seen session 10"
+    );
+
+    let head_20 = rect_of(&rt, "art-group-head-20");
+    let head_10 = rect_of(&rt, "art-group-head-10");
+    assert!(
+        head_20[1] < head_10[1],
+        "X-23: group 20 ({head_20:?}) must render above group 10 ({head_10:?}) in first-seen order"
+    );
+
+    // Check titles, muted folders, and group counts.
+    let elems = rt.elements();
+    let texts_within = |parent_key: &str| -> Vec<String> {
+        let Some(p_idx) = elems
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(parent_key))
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (idx, e) in elems.iter().enumerate() {
+            if e.exiting {
+                continue;
+            }
+            let mut cur = Some(idx);
+            let mut inside = false;
+            while let Some(i) = cur {
+                if i == p_idx {
+                    inside = true;
+                    break;
+                }
+                cur = elems[i].parent;
+            }
+            if inside && let Some(t) = e.text.as_deref() {
+                out.push(t.to_string());
+            }
+        }
+        out
+    };
+
+    let g20_texts = texts_within("art-group-head-20");
+    assert!(
+        g20_texts.iter().any(|t| t == "Alpha Analytics"),
+        "X-23: group 20 header must show session title: {g20_texts:?}"
+    );
+    assert!(
+        g20_texts.iter().any(|t| t.contains("~/projects/alpha-analytics")),
+        "X-23: group 20 header must show folder path: {g20_texts:?}"
+    );
+    assert!(
+        g20_texts.iter().any(|t| t == "2"),
+        "X-23: group 20 header must show count 2: {g20_texts:?}"
+    );
+
+    let g10_texts = texts_within("art-group-head-10");
+    assert!(
+        g10_texts.iter().any(|t| t == "Session 10"),
+        "X-23: untitled session 10 header must fall back to `Session 10`: {g10_texts:?}"
+    );
+    assert!(
+        g10_texts.iter().any(|t| t.contains("~/projects/beta-app")),
+        "X-23: group 10 header must show folder path: {g10_texts:?}"
+    );
+    assert!(
+        g10_texts.iter().any(|t| t == "1"),
+        "X-23: group 10 header must show count 1: {g10_texts:?}"
+    );
+
+    assert!(
+        rt.duplicate_keys().is_empty(),
+        "X-23: overview must have no duplicate keys: {:?}",
+        rt.duplicate_keys()
+    );
+    assert_no_horizontal_overflow(&rt, "artifacts-modal-card", "T-28 X-23 artifacts overview");
+
+    // Also verify long session title + long folder path never overflow at narrow 800x600.
+    let mut st_long = DesktopState::new_with_demo(None, None, true);
+    st_long.apply_scene("chat");
+    st_long.app.sessions = vec![SessionListItem {
+        id: 99,
+        title: Some(long_sentence("LongSessionTitle")),
+        cwd: LONG_PATH.into(),
+        ..SessionListItem::default()
+    }];
+    st_long.app.artifacts = vec![ArtifactOverviewEntry {
+        session: 99,
+        session_title: long_sentence("LongSessionTitle"),
+        id: "very-long-artifact-id-for-overflow-check".into(),
+        title: long_sentence("LongArtifactTitle"),
+        kind_type: "markdown".into(),
+        current: 5,
+        versions: 5,
+        size: 16_384,
+        updated_at: 5_000,
+    }];
+    st_long.app.active_modal = Some(ActiveModal::Artifacts);
+    let rt_long = run(st_long, (800.0, 600.0));
+    assert_no_horizontal_overflow(
+        &rt_long,
+        "artifacts-modal-card",
+        "T-28 X-23 artifacts overview with long text at 800x600",
+    );
+}
+
+#[test]
+fn t28_x22_artifact_viewer_has_download_button_with_button_role() {
+    use crate::app_state::{ArtifactViewerState, Overlay};
+
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(cmd_tx), None, true);
+    st.apply_scene("chat");
+    st.app.demo_mode = false;
+    st.artifact_viewer = Some(ArtifactViewerState {
+        conv_id: 101,
+        artifact_id: "layout-metrics".into(),
+        title: "Layout Metrics Dashboard — Very Long Title To Verify Narrow Header Truncation"
+            .into(),
+        artifact_type: "html".into(),
+        version: 2,
+        versions: 4,
+        content: Some("<h1>Dashboard</h1>".into()),
+        loading: false,
+        share_open: false,
+        share_hours: Some(24),
+        share_follow_newest: true,
+    });
+    st.open_overlay(Overlay::ArtifactViewer);
+
+    let mut rt = run(st, (1280.0, 800.0));
+    let a11y_tree = rt.accessibility_json().to_string();
+    let parsed: serde_json::Value = serde_json::from_str(&a11y_tree).expect("accessibility json");
+
+    fn has_download_button(node: &serde_json::Value) -> bool {
+        let role = node.get("role").and_then(|v| v.as_str()).unwrap_or("");
+        let name = node.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let key = node.get("key").and_then(|v| v.as_str()).unwrap_or("");
+        if role == "button" && key == "artifact-download-btn" && name.contains("Download") {
+            return true;
+        }
+        if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
+            return children.iter().any(has_download_button);
+        }
+        false
+    }
+
+    assert!(
+        has_download_button(&parsed),
+        "X-22: ArtifactViewer must expose `artifact-download-btn` with role=\"button\" and name containing `Download` in accessibility tree: {a11y_tree}"
+    );
+
+    let dl_a11y_issues: Vec<String> = rt
+        .a11y_audit()
+        .iter()
+        .filter(|i| {
+            i.key
+                .as_deref()
+                .is_some_and(|k| k.contains("artifact-download"))
+        })
+        .map(|i| format!("{i:?}"))
+        .collect();
+    assert!(
+        dl_a11y_issues.is_empty(),
+        "X-22: Download button must have zero a11y audit issues: {dl_a11y_issues:#?}"
+    );
+
+    assert_no_horizontal_overflow(&rt, "artifact-viewer", "T-28 X-22 artifact viewer at 1280x800");
+
+    // Clicking Download via its button role must dispatch DownloadArtifact for the selected version.
+    rt.click_by_role_in("artifact-viewer-panel", "button", "Download");
+    rt.frame(2.5);
+    let mut saw_download = false;
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        if let crate::worker::BackendCommand::DownloadArtifact {
+            conv_id,
+            artifact_id,
+            artifact_type,
+            version,
+            dest_dir,
+        } = cmd
+        {
+            assert_eq!(conv_id, 101);
+            assert_eq!(artifact_id, "layout-metrics");
+            assert_eq!(artifact_type, "html");
+            assert_eq!(version, Some(2));
+            assert!(dest_dir.is_none());
+            saw_download = true;
+        }
+    }
+    assert!(
+        saw_download,
+        "X-22: pressing Download must dispatch BackendCommand::DownloadArtifact for version 2"
+    );
+
+    // Narrow 800x600 layout must also keep the viewer header and body inside bounds.
+    let mut st_narrow = DesktopState::new_with_demo(None, None, true);
+    st_narrow.apply_scene("chat");
+    st_narrow.artifact_viewer = Some(ArtifactViewerState {
+        conv_id: 101,
+        artifact_id: "layout-metrics".into(),
+        title: long_sentence("ArtifactTitle"),
+        artifact_type: "html".into(),
+        version: 2,
+        versions: 4,
+        content: Some("<h1>Dashboard</h1>".into()),
+        loading: false,
+        share_open: false,
+        share_hours: Some(24),
+        share_follow_newest: true,
+    });
+    st_narrow.open_overlay(Overlay::ArtifactViewer);
+    let rt_narrow = run(st_narrow, (800.0, 600.0));
+    assert_no_horizontal_overflow(
+        &rt_narrow,
+        "artifact-viewer",
+        "T-28 X-22 artifact viewer at 800x600",
+    );
+}
+
+#[test]
+fn t28_sb06_artifact_viewer_content_children_are_keyed_across_load() {
+    use crate::app_state::{ArtifactViewerState, Overlay};
+
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    st.apply_scene("chat");
+    st.app.demo_mode = false;
+    st.artifact_viewer = Some(ArtifactViewerState {
+        conv_id: 101,
+        artifact_id: "layout-metrics".into(),
+        title: "Layout Metrics Dashboard".into(),
+        artifact_type: "html".into(),
+        version: 1,
+        versions: 1,
+        content: None,
+        loading: true,
+        share_open: false,
+        share_hours: Some(24),
+        share_follow_newest: true,
+    });
+    st.open_overlay(Overlay::ArtifactViewer);
+
+    let mut rt = run(st, (1280.0, 800.0));
+
+    let assert_scroll_children_keyed = |rt: &Runtime<DesktopState>, stage: &str| {
+        let elems = rt.elements();
+        let scroll_idx = elems
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("artifact-content-scroll"))
+            .unwrap_or_else(|| panic!("SB-06 ({stage}): missing artifact-content-scroll"));
+        let scroll_children: Vec<_> = elems
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !e.exiting && e.parent == Some(scroll_idx))
+            .collect();
+        assert!(
+            !scroll_children.is_empty(),
+            "SB-06 ({stage}): artifact-content-scroll has no children"
+        );
+        for (child_idx, child) in &scroll_children {
+            // Skip scrollbar overlay if any; check the content container itself.
+            if child.key.as_deref().is_some_and(|k| k.contains("scroll-bar") || k.contains("scrollbar")) {
+                continue;
+            }
+            assert!(
+                child.key.is_some(),
+                "SB-06 ({stage}): direct child of artifact-content-scroll must have an explicit .key(..) (got path {})",
+                child.path
+            );
+            // Every direct child of the inner content container must also be keyed so 1 -> 2 transitions never emit unkeyed sibling shift.
+            let inner_children: Vec<_> = elems
+                .iter()
+                .filter(|e| !e.exiting && e.parent == Some(*child_idx))
+                .collect();
+            assert!(
+                !inner_children.is_empty(),
+                "SB-06 ({stage}): inner content container has no children"
+            );
+            for inner_child in inner_children {
+                assert!(
+                    inner_child.key.is_some(),
+                    "SB-06 ({stage}): child of `{:?}` must have an explicit .key(..) (got path {})",
+                    child.key,
+                    inner_child.path
+                );
+            }
+        }
+    };
+
+    // Frame 1: loading (1 child)
+    assert_scroll_children_keyed(&rt, "loading");
+
+    // Transition to loaded HTML (2 children: open bar + source markdown)
+    if let Some(v) = rt.state.artifact_viewer.as_mut() {
+        v.loading = false;
+        v.content = Some("<h1>Hello</h1>".into());
+    }
+    for step in 4..8 {
+        rt.frame(step as f64 * 0.5);
+    }
+    assert_scroll_children_keyed(&rt, "loaded-html");
+
+    // Transition to Markdown (1 child)
+    if let Some(v) = rt.state.artifact_viewer.as_mut() {
+        v.artifact_type = "markdown".into();
+        v.content = Some("# Heading\n\nBody text.".into());
+    }
+    for step in 8..12 {
+        rt.frame(step as f64 * 0.5);
+    }
+    assert_scroll_children_keyed(&rt, "loaded-markdown");
+
+    assert!(
+        rt.duplicate_keys().is_empty(),
+        "SB-06: artifact viewer must have no duplicate keys: {:?}",
+        rt.duplicate_keys()
+    );
+}

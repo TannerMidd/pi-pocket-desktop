@@ -201,6 +201,13 @@ pub enum BackendCommand {
         conv_id: ConversationId,
         qid: String,
     },
+    DownloadArtifact {
+        conv_id: ConversationId,
+        artifact_id: String,
+        artifact_type: String,
+        version: Option<u32>,
+        dest_dir: Option<PathBuf>,
+    },
     // ── lane: transcript.live ─────────────────────────────────────────
     //    transcript.live: add new items at the end of this lane.
     // ── end of transcript.live lane header ──
@@ -721,7 +728,8 @@ impl BackendCommand {
             | Self::CreateAskSomeoneLink { .. }
             | Self::DeleteAskSomeoneLink { .. }
             | Self::DeleteAskSomeone { .. }
-            | Self::MarkAskSomeoneUsed { .. } => false,
+            | Self::MarkAskSomeoneUsed { .. }
+            | Self::DownloadArtifact { .. } => false,
             // ── lane: transcript.live ─────────────────────────────────────────
             //    transcript.live: add new items at the end of this lane.
             // ── end of transcript.live lane header ──

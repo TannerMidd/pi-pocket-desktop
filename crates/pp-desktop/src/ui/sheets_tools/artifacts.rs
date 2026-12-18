@@ -1,20 +1,82 @@
-use pp_protocol::types::ArtifactOverviewEntry;
-use pp_state::{AppAction, format_bytes};
-use rune::{
-    Cursor, El, ScrollSpec, col, row, text,
-};
+use std::collections::HashMap;
+
+use pp_protocol::types::{ArtifactOverviewEntry, ConversationId, SessionListItem};
+use pp_state::{AppAction, folder_color_hex, format_bytes, paths::short_path};
+use rune::{Cursor, El, ScrollSpec, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 
 use crate::app_state::{ArtifactViewerState, DesktopState, Overlay};
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
-use super::widgets::{modal_header, badge_pill, secondary_icon_button, danger_icon_button};
+use super::widgets::{badge_pill, danger_icon_button, modal_header, secondary_icon_button};
 
 // ---------------------------------------------------------------------------
 // 4. All Artifacts Modal
 // ---------------------------------------------------------------------------
+
+/// One session's artifacts in the overview, ordered by first appearance (X-23).
+#[derive(Debug)]
+struct ArtifactSessionGroup<'a> {
+    session: ConversationId,
+    title: String,
+    cwd: Option<&'a str>,
+    entries: Vec<&'a ArtifactOverviewEntry>,
+}
+
+/// Groups artifact overview entries by session in first-seen order, matching web
+/// `bySession` (`pi-pocket/web/sheets/all-artifacts.js`).
+fn group_artifacts_by_session<'a>(
+    entries: &'a [ArtifactOverviewEntry],
+    sessions: &'a [SessionListItem],
+) -> Vec<ArtifactSessionGroup<'a>> {
+    let mut index_by_session: HashMap<ConversationId, usize> = HashMap::new();
+    let mut groups: Vec<ArtifactSessionGroup<'a>> = Vec::new();
+
+    for entry in entries {
+        if let Some(&idx) = index_by_session.get(&entry.session) {
+            if groups[idx].title == format!("Session {}", entry.session) {
+                let candidate = entry.session_title.trim();
+                if !candidate.is_empty() {
+                    groups[idx].title = candidate.to_string();
+                }
+            }
+            groups[idx].entries.push(entry);
+            continue;
+        }
+
+        let session_item = sessions.iter().find(|s| s.id == entry.session);
+        let title = {
+            let from_entry = entry.session_title.trim();
+            if !from_entry.is_empty() {
+                from_entry.to_string()
+            } else if let Some(from_session) = session_item
+                .and_then(|s| s.title.as_deref())
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+            {
+                from_session.to_string()
+            } else {
+                format!("Session {}", entry.session)
+            }
+        };
+        let cwd = session_item
+            .map(|s| s.cwd.as_str())
+            .filter(|p| !p.trim().is_empty());
+
+        let idx = groups.len();
+        index_by_session.insert(entry.session, idx);
+        groups.push(ArtifactSessionGroup {
+            session: entry.session,
+            title,
+            cwd,
+            entries: vec![entry],
+        });
+    }
+
+    groups
+}
 
 pub fn render_artifacts_modal(s: &DesktopState, k: &Kit) -> El {
     let t = k.ext::<PocketTokens>();
@@ -47,18 +109,29 @@ pub fn render_artifacts_modal(s: &DesktopState, k: &Kit) -> El {
             },
         ));
 
-    let mut list_inner = col().w_full().padding(14.0).gap(8.0);
+    let mut list_inner = col()
+        .key("art-list-inner")
+        .w_full()
+        .padding(14.0)
+        .gap(12.0);
     if s.app.artifacts.is_empty() {
         list_inner = list_inner.child(
-            col().w_full().py(40.0).center().child(
-                text("No artifacts found across sessions yet.")
-                    .font(k.ty.small)
-                    .color(t.muted),
-            ),
+            col()
+                .key("art-list-empty")
+                .w_full()
+                .py(40.0)
+                .center()
+                .child(
+                    text("No artifacts found across sessions yet.")
+                        .font(k.ty.small)
+                        .color(t.muted),
+                ),
         );
     } else {
-        for (idx, art) in s.app.artifacts.iter().enumerate() {
-            list_inner = list_inner.child(render_artifact_row(idx, art, k, &t));
+        let home = s.app.server_meta.home.as_deref();
+        let groups = group_artifacts_by_session(&s.app.artifacts, &s.app.sessions);
+        for group in groups {
+            list_inner = list_inner.child(render_session_group(&group, home, k, &t));
         }
     }
 
@@ -79,6 +152,79 @@ pub fn render_artifacts_modal(s: &DesktopState, k: &Kit) -> El {
         .child(header)
         .child(toolbar)
         .child(scroll_list)
+}
+
+fn render_session_group(
+    group: &ArtifactSessionGroup<'_>,
+    home: Option<&str>,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let dot_color = group
+        .cwd
+        .map(|cwd| color_u32(folder_color_hex(cwd)))
+        .unwrap_or(t.faint);
+    let folder_display = group
+        .cwd
+        .map(|cwd| short_path(cwd, home))
+        .filter(|p| !p.trim().is_empty());
+
+    let mut head_meta = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(1.0)
+        .child(
+            text(&group.title)
+                .font(k.ty.small_medium)
+                .color(t.text)
+                .truncate(),
+        );
+    if let Some(folder) = folder_display {
+        head_meta = head_meta.child(
+            text(folder)
+                .font(k.ty.small)
+                .color(t.muted)
+                .truncate(),
+        );
+    }
+
+    let count_text = group.entries.len().to_string();
+    let group_header = row()
+        .key(format!("art-group-head-{}", group.session))
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(8.0)
+        .items_center()
+        .fill(t.well)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
+        .child(el().size(7.5, 7.5).radius(t.r_pill).fill(dot_color))
+        .child(head_meta)
+        .child(
+            text(count_text)
+                .key(format!("art-group-count-{}", group.session))
+                .font(k.ty.small_medium)
+                .color(t.muted),
+        );
+
+    let mut rows_col = col()
+        .key(format!("art-group-rows-{}", group.session))
+        .w_full()
+        .padding(8.0)
+        .gap(6.0);
+    for (idx, art) in group.entries.iter().enumerate() {
+        rows_col = rows_col.child(render_artifact_row(idx, art, k, t));
+    }
+
+    col()
+        .key(format!("art-group-{}", group.session))
+        .w_full()
+        .radius(10.0)
+        .fill(t.card)
+        .border(1.0, t.hair_strong)
+        .clip_rounded(10.0)
+        .child(group_header)
+        .child(rows_col)
 }
 
 fn open_artifact_overview_in_viewer(st: &mut DesktopState, art: &ArtifactOverviewEntry) {
@@ -133,22 +279,21 @@ fn render_artifact_row(idx: usize, art: &ArtifactOverviewEntry, k: &Kit, t: &Poc
     };
 
     let sess_id = art.session;
-    let sess_label = if art.session_title.trim().is_empty() {
-        format!("Session #{sess_id}")
+    let ver_current = art.current.max(1);
+    let ver_total = art.versions.max(ver_current);
+    let version_size = if ver_total > 1 {
+        format!(
+            "v{ver_current} / {ver_total} · {}",
+            format_bytes(art.size as f64)
+        )
     } else {
-        art.session_title.clone()
+        format!("v{ver_current} · {}", format_bytes(art.size as f64))
     };
-    let version_size = format!(
-        "v{}/{} · {}",
-        art.current.max(1),
-        art.versions.max(1),
-        format_bytes(art.size as f64)
-    );
 
     let art_for_row = art.clone();
     let art_for_view = art.clone();
     let view_btn = row()
-        .key(format!("art-view-{idx}-{}", art.id))
+        .key(format!("art-view-{sess_id}-{idx}-{}", art.id))
         .px(11.0)
         .py(5.0)
         .gap(5.0)
@@ -164,7 +309,7 @@ fn render_artifact_row(idx: usize, art: &ArtifactOverviewEntry, k: &Kit, t: &Poc
         .child(icons::svg(&icons::ARROW_UP_RIGHT, 13.0, t.brand_fill_ink));
 
     let open_btn = secondary_icon_button(
-        &format!("art-open-{idx}-{}", art.id),
+        &format!("art-open-{sess_id}-{idx}-{}", art.id),
         &icons::CHAT,
         13.0,
         "Session",
@@ -178,7 +323,7 @@ fn render_artifact_row(idx: usize, art: &ArtifactOverviewEntry, k: &Kit, t: &Poc
 
     let art_id_del = art.id.clone();
     let del_btn = danger_icon_button(
-        &format!("art-del-{idx}-{}", art.id),
+        &format!("art-del-{sess_id}-{idx}-{}", art.id),
         &icons::TRASH,
         13.0,
         "Delete",
@@ -193,15 +338,15 @@ fn render_artifact_row(idx: usize, art: &ArtifactOverviewEntry, k: &Kit, t: &Poc
     );
 
     row()
-        .key(format!("art-row-{idx}-{}-{}", art.session, art.id))
+        .key(format!("art-row-{sess_id}-{idx}-{}", art.id))
         .w_full()
-        .px(12.0)
-        .py(10.0)
+        .px(10.0)
+        .py(8.0)
         .gap(10.0)
         .items_center()
-        .radius(10.0)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
+        .radius(8.0)
+        .fill(t.well.alpha(0.45))
+        .border(1.0, t.hair)
         .hover_fill(t.card_raised)
         .child(
             col()
@@ -229,13 +374,10 @@ fn render_artifact_row(idx: usize, art: &ArtifactOverviewEntry, k: &Kit, t: &Poc
                         ),
                 )
                 .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .items_center()
-                        .child(text(sess_label).font(k.ty.small).color(t.muted).truncate())
-                        .child(text("·").font(k.ty.small).color(t.faint))
-                        .child(text(version_size).font(k.ty.mono).color(t.faint)),
+                    text(version_size)
+                        .font(k.ty.mono)
+                        .color(t.faint)
+                        .truncate(),
                 ),
         )
         .child(
@@ -247,4 +389,3 @@ fn render_artifact_row(idx: usize, art: &ArtifactOverviewEntry, k: &Kit, t: &Poc
                 .child(del_btn),
         )
 }
-

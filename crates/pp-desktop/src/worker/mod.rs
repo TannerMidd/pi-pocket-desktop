@@ -9,6 +9,7 @@ use serde_json::Value;
 
 mod actions;
 mod cmd_agy;
+mod cmd_artifacts;
 mod cmd_composer;
 mod cmd_conversation;
 mod cmd_design;
