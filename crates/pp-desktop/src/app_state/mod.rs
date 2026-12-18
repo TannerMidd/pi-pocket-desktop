@@ -586,6 +586,8 @@ pub struct DesktopState {
     // ── lane: tools.memory_schedules ──────────────────────────────────
     //    tools.memory_schedules: add new items at the end of this lane.
     // ── end of tools.memory_schedules lane header ──
+    /// Structured schedule editor and cancel-confirmation state for the Schedules sheet (B2-27b).
+    pub(crate) schedules_ui: Box<crate::ui::sheets_tools::SchedulesSheetState>,
     // ── lane: tools.hooks_background ──────────────────────────────────
     //    tools.hooks_background: add new items at the end of this lane.
     // ── end of tools.hooks_background lane header ──
@@ -898,6 +900,7 @@ impl DesktopState {
             // ── lane: tools.memory_schedules ──────────────────────────────────
             //    tools.memory_schedules: add new items at the end of this lane.
             // ── end of tools.memory_schedules lane header ──
+            schedules_ui: Box::default(),
             // ── lane: tools.hooks_background ──────────────────────────────────
             //    tools.hooks_background: add new items at the end of this lane.
             // ── end of tools.hooks_background lane header ──
