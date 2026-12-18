@@ -1,10 +1,11 @@
 use pp_protocol::types::WorktreePreview;
 use rune::{Cursor, El, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
+use crate::ui::sheets_settings::widgets::kit_focus_ring;
 use crate::worker::BackendCommand;
 
 use super::super::widgets::{checkbox_box, secondary_button};
@@ -75,7 +76,7 @@ pub(super) fn append_worktree_section(
     // Git Worktree checkbox toggle + live WorktreePreview status line
     let worktree_on = s.app.new_session_worktree;
     let cwd_for_wt = current_cwd.to_string();
-    let worktree_toggle = row()
+    let worktree_visual = row()
         .key("new-session-worktree-toggle")
         .w_full()
         .px(10.0)
@@ -100,19 +101,7 @@ pub(super) fn append_worktree_section(
         .hover_fill(k.c.hover)
         .cursor(Cursor::Pointer)
         .hit()
-        .on_press(move |st: &mut DesktopState| {
-            st.app.new_session_worktree = !st.app.new_session_worktree;
-            if st.app.new_session_worktree {
-                let target = effective_cwd(st);
-                let target = if target.is_empty() {
-                    cwd_for_wt.clone()
-                } else {
-                    target
-                };
-                request_worktree_preview(st, &target);
-            }
-        })
-        .child(checkbox_box(worktree_on, k, t))
+        .child(checkbox_box(worktree_on, k, t).a11y_hidden())
         .child(
             col()
                 .grow(1.0)
@@ -127,9 +116,29 @@ pub(super) fn append_worktree_section(
                     text("Start on a dedicated branch & worktree without touching your main checkout.")
                         .font(k.ty.small)
                         .color(t.muted)
-                        .flow(),
+                        .flow()
+                        .a11y_hidden(),
                 ),
         );
+    // AY-15 (INBOX T-128): a named switch with its on and off state (web `role="switch"`): a
+    // Tab stop with the focus ring; Return and Space turn it on and off.
+    let worktree_toggle = headless::Switch::new(worktree_on, kit_focus_ring(worktree_visual, k))
+        .label("Create Git Worktree")
+        .description("Start on a dedicated branch & worktree without touching your main checkout.")
+        .press_on_return(true)
+        .on_toggle(move |st: &mut DesktopState| {
+            st.app.new_session_worktree = !st.app.new_session_worktree;
+            if st.app.new_session_worktree {
+                let target = effective_cwd(st);
+                let target = if target.is_empty() {
+                    cwd_for_wt.clone()
+                } else {
+                    target
+                };
+                request_worktree_preview(st, &target);
+            }
+        })
+        .build();
     form_body = form_body.child(worktree_toggle);
 
     if worktree_on

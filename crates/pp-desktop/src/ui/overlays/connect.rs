@@ -1,5 +1,5 @@
 use pp_state::{AppAction, ConnectionStatus};
-use rune::{Cursor, El, ScrollSpec, Tx, col, el, row, text};
+use rune::{El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 
 use crate::app_state::{DesktopState, Overlay};
@@ -146,7 +146,8 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 st.dispatch(AppAction::SpawnLocalServer);
             },
         ).key("connect-start-local"))
-        .child(
+        .child(sheet_button(
+            // AY-15: a keyboard button (Tab stop, focus ring, Return and Space).
             row()
                 .key("connect-open-invite-qr")
                 .px(10.0)
@@ -157,17 +158,18 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 .fill(t.card)
                 .border(1.0, t.hair_strong)
                 .hover_fill(k.c.hover)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(|st: &mut DesktopState| {
-                    // The Invite sheet shows the same switch: it goes on there (SL-01).
-                    st.access_switch_from_connect = false;
-                    st.app.active_modal = None;
-                    st.open_overlay(Overlay::Invite);
-                })
-                .child(icons::svg(&icons::QR_CODE, 13.0, t.brand))
+                .child(icons::svg(&icons::QR_CODE, 13.0, t.brand).a11y_hidden())
                 .child(text("Invite / Phone QR").font(k.ty.small_medium).color(t.text)),
-        );
+            "Invite / Phone QR",
+            false,
+            k,
+            |st: &mut DesktopState| {
+                // The Invite sheet shows the same switch: it goes on there (SL-01).
+                st.access_switch_from_connect = false;
+                st.app.active_modal = None;
+                st.open_overlay(Overlay::Invite);
+            },
+        ));
 
     let access_panel = overlays_parity::render_access_mode_panel("connect-access", false, s, k, t);
 
@@ -408,3 +410,313 @@ fn submit_connect(st: &mut DesktopState) {
     st.app.active_modal = None;
 }
 
+
+#[cfg(test)]
+mod a11y15_tests {
+    use pp_state::{ActiveModal, RailDestination};
+    use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
+    use serde_json::Value;
+
+    use crate::app_state::{DesktopState, Overlay, WorkspaceBoard};
+    use crate::ui::a11y_budget_tests::{View, measure_prefixes};
+
+    const VIEW: (f32, f32) = (1280.0, 800.0);
+
+    /// The prefixes of package A11Y-15 (`BUDGET_A11Y_15`).
+    const PREFIXES: &[&str] = &[
+        "find-row-",
+        "msg-act-",
+        "msg-sheet-wt-toggle",
+        "branch-local-",
+        "connect-",
+        "activity-board-",
+        "new-session-worktree-toggle",
+    ];
+
+    struct Rig {
+        rt: Runtime<DesktopState>,
+        clock: f64,
+    }
+
+    impl Rig {
+        fn new(st: DesktopState) -> Self {
+            let rt = Runtime::new(st, crate::ui::render_root, VIEW, Env::new(true, 1.0));
+            let mut rig = Rig { rt, clock: 0.0 };
+            rig.frames(4);
+            rig
+        }
+
+        fn frames(&mut self, n: usize) {
+            for _ in 0..n {
+                self.clock += 0.25;
+                self.rt.frame(self.clock);
+            }
+        }
+
+        fn key(&mut self, key: Key) {
+            self.rt.key(KeyEvent {
+                key,
+                mods: Mods::NONE,
+            });
+            self.frames(3);
+        }
+
+        fn focus(&self) -> Option<String> {
+            self.rt.presented_focus_key().map(str::to_owned)
+        }
+
+        fn live(&self, key: &str) -> ElementInfo {
+            self.rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("no live element `{key}`"))
+        }
+
+        /// Presses Tab until the focus is on `key`; fails after `max` presses.
+        fn tab_to(&mut self, key: &str, max: usize) {
+            let mut seen = Vec::new();
+            for _ in 0..max {
+                self.key(Key::Tab);
+                let now = self.focus();
+                if now.as_deref() == Some(key) {
+                    return;
+                }
+                seen.push(now.unwrap_or_else(|| "<none>".into()));
+            }
+            panic!(
+                "AY-15: {max} Tab presses never reach `{key}`; the focus went to: {}",
+                seen.join(", ")
+            );
+        }
+
+        fn tree(&self) -> Value {
+            serde_json::from_str(&self.rt.accessibility_json().to_string())
+                .expect("valid accessibility json")
+        }
+
+        fn node(&self, key: &str) -> Value {
+            fn find(node: &Value, key: &str) -> Option<Value> {
+                if node.get("key").and_then(Value::as_str) == Some(key) {
+                    return Some(node.clone());
+                }
+                node.get("children")
+                    .and_then(Value::as_array)
+                    .and_then(|kids| kids.iter().find_map(|c| find(c, key)))
+            }
+            find(&self.tree(), key).unwrap_or_else(|| panic!("`{key}` is not in the a11y tree"))
+        }
+
+        fn has_state(&self, key: &str, state: &str) -> bool {
+            self.node(key)
+                .get("states")
+                .and_then(Value::as_array)
+                .is_some_and(|s| s.iter().any(|v| v.as_str() == Some(state)))
+        }
+
+        /// The `activeDescendant` of the focused node of the accessibility tree.
+        fn active_descendant(&self) -> Option<String> {
+            fn find(node: &Value) -> Option<String> {
+                let focused = node
+                    .get("states")
+                    .and_then(Value::as_array)
+                    .is_some_and(|s| s.iter().any(|v| v.as_str() == Some("focused")));
+                if focused {
+                    return node
+                        .get("activeDescendant")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                }
+                node.get("children")
+                    .and_then(Value::as_array)
+                    .and_then(|kids| kids.iter().find_map(find))
+            }
+            find(&self.tree())
+        }
+
+        /// `key` is a focusable control of `role`, its name starts with `name`, and its hit
+        /// area is at least 24x24 pt.
+        fn assert_control(&self, key: &str, role: &str, name: &str) {
+            let el = self.live(key);
+            assert_eq!(el.role, role, "AY-15: `{key}` must have role {role}");
+            assert!(el.focusable, "AY-15: `{key}` must take the keyboard focus");
+            let acc = el.accessible_name.clone().unwrap_or_default();
+            assert!(acc.starts_with(name), "AY-15: `{key}` name {acc:?} must start with {name:?}");
+            assert_min_target(&el);
+        }
+    }
+
+    fn assert_min_target(el: &ElementInfo) {
+        assert!(
+            el.target[2] >= 24.0 && el.target[3] >= 24.0,
+            "AY-15: `{:?}` hit area {:?} must be at least 24x24 pt",
+            el.key,
+            el.target
+        );
+    }
+
+    fn demo_state() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st
+    }
+
+    fn modal_state(modal: ActiveModal) -> DesktopState {
+        let mut st = demo_state();
+        st.app.active_modal = Some(modal);
+        st
+    }
+
+    fn assert_no_issue(view: View) {
+        let got = measure_prefixes(view, VIEW, PREFIXES);
+        assert_eq!(got, Default::default(), "AY-15: {view:?} must have no A11Y-15 a11y issue");
+    }
+
+    /// Message menu: Copy full text is a keyboard button; Return copies and closes the menu.
+    #[inline(never)]
+    fn message_copy() {
+        let mut st = demo_state();
+        st.open_overlay(Overlay::MessageActions { entry_id: 7 });
+        let mut rig = Rig::new(st);
+        rig.tab_to("msg-act-copy", 40);
+        rig.assert_control("msg-act-copy", "button", "Copy full text");
+        rig.key(Key::Enter);
+        assert!(rig.rt.state.overlay.is_none(), "AY-15: Return on `msg-act-copy` must close the menu");
+        assert!(
+            rig.rt.state.app.notices.iter().any(|n| n.message == "Copied full entry text"),
+            "AY-15: Return on `msg-act-copy` must copy the entry"
+        );
+    }
+
+    /// Message menu: the worktree option is a named switch; Space turns it on.
+    #[inline(never)]
+    fn message_worktree_switch() {
+        let mut st = demo_state();
+        st.open_overlay(Overlay::MessageActions { entry_id: 7 });
+        let mut rig = Rig::new(st);
+        let key = "msg-sheet-wt-toggle-switch";
+        rig.tab_to(key, 40);
+        rig.assert_control(key, "switch", "Fork / resend into a new git worktree");
+        assert!(rig.has_state(key, "unchecked"), "AY-15: `{key}` must start off");
+        rig.key(Key::Text(" ".into()));
+        assert!(rig.rt.state.message_sheet_worktree, "AY-15: Space on `{key}` must turn it on");
+        assert!(rig.has_state(key, "checked"), "AY-15: `{key}` must show the on state");
+    }
+
+    /// Branch picker: the rows are a listbox of options; the search field keeps the focus and
+    /// names the active branch; Down moves it.
+    #[inline(never)]
+    fn branch_rows() {
+        let mut rig = Rig::new(modal_state(ActiveModal::BranchPicker));
+        let first = "branch-local-feat/rune-renderer";
+        let second = "branch-local-main";
+        for key in [first, second, "branch-local-fix/worktree-cleanup"] {
+            let row = rig.live(key);
+            assert_eq!(row.role, "option", "AY-15: `{key}` must be an option");
+            let acc = row.accessible_name.clone().unwrap_or_default();
+            let name = key.trim_start_matches("branch-local-");
+            assert!(acc.starts_with(name), "AY-15: `{key}` name {acc:?} must start with {name:?}");
+        }
+        assert_eq!(rig.live("branch-picker-list").role, "listbox", "AY-15: the branches must be a listbox");
+        let field = rig.focus();
+        assert!(field.is_some(), "AY-15: the branch search field must have the focus");
+        assert_eq!(rig.active_descendant().as_deref(), Some(first), "AY-15: the first branch must be active");
+        rig.key(Key::Down);
+        assert_eq!(rig.focus(), field, "AY-15: Down must keep the focus in the search field");
+        assert_eq!(rig.active_descendant().as_deref(), Some(second), "AY-15: Down must move to the next branch");
+        assert!(rig.has_state(second, "selected"), "AY-15: the active branch must be selected");
+    }
+
+    /// Connect: Invite / Phone QR is a keyboard button that opens the Invite sheet; each
+    /// access mode pill is at least 24x24 pt.
+    #[inline(never)]
+    fn connect_invite_and_pills() {
+        let mut rig = Rig::new(modal_state(ActiveModal::Connect));
+        for &(mode, label, _) in pp_protocol::types::ACCESS_MODES {
+            let key = format!("connect-access-mode-{mode}");
+            rig.assert_control(&key, "button", label);
+        }
+        rig.tab_to("connect-open-invite-qr", 40);
+        rig.assert_control("connect-open-invite-qr", "button", "Invite / Phone QR");
+        rig.key(Key::Enter);
+        assert_eq!(
+            rig.rt.state.overlay,
+            Some(Overlay::Invite),
+            "AY-15: Return on `connect-open-invite-qr` must open the Invite sheet"
+        );
+        assert!(rig.rt.state.app.active_modal.is_none(), "AY-15: the Connect dialog must close");
+    }
+
+    /// Activity page: both board links are keyboard buttons that open their board.
+    #[inline(never)]
+    fn activity_board(key: &str, name: &str, press: Key, want: WorkspaceBoard) {
+        let mut st = demo_state();
+        st.app.rail_dest = RailDestination::Activity;
+        st.app.sidebar_folded = false;
+        let mut rig = Rig::new(st);
+        rig.tab_to(key, 80);
+        rig.assert_control(key, "button", name);
+        let issues: Vec<String> = rig
+            .rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("activity-board-")))
+            .map(|i| format!("{:?} {:?}: {}", i.key, i.rule, i.detail))
+            .collect();
+        assert!(issues.is_empty(), "AY-15: the Activity board links must have no a11y issue: {issues:?}");
+        rig.key(press.clone());
+        assert_eq!(
+            rig.rt.state.workspace_board,
+            Some(want),
+            "AY-15: {press:?} on `{key}` must open its board"
+        );
+    }
+
+    /// AY-15: the small dialog controls are keyboard controls: Tab reaches each one (or, in a
+    /// listbox, the search field that owns it), it has a role and a name, and the keys press it.
+    #[test]
+    fn a11y15_small_dialog_controls_are_tab_stops() {
+        message_copy();
+        message_worktree_switch();
+        branch_rows();
+        connect_invite_and_pills();
+        activity_board(
+            "activity-board-subagents",
+            "Subagents Board",
+            Key::Enter,
+            WorkspaceBoard::Subagents,
+        );
+        activity_board(
+            "activity-board-running",
+            "Running Board",
+            Key::Text(" ".into()),
+            WorkspaceBoard::Running,
+        );
+        for view in [View::MessageMenu, View::BranchPicker, View::Connect, View::Find] {
+            assert_no_issue(view);
+        }
+    }
+
+    /// AY-15 (INBOX T-128): the New Session worktree option is a named switch with its on and
+    /// off state; Tab reaches it, and Space and Return turn it on and off.
+    #[test]
+    fn a11y15_worktree_toggle_is_named_switch() {
+        let key = "new-session-worktree-toggle";
+        let mut rig = Rig::new(modal_state(ActiveModal::NewSession));
+        rig.tab_to(key, 40);
+        rig.assert_control(key, "switch", "Create Git Worktree");
+        assert!(rig.has_state(key, "unchecked"), "AY-15: `{key}` must start off");
+        rig.key(Key::Text(" ".into()));
+        assert!(rig.rt.state.app.new_session_worktree, "AY-15: Space on `{key}` must turn it on");
+        assert!(rig.has_state(key, "checked"), "AY-15: `{key}` must show the on state");
+        assert_eq!(rig.focus().as_deref(), Some(key), "AY-15: the focus must stay on `{key}`");
+        rig.key(Key::Enter);
+        assert!(!rig.rt.state.app.new_session_worktree, "AY-15: Return on `{key}` must turn it off");
+        assert!(rig.has_state(key, "unchecked"), "AY-15: `{key}` must show the off state");
+        drop(rig);
+        for size in [VIEW, (800.0, 600.0)] {
+            let got = measure_prefixes(View::NewSession, size, PREFIXES);
+            assert_eq!(got, Default::default(), "AY-15: New Session {size:?} must have no A11Y-15 issue");
+        }
+    }
+}

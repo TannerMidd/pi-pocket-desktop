@@ -2,7 +2,10 @@ use std::collections::HashSet;
 
 use pp_protocol::types::{ClientBlock, ClientEntry, PinItem};
 use pp_state::RoomState;
-use rune::{Color, Cursor, El, Icon, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{
+    AutoComplete, Color, Cursor, El, Icon, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row,
+    text,
+};
 use rune_kit::{Kit, TextInput};
 use serde_json::Value;
 
@@ -33,6 +36,15 @@ fn close_find_overlay(st: &mut DesktopState) {
     st.stop_find_search();
     st.find.pinned_view = false;
     close_parity_overlay(st);
+}
+
+fn find_row_key(entry_id: u64) -> String {
+    format!("find-row-{entry_id}")
+}
+
+/// Scrolls the Find results so the active option shows (AY-15).
+fn reveal_find_row(tx: &mut Tx, entry_id: u64) {
+    tx.scroll_into_view_in("find-results-scroll", find_row_key(entry_id));
 }
 
 fn role_colors(role: &str, t: &PocketTokens) -> (Color, Color) {
@@ -663,11 +675,15 @@ pub(super) fn push_find(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &P
 
     let match_ids: Vec<u64> = matches.iter().map(|m| m.entry_id).collect();
     let match_ids_submit = match_ids.clone();
+    // AY-15: the field keeps the focus and names the active option (web `aria-activedescendant`).
+    let active_option = match_ids.get(selected_idx).map(|eid| find_row_key(*eid));
 
     let search_input = TextInput::new(edit_ref)
         .placeholder("Search user messages, assistant text, tool paths/commands, shell, notes…")
         .width(None)
         .autofocus()
+        .auto_complete(AutoComplete::List)
+        .active_descendant(active_option)
         .on_edit(move |st: &mut DesktopState| {
             st.surface_text_edits
                 .entry(KEY_FIND.to_string())
@@ -691,22 +707,23 @@ pub(super) fn push_find(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &P
                 close_find_overlay(st);
             }
         })
-        .on_key_preview(move |st: &mut DesktopState, ev: &KeyEvent, _tx: &mut Tx| {
+        .on_key_preview(move |st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
             let len = match_ids.len();
             match ev.key {
                 Key::Down => {
                     if len > 0 {
-                        st.find_selected_idx = (st.find_selected_idx + 1) % len;
+                        st.find_selected_idx = (st.find_selected_idx.min(len - 1) + 1) % len;
+                        reveal_find_row(tx, match_ids[st.find_selected_idx]);
                     }
                     true
                 }
                 Key::Up => {
                     if len > 0 {
-                        st.find_selected_idx = if st.find_selected_idx == 0 {
-                            len - 1
-                        } else {
-                            st.find_selected_idx - 1
+                        st.find_selected_idx = match st.find_selected_idx.min(len - 1) {
+                            0 => len - 1,
+                            i => i - 1,
                         };
+                        reveal_find_row(tx, match_ids[st.find_selected_idx]);
                     }
                     true
                 }
@@ -730,7 +747,13 @@ pub(super) fn push_find(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &P
         .child(icons::svg(&icons::SEARCH, 14.5, t.muted))
         .child(el().grow(1.0).min_w(0.0).child(search_input));
 
-    let mut list_inner = col().key("find-results-list").w_full().padding(10.0).gap(4.0);
+    let mut list_inner = col()
+        .key("find-results-list")
+        .role("listbox")
+        .label("Matches in this session")
+        .w_full()
+        .padding(10.0)
+        .gap(4.0);
     if room.is_none() {
         list_inner = list_inner.child(
             el().key("find-empty-no-room").w_full().child(empty_state_box(
@@ -781,7 +804,7 @@ pub(super) fn push_find(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &P
             }
             list_inner = list_inner.child(
                 row()
-                    .key(format!("find-row-{eid}"))
+                    .key(find_row_key(eid))
                     .w_full()
                     .px(10.0)
                     .py(8.0)
@@ -801,6 +824,7 @@ pub(super) fn push_find(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &P
                     .cursor(Cursor::Pointer)
                     .hit()
                     .role("option")
+                    .a11y_selected(is_sel)
                     .on_press(move |st: &mut DesktopState| {
                         st.highlighted_entry_id = Some(eid);
                         st.scroll_to_entry_id = Some(eid);
@@ -1637,5 +1661,189 @@ mod tests {
                 &format!("Find pinned resolved names at {}x{}", viewport.0, viewport.1),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod a11y15_tests {
+    use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
+    use serde_json::Value;
+
+    use crate::app_state::DesktopState;
+    use crate::ui::a11y_budget_tests::{View, measure_prefixes};
+
+    fn user_entry(id: u64, text: &str) -> pp_protocol::types::ClientEntry {
+        pp_protocol::types::ClientEntry::User {
+            id,
+            text: text.to_string(),
+            images: 0,
+            from: None,
+            files: None,
+            at: None,
+            presentation: None,
+        }
+    }
+
+    struct Rig {
+        rt: Runtime<DesktopState>,
+        clock: f64,
+    }
+
+    impl Rig {
+        fn new(st: DesktopState) -> Self {
+            let rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+            let mut rig = Rig { rt, clock: 0.0 };
+            rig.frames(4);
+            rig
+        }
+
+        fn frames(&mut self, n: usize) {
+            for _ in 0..n {
+                self.clock += 0.25;
+                self.rt.frame(self.clock);
+            }
+        }
+
+        fn key(&mut self, key: Key) {
+            self.rt.key(KeyEvent {
+                key,
+                mods: Mods::NONE,
+            });
+            self.frames(3);
+        }
+
+        fn focus(&self) -> Option<String> {
+            self.rt.presented_focus_key().map(str::to_owned)
+        }
+
+        fn live(&self, key: &str) -> ElementInfo {
+            self.rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("no live element `{key}`"))
+        }
+
+        fn tree(&self) -> Value {
+            serde_json::from_str(&self.rt.accessibility_json().to_string())
+                .expect("valid accessibility json")
+        }
+
+        /// The `activeDescendant` of the focused node of the accessibility tree.
+        fn active_descendant(&self) -> Option<String> {
+            fn find(node: &Value) -> Option<String> {
+                let focused = node
+                    .get("states")
+                    .and_then(Value::as_array)
+                    .is_some_and(|s| s.iter().any(|v| v.as_str() == Some("focused")));
+                if focused {
+                    return node
+                        .get("activeDescendant")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                }
+                node.get("children")
+                    .and_then(Value::as_array)
+                    .and_then(|kids| kids.iter().find_map(find))
+            }
+            find(&self.tree())
+        }
+
+        fn has_state(&self, key: &str, state: &str) -> bool {
+            fn find(node: &Value, key: &str) -> Option<Value> {
+                if node.get("key").and_then(Value::as_str) == Some(key) {
+                    return Some(node.clone());
+                }
+                node.get("children")
+                    .and_then(Value::as_array)
+                    .and_then(|kids| kids.iter().find_map(|c| find(c, key)))
+            }
+            find(&self.tree(), key)
+                .unwrap_or_else(|| panic!("`{key}` is not in the a11y tree"))
+                .get("states")
+                .and_then(Value::as_array)
+                .is_some_and(|s| s.iter().any(|v| v.as_str() == Some(state)))
+        }
+    }
+
+    /// The demo session with 3 matches for one word: newest first, `find-row-803`, `-802`, `-801`.
+    fn find_state() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        for id in [801, 802, 803] {
+            room.entries
+                .insert(id, user_entry(id, &format!("ay15word entry {id}")));
+            room.order.push(id);
+        }
+        st.open_find("ay15word");
+        st
+    }
+
+    const ROWS: [&str; 3] = ["find-row-803", "find-row-802", "find-row-801"];
+
+    /// AY-15: the Find results are a listbox of options. The search field keeps the focus and
+    /// names the active option (`aria-activedescendant`); Up and Down move it, and Return opens it.
+    #[test]
+    fn a11y15_find_results_listbox_keys() {
+        let mut rig = Rig::new(find_state());
+        let list = rig.live("find-results-list");
+        assert_eq!(list.role, "listbox", "AY-15: `find-results-list` must be a listbox");
+        assert!(
+            list.accessible_name.as_deref().is_some_and(|n| !n.trim().is_empty()),
+            "AY-15: the Find listbox must have a name"
+        );
+        for key in ROWS {
+            let row = rig.live(key);
+            assert_eq!(row.role, "option", "AY-15: `{key}` must be an option");
+            assert!(
+                row.accessible_name.as_deref().is_some_and(|n| n.starts_with("User")),
+                "AY-15: `{key}` name {:?} must start with its visible text",
+                row.accessible_name
+            );
+        }
+        let field = rig.focus();
+        assert!(field.is_some(), "AY-15: the Find search field must have the focus");
+        assert_eq!(
+            rig.active_descendant().as_deref(),
+            Some(ROWS[0]),
+            "AY-15: the focused search field must name the first match as its active option"
+        );
+        assert!(rig.has_state(ROWS[0], "selected"), "AY-15: the active option must be selected");
+        assert!(rig.has_state(ROWS[1], "unselected"), "AY-15: the other options must be unselected");
+
+        // Down, Down, Up, Up, Up: 802, 801, 802, 803, then Up wraps to 801.
+        for (key, want) in [
+            (Key::Down, 1),
+            (Key::Down, 2),
+            (Key::Up, 1),
+            (Key::Up, 0),
+            (Key::Up, 2),
+        ] {
+            rig.key(key.clone());
+            assert_eq!(rig.focus(), field, "AY-15: {key:?} must keep the focus in the search field");
+            assert_eq!(
+                rig.active_descendant().as_deref(),
+                Some(ROWS[want]),
+                "AY-15: {key:?} must make `{}` the active option",
+                ROWS[want]
+            );
+            assert!(
+                rig.has_state(ROWS[want], "selected"),
+                "AY-15: `{}` must be selected after {key:?}",
+                ROWS[want]
+            );
+        }
+
+        rig.key(Key::Enter);
+        assert_eq!(
+            rig.rt.state.highlighted_entry_id,
+            Some(801),
+            "AY-15: Return must open the active option"
+        );
+        assert!(rig.rt.state.overlay.is_none(), "AY-15: Return must close Find");
+
+        let got = measure_prefixes(View::Find, (1280.0, 800.0), &["find-row-"]);
+        assert_eq!(got, Default::default(), "AY-15: the Find rows must have no a11y issue");
     }
 }
