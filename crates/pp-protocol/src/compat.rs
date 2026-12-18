@@ -99,7 +99,7 @@ pub enum ServerCompat {
     Supported { version: Version },
     /// Newer than the range (or an untested pre-release above its lower bound).
     Newer { version: Version },
-    /// Older than the range: features that need newer routes must be hidden.
+    /// Older than the range: routes that the app needs can be missing.
     Older { version: Version },
     /// The server reported no version, or one that does not parse.
     Unknown { reported: Option<String> },
@@ -131,7 +131,7 @@ impl ServerCompat {
             )),
             Self::Older { version } => Some(format!(
                 "Pi Pocket server {version} is older than this app supports ({label}). \
-                 Features that need a newer server are hidden. Update the server."
+                 Some features may not work. Update the server."
             )),
             Self::Unknown {
                 reported: Some(raw),
