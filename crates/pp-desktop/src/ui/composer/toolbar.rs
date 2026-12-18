@@ -586,9 +586,10 @@ pub(super) fn render_composer_toolbar(
             .hit()
             .fill(active_fill)
             .hover_fill(k.on(k.c.submit_hover, active_fill))
-            .on_press(move |s: &mut DesktopState| {
+            .on_press(move |s: &mut DesktopState, tx: &mut Tx| {
                 if !s.is_sending(room_id) && !has_blocking_attachments(s) {
                     s.submit_composer();
+                    s.flush_pending_clipboard(tx);
                 }
             })
             .child(icons::svg(send_icon, send_icon_size, t.ink_on(active_fill)));

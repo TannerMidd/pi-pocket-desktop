@@ -3392,3 +3392,545 @@ fn t38_x65_demo_create_session_swaps_draft() {
         "X-65: switching back to old demo session must restore its draft"
     );
 }
+
+// ── B2-23b: /remember, /schedule, /name /cwd /copy /session /resume /login /peek, /model, /theme ──
+
+#[inline(never)]
+fn b223b_drain(rx: &mut tokio_mpsc::UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
+    let mut out = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        out.push(cmd);
+    }
+    out
+}
+
+#[inline(never)]
+fn b223b_assert_no_chat_send(cmds: &[BackendCommand], label: &str) {
+    assert!(
+        !cmds.iter().any(|c| matches!(
+            c,
+            BackendCommand::SubmitWithAttachments { .. }
+                | BackendCommand::App(AppAction::Submit { .. })
+        )),
+        "{label}: slash command must never reach Pi as a chat message, got {cmds:?}"
+    );
+}
+
+#[inline(never)]
+fn b223b_sample_model(provider: &str, id: &str, name: &str) -> pp_protocol::types::ModelSummary {
+    pp_protocol::types::ModelSummary {
+        provider: provider.to_string(),
+        id: id.to_string(),
+        name: name.to_string(),
+        reasoning: true,
+        context_window: 200_000,
+        images: true,
+        levels: Vec::new(),
+        scoped: Some(true),
+        sign_in: None,
+    }
+}
+
+#[inline(never)]
+fn b223b_remember_owner_case() {
+    let (mut st, mut rx) = b107a_connected(1);
+    st.app.user.role = "owner".into();
+    let _ = b223b_drain(&mut rx);
+
+    st.composer_edit
+        .replace_text("/remember Always run cargo check before tests");
+    st.submit_composer();
+
+    let cmds = b223b_drain(&mut rx);
+    b223b_assert_no_chat_send(&cmds, "/remember <lesson>");
+    assert!(
+        cmds.iter().any(|c| matches!(
+            c,
+            BackendCommand::App(AppAction::AddMemory { id: 1, text, scope })
+                if text == "Always run cargo check before tests" && scope == "project"
+        )),
+        "P-134: /remember must dispatch AddMemory with scope=project, got {cmds:?}"
+    );
+    assert_eq!(st.composer_edit.text, "");
+    let notice = st.app.notices.last().expect("P-134 notice");
+    assert_eq!(notice.level, "info");
+    assert!(
+        notice.message.contains("Remembered"),
+        "expected Remembered notice, got {:?}",
+        notice.message
+    );
+
+    // `/remember` without args opens Memory sheet rather than sending to Pi.
+    st.composer_edit.replace_text("/remember");
+    st.submit_composer();
+    let cmds2 = b223b_drain(&mut rx);
+    b223b_assert_no_chat_send(&cmds2, "/remember (no args)");
+    assert_eq!(st.app.active_modal, Some(ActiveModal::Memory));
+}
+
+#[inline(never)]
+fn b223b_remember_viewer_case() {
+    let (mut st, mut rx) = b107a_connected(1);
+    st.app.user.role = "viewer".into();
+    let _ = b223b_drain(&mut rx);
+
+    st.composer_edit.replace_text("/remember secret");
+    st.submit_composer();
+
+    let cmds = b223b_drain(&mut rx);
+    b223b_assert_no_chat_send(&cmds, "/remember as viewer");
+    assert!(
+        !cmds
+            .iter()
+            .any(|c| matches!(c, BackendCommand::App(AppAction::AddMemory { .. }))),
+        "viewer must not dispatch AddMemory, got {cmds:?}"
+    );
+    assert!(
+        st.app.notices.last().is_some(),
+        "viewer /remember should show a notice"
+    );
+}
+
+#[test]
+fn b223b_p134_remember_saves_lesson_not_message() {
+    b223b_remember_owner_case();
+    b223b_remember_viewer_case();
+}
+
+#[test]
+fn b223b_p135_schedule_with_args_adds_schedule() {
+    let (mut st, mut rx) = b107a_connected(1);
+    let _ = b223b_drain(&mut rx);
+
+    st.composer_edit
+        .replace_text("/schedule in 2h check the deploy");
+    st.submit_composer();
+
+    let cmds = b223b_drain(&mut rx);
+    b223b_assert_no_chat_send(&cmds, "/schedule <when> <text>");
+    assert_ne!(
+        st.app.active_modal,
+        Some(ActiveModal::Schedules),
+        "P-135: /schedule with args must add the schedule instead of opening the sheet"
+    );
+    assert!(
+        cmds.iter().any(|c| matches!(
+            c,
+            BackendCommand::AddSchedule {
+                conv_id: 1,
+                schedule,
+            } if schedule.when.as_deref() == Some("in 2h check the deploy")
+        )),
+        "P-135: expected BackendCommand::AddSchedule with when='in 2h check the deploy', got {cmds:?}"
+    );
+    assert_eq!(st.composer_edit.text, "");
+
+    // `/schedule` with no args opens the Schedules sheet.
+    st.composer_edit.replace_text("/schedule");
+    st.submit_composer();
+    let cmds2 = b223b_drain(&mut rx);
+    b223b_assert_no_chat_send(&cmds2, "/schedule (no args)");
+    assert_eq!(st.app.active_modal, Some(ActiveModal::Schedules));
+}
+
+#[inline(never)]
+fn b223b_p136_case(raw: &str) {
+    let (mut st, mut rx) = b107a_connected(1);
+    st.app.server_meta.home = Some("/home/owner".into());
+    st.app.sidebar_folded = true;
+    {
+        let room = st.app.rooms.entry(1).or_default();
+        room.agent.model = Some(pp_protocol::types::ModelRef {
+            provider: "anthropic".into(),
+            model_id: "claude-sonnet-4-20260101".into(),
+        });
+        room.agent.model_name = Some("Claude Sonnet 4".into());
+        room.agent.reasoning = Some(true);
+        room.agent.thinking_level = "high".into();
+        room.agent.context_window = Some(200_000);
+        room.agent.cwd = "/home/owner/work/app".into();
+        room.stats.context_tokens = Some(50_000);
+        room.stats.cost = 1.25;
+        room.order.push(10);
+        room.entries.insert(
+            10,
+            ClientEntry::Assistant {
+                id: 10,
+                blocks: vec![pp_protocol::types::ClientBlock::Text {
+                    text: "Hello from Pi.".into(),
+                }],
+                stop_reason: None,
+                error: None,
+                model: None,
+                provider: None,
+                at: None,
+                partial: None,
+            },
+        );
+    }
+    let _ = b223b_drain(&mut rx);
+
+    st.composer_edit.replace_text(raw);
+    st.submit_composer();
+
+    let cmds = b223b_drain(&mut rx);
+    b223b_assert_no_chat_send(&cmds, raw);
+
+    match raw {
+        "/name New title" => {
+            assert!(
+                cmds.iter().any(|c| matches!(
+                    c,
+                    BackendCommand::App(AppAction::UpdateSession {
+                        id: 1,
+                        title: Some(t),
+                        archived: None,
+                    }) if t == "New title"
+                )),
+                "P-136: /name <title> must dispatch UpdateSession, got {cmds:?}"
+            );
+        }
+        "/name" | "/rename" => {
+            assert_eq!(
+                st.overlay,
+                Some(Overlay::SessionActions { session_id: 1 }),
+                "P-136: {raw} without arg must open rename overlay"
+            );
+        }
+        "/cwd /tmp/proj" => {
+            assert!(
+                cmds.iter().any(|c| matches!(
+                    c,
+                    BackendCommand::App(AppAction::Configure {
+                        id: 1,
+                        cwd: Some(dir),
+                        ..
+                    }) if dir == "/tmp/proj"
+                )),
+                "P-136: /cwd /tmp/proj must configure cwd, got {cmds:?}"
+            );
+        }
+        "/cwd" => {
+            assert_eq!(st.overlay, Some(Overlay::Worktree));
+            assert_eq!(st.change_folder_session, Some(1));
+        }
+        "/copy" => {
+            assert_eq!(
+                st.pending_clipboard.as_deref(),
+                Some("Hello from Pi."),
+                "P-136: /copy must queue Pi's last reply for clipboard"
+            );
+            let notice = st.app.notices.last().expect("/copy notice");
+            assert_eq!(notice.level, "info");
+            assert!(
+                notice.message.contains("Copied"),
+                "P-136: /copy must report copied reply, got {:?}",
+                notice.message
+            );
+        }
+        "/session" => {
+            let notice = st.app.notices.last().expect("/session notice");
+            assert_eq!(notice.level, "info");
+            assert!(
+                notice.message.contains("Claude Sonnet 4 (high)")
+                    && notice.message.contains("context 25% of 200k")
+                    && notice.message.contains("$1.25")
+                    && notice.message.contains("~/work/app"),
+                "P-136: /session notice must include model, context, cost, cwd; got {:?}",
+                notice.message
+            );
+        }
+        "/resume" => {
+            assert!(
+                st.app.launcher_open && st.app.launcher_query == "@",
+                "P-136: /resume must open session resume launcher, open={} query={:?}",
+                st.app.launcher_open,
+                st.app.launcher_query
+            );
+            assert!(
+                !st.app.sidebar_folded,
+                "P-136: /resume should unfold a folded sidebar"
+            );
+        }
+        "/login" => {
+            assert_eq!(st.app.active_modal, Some(ActiveModal::Providers));
+            assert!(
+                cmds.iter()
+                    .any(|c| matches!(c, BackendCommand::App(AppAction::LoadProviders))),
+                "P-136: /login must load providers, got {cmds:?}"
+            );
+        }
+        "/peek" => {
+            assert_eq!(
+                st.app.inspector,
+                InspectorTab::Peeks,
+                "P-136: /peek must open Peeks inspector"
+            );
+        }
+        other => panic!("unexpected case {other}"),
+    }
+}
+
+#[test]
+fn b223b_p136_unknown_desktop_command_never_reaches_pi() {
+    for raw in [
+        "/name New title",
+        "/name",
+        "/rename",
+        "/cwd /tmp/proj",
+        "/cwd",
+        "/copy",
+        "/session",
+        "/resume",
+        "/login",
+        "/peek",
+    ] {
+        b223b_p136_case(raw);
+    }
+}
+
+#[inline(never)]
+fn b223b_model_unique_and_ambiguous_case() {
+    let (mut st, mut rx) = b107a_connected(1);
+    st.app.models = vec![
+        b223b_sample_model("anthropic", "claude-sonnet-4", "Claude Sonnet 4"),
+        b223b_sample_model("anthropic", "claude-opus-4", "Claude Opus 4"),
+        b223b_sample_model("openai", "gpt-5", "GPT-5"),
+    ];
+    let _ = b223b_drain(&mut rx);
+
+    // Unique part match switches immediately without opening ModelPicker.
+    st.composer_edit.replace_text("/model sonnet");
+    st.submit_composer();
+    let cmds = b223b_drain(&mut rx);
+    b223b_assert_no_chat_send(&cmds, "/model sonnet");
+    assert!(
+        cmds.iter().any(|c| matches!(
+            c,
+            BackendCommand::App(AppAction::Configure {
+                id: 1,
+                model: Some(m),
+                ..
+            }) if m.provider == "anthropic" && m.model_id == "claude-sonnet-4"
+        )),
+        "X-05: /model sonnet must select anthropic/claude-sonnet-4, got {cmds:?}"
+    );
+    assert_ne!(st.app.active_modal, Some(ActiveModal::ModelPicker));
+
+    // Multiple matches open the filtered model picker list.
+    st.composer_edit.replace_text("/model claude");
+    st.submit_composer();
+    let cmds2 = b223b_drain(&mut rx);
+    assert!(
+        !cmds2
+            .iter()
+            .any(|c| matches!(c, BackendCommand::App(AppAction::Configure { .. }))),
+        "X-05: ambiguous /model claude must not auto-configure, got {cmds2:?}"
+    );
+    assert_eq!(st.app.active_modal, Some(ActiveModal::ModelPicker));
+    assert_eq!(st.model_filter_edit.text, "claude");
+
+    // No match notifies and opens the unfiltered model picker.
+    st.app.active_modal = None;
+    st.composer_edit.replace_text("/model zzz-nonexistent");
+    st.submit_composer();
+    assert_eq!(st.app.active_modal, Some(ActiveModal::ModelPicker));
+    assert_eq!(st.model_filter_edit.text, "");
+    let notice = st.app.notices.last().expect("no-match notice");
+    assert!(
+        notice.message.contains("No model matches"),
+        "expected 'No model matches' notice, got {:?}",
+        notice.message
+    );
+}
+
+#[inline(never)]
+fn b223b_model_same_id_keeps_provider_case() {
+    let (mut st, mut rx) = b107a_connected(1);
+    st.app.models = vec![
+        b223b_sample_model("anthropic", "claude-sonnet-4", "Claude Sonnet 4"),
+        b223b_sample_model("openrouter", "claude-sonnet-4", "Claude Sonnet 4"),
+    ];
+    st.app.rooms.entry(1).or_default().agent.model = Some(pp_protocol::types::ModelRef {
+        provider: "openrouter".into(),
+        model_id: "claude-opus-4".into(),
+    });
+    let _ = b223b_drain(&mut rx);
+
+    st.composer_edit.replace_text("/model claude-sonnet-4");
+    st.submit_composer();
+    let cmds = b223b_drain(&mut rx);
+    assert!(
+        cmds.iter().any(|c| matches!(
+            c,
+            BackendCommand::App(AppAction::Configure {
+                id: 1,
+                model: Some(m),
+                ..
+            }) if m.provider == "openrouter" && m.model_id == "claude-sonnet-4"
+        )),
+        "X-05: same model id across providers must keep current provider, got {cmds:?}"
+    );
+}
+
+#[test]
+fn b223b_x05_model_part_match() {
+    b223b_model_unique_and_ambiguous_case();
+    b223b_model_same_id_keeps_provider_case();
+}
+
+#[inline(never)]
+fn b223b_theme_looks_and_palettes_case() {
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    st.select_theme_id("gruvbox");
+    assert_eq!(st.app.look, pp_state::ThemeLook::Pocket);
+
+    // `/theme lantern` chooses the Lantern look AND its palette (not palette only).
+    assert!(st.execute_slash_command("/theme lantern"));
+    assert_eq!(
+        st.app.look,
+        pp_state::ThemeLook::Lantern,
+        "X-196: /theme lantern must choose ThemeLook::Lantern"
+    );
+    assert_eq!(st.theme_id, "lantern");
+    assert!(!st.app.launcher_open);
+
+    // `/theme pocket` chooses the Pocket look (must NOT open launcher).
+    assert!(st.execute_slash_command("/theme pocket"));
+    assert_eq!(
+        st.app.look,
+        pp_state::ThemeLook::Pocket,
+        "X-196: /theme pocket must choose ThemeLook::Pocket"
+    );
+    assert!(
+        !st.app.launcher_open,
+        "X-196: /theme pocket must not open the launcher"
+    );
+
+    // Prefix palette match sets colors without changing look.
+    assert!(st.execute_slash_command("/theme gruv"));
+    assert_eq!(st.theme_id, "gruvbox");
+    assert_eq!(st.app.look, pp_state::ThemeLook::Pocket);
+
+    // `/theme` with no args opens Appearance.
+    assert!(st.execute_slash_command("/theme"));
+    assert_eq!(st.app.active_modal, Some(ActiveModal::Appearance));
+
+    // Unknown theme name keeps composer text and pushes an error notice.
+    st.app.active_modal = None;
+    st.app.active_session = Some(1);
+    st.app.rooms.entry(1).or_default();
+    st.composer_edit.replace_text("/theme no-such-theme");
+    st.submit_composer();
+    assert_eq!(
+        st.composer_edit.text, "/theme no-such-theme",
+        "X-196: unknown /theme argument must keep text in composer"
+    );
+    let err = st.app.notices.last().expect("unknown theme error notice");
+    assert_eq!(err.level, "error");
+    assert!(err.message.contains("No theme or colors called"));
+}
+
+#[inline(never)]
+fn b223b_theme_server_themes_case() {
+    const THEMES_JSON: &str = r##"[
+      {"id": "pocket", "name": "Pocket", "builtIn": true, "css": ["/themes/pocket/r1/theme.css"], "usable": true},
+      {"id": "studio", "name": "Studio", "css": ["/themes/studio/s1/theme.css"],
+       "colors": {"background": "#101418", "foreground": "#e6edf3"}, "usable": true},
+      {"id": "paper", "name": "Paper", "css": [],
+       "colors": {"mode": "light", "background": "#f8f6f2", "foreground": "#222222"}, "usable": true}
+    ]"##;
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    let themes: Vec<pp_state::ServerTheme> =
+        serde_json::from_str(THEMES_JSON).expect("server themes json");
+    st.app.server_themes = Some(themes);
+
+    // Stylesheet server theme is chosen as a server look + brings its colors.
+    assert!(st.execute_slash_command("/theme studio"));
+    assert_eq!(
+        st.theme_ui.server_look.as_deref(),
+        Some("studio"),
+        "X-196: /theme studio must choose server look 'studio'"
+    );
+    assert_eq!(st.theme_id, "studio");
+
+    // Colors-only server theme changes palette and keeps current look.
+    assert!(st.execute_slash_command("/theme paper"));
+    assert_eq!(st.theme_id, "paper");
+    assert_eq!(st.theme_ui.server_look.as_deref(), Some("studio"));
+
+    // `/theme pocket` clears the server look and returns to Pocket.
+    assert!(st.execute_slash_command("/theme pocket"));
+    assert_eq!(st.theme_ui.server_look, None);
+    assert_eq!(st.app.look, pp_state::ThemeLook::Pocket);
+}
+
+#[test]
+fn b223b_x196_theme_pocket_chooses_look() {
+    b223b_theme_looks_and_palettes_case();
+    b223b_theme_server_themes_case();
+}
+
+#[test]
+fn b223b_p136_copy_writes_last_reply_to_clipboard() {
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    st.app.active_session = Some(1);
+    st.app.rooms.entry(1).or_default();
+
+    // No assistant reply yet -> notice and nothing copied.
+    let mut rt = rune::Runtime::new(
+        st,
+        |_s, _cx| rune::el(),
+        (800.0, 600.0),
+        rune::Env::default(),
+    );
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    rt.update(|s, tx| {
+        s.composer_edit.replace_text("/copy");
+        s.submit_composer();
+        s.flush_pending_clipboard(tx);
+    });
+    assert_eq!(board.text().as_deref().map(String::as_str), None);
+    assert_eq!(
+        rt.state.app.notices.last().map(|n| n.message.as_str()),
+        Some("Pi has not replied yet.")
+    );
+
+    // With an assistant reply -> writes full reply text to Rune's clipboard.
+    rt.update(|s, tx| {
+        let room = s.app.rooms.entry(1).or_default();
+        room.order.push(7);
+        room.entries.insert(
+            7,
+            ClientEntry::Assistant {
+                id: 7,
+                blocks: vec![
+                    ClientBlock::Text {
+                        text: "First paragraph.".into(),
+                    },
+                    ClientBlock::Text {
+                        text: "Second paragraph.".into(),
+                    },
+                ],
+                stop_reason: None,
+                error: None,
+                model: None,
+                provider: None,
+                at: None,
+                partial: None,
+            },
+        );
+        s.composer_edit.replace_text("/copy");
+        s.submit_composer();
+        s.flush_pending_clipboard(tx);
+    });
+    assert_eq!(
+        board.text().as_deref().map(String::as_str),
+        Some("First paragraph.\nSecond paragraph.")
+    );
+    assert_eq!(
+        rt.state.app.notices.last().map(|n| n.message.as_str()),
+        Some("Copied Pi’s last reply.")
+    );
+}

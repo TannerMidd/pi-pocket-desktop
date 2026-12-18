@@ -265,11 +265,13 @@ fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketT
         .placeholder(placeholder)
         .auto_complete(AutoComplete::List)
         .active_descendant(active_ac_option.as_deref())
-        .on_key_preview(move |s: &mut DesktopState, ev: &KeyEvent, _tx: &mut Tx| {
+        .on_key_preview(move |s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
             if s.is_sending(room_id) {
                 return false;
             }
-            handle_composer_key_preview(s, ev)
+            let handled = handle_composer_key_preview(s, ev);
+            s.flush_pending_clipboard(tx);
+            handled
         })
         .on_edit(|s: &mut DesktopState| &mut s.composer_edit)
         .on_input_paste(move |s: &mut DesktopState, content: &ClipboardContent, _tx: &mut Tx| {
@@ -285,9 +287,10 @@ fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketT
             sync_autocomplete_dismissal(s);
             s.note_composer_typing(room_id);
         })
-        .on_submit(move |s: &mut DesktopState, _tx: &mut Tx| {
+        .on_submit(move |s: &mut DesktopState, tx: &mut Tx| {
             if !s.is_sending(room_id) && !has_blocking_attachments(s) {
                 s.submit_composer();
+                s.flush_pending_clipboard(tx);
             }
         })
         .build(k);
