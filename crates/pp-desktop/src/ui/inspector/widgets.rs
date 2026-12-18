@@ -465,26 +465,7 @@ pub(crate) fn peek_tool_label(val: &serde_json::Value) -> Option<String> {
     if name.is_empty() {
         return None;
     }
-    let mut args = val.get("args").cloned().unwrap_or(serde_json::Value::Null);
-    let arg = |key: &str| {
-        args.get(key)
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-    };
-    // `web/calls.js` `describeCall`: an artifact by its title, else its id (CH-02).
-    if matches!(name, "artifact" | "artifact_inline") {
-        return Some(match arg("title").or_else(|| arg("id")) {
-            Some(subject) => format!("Artifact {}", truncate_chars(subject, 110)),
-            None => "Artifact".to_string(),
-        });
-    }
-    // A label never shows the body of a file or an edit, only what names it (CH-02).
-    if let Some(map) = args.as_object_mut() {
-        for key in ["content", "edits", "oldText", "newText", "old_text", "new_text"] {
-            map.remove(key);
-        }
-    }
+    let args = val.get("args").cloned().unwrap_or(serde_json::Value::Null);
     let label = crate::ui::transcript::friendly_tool_label(name, &args);
     let subject = crate::ui::transcript::extract_tool_subject(name, &args);
     Some(if subject.trim().is_empty() {
