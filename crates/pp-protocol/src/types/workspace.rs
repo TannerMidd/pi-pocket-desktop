@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangedFile {
     pub path: String,
@@ -11,6 +11,18 @@ pub struct ChangedFile {
     pub removed: Option<u32>,
     #[serde(default)]
     pub by_pi: bool,
+    /// Changes whenever the file does (its size and modification time); absent for a deleted file.
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+/// A file Pi wrote or edited that git shows no uncommitted change for (committed since, or no repository).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PiEditedFile {
+    pub path: String,
+    #[serde(default, deserialize_with = "de_u64_lenient")]
+    pub entry_id: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -33,6 +45,9 @@ pub struct ChangesResponse {
     pub files: Vec<ChangedFile>,
     #[serde(default)]
     pub more: u32,
+    /// Files Pi wrote or edited that git shows no change for, with Pi's last call entry id.
+    #[serde(default)]
+    pub pi_only: Vec<PiEditedFile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

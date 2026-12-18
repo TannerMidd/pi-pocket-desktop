@@ -797,14 +797,14 @@ mod tests {
             r#"{"conversation":{"id":1,"title":"T","cwd":"/w"},
                 "decisions":{"call_1":{"allow":true,"by":"Ada","userId":"u1","at":1700000000000},"call_2":{"allow":false,"by":"Lancet","userId":"","at":2,"ask":true}},
                 "linkedPeers":{"session-abc":7},
-                "artifactsEnded":{"dash":1700000000005},
+                "artifactsEnded":{"dash":3},
                 "schedules":[{"id":"s1","version":"0","text":"t","next":1,"zone":"UTC","by":"u1","runs":0,"skipped":2,"skippedAt":3,"createdAt":4,"paused":5,"pausedBy":"u2","held":"The session is stopped"}]}"#,
         )
         .unwrap();
         let decisions = view.decisions.as_ref().unwrap();
         assert!(decisions["call_1"].allow && !decisions["call_2"].allow && decisions["call_2"].ask);
         assert_eq!(view.linked_peers.as_ref().unwrap()["session-abc"], 7);
-        assert_eq!(view.artifacts_ended.as_ref().unwrap()["dash"], 1_700_000_000_005);
+        assert_eq!(view.artifacts_ended.as_ref().unwrap()["dash"], 3);
         let schedule = &view.schedules.as_ref().unwrap()[0];
         assert_eq!(schedule.skipped, Some(2));
         assert_eq!(schedule.held.as_deref(), Some("The session is stopped"));
@@ -898,5 +898,169 @@ mod tests {
             set.workspace_unavailable,
             Some(Some("The folder is gone".to_string()))
         );
+    }
+
+    #[test]
+    fn t32_x52_conversation_header_decodes_worktree_released() {
+        let json = r#"{
+            "id": 12,
+            "kind": "session",
+            "title": "Worker",
+            "cwd": "/repo/main",
+            "worktreeReleased": {
+                "branch": "pocket/w-12",
+                "at": 1700000000123,
+                "state": "released"
+            },
+            "inRepository": true
+        }"#;
+        let header: ConversationHeader = serde_json::from_str(json).unwrap();
+        let rel = header.worktree_released.as_ref().expect("worktreeReleased");
+        assert_eq!(rel.branch, "pocket/w-12");
+        assert_eq!(rel.at, 1_700_000_000_123);
+        assert_eq!(rel.state, "released");
+        assert!(rel.is_released());
+        assert_eq!(rel.source, None);
+
+        let serialized = serde_json::to_value(&header).unwrap();
+        assert_eq!(serialized["worktreeReleased"]["state"], "released");
+    }
+
+    #[test]
+    fn t32_x70_session_artifact_keeps_exact_version_list() {
+        let json = r#"{
+            "id": "dash",
+            "title": "Metrics Dashboard",
+            "type": "text/html",
+            "versions": [
+                {"version": 1, "size": 120, "createdAt": 1700000000001},
+                {"version": 4, "size": 340, "createdAt": 1700000000004, "assets": 2}
+            ]
+        }"#;
+        let art: SessionArtifact = serde_json::from_str(json).unwrap();
+        assert_eq!(art.versions, 2);
+        assert_eq!(art.current, 4);
+        assert_eq!(art.size, 340);
+        assert_eq!(art.updated_at, 1_700_000_000_004);
+        assert_eq!(art.version_list, vec![1, 4]);
+
+        // Round-trip through Serialize/Deserialize keeps the exact list.
+        let again: SessionArtifact =
+            serde_json::from_value(serde_json::to_value(&art).unwrap()).unwrap();
+        assert_eq!(again.version_list, vec![1, 4]);
+
+        // Legacy count format leaves version_list empty.
+        let legacy: SessionArtifact =
+            serde_json::from_str(r#"{"id":"old","title":"Old","type":"text/html","current":3,"versions":3}"#)
+                .unwrap();
+        assert_eq!(legacy.versions, 3);
+        assert!(legacy.version_list.is_empty());
+    }
+
+    #[test]
+    fn t32_x76_running_board_task_decodes_conversation_id() {
+        let json = r#"{
+            "now": 1700000000000,
+            "sessions": [{
+                "id": 101,
+                "title": "Parent",
+                "busy": true,
+                "approvals": 0,
+                "cwd": "/repo",
+                "spent": 0.12,
+                "tasks": [{
+                    "id": 77,
+                    "kind": "pocket.shell",
+                    "label": "!cargo test",
+                    "status": "running",
+                    "conversationId": 202,
+                    "subagent": "builder"
+                }]
+            }]
+        }"#;
+        let board: RunningBoard = serde_json::from_str(json).unwrap();
+        let task = &board.sessions[0].tasks[0];
+        assert_eq!(task.conversation_id, Some(202));
+        assert_eq!(task.subagent.as_deref(), Some("builder"));
+
+        let serialized = serde_json::to_value(&board).unwrap();
+        assert_eq!(serialized["sessions"][0]["tasks"][0]["conversationId"], 202);
+    }
+
+    #[test]
+    fn t32_x77_auth_event_payload_decodes_login_type() {
+        let json = r#"{
+            "flowId": "flow-1",
+            "providerId": "anthropic",
+            "providerName": "Anthropic",
+            "step": "done",
+            "ok": false,
+            "loginType": "api_key",
+            "error": "Sign-in did not finish. Try again.",
+            "details": "401 unauthorized"
+        }"#;
+        let payload: AuthEventPayload = serde_json::from_str(json).unwrap();
+        assert_eq!(payload.ok, Some(false));
+        assert_eq!(payload.login_type.as_deref(), Some("api_key"));
+
+        let serialized = serde_json::to_value(&payload).unwrap();
+        assert_eq!(serialized["loginType"], "api_key");
+    }
+
+    #[test]
+    fn t32_x92_changes_response_decodes_pi_only_and_file_version() {
+        let json = r#"{
+            "repo": {"root": "/repo", "branch": "main", "head": "abc1234"},
+            "files": [{
+                "path": "src/main.rs",
+                "kind": "modified",
+                "added": 12,
+                "removed": 3,
+                "byPi": true,
+                "version": "1024:1700000000123"
+            }],
+            "more": 0,
+            "piOnly": [
+                {"path": "README.md", "entryId": 42}
+            ]
+        }"#;
+        let changes: ChangesResponse = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            changes.files[0].version.as_deref(),
+            Some("1024:1700000000123")
+        );
+        assert_eq!(
+            changes.pi_only,
+            vec![PiEditedFile {
+                path: "README.md".into(),
+                entry_id: 42,
+            }]
+        );
+
+        let serialized = serde_json::to_value(&changes).unwrap();
+        assert_eq!(serialized["files"][0]["version"], "1024:1700000000123");
+        assert_eq!(serialized["piOnly"][0]["path"], "README.md");
+        assert_eq!(serialized["piOnly"][0]["entryId"], 42);
+    }
+
+    #[test]
+    fn t32_x113_live_limit_decodes_reset_at() {
+        let json = r#"{
+            "provider": "anthropic",
+            "modelId": "claude-sonnet-4-6",
+            "scope": "account",
+            "kind": "reset",
+            "until": 1700000060000,
+            "resetAt": 1700000055000,
+            "reason": "Rate limit reached",
+            "tries": 2,
+            "probing": false
+        }"#;
+        let limit: LiveLimit = serde_json::from_str(json).unwrap();
+        assert_eq!(limit.until, 1_700_000_060_000);
+        assert_eq!(limit.reset_at, Some(1_700_000_055_000));
+
+        let serialized = serde_json::to_value(&limit).unwrap();
+        assert_eq!(serialized["resetAt"], 1_700_000_055_000_u64);
     }
 }

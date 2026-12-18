@@ -330,8 +330,10 @@ mod tests {
                         added: Some(1),
                         removed: Some(0),
                         by_pi: false,
+                        ..ChangedFile::default()
                     }],
                     more: 0,
+                    ..ChangesResponse::default()
                 },
             },
         );

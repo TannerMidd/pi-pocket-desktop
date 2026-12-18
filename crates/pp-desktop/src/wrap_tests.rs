@@ -2049,6 +2049,7 @@ fn b219b_p087_rate_limit_300_char_reason_fits_390x844() {
         model_id: Some("claude-sonnet-4-6".into()),
         kind: "rate".into(),
         until: NOW_MS + 75_000,
+        reset_at: None,
         reason: reason_300.clone(),
         tries: 2,
         probing: false,

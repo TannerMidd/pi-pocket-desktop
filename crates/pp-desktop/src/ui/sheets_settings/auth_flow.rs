@@ -474,7 +474,11 @@ pub(super) fn render_auth_flow_card(
         let (flow_again, provider, login_type) = (
             flow.flow_id.clone(),
             flow.provider_id.clone(),
-            flow.login_type.clone().unwrap_or_else(|| "oauth".to_string()),
+            done.login_type
+                .as_deref()
+                .or(flow.login_type.as_deref())
+                .unwrap_or("oauth")
+                .to_string(),
         );
         let flow_dismiss = flow.flow_id.clone();
         return card.child(err_box).child(
@@ -538,4 +542,82 @@ pub(super) fn render_auth_flow_card(
         t,
         move |st: &mut DesktopState| cancel_flow(st, &flow_cancel),
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{AuthEventPayload, ProviderRow, ServerEvent};
+    use pp_state::{ActiveModal, AppAction, apply_server_event};
+    use rune::{Env, Runtime};
+    use serde_json::json;
+    use tokio::sync::mpsc as tokio_mpsc;
+
+    use crate::app_state::DesktopState;
+    use crate::worker::BackendCommand;
+
+    #[test]
+    fn t32_x77_start_again_prefers_login_type_from_done_event() {
+        let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.active_modal = Some(ActiveModal::Providers);
+        st.app.auth_flow = None;
+        st.app.providers = vec![ProviderRow {
+            id: "anthropic".into(),
+            name: "Anthropic".into(),
+            configured: false,
+            source: None,
+            label: None,
+            api_key: true,
+            oauth: Some("Sign in with Claude".into()),
+            pi_only: None,
+            about: None,
+            models: 4,
+            classifiers: 0,
+            needs_sign_in: None,
+        }];
+        // Even if the client previously noted "oauth" (or nothing), the server's `done` event
+        // carries the authoritative `loginType: "api_key"`.
+        st.app.note_auth_login("anthropic", "oauth");
+        let payload: AuthEventPayload = serde_json::from_value(json!({
+            "flowId": "f-x77",
+            "providerId": "anthropic",
+            "providerName": "Anthropic",
+            "step": "done",
+            "ok": false,
+            "loginType": "api_key",
+            "error": "Sign-in did not finish. Try again.",
+            "details": "401 unauthorized"
+        }))
+        .expect("auth payload");
+        apply_server_event(&mut st.app, ServerEvent::AuthEvent(payload));
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 900.0),
+            Env::new(true, 1.0),
+        );
+        for i in 0..4 {
+            rt.frame(i as f64 * 0.016);
+        }
+        while rx.try_recv().is_ok() {}
+
+        rt.click("prov-auth-again");
+        rt.frame(0.016);
+
+        let mut cmds = Vec::new();
+        while let Ok(c) = rx.try_recv() {
+            cmds.push(c);
+        }
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::ProviderLogin {
+                    provider_id,
+                    login_type,
+                }) if provider_id == "anthropic" && login_type == "api_key"
+            )),
+            "Start again must prefer loginType from done ok:false event, got: {cmds:?}"
+        );
+    }
 }

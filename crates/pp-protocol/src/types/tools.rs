@@ -239,7 +239,7 @@ pub struct HooksResponse {
     pub repo_watches: Vec<RepoWatchView>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RunningBoardTask {
     pub id: u64,
@@ -249,6 +249,9 @@ pub struct RunningBoardTask {
     pub label: String,
     #[serde(default)]
     pub status: String,
+    /// The conversation the task works in: the session, or one of its subagents.
+    #[serde(default)]
+    pub conversation_id: Option<ConversationId>,
     #[serde(default)]
     pub subagent: Option<String>,
 }

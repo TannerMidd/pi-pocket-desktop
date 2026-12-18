@@ -57,7 +57,7 @@ pub struct CustomProviderRow {
     pub models: Vec<Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthEventPayload {
     pub flow_id: String,
@@ -74,6 +74,9 @@ pub struct AuthEventPayload {
     pub event: Option<Value>,
     #[serde(default)]
     pub ok: Option<bool>,
+    /// Login method (`oauth` or `api_key`) reported by the server on `done` (`ok: false`).
+    #[serde(default)]
+    pub login_type: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]

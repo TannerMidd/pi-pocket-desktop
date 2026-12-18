@@ -14,6 +14,8 @@ use crate::state::AppState;
 pub struct AuthFlowDone {
     pub error: Option<String>,
     pub details: Option<String>,
+    /// Login method (`oauth` or `api_key`) reported by the server on `done` (`ok: false`).
+    pub login_type: Option<String>,
 }
 
 /// The sign-in that the Providers sheet shows.
@@ -125,9 +127,14 @@ impl AppState {
                         .unwrap_or_else(|| "Sign-in did not finish. Try again.".to_string()),
                 );
                 flow.prompt = None;
+                let login_type = auth.login_type.filter(|s| !s.trim().is_empty());
+                if let Some(ref lt) = login_type {
+                    flow.login_type = Some(lt.clone());
+                }
                 flow.done = Some(AuthFlowDone {
                     error,
                     details: auth.details.filter(|d| !d.trim().is_empty()),
+                    login_type,
                 });
             }
             _ => {}
@@ -265,5 +272,28 @@ mod tests {
         assert!(state.auth_flow.is_none());
         step(&mut state, "f1", "done", json!({ "ok": false, "error": "Sign-in did not finish. Try again." }));
         assert!(state.auth_flow.is_none(), "the done of a closed flow does not open it again");
+    }
+
+    #[test]
+    fn t32_x77_done_not_ok_preserves_server_login_type() {
+        let mut state = AppState::default();
+        state.note_auth_login("anthropic", "oauth");
+        step(
+            &mut state,
+            "f2",
+            "done",
+            json!({
+                "ok": false,
+                "loginType": "api_key",
+                "error": "Sign-in did not finish. Try again.",
+                "details": "401"
+            }),
+        );
+        let flow = state.auth_flow.as_ref().expect("failed flow stays");
+        assert_eq!(flow.login_type.as_deref(), Some("api_key"));
+        assert_eq!(
+            flow.done.as_ref().and_then(|d| d.login_type.as_deref()),
+            Some("api_key")
+        );
     }
 }

@@ -1482,6 +1482,7 @@ mod tests {
             model_id: Some("claude-sonnet-4-6".into()),
             kind: "rate".into(),
             until: NOW + 75_000,
+            reset_at: None,
             reason: "Rate limit exceeded on anthropic".into(),
             tries: 2,
             probing: false,

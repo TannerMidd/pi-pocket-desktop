@@ -259,6 +259,7 @@ mod tests {
                 versions: 2,
                 size: 512,
                 updated_at: 1000,
+                ..pp_protocol::types::SessionArtifact::default()
             }]),
             trust: None,
             authors: None,
@@ -748,6 +749,7 @@ mod tests {
                 prompt: Some(json!({ "label": "API key" })),
                 event: None,
                 ok: None,
+                login_type: None,
                 error: None,
                 details: None,
             }),
@@ -764,6 +766,7 @@ mod tests {
                 prompt: None,
                 event: None,
                 ok: Some(true),
+                login_type: None,
                 error: None,
                 details: None,
             }),

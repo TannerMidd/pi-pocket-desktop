@@ -1096,6 +1096,7 @@ mod tests {
                             label: "running sleep 60".into(),
                             status: "running".into(),
                             subagent: None,
+                            ..RunningBoardTask::default()
                         },
                         // Already finished in room.entries -> must be suppressed.
                         RunningBoardTask {
@@ -1104,6 +1105,7 @@ mod tests {
                             label: "running echo already-done".into(),
                             status: "running".into(),
                             subagent: None,
+                            ..RunningBoardTask::default()
                         },
                         // Subagent task -> must not show in parent transcript.
                         RunningBoardTask {
@@ -1112,6 +1114,7 @@ mod tests {
                             label: "running subagent cmd".into(),
                             status: "running".into(),
                             subagent: Some("helper".into()),
+                            ..RunningBoardTask::default()
                         },
                     ],
                 },
@@ -1130,6 +1133,7 @@ mod tests {
                         label: "running other room cmd".into(),
                         status: "running".into(),
                         subagent: None,
+                        ..RunningBoardTask::default()
                     }],
                 },
             ],
@@ -1233,6 +1237,7 @@ mod tests {
                     label: format!("running {long_500}"),
                     status: "running".into(),
                     subagent: None,
+                    ..RunningBoardTask::default()
                 }],
             }],
             schedules: Vec::new(),
