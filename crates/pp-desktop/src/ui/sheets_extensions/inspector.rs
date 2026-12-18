@@ -277,7 +277,7 @@ fn render_module_inspector(
 
     // Browser UI status: modules in ServerMeta::ui without a native desktop port
     if crate::ext_ui::unsupported_module_for(&s.app.server_meta.ui, m.slug()).is_some() {
-        let open_btn = row()
+        let open_visual = row()
             .key(format!("ext-inspector-open-web-{}", m.file))
             .min_h(26.0)
             .px(12.0)
@@ -286,22 +286,23 @@ fn render_module_inspector(
             .items_center()
             .radius(t.r_control)
             .fill(t.brand_fill)
-            .cursor(Cursor::Pointer)
-            .hit()
-            .role("button")
-            .focusable(true)
-            .press_on_return()
-            .label(crate::ext_ui::OPEN_IN_WEB_LABEL)
             .help("Open Pi Pocket in your browser to use this extension's screens")
-            .on_press(|st: &mut DesktopState| {
-                crate::ext_ui::open_in_web_app(st);
-            })
-            .child(icons::svg(&icons::EXTERNAL, 13.0, t.brand_fill_ink))
+            .child(icons::svg(&icons::EXTERNAL, 13.0, t.brand_fill_ink).a11y_hidden())
             .child(
                 text(crate::ext_ui::OPEN_IN_WEB_LABEL)
                     .font(k.ty.small_medium)
                     .color(t.brand_fill_ink),
             );
+        let open_btn = headless::Button::new(kit_focus_ring(
+            open_visual.cursor(Cursor::Pointer).hit(),
+            k,
+        ))
+        .label(crate::ext_ui::OPEN_IN_WEB_LABEL)
+        .press_on_return(true)
+        .on_press(|st: &mut DesktopState| {
+            crate::ext_ui::open_in_web_app(st);
+        })
+        .build();
 
         body = body.child(
             col()
@@ -1983,6 +1984,74 @@ mod tests {
     #[test]
     fn swfix4_sn03_pip_compact_by_keyboard() {
         check_sn03_pip_compact();
+    }
+
+    #[inline(never)]
+    fn check_x341_open_web_has_focus_ring() {
+        let (mut st, mut rx) = swfix4_loaded_state("change-atlas.ts", true, true, true);
+        st.app.active_session = Some(101);
+        if let Some(ext) = st.app.extensions.as_mut() {
+            ext.modules.push(swfix4_module_row(
+                "change-atlas.ts",
+                "Change Atlas",
+                "drop-in",
+                true,
+            ));
+        }
+        st.app.server_meta.ui.push(pp_protocol::types::ExtensionUiModuleInfo {
+            module: "change-atlas".into(),
+            title: "Change Atlas".into(),
+            url: "/x/change-atlas/1/index.js".into(),
+            tools: Vec::new(),
+        });
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = Runtime::new(st, crate::ui::render_root, SWFIX4_VIEW, Env::new(true, 1.0));
+        let mut clock = 0.0;
+        swfix4_settle(&mut rt, &mut clock);
+        while rx.try_recv().is_ok() {}
+
+        let btn_key = "ext-inspector-open-web-change-atlas.ts";
+        swfix4_assert_control(&rt, btn_key, "button", crate::ext_ui::OPEN_IN_WEB_LABEL);
+
+        // Decorative external-link icon must be hidden from the accessibility tree.
+        let a11y = rt.accessibility_json();
+        let btn_node = swfix4_find_a11y(&a11y, btn_key)
+            .unwrap_or_else(|| panic!("X-341: missing a11y node `{btn_key}`"));
+        let non_text_children: Vec<_> = btn_node["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["role"].as_str() != Some("text") && c["role"].as_str() != Some("staticText"))
+            .collect();
+        eprintln!("X-341 a11y node `{btn_key}`: {btn_node}");
+        assert!(
+            non_text_children.is_empty(),
+            "X-341: decorative icons::EXTERNAL inside `{btn_key}` must be a11y_hidden, \
+             found non-text children: {non_text_children:?}"
+        );
+
+        // Tab reaches Open in web app and paints an unclipped kit focus ring.
+        swfix4_tab_to(&mut rt, btn_key, &mut clock, ring_color);
+
+        // Space and Return both activate Open in web app.
+        for activate in [rune::Key::Text(" ".into()), rune::Key::Enter] {
+            swfix4_press(&mut rt, activate.clone(), rune::Mods::NONE, &mut clock);
+            let mut opened = false;
+            while let Ok(cmd) = rx.try_recv() {
+                if matches!(cmd, crate::worker::BackendCommand::OpenInWebApp { .. }) {
+                    opened = true;
+                }
+            }
+            assert!(
+                opened,
+                "X-341: activating `{btn_key}` via {activate:?} must dispatch OpenInWebApp"
+            );
+        }
+    }
+
+    #[test]
+    fn a11y28_x341_open_web_has_focus_ring() {
+        check_x341_open_web_has_focus_ring();
     }
 }
 
