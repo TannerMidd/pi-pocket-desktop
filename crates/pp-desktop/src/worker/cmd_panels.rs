@@ -58,6 +58,33 @@ pub(super) async fn handle(
                 }
             }
         }
+        BackendCommand::DownloadSessionFile {
+            conv_id,
+            path,
+            dest,
+        } => {
+            let bytes = client.fetch_session_file_bytes(conv_id, &path).await?;
+            let dest_for_write = dest.clone();
+            tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+                if let Some(parent) = dest_for_write.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&dest_for_write, &bytes)
+            })
+            .await
+            .map_err(|err| pp_protocol::ProtocolError::Io(std::io::Error::other(err)))?
+            .map_err(pp_protocol::ProtocolError::Io)?;
+            emit_srv(ServerEvent::Notice(pp_protocol::types::NoticeEvent {
+                level: "info".into(),
+                link: None,
+                message: format!("Saved to {}", dest.display()),
+            }));
+        }
+        BackendCommand::RevealSessionPath { conv_id, path } => {
+            client.reveal_path(conv_id, &path).await?;
+        }
         BackendCommand::SendBrowserInput { conv_id, events } => {
             client.send_browser_input(conv_id, &events).await?;
         }
@@ -163,4 +190,122 @@ pub(super) fn spawn_browser_frames(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use crate::worker::{BackendCommand, BackendEvent};
+
+    #[tokio::test]
+    async fn b335b_p204_p205_worker_executes_download_and_reveal() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local mock server");
+        let addr = listener.local_addr().expect("local addr");
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_srv = seen.clone();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.expect("read");
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("").to_string();
+                seen_srv.lock().unwrap().push(first_line.clone());
+
+                if first_line.starts_with("GET ") {
+                    let body = b"saved file payload\n";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    sock.write_all(resp.as_bytes()).await.expect("write hdr");
+                    sock.write_all(body).await.expect("write body");
+                } else {
+                    let body = b"{\"ok\":true}";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    sock.write_all(resp.as_bytes()).await.expect("write hdr");
+                    sock.write_all(body).await.expect("write body");
+                }
+            }
+        });
+
+        let client = pp_protocol::PocketClient::new(format!("http://{addr}"), "test-token")
+            .expect("client");
+        let bg = Arc::new(Mutex::new(HashMap::new()));
+        let events: Arc<Mutex<Vec<pp_protocol::ServerEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = Arc::new(|_| {});
+        let events_cb = events.clone();
+        let emit_srv: Arc<dyn Fn(pp_protocol::ServerEvent) + Send + Sync> = Arc::new(move |ev| {
+            events_cb.lock().unwrap().push(ev);
+        });
+
+        let unique = std::process::id();
+        let dest = std::env::temp_dir().join(format!("ppd-b335b-download-{unique}.txt"));
+        let _ = std::fs::remove_file(&dest);
+
+        crate::worker::dispatch::execute_command(
+            client.clone(),
+            None,
+            0,
+            bg.clone(),
+            BackendCommand::DownloadSessionFile {
+                conv_id: 7,
+                path: "src/hello.txt".into(),
+                dest: dest.clone(),
+            },
+            &emit,
+            &emit_srv,
+        )
+        .await;
+
+        let written = std::fs::read(&dest).expect("downloaded file must exist");
+        assert_eq!(written, b"saved file payload\n");
+        let _ = std::fs::remove_file(&dest);
+        assert!(
+            events.lock().unwrap().iter().any(|ev| matches!(
+                ev,
+                pp_protocol::ServerEvent::Notice(n)
+                    if n.level == "info" && n.message.contains("Saved to")
+            )),
+            "DownloadSessionFile must emit a Saved info notice"
+        );
+
+        crate::worker::dispatch::execute_command(
+            client,
+            None,
+            0,
+            bg,
+            BackendCommand::RevealSessionPath {
+                conv_id: 7,
+                path: "src/lib.rs".into(),
+            },
+            &emit,
+            &emit_srv,
+        )
+        .await;
+
+        server.await.expect("mock server done");
+        let reqs = seen.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(
+            reqs[0].starts_with("GET ") && reqs[0].contains("c/7/file"),
+            "DownloadSessionFile must call fetch_session_file_bytes: {:?}",
+            reqs[0]
+        );
+        assert!(
+            reqs[1].starts_with("POST ") && reqs[1].contains("c/7/") && reqs[1].contains("reveal"),
+            "RevealSessionPath must call reveal_path: {:?}",
+            reqs[1]
+        );
+    }
 }

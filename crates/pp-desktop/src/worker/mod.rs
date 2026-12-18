@@ -39,6 +39,7 @@ mod spawn;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use cmd_artifacts::default_downloads_dir;
 pub use commands::{BackendCommand, BackendEvent, HiddenToken};
 pub use spawn::{LaunchConfig, spawn_backend_worker};
 

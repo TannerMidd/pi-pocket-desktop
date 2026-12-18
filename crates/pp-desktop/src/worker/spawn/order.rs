@@ -57,6 +57,7 @@ fn runs_alongside(cmd: &BackendCommand) -> bool {
             | BackendCommand::ApplyUpdates { .. }
             | BackendCommand::OpenInWebApp { .. }
             | BackendCommand::ExportDesign { .. }
+            | BackendCommand::DownloadSessionFile { .. }
     )
 }
 
@@ -123,6 +124,7 @@ fn conversation_of(cmd: &BackendCommand) -> Option<ConversationId> {
         | B::DismissSubagent { conv_id, .. }
         | B::SetSubagentHidden { conv_id, .. }
         | B::SendBrowserInput { conv_id, .. }
+        | B::RevealSessionPath { conv_id, .. }
         | B::RestoreDesignVersion { conv_id, .. }
         | B::AddDesignComment { conv_id, .. }
         | B::ToggleDesignComment { conv_id, .. }
@@ -457,5 +459,26 @@ mod tests {
                 "goal/watch command must run in its conversation lane: {cmd:?}"
             );
         }
+    }
+
+    #[test]
+    fn b335b_p205_reveal_uses_conversation_lane() {
+        assert_eq!(
+            lane_of(&BackendCommand::RevealSessionPath {
+                conv_id: 21,
+                path: "src/lib.rs".into(),
+            }),
+            Some(Lane::Conversation(21)),
+            "RevealSessionPath must run in its conversation queue, not Global"
+        );
+        assert_eq!(
+            lane_of(&BackendCommand::DownloadSessionFile {
+                conv_id: 21,
+                path: "src/lib.rs".into(),
+                dest: std::path::PathBuf::from("/tmp/lib.rs"),
+            }),
+            None,
+            "DownloadSessionFile runs alongside so downloads do not block conversation queues"
+        );
     }
 }
