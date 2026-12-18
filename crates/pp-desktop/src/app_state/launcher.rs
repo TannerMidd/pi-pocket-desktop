@@ -2,8 +2,8 @@
 
 use pp_protocol::{NoticeEvent, ServerEvent};
 use pp_state::{
-    ActiveModal, AppAction, InspectorTab, LauncherItemKind, PeopleTab, ThinkingMode, palette_at,
-    query_launcher,
+    ActiveModal, AppAction, InspectorTab, LauncherItemKind, PeopleTab, ThemeLook, ThinkingMode,
+    palette_at, palette_by_id, query_launcher,
 };
 
 use crate::worker::{BackendCommand, BackendEvent};
@@ -60,9 +60,8 @@ impl DesktopState {
                 self.app.launcher_open = false;
             }
             LauncherItemKind::Look(look) => {
-                self.app.look = look;
                 self.close_launcher(false);
-                self.save_prefs();
+                self.choose_look(look);
             }
             LauncherItemKind::Action(action_id) => {
                 self.close_launcher(false);
@@ -76,6 +75,29 @@ impl DesktopState {
                     worktree: false,
                 });
             }
+        }
+    }
+
+    /// Switches to `look`, also applying that theme folder's own colors when it has any
+    /// (web `chooseLook`, `web/theme.js:555-573`). Choosing the look already in use is a no-op
+    /// so a palette chosen under that look stays.
+    pub fn choose_look(&mut self, look: ThemeLook) {
+        if self.app.look == look {
+            return;
+        }
+        self.app.look = look;
+        let id = look.id();
+        let has_colors = match self.app.server_themes.as_deref() {
+            Some(themes) => match themes.iter().find(|theme| theme.id == id) {
+                Some(theme) => theme.has_palette(),
+                None => palette_by_id(id).is_some(),
+            },
+            None => palette_by_id(id).is_some(),
+        };
+        if has_colors {
+            self.select_theme_id(id);
+        } else {
+            self.save_prefs();
         }
     }
 
