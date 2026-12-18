@@ -408,6 +408,18 @@ pub(crate) fn mentions_files(edit: &TextEdit) -> bool {
     })
 }
 
+/// Text selected in one reply, for its Reply pill (P-117, `web/quote-reply.js` `selected`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplySelection {
+    pub conv_id: ConversationId,
+    pub entry_id: u64,
+    /// The key of the reply block the selection starts in: the pill floats over it.
+    pub anchor: String,
+    /// The key of the transcript scroll view: the pill stays inside it.
+    pub bounds: String,
+    pub text: String,
+}
+
 /// The longest passage a quote keeps, in characters (`web/quote-text.js` `QUOTE_MAX`).
 const QUOTE_MAX: usize = 1500;
 

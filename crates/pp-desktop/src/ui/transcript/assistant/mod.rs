@@ -10,10 +10,10 @@ use pp_state::{
     AppAction, RoomState,
     SendMode,
 };
-use rune::{Cursor, El, TextStyle, col, el, row, text};
+use rune::{Cursor, El, SelectionChange, TextSelection, TextStyle, Tx, col, el, row, text};
 use rune_kit::Kit;
 
-use crate::app_state::{DesktopState, full_entry_markdown};
+use crate::app_state::{DesktopState, ReplySelection, full_entry_markdown};
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::markdown::reply_md;
@@ -197,6 +197,14 @@ pub(crate) fn render_assistant_entry(
         return None;
     }
 
+    if has_reply_body {
+        body_col = body_col.on_selection_change(reply_selection_handler(
+            room.header.id,
+            id,
+            pane_key,
+        ));
+    }
+
     // Only a final answer carries its actions: the last run of its words (web `item.end`), and
     // not a step between tool calls (`stopReason == "toolUse"`, web `AnswerEnd`, X-118).
     if has_reply_body && answer_end && stop_reason != Some("toolUse") {
@@ -253,3 +261,71 @@ pub(crate) fn render_assistant_entry(
     Some(outer)
 }
 
+
+/// What a selection inside reply `id`'s body leaves for its Reply pill (P-117,
+/// `web/quote-reply.js` `selected`): the passage once the press that made it lets go, when the
+/// whole selection lies inside this one reply; nothing while a drag goes on or once it clears.
+fn reply_selection_handler(
+    conv_id: pp_protocol::types::ConversationId,
+    id: u64,
+    pane_key: &str,
+) -> impl Fn(&mut DesktopState, &SelectionChange, &mut Tx) + 'static {
+    let body_key = format!("{pane_key}-asst-{id}-body");
+    let md_prefix = format!("{pane_key}-md-{id}-");
+    let base_pane = pane_key
+        .rsplit_once("-r")
+        .filter(|(_, tag)| !tag.is_empty() && tag.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(pane_key, |(base, _)| base);
+    let bounds = format!("{base_pane}-scroll");
+    move |st: &mut DesktopState, change: &SelectionChange, _tx: &mut Tx| {
+        let picked = change
+            .selection()
+            .filter(|_| !change.dragging())
+            .and_then(|sel| reply_passage(sel, &body_key, &md_prefix));
+        match picked {
+            Some((anchor, text)) => {
+                st.reply_selection = Some(Box::new(ReplySelection {
+                    conv_id,
+                    entry_id: id,
+                    anchor,
+                    bounds: bounds.clone(),
+                    text,
+                }));
+            }
+            None => {
+                if st
+                    .reply_selection
+                    .as_deref()
+                    .is_some_and(|r| r.conv_id == conv_id && r.entry_id == id)
+                {
+                    st.reply_selection = None;
+                }
+            }
+        }
+    }
+}
+
+/// The key of the reply block the selection `sel` starts in (or the body's key) and its text,
+/// when every selected text lies inside the reply body keyed `body_key`.
+pub(crate) fn reply_passage(
+    sel: &TextSelection,
+    body_key: &str,
+    md_prefix: &str,
+) -> Option<(String, String)> {
+    let selected: Vec<_> = sel.texts().iter().filter(|t| t.is_selected()).collect();
+    let inside = |path: &str| path.split('/').any(|seg| seg == body_key);
+    if selected.is_empty() || !selected.iter().all(|t| inside(t.path())) {
+        return None;
+    }
+    let passage = sel.text().trim();
+    if passage.is_empty() {
+        return None;
+    }
+    let anchor = selected[0]
+        .path()
+        .split('/')
+        .find(|seg| seg.starts_with(md_prefix))
+        .unwrap_or(body_key)
+        .to_string();
+    Some((anchor, passage.to_string()))
+}

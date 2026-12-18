@@ -36,7 +36,7 @@ mod viewer;
 mod tests;
 
 pub use agy::{AgyRunViewerState, merge_agy_steps_response};
-pub use composer::{ComposerInputState, SendingMessage, SessionAttachments};
+pub use composer::{ComposerInputState, ReplySelection, SendingMessage, SessionAttachments};
 #[cfg(test)]
 pub(crate) use composer::broken_pastes;
 pub(crate) use composer::mentions_files;
@@ -536,6 +536,8 @@ pub struct DesktopState {
     pub code_copied: Option<(String, f64)>,
     /// Long code blocks (> 30 lines) expanded by the user, keyed by block id (X-30).
     pub code_expanded: HashSet<String>,
+    /// Text selected in a reply, for its Reply pill (P-117).
+    pub(crate) reply_selection: Option<Box<ReplySelection>>,
     /// Where each transcript pane's view is, by pane key (X-99). Interior-mutable: the view
     /// notes new rows while it draws.
     pub(crate) pane_scroll:
@@ -931,6 +933,7 @@ impl DesktopState {
             image_auto_requested: std::sync::Mutex::new(HashSet::new()),
             code_copied: None,
             code_expanded: HashSet::new(),
+            reply_selection: None,
             pane_scroll: std::cell::RefCell::new(HashMap::new()),
             // ── lane: transcript.tools ────────────────────────────────────────
             //    transcript.tools: add new items at the end of this lane.

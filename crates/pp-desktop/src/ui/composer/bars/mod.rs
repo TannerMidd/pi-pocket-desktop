@@ -13,3 +13,4 @@ pub(super) use self::parent::render_parent_bar;
 pub(super) use self::plan::render_plan_bar;
 pub(super) use self::queue::render_queued_inbox_strip_for_state;
 pub(super) use self::quote::render_quote_strip;
+pub(super) use self::quote::add_reply_pill;
