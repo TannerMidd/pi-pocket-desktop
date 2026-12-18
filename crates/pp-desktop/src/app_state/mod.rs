@@ -552,6 +552,8 @@ pub struct DesktopState {
     // ── lane: transcript.tools ────────────────────────────────────────
     //    transcript.tools: add new items at the end of this lane.
     // ── end of transcript.tools lane header ──
+    /// Entry waiting for `ServerEvent::HistoryLoaded` before setting `scroll_to_entry_id` (P-095).
+    pub pending_scroll_to_entry: Option<(ConversationId, u64)>,
     // ── lane: transcript.cards ────────────────────────────────────────
     //    transcript.cards: add new items at the end of this lane.
     // ── end of transcript.cards lane header ──
@@ -955,6 +957,7 @@ impl DesktopState {
             // ── lane: transcript.tools ────────────────────────────────────────
             //    transcript.tools: add new items at the end of this lane.
             // ── end of transcript.tools lane header ──
+            pending_scroll_to_entry: None,
             // ── lane: transcript.cards ────────────────────────────────────────
             //    transcript.cards: add new items at the end of this lane.
             // ── end of transcript.cards lane header ──
@@ -1596,6 +1599,7 @@ impl DesktopState {
         self.find_loading_history = false;
         self.highlighted_entry_id = None;
         self.scroll_to_entry_id = None;
+        self.pending_scroll_to_entry = None;
         self.lightbox_image_key = None;
         self.artifact_viewer = None;
         self.artifact_contents.clear();
@@ -2173,6 +2177,59 @@ impl DesktopState {
     /// Hides the trust bar for `folder` in this window/tab until restart ("Not now", P-050).
     pub fn defer_project_trust(&mut self, folder: String) {
         self.trust_deferred_folders.insert(folder);
+    }
+
+    /// Returns `true` when `entry_id` is already loaded and drawable in `conv_id`'s transcript.
+    pub(crate) fn room_has_loaded_entry(&self, conv_id: ConversationId, entry_id: u64) -> bool {
+        self.app.rooms.get(&conv_id).is_some_and(|room| {
+            if room.entries.contains_key(&entry_id) {
+                let start = pp_state::loaded_from(room);
+                if !room.order[..start].contains(&entry_id) {
+                    return true;
+                }
+            }
+            room.history_entries.iter().any(|e| e.id() == entry_id)
+        })
+    }
+
+    /// Highlights `entry_id` and scrolls to it once loaded, fetching history around it if needed (P-095).
+    pub fn jump_to_transcript_entry(&mut self, conv_id: ConversationId, entry_id: u64) {
+        self.highlighted_entry_id = Some(entry_id);
+        if self.room_has_loaded_entry(conv_id, entry_id) {
+            self.pending_scroll_to_entry = None;
+            self.scroll_to_entry_id = Some(entry_id);
+        } else {
+            self.scroll_to_entry_id = None;
+            self.pending_scroll_to_entry = Some((conv_id, entry_id));
+            self.send_command(BackendCommand::LoadEarlierHistory {
+                id: conv_id,
+                before: None,
+                around: Some(entry_id),
+                until: None,
+            });
+        }
+    }
+
+    /// Finishes a pending history jump after `ServerEvent::HistoryLoaded` is applied (P-095).
+    pub(crate) fn on_history_loaded_scroll(
+        &mut self,
+        conv_id: ConversationId,
+        around: Option<u64>,
+    ) {
+        let Some((pending_cid, pending_eid)) = self.pending_scroll_to_entry else {
+            return;
+        };
+        if pending_cid != conv_id {
+            return;
+        }
+        if self.room_has_loaded_entry(conv_id, pending_eid) {
+            self.pending_scroll_to_entry = None;
+            if self.app.active_session == Some(conv_id) {
+                self.scroll_to_entry_id = Some(pending_eid);
+            }
+        } else if around == Some(pending_eid) {
+            self.pending_scroll_to_entry = None;
+        }
     }
 }
 
