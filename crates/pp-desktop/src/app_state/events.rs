@@ -49,6 +49,11 @@ impl DesktopState {
                 } else {
                     None
                 };
+                let prev_connection_id = if is_hello {
+                    self.app.connection_id.clone()
+                } else {
+                    None
+                };
                 let clear_surface_pending = matches!(sev, ServerEvent::View(_));
                 apply_server_event(&mut self.app, sev);
                 if is_hello {
@@ -79,6 +84,11 @@ impl DesktopState {
                     }
                     if let Some(cid) = self.app.active_session {
                         self.maybe_load_room_extensions(cid, true);
+                    }
+                    if self.app.connection_id.is_some()
+                        && self.app.connection_id != prev_connection_id
+                    {
+                        self.resubscribe_open_panels();
                     }
                 }
                 if is_invite_created {

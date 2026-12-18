@@ -1188,3 +1188,191 @@ fn t18_st14_start_local_server_ends_the_wait_for_a_server() {
     st.dispatch(AppAction::SpawnLocalServer);
     assert_eq!(st.leaving_server, None);
 }
+
+/// A `hello` of connection `connection`, with the extension screens `ui`.
+fn t19_hello(connection: &str, ui: Vec<pp_protocol::types::ExtensionUiModuleInfo>) -> BackendEvent {
+    BackendEvent::Server(ServerEvent::Hello(Box::new(pp_protocol::types::HelloPayload {
+        connection: connection.into(),
+        user: pp_protocol::types::UserInfo::default(),
+        users: Vec::new(),
+        models: Vec::new(),
+        guard: pp_protocol::types::GuardStatus::default(),
+        server: pp_protocol::types::ServerMeta {
+            ui,
+            ..Default::default()
+        },
+        folder_favorites: Vec::new(),
+        themes: Vec::new(),
+    })))
+}
+
+fn t19_drain(rx: &mut tokio_mpsc::UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
+    let mut cmds = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        cmds.push(cmd);
+    }
+    cmds
+}
+
+/// A connected desktop state (first `hello` applied, commands drained) with two other sessions.
+fn t19_connected() -> (DesktopState, tokio_mpsc::UnboundedReceiver<BackendCommand>) {
+    let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    for id in [10, 11, 12] {
+        st.app.sessions.push(pp_protocol::SessionListItem {
+            id,
+            ..Default::default()
+        });
+    }
+    st.app.active_session = Some(10);
+    st.apply_backend_event(t19_hello("conn-1", Vec::new()));
+    t19_drain(&mut rx);
+    (st, rx)
+}
+
+/// TR-04: with the PiP tab open, a new connection turns the PiP view on again.
+#[test]
+fn t19_tr04_new_hello_turns_pip_on_again() {
+    let (mut st, mut rx) = t19_connected();
+    st.open_inspector(InspectorTab::Pip);
+    assert!(
+        t19_drain(&mut rx)
+            .iter()
+            .any(|c| matches!(c, BackendCommand::App(AppAction::TogglePip(true))))
+    );
+
+    st.apply_backend_event(t19_hello("conn-2", Vec::new()));
+    let cmds = t19_drain(&mut rx);
+    assert_eq!(
+        cmds.iter()
+            .filter(|c| matches!(c, BackendCommand::App(AppAction::TogglePip(true))))
+            .count(),
+        1,
+        "one TogglePip(true) for the new connection: {cmds:?}"
+    );
+    assert!(
+        !cmds.iter().any(|c| matches!(
+            c,
+            BackendCommand::SubscribeSubagents { .. }
+                | BackendCommand::App(AppAction::SubscribePeeks(_))
+        )),
+        "only the open panel subscribes: {cmds:?}"
+    );
+}
+
+/// TR-04 (+ST-09): the Subagents tab and the Subagents board subscribe again on a new connection.
+#[test]
+fn t19_tr04_new_hello_subscribes_subagents_again() {
+    let (mut st, mut rx) = t19_connected();
+    st.open_inspector(InspectorTab::Subagents);
+    t19_drain(&mut rx);
+    st.apply_backend_event(t19_hello("conn-2", Vec::new()));
+    let cmds = t19_drain(&mut rx);
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, BackendCommand::SubscribeSubagents { on: true })),
+        "Subagents tab: {cmds:?}"
+    );
+
+    let (mut st, mut rx) = t19_connected();
+    st.open_workspace_board(WorkspaceBoard::Subagents);
+    t19_drain(&mut rx);
+    st.apply_backend_event(t19_hello("conn-2", Vec::new()));
+    let cmds = t19_drain(&mut rx);
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, BackendCommand::SubscribeSubagents { on: true })),
+        "Subagents board: {cmds:?}"
+    );
+}
+
+/// TR-04: the Peeks tab names its sessions again on a new connection.
+#[test]
+fn t19_tr04_new_hello_subscribes_peeks_again() {
+    let (mut st, mut rx) = t19_connected();
+    st.open_inspector(InspectorTab::Peeks);
+    t19_drain(&mut rx);
+    st.apply_backend_event(t19_hello("conn-2", Vec::new()));
+    let cmds = t19_drain(&mut rx);
+    let peeks: Vec<&Vec<pp_protocol::ConversationId>> = cmds
+        .iter()
+        .filter_map(|c| match c {
+            BackendCommand::App(AppAction::SubscribePeeks(ids)) => Some(ids),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(peeks, vec![&vec![11, 12]], "{cmds:?}");
+}
+
+/// TR-04: with no subscription panel open, a new connection subscribes nothing.
+#[test]
+fn t19_tr04_new_hello_with_no_panel_subscribes_nothing() {
+    let (mut st, mut rx) = t19_connected();
+    st.apply_backend_event(t19_hello("conn-2", Vec::new()));
+    let cmds = t19_drain(&mut rx);
+    assert!(
+        !cmds.iter().any(|c| matches!(
+            c,
+            BackendCommand::SubscribeSubagents { .. }
+                | BackendCommand::App(AppAction::SubscribePeeks(_) | AppAction::TogglePip(_))
+        )),
+        "{cmds:?}"
+    );
+}
+
+/// TR-14: closing the Peeks tab ends the peeks with an empty list.
+#[test]
+fn t19_tr14_closing_peeks_sends_an_empty_list() {
+    let (mut st, mut rx) = t19_connected();
+    st.open_inspector(InspectorTab::Peeks);
+    t19_drain(&mut rx);
+    st.open_inspector(InspectorTab::Peeks);
+    assert_eq!(st.app.inspector, InspectorTab::None);
+    let cmds = t19_drain(&mut rx);
+    assert!(
+        matches!(
+            cmds.last(),
+            Some(BackendCommand::App(AppAction::SubscribePeeks(ids))) if ids.is_empty()
+        ),
+        "{cmds:?}"
+    );
+
+    // Another tab in place of Peeks ends them too.
+    st.open_inspector(InspectorTab::Peeks);
+    t19_drain(&mut rx);
+    st.open_inspector(InspectorTab::Files);
+    let cmds = t19_drain(&mut rx);
+    assert!(
+        cmds.iter().any(|c| matches!(
+            c,
+            BackendCommand::App(AppAction::SubscribePeeks(ids)) if ids.is_empty()
+        )),
+        "{cmds:?}"
+    );
+}
+
+/// TR-04 (+ST-09): the Subagents tab and board share one subscription; it ends only when
+/// neither shows.
+#[test]
+fn t19_tr04_subagents_tab_and_board_share_one_subscription() {
+    let off = |cmds: &[BackendCommand]| {
+        cmds.iter()
+            .any(|c| matches!(c, BackendCommand::SubscribeSubagents { on: false }))
+    };
+    let (mut st, mut rx) = t19_connected();
+    st.open_workspace_board(WorkspaceBoard::Subagents);
+    st.open_inspector(InspectorTab::Subagents);
+    t19_drain(&mut rx);
+    st.open_inspector(InspectorTab::Subagents);
+    assert!(!off(&t19_drain(&mut rx)), "the board still shows");
+    st.close_workspace_board();
+    assert!(off(&t19_drain(&mut rx)), "nothing shows");
+
+    st.open_workspace_board(WorkspaceBoard::Subagents);
+    st.open_inspector(InspectorTab::Subagents);
+    t19_drain(&mut rx);
+    st.close_workspace_board();
+    assert!(!off(&t19_drain(&mut rx)), "the tab still shows");
+    st.open_inspector(InspectorTab::Files);
+    assert!(off(&t19_drain(&mut rx)), "nothing shows");
+}
