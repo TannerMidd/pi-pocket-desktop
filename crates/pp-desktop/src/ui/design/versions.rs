@@ -1,9 +1,10 @@
 use pp_protocol::types::{ConversationId, DesignArtifactSummary};
 use pp_state::format_bytes;
-use rune::{El, ScrollSpec, TextStyle, col, row, text};
+use rune::{Align, El, ScrollSpec, TextStyle, col, row, text};
 use rune_kit::{Kit, ScrollBar};
 
 use crate::app_state::{DesignTab, DesktopState};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -23,19 +24,32 @@ pub(super) fn render_versions_tab(
         inner = inner.child(
             col()
                 .w_full()
+                .min_w(0.0)
+                .px(16.0)
                 .py(36.0)
                 .center()
                 .gap(6.0)
-                .child(text("No design selected").font(k.ty.ui_medium).color(t.text))
+                .child(
+                    text("No design selected")
+                        .font(k.ty.ui_medium)
+                        .color(t.text)
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
+                )
                 .child(
                     text("Create or select an HTML design artifact to inspect its version history.")
                         .font(k.ty.small)
-                        .color(t.muted),
+                        .color(t.muted)
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
                 ),
         );
         return col()
             .key("design-versions-empty-scroll")
             .w_full()
+            .min_w(0.0)
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
@@ -47,6 +61,7 @@ pub(super) fn render_versions_tab(
     inner = inner.child(
         row()
             .w_full()
+            .min_w(0.0)
             .items_center()
             .justify_between()
             .child(
@@ -61,7 +76,8 @@ pub(super) fn render_versions_tab(
                     if art.versions.len() == 1 { "" } else { "s" }
                 ))
                 .font(k.ty.small_medium)
-                .color(t.muted),
+                .color(t.muted)
+                .flow(),
             ),
     );
 
@@ -75,7 +91,7 @@ pub(super) fn render_versions_tab(
         let art_id_restore = art.id.clone();
         let ver_num = v.version;
 
-        let mut meta_row = row().gap(6.0).items_center().flex_wrap();
+        let mut meta_row = row().w_full().min_w(0.0).gap(6.0).items_center().flex_wrap();
         meta_row = meta_row.child(
             text(format!("v{ver_num}"))
                 .font(TextStyle::new(12.5, 680.0).mono().lh(16.0))
@@ -111,44 +127,55 @@ pub(super) fn render_versions_tab(
             sub_bits.push(ts);
         }
 
-        let mut actions = row().gap(6.0).items_center().child(small_action_btn(
-            format!("design-ver-preview-{ver_num}"),
-            &icons::EYE,
-            "Preview",
-            is_active,
-            k,
-            t,
-            move |st: &mut DesktopState| {
-                st.design.tab = DesignTab::Canvas;
-                st.select_design_artifact(art_id_prev.clone(), Some(ver_num));
-            },
-        ));
-
-        if !is_latest {
-            actions = actions.child(small_action_btn(
-                format!("design-ver-restore-{ver_num}"),
-                &icons::HISTORY,
-                "Restore as new version",
-                false,
+        let mut actions = row()
+            .min_w(0.0)
+            .gap(6.0)
+            .flex_wrap()
+            .items_center()
+            .child(small_action_btn(
+                format!("design-ver-preview-{ver_num}"),
+                &icons::EYE,
+                "Preview",
+                is_active,
                 k,
                 t,
                 move |st: &mut DesktopState| {
-                    st.send_command(BackendCommand::RestoreDesignVersion {
-                        conv_id,
-                        artifact_id: art_id_restore.clone(),
-                        version: ver_num,
-                    });
+                    st.design.tab = DesignTab::Canvas;
+                    st.select_design_artifact(art_id_prev.clone(), Some(ver_num));
                 },
             ));
+
+        if !is_latest {
+            actions = actions.child(
+                small_action_btn(
+                    format!("design-ver-restore-{ver_num}"),
+                    &icons::HISTORY,
+                    "Restore",
+                    false,
+                    k,
+                    t,
+                    move |st: &mut DesktopState| {
+                        st.send_command(BackendCommand::RestoreDesignVersion {
+                            conv_id,
+                            artifact_id: art_id_restore.clone(),
+                            version: ver_num,
+                        });
+                    },
+                )
+                .help("Restore as a new version"),
+            );
         }
 
         inner = inner.child(
             row()
                 .key(format!("design-ver-row-{ver_num}"))
                 .w_full()
+                .min_w(0.0)
                 .padding(10.0)
-                .gap(10.0)
+                .gap(8.0)
+                .flex_wrap()
                 .items_center()
+                .justify_between()
                 .radius(t.r_card)
                 .fill(if is_active { t.brand_soft } else { t.card })
                 .border(
@@ -162,13 +189,15 @@ pub(super) fn render_versions_tab(
                 .child(
                     col()
                         .grow(1.0)
-                        .min_w(0.0)
+                        .fluid()
                         .gap(3.0)
                         .child(meta_row)
                         .child(
                             text(sub_bits.join(" · "))
                                 .font(k.ty.small)
-                                .color(t.muted),
+                                .color(t.muted)
+                                .w_full()
+                                .flow(),
                         ),
                 )
                 .child(actions),
@@ -178,6 +207,7 @@ pub(super) fn render_versions_tab(
     col()
         .key("design-versions-scroll")
         .w_full()
+        .min_w(0.0)
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())

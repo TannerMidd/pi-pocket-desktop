@@ -1,7 +1,7 @@
 use pp_protocol::types::{
     ConversationId, DesignArtifactSummary, DesignCheckFinding, DesignCheckResponse,
 };
-use rune::{El, ScrollSpec, TextStyle, col, el, row, text};
+use rune::{Align, El, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 
 use crate::app_state::DesktopState;
@@ -28,19 +28,32 @@ pub(super) fn render_check_tab(
         inner = inner.child(
             col()
                 .w_full()
+                .min_w(0.0)
+                .px(16.0)
                 .py(36.0)
                 .center()
                 .gap(6.0)
-                .child(text("No design selected").font(k.ty.ui_medium).color(t.text))
+                .child(
+                    text("No design selected")
+                        .font(k.ty.ui_medium)
+                        .color(t.text)
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
+                )
                 .child(
                     text("Select an HTML design artifact to run accessibility, contrast, and token checks.")
                         .font(k.ty.small)
-                        .color(t.muted),
+                        .color(t.muted)
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
                 ),
         );
         return col()
             .key("design-check-empty-scroll")
             .w_full()
+            .min_w(0.0)
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
@@ -55,6 +68,7 @@ pub(super) fn render_check_tab(
     let mut actions = row()
         .key("design-check-actions")
         .w_full()
+        .min_w(0.0)
         .gap(6.0)
         .flex_wrap()
         .items_center()
@@ -146,6 +160,7 @@ pub(super) fn render_check_tab(
         inner = inner.child(
             row()
                 .w_full()
+                .min_w(0.0)
                 .padding(10.0)
                 .gap(8.0)
                 .items_center()
@@ -160,9 +175,10 @@ pub(super) fn render_check_tab(
     if let Some(resp) = check_resp {
         let rep = &resp.report;
         // Summary metrics strip
-        let summary_row = row()
+        let mut summary_row = row()
             .key("design-check-summary")
             .w_full()
+            .min_w(0.0)
             .padding(10.0)
             .gap(8.0)
             .flex_wrap()
@@ -209,12 +225,17 @@ pub(super) fn render_check_tab(
                 t.hair,
                 k,
                 t,
-            ))
-            .child(if rep.without_system {
-                pill_badge("No design system", t.muted, t.well, t.hair, k, t)
-            } else {
-                el()
-            });
+            ));
+        if rep.without_system {
+            summary_row = summary_row.child(pill_badge(
+                "No design system",
+                t.muted,
+                t.well,
+                t.hair,
+                k,
+                t,
+            ));
+        }
         inner = inner.child(summary_row);
 
         let errors: Vec<&DesignCheckFinding> = rep
@@ -232,6 +253,7 @@ pub(super) fn render_check_tab(
             inner = inner.child(
                 col()
                     .w_full()
+                    .min_w(0.0)
                     .padding(22.0)
                     .center()
                     .gap(6.0)
@@ -242,7 +264,10 @@ pub(super) fn render_check_tab(
                     .child(
                         text("All design checks passed!")
                             .font(k.ty.ui_medium)
-                            .color(t.text),
+                            .color(t.text)
+                            .w_full()
+                            .align(Align::Center)
+                            .flow(),
                     ),
             );
         } else {
@@ -305,7 +330,9 @@ pub(super) fn render_check_tab(
     } else if !s.design.check_loading {
         inner = inner.child(
             col()
+                .key("design-check-empty")
                 .w_full()
+                .min_w(0.0)
                 .padding(24.0)
                 .center()
                 .gap(6.0)
@@ -316,13 +343,18 @@ pub(super) fn render_check_tab(
                 .child(
                     text("Run a Design Check")
                         .font(k.ty.ui_medium)
-                        .color(t.text),
+                        .color(t.text)
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
                 )
                 .child(
                     text("Audits contrast ratios, tap targets, heading order, overflow, and design-system token compliance.")
                         .font(k.ty.small)
                         .color(t.muted)
-                        .wrap(),
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
                 ),
         );
     }
@@ -330,6 +362,7 @@ pub(super) fn render_check_tab(
     col()
         .key("design-check-scroll")
         .w_full()
+        .min_w(0.0)
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
@@ -357,6 +390,7 @@ fn render_finding_card(
 
     let mut head = row()
         .w_full()
+        .min_w(0.0)
         .gap(6.0)
         .items_center()
         .flex_wrap()
@@ -378,7 +412,8 @@ fn render_finding_card(
                 .font(TextStyle::new(10.0, 500.0).mono().lh(13.0))
                 .color(t.faint)
                 .truncate()
-                .max_w(200.0),
+                .fluid()
+                .max_w(180.0),
         );
     }
 
@@ -429,13 +464,17 @@ fn render_finding_card(
             text(&finding.message)
                 .font(k.ty.small)
                 .color(if is_accepted { t.muted } else { t.body })
-                .wrap(),
+                .w_full()
+                .flow(),
         );
 
     if let Some(sug) = finding.suggestion.as_deref().filter(|s| !s.trim().is_empty()) {
         card = card.child(
             row()
+                .w_full()
+                .min_w(0.0)
                 .gap(6.0)
+                .flex_wrap()
                 .items_center()
                 .child(text("Suggestion:").font(k.ty.small_medium).color(t.muted))
                 .child(pill_badge(sug, t.brand, t.brand_soft, t.brand.alpha(0.4), k, t)),

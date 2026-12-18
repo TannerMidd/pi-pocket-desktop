@@ -2,10 +2,11 @@ use pp_protocol::types::{
     ConversationId, DesignResolvedToken, DesignSystemData, DesignSystemResponse,
 };
 use pp_state::format_bytes;
-use rune::{El, ScrollSpec, TextStyle, col, el, row, text};
+use rune::{Align, El, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -28,6 +29,8 @@ pub(super) fn render_system_tab(
         inner = inner.child(
             col()
                 .w_full()
+                .min_w(0.0)
+                .px(16.0)
                 .py(36.0)
                 .center()
                 .gap(6.0)
@@ -35,7 +38,10 @@ pub(super) fn render_system_tab(
                 .child(
                     text("Loading Design System…")
                         .font(k.ty.ui_medium)
-                        .color(t.text),
+                        .color(t.text)
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
                 ),
         );
     } else if let Some(err) = s.design.system_error.as_deref()
@@ -44,14 +50,29 @@ pub(super) fn render_system_tab(
         inner = inner.child(
             col()
                 .w_full()
+                .min_w(0.0)
                 .padding(18.0)
                 .center()
                 .gap(8.0)
                 .radius(t.r_card)
                 .fill(t.err_soft)
                 .border(1.0, t.err.alpha(0.35))
-                .child(text("Could not load design system").font(k.ty.ui_medium).color(t.text))
-                .child(text(err).font(k.ty.small).color(t.muted).wrap())
+                .child(
+                    text("Could not load design system")
+                        .font(k.ty.ui_medium)
+                        .color(t.text)
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
+                )
+                .child(
+                    text(err)
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
+                )
                 .child(small_action_btn(
                     "design-sys-retry",
                     &icons::RELOAD,
@@ -71,20 +92,26 @@ pub(super) fn render_system_tab(
     } else {
         // No design system exists yet
         let legacy_bytes = system_resp.and_then(|r| r.legacy);
-        let mut actions = row().gap(8.0).flex_wrap().center().child(small_action_btn(
-            "design-sys-create-prompt",
-            &icons::SPARKLE,
-            "Ask Pi to create Design System",
-            true,
-            k,
-            t,
-            |st: &mut DesktopState| {
-                st.insert_into_composer(
-                    "Scan this project and make a design system for it with the design_system tool: the colors as a palette and as named roles (page, surface, text, muted, border, accent, and the statuses), light and dark modes, a type scale, spacing, corner radii, shadows, and motion, and component specimens for the main controls. Save it, then tell me what you found.".into(),
-                );
-                st.app.push_notice("info", "Added design system prompt to composer");
-            },
-        ));
+        let mut actions = row()
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .flex_wrap()
+            .center()
+            .child(small_action_btn(
+                "design-sys-create-prompt",
+                &icons::SPARKLE,
+                "Ask Pi to create Design System",
+                true,
+                k,
+                t,
+                |st: &mut DesktopState| {
+                    st.insert_into_composer(
+                        "Scan this project and make a design system for it with the design_system tool: the colors as a palette and as named roles (page, surface, text, muted, border, accent, and the statuses), light and dark modes, a type scale, spacing, corner radii, shadows, and motion, and component specimens for the main controls. Save it, then tell me what you found.".into(),
+                    );
+                    st.app.push_notice("info", "Added design system prompt to composer");
+                },
+            ));
         if let Some(sz) = legacy_bytes {
             actions = actions.child(small_action_btn(
                 "design-sys-convert-legacy",
@@ -109,6 +136,7 @@ pub(super) fn render_system_tab(
             col()
                 .key("design-system-empty")
                 .w_full()
+                .min_w(0.0)
                 .padding(24.0)
                 .center()
                 .gap(10.0)
@@ -119,13 +147,18 @@ pub(super) fn render_system_tab(
                 .child(
                     text("No Design System yet")
                         .font(TextStyle::new(14.0, 620.0).lh(18.0))
-                        .color(t.text),
+                        .color(t.text)
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
                 )
                 .child(
                     text("Create a structured `.pi/design/` token & component system so Pi designs and lint checks stay consistent across every artifact.")
                         .font(k.ty.small)
                         .color(t.muted)
-                        .wrap(),
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
                 )
                 .child(actions),
         );
@@ -134,6 +167,7 @@ pub(super) fn render_system_tab(
     col()
         .key("design-system-scroll")
         .w_full()
+        .min_w(0.0)
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
@@ -170,6 +204,7 @@ fn render_populated_design_system(
     let mut summary = col()
         .key("design-sys-summary")
         .w_full()
+        .min_w(0.0)
         .padding(12.0)
         .gap(8.0)
         .radius(t.r_card)
@@ -178,6 +213,7 @@ fn render_populated_design_system(
         .child(
             row()
                 .w_full()
+                .min_w(0.0)
                 .gap(8.0)
                 .items_center()
                 .flex_wrap()
@@ -189,7 +225,8 @@ fn render_populated_design_system(
                     })
                     .font(TextStyle::new(14.0, 650.0).lh(18.0))
                     .color(t.text)
-                    .truncate(),
+                    .truncate()
+                    .fluid(),
                 )
                 .child(pill_badge(
                     format!("{} tokens", sys.tokens.len()),
@@ -231,15 +268,21 @@ fn render_populated_design_system(
         );
 
     if let Some(desc) = sys.description.as_deref().filter(|d| !d.trim().is_empty()) {
-        summary = summary.child(text(desc).font(k.ty.small).color(t.muted).wrap());
+        summary = summary.child(text(desc).font(k.ty.small).color(t.muted).w_full().flow());
     }
 
     if sys.modes.len() > 1 {
-        let mut mode_row = row().gap(4.0).items_center().flex_wrap().child(
-            text("Mode:")
-                .font(k.ty.small_medium)
-                .color(t.muted),
-        );
+        let mut mode_row = row()
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .items_center()
+            .flex_wrap()
+            .child(
+                text("Mode:")
+                    .font(k.ty.small_medium)
+                    .color(t.muted),
+            );
         for mode in &sys.modes {
             let is_on = active_mode == Some(mode.as_str());
             let m_owned = mode.clone();
@@ -270,7 +313,12 @@ fn render_populated_design_system(
         .collect();
 
     if !color_tokens.is_empty() {
-        let mut swatch_grid = row().key("design-sys-swatches").w_full().gap(8.0).flex_wrap();
+        let mut swatch_grid = row()
+            .key("design-sys-swatches")
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .flex_wrap();
         for tok in color_tokens.iter().take(48) {
             let hex_str = token_color_hex(tok, active_mode).unwrap_or("");
             let swatch_color = parse_hex_color(hex_str).unwrap_or(t.card_raised);
@@ -283,7 +331,10 @@ fn render_populated_design_system(
             swatch_grid = swatch_grid.child(
                 col()
                     .key(format!("design-swatch-{}", tok.name))
-                    .w(128.0)
+                    .flex_basis(118.0)
+                    .grow(1.0)
+                    .max_w(160.0)
+                    .fluid()
                     .radius(t.r_row)
                     .fill(t.card)
                     .border(1.0, t.hair)
@@ -297,6 +348,7 @@ fn render_populated_design_system(
                     .child(
                         col()
                             .w_full()
+                            .min_w(0.0)
                             .px(7.0)
                             .py(5.0)
                             .gap(1.5)
@@ -304,13 +356,15 @@ fn render_populated_design_system(
                                 text(&tok.name)
                                     .font(TextStyle::new(10.5, 600.0).lh(13.0))
                                     .color(t.text)
-                                    .truncate(),
+                                    .truncate()
+                                    .fluid(),
                             )
                             .child(
                                 text(disp_val)
                                     .font(TextStyle::new(9.5, 500.0).mono().lh(12.0))
                                     .color(t.muted)
-                                    .truncate(),
+                                    .truncate()
+                                    .fluid(),
                             ),
                     ),
             );
@@ -319,6 +373,7 @@ fn render_populated_design_system(
         inner = inner.child(
             col()
                 .w_full()
+                .min_w(0.0)
                 .gap(6.0)
                 .child(
                     text(format!("Color Swatches ({})", color_tokens.len()))
@@ -343,6 +398,7 @@ fn render_populated_design_system(
         let mut scale_list = col()
             .key("design-sys-scales")
             .w_full()
+            .min_w(0.0)
             .radius(t.r_card)
             .fill(t.card)
             .border(1.0, t.hair);
@@ -352,6 +408,7 @@ fn render_populated_design_system(
                 row()
                     .key(format!("design-scale-{}", tok.name))
                     .w_full()
+                    .min_w(0.0)
                     .px(10.0)
                     .py(6.0)
                     .gap(8.0)
@@ -363,7 +420,7 @@ fn render_populated_design_system(
                             .color(t.text)
                             .truncate()
                             .grow(1.0)
-                            .min_w(0.0),
+                            .fluid(),
                     )
                     .child(pill_badge(&tok.token_type, t.faint, t.well, t.hair, k, t))
                     .child(
@@ -371,13 +428,15 @@ fn render_populated_design_system(
                             .font(TextStyle::new(10.5, 500.0).mono().lh(13.0))
                             .color(t.muted)
                             .truncate()
-                            .max_w(180.0),
+                            .fluid()
+                            .max_w(140.0),
                     ),
             );
         }
         inner = inner.child(
             col()
                 .w_full()
+                .min_w(0.0)
                 .gap(6.0)
                 .child(
                     text(format!("Typography & Spacing Scales ({})", scale_tokens.len()))
@@ -390,9 +449,9 @@ fn render_populated_design_system(
 
     // 3. Components & Rules
     if !sys.components.is_empty() {
-        let mut comp_col = col().key("design-sys-components").w_full().gap(6.0);
+        let mut comp_col = col().key("design-sys-components").w_full().min_w(0.0).gap(6.0);
         for comp in &sys.components {
-            let mut states_row = row().gap(4.0).flex_wrap();
+            let mut states_row = row().w_full().min_w(0.0).gap(4.0).flex_wrap();
             for st_name in &comp.states {
                 states_row = states_row.child(pill_badge(st_name, t.muted, t.well, t.hair, k, t));
             }
@@ -400,6 +459,7 @@ fn render_populated_design_system(
                 col()
                     .key(format!("design-comp-{}", comp.slug))
                     .w_full()
+                    .min_w(0.0)
                     .padding(10.0)
                     .gap(4.0)
                     .radius(t.r_card)
@@ -408,21 +468,31 @@ fn render_populated_design_system(
                     .child(
                         row()
                             .w_full()
+                            .min_w(0.0)
                             .gap(6.0)
+                            .flex_wrap()
                             .items_center()
-                            .child(text(&comp.name).font(k.ty.small_medium).color(t.text).truncate())
+                            .child(
+                                text(&comp.name)
+                                    .font(k.ty.small_medium)
+                                    .color(t.text)
+                                    .truncate()
+                                    .fluid(),
+                            )
                             .child(
                                 text(&comp.slug)
                                     .font(k.ty.mono)
                                     .color(t.faint)
-                                    .truncate(),
+                                    .truncate()
+                                    .fluid(),
                             ),
                     )
                     .child(
                         text(&comp.description)
                             .font(k.ty.small)
                             .color(t.muted)
-                            .wrap(),
+                            .w_full()
+                            .flow(),
                     )
                     .child(states_row),
             );
@@ -430,6 +500,7 @@ fn render_populated_design_system(
         inner = inner.child(
             col()
                 .w_full()
+                .min_w(0.0)
                 .gap(6.0)
                 .child(
                     text(format!("Components ({})", sys.components.len()))
@@ -447,23 +518,25 @@ fn render_populated_design_system(
             col()
                 .key("design-sys-guidelines")
                 .w_full()
+                .min_w(0.0)
                 .gap(6.0)
                 .child(text("Guidelines & Rules").font(k.ty.small_medium).color(t.muted))
                 .child(
                     col()
                         .w_full()
+                        .min_w(0.0)
                         .padding(10.0)
                         .radius(t.r_card)
                         .fill(t.well)
                         .border(1.0, t.hair)
-                        .child(text(excerpt).font(k.ty.small).color(t.body).wrap()),
+                        .child(text(excerpt).font(k.ty.small).color(t.body).w_full().flow()),
                 ),
         );
     }
 
     // 5. Problems / Notes
     if !sys.problems.is_empty() {
-        let mut prob_col = col().w_full().gap(5.0);
+        let mut prob_col = col().w_full().min_w(0.0).gap(5.0);
         for (idx, p) in sys.problems.iter().enumerate() {
             let is_err = p.level.eq_ignore_ascii_case("error");
             let (fg, bg) = if is_err {
@@ -475,6 +548,7 @@ fn render_populated_design_system(
                 row()
                     .key(format!("design-sys-prob-{idx}"))
                     .w_full()
+                    .min_w(0.0)
                     .padding(8.0)
                     .gap(8.0)
                     .items_start()
@@ -492,14 +566,15 @@ fn render_populated_design_system(
                     .child(
                         col()
                             .grow(1.0)
-                            .min_w(0.0)
-                            .child(text(&p.message).font(k.ty.small).color(t.text).wrap()),
+                            .fluid()
+                            .child(text(&p.message).font(k.ty.small).color(t.text).w_full().flow()),
                     ),
             );
         }
         inner = inner.child(
             col()
                 .w_full()
+                .min_w(0.0)
                 .gap(6.0)
                 .child(
                     text(format!("System Diagnostics ({})", sys.problems.len()))
