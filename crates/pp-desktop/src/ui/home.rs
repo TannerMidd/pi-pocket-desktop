@@ -1043,6 +1043,16 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .filter(|m| !m.trim().is_empty())
         .unwrap_or_else(|| "auto".to_string());
 
+    // Web Lantern `themes/lantern/frame.css:220-232`: Home π uses `color-mix(--brand 78%, --bg)`
+    // and `owner@pi-pocket` uses `--text`. Pocket look keeps `t.brand` and `t.faint` for `@`.
+    let pi_color = if t.is_lantern {
+        crate::theme_kit::mix(t.brand, t.pane, 0.22)
+    } else {
+        t.brand
+    };
+    let identity_color = if t.is_lantern { t.text } else { t.brand };
+    let at_color = if t.is_lantern { t.text } else { t.faint };
+
     let pi_glyph = el()
         .key("home-neofetch-pi")
         .w(64.0)
@@ -1051,7 +1061,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .child(
             text("π")
                 .font(TextStyle::new(62.0, 760.0).lh(62.0))
-                .color(t.brand),
+                .color(pi_color),
         );
 
     let identity_header = row()
@@ -1069,18 +1079,18 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .child(
                     text(user_handle)
                         .font(TextStyle::new(13.5, 640.0).mono().lh(18.0))
-                        .color(t.brand)
+                        .color(identity_color)
                         .truncate(),
                 )
                 .child(
                     text("@")
                         .font(TextStyle::new(13.5, 500.0).mono().lh(18.0))
-                        .color(t.faint),
+                        .color(at_color),
                 )
                 .child(
                     text("pi-pocket")
                         .font(TextStyle::new(13.5, 640.0).mono().lh(18.0))
-                        .color(t.brand),
+                        .color(identity_color),
                 ),
         )
         .child(
@@ -1774,5 +1784,84 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn t56_se05_lantern_home_pi_and_identity_use_brand_mix_and_text() {
+        use crate::theme_kit::{build_kit_cached_for_state, color_u32, mix};
+        use pp_state::{ThemeLook, palette_by_id};
+
+        for palette_id in ["pocket-dark", "gruvbox"] {
+            let mut st = home_state();
+            st.app.look = ThemeLook::Lantern;
+            st.select_theme_id(palette_id);
+            let t = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
+            let (_, pal) = palette_by_id(palette_id).unwrap();
+            let rt = run_home(st, (1280.0, 800.0));
+            let els = rt.elements();
+
+            let pi_wrap = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("home-neofetch-pi"))
+                .expect("home-neofetch-pi");
+            let pi_el = els
+                .iter()
+                .find(|e| !e.exiting && e.path.starts_with(&pi_wrap.path) && e.text.as_deref() == Some("π"))
+                .expect("Home π text");
+            let want_pi = mix(color_u32(pal.brand), color_u32(pal.bg), 0.22);
+            assert_eq!(
+                pi_el.text_color,
+                Some(want_pi),
+                "SE-05 ({palette_id} Lantern): Home π must use color-mix(--brand 78%, --bg) with --brand=--o-orange"
+            );
+
+            let ident = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("home-neofetch-identity"))
+                .expect("home-neofetch-identity");
+            let host_el = els
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&ident.path)
+                        && e.text.as_deref() == Some("pi-pocket")
+                })
+                .expect("pi-pocket text");
+            let user_el = els
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&ident.path)
+                        && e.text.as_deref() == Some("tanner")
+                })
+                .expect("owner handle text");
+            assert_eq!(
+                user_el.text_color,
+                Some(t.text),
+                "SE-05 ({palette_id} Lantern): owner handle must use t.text"
+            );
+            assert_eq!(
+                host_el.text_color,
+                Some(t.text),
+                "SE-05 ({palette_id} Lantern): pi-pocket host must use t.text"
+            );
+        }
+
+        // Pocket look remains unchanged: Home π and owner/pi-pocket use t.brand.
+        let mut pocket_st = home_state();
+        pocket_st.app.look = ThemeLook::Pocket;
+        pocket_st.select_theme_id("pocket-dark");
+        let pt = *build_kit_cached_for_state(&pocket_st).ext::<PocketTokens>();
+        let prt = run_home(pocket_st, (1280.0, 800.0));
+        let pels = prt.elements();
+        let p_pi_wrap = pels
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("home-neofetch-pi"))
+            .expect("pocket home-neofetch-pi");
+        let p_pi = pels
+            .iter()
+            .find(|e| !e.exiting && e.path.starts_with(&p_pi_wrap.path) && e.text.as_deref() == Some("π"))
+            .expect("pocket Home π");
+        assert_eq!(p_pi.text_color, Some(pt.brand));
     }
 }
