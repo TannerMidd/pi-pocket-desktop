@@ -170,7 +170,7 @@ fn format_sessions_fact(s: &DesktopState, counts: &HomeSessionCounts) -> String 
 
 /// Matches `web/theme.js:578-588` (`lookLabel()`) for the Home `theme` fact.
 fn format_theme_fact(s: &DesktopState, pal: &PaletteDef) -> String {
-    let look = s.app.look.label();
+    let look = s.active_look_label();
     if s.theme_id == "desktop" {
         if let Some(dt) = s.app.desktop_theme.as_ref() {
             let name = dt.name.trim();
@@ -180,7 +180,13 @@ fn format_theme_fact(s: &DesktopState, pal: &PaletteDef) -> String {
         }
         return format!("{look} · Desktop");
     }
-    if (s.app.look == ThemeLook::Pocket && pal.id == "pocket-dark")
+    let server_look = s.active_server_look();
+    if let Some(look_theme) = server_look
+        && pp_state::split_palette_id(&s.theme_id).is_some_and(|(base, _)| base == look_theme.id)
+    {
+        return look.to_string();
+    }
+    if (server_look.is_none() && s.app.look == ThemeLook::Pocket && pal.id == "pocket-dark")
         || pal.name.eq_ignore_ascii_case(look)
     {
         look.to_string()
@@ -691,7 +697,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .cursor(Cursor::Pointer)
         .help(format!(
             "Appearance · {} ({})",
-            s.app.look.label(),
+            s.active_look_label(),
             pal.name
         ))
         .on_press(|s: &mut DesktopState| {
@@ -2440,5 +2446,78 @@ mod t65_tests {
             assert_eq!(row_m, home_m, "{} (session {}): row == Home", sc.label, sc.id);
             assert_eq!(row_m, tab_m, "{} (session {}): row == tab", sc.label, sc.id);
         }
+    }
+}
+
+#[cfg(test)]
+mod t104_tests {
+    use pp_protocol::types::{ServerEvent, ThemeInfo};
+    use pp_state::palette_by_id;
+    use rune::{Env, Runtime};
+
+    use super::format_theme_fact;
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::worker::BackendEvent;
+
+    #[test]
+    fn t104_x227_home_names_server_look() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        let themes: Vec<ThemeInfo> = serde_json::from_str(
+            r##"[
+              {"id": "pocket", "name": "Pocket", "builtIn": true, "css": ["/themes/pocket/r1/theme.css"],
+               "fonts": [], "rev": "r1", "usable": true},
+              {"id": "gallery-look", "name": "Gallery Look",
+               "description": "Stylesheet-only server look",
+               "builtIn": false, "css": ["/themes/gallery-look/g1/theme.css"],
+               "fonts": [], "rev": "g1", "usable": true}
+            ]"##,
+        )
+        .expect("themes parse");
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::Themes(themes)));
+        st.select_theme_id("tokyo-night");
+        st.choose_server_look("gallery-look");
+        assert_eq!(st.active_look_label(), "Gallery Look");
+
+        let default_pal = palette_by_id("pocket-dark").unwrap().1;
+        let tokyo = palette_by_id("tokyo-night").unwrap().1;
+        assert_eq!(
+            format_theme_fact(&st, tokyo),
+            "Gallery Look · Tokyo Night",
+            "X-227: format_theme_fact must name the active server look"
+        );
+        assert_eq!(
+            format_theme_fact(&st, default_pal),
+            "Gallery Look · Pocket neutral",
+            "X-227: stylesheet-only server look with default palette must still name both"
+        );
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        assert_no_horizontal_overflow(&rt, "home-", "T-104 home with server look");
+
+        let texts: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text)
+            .collect();
+        assert!(
+            texts.iter().any(|x| x == "Gallery Look · Tokyo Night"),
+            "X-227: Home theme fact must render server look name; got: {texts:?}"
+        );
+        let appearance_help = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("home-act-appearance"))
+            .and_then(|e| e.help)
+            .unwrap_or_default();
+        assert_eq!(
+            appearance_help, "Appearance · Gallery Look (Tokyo Night)",
+            "X-227: Home Appearance button tooltip must name the active server look"
+        );
     }
 }
