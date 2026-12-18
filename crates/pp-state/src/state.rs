@@ -660,7 +660,8 @@ pub struct AppState {
     pub drafts: HashMap<ConversationId, String>,
     pub sent_history: Vec<String>,
     pub history_idx: Option<usize>,
-    pub quoted_entries: HashMap<ConversationId, (u64, String)>,
+    /// Reply's quotes for each session, in the order they were added (`web` `replyQuotes`).
+    pub quoted_entries: HashMap<ConversationId, Vec<(u64, String)>>,
     pub people_quote: Option<(u64, String)>,
 
     pub expanded_tools: HashSet<String>,
@@ -1343,22 +1344,27 @@ impl AppState {
         }
     }
 
-    /// Returns the active quote `(entry_id, excerpt)` for session `id`, if any.
+    /// Returns the first quote `(entry_id, excerpt)` of session `id`, if any.
     pub fn quoted_entry_of(&self, id: ConversationId) -> Option<&(u64, String)> {
-        self.quoted_entries.get(&id)
+        self.quoted_entries_of(id).first()
     }
 
-    /// Returns the active quote `(entry_id, excerpt)` for the active session, if any.
+    /// Returns every quote `(entry_id, excerpt)` of session `id`, in the order they were added.
+    pub fn quoted_entries_of(&self, id: ConversationId) -> &[(u64, String)] {
+        self.quoted_entries.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Returns the first quote `(entry_id, excerpt)` of the active session, if any.
     pub fn active_quoted_entry(&self) -> Option<&(u64, String)> {
         self.active_session
-            .and_then(|id| self.quoted_entries.get(&id))
+            .and_then(|id| self.quoted_entry_of(id))
     }
 
-    /// Sets or clears the active quote for session `id`.
+    /// Replaces the quotes of session `id` with `quote`, or clears them all for `None`.
     pub fn set_quoted_entry(&mut self, id: ConversationId, quote: Option<(u64, String)>) {
         match quote {
             Some(q) => {
-                self.quoted_entries.insert(id, q);
+                self.quoted_entries.insert(id, vec![q]);
             }
             None => {
                 self.quoted_entries.remove(&id);
@@ -1366,9 +1372,26 @@ impl AppState {
         }
     }
 
-    /// Removes and returns the active quote for session `id`, if any.
-    pub fn take_quoted_entry(&mut self, id: ConversationId) -> Option<(u64, String)> {
-        self.quoted_entries.remove(&id)
+    /// Adds `quote` after the quotes of session `id` (`web/composer-state.js` `quoteReply`).
+    pub fn push_quoted_entry(&mut self, id: ConversationId, quote: (u64, String)) {
+        self.quoted_entries.entry(id).or_default().push(quote);
+    }
+
+    /// Removes quote `index` of session `id`; the others keep their order.
+    pub fn remove_quoted_entry(&mut self, id: ConversationId, index: usize) {
+        if let Some(list) = self.quoted_entries.get_mut(&id) {
+            if index < list.len() {
+                list.remove(index);
+            }
+            if list.is_empty() {
+                self.quoted_entries.remove(&id);
+            }
+        }
+    }
+
+    /// Removes and returns every quote of session `id`, in order.
+    pub fn take_quoted_entries(&mut self, id: ConversationId) -> Vec<(u64, String)> {
+        self.quoted_entries.remove(&id).unwrap_or_default()
     }
 
     /// Marks a session as read up to its latest known activity timestamp.
