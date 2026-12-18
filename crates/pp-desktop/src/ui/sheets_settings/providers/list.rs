@@ -7,6 +7,7 @@ use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
+use super::super::auth_flow::render_auth_flow_card;
 use super::super::widgets::{section_card, badge_pill, badge_pill_icon, compact_icon_btn, danger_compact_icon_btn};
 
 pub(super) fn append_builtin_providers_section(
@@ -37,6 +38,10 @@ pub(super) fn append_builtin_providers_section(
     } else {
         for p in &s.app.providers {
             providers_col = providers_col.child(render_provider_row(p, k, t));
+            // A sign-in opens under its provider's row, as on the web.
+            if let Some(flow) = s.app.auth_flow.as_ref().filter(|f| f.provider_id == p.id) {
+                providers_col = providers_col.child(render_auth_flow_card(flow, s, k, t));
+            }
         }
     }
 
@@ -126,6 +131,7 @@ fn render_provider_row(p: &ProviderRow, k: &Kit, t: &PocketTokens) -> El {
             t,
             move |st: &mut DesktopState| {
                 st.auth_prompt_edit.clear();
+                st.app.note_auth_login(&pid, "api_key");
                 st.dispatch(AppAction::ProviderLogin {
                     provider_id: pid.clone(),
                     login_type: "api_key".to_string(),
@@ -145,6 +151,7 @@ fn render_provider_row(p: &ProviderRow, k: &Kit, t: &PocketTokens) -> El {
             t,
             move |st: &mut DesktopState| {
                 st.auth_prompt_edit.clear();
+                st.app.note_auth_login(&pid, "oauth");
                 st.dispatch(AppAction::ProviderLogin {
                     provider_id: pid.clone(),
                     login_type: "oauth".to_string(),

@@ -1,3 +1,4 @@
+pub mod auth_flow;
 pub mod commands;
 pub mod demo;
 pub mod family;
@@ -8,6 +9,7 @@ pub mod state;
 pub mod surfaces_expr;
 pub mod themes;
 
+pub use auth_flow::{AuthFlowDone, AuthFlowState};
 pub use commands::*;
 pub use demo::*;
 pub use family::*;

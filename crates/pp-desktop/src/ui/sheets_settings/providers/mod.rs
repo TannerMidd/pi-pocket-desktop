@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod b112a_tests;
 mod custom;
 mod list;
 
@@ -66,20 +68,33 @@ pub fn render_providers_modal(s: &DesktopState, k: &Kit) -> El {
 
     let mut scroll_inner = col().w_full().min_w(0.0).padding(16.0).gap(14.0);
 
-    // Live Interactive Sign-In Card
-    if let Some(flow) = &s.app.auth_flow {
+    // A sign-in whose provider has no row opens above the list (the row shows the others).
+    if let Some(flow) = s
+        .app
+        .auth_flow
+        .as_ref()
+        .filter(|f| !s.app.providers.iter().any(|p| p.id == f.provider_id))
+    {
         scroll_inner = scroll_inner.child(render_auth_flow_card(flow, s, k, &t));
     }
 
     scroll_inner = append_builtin_providers_section(scroll_inner, s, k, &t);
     scroll_inner = append_custom_providers_section(scroll_inner, s, k, &t);
 
-    let scroll_body = col()
+    let mut scroll_body = col()
         .key("providers-modal-scroll")
+        .label("Providers")
         .w_full()
         .h(480.0)
         .shrink()
-        .min_h(0.0)
+        .min_h(0.0);
+    // L-021: the sheet opens at the top. Without an autofocus target the modal focuses its first
+    // text field (the custom provider form at the end of the list) and scrolls down to it. A
+    // sign-in question keeps its own autofocus field.
+    if s.app.auth_flow.as_ref().is_none_or(|f| f.prompt.is_none()) {
+        scroll_body = scroll_body.focusable(true).no_focus_ring().autofocus();
+    }
+    let scroll_body = scroll_body
         .scroll(ScrollSpec::default())
         .child(scroll_inner)
         .scroll_bar(k);
