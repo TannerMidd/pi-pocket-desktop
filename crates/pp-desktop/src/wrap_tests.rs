@@ -588,3 +588,368 @@ fn long_variants() -> Vec<(String, DesktopState)> {
     }
     out
 }
+
+// ---------------------------------------------------------------------------
+// T-05 (L-034, L-037 / L-020): parent bar above composer; wrapped sidebar tags
+// ---------------------------------------------------------------------------
+
+fn t05_subagent_state(
+    parent_id: u64,
+    parent_title: &str,
+) -> (
+    DesktopState,
+    tokio::sync::mpsc::UnboundedReceiver<crate::worker::BackendCommand>,
+) {
+    use pp_protocol::types::ParentRef;
+
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(cmd_tx), None, true);
+    st.apply_scene("chat");
+    st.app.demo_mode = false;
+    let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+    room.header.kind = "subagent".into();
+    room.header.title = "desktop-app-review".into();
+    room.header.parent = Some(ParentRef {
+        id: parent_id,
+        title: parent_title.into(),
+    });
+    (st, cmd_rx)
+}
+
+#[test]
+fn t05_l034_subagent_shows_parent_bar_and_press_switches_to_parent() {
+    use crate::text_flow::check::rect_of;
+    use crate::worker::BackendCommand;
+    use pp_state::AppAction;
+
+    // A normal session (no parent) must NOT render the parent bar.
+    let mut normal = DesktopState::new_with_demo(None, None, true);
+    normal.apply_scene("chat");
+    normal
+        .app
+        .rooms
+        .get_mut(&101)
+        .expect("demo room 101")
+        .header
+        .parent = None;
+    let normal_rt = run(normal, (1280.0, 800.0));
+    assert!(
+        !has_key(&normal_rt, "parent-bar"),
+        "normal session must not render parent-bar"
+    );
+
+    // A subagent session shows parent-bar with the parent title and dispatches SwitchSession on press.
+    let parent_title = "Pi Pocket Polish Audit & Layout Stress";
+    let (st, mut cmd_rx) = t05_subagent_state(7, parent_title);
+    let mut rt = run(st, (1280.0, 800.0));
+
+    assert!(has_key(&rt, "parent-bar"), "subagent room must render parent-bar");
+    let bar_rect = rect_of(&rt, "parent-bar");
+    assert!(
+        bar_rect[3] >= 24.0,
+        "parent-bar must be at least 24 pt tall: {bar_rect:?}"
+    );
+    assert!(
+        has_text(&rt, "Back to main session"),
+        "parent-bar must show 'Back to main session'"
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some(parent_title)),
+        "parent-bar must show the parent title"
+    );
+    let expected_label = format!("Back to main session: {parent_title}");
+    let a11y_json = rt.a11y_json();
+    assert!(
+        a11y_json.contains(&expected_label),
+        "parent-bar must expose accessible name `{expected_label}` in a11y tree"
+    );
+
+    rt.click("parent-bar");
+    for step in 4..8 {
+        rt.frame(step as f64 * 0.5);
+    }
+
+    assert_eq!(
+        rt.state.app.active_session,
+        Some(7),
+        "pressing parent-bar must switch active_session to parent"
+    );
+    let mut saw_switch = false;
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        if matches!(cmd, BackendCommand::App(AppAction::SwitchSession(Some(7)))) {
+            saw_switch = true;
+        }
+    }
+    assert!(
+        saw_switch,
+        "pressing parent-bar must dispatch SwitchSession(Some(7))"
+    );
+}
+
+#[test]
+fn t05_l034_parent_bar_fully_visible_at_900x700() {
+    use crate::text_flow::check::rect_of;
+
+    let long_parent = "Pi Pocket Polish Audit & Layout Stress with a very long parent session title \
+        that must truncate cleanly with an ellipsis at narrow widths";
+    let (st, _cmd_rx) = t05_subagent_state(7, long_parent);
+    let rt = run(st, (900.0, 700.0));
+
+    assert!(has_key(&rt, "parent-bar"), "parent-bar must render at 900x700");
+    let bar = rect_of(&rt, "parent-bar");
+    let card = rect_of(&rt, "composer-card");
+    let label_rect = descendant_text_rect(&rt, "parent-bar", "Back to main session");
+    let title_rect = rect_of(&rt, "parent-bar-title");
+    println!(
+        "L-034 900x700: parent-bar={bar:?} label={label_rect:?} title={title_rect:?} composer-card={card:?}"
+    );
+    assert!(
+        bar[0] >= 0.0
+            && bar[1] >= 0.0
+            && bar[0] + bar[2] <= 900.5
+            && bar[1] + bar[3] <= 700.5
+            && bar[2] >= 200.0
+            && bar[3] >= 24.0,
+        "parent-bar must be fully visible inside 900x700 viewport: {bar:?}"
+    );
+    assert!(
+        bar[1] + bar[3] <= card[1] + 0.5,
+        "parent-bar must sit above composer-card: bar={bar:?} card={card:?}"
+    );
+    assert!(
+        title_rect[2] > 60.0 && title_rect[0] + title_rect[2] <= bar[0] + bar[2] + 0.5,
+        "parent-bar-title must fit inside parent-bar: title={title_rect:?} bar={bar:?}"
+    );
+    assert_no_horizontal_overflow(&rt, "", "T-05 L-034 subagent at 900x700");
+
+    let bar_a11y_issues: Vec<String> = rt
+        .a11y_audit()
+        .iter()
+        .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("parent-bar")))
+        .map(|i| format!("{i:?}"))
+        .collect();
+    assert!(
+        bar_a11y_issues.is_empty(),
+        "parent-bar must have zero a11y audit issues: {bar_a11y_issues:#?}"
+    );
+}
+
+fn t05_tagged_sidebar_state(
+    sidebar_width: f32,
+    extra_branch: Option<&str>,
+    extra_long_tag: Option<&str>,
+) -> DesktopState {
+    use pp_protocol::types::{LinkRef, SessionListItem, SessionWorktree};
+    use pp_state::SidebarTab;
+
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    st.apply_scene("home");
+    st.app.sidebar_folded = false;
+    st.app.sidebar_tab = SidebarTab::Priority;
+    st.sidebar_pane.set_width(sidebar_width);
+
+    let make_wt = || {
+        extra_branch.map(|b| SessionWorktree {
+            path: None,
+            branch: b.to_string(),
+            source: "/work/shop-web".into(),
+        })
+    };
+
+    let now = 1_700_000_000_000u64;
+    st.app.sessions = vec![
+        // 201: tagged session WITH a linked child (matches real seeded row with family pill)
+        SessionListItem {
+            id: 201,
+            title: Some("Pi Pocket Polish Audit & Layout Stress".into()),
+            cwd: "/work/shop-web".into(),
+            updated_at: now,
+            ended_at: Some(now),
+            worktree: make_wt(),
+            ..Default::default()
+        },
+        SessionListItem {
+            id: 202,
+            title: Some("Linked: Security Header Audit".into()),
+            cwd: "/work/shop-web".into(),
+            updated_at: now - 1000,
+            ended_at: Some(now - 1000),
+            linked_from: Some(LinkRef { id: 201 }),
+            ..Default::default()
+        },
+        // 203: standalone tagged session (no family pill)
+        SessionListItem {
+            id: 203,
+            title: Some("Checkout Flow".into()),
+            cwd: "/work/shop-web".into(),
+            updated_at: now - 2000,
+            ended_at: Some(now - 2000),
+            worktree: make_wt(),
+            ..Default::default()
+        },
+        // 204: tagless session (for height invariance check)
+        SessionListItem {
+            id: 204,
+            title: Some("Plain Session".into()),
+            cwd: "/work/shop-web".into(),
+            updated_at: now - 3000,
+            ended_at: Some(now - 3000),
+            ..Default::default()
+        },
+    ];
+    st.app.seen_at.clear();
+    st.app.session_tags.clear();
+    let tags = if let Some(long_tag) = extra_long_tag {
+        vec![long_tag.to_string(), "polish".into(), "ui-bug".into()]
+    } else {
+        vec!["high-priority".into(), "polish".into(), "ui-bug".into()]
+    };
+    st.app.session_tags.insert(201, tags.clone());
+    st.app.session_tags.insert(203, tags);
+    st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+    st
+}
+
+/// Finds the first live descendant element of `ancestor_key` whose text equals `needle`.
+fn descendant_text_rect(
+    rt: &Runtime<DesktopState>,
+    ancestor_key: &str,
+    needle: &str,
+) -> [f32; 4] {
+    let all = rt.elements();
+    let anc_idx = all
+        .iter()
+        .position(|e| !e.exiting && e.key.as_deref() == Some(ancestor_key))
+        .unwrap_or_else(|| panic!("no ancestor element with key `{ancestor_key}`"));
+
+    for e in &all {
+        if e.exiting || e.text.as_deref() != Some(needle) {
+            continue;
+        }
+        let mut cur = e.parent;
+        while let Some(i) = cur {
+            if i == anc_idx {
+                return e.rect;
+            }
+            cur = all[i].parent;
+        }
+    }
+    panic!("no descendant text `{needle}` under `{ancestor_key}`");
+}
+
+#[test]
+fn t05_l037_sidebar_row_folder_and_tags_drawn_whole_at_220_and_320() {
+    use crate::text_flow::check::rect_of;
+
+    // Measure unconstrained natural widths at wide sidebar (480 pt) on standalone row 203.
+    let wide_rt = run(t05_tagged_sidebar_state(480.0, None, None), (1280.0, 800.0));
+    let natural_folder_w = descendant_text_rect(&wide_rt, "sess-row-ready-203", "shop-web")[2];
+    let natural_tag_ws: Vec<(&str, f32)> = ["high-priority", "polish", "ui-bug"]
+        .into_iter()
+        .map(|tag| {
+            let w = descendant_text_rect(&wide_rt, "sess-row-ready-203", tag)[2];
+            assert!(w > 20.0, "natural width for `{tag}` must be positive: {w}");
+            (tag, w)
+        })
+        .collect();
+    assert!(
+        natural_folder_w > 30.0,
+        "natural width for `shop-web` must be positive: {natural_folder_w}"
+    );
+
+    for sb_w in [220.0, 320.0] {
+        let rt = run(t05_tagged_sidebar_state(sb_w, None, None), (1280.0, 800.0));
+        assert_no_horizontal_overflow(&rt, "", &format!("T-05 L-037 sidebar {sb_w}"));
+
+        // Check both standalone row (203) and row with linked family pill (201).
+        for sess_id in [203u64, 201u64] {
+            let row_key = format!("sess-row-ready-{sess_id}");
+            let row_rect = rect_of(&rt, &row_key);
+            let folder_rect = descendant_text_rect(&rt, &row_key, "shop-web");
+            println!(
+                "L-037 sb={sb_w} sess={sess_id}: row={row_rect:?} folder={folder_rect:?} (natural={natural_folder_w:.1})"
+            );
+            assert!(
+                folder_rect[2] >= natural_folder_w - 0.5,
+                "sidebar {sb_w} sess {sess_id}: folder `shop-web` truncated: \
+                 got {:.1} pt < natural {:.1} pt (rect {folder_rect:?})",
+                folder_rect[2],
+                natural_folder_w
+            );
+
+            for (t_idx, &(tag, nat_w)) in natural_tag_ws.iter().enumerate() {
+                let pill_key = format!("sess-tag-ready-{sess_id}-{t_idx}");
+                let pill_rect = rect_of(&rt, &pill_key);
+                let txt_rect = descendant_text_rect(&rt, &pill_key, tag);
+                println!(
+                    "  tag[{t_idx}] `{tag}`: pill={pill_rect:?} text={txt_rect:?} (natural={nat_w:.1})"
+                );
+                assert!(
+                    txt_rect[2] >= nat_w - 0.5,
+                    "sidebar {sb_w} sess {sess_id}: tag `{tag}` truncated: \
+                     got {:.1} pt < natural {:.1} pt (text {txt_rect:?}, pill {pill_rect:?})",
+                    txt_rect[2],
+                    nat_w
+                );
+                assert!(
+                    pill_rect[1] >= folder_rect[1] + folder_rect[3] - 0.5,
+                    "sidebar {sb_w} sess {sess_id}: tag `{tag}` must sit on a row below \
+                     the folder line (pill {pill_rect:?}, folder {folder_rect:?})"
+                );
+            }
+        }
+
+        // Row without tags (204) must have no tag chips and stay shorter than tagged row (203).
+        assert!(
+            !has_key(&rt, "sess-tag-ready-204-"),
+            "tagless row must render no tag chips"
+        );
+        let plain_h = rect_of(&rt, "sess-row-ready-204")[3];
+        let tagged_h = rect_of(&rt, "sess-row-ready-203")[3];
+        println!("L-037 sb={sb_w}: plain_row_h={plain_h:.1} tagged_row_h={tagged_h:.1}");
+        assert!(
+            plain_h < tagged_h - 4.0,
+            "sidebar {sb_w}: tagless row ({plain_h:.1}) must stay compact compared to tagged row ({tagged_h:.1})"
+        );
+    }
+}
+
+#[test]
+fn t05_l037_long_tag_and_worktree_branch_never_overflow() {
+    use crate::text_flow::check::rect_of;
+
+    let wide_rt = run(t05_tagged_sidebar_state(480.0, None, None), (1280.0, 800.0));
+    let natural_folder_w = descendant_text_rect(&wide_rt, "sess-row-ready-203", "shop-web")[2];
+
+    let long_branch = "feature/very-long-worktree-branch-name-without-breaks";
+    let long_tag = "extremely-long-server-tag-name-that-must-truncate-cleanly-with-ellipsis";
+    for sb_w in [220.0, 320.0] {
+        let rt = run(
+            t05_tagged_sidebar_state(sb_w, Some(long_branch), Some(long_tag)),
+            (1280.0, 800.0),
+        );
+        assert_no_horizontal_overflow(
+            &rt,
+            "",
+            &format!("T-05 L-037 long tag/branch at sidebar {sb_w}"),
+        );
+
+        let folder_rect = descendant_text_rect(&rt, "sess-row-ready-203", "shop-web");
+        assert!(
+            folder_rect[2] >= natural_folder_w - 0.5,
+            "sidebar {sb_w}: folder `shop-web` must not shrink beneath long branch: \
+             got {:.1} < natural {:.1}",
+            folder_rect[2],
+            natural_folder_w
+        );
+
+        let row_rect = rect_of(&rt, "sess-row-ready-203");
+        let long_pill = rect_of(&rt, "sess-tag-ready-203-0");
+        assert!(
+            long_pill[0] + long_pill[2] <= row_rect[0] + row_rect[2] + 0.5,
+            "sidebar {sb_w}: long tag pill must stay inside row: pill {long_pill:?} row {row_rect:?}"
+        );
+    }
+}
