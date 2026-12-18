@@ -105,7 +105,7 @@ pub(super) fn render_tool_body(
     };
 
     body = match try_render_files_body(
-        body, conv_id, entry_id, stable_id, &lower, args, details,
+        s, body, conv_id, entry_id, stable_id, &lower, args, details,
         result_id, result_text, call_clipped, result_clipped, pane_key, k, t,
     ) {
         BodyStep::Done(done) => return done,
