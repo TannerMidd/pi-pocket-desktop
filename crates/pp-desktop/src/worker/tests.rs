@@ -1438,3 +1438,177 @@ async fn b107d_p145_edit_held_posts_and_restores_into_composer() {
 
     server_task.abort();
 }
+
+// ── T-18: a connect to another server drops the old server's late answers (ST-14, TR-12) ──
+
+/// A mock server that answers `GET …/files` and `POST …/submit` after `delay_ms`, and counts
+/// the requests it answered.
+async fn t18_spawn_mock_server(
+    delay_ms: u64,
+) -> (String, Arc<AtomicU64>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let answered = Arc::new(AtomicU64::new(0));
+    let answered_srv = answered.clone();
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let answered = answered_srv.clone();
+            tokio::spawn(async move {
+                let (head, _body) = read_request(&mut sock).await;
+                let first_line = head.lines().next().unwrap_or("").to_string();
+                let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                let json = if path.ends_with("/files") {
+                    r#"{"files":[]}"#
+                } else if path.ends_with("/submit") {
+                    r#"{"submissionId":1,"requestId":"r"}"#
+                } else {
+                    r#"{"error":"Not found"}"#
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+                answered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            });
+        }
+    });
+    (format!("http://{addr}"), answered, handle)
+}
+
+/// Runs `cmd` as the worker loop does: in its ordered queue, with the emits of the current
+/// connection (`spawn::ConnectionScope`).
+fn t18_run(
+    scope: &super::spawn::ConnectionScope,
+    queues: &mut super::spawn::OrderedQueues,
+    client: &PocketClient,
+    cmd: BackendCommand,
+) {
+    let emit = scope.emit.clone();
+    let emit_srv = scope.emit_server.clone();
+    let client = client.clone();
+    let lane = super::spawn::lane_of(&cmd);
+    queues.run(lane, async move {
+        execute_command(
+            client,
+            Some("conn-1".into()),
+            "tab-1".into(),
+            1,
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(Mutex::new(HashMap::new())),
+            cmd,
+            &emit,
+            &emit_srv,
+        )
+        .await;
+    });
+}
+
+/// ST-14 (+TR-12): a slow `LoadFiles` and a queued send on server A; the person connects to
+/// server B; then A answers. No answer of A reaches the window; B's answers do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn t18_st14_late_answers_of_the_old_server_are_dropped() {
+    let (url_a, answered_a, server_a) = t18_spawn_mock_server(300).await;
+    let (url_b, _answered_b, server_b) = t18_spawn_mock_server(0).await;
+    let client_a = PocketClient::new(&url_a, "tok-a").expect("client a");
+    let client_b = PocketClient::new(&url_b, "tok-b").expect("client b");
+
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let base: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let mut scope = super::spawn::ConnectionScope::new(
+        base,
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    );
+    let mut queues = super::spawn::OrderedQueues::default();
+
+    assert!(
+        !scope.begin(&url_a),
+        "the first connection changes no server"
+    );
+    t18_run(
+        &scope,
+        &mut queues,
+        &client_a,
+        BackendCommand::App(AppAction::LoadFiles(5)),
+    );
+    // A send of conversation 5 waits in its queue behind a slow one (T-08).
+    for text in ["first", "second"] {
+        t18_run(
+            &scope,
+            &mut queues,
+            &client_a,
+            BackendCommand::SubmitWithAttachments {
+                id: 5,
+                text: text.into(),
+                mode: pp_state::SendMode::FollowUp,
+                attachments: Vec::new(),
+                request_id: format!("req-{text}"),
+                inline_files: false,
+            },
+        );
+    }
+
+    // Connect to B, as the worker loop does in `connect_to!`.
+    assert!(scope.begin(&url_b), "B is another server");
+    assert!(!scope.begin(&format!("{url_b}/")), "the same server again");
+    queues = super::spawn::OrderedQueues::default();
+    t18_run(
+        &scope,
+        &mut queues,
+        &client_b,
+        BackendCommand::App(AppAction::LoadFiles(6)),
+    );
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while answered_a.load(std::sync::atomic::Ordering::SeqCst) < 3 {
+        assert!(tokio::time::Instant::now() < deadline, "server A answers");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    let evs = events.lock().unwrap().clone();
+    assert!(
+        evs.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::FilesLoaded {
+                conversation_id: 6,
+                ..
+            })
+        )),
+        "B's answer arrives: {evs:?}"
+    );
+    assert!(
+        !evs.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::FilesLoaded {
+                conversation_id: 5,
+                ..
+            }) | BackendEvent::SubmitAccepted { .. }
+                | BackendEvent::SubmitFailed { .. }
+        )),
+        "an answer of A reached the window: {evs:?}"
+    );
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = crate::app_state::DesktopState::new_with_demo(Some(tx), None, false);
+    for ev in evs {
+        st.take_backend_event(ev);
+    }
+    assert!(
+        !st.app.rooms.contains_key(&5),
+        "no FilesLoaded of A in the state"
+    );
+    drop(queues);
+    server_a.abort();
+    server_b.abort();
+}

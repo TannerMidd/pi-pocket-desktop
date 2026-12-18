@@ -477,6 +477,9 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
         //    protocol: add new items at the end of this lane.
         // ── end of protocol lane header ──
         ServerEvent::Connected { url } => {
+            if starts_other_server(state, &url) {
+                reset_server_scope(state);
+            }
             state.server_url = url.clone();
             state.connection = ConnectionStatus::Connected { url };
         }
@@ -496,6 +499,9 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
         }
         ServerEvent::Hello(hello) => {
             let hello = *hello;
+            if is_other_person(state, &hello.user.id) {
+                reset_server_scope(state);
+            }
             let server_now = crate::priority::hello_now(&hello.server);
             state.seen_clock.on_hello(server_now, crate::priority::local_now_ms());
             state.connection_id = Some(hello.connection);
@@ -522,5 +528,241 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
         ServerEvent::ActionError(err) => {
             state.push_notice("error", err);
         }
+    }
+}
+
+// ── Server change (ST-14, TR-12) ─────────────────────────────────────────────
+
+/// `url` in the form that two addresses of one server share: no space, no trailing `/`, and the
+/// scheme and host in lower case.
+pub fn normalize_server_url(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/');
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            format!(
+                "{}://{}{path}",
+                scheme.to_ascii_lowercase(),
+                host.to_ascii_lowercase()
+            )
+        }
+        None => url.to_ascii_lowercase(),
+    }
+}
+
+/// `true` when a new connection to `url` goes to another server than the one whose state this
+/// app shows. Only after a `hello` (a connection id): before it, the state holds no server data.
+pub fn starts_other_server(state: &AppState, url: &str) -> bool {
+    state.connection_id.is_some()
+        && normalize_server_url(url) != normalize_server_url(&state.server_url)
+}
+
+/// `true` when a `hello` names another person than the one whose state this app shows (web
+/// `store.js` `accountChanged` and `forgetKept`).
+pub fn is_other_person(state: &AppState, user_id: &str) -> bool {
+    state.connection_id.is_some() && state.user.id != user_id
+}
+
+/// Forgets the state that belongs to one server and one person: sessions, rooms, the open
+/// session, seen marks, peeks, shares, tags, boards, PiP, extension and provider lists, and
+/// the server clock (`seen_clock`), so the next `hello` sets it from the new server.
+///
+/// Keeps the connection fields (`connection`, `server_url`, `server_token`, `tab_id`,
+/// `switch_seq`), the notices, the look, and the local prefs (pins, drafts, sent history,
+/// favorite models, viewed marks, cleared work, tag filter).
+pub fn reset_server_scope(state: &mut AppState) {
+    state.connection_id = None;
+    state.users.clear();
+    state.models.clear();
+    state.guard = Default::default();
+    state.server_meta = Default::default();
+    state.folder_favorites.clear();
+    state.usage_summary = None;
+
+    state.sessions.clear();
+    state.sessions_rev = state.sessions_rev.wrapping_add(1);
+    state.active_session = None;
+    state.rooms.clear();
+    state.peeks.clear();
+    state.seen_at.clear();
+    state.seen_clock = Default::default();
+    state.history_idx = None;
+    state.quoted_entry = None;
+    state.expanded_tools.clear();
+    state.expanded_groups.clear();
+    state.expanded_thoughts.clear();
+
+    state.active_modal = None;
+    state.fs_browse = None;
+    state.new_session_cwd.clear();
+
+    state.providers.clear();
+    state.custom_providers.clear();
+    state.classifier_models.clear();
+    state.auth_flow = None;
+    state.auth_flows_ended.clear();
+    state.auth_login_requested = None;
+    state.usage_snapshot = None;
+    state.spend_summary = None;
+    state.extensions = None;
+    state.selected_extension_file = None;
+    state.extension_settings.clear();
+    state.gallery_index = None;
+    state.gallery_reach.clear();
+    state.gallery_update_preview = None;
+    state.artifacts.clear();
+    state.hooks = None;
+    state.running_board = None;
+    state.subagents_board.clear();
+    state.pi_sessions.clear();
+    state.pip_status = None;
+    state.pip_room = None;
+    state.session_tags.clear();
+    state.updates_status = None;
+    state.shares.clear();
+    state.active_invite = None;
+    state.multi_selected.clear();
+    state.expanded_families.clear();
+    state.stale_viewed_diffs.clear();
+}
+
+#[cfg(test)]
+mod t18_tests {
+    use pp_protocol::types::{HelloPayload, ServerEvent, ServerMeta, SessionListItem, UserInfo};
+    use serde_json::json;
+
+    use super::*;
+
+    fn hello(user: &str, now: u64) -> ServerEvent {
+        let mut server = ServerMeta {
+            default_cwd: Some(format!("/home/{user}")),
+            ..Default::default()
+        };
+        server.extra.insert("now".into(), json!(now));
+        ServerEvent::Hello(Box::new(HelloPayload {
+            connection: format!("conn-{user}"),
+            user: UserInfo {
+                id: user.into(),
+                name: user.into(),
+                role: "owner".into(),
+                sessions: None,
+            },
+            users: Vec::new(),
+            models: Vec::new(),
+            guard: Default::default(),
+            server,
+            folder_favorites: Vec::new(),
+            themes: Vec::new(),
+        }))
+    }
+
+    /// A state that a `hello` of `user` on server A filled: rooms, an open session, seen marks.
+    fn on_server_a(user: &str) -> AppState {
+        let mut st = AppState::default();
+        apply_server_event(
+            &mut st,
+            ServerEvent::Connected {
+                url: "http://127.0.0.1:4001".into(),
+            },
+        );
+        apply_server_event(&mut st, hello(user, 1_000));
+        apply_server_event(
+            &mut st,
+            ServerEvent::Sessions(vec![SessionListItem {
+                id: 7,
+                ..Default::default()
+            }]),
+        );
+        st.rooms.insert(7, RoomState::default());
+        st.active_session = Some(7);
+        st.seen_at.insert(7, 500);
+        st.session_tags.insert(7, vec!["a".into()]);
+        st.pinned_sessions.insert(7);
+        st.drafts.insert(7, "my draft".into());
+        st
+    }
+
+    #[test]
+    fn t18_st14_hello_of_another_person_forgets_rooms_and_open_session() {
+        let mut st = on_server_a("alice");
+        assert_eq!(st.seen_clock.since, Some(1_000));
+
+        apply_server_event(&mut st, hello("bob", 9_000));
+
+        assert!(st.rooms.is_empty());
+        assert_eq!(st.active_session, None);
+        assert!(st.sessions.is_empty());
+        assert!(st.seen_at.is_empty());
+        assert!(st.session_tags.is_empty());
+        assert_eq!(st.user.id, "bob");
+        assert_eq!(st.connection_id.as_deref(), Some("conn-bob"));
+        assert_eq!(st.new_session_cwd, "/home/bob", "the new server's folder");
+        assert_eq!(st.seen_clock.since, Some(9_000), "the new server's clock");
+        assert!(st.pinned_sessions.contains(&7), "local prefs stay");
+        assert_eq!(st.drafts.get(&7).map(String::as_str), Some("my draft"));
+    }
+
+    #[test]
+    fn t18_st14_hello_of_the_same_person_keeps_rooms() {
+        let mut st = on_server_a("alice");
+        apply_server_event(&mut st, hello("alice", 9_000));
+        assert!(st.rooms.contains_key(&7));
+        assert_eq!(st.active_session, Some(7));
+        assert_eq!(st.seen_clock.since, Some(1_000), "a reconnect keeps since");
+    }
+
+    #[test]
+    fn t18_st14_connected_to_another_server_forgets_rooms() {
+        let mut st = on_server_a("alice");
+        apply_server_event(
+            &mut st,
+            ServerEvent::Connected {
+                url: "http://127.0.0.1:4001/".into(),
+            },
+        );
+        assert!(st.rooms.contains_key(&7), "the same server, other spelling");
+
+        apply_server_event(
+            &mut st,
+            ServerEvent::Connected {
+                url: "http://127.0.0.1:4002".into(),
+            },
+        );
+        assert!(st.rooms.is_empty());
+        assert_eq!(st.active_session, None);
+        assert_eq!(st.connection_id, None);
+        assert_eq!(st.seen_clock, Default::default());
+        assert_eq!(st.server_url, "http://127.0.0.1:4002");
+        apply_server_event(&mut st, hello("alice", 9_000));
+        assert_eq!(st.seen_clock.since, Some(9_000));
+    }
+
+    #[test]
+    fn t18_st14_first_connection_keeps_what_the_app_had() {
+        let mut st = AppState {
+            server_url: "http://127.0.0.1:8787".into(),
+            active_session: Some(3),
+            ..Default::default()
+        };
+        apply_server_event(
+            &mut st,
+            ServerEvent::Connected {
+                url: "http://127.0.0.1:4001".into(),
+            },
+        );
+        apply_server_event(&mut st, hello("alice", 1_000));
+        assert_eq!(st.active_session, Some(3));
+    }
+
+    #[test]
+    fn t18_st14_normalize_server_url() {
+        assert_eq!(
+            normalize_server_url(" HTTP://LocalHost:8787/ "),
+            "http://localhost:8787"
+        );
+        assert_eq!(
+            normalize_server_url("https://Pocket.Example/base/Path/"),
+            "https://pocket.example/base/Path"
+        );
     }
 }

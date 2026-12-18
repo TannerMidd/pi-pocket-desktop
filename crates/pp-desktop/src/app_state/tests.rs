@@ -1039,3 +1039,152 @@ fn b118c_p068_request_image_dedupes_and_stops_after_failure() {
         Ok(BackendCommand::FetchFileImage { conv_id: 10, ref path }) if path == "/srv/a.png"
     ));
 }
+
+// ── T-18: Connect to another server (ST-14, TR-12) ────────────────────────────
+
+fn t18_hello(user: &str) -> BackendEvent {
+    BackendEvent::Server(ServerEvent::Hello(Box::new(
+        pp_protocol::types::HelloPayload {
+            connection: format!("conn-{user}"),
+            user: pp_protocol::types::UserInfo {
+                id: user.into(),
+                name: user.into(),
+                role: "owner".into(),
+                sessions: None,
+            },
+            users: Vec::new(),
+            models: Vec::new(),
+            guard: pp_protocol::types::GuardStatus::default(),
+            server: pp_protocol::types::ServerMeta::default(),
+            folder_favorites: Vec::new(),
+            themes: Vec::new(),
+        },
+    )))
+}
+
+fn t18_files(id: ConversationId) -> BackendEvent {
+    BackendEvent::Server(ServerEvent::FilesLoaded {
+        conversation_id: id,
+        files: Vec::new(),
+    })
+}
+
+/// A window connected to server A as `alice`, with session 7 open and its caches filled.
+fn t18_on_server_a() -> (DesktopState, tokio_mpsc::UnboundedReceiver<BackendCommand>) {
+    let (tx, rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4001".into(),
+    }));
+    st.take_backend_event(t18_hello("alice"));
+    st.take_backend_event(t18_files(7));
+    st.app.active_session = Some(7);
+    st.app.seen_at.insert(7, 5);
+    st.composer_edit.replace_text("half a thought");
+    st.retry_requests.insert(7, ("f".into(), "r".into()));
+    st.last_seen_sent.insert(7, 5);
+    (st, rx)
+}
+
+#[test]
+fn t18_st14_connect_to_another_server_forgets_its_sessions() {
+    let (mut st, _rx) = t18_on_server_a();
+    assert!(st.app.rooms.contains_key(&7));
+
+    st.dispatch(AppAction::Connect {
+        url: "http://127.0.0.1:4002".into(),
+        token: "tok-b".into(),
+    });
+
+    assert!(st.app.rooms.is_empty());
+    assert_eq!(st.app.active_session, None);
+    assert!(st.app.seen_at.is_empty());
+    assert_eq!(st.app.connection_id, None);
+    assert_eq!(st.app.seen_clock, Default::default());
+    assert!(st.retry_requests.is_empty());
+    assert!(st.last_seen_sent.is_empty());
+    assert_eq!(st.composer_edit.text, "");
+    assert_eq!(
+        st.app.drafts.get(&7).map(String::as_str),
+        Some("half a thought"),
+        "the draft stays in the local prefs"
+    );
+    assert_eq!(st.app.server_url, "http://127.0.0.1:4002");
+}
+
+#[test]
+fn t18_st14_late_events_of_the_old_server_are_dropped_until_the_new_one_connects() {
+    let (mut st, _rx) = t18_on_server_a();
+    st.dispatch(AppAction::Connect {
+        url: "http://127.0.0.1:4002".into(),
+        token: "tok-b".into(),
+    });
+
+    // Late answers and a late reconnect of server A, on their way before the worker switched.
+    st.take_backend_event(t18_files(7));
+    st.take_backend_event(BackendEvent::Server(ServerEvent::ActionError(
+        "API error (HTTP 404)".into(),
+    )));
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4001".into(),
+    }));
+    st.take_backend_event(t18_files(8));
+    assert!(st.app.rooms.is_empty(), "{:?}", st.app.rooms.keys());
+    assert!(!st.app.notices.iter().any(|n| n.message.contains("404")));
+
+    // Server B connects: its events count.
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4002/".into(),
+    }));
+    assert_eq!(st.leaving_server, None);
+    st.take_backend_event(t18_hello("alice"));
+    st.take_backend_event(t18_files(9));
+    assert!(st.app.rooms.contains_key(&9));
+    assert_eq!(st.app.connection_id.as_deref(), Some("conn-alice"));
+}
+
+#[test]
+fn t18_st14_connect_to_the_same_server_keeps_its_sessions() {
+    let (mut st, _rx) = t18_on_server_a();
+    st.dispatch(AppAction::Connect {
+        url: "HTTP://127.0.0.1:4001/".into(),
+        token: "tok-a2".into(),
+    });
+    assert!(st.app.rooms.contains_key(&7));
+    assert_eq!(st.app.active_session, Some(7));
+    assert_eq!(st.leaving_server, None);
+    st.take_backend_event(t18_files(8));
+    assert!(st.app.rooms.contains_key(&8), "no event is dropped");
+}
+
+#[test]
+fn t18_st14_a_server_change_by_the_worker_forgets_the_desktop_caches_too() {
+    let (mut st, _rx) = t18_on_server_a();
+    // The worker started the local server (Start local server, access switch to another port).
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4003".into(),
+    }));
+    assert!(st.app.rooms.is_empty());
+    assert_eq!(st.app.active_session, None);
+    assert!(st.retry_requests.is_empty());
+    assert!(st.last_seen_sent.is_empty());
+
+    // Another person on the same server.
+    let (mut st, _rx) = t18_on_server_a();
+    st.take_backend_event(t18_hello("bob"));
+    assert!(st.app.rooms.is_empty());
+    assert!(st.retry_requests.is_empty());
+    assert_eq!(st.app.user.id, "bob");
+}
+
+#[test]
+fn t18_st14_start_local_server_ends_the_wait_for_a_server() {
+    let (mut st, _rx) = t18_on_server_a();
+    st.dispatch(AppAction::Connect {
+        url: "http://127.0.0.1:4002".into(),
+        token: "tok-b".into(),
+    });
+    assert!(st.leaving_server.is_some());
+    st.dispatch(AppAction::SpawnLocalServer);
+    assert_eq!(st.leaving_server, None);
+}
