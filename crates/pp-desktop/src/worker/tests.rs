@@ -2660,3 +2660,228 @@ async fn b224a_p049_send_typing_posts_and_swallows_errors() {
         "P-049: SendTyping errors must be silent and emit no events"
     );
 }
+
+#[tokio::test]
+async fn t28_x22_download_artifact_requests_version_url_saves_unique_file_and_emits_notice() {
+    let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_srv = seen.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock artifact download server");
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let seen_srv = seen_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let target = parts.next().unwrap_or("").to_string();
+                seen_srv.lock().unwrap().push((method, target.clone()));
+
+                let (status, content_type, body): (&str, &str, &[u8]) =
+                    if target.contains("/artifacts/my%20chart/download") {
+                        ("200 OK", "text/html; charset=utf-8", b"<h1>Chart v3</h1>")
+                    } else if target.contains("/artifacts/bundle/download") {
+                        ("200 OK", "application/zip", b"PK\x03\x04fake-zip-bytes")
+                    } else {
+                        (
+                            "404 Not Found",
+                            "application/json",
+                            br#"{"error":"Artifact not found"}"#,
+                        )
+                    };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(body).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+
+    let base_url = format!("http://{addr}");
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| {
+            events.lock().unwrap().push(ev);
+        })
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+    let bg_map = Arc::new(Mutex::new(HashMap::new()));
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "ppd-t28-download-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+
+    // 1. First download of `my chart` at version 3 -> `my-chart-v3.html`.
+    let cmd = BackendCommand::DownloadArtifact {
+        conv_id: 42,
+        artifact_id: "my chart".into(),
+        artifact_type: "html".into(),
+        version: Some(3),
+        dest_dir: Some(tmp_dir.clone()),
+    };
+    assert!(!cmd.is_passive(), "DownloadArtifact must be user-initiated");
+    execute_command(
+        client.clone(),
+        Some("conn-t28".into()),
+        1,
+        bg_map.clone(),
+        cmd.clone(),
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    // 2. Second download of the same artifact/version -> unique file `my-chart-v3-2.html`.
+    execute_command(
+        client.clone(),
+        Some("conn-t28".into()),
+        2,
+        bg_map.clone(),
+        cmd,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    // 3. Bundled ZIP artifact at version 2 -> `bundle-v2.zip`.
+    execute_command(
+        client.clone(),
+        Some("conn-t28".into()),
+        3,
+        bg_map.clone(),
+        BackendCommand::DownloadArtifact {
+            conv_id: 42,
+            artifact_id: "bundle".into(),
+            artifact_type: "html".into(),
+            version: Some(2),
+            dest_dir: Some(tmp_dir.clone()),
+        },
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    // 4. Missing artifact -> ActionError notice (user-initiated command).
+    execute_command(
+        client.clone(),
+        Some("conn-t28".into()),
+        4,
+        bg_map,
+        BackendCommand::DownloadArtifact {
+            conv_id: 42,
+            artifact_id: "missing".into(),
+            artifact_type: "html".into(),
+            version: Some(1),
+            dest_dir: Some(tmp_dir.clone()),
+        },
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    server_task.abort();
+
+    let api_prefix = format!("{}{}", "/", "api");
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![
+            (
+                "GET".to_string(),
+                format!("{api_prefix}/c/42/artifacts/my%20chart/download?version=3")
+            ),
+            (
+                "GET".to_string(),
+                format!("{api_prefix}/c/42/artifacts/my%20chart/download?version=3")
+            ),
+            (
+                "GET".to_string(),
+                format!("{api_prefix}/c/42/artifacts/bundle/download?version=2")
+            ),
+            (
+                "GET".to_string(),
+                format!("{api_prefix}/c/42/artifacts/missing/download?version=1")
+            ),
+        ],
+        "X-22: download command must call artifacts download route with ?version="
+    );
+
+    let first_path = tmp_dir.join("my-chart-v3.html");
+    let second_path = tmp_dir.join("my-chart-v3-2.html");
+    let zip_path = tmp_dir.join("bundle-v2.zip");
+    assert_eq!(
+        std::fs::read(&first_path).expect("first file written"),
+        b"<h1>Chart v3</h1>"
+    );
+    assert_eq!(
+        std::fs::read(&second_path).expect("second unique file written"),
+        b"<h1>Chart v3</h1>"
+    );
+    assert_eq!(
+        std::fs::read(&zip_path).expect("zip file written"),
+        b"PK\x03\x04fake-zip-bytes"
+    );
+
+    let evs = events.lock().unwrap().clone();
+    let notices: Vec<String> = evs
+        .iter()
+        .filter_map(|e| match e {
+            BackendEvent::Server(ServerEvent::Notice(n)) => Some(n.message.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices.len(),
+        3,
+        "X-22: each successful download must emit exactly one Notice: {notices:?}"
+    );
+    assert!(
+        notices[0].contains(&first_path.display().to_string()),
+        "notice 0 must contain saved path: {}",
+        notices[0]
+    );
+    assert!(
+        notices[1].contains(&second_path.display().to_string()),
+        "notice 1 must contain unique saved path: {}",
+        notices[1]
+    );
+    assert!(
+        notices[2].contains(&zip_path.display().to_string()),
+        "notice 2 must contain zip saved path: {}",
+        notices[2]
+    );
+
+    let errors: Vec<String> = evs
+        .iter()
+        .filter_map(|e| match e {
+            BackendEvent::Server(ServerEvent::ActionError(msg)) => Some(msg.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        errors,
+        vec!["Artifact not found".to_string()],
+        "X-22: 404 download must emit user-facing ActionError"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
