@@ -46,6 +46,47 @@ impl ThemeLook {
     }
 }
 
+/// The hue of the theme accent (`--hue`) in the web app's Pocket look (`web/themes/pocket/theme.css`).
+/// The π tile, `+ New`, the active rail mark, and the assistant π take their color from it (SA-02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AccentHue {
+    /// Every palette except Pocket neutral: the palette's own accent (`--hue: var(--o-accent)`).
+    #[default]
+    Palette,
+    /// Pocket neutral: luminous warm coral (`--hue: #ff7a5c`).
+    PocketNeutral,
+    /// Pocket neutral light: a deeper coral (`--hue: #e05638`).
+    PocketNeutralLight,
+}
+
+impl AccentHue {
+    /// Pocket neutral's coral (`:root[data-colors^="pocket-neutral"]`).
+    pub const POCKET_NEUTRAL: u32 = 0xff7a5c;
+    /// Pocket neutral light's coral (`:root[data-mode="light"][data-colors="pocket-neutral-light"]`).
+    pub const POCKET_NEUTRAL_LIGHT: u32 = 0xe05638;
+
+    /// Maps a palette id (desktop `pocket-dark` and `pocket-light`, or a web id) to its hue. As the
+    /// web selectors do, every id that starts with `pocket-neutral` takes the coral.
+    pub fn of_palette(id: &str, is_light: bool) -> Self {
+        if is_light && matches!(id, "pocket-light" | "pocket-neutral-light") {
+            Self::PocketNeutralLight
+        } else if matches!(id, "pocket-dark" | "pocket-light") || id.starts_with("pocket-neutral") {
+            Self::PocketNeutral
+        } else {
+            Self::Palette
+        }
+    }
+
+    /// The packed `0xRRGGBB` hue for a palette whose own accent is `accent`.
+    pub fn rgb(self, accent: u32) -> u32 {
+        match self {
+            Self::Palette => accent,
+            Self::PocketNeutral => Self::POCKET_NEUTRAL,
+            Self::PocketNeutralLight => Self::POCKET_NEUTRAL_LIGHT,
+        }
+    }
+}
+
 /// Color palette definition using packed 0xRRGGBB sRGB values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PaletteDef {
@@ -123,6 +164,13 @@ impl From<&PaletteDef> for Palette {
     }
 }
 
+impl PaletteDef {
+    /// The hue of the theme accent, as the web Pocket look picks it ([`AccentHue`]).
+    pub fn accent_hue(&self) -> AccentHue {
+        AccentHue::of_palette(self.id, self.is_light)
+    }
+}
+
 /// Parses `#rgb`, `#rrggbb`, `#rrggbbaa`, or `rgb(r, g, b)` into a packed `0xRRGGBB` value.
 pub fn parse_css_hex_color(raw: &str) -> Option<u32> {
     let s = raw.trim();
@@ -178,6 +226,11 @@ fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
 }
 
 impl Palette {
+    /// The hue of the theme accent, as the web Pocket look picks it ([`AccentHue`]).
+    pub fn accent_hue(&self) -> AccentHue {
+        AccentHue::of_palette(&self.id, self.is_light)
+    }
+
     /// Builds a [`Palette`] from an Omarchy `colors.toml` color map returned by `GET /api/theme`.
     pub fn from_desktop_theme(name: &str, colors: &HashMap<String, String>) -> Palette {
         let pick = |keys: &[&str]| -> Option<u32> {

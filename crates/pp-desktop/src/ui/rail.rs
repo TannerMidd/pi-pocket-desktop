@@ -344,14 +344,14 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
         })
         .sum();
 
-    // Top π brand mark button (solid coral rounded square returning Home)
+    // Top π brand mark button (a rounded square in the theme accent fill, returning Home)
     let brand_btn = el()
         .key("rail-brand-home")
         .size(36.0, 36.0)
         .center()
         .radius(t.r_card)
-        .fill(t.brand)
-        .hover_fill(t.brand.alpha(0.88))
+        .fill(t.brand_fill)
+        .hover_fill(t.brand_fill_hover)
         .cursor(Cursor::Pointer)
         .on_press(|s: &mut DesktopState| {
             s.run_named_action("home");
@@ -359,7 +359,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
         .child(
             text("π")
                 .font(TextStyle::new(22.0, 720.0).lh(24.0))
-                .color(t.brand_ink)
+                .color(t.brand_fill_ink)
                 .a11y_hidden(),
         );
     let brand_btn = rail_button(

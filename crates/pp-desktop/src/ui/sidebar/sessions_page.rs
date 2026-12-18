@@ -35,7 +35,7 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
         .max()
         .unwrap_or(0);
 
-    // Header row: "Sessions" + count + coral "+ New" button
+    // Header row: "Sessions" + count + "+ New" button in the theme accent fill
     let header = row()
         .key("sidebar-sessions-header")
         .w_full()
@@ -63,16 +63,16 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                 .gap(4.0)
                 .items_center()
                 .radius(t.r_control)
-                .fill(t.brand)
-                .hover_fill(t.brand.alpha(0.88))
+                .fill(t.brand_fill)
+                .hover_fill(t.brand_fill_hover)
                 .cursor(Cursor::Pointer)
                 .hit()
                 .help("Start a new session")
                 .on_press(|st: &mut DesktopState| {
                     st.run_named_action("new-session");
                 })
-                .child(icons::svg(&icons::PLUS, 12.5, t.brand_ink))
-                .child(text("New").font(k.ty.small_medium).color(t.brand_ink)),
+                .child(icons::svg(&icons::PLUS, 12.5, t.brand_fill_ink))
+                .child(text("New").font(k.ty.small_medium).color(t.brand_fill_ink)),
         );
 
     let (search_row, active_tag_pills) = render_search_and_filters(s, t, k);
