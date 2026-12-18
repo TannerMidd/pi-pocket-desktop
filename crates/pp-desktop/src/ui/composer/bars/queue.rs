@@ -179,21 +179,21 @@ impl DesktopState {
         let on_screen = self.app.active_session == Some(conv_id);
         if !clean_text.is_empty() {
             if !on_screen {
-                let next = match self.app.drafts.get(&conv_id) {
-                    Some(existing) if !existing.trim().is_empty() => {
-                        format!("{clean_text}\n\n{existing}")
-                    }
-                    _ => clean_text,
+                let existing = self.draft_for(conv_id);
+                let next = if !existing.trim().is_empty() {
+                    format!("{clean_text}\n\n{existing}")
+                } else {
+                    clean_text
                 };
-                self.app.drafts.insert(conv_id, next);
+                self.set_draft_for(conv_id, next);
             } else if self.composer_edit.text.trim().is_empty() {
                 self.composer_edit.replace_text(&clean_text);
-                self.app.set_active_draft(self.composer_edit.text.clone());
+                self.set_active_draft(self.composer_edit.text.clone());
             } else {
                 let added = format!("{clean_text}\n\n");
                 self.composer_edit.set_selection(0, 0);
                 self.composer_edit.insert(&added);
-                self.app.set_active_draft(self.composer_edit.text.clone());
+                self.set_active_draft(self.composer_edit.text.clone());
             }
         }
         if on_screen {

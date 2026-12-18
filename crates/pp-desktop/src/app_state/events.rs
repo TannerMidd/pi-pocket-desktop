@@ -72,6 +72,7 @@ impl DesktopState {
                     self.send_command(BackendCommand::Resync);
                 }
                 if is_hello {
+                    self.migrate_legacy_drafts_once();
                     if self.app.server_meta.access.is_none() && prev_detected_access.is_some() {
                         self.app.server_meta.access = prev_detected_access;
                     }
