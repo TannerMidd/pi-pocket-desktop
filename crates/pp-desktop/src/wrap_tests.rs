@@ -1065,3 +1065,275 @@ fn t05_l037_long_tag_and_worktree_branch_never_overflow() {
         );
     }
 }
+
+/// Chat scene whose active room holds one folded activity group with a published `inline: true`
+/// artifact call.
+fn b117a_inline_artifact_state(
+    title: &str,
+    version: u32,
+    artifacts: Vec<pp_protocol::types::SessionArtifact>,
+    ended: Option<(&str, u64)>,
+) -> (
+    DesktopState,
+    tokio::sync::mpsc::UnboundedReceiver<crate::worker::BackendCommand>,
+) {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(cmd_tx), None, true);
+    st.apply_scene("chat");
+    st.app.fold_activity = true;
+    st.app.expanded_groups.clear();
+
+    let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+    room.entries.clear();
+    room.live_blocks.clear();
+    room.live.busy = false;
+    room.live.tools.clear();
+    room.surfaces.clear();
+    room.approvals.clear();
+    room.artifacts = artifacts;
+    room.artifacts_ended.clear();
+    if let Some((art_id, end_ver)) = ended {
+        room.artifacts_ended.insert(art_id.to_string(), end_ver);
+    }
+
+    room.entries.insert(
+        1,
+        ClientEntry::Assistant {
+            id: 1,
+            blocks: vec![ClientBlock::ToolCall {
+                id: "c-art-1".into(),
+                name: "artifact".into(),
+                args: json!({
+                    "id": "layout-metrics",
+                    "title": title,
+                    "type": "html",
+                    "inline": true,
+                    "content": "<h1>Metrics</h1>",
+                }),
+                clipped: None,
+                partial: None,
+            }],
+            stop_reason: Some("toolUse".into()),
+            error: None,
+            model: Some("claude-sonnet-4-6".into()),
+            provider: Some("anthropic".into()),
+            at: None,
+            partial: None,
+        },
+    );
+    room.entries.insert(
+        2,
+        ClientEntry::ToolResult {
+            id: 2,
+            call_id: "c-art-1".into(),
+            name: "artifact".into(),
+            text: format!("Published \"{title}\" as artifact layout-metrics, version {version}."),
+            is_error: false,
+            at: None,
+            details: Some(json!({
+                "id": "layout-metrics",
+                "title": title,
+                "version": version,
+                "inline": true,
+            })),
+            clipped: None,
+            images: None,
+            partial: None,
+        },
+    );
+    room.order = vec![1, 2];
+    room.entries_rev = room.entries_rev.wrapping_add(1);
+    (st, cmd_rx)
+}
+
+#[test]
+fn b117a_p100_inline_artifact_renders_in_folded_group_at_1280_and_390() {
+    use crate::text_flow::check::rect_of;
+    use pp_protocol::types::SessionArtifact;
+
+    let long_title = format!(
+        "Layout Metrics Dashboard {} {}",
+        "a".repeat(140),
+        "Performance Overview ".repeat(7)
+    );
+    assert!(
+        long_title.len() >= 300,
+        "test title must be at least 300 chars: {}",
+        long_title.len()
+    );
+
+    for (w, h, fold_sidebar) in [(1280.0, 800.0, false), (390.0, 844.0, true)] {
+        let (mut st, _rx) = b117a_inline_artifact_state(
+            &long_title,
+            2,
+            vec![SessionArtifact {
+                id: "layout-metrics".into(),
+                title: long_title.clone(),
+                r#type: "html".into(),
+                current: 2,
+                versions: 2,
+                ..SessionArtifact::default()
+            }],
+            None,
+        );
+        st.app.sidebar_folded = fold_sidebar;
+        let rt = run(st, (w, h));
+
+        let card_key = "primary-iart-c-art-1";
+        assert!(
+            has_key(&rt, card_key),
+            "at {w}x{h}: folded activity group must render inline artifact card `{card_key}`"
+        );
+        let col_rect = rect_of(&rt, "primary-col");
+        let card_rect = rect_of(&rt, card_key);
+        let open_rect = rect_of(&rt, "primary-iart-c-art-1-open");
+        let browser_rect = rect_of(&rt, "primary-iart-c-art-1-browser");
+        println!(
+            "B1-17a {w}x{h}: col={col_rect:?} card={card_rect:?} open={open_rect:?} browser={browser_rect:?}"
+        );
+        assert!(
+            card_rect[0] >= col_rect[0] - 0.5
+                && card_rect[0] + card_rect[2] <= col_rect[0] + col_rect[2] + 0.5
+                && card_rect[2] > 0.0
+                && card_rect[3] > 0.0,
+            "at {w}x{h}: card {card_rect:?} must sit inside transcript column {col_rect:?}"
+        );
+        assert!(
+            has_text(&rt, "Layout Metrics Dashboard"),
+            "at {w}x{h}: card must display the artifact title"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("HTML")),
+            "at {w}x{h}: card must display the artifact kind label"
+        );
+        assert!(
+            open_rect[3] >= 24.0 && browser_rect[3] >= 24.0,
+            "at {w}x{h}: buttons must be at least 24 pt tall: open={open_rect:?} browser={browser_rect:?}"
+        );
+        assert_no_horizontal_overflow(
+            &rt,
+            card_key,
+            &format!("B1-17a P-100 inline artifact card at {w}x{h}"),
+        );
+        if !fold_sidebar {
+            assert_no_horizontal_overflow(
+                &rt,
+                "",
+                &format!("B1-17a P-100 full window at {w}x{h}"),
+            );
+        }
+
+        let a11y_issues: Vec<String> = rt
+            .a11y_audit()
+            .iter()
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with(card_key)))
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            a11y_issues.is_empty(),
+            "at {w}x{h}: inline artifact card must have zero a11y issues: {a11y_issues:#?}"
+        );
+    }
+}
+
+#[test]
+fn b117a_p100_press_open_sets_artifact_viewer_at_same_id_and_version() {
+    use crate::app_state::Overlay;
+    use crate::worker::BackendCommand;
+    use pp_protocol::types::SessionArtifact;
+
+    let (mut st, mut cmd_rx) = b117a_inline_artifact_state(
+        "Layout Metrics Dashboard",
+        2,
+        vec![SessionArtifact {
+            id: "layout-metrics".into(),
+            title: "Layout Metrics Dashboard".into(),
+            r#type: "html".into(),
+            current: 4,
+            versions: 4,
+            ..SessionArtifact::default()
+        }],
+        None,
+    );
+    st.app.demo_mode = false;
+    let mut rt = run(st, (1280.0, 800.0));
+
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some("Layout Metrics Dashboard · v2")),
+        "inline artifact card must render `title · vN` heading"
+    );
+
+    assert!(
+        has_key(&rt, "primary-iart-c-art-1-open"),
+        "Open button must render on inline artifact card"
+    );
+    rt.click("primary-iart-c-art-1-open");
+    for step in 4..8 {
+        rt.frame(step as f64 * 0.5);
+    }
+
+    let viewer = rt
+        .state
+        .artifact_viewer
+        .as_ref()
+        .expect("pressing Open must populate artifact_viewer");
+    assert_eq!(viewer.conv_id, 101);
+    assert_eq!(viewer.artifact_id, "layout-metrics");
+    assert_eq!(viewer.title, "Layout Metrics Dashboard");
+    assert_eq!(viewer.artifact_type, "html");
+    assert_eq!(viewer.version, 2);
+    assert_eq!(viewer.versions, 4);
+    assert_eq!(rt.state.overlay, Some(Overlay::ArtifactViewer));
+
+    let mut saw_load = false;
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        if let BackendCommand::LoadArtifactContent {
+            conv_id,
+            artifact_id,
+            version,
+        } = cmd
+            && conv_id == 101
+            && artifact_id == "layout-metrics"
+            && version == "2"
+        {
+            saw_load = true;
+        }
+    }
+    assert!(
+        saw_load,
+        "pressing Open must request LoadArtifactContent for version 2"
+    );
+}
+
+#[test]
+fn b117a_p100_deleted_inline_artifact_shows_notice_and_no_buttons() {
+    let (st, _rx) = b117a_inline_artifact_state(
+        "Layout Metrics Dashboard",
+        2,
+        vec![],
+        Some(("layout-metrics", 3)),
+    );
+    let rt = run(st, (1280.0, 800.0));
+
+    assert!(
+        has_key(&rt, "primary-iart-c-art-1"),
+        "deleted inline artifact must still render its card"
+    );
+    assert!(
+        has_text(&rt, "This artifact was deleted."),
+        "deleted inline artifact must show the deleted notice"
+    );
+    assert!(
+        !has_key(&rt, "primary-iart-c-art-1-open"),
+        "deleted inline artifact must not render Open button"
+    );
+    assert!(
+        !has_key(&rt, "primary-iart-c-art-1-browser"),
+        "deleted inline artifact must not render Open in browser button"
+    );
+    assert_no_horizontal_overflow(&rt, "", "B1-17a P-100 deleted inline artifact");
+}
