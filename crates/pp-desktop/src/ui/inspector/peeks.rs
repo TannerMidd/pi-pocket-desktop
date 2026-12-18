@@ -996,4 +996,80 @@ mod tests {
             "rule \"others\": a member must not get Allow on an own call"
         );
     }
+
+    /// The words of the Peeks tile preview of worker `PEEK_ID` whose last peek line is a `user` line.
+    #[inline(never)]
+    fn own2_tile_preview(message: &str) -> String {
+        let (mut st, _rx) = peeks_state(None);
+        st.app.peeks.insert(
+            PEEK_ID,
+            PeekSummary {
+                conversation_id: PEEK_ID,
+                lines: vec![json!({ "kind": "user", "text": message })],
+                agents: Vec::new(),
+                approvals: Vec::new(),
+            },
+        );
+        let rt = run_app(st, (1280.0, 900.0));
+        let key = format!("peek-preview-{PEEK_ID}");
+        let all = rt.elements();
+        let Some(root) = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+        else {
+            return String::new();
+        };
+        let mut parts = Vec::new();
+        for (idx, e) in all.iter().enumerate() {
+            let mut cur = Some(idx);
+            while let Some(i) = cur {
+                if i == root {
+                    if !e.exiting
+                        && let Some(t) = &e.text
+                    {
+                        parts.push(t.clone());
+                    }
+                    break;
+                }
+                cur = all[i].parent;
+            }
+        }
+        parts.join(" ")
+    }
+
+    /// X-353: a `user` line in the Peeks tile shows its source and its words, never the relay marker.
+    #[test]
+    fn own2_x353_peek_tile_user_line_gist() {
+        let cases: [(&str, &str, &str); 5] = [
+            (
+                "[via linked session session-1f4ed39c-78ed-40bb-acba-c46e70683231] Message from linked session session-1f4ed39c-78ed-40bb-acba-c46e70683231, written by another session's agent.\n<linked-session-message>\nFix the team bar.\n</linked-session-message>",
+                "From a linked session",
+                "Fix the team bar.",
+            ),
+            (
+                "[via linked session session-abc] Message from linked session session-abc, written by another session's agent.\n<linked-session-message>\nA long message that the server cut",
+                "From a linked session",
+                "A long message that the server cut",
+            ),
+            ("[via PiP] Check the build.", "Via PiP", "Check the build."),
+            (
+                "[via relay discord] Hello from the chat.",
+                "Via relay discord",
+                "Hello from the chat.",
+            ),
+            ("[scheduled] Run the nightly check.", "Scheduled", "Run the nightly check."),
+        ];
+        for (message, source, words) in cases {
+            let got = own2_tile_preview(message);
+            assert!(
+                !got.contains("[via")
+                    && !got.contains("[scheduled]")
+                    && !got.contains("Message from linked session")
+                    && !got.contains("linked-session-message"),
+                "raw relay text in the tile: {got:?}"
+            );
+            assert!(got.contains(source), "source {source:?} missing: {got:?}");
+            assert!(got.contains(words), "words {words:?} missing: {got:?}");
+        }
+    }
 }
