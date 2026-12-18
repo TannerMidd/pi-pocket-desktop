@@ -13,14 +13,14 @@ use pp_protocol::types::{
 };
 use pp_state::RoomState;
 use rune::{Color, Cursor, El, col, el, row, text};
-use rune_kit::{Kit, headless};
+use rune_kit::{FocusRingMetrics, Kit, headless};
 use serde_json::Value;
 
 use crate::app_state::{AgyRunViewerState, DesktopState, Overlay};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, mix};
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
+use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
 
 use super::util::{format_duration_ms, truncate_chars};
@@ -248,6 +248,18 @@ pub(crate) fn open_agy_run_viewer(st: &mut DesktopState, conv_id: ConversationId
         tail: 200,
     });
     st.open_overlay(Overlay::AgyRunView);
+}
+
+/// Attaches an inset keyboard focus ring inside a 1 pt bordered, `clip_rounded` card so all 4
+/// sides stay fully visible (both collapsed and expanded) and follow the card's inner corner curve.
+fn inset_card_focus_ring(el: El, card_radius: f32, k: &Kit) -> El {
+    const CARD_BORDER: f32 = 1.0;
+    let fr = k
+        .metrics
+        .focus_ring
+        .unwrap_or_else(|| FocusRingMetrics::kit(k));
+    k.focus_ring(el, fr.width, -(fr.width + CARD_BORDER))
+        .focus_ring_radius((card_radius - CARD_BORDER).max(0.0))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -548,8 +560,9 @@ pub(crate) fn render_tool_card(
             .a11y_hidden(),
         );
 
-    let mut header_btn = headless::Button::new(kit_focus_ring(
+    let mut header_btn = headless::Button::new(inset_card_focus_ring(
         header.cursor(Cursor::Pointer).hit(),
+        t.r_card,
         k,
     ))
     .label(hdr_name)
@@ -873,8 +886,9 @@ pub(crate) fn render_standalone_tool_result(
             .a11y_hidden(),
         );
 
-    let mut header_btn = headless::Button::new(kit_focus_ring(
+    let mut header_btn = headless::Button::new(inset_card_focus_ring(
         header.cursor(Cursor::Pointer).hit(),
+        t.r_card,
         k,
     ))
     .label(title)
@@ -1514,6 +1528,454 @@ mod tests {
     #[test]
     fn swfix1_sm05_tool_step_header_is_button_with_expanded() {
         check_sm05_tool_headers_and_action();
+    }
+
+    fn assert_rect_eq(a: [f32; 4], b: [f32; 4], ctx: &str) {
+        let eps = 0.01;
+        assert!(
+            (a[0] - b[0]).abs() <= eps
+                && (a[1] - b[1]).abs() <= eps
+                && (a[2] - b[2]).abs() <= eps
+                && (a[3] - b[3]).abs() <= eps,
+            "SN-01 ({ctx}): rect changed from {a:?} to {b:?}"
+        );
+    }
+
+    fn text_baselines_in_rect(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        bounds: [f32; 4],
+    ) -> Vec<(String, [f32; 2])> {
+        let snap = rt.frame_snapshot(clock);
+        let (x0, y0, x1, y1) = (
+            bounds[0] - 0.5,
+            bounds[1] - 0.5,
+            bounds[0] + bounds[2] + 0.5,
+            bounds[1] + bounds[3] + 0.5,
+        );
+        snap.snapshot
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                PaintCommand::Text(run)
+                    if run.baseline_origin[0] >= x0
+                        && run.baseline_origin[0] <= x1
+                        && run.baseline_origin[1] >= y0
+                        && run.baseline_origin[1] <= y1 =>
+                {
+                    Some((run.display.to_string(), run.baseline_origin))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn has_focus_ring_for_key(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        target_key: &str,
+        ring_color: Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        let all = rt.elements();
+        let Some(target_idx) = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(target_key))
+        else {
+            return false;
+        };
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    element_index: Some(ei),
+                    width,
+                    color,
+                    ..
+                } if *ei == target_idx && *width > 0.0 && close_color(*color, ring_color)
+            )
+        })
+    }
+
+    fn assert_focus_ring_inside_card_clip(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: Color,
+        card_key: &str,
+        target_key: &str,
+        check_card_radius: bool,
+        ctx: &str,
+    ) {
+        let snap = rt.frame_snapshot(clock);
+        let all = rt.elements();
+        let target_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(target_key))
+            .unwrap_or_else(|| panic!("SN-01 ({ctx}): missing target element `{target_key}`"));
+        let card_el = all
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(card_key))
+            .unwrap_or_else(|| panic!("SN-01 ({ctx}): missing card element `{card_key}`"));
+        let cr = card_el.rect;
+        let card_edges = [cr[0], cr[1], cr[0] + cr[2], cr[1] + cr[3]];
+
+        let mut scope_stack: Vec<Option<rune::RoundedBox>> = Vec::new();
+        let mut found = false;
+
+        for cmd in &snap.snapshot.commands {
+            match cmd {
+                PaintCommand::PushClip(rb) => scope_stack.push(Some(*rb)),
+                PaintCommand::PushTransform(_) | PaintCommand::PushOpacityGroup(_) => {
+                    scope_stack.push(None);
+                }
+                PaintCommand::Pop => {
+                    scope_stack.pop();
+                }
+                PaintCommand::Outline {
+                    element_index: Some(ei),
+                    shape,
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if *ei == target_idx && *width > 0.0 && close_color(*color, ring_color) => {
+                    found = true;
+
+                    let mut eff = [
+                        0.0f32,
+                        0.0f32,
+                        snap.snapshot.viewport[0],
+                        snap.snapshot.viewport[1],
+                    ];
+                    let mut card_clip: Option<rune::RoundedBox> = None;
+                    for rb in scope_stack.iter().flatten() {
+                        let r = rb.rect;
+                        eff[0] = eff[0].max(r[0]);
+                        eff[1] = eff[1].max(r[1]);
+                        eff[2] = eff[2].min(r[0] + r[2]);
+                        eff[3] = eff[3].min(r[1] + r[3]);
+                        if (r[0] - cr[0]).abs() <= 1.5
+                            && (r[1] - cr[1]).abs() <= 1.5
+                            && (r[2] - cr[2]).abs() <= 2.5
+                            && (r[3] - cr[3]).abs() <= 2.5
+                        {
+                            card_clip = Some(*rb);
+                        }
+                    }
+
+                    let card_clip = card_clip.unwrap_or_else(|| {
+                        panic!(
+                            "SN-01 ({ctx}): card `{card_key}` must keep its rounded clip \
+                             around `{target_key}` (card rect={cr:?})"
+                        )
+                    });
+                    assert!(
+                        card_clip.radii.iter().all(|&r| r > 0.0),
+                        "SN-01 ({ctx}): card `{card_key}` clip must keep rounded corners, got {:?}",
+                        card_clip.radii
+                    );
+
+                    // Rune paints `Outline` as an inward-stroked border of `width` whose outer box
+                    // expands `shape.rect` by `g = offset + width` on all 4 sides.
+                    let g = *offset + *width;
+                    let ring_l = shape.rect[0] - g;
+                    let ring_t = shape.rect[1] - g;
+                    let ring_r = shape.rect[0] + shape.rect[2] + g;
+                    let ring_b = shape.rect[1] + shape.rect[3] + g;
+
+                    let vis_left = ((ring_l + *width).min(eff[2]) - ring_l.max(eff[0])).max(0.0);
+                    let vis_right = (ring_r.min(eff[2]) - (ring_r - *width).max(eff[0])).max(0.0);
+                    let vis_top = ((ring_t + *width).min(eff[3]) - ring_t.max(eff[1])).max(0.0);
+                    let vis_bottom = (ring_b.min(eff[3]) - (ring_b - *width).max(eff[1])).max(0.0);
+
+                    let eps = 0.05;
+                    assert!(
+                        ring_l >= eff[0] - eps
+                            && ring_t >= eff[1] - eps
+                            && ring_r <= eff[2] + eps
+                            && ring_b <= eff[3] + eps,
+                        "SN-01 ({ctx}): focus ring [{ring_l:.2}, {ring_t:.2}, {ring_r:.2}, {ring_b:.2}] \
+                         (width={width:.2}, offset={offset:.2}) extends outside active clip \
+                         [{:.2}, {:.2}, {:.2}, {:.2}] (visible stroke L={vis_left:.2} T={vis_top:.2} \
+                         R={vis_right:.2} B={vis_bottom:.2})",
+                        eff[0],
+                        eff[1],
+                        eff[2],
+                        eff[3]
+                    );
+                    assert!(
+                        vis_left >= *width - eps
+                            && vis_right >= *width - eps
+                            && vis_top >= *width - eps
+                            && vis_bottom >= *width - eps,
+                        "SN-01 ({ctx}): focus ring must have full {width:.2} pt visible on all 4 sides \
+                         (L={vis_left:.2}, T={vis_top:.2}, R={vis_right:.2}, B={vis_bottom:.2})"
+                    );
+                    assert!(
+                        ring_l >= card_edges[0] - eps
+                            && ring_t >= card_edges[1] - eps
+                            && ring_r <= card_edges[2] + eps
+                            && ring_b <= card_edges[3] + eps,
+                        "SN-01 ({ctx}): focus ring [{ring_l:.2}, {ring_t:.2}, {ring_r:.2}, {ring_b:.2}] \
+                         must lie inside card rect {card_edges:?}"
+                    );
+                    if check_card_radius {
+                        for corner in 0..4 {
+                            assert!(
+                                (shape.radii[corner] - card_clip.radii[corner]).abs() <= eps,
+                                "SN-01 ({ctx}): focus ring corner {corner} radius {:.2} must match \
+                                 card clip radius {:.2}",
+                                shape.radii[corner],
+                                card_clip.radii[corner]
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        assert!(
+            found,
+            "SN-01 ({ctx}): expected focus ring PaintCommand::Outline on `{target_key}`"
+        );
+    }
+
+    #[inline(never)]
+    fn check_sn01_tool_header_focus_ring_inside_card() {
+        let (mut rt, ring) = build_tools_runtime();
+        let mut clock = 1.0;
+
+        let bash_card = "primary-tc-2-0-call_bash_1";
+        let bash_hdr = "primary-tc-2-0-call_bash_1-hdr";
+        let sub_card = "primary-tc-2-1-call_sub_1";
+        let sub_hdr = "primary-tc-2-1-call_sub_1-hdr";
+        let sub_open = "primary-tc-2-1-call_sub_1-open-sub";
+        let tr_card = "primary-tr-res-orphan_read_1";
+        let tr_hdr = "primary-tr-res-orphan_read_1-hdr";
+
+        // Collapsed tool step header (`-tc-*-hdr`).
+        assert!(
+            tab_to(&mut rt, bash_hdr, &mut clock).is_some(),
+            "SN-01: Tab must reach `{bash_hdr}`"
+        );
+        assert_eq!(element_by_key(&rt, bash_hdr).expanded, Some(false));
+        assert_focus_ring_inside_card_clip(
+            &mut rt,
+            clock,
+            ring,
+            bash_card,
+            bash_hdr,
+            true,
+            "bash tc collapsed",
+        );
+
+        // Expanded tool step header (`-tc-*-hdr`) via Return.
+        send_key(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert_eq!(element_by_key(&rt, bash_hdr).expanded, Some(true));
+        assert_focus_ring_inside_card_clip(
+            &mut rt,
+            clock,
+            ring,
+            bash_card,
+            bash_hdr,
+            true,
+            "bash tc expanded",
+        );
+
+        // Space also toggles back to collapsed and keeps the focus ring inside the card clip.
+        send_key(&mut rt, Key::Text(" ".into()), Mods::NONE, &mut clock);
+        assert_eq!(element_by_key(&rt, bash_hdr).expanded, Some(false));
+        assert_focus_ring_inside_card_clip(
+            &mut rt,
+            clock,
+            ring,
+            bash_card,
+            bash_hdr,
+            true,
+            "bash tc re-collapsed via Space",
+        );
+
+        // Tool step header with inline sibling action button (`subagent` + `Open`).
+        assert!(
+            tab_to(&mut rt, sub_hdr, &mut clock).is_some(),
+            "SN-01: Tab must reach `{sub_hdr}`"
+        );
+        assert_focus_ring_inside_card_clip(
+            &mut rt,
+            clock,
+            ring,
+            sub_card,
+            sub_hdr,
+            true,
+            "subagent tc collapsed",
+        );
+        send_key(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert_eq!(element_by_key(&rt, sub_hdr).expanded, Some(true));
+        assert_focus_ring_inside_card_clip(
+            &mut rt,
+            clock,
+            ring,
+            sub_card,
+            sub_hdr,
+            true,
+            "subagent tc expanded",
+        );
+        send_key(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert_eq!(element_by_key(&rt, sub_hdr).expanded, Some(false));
+
+        // Sibling inline action button (`Open`) stays its own Tab stop with visible ring inside clip.
+        assert!(
+            tab_to(&mut rt, sub_open, &mut clock).is_some(),
+            "SN-01: Tab must reach `{sub_open}`"
+        );
+        assert_focus_ring_inside_card_clip(
+            &mut rt,
+            clock,
+            ring,
+            sub_card,
+            sub_open,
+            false,
+            "subagent inner Open button",
+        );
+
+        // Standalone tool result header (`-tr-*-hdr`), collapsed and expanded.
+        assert!(
+            tab_to(&mut rt, tr_hdr, &mut clock).is_some(),
+            "SN-01: Tab must reach `{tr_hdr}`"
+        );
+        assert_eq!(element_by_key(&rt, tr_hdr).expanded, Some(false));
+        assert_focus_ring_inside_card_clip(
+            &mut rt,
+            clock,
+            ring,
+            tr_card,
+            tr_hdr,
+            true,
+            "standalone tr collapsed",
+        );
+        send_key(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert_eq!(element_by_key(&rt, tr_hdr).expanded, Some(true));
+        assert_focus_ring_inside_card_clip(
+            &mut rt,
+            clock,
+            ring,
+            tr_card,
+            tr_hdr,
+            true,
+            "standalone tr expanded",
+        );
+        send_key(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert_eq!(element_by_key(&rt, tr_hdr).expanded, Some(false));
+
+        // Pointer press toggles without painting a keyboard focus ring.
+        let r = element_by_key(&rt, bash_hdr).rect;
+        let (px, py) = (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+        rt.pointer_move(px, py);
+        step(&mut rt, &mut clock);
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        step(&mut rt, &mut clock);
+        assert_eq!(
+            element_by_key(&rt, bash_hdr).expanded,
+            Some(true),
+            "SN-01: pointer click must still toggle the tool step"
+        );
+        assert!(
+            !has_focus_ring_for_key(&mut rt, clock, bash_hdr, ring),
+            "SN-01: pointer press on tool step header must not show a keyboard focus ring"
+        );
+    }
+
+    #[inline(never)]
+    fn check_sn01_focus_does_not_move_layout() {
+        let (mut rt, _ring) = build_tools_runtime();
+        let mut clock = 1.0;
+
+        let bash_card = "primary-tc-2-0-call_bash_1";
+        let bash_hdr = "primary-tc-2-0-call_bash_1-hdr";
+        let sub_hdr = "primary-tc-2-1-call_sub_1-hdr";
+        let tr_card = "primary-tr-res-orphan_read_1";
+        let tr_hdr = "primary-tr-res-orphan_read_1-hdr";
+
+        // Unfocused collapsed geometry.
+        let bash_card_unfocused = element_by_key(&rt, bash_card).rect;
+        let bash_hdr_unfocused = element_by_key(&rt, bash_hdr).rect;
+        let bash_text_unfocused = text_baselines_in_rect(&mut rt, clock, bash_hdr_unfocused);
+        assert!(
+            !bash_text_unfocused.is_empty(),
+            "SN-01: expected text runs inside `{bash_hdr}`"
+        );
+        let tr_card_unfocused = element_by_key(&rt, tr_card).rect;
+        let tr_hdr_unfocused = element_by_key(&rt, tr_hdr).rect;
+
+        // Focus bash header (collapsed): card, header, and header text must not move.
+        assert!(tab_to(&mut rt, bash_hdr, &mut clock).is_some());
+        let bash_card_focused = element_by_key(&rt, bash_card).rect;
+        let bash_hdr_focused = element_by_key(&rt, bash_hdr).rect;
+        let bash_text_focused = text_baselines_in_rect(&mut rt, clock, bash_hdr_focused);
+        assert_rect_eq(bash_card_unfocused, bash_card_focused, "bash card collapsed");
+        assert_rect_eq(bash_hdr_unfocused, bash_hdr_focused, "bash hdr collapsed");
+        assert_eq!(
+            bash_text_unfocused.len(),
+            bash_text_focused.len(),
+            "SN-01: header text run count changed on focus"
+        );
+        for (a, b) in bash_text_unfocused.iter().zip(bash_text_focused.iter()) {
+            assert_eq!(a.0, b.0, "SN-01: header text run display changed on focus");
+            assert!(
+                (a.1[0] - b.1[0]).abs() <= 0.01 && (a.1[1] - b.1[1]).abs() <= 0.01,
+                "SN-01: header text `{}` baseline moved from {:?} to {:?}",
+                a.0,
+                a.1,
+                b.1
+            );
+        }
+
+        // Expand bash header while focused, then move focus away: expanded rects must match.
+        send_key(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert_eq!(element_by_key(&rt, bash_hdr).expanded, Some(true));
+        let bash_card_exp_focused = element_by_key(&rt, bash_card).rect;
+        let bash_hdr_exp_focused = element_by_key(&rt, bash_hdr).rect;
+        assert!(tab_to(&mut rt, sub_hdr, &mut clock).is_some());
+        let bash_card_exp_unfocused = element_by_key(&rt, bash_card).rect;
+        let bash_hdr_exp_unfocused = element_by_key(&rt, bash_hdr).rect;
+        assert_rect_eq(
+            bash_card_exp_focused,
+            bash_card_exp_unfocused,
+            "bash card expanded",
+        );
+        assert_rect_eq(
+            bash_hdr_exp_focused,
+            bash_hdr_exp_unfocused,
+            "bash hdr expanded",
+        );
+
+        // Collapse bash back so standalone tool result sits at its original y, then focus tr_hdr.
+        let r = element_by_key(&rt, bash_hdr).rect;
+        let (px, py) = (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+        rt.pointer_move(px, py);
+        step(&mut rt, &mut clock);
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        step(&mut rt, &mut clock);
+        assert_eq!(element_by_key(&rt, bash_hdr).expanded, Some(false));
+
+        assert!(tab_to(&mut rt, tr_hdr, &mut clock).is_some());
+        let tr_card_focused = element_by_key(&rt, tr_card).rect;
+        let tr_hdr_focused = element_by_key(&rt, tr_hdr).rect;
+        assert_rect_eq(tr_card_unfocused, tr_card_focused, "tr card collapsed");
+        assert_rect_eq(tr_hdr_unfocused, tr_hdr_focused, "tr hdr collapsed");
+    }
+
+    #[test]
+    fn swfix3_sn01_tool_header_focus_ring_is_inside_the_card() {
+        check_sn01_tool_header_focus_ring_inside_card();
+    }
+
+    #[test]
+    fn swfix3_sn01_focus_does_not_move_the_layout() {
+        check_sn01_focus_does_not_move_layout();
     }
 }
 
