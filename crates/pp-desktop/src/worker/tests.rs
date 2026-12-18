@@ -2013,3 +2013,37 @@ async fn b219b_p087_retry_limit_posts_limit_retry_endpoint() {
     );
     server_task2.abort();
 }
+
+/// ST-08: `Resync` runs in the worker loop (`spawn/mod.rs`, `connect::resync`). It is passive (no
+/// error for the person), takes no ordered queue (T-08), and the dispatcher does nothing with it:
+/// no request, no event.
+#[tokio::test]
+async fn t13_st08_resync_is_a_passive_worker_loop_command() {
+    let cmd = BackendCommand::Resync;
+    assert!(cmd.is_passive());
+    assert_eq!(super::spawn::lane_of(&cmd), None);
+
+    let (base_url, server_task) = spawn_mock_404_server().await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        1,
+        Arc::new(Mutex::new(HashMap::new())),
+        cmd,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    server_task.abort();
+    assert!(events.lock().unwrap().is_empty());
+}

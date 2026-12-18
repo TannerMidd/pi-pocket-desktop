@@ -165,6 +165,8 @@ async fn handle_command(
         cmd @ BackendCommand::RetryLimit { .. } => {
             super::cmd_limits::handle(client, emit, cmd).await?;
         }
+        // Handled in the worker loop (`spawn/connect.rs` `resync`); it never reaches this dispatcher.
+        BackendCommand::Resync => {}
         // ── lane: settings.providers ──────────────────────────────────────
         //    settings.providers: add new items at the end of this lane.
         // ── end of settings.providers lane header ──

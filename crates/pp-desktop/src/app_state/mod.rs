@@ -507,6 +507,9 @@ pub struct DesktopState {
     /// Per-conversation turn-exit hand-off state `(active_user_id, Option<(ending_user_id, started_frame_secs)>)` (P-083).
     #[allow(clippy::type_complexity)]
     pub live_turn_exit: std::cell::RefCell<HashMap<ConversationId, (Option<u64>, Option<(u64, f64)>)>>,
+    /// A `Resync` was sent and no new connection (`hello`) came since (ST-08): later misfits of
+    /// the old stream ask for no second one.
+    pub(crate) live_resync_asked: bool,
     // ── lane: settings.providers ──────────────────────────────────────
     //    settings.providers: add new items at the end of this lane.
     // ── end of settings.providers lane header ──
@@ -777,6 +780,7 @@ impl DesktopState {
             live_last_tick_sec: None,
             live_retry_inflight: HashSet::new(),
             live_turn_exit: std::cell::RefCell::new(HashMap::new()),
+            live_resync_asked: false,
             // ── lane: settings.providers ──────────────────────────────────────
             //    settings.providers: add new items at the end of this lane.
             // ── end of settings.providers lane header ──
