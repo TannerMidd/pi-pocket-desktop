@@ -3,15 +3,206 @@
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use pp_protocol::PocketClient;
-use pp_protocol::types::{Attachment, ConversationId};
+use pp_protocol::types::{Attachment, ConversationId, TypingPlace};
 use pp_state::{AppAction, SendMode};
-use rune::TextEdit;
+use rune::{ClipboardContent, TextEdit};
 
 use crate::worker::{BackendCommand, infer_mime_from_path};
 
 use super::{DesktopState, PendingAttachment};
+
+/// A pasted text longer than this many lines becomes a placeholder (`web/composer-drafts.js:11`).
+pub const PASTE_LINES: usize = 20;
+
+/// A pasted text longer than this many characters becomes a placeholder (`web/composer-drafts.js:12`).
+pub const PASTE_CHARS: usize = 2000;
+
+/// Minimum interval between repeated typing pings for the same session and place (`web/people-state.js:187`).
+pub const TYPING_THROTTLE_SECS: f64 = 3.0;
+
+/// A whole long-paste placeholder token found inside a composer draft.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasteToken {
+    pub start: usize,
+    pub end: usize,
+    pub n: u64,
+}
+
+/// Counts lines the same way as web `value.replace(/\n$/, "").split("\n").length`.
+pub fn paste_line_count(value: &str) -> usize {
+    let trimmed = value
+        .strip_suffix("\r\n")
+        .or_else(|| value.strip_suffix('\n'))
+        .unwrap_or(value);
+    trimmed.split('\n').count()
+}
+
+/// `true` when `value` exceeds the long-paste line or character threshold (`PASTE_LINES` / `PASTE_CHARS`).
+pub fn is_long_paste(value: &str) -> bool {
+    paste_line_count(value) > PASTE_LINES || value.chars().count() > PASTE_CHARS
+}
+
+/// Formats the web-parity placeholder label (`web/composer-drafts.js:16-20`).
+pub fn paste_label(n: u64, value: &str) -> String {
+    let lines = paste_line_count(value);
+    if lines > 1 {
+        format!("[Pasted text #{n} · {lines} lines]")
+    } else {
+        format!("[Pasted text #{n} · {} characters]", value.chars().count())
+    }
+}
+
+/// Finds every whole `[Pasted text #n · N (lines|characters)]` token whose `n` exists in `pastes`
+/// (`web/composer-drafts.js:22-26`).
+pub fn paste_tokens(text: &str, pastes: &HashMap<u64, String>) -> Vec<PasteToken> {
+    const PREFIX: &str = "[Pasted text #";
+    const MID: &str = " · ";
+    const SUFFIX_LINES: &str = " lines]";
+    const SUFFIX_CHARS: &str = " characters]";
+
+    let mut tokens = Vec::new();
+    let mut cursor = 0;
+    while let Some(rel) = text[cursor..].find(PREFIX) {
+        let start = cursor + rel;
+        let after_prefix = start + PREFIX.len();
+        let rest = &text[after_prefix..];
+        let n_digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if n_digits == 0 {
+            cursor = after_prefix;
+            continue;
+        }
+        let Ok(n) = rest[..n_digits].parse::<u64>() else {
+            cursor = after_prefix;
+            continue;
+        };
+        let after_n = &rest[n_digits..];
+        let Some(after_mid) = after_n.strip_prefix(MID) else {
+            cursor = after_prefix;
+            continue;
+        };
+        let count_digits = after_mid.bytes().take_while(u8::is_ascii_digit).count();
+        if count_digits == 0 {
+            cursor = after_prefix;
+            continue;
+        }
+        let after_count = &after_mid[count_digits..];
+        let suffix_len = if after_count.starts_with(SUFFIX_LINES) {
+            SUFFIX_LINES.len()
+        } else if after_count.starts_with(SUFFIX_CHARS) {
+            SUFFIX_CHARS.len()
+        } else {
+            cursor = after_prefix;
+            continue;
+        };
+        let end = after_prefix + n_digits + MID.len() + count_digits + suffix_len;
+        if pastes.contains_key(&n) {
+            tokens.push(PasteToken { start, end, n });
+            cursor = end;
+        } else {
+            cursor = after_prefix;
+        }
+    }
+    tokens
+}
+
+/// Finds paste numbers whose placeholder was edited/broken so it no longer forms a whole token
+/// (`web/composer-drafts.js:28-38`).
+pub fn broken_pastes(text: &str, pastes: &HashMap<u64, String>) -> Vec<u64> {
+    const NEEDLE: &str = "Pasted text #";
+
+    let whole = paste_tokens(text, pastes);
+    let mut broken = Vec::new();
+    let mut cursor = 0;
+    while let Some(rel) = text[cursor..].find(NEEDLE) {
+        let idx = cursor + rel;
+        let after = idx + NEEDLE.len();
+        let rest = &text[after..];
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0
+            && let Ok(n) = rest[..digits].parse::<u64>()
+            && pastes.contains_key(&n)
+            && !whole.iter().any(|t| idx > t.start && idx < t.end)
+        {
+            broken.push(n);
+        }
+        cursor = after;
+    }
+    broken
+}
+
+/// Replaces every whole placeholder token in `text` with its stored pasted text; broken tokens
+/// remain verbatim as typed (`web/composer-drafts.js:182-184`).
+pub fn expand_pastes(text: &str, pastes: &HashMap<u64, String>) -> String {
+    let tokens = paste_tokens(text, pastes);
+    if tokens.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for tok in tokens {
+        out.push_str(&text[last..tok.start]);
+        if let Some(full) = pastes.get(&tok.n) {
+            out.push_str(full);
+        } else {
+            out.push_str(&text[tok.start..tok.end]);
+        }
+        last = tok.end;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TypingSent {
+    conv_id: ConversationId,
+    place: Option<TypingPlace>,
+    at_secs: f64,
+}
+
+/// Per-session composer input state: long-paste placeholder map (P-126) and typing throttle (P-049).
+#[derive(Debug, Default)]
+pub struct ComposerInputState {
+    pastes: HashMap<ConversationId, HashMap<u64, String>>,
+    last_typing: Option<TypingSent>,
+    next_pasted_image_seq: u64,
+}
+
+impl ComposerInputState {
+    /// Stored long-paste entries for session `id`, if any.
+    pub fn pastes_of(&self, id: ConversationId) -> Option<&HashMap<u64, String>> {
+        self.pastes.get(&id)
+    }
+
+    /// Stores a long paste for session `id` and returns `(n, label)`.
+    pub fn store_paste(&mut self, id: ConversationId, value: String) -> (u64, String) {
+        let entry = self.pastes.entry(id).or_default();
+        let n = entry.keys().copied().max().unwrap_or(0).saturating_add(1);
+        let label = paste_label(n, &value);
+        entry.insert(n, value);
+        (n, label)
+    }
+
+    /// Expands all whole paste placeholders in `text` using session `id`'s stored pastes.
+    pub fn expand(&self, id: ConversationId, text: &str) -> String {
+        match self.pastes.get(&id) {
+            Some(map) if !map.is_empty() => expand_pastes(text, map),
+            _ => text.to_string(),
+        }
+    }
+
+    /// Clears stored pastes for session `id` after sending.
+    pub fn clear_pastes(&mut self, id: ConversationId) {
+        self.pastes.remove(&id);
+    }
+
+    fn next_image_seq(&mut self) -> u64 {
+        self.next_pasted_image_seq = self.next_pasted_image_seq.saturating_add(1);
+        self.next_pasted_image_seq
+    }
+}
 
 /// The composer attachments of each session (P-128).
 ///
@@ -24,6 +215,8 @@ pub struct SessionAttachments {
     lists: HashMap<ConversationId, Vec<PendingAttachment>>,
     shown: Option<ConversationId>,
     loose: Vec<PendingAttachment>,
+    /// Local source path for each pending attachment, kept so a failed upload can be retried (P-127).
+    source_paths: HashMap<u64, PathBuf>,
 }
 
 impl SessionAttachments {
@@ -50,6 +243,21 @@ impl SessionAttachments {
             .values_mut()
             .flatten()
             .chain(self.loose.iter_mut())
+    }
+
+    /// Remembers the local path of `local_id` so a failed upload can retry with the same file.
+    pub fn set_source_path(&mut self, local_id: u64, path: PathBuf) {
+        self.source_paths.insert(local_id, path);
+    }
+
+    /// Local source path recorded for `local_id`, if any.
+    pub fn source_path(&self, local_id: u64) -> Option<&PathBuf> {
+        self.source_paths.get(&local_id)
+    }
+
+    /// Drops the recorded source path for `local_id`.
+    pub fn remove_source_path(&mut self, local_id: u64) {
+        self.source_paths.remove(&local_id);
     }
 }
 
@@ -135,6 +343,7 @@ impl DesktopState {
             .to_string();
         let mime = infer_mime_from_path(&path).to_string();
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        self.pending_attachments.set_source_path(local_id, path.clone());
         self.pending_attachments
             .of_mut(conv_id)
             .push(PendingAttachment {
@@ -152,6 +361,139 @@ impl DesktopState {
             local_id,
             path,
         });
+    }
+
+    /// Retries a failed attachment upload with its original local file (P-127).
+    pub fn retry_attachment_upload(&mut self, conv_id: ConversationId, local_id: u64) -> bool {
+        let Some(path) = self.pending_attachments.source_path(local_id).cloned() else {
+            return false;
+        };
+        let Some(att) = self
+            .pending_attachments
+            .of_mut(conv_id)
+            .iter_mut()
+            .find(|a| a.local_id == local_id)
+        else {
+            return false;
+        };
+        att.uploading = true;
+        att.error = None;
+        self.send_command(BackendCommand::UploadAttachment {
+            conv_id,
+            local_id,
+            path,
+        });
+        true
+    }
+
+    /// Removes a pending attachment chip and forgets its stored retry path.
+    pub fn remove_pending_attachment(&mut self, local_id: u64) {
+        self.pending_attachments
+            .retain(|a| a.local_id != local_id);
+        self.pending_attachments.remove_source_path(local_id);
+    }
+
+    /// Handles clipboard paste into the composer input: files and images become attachment
+    /// uploads (P-125), long text becomes a `[Pasted text #n · …]` placeholder (P-126), and
+    /// ordinary short text returns `false` so Rune performs normal plain-text insertion.
+    pub fn handle_composer_paste(
+        &mut self,
+        conv_id: ConversationId,
+        content: &ClipboardContent,
+    ) -> bool {
+        if self.is_sending(conv_id) {
+            return true;
+        }
+        if !content.files().is_empty() {
+            for path in content.files() {
+                self.enqueue_attachment_upload(conv_id, path.clone());
+            }
+            return true;
+        }
+        if let Some(img) = content.image() {
+            let millis = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let seq = self.composer_input.next_image_seq();
+            let dir = std::env::temp_dir()
+                .join("pi-pocket-pasted")
+                .join(format!("{}-{seq}", std::process::id()));
+            let path = dir.join(format!("pasted-{millis}.png"));
+            if let Err(err) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, img.png())) {
+                self.app.push_notice("error", format!("Could not save pasted image: {err}"));
+            } else {
+                self.enqueue_attachment_upload(conv_id, path);
+            }
+            return true;
+        }
+        let text = content.text();
+        if is_long_paste(text) {
+            let (_, label) = self.composer_input.store_paste(conv_id, text.to_string());
+            self.composer_edit.paste(&label);
+            self.save_current_draft();
+            self.autocomplete_idx = 0;
+            self.note_composer_typing(conv_id);
+            return true;
+        }
+        false
+    }
+
+    /// Sends a throttled typing indicator (`POST /api/c/:id/typing`, P-049): at most once every
+    /// `TYPING_THROTTLE_SECS` (3 s) for the same session and place, and `None` immediately when
+    /// stopping.
+    pub fn note_typing(&mut self, conv_id: ConversationId, place: Option<TypingPlace>) {
+        let now = self.now_secs;
+        match place {
+            None => {
+                let was_active = self
+                    .composer_input
+                    .last_typing
+                    .is_some_and(|prev| prev.conv_id == conv_id && prev.place.is_some());
+                if !was_active {
+                    return;
+                }
+                self.composer_input.last_typing = Some(TypingSent {
+                    conv_id,
+                    place: None,
+                    at_secs: now,
+                });
+                self.send_command(BackendCommand::SendTyping {
+                    id: conv_id,
+                    place: None,
+                });
+            }
+            Some(_) => {
+                let throttled = self.composer_input.last_typing.is_some_and(|prev| {
+                    let elapsed = now - prev.at_secs;
+                    prev.conv_id == conv_id
+                        && prev.place == place
+                        && elapsed.is_finite()
+                        && (0.0..TYPING_THROTTLE_SECS).contains(&elapsed)
+                });
+                if throttled {
+                    return;
+                }
+                self.composer_input.last_typing = Some(TypingSent {
+                    conv_id,
+                    place,
+                    at_secs: now,
+                });
+                self.send_command(BackendCommand::SendTyping { id: conv_id, place });
+            }
+        }
+    }
+
+    /// Updates typing state from the current composer text (`web/composer.js:929`): empty text
+    /// or a `/` command clears typing (`None`), otherwise reports `TypingPlace::Pi`.
+    pub fn note_composer_typing(&mut self, conv_id: ConversationId) {
+        let trimmed = self.composer_edit.text.trim();
+        let place = if trimmed.is_empty() || trimmed.starts_with('/') {
+            None
+        } else {
+            Some(TypingPlace::Pi)
+        };
+        self.note_typing(conv_id, place);
     }
 
     /// Places a generated prompt or feedback message into the session composer for review before sending.
@@ -177,6 +519,12 @@ impl DesktopState {
 
     /// Loads the draft and the attachments of the session on screen into the composer.
     pub fn load_current_draft(&mut self) {
+        if let Some(prev) = self.composer_input.last_typing
+            && prev.place.is_some()
+            && Some(prev.conv_id) != self.app.active_session
+        {
+            self.note_typing(prev.conv_id, None);
+        }
         let draft = self.app.active_draft().to_string();
         self.composer_edit.replace_text(&draft);
         self.pending_attachments.show(self.app.active_session);
@@ -311,12 +659,15 @@ impl DesktopState {
         if raw.is_empty() && !has_uploaded_attachments {
             return;
         }
+        let expanded = self.composer_input.expand(id, &raw);
 
         // Direct shell execution (`!!cmd` hidden, `!cmd` in context)
-        if let Some(cmd) = raw.strip_prefix("!!") {
+        if let Some(cmd) = expanded.strip_prefix("!!") {
             let cmd = cmd.trim();
             if !cmd.is_empty() {
                 self.composer_edit.clear();
+                self.composer_input.clear_pastes(id);
+                self.note_typing(id, None);
                 self.app.set_active_draft(String::new());
                 self.dispatch(AppAction::RunShell {
                     id,
@@ -325,10 +676,12 @@ impl DesktopState {
                 });
                 return;
             }
-        } else if let Some(cmd) = raw.strip_prefix('!') {
+        } else if let Some(cmd) = expanded.strip_prefix('!') {
             let cmd = cmd.trim();
             if !cmd.is_empty() {
                 self.composer_edit.clear();
+                self.composer_input.clear_pastes(id);
+                self.note_typing(id, None);
                 self.app.set_active_draft(String::new());
                 self.dispatch(AppAction::RunShell {
                     id,
@@ -342,11 +695,13 @@ impl DesktopState {
         // Built-in client slash commands & server extension commands.
         // `/goal <arg>` and `/watch <arg>` without a server extension fall through to the normal
         // composer send path (X-72) so offline refusal and failure recovery apply.
-        if raw.starts_with('/')
-            && !self.is_unextended_goal_or_watch(&raw)
-            && self.execute_slash_command(&raw)
+        if expanded.starts_with('/')
+            && !self.is_unextended_goal_or_watch(&expanded)
+            && self.execute_slash_command(&expanded)
         {
             self.composer_edit.clear();
+            self.composer_input.clear_pastes(id);
+            self.note_typing(id, None);
             self.app.set_active_draft(String::new());
             self.save_prefs();
             return;
@@ -377,12 +732,12 @@ impl DesktopState {
         let inline_files = self.composer_inline_files && mentions_files(&self.composer_edit);
         let quote = self.app.take_quoted_entry(id);
         let final_text = match &quote {
-            Some((_, q)) => format!("{}\n\n{raw}", quote_lines(q)),
-            None => raw.clone(),
+            Some((_, q)) => format!("{}\n\n{expanded}", quote_lines(q)),
+            None => expanded.clone(),
         };
 
-        if !raw.is_empty() {
-            self.app.sent_history.push(raw.clone());
+        if !expanded.is_empty() {
+            self.app.sent_history.push(expanded.clone());
             if self.app.sent_history.len() > pp_state::prefs::MAX_SENT_HISTORY {
                 let excess = self.app.sent_history.len() - pp_state::prefs::MAX_SENT_HISTORY;
                 self.app.sent_history.drain(0..excess);
@@ -390,6 +745,8 @@ impl DesktopState {
         }
         self.app.history_idx = None;
         self.composer_edit.clear();
+        self.composer_input.clear_pastes(id);
+        self.note_typing(id, None);
         self.autocomplete_idx = 0;
         self.autocomplete_hide_slash = false;
         self.autocomplete_hidden_mention = None;
@@ -410,6 +767,9 @@ impl DesktopState {
         let (sent, kept): (Vec<_>, Vec<_>) = std::mem::take(self.pending_attachments.of_mut(id))
             .into_iter()
             .partition(|p| p.uploaded.is_some());
+        for p in &sent {
+            self.pending_attachments.remove_source_path(p.local_id);
+        }
         *self.pending_attachments.of_mut(id) = kept;
         let attachments: Vec<Attachment> = sent
             .iter()
@@ -447,7 +807,7 @@ impl DesktopState {
             request_id.clone(),
             SendingMessage {
                 conv_id: id,
-                text: raw,
+                text: expanded,
                 quote,
                 attachments: sent,
                 fingerprint,
