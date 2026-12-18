@@ -743,24 +743,46 @@ mod tests {
         server.abort();
     }
 
+    /// Writes a temporary shell script cleanly (`write_all`, `sync_all`, drop handle) and spawns
+    /// it through `sh <path>` so the newly written file is never executed directly by the kernel.
+    /// Direct execution (`Command::new(&script)` with `0o755`) can fail with `ETXTBSY` ("Text file
+    /// busy") under parallel `cargo test --workspace` when another test thread forks while the
+    /// write handle is still open (X-164).
     #[cfg(unix)]
-    #[tokio::test]
-    async fn t09_tr16_watched_launcher_emits_disconnected_when_script_exits_after_ready() {
-        use std::os::unix::fs::PermissionsExt;
-        use std::sync::Mutex;
+    fn spawn_temp_shell_script(
+        dir: &Path,
+        name: &str,
+        body: &str,
+    ) -> std::io::Result<tokio::process::Child> {
+        use std::io::Write;
 
-        let dir = std::env::temp_dir().join(format!("ppd-t09-watch-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("fake-launcher.sh");
-        std::fs::write(&script, "#!/bin/sh\nsleep 0.08\nexit 42\n").unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::create_dir_all(dir)?;
+        let script = dir.join(name);
+        {
+            let mut file = std::fs::File::create(&script)?;
+            file.write_all(body.as_bytes())?;
+            file.sync_all()?;
+        }
 
-        let child = tokio::process::Command::new(&script)
+        tokio::process::Command::new("sh")
+            .arg(&script)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
-            .expect("spawn fake launcher");
+    }
+
+    #[cfg(unix)]
+    async fn run_watched_launcher_exits_after_ready() {
+        use std::sync::Mutex;
+
+        let dir = std::env::temp_dir().join(format!("ppd-t09-watch-{}", uuid::Uuid::new_v4()));
+        let child = spawn_temp_shell_script(
+            &dir,
+            "fake-launcher.sh",
+            "#!/bin/sh\nsleep 0.08\nexit 42\n",
+        )
+        .expect("spawn fake launcher");
 
         let (exit_tx, mut exit_rx) = tokio_mpsc::unbounded_channel();
         let _watched = watch_managed_child(child, 7, exit_tx);
@@ -801,22 +823,21 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn t09_tr16_watched_launcher_emits_disconnected_when_script_exits_after_ready() {
+        run_watched_launcher_exits_after_ready().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn t09_tr16_watched_launcher_keeps_stdin_open_and_shuts_down_quietly() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = std::env::temp_dir().join(format!("ppd-t09-stdin-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("wait-stdin-eof.sh");
         // Exits as soon as stdin hits EOF, mimicking `pi-pocket --desktop`.
-        std::fs::write(&script, "#!/bin/sh\ncat >/dev/null\nexit 7\n").unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let child = tokio::process::Command::new(&script)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("spawn stdin-watching launcher");
+        let child = spawn_temp_shell_script(
+            &dir,
+            "wait-stdin-eof.sh",
+            "#!/bin/sh\ncat >/dev/null\nexit 7\n",
+        )
+        .expect("spawn stdin-watching launcher");
 
         let (exit_tx, mut exit_rx) = tokio_mpsc::unbounded_channel();
         let watched = watch_managed_child(child, 3, exit_tx);
@@ -1020,5 +1041,55 @@ mod tests {
                 && !lower.contains("for url"),
             "X-134: blocked_app_owned_update leaked raw transport text: {msg:?}"
         );
+    }
+
+    /// X-164: `spawn_temp_shell_script` runs the script through `sh <path>` without marking the
+    /// written file executable, avoiding direct `execve` (and thus `ETXTBSY`).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn t69_x164_spawn_temp_shell_script_avoids_direct_exec() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("ppd-t69-helper-{}", uuid::Uuid::new_v4()));
+        let mut child = spawn_temp_shell_script(&dir, "check.sh", "exit 17\n")
+            .expect("spawn via sh without executable mode");
+        let mode = std::fs::metadata(dir.join("check.sh"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o111,
+            0,
+            "temp script should not need executable bits when launched through sh"
+        );
+
+        let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .expect("script must exit promptly")
+            .expect("wait on script child");
+        assert_eq!(status.code(), Some(17));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// X-164: stress test calling the watched-launcher script-exit test body 50 times concurrently
+    /// across worker threads to verify parallel fork/exec never hits `ETXTBSY` ("Text file busy").
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "X-164 stress test: runs watched-launcher script spawn 50 times"]
+    async fn t69_x164_watched_launcher_exits_after_ready_50x() {
+        let mut set = tokio::task::JoinSet::new();
+        for _ in 0..50 {
+            set.spawn(run_watched_launcher_exits_after_ready());
+            if set.len() >= 8 {
+                set.join_next()
+                    .await
+                    .expect("join set non-empty")
+                    .expect("watched-launcher iteration panicked");
+            }
+        }
+        while let Some(res) = set.join_next().await {
+            res.expect("watched-launcher iteration panicked");
+        }
     }
 }
