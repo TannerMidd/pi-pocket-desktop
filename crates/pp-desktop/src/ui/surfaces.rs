@@ -94,8 +94,15 @@ pub fn render_surface_card(
         card_col = card_col.child(footer_el);
     }
 
+    let card_title = if surface.title.trim().is_empty() {
+        "Interactive Card"
+    } else {
+        surface.title.trim()
+    };
     row()
         .key(format!("{pane_key}-surf-{}", surface.id))
+        .role("group")
+        .label(format!("Pi's card: {card_title}"))
         .w_full()
         .min_w(0.0)
         .items_stretch()
@@ -133,20 +140,91 @@ impl<'a> SurfaceRenderCtx<'a> {
         }
     }
 
-    fn control_enabled(&self, comp_id: &str, comp: &Value) -> bool {
-        if self.surface.status != "open" {
-            return false;
-        }
-        if !self.surface.can.get(comp_id).copied().unwrap_or(false) {
-            return false;
-        }
-        if let Some(disabled_expr) = comp.get("disabled")
+    /// Whether this person may use a control now, and the reason when the role is why not.
+    /// The `disabled` expression of the component turns it off too, but with no reason.
+    fn control(&self, comp_id: &str, comp: &Value) -> ControlState {
+        let mut state = control_state(self.surface, comp_id);
+        if state.enabled
+            && let Some(disabled_expr) = comp.get("disabled")
             && is_truthy(&eval_expr(disabled_expr, self.scope))
         {
-            return false;
+            state.enabled = false;
         }
-        true
+        state
     }
+
+    /// The visible line that says why a control is off, or nothing.
+    fn why_line(&self, comp_id: &str, why: &str) -> Option<El> {
+        (!why.is_empty()).then(|| {
+            row()
+                .key(self.key(comp_id, "why"))
+                .fluid()
+                .gap(5.0)
+                .items_center()
+                .child(icons::svg(&icons::SHIELD, 11.0, self.t.muted))
+                .child(text(why).font(self.k.ty.small).color(self.t.muted).flow())
+        })
+    }
+}
+
+/// The state of one control for the person who looks at the card (web: `controlState` in
+/// `surfaces-model.js`). The server sends `can` for this person: it holds their role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ControlState {
+    enabled: bool,
+    /// Why the control is off, when the role is the reason. Empty when the card has ended (the
+    /// footer says so) or when the whole card is closed to this person (the footer says it once).
+    why: String,
+}
+
+fn control_state(surface: &SurfaceView, comp_id: &str) -> ControlState {
+    if surface.status != "open" {
+        return ControlState {
+            enabled: false,
+            why: String::new(),
+        };
+    }
+    if surface.can.get(comp_id).copied() == Some(true) {
+        return ControlState {
+            enabled: true,
+            why: String::new(),
+        };
+    }
+    let why = if locked_for(surface).is_some() {
+        String::new()
+    } else {
+        let own = surface
+            .components
+            .get(comp_id)
+            .and_then(|c| c.get("who"))
+            .and_then(Value::as_str);
+        format!(
+            "Only {} can use this",
+            who_word(own.unwrap_or(&surface.who), &surface.by)
+        )
+    };
+    ControlState {
+        enabled: false,
+        why,
+    }
+}
+
+/// Who may use a control, as the words of "Only <who> can use this" (web: `whoWord`).
+fn who_word(who: &str, by: &str) -> String {
+    let by = by.trim();
+    match who {
+        "requester" if !by.is_empty() => format!("{by} and the owner"),
+        "requester" => "the person Pi works for and the owner".to_string(),
+        "steer" => "guests who can steer and the owner".to_string(),
+        "anyone" => "someone else".to_string(),
+        _ => "the owner".to_string(),
+    }
+}
+
+/// The footer line of an open card that this person cannot use at all (web: `lockedFor`).
+fn locked_for(surface: &SurfaceView) -> Option<String> {
+    (surface.status == "open" && !surface.can.is_empty() && !surface.can.values().any(|&v| v))
+        .then(|| format!("Only {} can use this", who_word(&surface.who, &surface.by)))
 }
 
 fn render_surface_header(surface: &SurfaceView, pane_key: &str, k: &Kit, t: &PocketTokens) -> El {
@@ -293,23 +371,12 @@ fn render_surface_footer(
         );
     }
 
-    let locked = !surface.can.is_empty() && !surface.can.values().any(|&v| v);
-    let hint = if locked {
-        let who = match surface.who.as_str() {
-            "requester" if !surface.by.is_empty() => format!("{} and the owner", surface.by),
-            "requester" => "the requester and the owner".to_string(),
-            "steer" => "guests who can steer and the owner".to_string(),
-            _ => "the owner".to_string(),
-        };
-        Some((
-            &icons::SHIELD,
-            format!("Only {who} can interact with this card"),
-            t.muted,
-        ))
+    let hint = if let Some(locked) = locked_for(surface) {
+        Some((&icons::SHIELD, locked, t.muted))
     } else if surface.waiting {
         Some((
             &icons::SPARKLE,
-            "Waiting for your response".to_string(),
+            "Pi is waiting for you".to_string(),
             t.brand,
         ))
     } else {
@@ -507,31 +574,7 @@ fn render_image(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
         } else {
             format!("{} · {host}", alt.trim())
         };
-        let href_notice = href.clone();
-        return row()
-            .key(ctx.key(comp_id, "img-link"))
-            .fluid()
-            .px(10.0)
-            .py(5.0)
-            .gap(6.0)
-            .items_center()
-            .radius(ctx.t.r_pill)
-            .fill(ctx.t.card_raised)
-            .border(1.0, ctx.t.hair_strong)
-            .hover_fill(ctx.k.c.hover)
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(move |st: &mut DesktopState| {
-                st.app
-                    .push_notice("info", format!("External image link: {href_notice}"));
-            })
-            .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, ctx.t.link))
-            .child(
-                text(label)
-                    .font(ctx.k.ty.small_medium)
-                    .color(ctx.t.link)
-                    .truncate(),
-            );
+        return link_chip(ctx, ctx.key(comp_id, "img-link"), href, label, &alt);
     }
 
     let fallback = if !alt.trim().is_empty() {
@@ -572,34 +615,15 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
             .map(|e| text_of(&eval_expr(e, ctx.scope)))
             .unwrap_or_default();
         if let Some((href, host)) = extract_https_host(&url_str) {
-            let href_click = href.clone();
-            return row()
-                .key(ctx.key(comp_id, "open-btn"))
-                .fluid()
-                .px(11.0)
-                .py(6.0)
-                .gap(5.0)
-                .items_center()
-                .radius(ctx.t.r_pill)
-                .fill(ctx.t.card_raised)
-                .border(1.0, ctx.t.hair_strong)
-                .hover_fill(ctx.k.c.hover)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState| {
-                    st.app.push_notice("info", format!("Link: {href_click}"));
-                })
-                .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, ctx.t.link))
-                .child(
-                    text(format!("Open {host}"))
-                        .font(ctx.k.ty.small_medium)
-                        .color(ctx.t.link)
-                        .truncate(),
-                );
+            let visible = format!("Open {host}");
+            return link_chip(ctx, ctx.key(comp_id, "open-btn"), href, visible, &label);
         }
 
         return row()
             .key(ctx.key(comp_id, "open-btn-disabled"))
+            .role("button")
+            .label(label.clone())
+            .disabled(true)
             .px(12.0)
             .py(9.0)
             .radius(8.0)
@@ -612,7 +636,7 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
             );
     }
 
-    let enabled = ctx.control_enabled(comp_id, comp);
+    let ControlState { enabled, why } = ctx.control(comp_id, comp);
     let confirm_text = comp
         .get("action")
         .and_then(|a| a.get("event"))
@@ -654,6 +678,9 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
 
     let mut btn = row()
         .key(ctx.key(comp_id, "btn"))
+        .role("button")
+        .label(label.clone())
+        .disabled(!enabled)
         .px(12.0)
         .py(9.0)
         .gap(9.0)
@@ -663,7 +690,7 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
         .border(1.0, border)
         .child(indicator)
         .child(
-            text(label)
+            text(&label)
                 .font(TextStyle::new(13.0, if enabled { 520.0 } else { 440.0 }).lh(17.5))
                 .color(fg),
         );
@@ -679,6 +706,7 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
             .hover_border(hover_bd)
             .cursor(Cursor::Pointer)
             .hit()
+            .focusable(true)
             .on_press(move |st: &mut DesktopState| {
                 if let Some(msg) = confirm_for_press.clone() {
                     st.surface_confirm = Some((surface_id.clone(), comp_id_owned.clone(), pv, msg));
@@ -703,6 +731,10 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
             enabled && sid == &ctx.surface.id && cid == comp_id && *asked_pv == ctx.surface.pv
         });
 
+    if !why.is_empty() {
+        btn = btn.description(why.clone());
+    }
+
     if let Some((_, _, asked_pv, msg)) = asking {
         let asked_pv = *asked_pv;
         let sid_confirm = ctx.surface.id.clone();
@@ -711,6 +743,8 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
 
         let confirm_btn = row()
             .key(ctx.key(comp_id, "confirm-yes"))
+            .role("button")
+            .label("Yes")
             .px(10.0)
             .py(5.0)
             .radius(ctx.t.r_control)
@@ -718,6 +752,7 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
             .border(1.0, cf_border)
             .cursor(Cursor::Pointer)
             .hit()
+            .focusable(true)
             .on_press(move |st: &mut DesktopState| {
                 st.surface_confirm = None;
                 flush_and_dispatch_event(
@@ -728,10 +763,12 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
                     cid_confirm.clone(),
                 );
             })
-            .child(text("Confirm").font(ctx.k.ty.small_medium).color(cf_fg));
+            .child(text("Yes").font(ctx.k.ty.small_medium).color(cf_fg));
 
         let cancel_btn = row()
             .key(ctx.key(comp_id, "confirm-cancel"))
+            .role("button")
+            .label("Cancel")
             .px(10.0)
             .py(5.0)
             .radius(ctx.t.r_control)
@@ -740,6 +777,7 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
             .hover_fill(ctx.k.c.hover)
             .cursor(Cursor::Pointer)
             .hit()
+            .focusable(true)
             .on_press(|st: &mut DesktopState| {
                 st.surface_confirm = None;
             })
@@ -747,6 +785,8 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
 
         let confirm_strip = col()
             .key(ctx.key(comp_id, "confirm-strip"))
+            .role("group")
+            .label(label)
             .w_full()
             .min_w(0.0)
             .padding(10.0)
@@ -777,7 +817,63 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
             .child(confirm_strip);
     }
 
-    btn
+    match ctx.why_line(comp_id, &why) {
+        Some(why_el) => col()
+            .key(ctx.key(comp_id, "btn-cell"))
+            .fluid()
+            .gap(4.0)
+            .child(btn)
+            .child(why_el),
+        None => btn,
+    }
+}
+
+/// A chip that opens an `https` address in the system browser (web: an `<a target=_blank>`).
+/// `name` is the accessible name; it starts with the visible text.
+fn link_chip(
+    ctx: &SurfaceRenderCtx<'_>,
+    key: String,
+    href: String,
+    visible: String,
+    tip: &str,
+) -> El {
+    let href_open = href.clone();
+    let mut chip = row()
+        .key(key)
+        .href(href.clone())
+        .label(visible.clone())
+        .fluid()
+        .px(11.0)
+        .py(6.0)
+        .gap(5.0)
+        .items_center()
+        .radius(ctx.t.r_pill)
+        .fill(ctx.t.card_raised)
+        .border(1.0, ctx.t.hair_strong)
+        .hover_fill(ctx.k.c.hover)
+        .cursor(Cursor::Pointer)
+        .hit()
+        .focusable(true)
+        .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+            if let Err(err) = tx.open_url(&href_open) {
+                st.app
+                    .push_notice("error", format!("Could not open {href_open}: {err:?}"));
+            }
+        })
+        .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, ctx.t.link))
+        .child(
+            text(visible)
+                .font(ctx.k.ty.small_medium)
+                .color(ctx.t.link)
+                .truncate(),
+        );
+    let tip = tip.trim();
+    chip = chip.help(if tip.is_empty() || tip == href {
+        href
+    } else {
+        format!("{tip}\n{href}")
+    });
+    chip
 }
 
 fn button_palette(style: &str, enabled: bool, t: &PocketTokens) -> (Color, Color, Color) {
@@ -798,7 +894,8 @@ fn render_checkbox(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> E
         .map(|e| text_of(&eval_expr(e, ctx.scope)))
         .unwrap_or_default();
     let checked = read_path(bind, ctx.scope).as_bool().unwrap_or(false);
-    let enabled = ctx.control_enabled(comp_id, comp) && !bind.is_empty();
+    let ControlState { enabled, why } = ctx.control(comp_id, comp);
+    let enabled = enabled && !bind.is_empty();
 
     let conv_id = ctx.conv_id;
     let surface_id = ctx.surface.id.clone();
@@ -807,6 +904,10 @@ fn render_checkbox(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> E
 
     let mut item = row()
         .key(ctx.key(comp_id, "chk"))
+        .role("checkbox")
+        .label(label.clone())
+        .checked(checked)
+        .disabled(!enabled)
         .w_full()
         .min_w(0.0)
         .px(6.0)
@@ -829,6 +930,7 @@ fn render_checkbox(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> E
             .hover_fill(ctx.k.c.hover)
             .cursor(Cursor::Pointer)
             .hit()
+            .focusable(true)
             .on_press(move |st: &mut DesktopState| {
                 set_surface_value(
                     st,
@@ -841,7 +943,21 @@ fn render_checkbox(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> E
             });
     }
 
-    item
+    with_why(ctx, comp_id, item, &why)
+}
+
+/// A control with the line under it that says why it is off, when there is one.
+fn with_why(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, control: El, why: &str) -> El {
+    match ctx.why_line(comp_id, why) {
+        Some(why_el) => col()
+            .key(ctx.key(comp_id, "cell"))
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .child(control.description(why.to_string()))
+            .child(why_el),
+        None => control,
+    }
 }
 
 #[derive(Clone)]
@@ -888,7 +1004,13 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
         .unwrap_or(false);
     let options = parse_picker_options(comp.get("options"));
     let current = read_path(bind, ctx.scope);
-    let enabled = ctx.control_enabled(comp_id, comp) && !bind.is_empty();
+    let ControlState { enabled, why } = ctx.control(comp_id, comp);
+    let enabled = enabled && !bind.is_empty();
+    let group_name = if label.is_empty() {
+        "Choices".to_string()
+    } else {
+        label.clone()
+    };
 
     let mut wrapper = col()
         .key(ctx.key(comp_id, "picker"))
@@ -919,7 +1041,13 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
             .unwrap_or_default();
         let all_values: Vec<String> = options.iter().map(|o| o.value.clone()).collect();
 
-        let mut list = col().w_full().min_w(0.0).gap(4.0);
+        let mut list = col()
+            .key(ctx.key(comp_id, "multi"))
+            .role("group")
+            .label(group_name)
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0);
         for (idx, opt) in options.iter().enumerate() {
             let is_checked = selected_set.iter().any(|v| v == &opt.value);
             let conv_id = ctx.conv_id;
@@ -932,6 +1060,10 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
 
             let mut opt_row = row()
                 .key(ctx.key(comp_id, &format!("multi-{idx}")))
+                .role("checkbox")
+                .label(opt.label.clone())
+                .checked(is_checked)
+                .disabled(!enabled)
                 .w_full()
                 .min_w(0.0)
                 .px(6.0)
@@ -954,6 +1086,7 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
                     .hover_fill(ctx.k.c.hover)
                     .cursor(Cursor::Pointer)
                     .hit()
+                    .focusable(true)
                     .on_press(move |st: &mut DesktopState| {
                         let next_arr: Vec<Value> = ordered_vals
                             .iter()
@@ -982,6 +1115,9 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
     } else {
         let current_str = current.as_str().unwrap_or("");
         let mut pills = row()
+            .key(ctx.key(comp_id, "options"))
+            .role("radiogroup")
+            .label(group_name)
             .w_full()
             .min_w(0.0)
             .gap(6.0)
@@ -1039,6 +1175,10 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
 
             let mut pill = row()
                 .key(ctx.key(comp_id, &format!("opt-{idx}")))
+                .role("radio")
+                .label(opt.label.clone())
+                .checked(active)
+                .disabled(!enabled)
                 .px(12.0)
                 .py(8.0)
                 .gap(8.0)
@@ -1060,6 +1200,7 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
                     .hover_border(ctx.t.brand.alpha(0.45))
                     .cursor(Cursor::Pointer)
                     .hit()
+                    .focusable(true)
                     .on_press(move |st: &mut DesktopState| {
                         if !active {
                             set_surface_value(
@@ -1078,6 +1219,9 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
         wrapper = wrapper.child(pills);
     }
 
+    if let Some(why_el) = ctx.why_line(comp_id, &why) {
+        wrapper = wrapper.child(why_el);
+    }
     wrapper
 }
 
@@ -1092,7 +1236,13 @@ fn render_text_field(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) ->
         .and_then(Value::as_str)
         .unwrap_or("Enter value…");
     let current_val = text_of(&read_path(bind, ctx.scope));
-    let enabled = ctx.control_enabled(comp_id, comp) && !bind.is_empty();
+    let ControlState { enabled, why } = ctx.control(comp_id, comp);
+    let enabled = enabled && !bind.is_empty();
+    let field_name = if label.is_empty() {
+        placeholder.to_string()
+    } else {
+        label.clone()
+    };
 
     let edit_key = format!("{}:{comp_id}", ctx.surface.id);
     let fallback_edit = TextEdit::new(&current_val);
@@ -1112,10 +1262,15 @@ fn render_text_field(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) ->
     let edit_key_sub = edit_key.clone();
     let fallback_sub = current_val.clone();
 
-    let input_el = TextInput::new(edit_ref)
+    let mut input = TextInput::new(edit_ref)
         .placeholder(placeholder)
+        .label(field_name.clone())
         .width(None)
-        .disabled(!enabled)
+        .disabled(!enabled);
+    if !why.is_empty() {
+        input = input.description(why.clone());
+    }
+    let input_el = input
         .on_edit(move |st: &mut DesktopState| {
             st.surface_text_edits
                 .entry(edit_key_for_edit.clone())
@@ -1145,6 +1300,9 @@ fn render_text_field(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) ->
 
     let mut apply_btn = row()
         .key(ctx.key(comp_id, "apply"))
+        .role("button")
+        .label(format!("Apply {field_name}"))
+        .disabled(!enabled)
         .px(10.0)
         .py(6.0)
         .radius(ctx.t.r_control)
@@ -1172,6 +1330,7 @@ fn render_text_field(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) ->
             .hover_fill(ctx.k.c.hover)
             .cursor(Cursor::Pointer)
             .hit()
+            .focusable(true)
             .on_press(move |st: &mut DesktopState| {
                 let val = st
                     .surface_text_edits
@@ -1206,7 +1365,7 @@ fn render_text_field(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) ->
         );
     }
 
-    field.child(
+    field = field.child(
         row()
             .w_full()
             .min_w(0.0)
@@ -1219,7 +1378,11 @@ fn render_text_field(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) ->
                     .child(input_el),
             )
             .child(apply_btn),
-    )
+    );
+    if let Some(why_el) = ctx.why_line(comp_id, &why) {
+        field = field.child(why_el);
+    }
+    field
 }
 
 fn render_table(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
@@ -1232,7 +1395,12 @@ fn render_table(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let select_field = comp.get("select").and_then(Value::as_str);
-    let enabled = ctx.control_enabled(comp_id, comp);
+    let ControlState { enabled, why } = ctx.control(comp_id, comp);
+    let has_controls = select_field.is_some()
+        || columns
+            .iter()
+            .any(|c| c.get("bind").is_some_and(Value::is_string));
+    let why = if has_controls { why } else { String::new() };
 
     let mut table = col()
         .key(ctx.key(comp_id, "table"))
@@ -1255,7 +1423,7 @@ fn render_table(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], ctx.t.hair);
 
     if select_field.is_some() {
-        head_row = head_row.child(el().w(22.0));
+        head_row = head_row.child(el().w(24.0));
     }
 
     for (c_idx, col_def) in columns.iter().enumerate() {
@@ -1331,13 +1499,20 @@ fn render_table(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
 
             let mut pick_cell = row()
                 .key(ctx.key(comp_id, &format!("sel-{r_idx}")))
-                .w(22.0)
+                .role("checkbox")
+                .label(format!("Select row {}", r_idx + 1))
+                .checked(checked)
+                .disabled(!enabled)
+                .size(24.0, 24.0)
                 .center()
                 .child(checkbox_glyph(checked, enabled, ctx.k, ctx.t));
 
             if enabled {
-                pick_cell = pick_cell.cursor(Cursor::Pointer).hit().on_press(
-                    move |st: &mut DesktopState| {
+                pick_cell = pick_cell
+                    .cursor(Cursor::Pointer)
+                    .hit()
+                    .focusable(true)
+                    .on_press(move |st: &mut DesktopState| {
                         set_surface_value(
                             st,
                             conv_id,
@@ -1346,8 +1521,7 @@ fn render_table(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
                             cell_path.clone(),
                             Value::Bool(!checked),
                         );
-                    },
-                );
+                    });
             }
             data_row = data_row.child(pick_cell);
         }
@@ -1391,7 +1565,7 @@ fn render_table(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
         table = table.child(data_row);
     }
 
-    table
+    with_why(ctx, comp_id, table, &why)
 }
 
 fn render_status(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
@@ -1510,30 +1684,58 @@ fn render_extension_fallback(
                 .unwrap_or_else(|| comp_type.to_string())
         });
 
+    let note = unsupported_note(comp_type);
+
+    // Only text: the desktop has no renderer for this component, so it offers no control
+    // that could fail. The server's text copy of the component says what it holds.
     let mut box_el = col()
         .key(ctx.key(comp_id, "ext-fallback"))
         .w_full()
         .min_w(0.0)
-        .gap(4.0);
+        .padding(10.0)
+        .gap(6.0)
+        .radius(ctx.t.r_row)
+        .fill(ctx.t.well.alpha(0.6))
+        .border(1.0, ctx.t.hair)
+        .child(
+            row()
+                .key(ctx.key(comp_id, "ext-note"))
+                .w_full()
+                .min_w(0.0)
+                .gap(6.0)
+                .items_start()
+                .child(icons::svg(&icons::LAYERS, 12.0, ctx.t.muted))
+                .child(text(note).font(ctx.k.ty.small).color(ctx.t.muted).flow()),
+        );
 
-    if comp_type.starts_with("x.") {
-        box_el = box_el.child(row().gap(6.0).items_center().child(status_pill(
-            comp_type,
-            ctx.t.muted,
-            ctx.t.card_raised,
-            ctx.k,
-            ctx.t,
-        )));
+    let shown = fallback_text.trim();
+    if !shown.is_empty() && shown != comp_type {
+        box_el = box_el.child(
+            col()
+                .w_full()
+                .min_w(0.0)
+                .child(text(shown).font(ctx.k.ty.ui).color(ctx.t.body).wrap()),
+        );
     }
+    box_el
+}
 
-    box_el.child(
-        col().w_full().min_w(0.0).child(
-            text(fallback_text)
-                .font(ctx.k.ty.ui)
-                .color(ctx.t.body)
-                .wrap(),
-        ),
-    )
+/// The line that names a component the desktop app cannot draw.
+fn unsupported_note(comp_type: &str) -> String {
+    let comp_type = comp_type.trim();
+    if comp_type.is_empty() {
+        "The desktop app cannot draw this part of the card: it has no type.".to_string()
+    } else if comp_type.starts_with("x.") {
+        format!(
+            "The desktop app cannot draw the extension component “{comp_type}”. \
+             Open this session in the web app to use it."
+        )
+    } else {
+        format!(
+            "The desktop app cannot draw the component “{comp_type}”. \
+             It may need a newer version of the app."
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
