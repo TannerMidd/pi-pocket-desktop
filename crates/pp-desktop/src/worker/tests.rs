@@ -3176,7 +3176,7 @@ async fn t59_x138_load_worktree_preview_emits_requested_cwd() {
         }
     });
 
-    let client = PocketClient::new(&format!("http://{addr}"), "test-token").expect("client");
+    let client = PocketClient::new(format!("http://{addr}"), "test-token").expect("client");
     let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
     let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
         let events = events.clone();

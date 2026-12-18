@@ -1165,10 +1165,12 @@ mod b111c_tests {
 
     #[test]
     fn t59_x138_worktree_preview_loaded_uses_event_cwd_over_new_session_cwd() {
-        let mut st = AppState::default();
         // User already switched folders to `/proj/second` while the reply for `/proj/first`
         // was still in flight, and the server payload omits `cwd` and `path`.
-        st.new_session_cwd = "/proj/second".into();
+        let mut st = AppState {
+            new_session_cwd: "/proj/second".into(),
+            ..Default::default()
+        };
         let late_reply = WorktreePreview {
             ok: true,
             status: "ready".into(),
