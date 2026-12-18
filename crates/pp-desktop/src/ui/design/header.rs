@@ -1,15 +1,38 @@
 use pp_protocol::types::{ConversationId, DesignArtifactSummary};
 use pp_state::InspectorTab;
 use rune::{Color, Cursor, El, TextStyle, Tx, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 
 use crate::app_state::{DesignTab, DesktopState};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::kit_focus_ring;
 use crate::worker::BackendCommand;
 
 use super::widgets::{pill_badge, small_action_btn};
+
+/// Builds the safe `http(s)` address for opening the active design in the real browser
+/// (`/a/<conv>/<id>/<ver>`), stripped of any query/fragment/userinfo so no token ever enters
+/// the URL.
+fn design_browser_url(
+    server_url: &str,
+    conv_id: ConversationId,
+    selected_art: Option<&DesignArtifactSummary>,
+    active_version: Option<u32>,
+) -> Option<String> {
+    let mut parsed = crate::links::safe_web_url(server_url)?;
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    let base_url = parsed.as_str().trim_end_matches('/');
+    let raw = if let Some(art) = selected_art {
+        let ver = active_version.unwrap_or_else(|| art.latest_version());
+        crate::ui::overlays_parity::artifact_browser_url(base_url, conv_id, &art.id, ver)
+    } else {
+        format!("{base_url}/")
+    };
+    crate::links::safe_web_url(&raw).map(String::from)
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_studio_header(
@@ -21,13 +44,7 @@ pub(super) fn render_studio_header(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    let base_url = s.app.server_url.trim_end_matches('/');
-    let browser_url = if let Some(art) = selected_art {
-        let ver = active_version.unwrap_or_else(|| art.latest_version());
-        format!("{base_url}/a/{conv_id}/{}/{ver}", art.id)
-    } else {
-        format!("{base_url}/")
-    };
+    let browser_url = design_browser_url(&s.app.server_url, conv_id, selected_art, active_version);
 
     let refresh_btn = small_action_btn(
         "design-hdr-refresh",
@@ -60,7 +77,7 @@ pub(super) fn render_studio_header(
         },
     );
 
-    let open_browser_btn = row()
+    let open_browser_body = row()
         .key("design-hdr-browser")
         .h(26.0)
         .px(8.5)
@@ -72,15 +89,9 @@ pub(super) fn render_studio_header(
         .border(1.0, t.hair_strong)
         .hover_fill(t.card_raised)
         .cursor(Cursor::Pointer)
-        .help("Open interactive design in external browser for DOM tweaking")
+        .help("Open this design in your browser")
         .hit()
-        .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
-            if let Err(err) = tx.open_url(&browser_url) {
-                st.app
-                    .push_notice("error", format!("Failed to open browser: {err:?}"));
-            }
-        })
-        .child(icons::svg(&icons::EXTERNAL, 12.5, t.muted))
+        .child(icons::svg(&icons::EXTERNAL, 12.5, t.muted).a11y_hidden())
         .child(
             text("Open in Browser")
                 .font(k.ty.small_medium)
@@ -88,6 +99,21 @@ pub(super) fn render_studio_header(
                 .truncate()
                 .fluid(),
         );
+    let open_browser_btn = headless::Button::new(kit_focus_ring(open_browser_body, k))
+        .label("Open in Browser")
+        .press_on_return(true)
+        .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+            let Some(url) = browser_url.as_deref() else {
+                st.app
+                    .push_notice("error", "No valid server address to open in browser.");
+                return;
+            };
+            if let Err(err) = tx.open_url(url) {
+                st.app
+                    .push_notice("error", format!("Could not open browser: {err}"));
+            }
+        })
+        .build();
 
     let close_btn = el()
         .key("design-hdr-close")
