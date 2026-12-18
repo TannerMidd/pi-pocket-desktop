@@ -405,6 +405,8 @@ pub(super) fn install(
         });
     }
     drop(staging);
+    // The image is spent; after a refusal it stays in the cache for another try.
+    let _ = std::fs::remove_file(dmg);
     Ok(Step::Restart(restart_command(pid, bundle_s, old_s, log_s)))
 }
 
