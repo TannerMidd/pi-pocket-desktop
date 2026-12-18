@@ -736,7 +736,7 @@ pub(super) fn render_session_row(
         title_row = title_row.child(
             icons::svg(&icons::STAR, 11.0, t.warn)
                 .key(format!("sess-pin-{section_tag}-{sess_id}"))
-                .a11y_hidden(),
+                .label("pinned"),
         );
     }
 
@@ -795,7 +795,8 @@ pub(super) fn render_session_row(
         sub_row = sub_row
             .child(
                 icons::svg(&icons::BRANCH, 10.5, t.faint)
-                    .key(format!("sess-branch-ico-{section_tag}-{sess_id}")),
+                    .key(format!("sess-branch-ico-{section_tag}-{sess_id}"))
+                    .a11y_hidden(),
             )
             .child(
                 text(branch)
@@ -1087,13 +1088,9 @@ pub(super) fn render_session_row(
         );
     }
 
-    let row_label = if is_pinned {
-        format!("{}, pinned", sess.display_title())
-    } else {
-        sess.display_title().to_string()
-    };
-
-    // Main clickable session row header
+    // Main clickable session row header: named from its visible content (title first, then
+    // optional pinned mark, folder, state, and age) rather than an explicit label that would
+    // hide the title from AccessKit's label-in-name check (SK-01).
     let mut main_row = kit_focus_ring(
         row()
             .key(format!("sess-main-{section_tag}-{sess_id}"))
@@ -1104,7 +1101,6 @@ pub(super) fn render_session_row(
             .cursor(Cursor::Pointer)
             .focusable(true)
             .role("button")
-            .label(row_label)
             .on_press(move |st: &mut DesktopState| {
                 handle_row_plain_press(st, sess_id);
             })
@@ -2412,6 +2408,155 @@ mod tests {
         rt.frame(clock);
         assert_eq!(rt.state.app.active_session, Some(201));
         assert!(rt.state.app.multi_selected.is_empty());
+    }
+
+    #[inline(never)]
+    fn check_t112_sidebar_rows_a11y(sidebar_w: f32, label: &str) {
+        use pp_protocol::types::SessionStep;
+        use rune::A11yAuditRule;
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.sidebar_pane.set_width(sidebar_w);
+        st.app.active_session = None;
+        st.app.seen_at.clear();
+        st.app.pinned_sessions.clear();
+        st.app.pin_session(306);
+
+        let now = 1_700_000_000_000u64;
+        st.app.sessions = vec![
+            SessionListItem {
+                id: 306,
+                title: Some("Guard Approval Check".into()),
+                cwd: "/work/analytics-api".into(),
+                created_at: now - 5_000,
+                updated_at: now - 1_000,
+                waiting: true,
+                worktree: Some(SessionWorktree {
+                    path: None,
+                    branch: "pocket/w-306".into(),
+                    source: "/work/analytics-api".into(),
+                }),
+                ..SessionListItem::default()
+            },
+            SessionListItem {
+                id: 3,
+                title: Some("Pi Pocket Polish Audit & Layout Stress".into()),
+                cwd: "/work/shop-web".into(),
+                created_at: now - 6_000,
+                updated_at: now - 1_000,
+                ended_at: Some(now - 1_000),
+                chat_at: Some(now - 500),
+                chat_by: Some("teammate".into()),
+                ..SessionListItem::default()
+            },
+            SessionListItem {
+                id: 324,
+                title: Some("Live Job Check".into()),
+                cwd: "/work/analytics-api".into(),
+                created_at: now - 7_000,
+                updated_at: now - 1_000,
+                busy: true,
+                step: Some(SessionStep {
+                    text: "Running cargo test".into(),
+                    at: now - 1_000,
+                    eta: None,
+                }),
+                ..SessionListItem::default()
+            },
+        ];
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let rt = run(st, (1280.0, 800.0));
+        let expected_rows = [
+            ("sess-main-needs-306", "Guard Approval Check", true),
+            ("sess-main-ready-3", "Pi Pocket Polish Audit & Layout Stress", false),
+            ("sess-main-working-324", "Live Job Check", false),
+        ];
+
+        let issues = rt.a11y_audit();
+        let mismatches: Vec<String> = issues
+            .iter()
+            .filter(|i| {
+                i.rule == A11yAuditRule::LabelInNameMismatch
+                    && i.key.as_deref().is_some_and(|k| k.starts_with("sess-main-"))
+            })
+            .map(|i| format!("{:?} on {:?} ({}): {}", i.rule, i.key, i.role, i.detail))
+            .collect();
+        assert!(
+            mismatches.is_empty(),
+            "SK-01 ({label}): sidebar rows must have zero LabelInNameMismatch issues:\n{}",
+            mismatches.join("\n")
+        );
+
+        let row_other_issues: Vec<String> = issues
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    A11yAuditRule::UnnamedControl | A11yAuditRule::FocusRoleMismatch
+                ) && i.key.as_deref().is_some_and(|k| k.starts_with("sess-main-"))
+            })
+            .map(|i| format!("{:?} on {:?} ({}): {}", i.rule, i.key, i.role, i.detail))
+            .collect();
+        assert!(
+            row_other_issues.is_empty(),
+            "SK-01 ({label}): sidebar rows must have zero UnnamedControl/FocusRoleMismatch:\n{}",
+            row_other_issues.join("\n")
+        );
+
+        let unnamed_row_images: Vec<String> = issues
+            .iter()
+            .filter(|i| {
+                i.rule == A11yAuditRule::UnnamedImage
+                    && i.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("sess-pin-") || k.starts_with("sess-branch-ico-"))
+            })
+            .map(|i| format!("{:?} on {:?} ({}): {}", i.rule, i.key, i.role, i.detail))
+            .collect();
+        assert!(
+            unnamed_row_images.is_empty(),
+            "SK-01 ({label}): sidebar row icons must have zero UnnamedImage issues:\n{}",
+            unnamed_row_images.join("\n")
+        );
+
+        for (key, title, is_pinned) in expected_rows {
+            let row_el = find_el(&rt, key);
+            assert_eq!(row_el.role, "button", "SK-01 ({label}): {key} keeps button role");
+            assert!(row_el.focusable, "SK-01 ({label}): {key} stays focusable");
+            let name = row_el
+                .accessible_name
+                .or(row_el.label)
+                .unwrap_or_default();
+            assert!(
+                name.starts_with(title),
+                "SK-01 ({label}): {key} accessible name {name:?} must start with title {title:?}"
+            );
+            if is_pinned {
+                assert!(
+                    name.to_ascii_lowercase().contains("pinned"),
+                    "SK-01 ({label}): pinned row {key} name {name:?} must include 'pinned'"
+                );
+            } else {
+                assert!(
+                    !name.to_ascii_lowercase().contains("pinned"),
+                    "SK-01 ({label}): unpinned row {key} name {name:?} must not include 'pinned'"
+                );
+            }
+        }
+    }
+
+    /// SK-01: Sidebar session row buttons (`sess-main-*`) must not trigger `LabelInNameMismatch`,
+    /// must keep `role="button"` + `focusable(true)`, start their accessible name with the visible
+    /// title, and announce pinned status without unnamed icons.
+    #[test]
+    fn t112_sk01_sidebar_rows_have_no_label_in_name_mismatch() {
+        check_t112_sidebar_rows_a11y(300.0, "standard-300");
+        check_t112_sidebar_rows_a11y(220.0, "narrow-220-truncated");
     }
 }
 
