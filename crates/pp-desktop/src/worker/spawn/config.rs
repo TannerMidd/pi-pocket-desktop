@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use pp_protocol::is_valid_access_mode;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LaunchConfig {
     pub url: Option<String>,
     pub token: Option<String>,
@@ -11,6 +11,20 @@ pub struct LaunchConfig {
     pub auto_spawn: bool,
     pub access_mode: Option<String>,
     pub demo_scene: Option<String>,
+}
+
+impl std::fmt::Debug for LaunchConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LaunchConfig")
+            .field("url", &self.url)
+            .field("token", &self.token.as_ref().map(|_| "***"))
+            .field("data_dir", &self.data_dir)
+            .field("repo_dir", &self.repo_dir)
+            .field("auto_spawn", &self.auto_spawn)
+            .field("access_mode", &self.access_mode)
+            .field("demo_scene", &self.demo_scene)
+            .finish()
+    }
 }
 
 impl LaunchConfig {
@@ -24,7 +38,7 @@ impl LaunchConfig {
         args: &[String],
     ) -> Self {
         let mut url = env_var("PI_POCKET_URL").filter(|s| !s.is_empty());
-        let mut token = env_var("PI_POCKET_TOKEN").filter(|s| !s.is_empty());
+        let token = env_var("PI_POCKET_TOKEN").filter(|s| !s.is_empty());
         let mut data_dir = env_var("PI_POCKET_DIR")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
@@ -42,10 +56,8 @@ impl LaunchConfig {
                     url = Some(args[i + 1].clone());
                     i += 2;
                 }
-                "--token" if i + 1 < args.len() => {
-                    token = Some(args[i + 1].clone());
-                    i += 2;
-                }
+                // `--token` is intentionally not accepted on the command line (visible in `ps` /
+                // `/proc/<pid>/cmdline`; SEC-08). Use `PI_POCKET_TOKEN` or `config.json`.
                 "--data-dir" if i + 1 < args.len() => {
                     data_dir = Some(PathBuf::from(&args[i + 1]));
                     i += 2;
@@ -269,5 +281,74 @@ mod tests {
         let dangling_args = vec!["pi-pocket-desktop".to_string(), "--dev-repo".to_string()];
         let dangling = LaunchConfig::from_env_and_args_with(no_env, &dangling_args);
         assert_eq!(dangling.repo_dir, None);
+    }
+
+    #[test]
+    fn t23_sec08_launch_config_ignores_cli_token_flag() {
+        let no_env = |_: &str| None;
+
+        // --token <value> on the command line must not be accepted (visible in ps).
+        let cli_args = vec![
+            "pi-pocket-desktop".to_string(),
+            "--token".to_string(),
+            "t23-cli-secret".to_string(),
+            "--access".to_string(),
+            "lan".to_string(),
+        ];
+        let from_cli = LaunchConfig::from_env_and_args_with(no_env, &cli_args);
+        assert_eq!(from_cli.token, None);
+        assert_eq!(from_cli.access_mode.as_deref(), Some("lan"));
+
+        // --token=<value> on the command line must also not be accepted.
+        let eq_args = vec![
+            "pi-pocket-desktop".to_string(),
+            "--token=t23-cli-secret".to_string(),
+        ];
+        let from_eq = LaunchConfig::from_env_and_args_with(no_env, &eq_args);
+        assert_eq!(from_eq.token, None);
+
+        // --token must not override PI_POCKET_TOKEN from env.
+        let env_cfg = LaunchConfig::from_env_and_args_with(
+            |key| (key == "PI_POCKET_TOKEN").then(|| "t23-env-secret".to_string()),
+            &cli_args,
+        );
+        assert_eq!(env_cfg.token.as_deref(), Some("t23-env-secret"));
+    }
+
+    #[test]
+    fn t23_sec08_debug_redacts_token() {
+        let secret = "t23-launch-config-secret";
+        let cfg = LaunchConfig {
+            url: Some("http://127.0.0.1:8787".to_string()),
+            token: Some(secret.to_string()),
+            data_dir: None,
+            repo_dir: None,
+            auto_spawn: true,
+            access_mode: None,
+            demo_scene: None,
+        };
+        let dbg = format!("{cfg:?}");
+        assert!(
+            !dbg.contains(secret),
+            "LaunchConfig Debug leaked token: {dbg}"
+        );
+        assert!(
+            dbg.contains("***"),
+            "LaunchConfig Debug should print redacted marker: {dbg}"
+        );
+        assert!(
+            dbg.contains("http://127.0.0.1:8787"),
+            "LaunchConfig Debug should preserve url: {dbg}"
+        );
+
+        let none_cfg = LaunchConfig {
+            token: None,
+            ..cfg
+        };
+        let none_dbg = format!("{none_cfg:?}");
+        assert!(
+            none_dbg.contains("token: None"),
+            "LaunchConfig Debug with no token should show None: {none_dbg}"
+        );
     }
 }

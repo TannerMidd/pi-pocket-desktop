@@ -589,7 +589,7 @@ impl RoomState {
 }
 
 /// Complete client-side application state for Pi Pocket Desktop.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AppState {
     pub connection: ConnectionStatus,
     pub server_url: String,
@@ -1310,8 +1310,34 @@ impl AppState {
     }
 }
 
+impl std::fmt::Debug for AppState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_tokens: Vec<(&str, &str)> = self
+            .server_tokens
+            .keys()
+            .map(|origin| (origin.as_str(), "***"))
+            .collect();
+        let redacted_pending = self
+            .pending_connect_token
+            .as_ref()
+            .map(|(origin, _)| (origin.as_str(), "***"));
+        f.debug_struct("AppState")
+            .field("connection", &self.connection)
+            .field("server_url", &self.server_url)
+            .field("server_token", &"***")
+            .field("server_tokens", &redacted_tokens)
+            .field("pending_connect_token", &redacted_pending)
+            .field("connection_id", &self.connection_id)
+            .field("tab_id", &self.tab_id)
+            .field("active_session", &self.active_session)
+            .field("sessions_len", &self.sessions.len())
+            .field("rooms_len", &self.rooms.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Commands dispatched from the Rune UI thread to the background Tokio client worker.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum AppAction {
 
     // Lanes: a package appends new items only at the end of its own lane.
@@ -1699,6 +1725,454 @@ pub enum AppAction {
     SpawnLocalServer,
 }
 
+impl std::fmt::Debug for AppAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SwitchSession(id) => f.debug_tuple("SwitchSession").field(id).finish(),
+            Self::CreateSession {
+                cwd,
+                title,
+                worktree,
+            } => f
+                .debug_struct("CreateSession")
+                .field("cwd", cwd)
+                .field("title", title)
+                .field("worktree", worktree)
+                .finish(),
+            Self::BrowseFs { path, hidden } => f
+                .debug_struct("BrowseFs")
+                .field("path", path)
+                .field("hidden", hidden)
+                .finish(),
+            Self::UpdateSession {
+                id,
+                title,
+                archived,
+            } => f
+                .debug_struct("UpdateSession")
+                .field("id", id)
+                .field("title", title)
+                .field("archived", archived)
+                .finish(),
+            Self::Fork {
+                id,
+                entry_id,
+                worktree,
+            } => f
+                .debug_struct("Fork")
+                .field("id", id)
+                .field("entry_id", entry_id)
+                .field("worktree", worktree)
+                .finish(),
+            Self::RemoveWorktree { id, force } => f
+                .debug_struct("RemoveWorktree")
+                .field("id", id)
+                .field("force", force)
+                .finish(),
+            Self::Configure {
+                id,
+                model,
+                thinking_level,
+                cwd,
+            } => f
+                .debug_struct("Configure")
+                .field("id", id)
+                .field("model", model)
+                .field("thinking_level", thinking_level)
+                .field("cwd", cwd)
+                .finish(),
+            Self::SetPlan { id, on } => f
+                .debug_struct("SetPlan")
+                .field("id", id)
+                .field("on", on)
+                .finish(),
+            Self::ApprovePlan(id) => f.debug_tuple("ApprovePlan").field(id).finish(),
+            Self::Compact(id) => f.debug_tuple("Compact").field(id).finish(),
+            Self::Reset(id) => f.debug_tuple("Reset").field(id).finish(),
+            Self::LoadBranches(id) => f.debug_tuple("LoadBranches").field(id).finish(),
+            Self::LoadPrompts(id) => f.debug_tuple("LoadPrompts").field(id).finish(),
+            Self::SwitchBranch {
+                id,
+                name,
+                create,
+                track,
+            } => f
+                .debug_struct("SwitchBranch")
+                .field("id", id)
+                .field("name", name)
+                .field("create", create)
+                .field("track", track)
+                .finish(),
+            Self::SetInstructions { id, text } => f
+                .debug_struct("SetInstructions")
+                .field("id", id)
+                .field("text", text)
+                .finish(),
+            Self::CompactWithInstructions { id, instructions } => f
+                .debug_struct("CompactWithInstructions")
+                .field("id", id)
+                .field("instructions", instructions)
+                .finish(),
+            Self::ResetWithNote { id, note } => f
+                .debug_struct("ResetWithNote")
+                .field("id", id)
+                .field("note", note)
+                .finish(),
+            Self::Submit { id, text, mode } => f
+                .debug_struct("Submit")
+                .field("id", id)
+                .field("text", text)
+                .field("mode", mode)
+                .finish(),
+            Self::RunShell {
+                id,
+                command,
+                context,
+            } => f
+                .debug_struct("RunShell")
+                .field("id", id)
+                .field("command", command)
+                .field("context", context)
+                .finish(),
+            Self::Withdraw { id, submission_id } => f
+                .debug_struct("Withdraw")
+                .field("id", id)
+                .field("submission_id", submission_id)
+                .finish(),
+            Self::MoveQueued {
+                id,
+                submission_id,
+                mode,
+            } => f
+                .debug_struct("MoveQueued")
+                .field("id", id)
+                .field("submission_id", submission_id)
+                .field("mode", mode)
+                .finish(),
+            Self::HeldSend(id) => f.debug_tuple("HeldSend").field(id).finish(),
+            Self::HeldDrop { id, key } => f
+                .debug_struct("HeldDrop")
+                .field("id", id)
+                .field("key", key)
+                .finish(),
+            Self::RespondApproval { approval_id, allow } => f
+                .debug_struct("RespondApproval")
+                .field("approval_id", approval_id)
+                .field("allow", allow)
+                .finish(),
+            Self::LoadArtifacts => f.write_str("LoadArtifacts"),
+            Self::DeleteArtifact { id, artifact_id } => f
+                .debug_struct("DeleteArtifact")
+                .field("id", id)
+                .field("artifact_id", artifact_id)
+                .finish(),
+            Self::ActSurface {
+                id,
+                surface_id,
+                pv,
+                set,
+                event,
+            } => f
+                .debug_struct("ActSurface")
+                .field("id", id)
+                .field("surface_id", surface_id)
+                .field("pv", pv)
+                .field("set", set)
+                .field("event", event)
+                .finish(),
+            Self::Abort(id) => f.debug_tuple("Abort").field(id).finish(),
+            Self::TurnsAction { id, action } => f
+                .debug_struct("TurnsAction")
+                .field("id", id)
+                .field("action", action)
+                .finish(),
+            Self::LoadProviders => f.write_str("LoadProviders"),
+            Self::ProviderLogin {
+                provider_id,
+                login_type,
+            } => f
+                .debug_struct("ProviderLogin")
+                .field("provider_id", provider_id)
+                .field("login_type", login_type)
+                .finish(),
+            Self::ProviderLogout(provider_id) => {
+                f.debug_tuple("ProviderLogout").field(provider_id).finish()
+            }
+            Self::AnswerAuthPrompt {
+                flow_id,
+                prompt_id,
+                value,
+                cancel,
+            } => f
+                .debug_struct("AnswerAuthPrompt")
+                .field("flow_id", flow_id)
+                .field("prompt_id", prompt_id)
+                .field("value", &value.as_ref().map(|_| "***"))
+                .field("cancel", cancel)
+                .finish(),
+            Self::CancelAuthFlow(flow_id) => {
+                f.debug_tuple("CancelAuthFlow").field(flow_id).finish()
+            }
+            Self::CreateCustomProvider {
+                name,
+                base_url,
+                api_key,
+                no_key,
+            } => f
+                .debug_struct("CreateCustomProvider")
+                .field("name", name)
+                .field("base_url", base_url)
+                .field("api_key", &api_key.as_ref().map(|_| "***"))
+                .field("no_key", no_key)
+                .finish(),
+            Self::DeleteCustomProvider(name) => {
+                f.debug_tuple("DeleteCustomProvider").field(name).finish()
+            }
+            Self::RestartServer => f.write_str("RestartServer"),
+            Self::SetModelAutoCompact { model, tokens } => f
+                .debug_struct("SetModelAutoCompact")
+                .field("model", model)
+                .field("tokens", tokens)
+                .finish(),
+            Self::UpdateServerSetting { key, value } => f
+                .debug_struct("UpdateServerSetting")
+                .field("key", key)
+                .field("value", value)
+                .finish(),
+            Self::SetSubagentModel { model, allowed } => f
+                .debug_struct("SetSubagentModel")
+                .field("model", model)
+                .field("allowed", allowed)
+                .finish(),
+            Self::RefreshModels => f.write_str("RefreshModels"),
+            Self::InstallGuardModel => f.write_str("InstallGuardModel"),
+            Self::LoadUsage => f.write_str("LoadUsage"),
+            Self::RefreshUsage(provider) => {
+                f.debug_tuple("RefreshUsage").field(provider).finish()
+            }
+            Self::LoadSpend => f.write_str("LoadSpend"),
+            Self::SetSessionBudget { session, budget } => f
+                .debug_struct("SetSessionBudget")
+                .field("session", session)
+                .field("budget", budget)
+                .finish(),
+            Self::LoadMemory { id, pending_all } => f
+                .debug_struct("LoadMemory")
+                .field("id", id)
+                .field("pending_all", pending_all)
+                .finish(),
+            Self::AddMemory { id, text, scope } => f
+                .debug_struct("AddMemory")
+                .field("id", id)
+                .field("text", text)
+                .field("scope", scope)
+                .finish(),
+            Self::ApproveMemory {
+                id,
+                lesson_id,
+                text,
+                forget,
+                pending_all,
+            } => f
+                .debug_struct("ApproveMemory")
+                .field("id", id)
+                .field("lesson_id", lesson_id)
+                .field("text", text)
+                .field("forget", forget)
+                .field("pending_all", pending_all)
+                .finish(),
+            Self::DiscardMemory {
+                id,
+                lesson_id,
+                pending_all,
+            } => f
+                .debug_struct("DiscardMemory")
+                .field("id", id)
+                .field("lesson_id", lesson_id)
+                .field("pending_all", pending_all)
+                .finish(),
+            Self::RemoveMemory { id, lesson_id } => f
+                .debug_struct("RemoveMemory")
+                .field("id", id)
+                .field("lesson_id", lesson_id)
+                .finish(),
+            Self::CreateSchedule {
+                id,
+                when,
+                compact_before,
+            } => f
+                .debug_struct("CreateSchedule")
+                .field("id", id)
+                .field("when", when)
+                .field("compact_before", compact_before)
+                .finish(),
+            Self::PauseSchedule {
+                id,
+                schedule_id,
+                paused,
+            } => f
+                .debug_struct("PauseSchedule")
+                .field("id", id)
+                .field("schedule_id", schedule_id)
+                .field("paused", paused)
+                .finish(),
+            Self::CancelSchedule { id, schedule_id } => f
+                .debug_struct("CancelSchedule")
+                .field("id", id)
+                .field("schedule_id", schedule_id)
+                .finish(),
+            Self::LoadBackground(id) => f.debug_tuple("LoadBackground").field(id).finish(),
+            Self::LoadBackgroundOutput { id, task_id } => f
+                .debug_struct("LoadBackgroundOutput")
+                .field("id", id)
+                .field("task_id", task_id)
+                .finish(),
+            Self::StopBackground { id, task_id } => f
+                .debug_struct("StopBackground")
+                .field("id", id)
+                .field("task_id", task_id)
+                .finish(),
+            Self::LoadHooks => f.write_str("LoadHooks"),
+            Self::CreateHook {
+                target,
+                name,
+                instructions,
+            } => f
+                .debug_struct("CreateHook")
+                .field("target", target)
+                .field("name", name)
+                .field("instructions", instructions)
+                .finish(),
+            Self::RemoveHook(id) => f.debug_tuple("RemoveHook").field(id).finish(),
+            Self::RemoveRepoWatch(id) => f.debug_tuple("RemoveRepoWatch").field(id).finish(),
+            Self::LoadPiSessions(cwd) => f.debug_tuple("LoadPiSessions").field(cwd).finish(),
+            Self::ContinuePiSession(id) => f.debug_tuple("ContinuePiSession").field(id).finish(),
+            Self::LoadRunningBoard => f.write_str("LoadRunningBoard"),
+            Self::SubscribePeeks(ids) => f.debug_tuple("SubscribePeeks").field(ids).finish(),
+            Self::LoadSubagentsBoard => f.write_str("LoadSubagentsBoard"),
+            Self::LoadChanges(id) => f.debug_tuple("LoadChanges").field(id).finish(),
+            Self::LoadDiff { id, path } => f
+                .debug_struct("LoadDiff")
+                .field("id", id)
+                .field("path", path)
+                .finish(),
+            Self::RevertChange { id, path, is_new } => f
+                .debug_struct("RevertChange")
+                .field("id", id)
+                .field("path", path)
+                .field("is_new", is_new)
+                .finish(),
+            Self::LoadFiles(id) => f.debug_tuple("LoadFiles").field(id).finish(),
+            Self::ViewFile { id, path } => f
+                .debug_struct("ViewFile")
+                .field("id", id)
+                .field("path", path)
+                .finish(),
+            Self::LoadBrowser(id) => f.debug_tuple("LoadBrowser").field(id).finish(),
+            Self::BrowserAction { id, action, body } => f
+                .debug_struct("BrowserAction")
+                .field("id", id)
+                .field("action", action)
+                .field("body", body)
+                .finish(),
+            Self::SendChat {
+                id,
+                text,
+                quote_entry_id,
+            } => f
+                .debug_struct("SendChat")
+                .field("id", id)
+                .field("text", text)
+                .field("quote_entry_id", quote_entry_id)
+                .finish(),
+            Self::ToggleReaction {
+                id,
+                entry_id,
+                emoji,
+            } => f
+                .debug_struct("ToggleReaction")
+                .field("id", id)
+                .field("entry_id", entry_id)
+                .field("emoji", emoji)
+                .finish(),
+            Self::TogglePin { id, entry_id } => f
+                .debug_struct("TogglePin")
+                .field("id", id)
+                .field("entry_id", entry_id)
+                .finish(),
+            Self::SaveNotes { id, text, rev } => f
+                .debug_struct("SaveNotes")
+                .field("id", id)
+                .field("text", text)
+                .field("rev", rev)
+                .finish(),
+            Self::LoadExtensions => f.write_str("LoadExtensions"),
+            Self::SetExtensionEnabled { file, enabled } => f
+                .debug_struct("SetExtensionEnabled")
+                .field("file", file)
+                .field("enabled", enabled)
+                .finish(),
+            Self::ReloadExtension(file) => f.debug_tuple("ReloadExtension").field(file).finish(),
+            Self::LoadExtensionSettings(slug) => {
+                f.debug_tuple("LoadExtensionSettings").field(slug).finish()
+            }
+            Self::SaveExtensionSettings { slug, patch } => f
+                .debug_struct("SaveExtensionSettings")
+                .field("slug", slug)
+                .field("patch", patch)
+                .finish(),
+            Self::RunExtensionCommand {
+                id,
+                command_id,
+                args,
+            } => f
+                .debug_struct("RunExtensionCommand")
+                .field("id", id)
+                .field("command_id", command_id)
+                .field("args", args)
+                .finish(),
+            Self::StopExtensionCommand { id, task_id } => f
+                .debug_struct("StopExtensionCommand")
+                .field("id", id)
+                .field("task_id", task_id)
+                .finish(),
+            Self::LoadGallery { refresh } => f
+                .debug_struct("LoadGallery")
+                .field("refresh", refresh)
+                .finish(),
+            Self::GalleryInstall {
+                name,
+                pin,
+                enable_file,
+            } => f
+                .debug_struct("GalleryInstall")
+                .field("name", name)
+                .field("pin", pin)
+                .field("enable_file", enable_file)
+                .finish(),
+            Self::GalleryPreviewUpdate(name) => {
+                f.debug_tuple("GalleryPreviewUpdate").field(name).finish()
+            }
+            Self::GalleryApplyUpdate { name, pin, enabled } => f
+                .debug_struct("GalleryApplyUpdate")
+                .field("name", name)
+                .field("pin", pin)
+                .field("enabled", enabled)
+                .finish(),
+            Self::GalleryUninstall(name) => {
+                f.debug_tuple("GalleryUninstall").field(name).finish()
+            }
+            Self::TogglePip(on) => f.debug_tuple("TogglePip").field(on).finish(),
+            Self::Connect { url, token: _ } => f
+                .debug_struct("Connect")
+                .field("url", url)
+                .field("token", &"***")
+                .finish(),
+            Self::SpawnLocalServer => f.write_str("SpawnLocalServer"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod t56_tests {
     use super::*;
@@ -1713,5 +2187,78 @@ mod t56_tests {
 
         room.header.title = "Fix auth bug".to_string();
         assert_eq!(room.display_title(), "Fix auth bug");
+    }
+}
+
+#[cfg(test)]
+mod t23_tests {
+    use super::*;
+
+    #[test]
+    fn t23_sec08_debug_redacts_token() {
+        let connect_secret = "t23-connect-secret-token";
+        let action = AppAction::Connect {
+            url: "http://127.0.0.1:8787".to_string(),
+            token: connect_secret.to_string(),
+        };
+        let action_dbg = format!("{action:?}");
+        assert!(
+            !action_dbg.contains(connect_secret),
+            "AppAction::Connect Debug leaked token: {action_dbg}"
+        );
+        assert!(
+            action_dbg.contains("***"),
+            "AppAction::Connect Debug should print redacted marker: {action_dbg}"
+        );
+        assert!(
+            action_dbg.contains("http://127.0.0.1:8787"),
+            "AppAction::Connect Debug should preserve url: {action_dbg}"
+        );
+
+        let api_secret = "t23-custom-provider-api-key";
+        let provider_action = AppAction::CreateCustomProvider {
+            name: "my-provider".to_string(),
+            base_url: "https://api.example.com".to_string(),
+            api_key: Some(api_secret.to_string()),
+            no_key: false,
+        };
+        let provider_dbg = format!("{provider_action:?}");
+        assert!(
+            !provider_dbg.contains(api_secret),
+            "AppAction::CreateCustomProvider Debug leaked api_key: {provider_dbg}"
+        );
+        assert!(
+            provider_dbg.contains("***"),
+            "AppAction::CreateCustomProvider Debug should print redacted marker: {provider_dbg}"
+        );
+
+        let mut st = AppState::new();
+        st.server_url = "http://127.0.0.1:8787".to_string();
+        st.server_token = "t23-state-server-token".to_string();
+        st.server_tokens.insert(
+            "http://127.0.0.1:8787".to_string(),
+            "t23-state-origin-token".to_string(),
+        );
+        st.pending_connect_token = Some((
+            "http://127.0.0.1:8788".to_string(),
+            "t23-state-pending-token".to_string(),
+        ));
+        let st_dbg = format!("{st:?}");
+        assert!(
+            !st_dbg.contains("t23-state-server-token"),
+            "AppState Debug leaked server_token: {st_dbg}"
+        );
+        assert!(
+            !st_dbg.contains("t23-state-origin-token"),
+            "AppState Debug leaked server_tokens value: {st_dbg}"
+        );
+        assert!(
+            !st_dbg.contains("t23-state-pending-token"),
+            "AppState Debug leaked pending_connect_token: {st_dbg}"
+        );
+        assert!(
+            st_dbg.contains("***"),
+            "AppState Debug should print redacted marker: {st_dbg}"
+        );
     }
 }

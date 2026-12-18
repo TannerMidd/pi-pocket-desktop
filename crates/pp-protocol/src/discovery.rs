@@ -84,7 +84,7 @@ impl ServerInstallSource {
 }
 
 /// A running launcher of this user, from `launcher-running.json`, with the owner token for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LocalDiscovery {
     pub url: String,
     pub token: String,
@@ -94,6 +94,17 @@ pub struct LocalDiscovery {
     /// The console launcher's access mode, to show it. `None` for a server that a desktop app
     /// started (`desktop: true`): the console's choice does not apply to it.
     pub access_mode: Option<String>,
+}
+
+impl std::fmt::Debug for LocalDiscovery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalDiscovery")
+            .field("url", &self.url)
+            .field("token", &"***")
+            .field("pid", &self.pid)
+            .field("access_mode", &self.access_mode)
+            .finish()
+    }
 }
 
 #[derive(Deserialize)]
@@ -1124,7 +1135,9 @@ fn npm_command_for_node(node_bin: &Path) -> tokio::process::Command {
     if let Some(bin_dir) = node_bin_dir {
         cmd.env("PATH", build_path_with_prefix_dirs(&[bin_dir]));
     }
-    cmd.env("NPM_CONFIG_UPDATE_NOTIFIER", "false");
+    cmd.env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
+        .env_remove("PI_POCKET_TOKEN")
+        .env_remove("PI_POCKET_URL");
     cmd
 }
 
@@ -1361,6 +1374,8 @@ where
         } else {
             match tokio::process::Command::new("git")
                 .args(pinned_git_clone_args(&repo_dir))
+                .env_remove("PI_POCKET_TOKEN")
+                .env_remove("PI_POCKET_URL")
                 .stdin(Stdio::null())
                 .output()
                 .await
@@ -1712,6 +1727,11 @@ pub fn spawn_server_from_source_with_access(
         }
         cmd.env("NPM_CONFIG_UPDATE_NOTIFIER", "false");
     }
+
+    // Never pass the desktop app's token or target URL into the spawned server or its agent child
+    // processes: the server reads its own `config.json` from `--data` (SEC-08).
+    cmd.env_remove("PI_POCKET_TOKEN")
+        .env_remove("PI_POCKET_URL");
 
     for arg in server_launch_extra_args(data_dir, port, access_mode) {
         cmd.arg(arg);
@@ -3053,6 +3073,181 @@ mod tests {
             handle
                 .join()
                 .expect("locate_node_runtime_strict_priority_order iteration panicked");
+        }
+    }
+
+    #[test]
+    fn t23_sec08_debug_redacts_local_discovery_token() {
+        let secret = "t23-discovery-secret-token";
+        let disc = LocalDiscovery {
+            url: "http://127.0.0.1:8787".to_string(),
+            token: secret.to_string(),
+            pid: 1234,
+            access_mode: Some("local".to_string()),
+        };
+        let dbg = format!("{disc:?}");
+        assert!(
+            !dbg.contains(secret),
+            "LocalDiscovery Debug leaked token: {dbg}"
+        );
+        assert!(
+            dbg.contains("***"),
+            "LocalDiscovery Debug should print redacted marker: {dbg}"
+        );
+        assert!(
+            dbg.contains("http://127.0.0.1:8787"),
+            "LocalDiscovery Debug should preserve url: {dbg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn t23_sec08_spawn_has_no_token_in_args_or_env() {
+        const SECRET_TOKEN: &str = "t23-env-secret-owner-token";
+        const SECRET_URL: &str = "http://127.0.0.1:19876";
+
+        // Extra CLI args passed to the spawned launcher must never include `--token`.
+        let extra = server_launch_extra_args(
+            Some(Path::new("/tmp/pp-t23-data")),
+            Some(8787),
+            Some("local"),
+        );
+        let extra_strs: Vec<String> = extra
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !extra_strs.iter().any(|a| a.contains("--token")),
+            "spawn extra args must not contain --token: {extra_strs:?}"
+        );
+
+        #[cfg(unix)]
+        {
+            // Re-exec this single test in an isolated child process with PI_POCKET_TOKEN and
+            // PI_POCKET_URL set in its OS environment (no unsafe process-global env mutation).
+            if std::env::var_os("PPD_T23_SPAWN_CHILD").is_none() {
+                let exe = std::env::current_exe().expect("current test executable");
+                let out = std::process::Command::new(exe)
+                    .args([
+                        "--exact",
+                        "discovery::tests::t23_sec08_spawn_has_no_token_in_args_or_env",
+                        "--test-threads=1",
+                        "--nocapture",
+                    ])
+                    .env("PPD_T23_SPAWN_CHILD", "1")
+                    .env("PI_POCKET_TOKEN", SECRET_TOKEN)
+                    .env("PI_POCKET_URL", SECRET_URL)
+                    .output()
+                    .expect("re-exec isolated test child");
+                assert!(
+                    out.status.success(),
+                    "isolated spawn child failed (status={:?}):\nstdout:\n{}\nstderr:\n{}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr),
+                );
+                return;
+            }
+
+            // 1. GlobalBin launcher script: verify argv and env passed to the spawned child.
+            let dir = TempDir::new();
+            let data_dir = dir.0.join("data");
+            let script = dir.0.join("fake-launcher-t23.sh");
+            write_executable_script(
+                &script,
+                "#!/bin/sh\nprintf 'ARGS=%s\\nTOKEN=%s\\nURL=%s\\n' \"$*\" \"${PI_POCKET_TOKEN-__UNSET__}\" \"${PI_POCKET_URL-__UNSET__}\" >&2\nexit 0\n",
+            );
+            let source = ServerInstallSource::GlobalBin(script);
+            let mut child = retry_on_executable_file_busy(
+                LAUNCHER_SPAWN_ETXTBSY_RETRIES,
+                std::time::Duration::from_millis(10),
+                |_| {
+                    spawn_server_from_source_with_access(
+                        &source,
+                        Some(&data_dir),
+                        Some(8787),
+                        Some("local"),
+                    )
+                },
+            )
+            .await
+            .expect("spawn fake global launcher");
+            let status = child.wait().await.expect("wait for fake global launcher");
+            assert!(status.success(), "fake global launcher exited {status:?}");
+
+            let log = fs::read_to_string(data_dir.join("launcher.log"))
+                .expect("launcher.log should exist");
+            assert!(
+                !log.contains("--token"),
+                "spawned launcher args must not include --token: {log:?}"
+            );
+            assert!(
+                !log.contains(SECRET_TOKEN),
+                "spawned launcher received PI_POCKET_TOKEN: {log:?}"
+            );
+            assert!(
+                !log.contains(SECRET_URL),
+                "spawned launcher received PI_POCKET_URL: {log:?}"
+            );
+            assert!(
+                log.contains("TOKEN=__UNSET__"),
+                "PI_POCKET_TOKEN must be unset in spawned child: {log:?}"
+            );
+            assert!(
+                log.contains("URL=__UNSET__"),
+                "PI_POCKET_URL must be unset in spawned child: {log:?}"
+            );
+
+            // 2. DevCheckout (`node bin/pi-pocket.js --desktop ...`) if a Node runtime is present.
+            if locate_node_runtime().is_some() {
+                let dev_dir = dir.0.join("dev-repo");
+                let dev_data = dir.0.join("dev-data");
+                let entry = dev_dir.join("bin").join("pi-pocket.js");
+                fs::create_dir_all(entry.parent().unwrap()).unwrap();
+                fs::write(
+                    &entry,
+                    "process.stderr.write(JSON.stringify({ argv: process.argv.slice(2), token: process.env.PI_POCKET_TOKEN ?? null, url: process.env.PI_POCKET_URL ?? null }) + '\\n');\n",
+                )
+                .unwrap();
+
+                let dev_source = ServerInstallSource::DevCheckout(entry);
+                let mut dev_child = retry_on_executable_file_busy(
+                    LAUNCHER_SPAWN_ETXTBSY_RETRIES,
+                    std::time::Duration::from_millis(10),
+                    |_| {
+                        spawn_server_from_source_with_access(
+                            &dev_source,
+                            Some(&dev_data),
+                            Some(8787),
+                            Some("local"),
+                        )
+                    },
+                )
+                .await
+                .expect("spawn fake dev checkout");
+                let dev_status = dev_child.wait().await.expect("wait for fake dev checkout");
+                assert!(dev_status.success(), "fake dev checkout exited {dev_status:?}");
+
+                let dev_log = fs::read_to_string(dev_data.join("launcher.log"))
+                    .expect("dev launcher.log should exist");
+                let parsed: serde_json::Value =
+                    serde_json::from_str(dev_log.trim()).expect("json from fake pi-pocket.js");
+                let argv = parsed["argv"].as_array().expect("argv array");
+                assert!(
+                    !argv.iter().any(|v| {
+                        v.as_str()
+                            .is_some_and(|s| s.contains("--token") || s.contains(SECRET_TOKEN))
+                    }),
+                    "node pi-pocket.js argv must not include --token or secret: {argv:?}"
+                );
+                assert!(
+                    parsed["token"].is_null(),
+                    "node pi-pocket.js must not receive PI_POCKET_TOKEN: {parsed}"
+                );
+                assert!(
+                    parsed["url"].is_null(),
+                    "node pi-pocket.js must not receive PI_POCKET_URL: {parsed}"
+                );
+            }
         }
     }
 }
