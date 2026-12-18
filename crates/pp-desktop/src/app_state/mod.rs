@@ -318,6 +318,7 @@ pub struct DesktopState {
     // Off-thread image decoding & live browser frame state
     pub image_cache: Option<ImageCache>,
     pub decoded_images: HashMap<String, Image>,
+    pub svg_rasters: images::SvgRasters,
     pub image_requests_inflight: HashSet<String>,
     pub browser_frame_meta: HashMap<ConversationId, (u64, u32, u32)>,
     pub browser_frame_rev: u64,
@@ -719,6 +720,7 @@ impl DesktopState {
             overlay: None,
             image_cache: None,
             decoded_images: HashMap::new(),
+            svg_rasters: Default::default(),
             image_requests_inflight: HashSet::new(),
             browser_frame_meta: HashMap::new(),
             browser_frame_rev: 0,
@@ -1410,6 +1412,7 @@ impl DesktopState {
             changed = true;
         }
 
+        changed |= self.finish_svg_rasters();
         let mut drained = Vec::new();
         if let Some(rx) = &self.event_rx {
             while let Ok(ev) = rx.try_recv() {

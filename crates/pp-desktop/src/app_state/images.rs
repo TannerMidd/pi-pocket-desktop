@@ -1,9 +1,11 @@
 //! Image cache, entry and file image fetches.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use pp_protocol::types::{ClientEntry, ConversationId};
-use rune::{ImageCache, Waker};
+use rune::task::Reply;
+use rune::{ImageCache, SvgRasterOptions, Waker};
 
 use crate::worker::BackendCommand;
 
@@ -12,10 +14,90 @@ use super::DesktopState;
 const ATTACHMENTS_HEADING: &str = "\n\nAttached files (saved on the server):\n";
 const ATTACHMENTS_HEADING_BARE: &str = "Attached files (saved on the server):\n";
 
+/// A rasterized SVG: width, height and straight-alpha sRGB RGBA8 pixels.
+type SvgPixels = (u32, u32, Vec<u8>);
+
+/// SVG previews that a background job draws again with the app fonts, so `<text>` shows (SG-02).
+/// Rune's own SVG decode (`ImageCache::load`) has no fonts and drops every `<text>`.
+#[derive(Default)]
+pub struct SvgRasters {
+    waker: Option<Waker>,
+    jobs: Vec<(String, Reply<Result<SvgPixels, String>>)>,
+    /// Keys whose image in `decoded_images` already has its text.
+    drawn: HashSet<String>,
+}
+
+/// Draws `svg` with the app fonts (`rune_theme_opencode::FONTS`); generic families such as
+/// `sans-serif` use the app sans family. Slow on a large drawing: call it off the UI thread.
+pub fn rasterize_svg_with_app_fonts(svg: &[u8]) -> Result<SvgPixels, String> {
+    let (sans, _) = rune_theme_opencode::FAMILIES;
+    let options = rune_theme_opencode::FONTS
+        .iter()
+        .fold(SvgRasterOptions::new(0).fallback_family(sans), |o, font| {
+            o.font_bytes(*font)
+        });
+    rune::svg_rgba_with_options(svg, &options).map_err(|e| e.to_string())
+}
+
 impl DesktopState {
     /// Initializes the Rune off-thread [`ImageCache`] with the window waker callback.
     pub fn init_image_cache(&mut self, waker: Waker) {
+        self.svg_rasters.waker = Some(waker.clone());
         self.image_cache = Some(ImageCache::new(waker));
+    }
+
+    /// Shows the SVG `source` under `key` (an SVG fence's Preview, P-101). Rune's decode draws
+    /// its shapes at once; a background job then draws it again with the app fonts and
+    /// [`Self::finish_svg_rasters`] swaps that image in, so `<text>` shows too (SG-02). When the
+    /// job fails, the shapes stay.
+    pub fn preview_svg(&mut self, key: String, source: &str) {
+        if !self.decoded_images.contains_key(&key) {
+            self.svg_rasters.drawn.remove(&key);
+            self.cache_image_bytes(key.clone(), source.as_bytes().to_vec());
+        }
+        let rasters = &mut self.svg_rasters;
+        if rasters.drawn.contains(&key) || rasters.jobs.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        let bytes = source.as_bytes().to_vec();
+        match rune::task::spawn_reply("svg-preview", rasters.waker.clone(), move || {
+            rasterize_svg_with_app_fonts(&bytes)
+        }) {
+            Ok(reply) => rasters.jobs.push((key, reply)),
+            Err(err) => tracing::warn!("SVG preview job did not start: {err}"),
+        }
+    }
+
+    /// Whether the image under `key` is the drawing with the app fonts.
+    pub fn svg_raster_drawn(&self, key: &str) -> bool {
+        self.svg_rasters.drawn.contains(key)
+    }
+
+    /// Puts the SVG previews that their background jobs finished in `decoded_images`. Returns
+    /// whether one changed.
+    pub fn finish_svg_rasters(&mut self) -> bool {
+        if self.svg_rasters.jobs.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        let jobs = std::mem::take(&mut self.svg_rasters.jobs);
+        for (key, mut reply) in jobs {
+            match reply.take() {
+                None => self.svg_rasters.jobs.push((key, reply)),
+                Some(Ok(Ok((w, h, rgba)))) => {
+                    let cache = self
+                        .image_cache
+                        .get_or_insert_with(|| ImageCache::new(Arc::new(|| {})));
+                    let img = cache.rgba(w, h, rgba);
+                    self.decoded_images.insert(key.clone(), img);
+                    self.svg_rasters.drawn.insert(key);
+                    changed = true;
+                }
+                Some(Ok(Err(err))) => tracing::warn!("SVG preview {key}: {err}"),
+                Some(Err(err)) => tracing::warn!("SVG preview {key}: {err}"),
+            }
+        }
+        changed
     }
 
     /// Submits raw encoded image bytes (PNG/JPEG/WebP/GIF/SVG) to [`ImageCache`] for off-thread decoding.
@@ -229,5 +311,48 @@ impl DesktopState {
             conv_id,
             path: path.to_string(),
         });
+    }
+}
+
+#[cfg(test)]
+mod t60_tests {
+    use super::rasterize_svg_with_app_fonts;
+
+    /// How many pixels in the box `[x0, y0, x1, y1)` of an RGBA8 image `w` wide have ink.
+    fn inked(rgba: &[u8], w: u32, [x0, y0, x1, y1]: [u32; 4]) -> usize {
+        (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| ((y * w + x) * 4 + 3) as usize))
+            .filter(|&a| rgba.get(a).is_some_and(|&v| v > 0))
+            .count()
+    }
+
+    #[test]
+    fn t60_sg02_svg_preview_draws_text() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><text x="10" y="20">AB</text></svg>"#;
+        let (w, h, rgba) = rasterize_svg_with_app_fonts(svg).expect("SVG with text rasterizes");
+        // Drawn at twice its size: the text starts at x = 20, its baseline is at y = 40.
+        assert_eq!((w, h), (80, 60));
+        let ink = inked(&rgba, w, [20, 10, 80, 44]);
+        assert!(
+            ink > 20,
+            "the text `AB` must be drawn with the app fonts ({ink} inked pixels)"
+        );
+        // Without fonts (Rune's own SVG decode, the path before SG-02) the text is not drawn.
+        let (_, _, bare) = rune::svg_rgba_with_options(svg, &rune::SvgRasterOptions::new(0))
+            .expect("SVG rasterizes");
+        assert_eq!(
+            inked(&bare, w, [20, 10, 80, 44]),
+            0,
+            "no fonts, no text: SG-02"
+        );
+
+        // A generic family (`sans-serif`, as in the SW-G fence) uses the app sans family.
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120" width="240" height="120"><text x="108" y="66" fill="#f8fafc" font-family="sans-serif" font-size="18">SW-G SVG</text></svg>"##;
+        let (w, _, rgba) = rasterize_svg_with_app_fonts(svg).expect("SVG with text rasterizes");
+        let ink = inked(&rgba, w, [216, 96, 480, 136]);
+        assert!(
+            ink > 100,
+            "the SW-G SVG text must be drawn ({ink} inked pixels)"
+        );
     }
 }
