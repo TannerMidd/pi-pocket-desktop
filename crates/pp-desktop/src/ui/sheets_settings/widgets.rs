@@ -6,7 +6,7 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
-fn kit_focus_ring(el: El, k: &Kit) -> El {
+pub(crate) fn kit_focus_ring(el: El, k: &Kit) -> El {
     let fr = k
         .metrics
         .focus_ring
