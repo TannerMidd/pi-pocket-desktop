@@ -443,12 +443,31 @@ fn font_tools(theme: &ServerTheme, k: &Kit, t: &PocketTokens) -> El {
         );
         return tools.child(text(line).font(k.ty.small).color(t.muted).flow());
     }
+    let own = set.own.clone().unwrap_or_default();
     tools = tools
-        .child(font_menu(theme, "Text font", &THEME_TEXT_FONTS, sans, true, k, t))
-        .child(font_menu(theme, "Code font", &THEME_CODE_FONTS, mono, false, k, t));
+        .child(font_menu(
+            theme,
+            "Text font",
+            &THEME_TEXT_FONTS,
+            sans,
+            own.sans.as_deref(),
+            true,
+            k,
+            t,
+        ))
+        .child(font_menu(
+            theme,
+            "Code font",
+            &THEME_CODE_FONTS,
+            mono,
+            own.mono.as_deref(),
+            false,
+            k,
+            t,
+        ));
     let id = theme.id.clone();
     let on = set.ligatures;
-    tools.child(toggle_row(
+    tools = tools.child(toggle_row(
         format!("server-theme-ligatures-{}", theme.id),
         "Ligatures",
         "Joined letters in code, such as => and !=",
@@ -459,59 +478,96 @@ fn font_tools(theme: &ServerTheme, k: &Kit, t: &PocketTokens) -> El {
             st.send_command(BackendCommand::SetThemeFonts {
                 theme_id: id.clone(),
                 change: ThemeFontsChange {
-                    ligatures: Some(!on),
+                    ligatures: Some(Some(!on)),
                     ..ThemeFontsChange::default()
                 },
             });
         },
-    ))
+    ));
+    // Web `save({ ligatures: null })`: the ligatures go back to what the theme's own stylesheets set.
+    let id = theme.id.clone();
+    tools.child(row().w_full().child(compact_btn(
+        format!("server-theme-ligatures-own-{}", theme.id),
+        "Theme's own ligatures",
+        k,
+        t,
+        move |st: &mut DesktopState| {
+            st.send_command(BackendCommand::SetThemeFonts {
+                theme_id: id.clone(),
+                change: ThemeFontsChange {
+                    ligatures: Some(None),
+                    ..ThemeFontsChange::default()
+                },
+            });
+        },
+    )))
 }
 
+/// The change that sets one font menu: `Some(family)`, or `None` for the theme's own (`null`).
+fn font_change(text_font: bool, family: Option<String>) -> ThemeFontsChange {
+    if text_font {
+        ThemeFontsChange {
+            sans: Some(family),
+            ..ThemeFontsChange::default()
+        }
+    } else {
+        ThemeFontsChange {
+            mono: Some(family),
+            ..ThemeFontsChange::default()
+        }
+    }
+}
+
+/// One font menu (web `FontTools` `menu`): the app's fonts, and a family of the theme's own that
+/// the list does not have (web `custom`), which sends `null` to go back to it.
 #[allow(clippy::too_many_arguments)]
 fn font_menu(
     theme: &ServerTheme,
     label: &str,
     fonts: &[(&'static str, &'static str)],
     current: Option<&str>,
+    own: Option<&str>,
     text_font: bool,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    let chosen = current.unwrap_or(fonts[0].0).to_string();
+    let which = if text_font { "sans" } else { "mono" };
+    let theirs = [current, own]
+        .into_iter()
+        .flatten()
+        .find(|family| !fonts.iter().any(|(css, _)| css == family));
+    let theirs_chosen = theirs.is_some() && current == theirs;
+    let chosen = current.unwrap_or(fonts[0].0);
     let mut pills = row().w_full().gap(5.0).flex_wrap();
-    let mut families: Vec<(String, String)> = fonts
-        .iter()
-        .map(|(css, name)| ((*css).to_string(), (*name).to_string()))
-        .collect();
-    // A family of the theme's own that the list does not have shows as itself (web `custom`).
-    if !families.iter().any(|(css, _)| *css == chosen) {
-        families.push((chosen.clone(), chosen.clone()));
-    }
-    for (css, name) in families {
+    for (css, name) in fonts {
         let id = theme.id.clone();
-        let active = css == chosen;
-        let family = css.clone();
+        let family = (*css).to_string();
         pills = pills.child(choice_pill(
-            format!("server-theme-font-{}-{}-{css}", theme.id, if text_font { "sans" } else { "mono" }),
-            &name,
-            active,
+            format!("server-theme-font-{}-{which}-{css}", theme.id),
+            name,
+            !theirs_chosen && *css == chosen,
             k,
             t,
             move |st: &mut DesktopState| {
-                let change = if text_font {
-                    ThemeFontsChange {
-                        sans: Some(family.clone()),
-                        ..ThemeFontsChange::default()
-                    }
-                } else {
-                    ThemeFontsChange {
-                        mono: Some(family.clone()),
-                        ..ThemeFontsChange::default()
-                    }
-                };
                 st.send_command(BackendCommand::SetThemeFonts {
                     theme_id: id.clone(),
-                    change,
+                    change: font_change(text_font, Some(family.clone())),
+                });
+            },
+        ));
+    }
+    if let Some(theirs) = theirs {
+        let id = theme.id.clone();
+        pills = pills.child(choice_pill(
+            format!("server-theme-font-{}-{which}-own", theme.id),
+            theirs,
+            theirs_chosen,
+            k,
+            t,
+            move |st: &mut DesktopState| {
+                st.send_command(BackendCommand::SetThemeFonts {
+                    theme_id: id.clone(),
+                    change: font_change(text_font, None),
                 });
             },
         ));
@@ -765,5 +821,63 @@ mod b329b_tests {
                 .any(|cmd| matches!(cmd, BackendCommand::SetThemeDefault { .. })),
             "a person who is not the owner sends no default"
         );
+    }
+
+    /// The change that one press in the open theme's font tools sends, as JSON.
+    fn fonts_sent(
+        rt: &mut Runtime<DesktopState>,
+        rx: &mut UnboundedReceiver<BackendCommand>,
+        key: &str,
+    ) -> serde_json::Value {
+        drain(rx);
+        rt.click(key);
+        let sent: Vec<_> = drain(rx)
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                BackendCommand::SetThemeFonts { theme_id, change } if theme_id == "reader" => {
+                    Some(serde_json::to_value(&change).expect("the change serializes"))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent.len(), 1, "`{key}` sends one fonts change: {sent:?}");
+        sent[0].clone()
+    }
+
+    #[test]
+    fn t79_x177_theme_own_font_buttons_send_null() {
+        let (mut st, mut rx) = state("owner");
+        // The theme's own stylesheet sets a family that the menu does not offer (web `custom`).
+        for theme in st.app.server_themes.iter_mut().flatten() {
+            if theme.id == "reader" {
+                let set = theme.typography.get_or_insert_with(Default::default);
+                set.sans = Some("Literata".into());
+                set.own = Some(pp_state::ServerThemeOwnFonts {
+                    sans: Some("Literata".into()),
+                    mono: None,
+                });
+            }
+        }
+        st.theme_ui.open = Some("reader".into());
+        let mut rt = run(st);
+        assert_eq!(
+            fonts_sent(&mut rt, &mut rx, "server-theme-ligatures-own-reader"),
+            serde_json::json!({"ligatures": null}),
+            "Theme's own sends `ligatures: null`"
+        );
+        assert_eq!(
+            fonts_sent(&mut rt, &mut rx, "server-theme-font-reader-sans-own"),
+            serde_json::json!({"sans": null}),
+            "the theme's own family in the menu sends `sans: null`"
+        );
+        assert_eq!(
+            fonts_sent(&mut rt, &mut rx, "server-theme-font-reader-sans-Pocket Sans"),
+            serde_json::json!({"sans": "Pocket Sans"}),
+        );
+        assert_eq!(
+            fonts_sent(&mut rt, &mut rx, "server-theme-ligatures-reader"),
+            serde_json::json!({"ligatures": false}),
+        );
+        assert_no_horizontal_overflow(&rt, "server-themes", "the font tools");
     }
 }

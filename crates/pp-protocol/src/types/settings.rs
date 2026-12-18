@@ -229,16 +229,18 @@ pub struct ThemeEditDraft {
     pub draft: String,
 }
 
-/// A theme's fonts to save (`PUT /api/themes/:id/fonts`). A family of `None` is left as it is.
+/// A theme's fonts to save (`PUT /api/themes/:id/fonts`). Each field has 3 states, as the web app
+/// sends them: `None` is left out (the server keeps what it saved), `Some(None)` is `null` (back to
+/// the theme's own), and `Some(Some(value))` sets the value.
 #[derive(Debug, Clone, Serialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeFontsChange {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub sans: Option<String>,
+    pub sans: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mono: Option<String>,
+    pub mono: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub ligatures: Option<bool>,
+    pub ligatures: Option<Option<bool>>,
 }
 
 /// The local Pulse Nano classifier (`/api/classifier/local`).

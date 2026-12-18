@@ -256,7 +256,7 @@ pub(super) fn render_palette_grid(
             if palette_by_id(&id).is_some() {
                 continue;
             }
-            if let Some(pal) = server_palette(themes, &id, false) {
+            if let Some(pal) = server_palette(themes, &id, crate::theme_kit::system_light()) {
                 let selected = s.theme_id == id;
                 cards = cards.child(render_server_palette_card(id, &pal, selected, k, t));
             }

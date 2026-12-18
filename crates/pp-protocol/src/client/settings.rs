@@ -305,8 +305,8 @@ mod tests {
 
         let (client, server) = mock(r#"{"ok":true}"#).await;
         let fonts = ThemeFontsChange {
-            mono: Some("Iosevka".into()),
-            ligatures: Some(false),
+            mono: Some(Some("Iosevka".into())),
+            ligatures: Some(Some(false)),
             ..ThemeFontsChange::default()
         };
         client.set_theme_fonts("tokyo-2", &fonts).await.unwrap();
@@ -364,6 +364,47 @@ mod tests {
             .await
             .unwrap()
             .assert_call("DELETE", "/api/classifier/local", None);
+    }
+
+    /// X-177: each font field can be left out, reset to the theme's own (`null`), or set, as web
+    /// `FontTools` sends `save({ ligatures: null })` and a font menu value "" as `null`.
+    #[tokio::test]
+    async fn t79_x177_fonts_change_serializes_null_for_theme_own() {
+        let own = ThemeFontsChange {
+            sans: Some(None),
+            ligatures: Some(None),
+            ..ThemeFontsChange::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&own).unwrap(),
+            json!({"sans": null, "ligatures": null}),
+            "`Some(None)` is `null` and `None` is left out"
+        );
+        let set = ThemeFontsChange {
+            mono: Some(Some("Pocket Fira Code".into())),
+            ligatures: Some(Some(true)),
+            ..ThemeFontsChange::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&set).unwrap(),
+            json!({"mono": "Pocket Fira Code", "ligatures": true})
+        );
+        assert_eq!(
+            serde_json::to_value(ThemeFontsChange::default()).unwrap(),
+            json!({})
+        );
+
+        let (client, server) = mock(r#"{"ok":true}"#).await;
+        let reset = ThemeFontsChange {
+            mono: Some(None),
+            ..ThemeFontsChange::default()
+        };
+        client.set_theme_fonts("tokyo-2", &reset).await.unwrap();
+        server.await.unwrap().assert_call(
+            "PUT",
+            "/api/themes/tokyo-2/fonts",
+            Some(json!({"mono": null})),
+        );
     }
 
     #[tokio::test]
