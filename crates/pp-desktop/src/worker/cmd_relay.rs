@@ -170,18 +170,17 @@ mod tests {
         (format!("http://{addr}"), recorded, task)
     }
 
-    fn run_emitters() -> (
-        Arc<Mutex<Vec<BackendEvent>>>,
-        Arc<dyn Fn(BackendEvent) + Send + Sync>,
-        Arc<dyn Fn(ServerEvent) + Send + Sync>,
-    ) {
+    type BackendEmit = Arc<dyn Fn(BackendEvent) + Send + Sync>;
+    type ServerEmit = Arc<dyn Fn(ServerEvent) + Send + Sync>;
+
+    fn run_emitters() -> (Arc<Mutex<Vec<BackendEvent>>>, BackendEmit, ServerEmit) {
         let events = Arc::new(Mutex::new(Vec::<BackendEvent>::new()));
         let ev1 = events.clone();
-        let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = Arc::new(move |e| {
+        let emit: BackendEmit = Arc::new(move |e| {
             ev1.lock().unwrap().push(e);
         });
         let ev2 = events.clone();
-        let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = Arc::new(move |se| {
+        let emit_srv: ServerEmit = Arc::new(move |se| {
             ev2.lock().unwrap().push(BackendEvent::Server(se));
         });
         (events, emit, emit_srv)
