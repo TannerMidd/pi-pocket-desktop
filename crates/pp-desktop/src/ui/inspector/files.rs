@@ -624,6 +624,28 @@ pub(super) fn render_files_tab(
 
             // Session Artifacts quick-open strip
             if !room.artifacts.is_empty() {
+                let all_artifacts_btn = sheet_button(
+                    row()
+                        .key("files-all-artifacts")
+                        .min_w(24.0)
+                        .min_h(24.0)
+                        .px(6.0)
+                        .py(4.0)
+                        .gap(3.0)
+                        .items_center()
+                        .justify_center()
+                        .radius(t.r_row)
+                        .hover_fill(k.c.hover)
+                        .child(text("All").font(k.ty.small_medium).color(t.link))
+                        .child(icons::svg(&icons::ARROW_RIGHT, 11.5, t.link).a11y_hidden()),
+                    "All",
+                    false,
+                    k,
+                    |st: &mut DesktopState| {
+                        st.run_named_action("artifacts");
+                    },
+                );
+
                 let mut art_sec = col()
                     .key("files-session-artifacts")
                     .w_full()
@@ -640,30 +662,14 @@ pub(super) fn render_files_tab(
                                 row()
                                     .gap(5.0)
                                     .items_center()
-                                    .child(icons::svg(&icons::ARTIFACT, 12.0, t.faint))
+                                    .child(icons::svg(&icons::ARTIFACT, 12.0, t.faint).a11y_hidden())
                                     .child(
                                         text(format!("SESSION ARTIFACTS ({})", room.artifacts.len()))
                                             .font(k.ty.small_medium)
                                             .color(t.faint),
                                     ),
                             )
-                            .child(
-                                row()
-                                    .key("files-all-artifacts")
-                                    .px(6.0)
-                                    .py(2.0)
-                                    .gap(3.0)
-                                    .items_center()
-                                    .radius(t.r_row)
-                                    .hover_fill(k.c.hover)
-                                    .cursor(Cursor::Pointer)
-                                    .hit()
-                                    .on_press(|st: &mut DesktopState| {
-                                        st.run_named_action("artifacts");
-                                    })
-                                    .child(text("All").font(k.ty.small_medium).color(t.link))
-                                    .child(icons::svg(&icons::ARROW_RIGHT, 11.5, t.link)),
-                            ),
+                            .child(all_artifacts_btn),
                     );
 
                 for (idx, art) in room.artifacts.iter().enumerate() {
@@ -678,37 +684,48 @@ pub(super) fn render_files_tab(
                     } else {
                         art.r#type.as_str()
                     };
+                    let ver = art.current.max(1);
+                    let row_desc = format!("{kind_str} · v{ver}");
                     art_sec = art_sec.child(
-                        row()
-                            .key(format!("file-tab-art-{idx}-{}", art.id))
-                            .w_full()
-                            .px(8.0)
-                            .py(5.0)
-                            .gap(6.0)
-                            .items_center()
-                            .radius(t.r_row)
-                            .fill(t.card)
-                            .border(1.0, t.hair)
-                            .hover_fill(t.card_raised)
-                            .cursor(Cursor::Pointer)
-                            .hit()
-                            .on_press(move |st: &mut DesktopState| {
+                        sheet_button(
+                            row()
+                                .key(format!("file-tab-art-{idx}-{}", art.id))
+                                .w_full()
+                                .min_h(24.0)
+                                .px(8.0)
+                                .py(5.0)
+                                .gap(6.0)
+                                .items_center()
+                                .radius(t.r_row)
+                                .fill(t.card)
+                                .border(1.0, t.hair)
+                                .hover_fill(t.card_raised)
+                                .child(
+                                    badge_pill(kind_str, t.spark, t.card_raised, k, t)
+                                        .a11y_hidden(),
+                                )
+                                .child(
+                                    text(title)
+                                        .font(k.ty.small_medium)
+                                        .color(t.text)
+                                        .grow(1.0)
+                                        .fluid()
+                                        .truncate(),
+                                )
+                                .child(
+                                    text(format!("v{ver}"))
+                                        .font(k.ty.mono)
+                                        .color(t.faint)
+                                        .a11y_hidden(),
+                                ),
+                            title,
+                            false,
+                            k,
+                            move |st: &mut DesktopState| {
                                 open_session_artifact_viewer(st, cid, &art_clone);
-                            })
-                            .child(badge_pill(kind_str, t.spark, t.card_raised, k, t))
-                            .child(
-                                text(title)
-                                    .font(k.ty.small_medium)
-                                    .color(t.text)
-                                    .grow(1.0)
-                                    .fluid()
-                                    .truncate(),
-                            )
-                            .child(
-                                text(format!("v{}", art.current.max(1)))
-                                    .font(k.ty.mono)
-                                    .color(t.faint),
-                            ),
+                            },
+                        )
+                        .description(row_desc),
                     );
                 }
                 list_col = list_col
@@ -1615,6 +1632,264 @@ mod tests {
                 rt.duplicate_keys()
             );
         }
+    }
+
+    fn a11y23_demo_artifact(id: &str, title: &str, r#type: &str, current: u32) -> pp_protocol::types::SessionArtifact {
+        pp_protocol::types::SessionArtifact {
+            id: id.into(),
+            title: title.into(),
+            r#type: r#type.into(),
+            kind: None,
+            group: None,
+            current,
+            versions: current,
+            version_list: Vec::new(),
+            size: 256,
+            updated_at: 1,
+        }
+    }
+
+    fn a11y23_color_close(a: rune::Color, b: rune::Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn a11y23_has_kit_focus_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring_color: rune::Color) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && a11y23_color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn a11y23_tab_to(
+        rt: &mut Runtime<DesktopState>,
+        target: &str,
+        clock: &mut f64,
+        ring_color: rune::Color,
+    ) {
+        let mut count = 0usize;
+        let mut reached = false;
+        for step in 1..=400 {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+            count = step;
+            if rt.presented_focus_key() == Some(target) {
+                reached = true;
+                break;
+            }
+        }
+        eprintln!("a11y23_x317: Tab presses to `{target}`: {count}");
+        assert!(
+            reached,
+            "X-317: Tab must reach `{target}` within 400 steps (last focused = {:?})",
+            rt.presented_focus_key()
+        );
+        *clock += 0.05;
+        assert!(
+            a11y23_has_kit_focus_ring(rt, *clock, ring_color),
+            "X-317: focused `{target}` must paint the kit focus ring"
+        );
+    }
+
+    fn a11y23_assert_button(rt: &Runtime<DesktopState>, key: &str, expected_name: &str) {
+        let el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("X-317: missing live element `{key}`"));
+        assert_eq!(el.role, "button", "X-317: `{key}` must have role button");
+        assert!(el.focusable, "X-317: `{key}` must be a Tab stop");
+        assert!(
+            el.target[2] >= 24.0 && el.target[3] >= 24.0,
+            "X-317: `{key}` hit target must be >= 24x24 pt, got {}x{}",
+            el.target[2],
+            el.target[3]
+        );
+        let name = el.accessible_name.or(el.label).unwrap_or_default();
+        assert_eq!(
+            name, expected_name,
+            "X-317: `{key}` accessible name must match visible text {expected_name:?}, got {name:?}"
+        );
+        let bad: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key.as_deref() == Some(key)
+                    && matches!(
+                        i.rule,
+                        rune::A11yAuditRule::UnnamedControl
+                            | rune::A11yAuditRule::LabelInNameMismatch
+                            | rune::A11yAuditRule::SmallTarget
+                            | rune::A11yAuditRule::FocusRoleMismatch
+                            | rune::A11yAuditRule::DuplicateSiblingName
+                    )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "X-317: `{key}` must have zero a11y audit issues, got {bad:#?}"
+        );
+    }
+
+    fn a11y23_artifacts_runtime(viewport: (f32, f32)) -> (Runtime<DesktopState>, ConversationId, rune::Color) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.inspector = InspectorTab::Files;
+        let cid = st.app.active_session.expect("active demo session");
+        let room = st.app.rooms.get_mut(&cid).expect("active demo room");
+        room.files = vec!["Cargo.toml".into(), "src/main.rs".into()];
+        room.selected_file_path = None;
+        room.selected_file_view = None;
+        room.artifacts = vec![
+            a11y23_demo_artifact("art-1", "Architecture Diagram", "html", 2),
+            a11y23_demo_artifact("art-2", "Benchmark Chart", "svg", 1),
+        ];
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        (rt, cid, ring_color)
+    }
+
+    #[inline(never)]
+    fn a11y23_check_artifacts_strip_enter_and_audit() {
+        let (mut rt, _cid, ring_color) = a11y23_artifacts_runtime((1280.0, 800.0));
+        let mut clock = 2.0;
+
+        a11y23_assert_button(&rt, "files-all-artifacts", "All");
+        a11y23_assert_button(&rt, "file-tab-art-0-art-1", "Architecture Diagram");
+        a11y23_assert_button(&rt, "file-tab-art-1-art-2", "Benchmark Chart");
+
+        // No unhidden decorative images inside the artifacts strip.
+        let all = rt.elements();
+        let strip_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("files-session-artifacts"))
+            .expect("X-317: files-session-artifacts must render");
+        let strip_imgs: Vec<_> = all
+            .iter()
+            .enumerate()
+            .filter(|(idx, e)| {
+                if e.exiting || (e.role != "image" && e.role != "img") {
+                    return false;
+                }
+                let mut cur = Some(*idx);
+                while let Some(i) = cur {
+                    if i == strip_idx {
+                        return true;
+                    }
+                    cur = all[i].parent;
+                }
+                false
+            })
+            .map(|(_, e)| (e.key.clone(), e.path.clone(), e.role))
+            .collect();
+        assert!(
+            strip_imgs.is_empty(),
+            "X-317: decorative icons in files-session-artifacts must be a11y_hidden, got {strip_imgs:?}"
+        );
+
+        assert_no_horizontal_overflow(
+            &rt,
+            "files-session-artifacts",
+            "A11Y-23 X-317 artifacts strip at 1280x800",
+        );
+
+        // Tab to "All" and press Return -> opens Artifacts modal.
+        a11y23_tab_to(&mut rt, "files-all-artifacts", &mut clock, ring_color);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::NONE,
+        });
+        pump(&mut rt, &mut clock);
+        assert_eq!(
+            rt.state.app.active_modal,
+            Some(pp_state::ActiveModal::Artifacts),
+            "X-317: Return on `files-all-artifacts` must open the Artifacts modal"
+        );
+
+        // Close modal and Tab to first artifact row; press Return -> opens ArtifactViewer.
+        rt.update(|s, _| {
+            s.app.active_modal = None;
+        });
+        pump(&mut rt, &mut clock);
+
+        a11y23_tab_to(&mut rt, "file-tab-art-0-art-1", &mut clock, ring_color);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::NONE,
+        });
+        pump(&mut rt, &mut clock);
+        assert_eq!(
+            rt.state.overlay,
+            Some(crate::app_state::Overlay::ArtifactViewer),
+            "X-317: Return on `file-tab-art-0-art-1` must open ArtifactViewer"
+        );
+        assert_eq!(
+            rt.state
+                .artifact_viewer
+                .as_ref()
+                .map(|v| v.artifact_id.as_str()),
+            Some("art-1"),
+            "X-317: Return on `file-tab-art-0-art-1` must load art-1"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y23_check_artifacts_strip_space_and_narrow() {
+        let (mut rt, _cid, ring_color) = a11y23_artifacts_runtime((900.0, 700.0));
+        let mut clock = 2.0;
+
+        assert_no_horizontal_overflow(
+            &rt,
+            "files-session-artifacts",
+            "A11Y-23 X-317 artifacts strip at 900x700",
+        );
+
+        a11y23_tab_to(&mut rt, "file-tab-art-1-art-2", &mut clock, ring_color);
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::NONE,
+        });
+        pump(&mut rt, &mut clock);
+        assert_eq!(
+            rt.state.overlay,
+            Some(crate::app_state::Overlay::ArtifactViewer),
+            "X-317: Space on `file-tab-art-1-art-2` must open ArtifactViewer"
+        );
+        assert_eq!(
+            rt.state
+                .artifact_viewer
+                .as_ref()
+                .map(|v| v.artifact_id.as_str()),
+            Some("art-2"),
+            "X-317: Space on `file-tab-art-1-art-2` must load art-2"
+        );
+    }
+
+    #[test]
+    fn a11y23_x317_artifacts_strip_is_keyboard_reachable() {
+        a11y23_check_artifacts_strip_enter_and_audit();
+        a11y23_check_artifacts_strip_space_and_narrow();
     }
 }
 
