@@ -278,7 +278,11 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                         ),
                 )
                 .child(icons::svg(&icons::CHEVRON_RIGHT, 12.0, t.faint).a11y_hidden()),
-            "Filter sessions by these words",
+            // SN-02: match the web `<button class="family-index-link">` (`web/sessions.js:3617-3630`),
+            // whose accessible name is both visible text lines joined by a space. Using only the
+            // first line causes Rune's `repeats_control` to suppress line 1 and `a11y_audit` to
+            // flag `LabelInNameMismatch` against line 2.
+            "Filter sessions by these words Titles, folders and more · Not messages",
             false,
             k,
             move |st: &mut DesktopState| {
@@ -642,5 +646,48 @@ mod a11y2_tests {
                 );
             }
         }
+    }
+
+    #[inline(never)]
+    fn check_sn02_index_search_name() {
+        let mut rt = run_demo(SidebarTab::Priority);
+        rt.update(|st, _| {
+            st.app.sidebar_search = "shop".into();
+        });
+        let mut clock = 2.0;
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+
+        let info = live(&rt, "sidebar-index-search")
+            .expect("SN-02: `sidebar-index-search` must render when sidebar search has text");
+        assert_eq!(info.role, "button", "SN-02: `sidebar-index-search` role");
+        assert!(info.focusable, "SN-02: `sidebar-index-search` must be focusable");
+
+        let label_in_issues: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key.as_deref() == Some("sidebar-index-search")
+                    && i.rule == rune::A11yAuditRule::LabelInNameMismatch
+            })
+            .collect();
+        assert!(
+            label_in_issues.is_empty(),
+            "SN-02: `sidebar-index-search` must have zero LabelInNameMismatch issues, got: {label_in_issues:#?}"
+        );
+
+        let name = name_of(&info);
+        assert!(
+            name.starts_with("Filter sessions by these words")
+                && name.contains("Titles, folders and more · Not messages"),
+            "SN-02: `sidebar-index-search` accessible name must match its visible text in order, got {name:?}"
+        );
+    }
+
+    #[test]
+    fn a11y27_sn02_index_search_name_starts_with_visible_text() {
+        check_sn02_index_search_name();
     }
 }
