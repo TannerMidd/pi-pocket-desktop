@@ -1,70 +1,99 @@
-# Pi Pocket Desktop (Rust + Rune)
+# Pi Pocket Desktop
 
-Native, GPU-accelerated cross-platform desktop client for **Pi Pocket**, built in Rust with [`anomalyco/rune`](https://github.com/anomalyco/rune) (`wgpu` / Vulkan / Metal / DX12) while keeping **Pi Durable** and the Pi Pocket Node server completely untouched.
+A native desktop app for [Pi Pocket](https://github.com/TannerMidd/pi-pocket), written in Rust with the [Rune](https://github.com/anomalyco/rune) UI toolkit.
 
-Ships as a **self-contained bundle** (native binary + SHA-256 verified pinned Node.js `v26.13.1` + Pi Pocket server in global npm prefix layout) so it runs out of the box with zero system prerequisites and supports in-app **Menu → Update Pi Pocket**.
+[![CI](https://github.com/TannerMidd/pi-pocket-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/TannerMidd/pi-pocket-desktop/actions/workflows/ci.yml)
+[![MIT license](https://img.shields.io/badge/license-MIT-7ca3d2)](LICENSE)
 
-## Highlights
+> [!WARNING]
+> Experimental alpha: expect defects. Linux x86_64 is tested live. The macOS and Windows builds compile and pass their tests on CI, but no person has run them yet.
 
-- **Full Pi Pocket Web Feature Parity:** Live streaming Markdown + syntax highlighting + Mermaid diagrams, inline Pocket Surfaces (`ui` tool), Team Bar & Subagents/Family Boards, Virtual Antigravity TUI Terminal (`Steps`/`Raw`, inline git diffs, steering), Native **Design Studio** (`pocket-design` canvas preview, versions, comments, design system swatches, lint checks, exports), Background Jobs with live ANSI output, Changes & Unified/Split Diff viewer, Files & Code preview, Live Peeks, People/Chat/Notes/Pins, Extensions & Community Gallery, Providers & OAuth, Auto-Compact & Budgets, Hooks & Schedules, and Live Browser viewport.
-- **Native Performance:** ~10.5× lower RAM than browser tabs, ~10× faster p50 / ~220× faster p95 session switching, zero-layout 240fps GPU ghost split-line pane resizing, and sub-millisecond typing CPU.
-- **14 Built-in Palettes + Live Omarchy Theme Follow:** OKLab WCAG AA contrast-verified dark, light, and warm lantern palettes.
-- **Cross-Platform:** Native builds for Linux (Wayland/X11 + Vulkan), macOS (AppKit + Metal), and Windows (Win32 + GPU).
+<p align="center">
+  <img src="docs/images/hero.png" alt="Pi Pocket Desktop: the lead session 'Checkout release' with 3 linked sessions at work under it in the Priority sidebar, its plan in the transcript, and the team bar showing '3 working' above the message box." width="100%">
+</p>
 
-## Workspace Layout
+## What it does
 
-```
-crates/
-├── pp-protocol/   # Serde wire types, ~/.pi-pocket auto-discovery, bundled Node v26.13.1 &
-│                  # --desktop server bootstrapper, full REST + SSE client
-├── pp-state/      # UI-agnostic AppState, UTF-16-safe streaming delta reducer,
-│                  # Pocket Surfaces expression engine, 14 palettes, command launcher
-└── pp-desktop/    # Native Rune GPU desktop app (`pi-pocket-desktop`) + Tokio async bridge
-scripts/
-├── bundle.sh      # Builds self-contained Linux .tar.gz (binary + Node v26.13.1 + Pi Pocket server)
-└── install.sh     # Installs binary, bundled Node, Pi Pocket server, icon & XDG .desktop entry
-```
+- Connects to a Pi Pocket server on this computer, on your network, or over Tailscale, or starts its own.
+- Shows sessions in Priority, Recent, Folders, and Archived views, with tags, pins, search, and bulk select.
+- Streams the transcript: Markdown, tables, code, and tool steps. Approvals, Reply, and Ask PiP work in place.
+- Shows linked sessions under their lead session. The team bar lists the subagents, jobs, and approvals of the open session.
+- Has the Running, Subagents, and Family boards.
+- Has the inspector tabs of the web app: Files, Changes, People, Peeks, Agents, Web, and PiP.
+- Opens sessions, actions, and themes from one launcher (<kbd>Ctrl</kbd>+<kbd>K</kbd>, <kbd>Cmd</kbd>+<kbd>K</kbd> on macOS).
+- Uses the server's looks and palettes, and bundles the theme fonts.
+- Works with the keyboard: every main action is a Tab stop, and <kbd>F6</kbd> moves between panes.
+- Stops the servers that it started when you quit.
 
-## Quick Start
+<p align="center">
+  <img src="docs/images/agents.png" alt="The Agents panel beside the transcript: 4 running sessions, each with Stop and Open, and buttons for the full board and the Running board." width="85%">
+</p>
 
-### Install from a Self-Contained Release Bundle (Linux)
+Not in this alpha: voice, the Design canvas editing tools, and the extension page address.
+
+## Install
+
+Download your file and `SHA256SUMS` from the [releases page](https://github.com/TannerMidd/pi-pocket-desktop/releases). Each file includes Node.js and the Pi Pocket server.
+
+| Platform | File | Status |
+|---|---|---|
+| Linux x86_64 | `pi-pocket-desktop-linux-x86_64.tar.gz` | Tested live |
+| macOS, Apple silicon | `pi-pocket-desktop-macos-arm64.tar.gz` | Tests pass on CI; not run by a person |
+| macOS, Intel | `pi-pocket-desktop-macos-x64.tar.gz` | Built by the release workflow; not run by a person |
+| Windows x64 | `pi-pocket-desktop-windows-x64.zip` | Tests pass on CI; not run by a person |
+
+> [!IMPORTANT]
+> The app uses the same data folder as Pi Pocket, `~/.pi-pocket`. Make a copy of it before the first start.
+
+On Linux:
+
 ```sh
-sha256sum --ignore-missing -c SHA256SUMS   # SHA256SUMS is a release asset
+sha256sum --ignore-missing -c SHA256SUMS
 tar -xzf pi-pocket-desktop-linux-x86_64.tar.gz
 cd pi-pocket-desktop-linux-x86_64
 ./install.sh
-pi-pocket-desktop
 ```
 
-### Build & Run from Source
+macOS, Windows, unsigned-build warnings, and uninstall: [docs/install.md](docs/install.md).
+
+## Connecting to a server
+
+At start, the app uses the server in `--url` or `PI_POCKET_URL` (token in `PI_POCKET_TOKEN`). Without one, it connects to a Pi Pocket server that runs for your user on this computer, and if there is none, it starts its own local server. To change servers later, run **Connect to Server** from the launcher. `--access lan|tailscale|tailscale-serve|cloudflare` opens the app's own server to other devices; anyone who can steer Pi can run commands as your user ([security model](https://github.com/TannerMidd/pi-pocket/blob/main/SECURITY.md)).
+
+## Keyboard shortcuts
+
+<kbd>Mod</kbd> is <kbd>Cmd</kbd> on macOS and <kbd>Ctrl</kbd> elsewhere. Full list: [docs/shortcuts.md](docs/shortcuts.md), or <kbd>?</kbd> in the app.
+
+| Keys | Action |
+|---|---|
+| <kbd>Mod</kbd>+<kbd>K</kbd> | Launcher |
+| <kbd>Alt</kbd>+<kbd>N</kbd> | New session |
+| <kbd>Alt</kbd>+<kbd>1</kbd> … <kbd>9</kbd> | Jump to a session |
+| <kbd>Mod</kbd>+<kbd>B</kbd> | Fold the sidebar |
+| <kbd>Mod</kbd>+<kbd>F</kbd> | Find in this session |
+| <kbd>F6</kbd> | Next pane |
+| <kbd>Esc</kbd> <kbd>Esc</kbd> | Stop Pi |
+
+## Build from source
+
+Rust 1.85 or newer, and on Linux the packages listed in [docs/building.md](docs/building.md), which also has the test commands and the crate layout.
+
 ```sh
-# Connect to an existing local Pi Pocket server (or auto-bootstrap Node + server on first launch)
+git clone https://github.com/TannerMidd/pi-pocket-desktop.git
+cd pi-pocket-desktop
 cargo run --release -p pp-desktop
-
-# Build a self-contained Linux release tarball
-./scripts/bundle.sh
-
-# Launch interactive offline demo mode
-cargo run -p pp-desktop -- --demo chat
 ```
 
-## Testing
+## Status
 
-```sh
-# Strict clippy + full offline workspace & headless Rune UI tests
-cargo clippy -p pp-protocol -p pp-state -p pp-desktop --no-deps --all-targets -- -D warnings
-cargo test --workspace
-```
+- Version `v0.1.0-alpha.1`.
+- Tested: more than 1,600 automatic tests on CI (Linux, macOS on Apple silicon, Windows), and live checks of the Linux app with real pointer and keyboard input on Wayland.
+- Not tested: real GPUs and HiDPI screens, X11, real GTK or KDE file dialogs and notifications, the Cloudflare tunnel, and any run on macOS or Windows.
+- Known: about 85 small defects and parity gaps, most of them keyboard and layout details. On Windows, the folder picker cannot select drive letters or network paths.
+- Defects: [open an issue](https://github.com/TannerMidd/pi-pocket-desktop/issues) with your OS, desktop, GPU, and screen scale.
 
-## Keyboard Shortcuts
+## License
 
-- `Ctrl/Cmd+K`: Command Palette (`>` actions, `@` sessions, `#` live-preview themes)
-- `Ctrl/Cmd+B`: Fold / unfold sidebar to Places Rail
-- `Alt+1..9`: Jump directly to workspace sessions 1–9
-- `Alt+↑` / `Alt+↓`: Previous / next session
-- `Alt+N`: New session (folder browser & git worktree)
-- `Alt+E`: Changes & Git Diff inspector
-- `Alt+P`: Live Peeks inspector
-- `Alt+T`: Cycle thinking visibility (`Off` / `Folded` / `Open`)
-- `Esc Esc`: Stop active Pi turn
-- `?`: Keyboard shortcuts cheatsheet
+[MIT](LICENSE). The [bundled fonts](assets/fonts/) use the SIL Open Font License. The release bundles include Node.js, the Pi Pocket server, and Rust crates under their own licenses: see [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES).
+
+[Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md)
