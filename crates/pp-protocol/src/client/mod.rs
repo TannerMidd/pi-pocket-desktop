@@ -30,17 +30,22 @@ pub(crate) enum RequestLimit {
 /// The largest JSON or text answer that the client reads (SEC-11).
 pub const MAX_JSON_BODY_BYTES: usize = 64 * 1024 * 1024;
 
+/// The largest download body that the client reads into memory (X-237).
+pub const MAX_DOWNLOAD_BODY_BYTES: usize = 2 * 1024 * 1024 * 1024;
+
 /// The largest error answer that the client reads for its message.
 const MAX_ERROR_BODY_BYTES: usize = 1024 * 1024;
 
 mod sessions;
 mod conversation;
 mod composer;
+pub use composer::MAX_UPLOAD_ERROR_BODY_BYTES;
 mod settings;
 pub use settings::SignInLink;
 mod people;
 mod providers;
 mod tools;
+pub use tools::MAX_BROWSER_FRAME_BYTES;
 mod boards;
 mod extensions;
 mod x_builtin;
@@ -74,8 +79,23 @@ pub enum ProtocolError {
     #[error("Disconnected from server")]
     Disconnected,
 
-    #[error("The server's answer is larger than {} MB", .limit / (1024 * 1024))]
+    #[error("The server's answer is larger than {}", format_byte_limit(*.limit))]
     TooLarge { limit: usize },
+}
+
+fn format_byte_limit(limit: usize) -> String {
+    const KIB: usize = 1024;
+    const MIB: usize = 1024 * 1024;
+    const GIB: usize = 1024 * 1024 * 1024;
+    if limit >= GIB && limit.is_multiple_of(GIB) {
+        format!("{} GB", limit / GIB)
+    } else if limit >= MIB && limit.is_multiple_of(MIB) {
+        format!("{} MB", limit / MIB)
+    } else if limit >= KIB && limit.is_multiple_of(KIB) {
+        format!("{} KB", limit / KIB)
+    } else {
+        format!("{limit} bytes")
+    }
 }
 
 #[derive(Clone)]
@@ -85,6 +105,7 @@ pub struct PocketClient {
     token: String,
     request_timeout: Duration,
     long_request_timeout: Duration,
+    max_download_bytes: usize,
 }
 
 impl std::fmt::Debug for PocketClient {
@@ -133,6 +154,7 @@ impl PocketClient {
             token: token.into(),
             request_timeout: REQUEST_TIMEOUT,
             long_request_timeout: LONG_REQUEST_TIMEOUT,
+            max_download_bytes: MAX_DOWNLOAD_BODY_BYTES,
         })
     }
 
@@ -149,6 +171,7 @@ impl PocketClient {
             token: token.into(),
             request_timeout: REQUEST_TIMEOUT,
             long_request_timeout: LONG_REQUEST_TIMEOUT,
+            max_download_bytes: MAX_DOWNLOAD_BODY_BYTES,
         })
     }
 
@@ -163,6 +186,13 @@ impl PocketClient {
     #[must_use]
     pub fn with_long_request_timeout(mut self, timeout: Duration) -> Self {
         self.long_request_timeout = timeout;
+        self
+    }
+
+    /// Sets the largest download body that the client reads ([`MAX_DOWNLOAD_BODY_BYTES`] by default).
+    #[must_use]
+    pub fn with_max_download_bytes(mut self, limit: usize) -> Self {
+        self.max_download_bytes = limit;
         self
     }
 
@@ -192,6 +222,7 @@ impl PocketClient {
             token: token.into(),
             request_timeout: self.request_timeout,
             long_request_timeout: self.long_request_timeout,
+            max_download_bytes: self.max_download_bytes,
         }
     }
 
@@ -367,7 +398,7 @@ impl PocketClient {
         let resp = self
             .send_request(Method::GET, url, true, false, None)
             .await?;
-        Ok(resp.bytes().await?.to_vec())
+        read_body_capped(resp, self.max_download_bytes).await
     }
 
     pub async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ProtocolError> {
@@ -1541,6 +1572,78 @@ mod tests {
         let resp = client.http().get(url).send().await.unwrap();
         let body = read_body_capped(resp, 4096).await.expect("4096 bytes fit");
         assert_eq!(body.len(), 4096);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn t106_x237_download_over_cap_fails_readably() {
+        // 1. Small cap set in the test: Content-Length over cap fails readably (not "0 MB").
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 2048\r\nConnection: close\r\n\r\nDATA".to_vec();
+        let (base, server) = t94_spawn_server(Some(answer), Duration::ZERO).await;
+        let client = PocketClient::new(base, "tok")
+            .unwrap()
+            .with_max_download_bytes(1024);
+        assert_eq!(client.with_token("t2").max_download_bytes, 1024);
+
+        let err = client
+            .download_session_file(12, "small.bin")
+            .await
+            .expect_err("2 KB download over 1 KB cap must be refused");
+        match &err {
+            ProtocolError::TooLarge { limit } => assert_eq!(*limit, 1024),
+            other => panic!("expected TooLarge(1024), got {other:?}"),
+        }
+        let text = err.to_string();
+        assert!(
+            text.contains("larger than 1 KB"),
+            "expected readable KB limit, got {text}"
+        );
+        server.abort();
+
+        // 2. Small cap set in the test: chunked stream without Content-Length stops at cap.
+        let mut chunked = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        for _ in 0..4 {
+            chunked.extend_from_slice(b"200\r\n");
+            chunked.extend(std::iter::repeat_n(b'a', 512));
+            chunked.extend_from_slice(b"\r\n");
+        }
+        chunked.extend_from_slice(b"0\r\n\r\n");
+        let (base, server) = t94_spawn_server(Some(chunked), Duration::ZERO).await;
+        let client = PocketClient::new(base, "tok")
+            .unwrap()
+            .with_max_download_bytes(1024);
+        let err = client
+            .download_session_file(12, "streamed.bin")
+            .await
+            .expect_err("2 KB streamed download over 1 KB cap must be refused");
+        match &err {
+            ProtocolError::TooLarge { limit } => assert_eq!(*limit, 1024),
+            other => panic!("expected TooLarge(1024), got {other:?}"),
+        }
+        assert!(err.to_string().contains("larger than 1 KB"), "got {err}");
+        let exact = client
+            .with_max_download_bytes(2048)
+            .download_session_file(12, "streamed.bin")
+            .await
+            .expect("2 KB download must fit a 2 KB cap");
+        assert_eq!(exact.len(), 2048);
+        server.abort();
+
+        // 3. Default cap (2 GB): declared 3 GB download is refused before reading.
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 3000000000\r\nConnection: close\r\n\r\nDATA".to_vec();
+        let (base, server) = t94_spawn_server(Some(answer), Duration::ZERO).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+
+        let err = client
+            .download_session_file(12, "big.bin")
+            .await
+            .expect_err("3 GB download must be refused");
+        match &err {
+            ProtocolError::TooLarge { limit } => assert_eq!(*limit, MAX_DOWNLOAD_BODY_BYTES),
+            other => panic!("expected TooLarge(2 GB), got {other:?}"),
+        }
+        let text = err.to_string();
+        assert!(text.contains("larger than 2 GB"), "got {text}");
         server.abort();
     }
 }

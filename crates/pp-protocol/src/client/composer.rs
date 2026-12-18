@@ -1,5 +1,8 @@
 use super::*;
 
+/// The largest error body read from an upload failure (X-237).
+pub const MAX_UPLOAD_ERROR_BODY_BYTES: usize = 64 * 1024;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SubmitBody<'a> {
@@ -138,25 +141,16 @@ impl PocketClient {
             .await?;
         let status = resp.status();
         if !status.is_success() {
-            let status_code = status.as_u16();
-            let text = resp.text().await.unwrap_or_default();
-            let message = extract_error_message(&text)
-                .or_else(|| {
-                    let trimmed = text.trim();
-                    if trimmed.is_empty() {
-                        status.canonical_reason().map(str::to_string)
-                    } else {
-                        Some(trimmed.to_string())
-                    }
-                })
-                .unwrap_or_else(|| format!("HTTP {status_code}"));
-            return Err(ProtocolError::Api {
-                status: status_code,
-                message,
-            });
+            if let Some(err) = redirect_error(&resp) {
+                return Err(err);
+            }
+            let text = read_body_capped(resp, MAX_UPLOAD_ERROR_BODY_BYTES)
+                .await
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default();
+            return Err(api_error(status, &text));
         }
-        let body = resp.bytes().await?;
-        Ok(serde_json::from_slice(&body)?)
+        read_json(resp).await
     }
 
     // ── area: protocol ──
@@ -239,5 +233,151 @@ mod tests {
             "/api/c/2/held",
             Some(json!({"action": "edit", "key": "held-1"})),
         );
+    }
+
+    async fn spawn_raw_once(answer: Vec<u8>) -> (super::PocketClient, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut header_end = None;
+            while header_end.is_none() {
+                let n = stream.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = Some(pos + 4);
+                }
+            }
+            if let Some(end) = header_end {
+                let head = String::from_utf8_lossy(&buf[..end]).to_string();
+                let content_len: usize = head
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while buf.len() < end + content_len {
+                    let n = stream.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+            }
+            let _ = stream.write_all(&answer).await;
+            let _ = stream.shutdown().await;
+        });
+        let client = super::PocketClient::new(format!("http://{addr}"), "tok").unwrap();
+        (client, handle)
+    }
+
+    #[tokio::test]
+    async fn t106_x237_oversized_upload_error_is_cut() {
+        use super::ProtocolError;
+
+        // 1. Oversized error body with Content-Length > 64 KB is cut cleanly.
+        let big = "x".repeat(128 * 1024);
+        let resp = format!(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            big.len(),
+            big
+        );
+        let (client, server) = spawn_raw_once(resp.into_bytes()).await;
+        let err = client
+            .upload_attachment(7, "a.bin", "application/octet-stream", vec![1, 2, 3])
+            .await
+            .expect_err("500 upload must fail");
+        match err {
+            ProtocolError::Api { status, message } => {
+                assert_eq!(status, 500);
+                assert!(
+                    message.len() <= 64 * 1024,
+                    "oversized upload error must be cut, got {} bytes",
+                    message.len()
+                );
+                assert_eq!(message, "Internal Server Error");
+            }
+            other => panic!("expected Api 500, got {other:?}"),
+        }
+        let _ = server.await;
+
+        // 2. Oversized chunked error body without Content-Length is also cut at 64 KB.
+        let mut chunked = b"HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        for _ in 0..32 {
+            chunked.extend_from_slice(b"1000\r\n");
+            chunked.extend(std::iter::repeat_n(b'e', 4096));
+            chunked.extend_from_slice(b"\r\n");
+        }
+        chunked.extend_from_slice(b"0\r\n\r\n");
+        let (client, server) = spawn_raw_once(chunked).await;
+        let err = client
+            .upload_attachment(7, "a.bin", "application/octet-stream", vec![1, 2, 3])
+            .await
+            .expect_err("chunked 500 upload must fail");
+        match err {
+            ProtocolError::Api { status, message } => {
+                assert_eq!(status, 500);
+                assert!(
+                    message.len() <= 64 * 1024,
+                    "oversized chunked upload error must be cut, got {} bytes",
+                    message.len()
+                );
+                assert_eq!(message, "Internal Server Error");
+            }
+            other => panic!("expected Api 500, got {other:?}"),
+        }
+        let _ = server.await;
+
+        // 3. Normal-sized JSON error message still comes through intact.
+        let small = r#"{"error":"File too large"}"#;
+        let resp = format!(
+            "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            small.len(),
+            small
+        );
+        let (client, server) = spawn_raw_once(resp.into_bytes()).await;
+        let err = client
+            .upload_attachment(7, "a.bin", "application/octet-stream", vec![1, 2, 3])
+            .await
+            .expect_err("413 upload must fail");
+        match err {
+            ProtocolError::Api { status, message } => {
+                assert_eq!(status, 413);
+                assert_eq!(message, "File too large");
+            }
+            other => panic!("expected Api 413, got {other:?}"),
+        }
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn t106_x237_oversized_upload_json_is_refused() {
+        use super::{MAX_JSON_BODY_BYTES, ProtocolError};
+
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 70000000\r\nConnection: close\r\n\r\n{".to_vec();
+        let (client, server) = spawn_raw_once(answer).await;
+        let err = client
+            .upload_attachment(7, "a.png", "image/png", vec![1, 2, 3])
+            .await
+            .expect_err("70 MB upload JSON answer must be refused");
+        match &err {
+            ProtocolError::TooLarge { limit } => assert_eq!(*limit, MAX_JSON_BODY_BYTES),
+            other => panic!("expected TooLarge, got {other:?}"),
+        }
+        assert!(err.to_string().contains("larger than 64 MB"), "got {err}");
+        let _ = server.await;
     }
 }
