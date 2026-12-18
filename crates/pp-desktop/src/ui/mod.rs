@@ -67,6 +67,7 @@ pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
 
 /// Root view of Pi Pocket Desktop (`AppSpec::view`).
 pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
+    crate::theme_kit::follow_system_scheme(cx);
     let k = build_kit_cached_for_state(s);
     crate::theme_kit::apply_view_defaults(cx, &k);
     let t = k.ext::<PocketTokens>().into_owned();

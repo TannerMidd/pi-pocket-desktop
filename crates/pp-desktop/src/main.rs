@@ -62,6 +62,9 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
     if s.tick_live_line(now, tx) {
         changed = true;
     }
+    if crate::theme_kit::follow_theme_fonts(s, tx) {
+        changed = true;
+    }
     s.tick_notify();
 
     if crate::ui::transcript::primary_session_switched(s) && s.scroll_to_entry_id.is_none() {

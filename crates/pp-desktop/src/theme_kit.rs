@@ -1,7 +1,12 @@
 #![allow(dead_code)]
 
-use pp_state::{AccentHue, Palette, PaletteDef, ThemeLook, palette_at, palette_by_id};
-use rune::{Color, Cx, El, HelpLook, TextStyle};
+use std::cell::{Cell, RefCell};
+
+use pp_state::{
+    AccentHue, Palette, PaletteDef, ServerTheme, ThemeLook, palette_at, palette_by_id,
+    split_palette_id,
+};
+use rune::{Color, Cx, El, HelpLook, TextStyle, Tx};
 use rune_kit::{
     Kit, KitExt, PaletteFocus, PaletteSeed, Radius, ScrollBar, ScrollBarStyle, StateColors,
     TextRoles, TooltipAppearance, TooltipStyle,
@@ -575,7 +580,7 @@ impl PocketTheme {
         // A palette of a server theme folder (P-051), with its stylesheet tokens (X-35).
         if palette_by_id(&state.theme_id).is_none()
             && let Some(pal) = state.app.server_themes.as_deref().and_then(|themes| {
-                pp_state::server_palette(themes, &state.theme_id, false)
+                pp_state::server_palette(themes, &state.theme_id, system_light())
             })
         {
             return Self {
@@ -593,6 +598,138 @@ impl PocketTheme {
             is_desktop: false,
         }
     }
+}
+
+thread_local! {
+    /// The system is light, as the last view frame read it (`Cx::system_dark`). Dark until then.
+    static SYSTEM_LIGHT: Cell<bool> = const { Cell::new(false) };
+    /// The theme fonts last given to Rune ([`follow_theme_fonts`]).
+    static APPLIED_FONTS: RefCell<Option<ThemeFonts>> = const { RefCell::new(None) };
+}
+
+/// Notes the system's light or dark setting before the view resolves the theme (X-178). Rune reads
+/// it on its own thread (the XDG portal `org.freedesktop.appearance` `color-scheme` on Linux, the
+/// platform setting elsewhere) and draws every window again when it changes.
+pub fn follow_system_scheme(cx: &Cx<DesktopState>) {
+    SYSTEM_LIGHT.with(|light| light.set(!cx.system_dark()));
+}
+
+/// The system is light: a palette pair chosen by its id (`<id>`, no half) shows its light half,
+/// as the web app follows `prefers-color-scheme`.
+pub fn system_light() -> bool {
+    SYSTEM_LIGHT.with(Cell::get)
+}
+
+/// The fonts of the server theme in use (X-176), as Rune family lists for the sans and mono slots,
+/// and the theme's ligatures for its code font (`None`: no server theme, so no setting).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThemeFonts {
+    pub sans: String,
+    pub mono: String,
+    pub ligatures: Option<bool>,
+}
+
+impl ThemeFonts {
+    pub fn from_state(state: &DesktopState) -> Self {
+        let (app_sans, app_mono) = rune_theme_opencode::FAMILIES;
+        let set = fonts_theme(state).and_then(|theme| theme.typography.as_ref());
+        Self {
+            sans: family_stack(set.and_then(|set| set.sans.as_deref()), app_sans),
+            mono: family_stack(set.and_then(|set| set.mono.as_deref()), app_mono),
+            ligatures: set.map(|set| set.ligatures),
+        }
+    }
+
+    /// The named families of the mono list: the ligature setting applies to them only.
+    fn mono_families(&self) -> impl Iterator<Item = &str> {
+        self.mono
+            .split(',')
+            .map(|family| family.trim().trim_matches('"'))
+            .filter(|family| !family.is_empty() && !GENERIC_FAMILIES.contains(family))
+    }
+}
+
+const GENERIC_FAMILIES: [&str; 6] = [
+    "system-ui",
+    "ui-sans-serif",
+    "ui-monospace",
+    "sans-serif",
+    "monospace",
+    "serif",
+];
+
+/// The server theme whose fonts the app draws with: the theme whose colors are in use when it has
+/// stylesheets, else the theme of the desktop's look. A theme of colors only keeps the look's fonts.
+fn fonts_theme(state: &DesktopState) -> Option<&ServerTheme> {
+    let themes = state.app.server_themes.as_deref()?;
+    let usable = |id: &str| themes.iter().find(|theme| theme.id == id && theme.usable);
+    split_palette_id(&state.theme_id)
+        .and_then(|(base, _)| usable(base))
+        .filter(|theme| !theme.css.is_empty())
+        .or_else(|| usable(state.app.look.id()))
+}
+
+/// A family list for a Rune slot: the family that a theme names (a web font name of
+/// `THEME_TEXT_FONTS` maps to its real family), then the bundled `app` family behind it.
+fn family_stack(family: Option<&str>, app: &str) -> String {
+    let Some(family) = family.map(str::trim).filter(|family| !family.is_empty()) else {
+        return app.to_string();
+    };
+    let named = match family {
+        "Pocket Sans" => "Geist".to_string(),
+        "Pocket Inter" => "Inter".to_string(),
+        "Pocket Mono" => "JetBrains Mono".to_string(),
+        "Pocket Fira Code" => "Fira Code".to_string(),
+        "Pocket IBM Plex Mono" => "IBM Plex Mono".to_string(),
+        "Pocket Iosevka" => "Iosevka".to_string(),
+        generic if GENERIC_FAMILIES.contains(&generic) => generic.to_string(),
+        other => {
+            let clean: String = other
+                .chars()
+                .filter(|c| !matches!(c, '"' | '\'' | ',' | ';' | '\\') && !c.is_control())
+                .collect();
+            let clean = clean.trim();
+            if clean.is_empty() {
+                return app.to_string();
+            }
+            format!("\"{clean}\"")
+        }
+    };
+    if named.trim_matches('"').eq_ignore_ascii_case(app) {
+        app.to_string()
+    } else {
+        format!("{named}, {app}")
+    }
+}
+
+/// Puts the fonts of the server theme in use behind the app's sans and mono slots, and sets the
+/// theme's ligatures on its code fonts (X-176). The app poll calls it; it asks Rune only when the
+/// fonts change. Returns whether it asked.
+pub fn follow_theme_fonts(state: &DesktopState, tx: &mut Tx) -> bool {
+    let next = ThemeFonts::from_state(state);
+    APPLIED_FONTS.with_borrow_mut(|applied| {
+        if applied.as_ref() == Some(&next) {
+            return false;
+        }
+        if let Some(before) = applied.as_ref() {
+            for family in before.mono_families() {
+                tx.clear_family_features(family);
+            }
+        }
+        tx.set_font_families(next.sans.clone(), next.mono.clone());
+        if let Some(on) = next.ligatures {
+            let css = if on {
+                "'calt' 1, 'liga' 1"
+            } else {
+                "'calt' 0, 'liga' 0"
+            };
+            for family in next.mono_families() {
+                tx.set_family_features(family, css);
+            }
+        }
+        *applied = Some(next);
+        true
+    })
 }
 
 /// Cached wrapper around [`build_kit`] that reuses the last built [`Kit`] whenever
@@ -1921,5 +2058,118 @@ mod tests {
             under_aa.is_empty(),
             "X-123: rune-kit bg_accent/submit_fg must meet >= 4.5:1 contrast in all 25 palettes: {under_aa:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod t79_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use pp_protocol::types::{ServerEvent, ThemeInfo};
+    use rune::{Env, Runtime};
+
+    use super::PocketTheme;
+    use crate::app_state::DesktopState;
+    use crate::worker::BackendEvent;
+
+    /// The app's own look, a pair of colors only, a stylesheet theme with fonts of its own and
+    /// ligatures on, and one with no fonts.
+    const THEMES: &str = r##"[
+      {"id": "pocket", "name": "Pocket", "builtIn": true, "css": ["/themes/pocket/r1/theme.css"],
+       "fonts": [], "typography": {"ligatures": false}, "rev": "r1", "usable": true},
+      {"id": "cat", "name": "Cat", "builtIn": false, "css": [],
+       "colors": {"mode": "dark", "background": "#1e1e2e", "foreground": "#cdd6f4", "accent": "#89b4fa"},
+       "colorsLight": {"mode": "light", "background": "#eff1f5", "foreground": "#4c4f69", "accent": "#1e66f5"},
+       "fonts": [], "typography": {"ligatures": false}, "rev": "c1", "usable": true},
+      {"id": "slate", "name": "Slate", "builtIn": false, "css": ["/themes/slate/s1/theme.css"],
+       "colors": {"background": "#202020", "foreground": "#e0e0e0", "accent": "#c08040"},
+       "fonts": [], "typography": {"sans": "Pocket Sans", "mono": "Pocket Fira Code", "ligatures": true},
+       "rev": "s1", "usable": true}
+    ]"##;
+
+    fn themed_state(palette: &str) -> DesktopState {
+        let mut st = DesktopState::default();
+        st.app.demo_mode = false;
+        st.set_prefs_saver_for_test(Duration::from_secs(3600), Arc::new(|_| Ok(())));
+        let list: Vec<ThemeInfo> = serde_json::from_str(THEMES).expect("the theme list parses");
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::Themes(list)));
+        st.select_theme_id(palette);
+        st
+    }
+
+    fn run(st: DesktopState, system_dark: bool) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(system_dark, 1.0),
+        );
+        for step in 0..3 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        rt
+    }
+
+    /// One app poll (`AppSpec::poll`), then a frame that takes what it asked for.
+    fn poll(rt: &mut Runtime<DesktopState>, now: f64) {
+        rt.update(|s, tx| {
+            crate::poll(s, now, tx);
+        });
+        rt.frame(now);
+    }
+
+    #[test]
+    fn t79_x176_theme_typography_sets_kit_fonts() {
+        let mut rt = run(themed_state("slate"), true);
+        poll(&mut rt, 2.0);
+        assert_eq!(
+            rt.font_families(),
+            ("Geist, Inter", "Fira Code, IBM Plex Mono"),
+            "the theme's text and code fonts are the app's sans and mono families, with the \
+             bundled ones behind them"
+        );
+        let calt_on = rt.family_features("Fira Code").to_vec();
+        assert!(
+            calt_on.contains(&(*b"calt", 1)) && calt_on.contains(&(*b"liga", 1)),
+            "the theme's ligatures are on for its code font: {calt_on:?}"
+        );
+
+        // Colors only: the desktop's look (Pocket, no fonts of its own) gives the fonts again.
+        rt.update(|s, _tx| s.use_server_theme("cat"));
+        poll(&mut rt, 3.0);
+        assert_eq!(rt.font_families(), rune_theme_opencode::FAMILIES);
+        assert!(
+            rt.family_features("Fira Code").is_empty(),
+            "a code font no longer in use keeps no ligature setting"
+        );
+    }
+
+    /// The colors in use for `palette` under a system scheme, and after the system changes it.
+    #[inline(never)]
+    fn scheme_case(palette: &str, system_dark: bool) -> (u32, u32) {
+        let mut rt = run(themed_state(palette), system_dark);
+        let first = PocketTheme::from_state(&rt.state).spec.bg;
+        rt.set_system_dark(!system_dark);
+        rt.invalidate();
+        rt.frame(5.0);
+        (first, PocketTheme::from_state(&rt.state).spec.bg)
+    }
+
+    #[test]
+    fn t79_x178_light_system_picks_light_half() {
+        const DARK: u32 = 0x1e1e2e;
+        const LIGHT: u32 = 0xeff1f5;
+        assert_eq!(
+            scheme_case("cat", false),
+            (LIGHT, DARK),
+            "a pair chosen as `cat` follows the system: light, then dark"
+        );
+        assert_eq!(
+            scheme_case("cat@dark", false),
+            (DARK, DARK),
+            "a half chosen by name keeps it"
+        );
+        assert_eq!(scheme_case("cat@light", true), (LIGHT, LIGHT));
     }
 }
