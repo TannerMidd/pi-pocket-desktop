@@ -56,6 +56,19 @@ thread_local! {
     /// by this package.
     static PANE_SCROLL_STATES: RefCell<HashMap<(String, String), PaneScrollState>> =
         RefCell::new(HashMap::new());
+    /// The session the `primary-scroll` stick was last armed for (T-53).
+    static PRIMARY_STICK_SESSION: std::cell::Cell<Option<ConversationId>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// True once each time the session on screen changes (T-53, SE-01). Every session shares the
+/// one `primary-scroll` viewport, so a stick that the person released by reading higher up in
+/// the session before would carry over: a session whose rows fit the window could then never
+/// follow its new rows. As on the web, `poll` opens each session at its bottom, following it.
+pub(crate) fn primary_session_switched(s: &DesktopState) -> bool {
+    let now = s.app.active_session;
+    let before = PRIMARY_STICK_SESSION.with(|cell| cell.replace(now));
+    now.is_some() && before != now
 }
 
 #[derive(Clone, Copy)]
@@ -2111,5 +2124,218 @@ mod tests {
             "pending shell row must hide once the finished shell entry arrives"
         );
     }
-}
 
+    // T-53 (SE-01): a short session that grows past the window must follow its new rows.
+    fn t53_push_turn(room: &mut pp_state::state::RoomState, idx: u64) {
+        let uid = 1000 + idx * 2;
+        let aid = uid + 1;
+        room.entries.insert(
+            uid,
+            ClientEntry::User {
+                id: uid,
+                text: format!("T53 follow-up {idx}: one more question for the reply below."),
+                images: 0,
+                from: None,
+                files: None,
+                at: Some(1_700_001_000_000 + uid * 1000),
+                presentation: None,
+            },
+        );
+        room.entries.insert(
+            aid,
+            ClientEntry::Assistant {
+                id: aid,
+                blocks: vec![ClientBlock::Text {
+                    text: format!(
+                        "T53 answer {idx}.\n\n- First point of answer {idx}\n- Second point of answer {idx}\n- Third point of answer {idx}"
+                    ),
+                }],
+                stop_reason: Some("stop".into()),
+                error: None,
+                model: None,
+                provider: None,
+                at: Some(1_700_001_000_000 + aid * 1000),
+                partial: None,
+            },
+        );
+        room.order.push(uid);
+        room.order.push(aid);
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+    }
+
+    fn t53_short_room(st: &mut DesktopState, conv: u64) {
+        let room = st.app.rooms.get_mut(&conv).expect("t53 room");
+        room.entries.clear();
+        room.order.clear();
+        room.approvals.clear();
+        room.surfaces.clear();
+        room.live_blocks.clear();
+        room.live.busy = false;
+        room.live.generation = None;
+        room.live.tools.clear();
+        t53_push_turn(room, 0);
+    }
+
+    /// Adds turns 2 at a time, with frames between, until the content is 3 windows high.
+    /// Returns the id of the newest entry and the next frame time.
+    fn t53_grow(rt: &mut Runtime<DesktopState>, conv: u64, mut now: f64) -> (u64, f64) {
+        let mut idx = 1u64;
+        let mut last = 0;
+        loop {
+            rt.update(|st, _| {
+                let room = st.app.rooms.get_mut(&conv).expect("t53 room");
+                t53_push_turn(room, idx);
+                t53_push_turn(room, idx + 1);
+                last = *room.order.last().expect("entry");
+            });
+            idx += 2;
+            advance(rt, now, 6);
+            now += 2.0;
+            let (_, max_y) = rt.scroll_max_f64("primary-scroll").unwrap_or((0.0, 0.0));
+            if max_y >= 2.0 * 800.0 || idx > 80 {
+                break;
+            }
+        }
+        (last, now)
+    }
+
+    /// Whether the element keyed `key` is wholly inside the transcript viewport, and a note.
+    fn t53_in_view(rt: &Runtime<DesktopState>, key: &str) -> (bool, String) {
+        let vp = rect_of(rt, "primary-scroll");
+        let r = rect_of(rt, key);
+        let inside = r[1] >= vp[1] - 0.5 && r[1] + r[3] <= vp[1] + vp[3] + 0.5;
+        let (_, off) = rt.scroll_offset_f64("primary-scroll").unwrap_or((0.0, 0.0));
+        let (_, max) = rt.scroll_max_f64("primary-scroll").unwrap_or((0.0, 0.0));
+        let note = format!(
+            "{key}: viewport={vp:?} rect={r:?} offset={off} max={max} pinned={:?}",
+            rt.scroll_pinned("primary-scroll")
+        );
+        (inside, note)
+    }
+
+    /// The whole app (with its `poll`) on the chat scene: session 101 is long, and session 777
+    /// has 1 short turn that fits the window.
+    fn t53_app() -> Runtime<DesktopState> {
+        let cfg = crate::worker::LaunchConfig {
+            url: None,
+            token: None,
+            data_dir: None,
+            repo_dir: None,
+            auto_spawn: false,
+            access_mode: None,
+            demo_scene: Some("chat".into()),
+        };
+        let mut rt = crate::build_app(cfg).headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let long_room = long_demo_state().app.rooms[&101].clone();
+        rt.update(|st, _| {
+            let mut short = long_room.clone();
+            short.header.id = 777;
+            st.app.rooms.insert(101, long_room);
+            st.app.rooms.insert(777, short);
+            st.app.sessions.push(pp_protocol::types::SessionListItem {
+                id: 777,
+                title: Some("Billing Webhook Retry Worker".into()),
+                ..Default::default()
+            });
+            t53_short_room(st, 777);
+        });
+        advance(&mut rt, 0.5, 6);
+        rt
+    }
+
+    /// The person reads session 101 at its top: the stick is released there.
+    fn t53_read_top(rt: &mut Runtime<DesktopState>, now: f64) {
+        rt.update(|_, tx| {
+            tx.release_stick_bottom("primary-scroll");
+            tx.scroll_to_instant("primary-scroll", 0.0, 0.0);
+        });
+        advance(rt, now, 6);
+        let (_, off) = rt.scroll_offset_f64("primary-scroll").unwrap_or((1.0, 1.0));
+        assert!(
+            off < 1.0,
+            "setup: session 101 must be read at its top (offset={off})"
+        );
+    }
+
+    #[test]
+    fn t53_short_session_sticks_when_it_grows() {
+        let mut rt = t53_app();
+        assert_eq!(rt.state.app.active_session, Some(101));
+        t53_read_top(&mut rt, 3.0);
+
+        // SE-01: open the short session after reading another one higher up.
+        rt.update(|st, _| st.select_session(777));
+        advance(&mut rt, 5.0, 6);
+        assert_eq!(rt.state.app.active_session, Some(777));
+        let (_, max_y) = rt.scroll_max_f64("primary-scroll").unwrap_or((1.0, 1.0));
+        assert!(
+            max_y < 1.0,
+            "setup: the short session must fit the window (max={max_y})"
+        );
+
+        let (last, now) = t53_grow(&mut rt, 777, 7.0);
+        let (_, max_y) = rt.scroll_max_f64("primary-scroll").unwrap_or((0.0, 0.0));
+        assert!(
+            max_y >= 1600.0,
+            "setup: the content must grow to 3 windows high (max={max_y})"
+        );
+        let (inside, note) = t53_in_view(&rt, &format!("primary-entry-{last}"));
+        assert!(
+            inside,
+            "the newest entry must be in view after the short session grew: {note}"
+        );
+        assert!(
+            !has_key(&rt, "primary-jump-pill"),
+            "no Jump to bottom pill while the view follows the bottom"
+        );
+
+        // A pending `!` row and its Stop button come into view too.
+        rt.update(|st, _| {
+            let room = st.app.rooms.get_mut(&777).expect("t53 room");
+            room.live.tools = vec![ClientToolSlot {
+                call_id: "sh-slot-53".into(),
+                name: "pocket.shell".into(),
+                status: "running".into(),
+                output: Some("waiting...".into()),
+                details: Some(json!({ "command": "cargo build --release" })),
+                task_id: Some(53),
+            }];
+            room.entries_rev = room.entries_rev.wrapping_add(1);
+        });
+        advance(&mut rt, now, 8);
+        let (inside, note) = t53_in_view(&rt, "primary-sh-pend-53-stop");
+        assert!(
+            inside,
+            "the pending `!` row's Stop button must come into view: {note}"
+        );
+    }
+
+    #[test]
+    fn t53_scrolled_up_does_not_jump() {
+        let mut rt = t53_app();
+        t53_read_top(&mut rt, 3.0);
+        assert!(
+            has_key(&rt, "primary-jump-pill"),
+            "setup: Jump to bottom must show while reading at the top"
+        );
+
+        let (last, _) = t53_grow(&mut rt, 101, 5.0);
+        let (_, off) = rt.scroll_offset_f64("primary-scroll").unwrap_or((1.0, 1.0));
+        assert!(
+            off < 1.0,
+            "new entries must not move a reader who scrolled up (offset={off})"
+        );
+        assert_eq!(rt.scroll_pinned("primary-scroll"), Some(false));
+        let (inside, note) = t53_in_view(&rt, &format!("primary-entry-{last}"));
+        assert!(!inside, "the newest entry must stay below the view: {note}");
+        assert!(
+            has_key(&rt, "primary-jump-pill"),
+            "Jump to bottom must still show after new entries came"
+        );
+        assert!(
+            has_key(&rt, "primary-jump-dot"),
+            "the New messages dot must show after new entries came"
+        );
+    }
+}
