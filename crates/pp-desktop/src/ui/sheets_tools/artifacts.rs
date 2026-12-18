@@ -8,6 +8,7 @@ use rune_kit::Kit;
 use crate::app_state::{ArtifactViewerState, DesktopState, Overlay};
 use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
 
 use super::widgets::{badge_pill, danger_icon_button, modal_header, secondary_icon_button};
@@ -97,13 +98,23 @@ pub fn render_artifacts_modal(s: &DesktopState, k: &Kit) -> El {
                 .font(k.ty.small)
                 .color(t.muted),
         )
-        .child(secondary_icon_button(
-            "art-refresh-btn",
-            &icons::RELOAD,
-            13.5,
+        .child(sheet_button(
+            row()
+                .key("art-refresh-btn")
+                .min_h(24.0)
+                .px(10.0)
+                .py(5.0)
+                .gap(5.0)
+                .items_center()
+                .radius(t.r_control)
+                .fill(t.card)
+                .border(1.0, t.hair_strong)
+                .hover_fill(k.c.hover)
+                .child(icons::svg(&icons::RELOAD, 13.5, t.muted).a11y_hidden())
+                .child(text("Refresh").font(k.ty.small_medium).color(t.text)),
             "Refresh",
+            false,
             k,
-            &t,
             |st| {
                 st.dispatch(AppAction::LoadArtifacts);
             },
@@ -399,4 +410,272 @@ fn render_artifact_row(
                 .child(open_btn)
                 .children(can_delete.then_some(del_btn)),
         )
+}
+
+#[cfg(test)]
+mod a11y19_tests {
+    use pp_state::{ActiveModal, AppAction, ConnectionStatus, InspectorTab};
+    use rune::{A11yAuditRule, Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+    use tokio::sync::mpsc::unbounded_channel;
+
+    use crate::app_state::DesktopState;
+    use crate::theme_kit::build_kit_cached_for_state;
+    use crate::worker::BackendCommand;
+
+    const VIEW: (f32, f32) = (1280.0, 800.0);
+
+    fn base_state() -> (
+        DesktopState,
+        tokio::sync::mpsc::UnboundedReceiver<BackendCommand>,
+    ) {
+        let (tx, rx) = unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.user.id = "u-me".into();
+        st.app.user.role = "owner".into();
+        (st, rx)
+    }
+
+    fn settle(rt: &mut Runtime<DesktopState>, clock: &mut f64) {
+        for _ in 0..4 {
+            *clock += 0.25;
+            rt.frame(*clock);
+        }
+    }
+
+    fn press_key(rt: &mut Runtime<DesktopState>, key: Key, clock: &mut f64) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::NONE,
+        });
+        *clock += 0.25;
+        rt.frame(*clock);
+    }
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn has_kit_focus_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring_color: Color) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn tab_to(rt: &mut Runtime<DesktopState>, target: &str, clock: &mut f64, ring_color: Color) {
+        let mut reached = false;
+        for _ in 0..64 {
+            press_key(rt, Key::Tab, clock);
+            if rt.presented_focus_key() == Some(target) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(
+            reached,
+            "X-308: Tab must reach `{target}`; last focused = {:?}",
+            rt.presented_focus_key()
+        );
+        *clock += 0.25;
+        assert!(
+            has_kit_focus_ring(rt, *clock, ring_color),
+            "X-308: focused `{target}` must paint the kit focus ring"
+        );
+    }
+
+    fn assert_button_24pt(rt: &Runtime<DesktopState>, key: &str, expected_prefix: &str) {
+        let el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("X-308: missing live element `{key}`"));
+        assert_eq!(el.role, "button", "X-308: `{key}` must expose role button");
+        assert!(el.focusable, "X-308: `{key}` must be a Tab stop");
+        assert!(
+            el.target[2] >= 24.0 && el.target[3] >= 24.0,
+            "X-308: `{key}` hit target must be >= 24x24 pt, got {}x{}",
+            el.target[2],
+            el.target[3]
+        );
+        let name = el.accessible_name.or(el.label).unwrap_or_default();
+        assert!(
+            name.starts_with(expected_prefix),
+            "X-308: `{key}` name {name:?} must start with {expected_prefix:?}"
+        );
+        let bad: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key.as_deref() == Some(key)
+                    && matches!(
+                        i.rule,
+                        A11yAuditRule::UnnamedControl
+                            | A11yAuditRule::LabelInNameMismatch
+                            | A11yAuditRule::SmallTarget
+                            | A11yAuditRule::FocusRoleMismatch
+                    )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "X-308: `{key}` must have zero a11y audit issues, got {bad:#?}"
+        );
+    }
+
+    #[inline(never)]
+    fn check_new_session_fav_dirs() {
+        let (mut st, _rx) = base_state();
+        st.app.active_modal = Some(ActiveModal::NewSession);
+        let mut rt = Runtime::new(st, crate::ui::render_root, VIEW, Env::new(true, 1.0));
+        let mut clock = 0.0;
+        settle(&mut rt, &mut clock);
+
+        let favs = rt.state.app.folder_favorites.clone();
+        assert!(!favs.is_empty(), "X-308: demo NewSession must have folder_favorites");
+        for fav in &favs {
+            let pick_key = format!("fav-dir-pick-{fav}");
+            let rm_key = format!("fav-dir-rm-{fav}");
+            for key in [&pick_key, &rm_key] {
+                let el = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+                    .unwrap_or_else(|| panic!("X-308: missing `{key}`"));
+                assert_eq!(el.role, "button", "X-308: `{key}` must be a button");
+                assert!(el.focusable, "X-308: `{key}` must be focusable");
+                assert!(
+                    el.target[2] >= 24.0 && el.target[3] >= 24.0,
+                    "X-308: `{key}` hit target must be >= 24x24 pt, got {}x{}",
+                    el.target[2],
+                    el.target[3]
+                );
+                let bad: Vec<String> = rt
+                    .a11y_audit()
+                    .into_iter()
+                    .filter(|i| i.key.as_deref() == Some(key.as_str()))
+                    .map(|i| format!("{i:?}"))
+                    .collect();
+                assert!(
+                    bad.is_empty(),
+                    "X-308: `{key}` must have zero a11y audit issues, got {bad:#?}"
+                );
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn check_inspector_files_dirs() {
+        let (mut st, _rx) = base_state();
+        st.open_inspector(InspectorTab::Files);
+        let mut rt = Runtime::new(st, crate::ui::render_root, VIEW, Env::new(true, 1.0));
+        let mut clock = 0.0;
+        settle(&mut rt, &mut clock);
+
+        let dirs: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| {
+                !e.exiting
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("files-dir-") && !k.starts_with("files-dir-dot-"))
+            })
+            .collect();
+        assert!(!dirs.is_empty(), "X-308: InspectorFiles must render at least one `files-dir-*`");
+        for dir in &dirs {
+            let key = dir.key.as_deref().unwrap_or("");
+            assert!(
+                dir.target[2] >= 24.0 && dir.target[3] >= 24.0,
+                "X-308: `{key}` hit target must be >= 24x24 pt, got {}x{}",
+                dir.target[2],
+                dir.target[3]
+            );
+            let bad: Vec<String> = rt
+                .a11y_audit()
+                .into_iter()
+                .filter(|i| i.key.as_deref() == Some(key))
+                .map(|i| format!("{i:?}"))
+                .collect();
+            assert!(
+                bad.is_empty(),
+                "X-308: `{key}` must have zero a11y audit issues, got {bad:#?}"
+            );
+        }
+    }
+
+    #[inline(never)]
+    fn check_artifacts_refresh_btn() {
+        let (mut st, mut rx) = base_state();
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        st.app.active_modal = Some(ActiveModal::Artifacts);
+        let mut rt = Runtime::new(st, crate::ui::render_root, VIEW, Env::new(true, 1.0));
+        let mut clock = 0.0;
+        settle(&mut rt, &mut clock);
+        while rx.try_recv().is_ok() {}
+
+        assert_button_24pt(&rt, "art-refresh-btn", "Refresh");
+        tab_to(&mut rt, "art-refresh-btn", &mut clock, ring_color);
+        press_key(&mut rt, Key::Enter, &mut clock);
+        assert!(
+            matches!(rx.try_recv(), Ok(BackendCommand::App(AppAction::LoadArtifacts))),
+            "X-308: Return on `art-refresh-btn` must dispatch LoadArtifacts"
+        );
+        press_key(&mut rt, Key::Text(" ".into()), &mut clock);
+        assert!(
+            matches!(rx.try_recv(), Ok(BackendCommand::App(AppAction::LoadArtifacts))),
+            "X-308: Space on `art-refresh-btn` must dispatch LoadArtifacts"
+        );
+    }
+
+    #[inline(never)]
+    fn check_pi_sessions_search_btn() {
+        let (mut st, mut rx) = base_state();
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        st.app.active_modal = Some(ActiveModal::PiSessions);
+        let mut rt = Runtime::new(st, crate::ui::render_root, VIEW, Env::new(true, 1.0));
+        let mut clock = 0.0;
+        settle(&mut rt, &mut clock);
+        while rx.try_recv().is_ok() {}
+
+        assert_button_24pt(&rt, "pi-sess-search-btn", "Search");
+        tab_to(&mut rt, "pi-sess-search-btn", &mut clock, ring_color);
+        press_key(&mut rt, Key::Enter, &mut clock);
+        assert!(
+            matches!(rx.try_recv(), Ok(BackendCommand::App(AppAction::LoadPiSessions(_)))),
+            "X-308: Return on `pi-sess-search-btn` must dispatch LoadPiSessions"
+        );
+        press_key(&mut rt, Key::Text(" ".into()), &mut clock);
+        assert!(
+            matches!(rx.try_recv(), Ok(BackendCommand::App(AppAction::LoadPiSessions(_)))),
+            "X-308: Space on `pi-sess-search-btn` must dispatch LoadPiSessions"
+        );
+    }
+
+    #[test]
+    fn a11y19_x308_folder_files_artifacts_pi_cli_controls() {
+        check_new_session_fav_dirs();
+        check_inspector_files_dirs();
+        check_artifacts_refresh_btn();
+        check_pi_sessions_search_btn();
+    }
 }

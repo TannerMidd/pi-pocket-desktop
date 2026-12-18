@@ -661,7 +661,7 @@ const BUDGET_A11Y_12: PkgBudget = PkgBudget {
 const BUDGET_A11Y_13: PkgBudget = PkgBudget {
     prefixes: &["look-card-", "pal-card-", "mem-", "appearance-"],
     rows: &[
-        (View::Appearance, WIDE, budget(0, 11, 13, 0, 0, 0, 13)),
+        (View::Appearance, WIDE, budget(0, 9, 9, 0, 0, 0, 13)),
         (View::Memory, WIDE, budget(0, 7, 9, 0, 0, 0, 0)),
     ],
 };
@@ -756,12 +756,12 @@ const BUDGET_OTHER: &[Row] = &[
     (View::Home, SMALL, budget(0, 0, 1, 0, 0, 0, 0)),
     (View::Session, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
     (View::Session, SMALL, budget(0, 0, 1, 0, 0, 0, 0)),
-    (View::NewSession, WIDE, budget(0, 0, 9, 0, 0, 0, 0)),
-    (View::NewSession, SMALL, budget(0, 0, 9, 0, 0, 0, 0)),
+    (View::NewSession, WIDE, budget(0, 0, 3, 0, 0, 0, 0)),
+    (View::NewSession, SMALL, budget(0, 0, 3, 0, 0, 0, 0)),
     (View::RunningBoard, WIDE, budget(0, 0, 2, 0, 0, 0, 0)),
     (View::RunningBoard, SMALL, budget(0, 0, 2, 0, 0, 0, 0)),
     (View::SidebarSelect, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
-    (View::InspectorFiles, WIDE, budget(0, 0, 3, 0, 0, 0, 0)),
+    (View::InspectorFiles, WIDE, budget(0, 0, 2, 0, 0, 0, 0)),
     (View::InspectorChanges, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
     (View::InspectorPeople, WIDE, budget(0, 0, 2, 0, 0, 0, 0)),
     (View::InspectorPeeks, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
@@ -781,8 +781,8 @@ const BUDGET_OTHER: &[Row] = &[
     (View::Appearance, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     (View::Memory, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
     (View::Extensions, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
-    (View::Artifacts, WIDE, budget(0, 0, 1, 0, 0, 0, 1)),
-    (View::PiSessions, WIDE, budget(0, 0, 1, 0, 0, 0, 1)),
+    (View::Artifacts, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+    (View::PiSessions, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
     (View::SessionInstructions, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
     (View::ComposerBars, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
 ];

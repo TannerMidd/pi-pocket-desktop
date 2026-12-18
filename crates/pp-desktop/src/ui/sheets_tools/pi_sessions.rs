@@ -9,6 +9,7 @@ use rune_kit::{Kit, TextInput};
 use crate::app_state::DesktopState;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_button;
 
 use super::widgets::{modal_header, badge_pill, primary_icon_button};
 
@@ -37,13 +38,22 @@ pub fn render_pi_sessions_modal(s: &DesktopState, k: &Kit) -> El {
         })
         .build(k);
 
-    let search_btn = primary_icon_button(
-        "pi-sess-search-btn",
-        &icons::SEARCH,
-        13.0,
+    let search_btn = sheet_button(
+        row()
+            .key("pi-sess-search-btn")
+            .min_h(24.0)
+            .px(11.0)
+            .py(6.0)
+            .gap(5.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.brand_fill)
+            .hover_fill(t.brand_fill_hover)
+            .child(icons::svg(&icons::SEARCH, 13.0, t.brand_fill_ink).a11y_hidden())
+            .child(text("Search").font(k.ty.small_medium).color(t.brand_fill_ink)),
         "Search",
+        false,
         k,
-        &t,
         |st| {
             run_pi_sessions_search(st);
         },
