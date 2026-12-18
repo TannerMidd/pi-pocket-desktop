@@ -133,7 +133,7 @@ async fn handle_command(
         cmd @ (BackendCommand::ForkSession { .. }
         | BackendCommand::ResendEntry { .. }
         | BackendCommand::SubmitWithAttachments { .. }) => {
-            cmd_composer::handle(client, conn_id, seq, emit, emit_srv, cmd).await?;
+            cmd_composer::handle(client, emit, emit_srv, cmd).await?;
         }
         // ── lane: composer.queue ──────────────────────────────────────────
         //    composer.queue: add new items at the end of this lane.
@@ -145,7 +145,7 @@ async fn handle_command(
         //    composer.input: add new items at the end of this lane.
         // ── end of composer.input lane header ──
         cmd @ BackendCommand::UploadAttachment { .. } => {
-            cmd_composer::handle(client, conn_id, seq, emit, emit_srv, cmd).await?;
+            cmd_composer::handle(client, emit, emit_srv, cmd).await?;
         }
         cmd @ BackendCommand::SendTyping { .. } => {
             super::cmd_typing::handle(client, cmd).await?;

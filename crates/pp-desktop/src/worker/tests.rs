@@ -5017,3 +5017,291 @@ async fn b212e_p172_set_person_budget_save_clear_and_error() {
 
     server.abort();
 }
+
+// ── T-38: worker and demo cleanup (X-64, X-198) ──────────────────────────────
+
+/// X-64: `ForkSession` and `ResendEntry` do not post `/api/switch` and must not bump
+/// the worker loop's `switch_seq` counter; only real `SwitchSession` commands bump it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t38_x64_fork_does_not_bump_switch_seq() {
+    use tokio::sync::Notify;
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock worker server");
+    let addr = listener.local_addr().unwrap();
+    let posted = Arc::new(Mutex::new(Vec::<(u64, Option<u64>)>::new()));
+    let switch_notify = Arc::new(Notify::new());
+    let posted_srv = posted.clone();
+    let notify_srv = switch_notify.clone();
+
+    let server = tokio::spawn(async move {
+        let mut sse_hold = Vec::new();
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let posted_srv = posted_srv.clone();
+            let notify_srv = notify_srv.clone();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let header_end = loop {
+                let n = stream.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break 0;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            if header_end == 0 {
+                continue;
+            }
+            let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+            let first_line = head.lines().next().unwrap_or("");
+            let path = first_line.split_whitespace().nth(1).unwrap_or("");
+            let route = path.split('?').next().unwrap_or("");
+
+            if route.ends_with("/events") {
+                let sse = concat!(
+                    "HTTP/1.1 200 OK\r\n",
+                    "Content-Type: text/event-stream\r\n",
+                    "Cache-Control: no-cache\r\n",
+                    "Connection: keep-alive\r\n\r\n",
+                    "event: hello\n",
+                    "data: {\"connection\":\"conn-t38\",\"user\":{\"id\":\"u1\",\"name\":\"Owner\",\"role\":\"owner\"},\"users\":[],\"models\":[],\"guard\":{},\"server\":{\"version\":\"1.0.0\",\"build\":\"t38\"}}\n\n"
+                );
+                let _ = stream.write_all(sse.as_bytes()).await;
+                let _ = stream.flush().await;
+                sse_hold.push(stream);
+                continue;
+            }
+
+            let content_len: usize = head
+                .lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            while buf.len() < header_end + content_len {
+                let n = stream.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
+            let body = String::from_utf8_lossy(&buf[header_end..]);
+
+            let resp_body = if route.ends_with("/switch") {
+                let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                let seq = v.get("seq").and_then(|n| n.as_u64()).unwrap_or(0);
+                let conv = v.get("c").and_then(|n| n.as_u64());
+                posted_srv.lock().unwrap().push((seq, conv));
+                notify_srv.notify_waiters();
+                "{}"
+            } else if route.ends_with("/c/10/fork") {
+                r#"{"id":30}"#
+            } else if route.ends_with("/c/30/resend") {
+                r#"{"id":31}"#
+            } else {
+                "{}"
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+
+    let ui = rune::App::new(rune::AppSpec::without_init(
+        "t38",
+        (100.0, 100.0),
+        crate::ui::render_root,
+    ))
+    .handle();
+    let (ev_tx, ev_rx) = std::sync::mpsc::channel();
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+
+    super::spawn_backend_worker(
+        super::LaunchConfig {
+            url: Some(format!("http://{addr}")),
+            token: Some("test-token".into()),
+            data_dir: None,
+            repo_dir: None,
+            auto_spawn: false,
+            access_mode: None,
+            demo_scene: None,
+        },
+        "tab-t38".into(),
+        ui,
+        ev_tx,
+        cmd_rx,
+    );
+
+    let wait_event = |pred: fn(&BackendEvent) -> bool, label: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!rem.is_zero(), "timed out waiting for {label}");
+            let ev = ev_rx
+                .recv_timeout(rem)
+                .unwrap_or_else(|e| panic!("channel closed waiting for {label}: {e}"));
+            if pred(&ev) {
+                return;
+            }
+        }
+    };
+
+    let wait_switches = |want: usize| {
+        let posted = posted.clone();
+        let notify = switch_notify.clone();
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    let notified = notify.notified();
+                    if posted.lock().unwrap().len() >= want {
+                        return;
+                    }
+                    notified.await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {want} /api/switch posts"));
+        }
+    };
+
+    wait_event(
+        |ev| matches!(ev, BackendEvent::Server(ServerEvent::Hello(_))),
+        "Hello",
+    );
+
+    cmd_tx
+        .send(BackendCommand::App(AppAction::SwitchSession(Some(10))))
+        .unwrap();
+    wait_switches(1).await;
+
+    cmd_tx
+        .send(BackendCommand::ForkSession {
+            id: 10,
+            entry_id: Some(3),
+            worktree: false,
+        })
+        .unwrap();
+    wait_event(
+        |ev| matches!(ev, BackendEvent::SwitchedToNewSession(30)),
+        "SwitchedToNewSession(30)",
+    );
+
+    cmd_tx
+        .send(BackendCommand::App(AppAction::SwitchSession(Some(30))))
+        .unwrap();
+    wait_switches(2).await;
+
+    cmd_tx
+        .send(BackendCommand::ResendEntry {
+            id: 30,
+            entry_id: 5,
+            text: Some("again".into()),
+            model: None,
+            worktree: false,
+        })
+        .unwrap();
+    wait_event(
+        |ev| matches!(ev, BackendEvent::SwitchedToNewSession(31)),
+        "SwitchedToNewSession(31)",
+    );
+
+    cmd_tx
+        .send(BackendCommand::App(AppAction::SwitchSession(Some(31))))
+        .unwrap();
+    wait_switches(3).await;
+
+    let got = posted.lock().unwrap().clone();
+    assert_eq!(
+        got,
+        vec![(1, Some(10)), (2, Some(30)), (3, Some(31))],
+        "X-64: ForkSession and ResendEntry must not bump switch_seq"
+    );
+
+    drop(cmd_tx);
+    server.abort();
+}
+
+/// X-198: a server id refused by SEC-10 (`build_url` empty / `.` / `..` path segment) has its
+/// own user-facing message instead of "Invalid server address".
+#[tokio::test]
+async fn t38_x198_refused_id_has_own_message() {
+    use super::user_facing_error;
+
+    const EXPECTED: &str = "This item has a name that the app cannot use.";
+
+    let client = PocketClient::new("http://127.0.0.1:9", "tok").unwrap();
+
+    let refused_errs = [
+        client
+            .respond_approval_with_values("a/../../restart", true, None)
+            .await
+            .unwrap_err(),
+        client.gallery_uninstall("..").await.unwrap_err(),
+        client.gallery_uninstall(".").await.unwrap_err(),
+        client.gallery_uninstall("").await.unwrap_err(),
+    ];
+
+    for err in &refused_errs {
+        assert!(
+            matches!(err, pp_protocol::ProtocolError::InvalidPathSegment(_)),
+            "X-198: expected InvalidPathSegment, got {err:?}"
+        );
+        let msg = user_facing_error(err);
+        assert_eq!(msg, EXPECTED, "X-198: wrong user message for {err:?}");
+        assert_ne!(msg, pp_state::INVALID_SERVER_ADDRESS);
+    }
+
+    // Genuine bad server URLs keep "Invalid server address".
+    let bad_url_err = PocketClient::new("ftp://example.com", "tok").unwrap_err();
+    assert_eq!(
+        user_facing_error(&bad_url_err),
+        pp_state::INVALID_SERVER_ADDRESS
+    );
+
+    // End-to-end through `execute_command`: ActionError shows the dedicated message.
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        1,
+        Arc::new(Mutex::new(HashMap::new())),
+        BackendCommand::RespondApprovalWithValues {
+            id: "a/../../restart".into(),
+            allow: true,
+            values: None,
+        },
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    let evs = events.lock().unwrap();
+    assert!(
+        evs.iter().any(|ev| matches!(
+            ev,
+            BackendEvent::Server(ServerEvent::ActionError(msg)) if msg == EXPECTED
+        )),
+        "X-198: ActionError must show dedicated message, got {evs:?}"
+    );
+}

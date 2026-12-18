@@ -97,6 +97,9 @@ fn user_facing_error(err: &pp_protocol::ProtocolError) -> String {
         pp_protocol::ProtocolError::InvalidUrl(_) => {
             pp_state::INVALID_SERVER_ADDRESS.to_string()
         }
+        pp_protocol::ProtocolError::InvalidPathSegment(_) => {
+            "This item has a name that the app cannot use.".to_string()
+        }
         other => other.to_string(),
     }
 }

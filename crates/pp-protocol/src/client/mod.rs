@@ -46,6 +46,9 @@ pub enum ProtocolError {
     #[error("Invalid URL: {0}")]
     InvalidUrl(String),
 
+    #[error("Invalid path segment: {0}")]
+    InvalidPathSegment(String),
+
     #[error("Disconnected from server")]
     Disconnected,
 }
@@ -388,7 +391,7 @@ fn check_path_segments(path: &str) -> Result<(), ProtocolError> {
             .to_ascii_lowercase()
             .replace("%2e", ".");
         if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
-            return Err(ProtocolError::InvalidUrl(
+            return Err(ProtocolError::InvalidPathSegment(
                 "a path segment is empty, '.' or '..'".to_string(),
             ));
         }
@@ -1024,7 +1027,10 @@ mod tests {
         ];
         for path in &refused {
             assert!(
-                matches!(client.build_url(path, &[]), Err(ProtocolError::InvalidUrl(_))),
+                matches!(
+                    client.build_url(path, &[]),
+                    Err(ProtocolError::InvalidPathSegment(_))
+                ),
                 "path {path:?} must be refused"
             );
         }
@@ -1051,7 +1057,10 @@ mod tests {
             .respond_approval_with_values("a/../../restart", true, None)
             .await
             .unwrap_err();
-        assert!(matches!(err, ProtocolError::InvalidUrl(_)), "got {err:?}");
+        assert!(
+            matches!(err, ProtocolError::InvalidPathSegment(_)),
+            "got {err:?}"
+        );
     }
 
     async fn t12_spawn_redirect_server(
