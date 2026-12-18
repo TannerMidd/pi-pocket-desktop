@@ -16,6 +16,7 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::boards::local_date_bucket;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::cmd_schedules::{TzData, local_tz};
 
 use super::row::render_session_row_with_priority;
@@ -165,11 +166,14 @@ pub(super) fn mark_group_all_read(st: &mut DesktopState, ids: &[ConversationId])
         .push_action_notice("info", format!("Marked {marked} read."), "Undo");
 }
 
+const PINNED_COLLAPSE_KEY: &str = "sb-group:pinned";
+
 /// Filters `items` to top-level rows, folding linked children consistently across Priority,
 /// Recent, and Folders.
 ///
 /// A linked child is omitted at top level (and revealed inline when its parent is expanded) when:
 /// - we are not searching or filtering by tags,
+/// - `keep_pinned` is false or the child is not pinned,
 /// - its parent is non-archived and present in `items`, and
 /// - it is not the active session hidden inside a collapsed parent.
 fn fold_linked_children<'a>(
@@ -179,6 +183,7 @@ fn fold_linked_children<'a>(
     s: &DesktopState,
     searching: bool,
     filtering_tags: bool,
+    keep_pinned: bool,
 ) -> Vec<&'a SessionListItem> {
     if searching || filtering_tags {
         return items;
@@ -187,6 +192,9 @@ fn fold_linked_children<'a>(
     items
         .into_iter()
         .filter(|sess| {
+            if keep_pinned && s.app.pinned_sessions.contains(&sess.id) {
+                return true;
+            }
             let Some(pid) = family.parent_of(sess.id) else {
                 return true;
             };
@@ -206,6 +214,91 @@ fn fold_linked_children<'a>(
             false
         })
         .collect()
+}
+
+/// Splits `items` into `(pinned, rest)`, where `pinned` follows `pinned_order` (matching web
+/// `groupsOf` in `web/sessions.js:1861-1870`) and `rest` excludes every pinned session.
+fn split_pinned_in_order<'a>(
+    items: Vec<&'a SessionListItem>,
+    pinned_order: &[ConversationId],
+) -> (Vec<&'a SessionListItem>, Vec<&'a SessionListItem>) {
+    if pinned_order.is_empty() {
+        return (Vec::new(), items);
+    }
+    let pinned_set: HashSet<ConversationId> = pinned_order.iter().copied().collect();
+    let mut pinned_by_id: HashMap<ConversationId, &'a SessionListItem> = HashMap::new();
+    let mut rest: Vec<&'a SessionListItem> = Vec::with_capacity(items.len());
+    for sess in items {
+        if pinned_set.contains(&sess.id) {
+            pinned_by_id.insert(sess.id, sess);
+        } else {
+            rest.push(sess);
+        }
+    }
+    let pinned: Vec<&'a SessionListItem> = pinned_order
+        .iter()
+        .filter_map(|id| pinned_by_id.remove(id))
+        .collect();
+    (pinned, rest)
+}
+
+fn render_pinned_section_header(
+    count: usize,
+    is_open: bool,
+    t: &PocketTokens,
+    k: &Kit,
+) -> El {
+    let chevron_icon = if is_open {
+        &icons::CHEVRON_DOWN
+    } else {
+        &icons::CHEVRON_RIGHT
+    };
+    let label = format!("Pinned {count}");
+    sheet_button(
+        row()
+            .key("sec-pinned")
+            .w_full()
+            .min_h(24.0)
+            .px(6.0)
+            .pt(6.0)
+            .pb(2.0)
+            .gap(5.0)
+            .items_center()
+            .radius(t.r_row)
+            .hover_fill(t.card)
+            .fluid()
+            .child(icons::svg(chevron_icon, 12.0, t.faint).a11y_hidden())
+            .child(icons::svg(&icons::STAR, 11.0, t.warn).a11y_hidden())
+            .child(
+                text("Pinned")
+                    .font(k.ty.small_medium)
+                    .color(t.warn)
+                    .truncate()
+                    .fluid(),
+            )
+            .child(
+                el().px(5.0)
+                    .py(1.0)
+                    .radius(t.r_pill)
+                    .fill(t.well)
+                    .child(
+                        text(count.to_string())
+                            .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
+                            .color(t.muted),
+                    ),
+            ),
+        label,
+        false,
+        k,
+        |st: &mut DesktopState| {
+            if !st.app.expanded_groups.remove(PINNED_COLLAPSE_KEY) {
+                st.app
+                    .expanded_groups
+                    .insert(PINNED_COLLAPSE_KEY.to_string());
+            }
+            st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        },
+    )
 }
 
 fn sort_bucket_desc(list: &mut [&SessionListItem]) {
@@ -497,6 +590,7 @@ pub(super) fn render_grouped_sessions_list(
                         s,
                         searching,
                         filtering_tags,
+                        false,
                     );
                     list_inner = list_inner.child(render_section_header(
                         "sec-needs-you".to_string(),
@@ -528,6 +622,7 @@ pub(super) fn render_grouped_sessions_list(
                         s,
                         searching,
                         filtering_tags,
+                        false,
                     );
                     list_inner = list_inner.child(render_ready_section_header(
                         ready_rows.len(),
@@ -560,6 +655,7 @@ pub(super) fn render_grouped_sessions_list(
                         s,
                         searching,
                         filtering_tags,
+                        false,
                     );
                     list_inner = list_inner.child(render_section_header(
                         "sec-working".to_string(),
@@ -597,6 +693,7 @@ pub(super) fn render_grouped_sessions_list(
                         s,
                         searching,
                         filtering_tags,
+                        false,
                     );
                     let quiet_count = quiet_rows.len();
                     let quiet_chevron = if quiet_open {
@@ -685,12 +782,20 @@ pub(super) fn render_grouped_sessions_list(
                 .into_iter()
                 .filter(|sess| matches_tag_filter(s, sess))
                 .collect();
-            let filtered =
-                fold_linked_children(matching, &family, &by_id, s, searching, filtering_tags);
+            let filtered = fold_linked_children(
+                matching,
+                &family,
+                &by_id,
+                s,
+                searching,
+                filtering_tags,
+                true,
+            );
 
             if filtered.is_empty() {
                 list_inner = list_inner.child(render_empty_list("No matching sessions", t, k));
             } else {
+                let (pinned_rows, rest) = split_pinned_in_order(filtered, &s.app.pinned_sessions);
                 let tz = recent_local_tz(s);
                 let mut today: Vec<&SessionListItem> = Vec::new();
                 let mut yesterday: Vec<&SessionListItem> = Vec::new();
@@ -698,7 +803,7 @@ pub(super) fn render_grouped_sessions_list(
                 let mut this_month: Vec<&SessionListItem> = Vec::new();
                 let mut earlier: Vec<&SessionListItem> = Vec::new();
 
-                for sess in &filtered {
+                for sess in rest {
                     match local_date_bucket(sess.updated_at, ref_now_ms, tz) {
                         LocalDateBucket::Today => today.push(sess),
                         LocalDateBucket::Yesterday => yesterday.push(sess),
@@ -708,8 +813,9 @@ pub(super) fn render_grouped_sessions_list(
                     }
                 }
 
-                let total_filtered = filtered.len();
-                let mut rendered = 0usize;
+                let pinned_open = searching
+                    || filtering_tags
+                    || !s.app.expanded_groups.contains(PINNED_COLLAPSE_KEY);
 
                 let bucket_defs: &[(LocalDateBucket, Vec<&SessionListItem>)] = &[
                     (LocalDateBucket::Today, today),
@@ -719,9 +825,61 @@ pub(super) fn render_grouped_sessions_list(
                     (LocalDateBucket::Earlier, earlier),
                 ];
 
+                let mut visible_total = if pinned_open { pinned_rows.len() } else { 0 };
                 for (bucket, items) in bucket_defs {
                     if items.is_empty() {
                         continue;
+                    }
+                    let collapse_key = format!("sb-bucket:{}", bucket.id());
+                    let is_open = searching
+                        || filtering_tags
+                        || !s.app.expanded_groups.contains(&collapse_key);
+                    if is_open {
+                        visible_total += items.len();
+                    }
+                }
+
+                let mut rendered = 0usize;
+
+                if !pinned_rows.is_empty() {
+                    list_inner = list_inner.child(render_pinned_section_header(
+                        pinned_rows.len(),
+                        pinned_open,
+                        t,
+                        k,
+                    ));
+                    if pinned_open {
+                        for sess in &pinned_rows {
+                            if rendered >= s.sidebar_limit {
+                                break;
+                            }
+                            rendered += 1;
+                            note_first(sess.id, "recent-pinned");
+                            list_inner = list_inner.child(render_session_row_with_priority(
+                                s,
+                                sess,
+                                &priority,
+                                &family,
+                                &by_id,
+                                ref_now_ms,
+                                "recent-pinned",
+                                false,
+                                false,
+                                true,
+                                false,
+                                t,
+                                k,
+                            ));
+                        }
+                    }
+                }
+
+                for (bucket, items) in bucket_defs {
+                    if items.is_empty() {
+                        continue;
+                    }
+                    if rendered >= s.sidebar_limit {
+                        break;
                     }
                     let bucket_id = bucket.id();
                     let collapse_key = format!("sb-bucket:{bucket_id}");
@@ -765,10 +923,10 @@ pub(super) fn render_grouped_sessions_list(
                     }
                 }
 
-                if total_filtered > rendered {
+                if visible_total > rendered {
                     list_inner = list_inner.child(render_show_more_btn(
                         "more-recent",
-                        total_filtered - rendered,
+                        visible_total - rendered,
                         t,
                         k,
                     ));
@@ -793,23 +951,87 @@ pub(super) fn render_grouped_sessions_list(
                         groups.push((sess.cwd.clone(), base, vec![sess]));
                     }
                 }
-                // SD-03: a folder's badge counts its rows, not its folded linked children.
-                let folded_groups: Vec<(String, String, usize, Vec<&SessionListItem>)> = groups
-                    .into_iter()
-                    .map(|(cwd, base, items)| {
-                        let rows = fold_linked_children(
-                            items,
-                            &family,
-                            &by_id,
-                            s,
-                            searching,
-                            filtering_tags,
-                        );
-                        (cwd, base, rows.len(), rows)
-                    })
+                // SD-03 / X-269: fold linked children within each folder (keeping pinned rows
+                // top-level), then lift pinned rows into the top Pinned group in user pin order
+                // and drop any folder left empty.
+                let pinned_set: HashSet<ConversationId> =
+                    s.app.pinned_sessions.iter().copied().collect();
+                let mut pinned_by_id: HashMap<ConversationId, &SessionListItem> = HashMap::new();
+                let mut folded_groups: Vec<(String, String, usize, Vec<&SessionListItem>)> =
+                    Vec::new();
+                for (cwd, base, items) in groups {
+                    let rows = fold_linked_children(
+                        items,
+                        &family,
+                        &by_id,
+                        s,
+                        searching,
+                        filtering_tags,
+                        true,
+                    );
+                    let mut unpinned_rows = Vec::with_capacity(rows.len());
+                    for sess in rows {
+                        if pinned_set.contains(&sess.id) {
+                            pinned_by_id.insert(sess.id, sess);
+                        } else {
+                            unpinned_rows.push(sess);
+                        }
+                    }
+                    if !unpinned_rows.is_empty() {
+                        let count = unpinned_rows.len();
+                        folded_groups.push((cwd, base, count, unpinned_rows));
+                    }
+                }
+                let pinned_rows: Vec<&SessionListItem> = s
+                    .app
+                    .pinned_sessions
+                    .iter()
+                    .filter_map(|id| pinned_by_id.remove(id))
                     .collect();
-                let total_rows: usize = folded_groups.iter().map(|(_, _, _, rows)| rows.len()).sum();
+
+                let pinned_open = searching
+                    || filtering_tags
+                    || !s.app.expanded_groups.contains(PINNED_COLLAPSE_KEY);
+                let visible_total: usize = if pinned_open { pinned_rows.len() } else { 0 }
+                    + folded_groups
+                        .iter()
+                        .map(|(_, _, _, rows)| rows.len())
+                        .sum::<usize>();
                 let mut rendered = 0usize;
+
+                if !pinned_rows.is_empty() {
+                    list_inner = list_inner.child(render_pinned_section_header(
+                        pinned_rows.len(),
+                        pinned_open,
+                        t,
+                        k,
+                    ));
+                    if pinned_open {
+                        for sess in &pinned_rows {
+                            if rendered >= s.sidebar_limit {
+                                break;
+                            }
+                            rendered += 1;
+                            note_first(sess.id, "folder-pinned");
+                            list_inner = list_inner.child(render_session_row_with_priority(
+                                s,
+                                sess,
+                                &priority,
+                                &family,
+                                &by_id,
+                                ref_now_ms,
+                                "folder-pinned",
+                                false,
+                                false,
+                                true,
+                                false,
+                                t,
+                                k,
+                            ));
+                        }
+                    }
+                }
+
                 for (g_idx, (cwd, base, group_count, rows)) in folded_groups.into_iter().enumerate() {
                     if rendered >= s.sidebar_limit {
                         break;
@@ -841,10 +1063,10 @@ pub(super) fn render_grouped_sessions_list(
                         ));
                     }
                 }
-                if total_rows > rendered {
+                if visible_total > rendered {
                     list_inner = list_inner.child(render_show_more_btn(
                         "more-folders",
-                        total_rows - rendered,
+                        visible_total - rendered,
                         t,
                         k,
                     ));
@@ -1410,14 +1632,15 @@ mod tests {
             );
         }
 
-        // Switch to Recent, expand 102, and switch active session to its linked child 108.
+        // Switch to Recent, expand 102 (pinned in demo), and switch active session to its linked
+        // child 108.
         rt.click("sidebar-tab-Recent");
         rt.frame(2.5);
-        rt.click("sess-fam-pill-recent-today-102");
+        rt.click("sess-fam-pill-recent-pinned-102");
         rt.frame(3.0);
-        rt.click("sess-main-recent-today-kid-102-108");
+        rt.click("sess-main-recent-pinned-kid-102-108");
         rt.frame(3.5);
-        let _ = rect_of(&rt, "sess-active-bar-recent-today-kid-102-108");
+        let _ = rect_of(&rt, "sess-active-bar-recent-pinned-kid-102-108");
 
         // Switch to Archived and activate archived session 109.
         rt.click("sidebar-tab-Archived");
@@ -1973,5 +2196,374 @@ mod tests {
         t76_x173_all_three_links_and_scopes();
         t76_x173_narrow_sidebar_and_search_shortcut();
         t76_x173_hides_zero_count_links();
+    }
+
+    fn t123_session(id: u64, title: &str, cwd: &str, ts: u64) -> SessionListItem {
+        SessionListItem {
+            id,
+            title: Some(title.into()),
+            cwd: cwd.into(),
+            created_at: ts,
+            updated_at: ts,
+            ended_at: Some(ts),
+            ..SessionListItem::default()
+        }
+    }
+
+    fn t123_row_alt_badge(rt: &Runtime<DesktopState>, row_key: &str) -> Option<String> {
+        let els = rt.elements();
+        let row = els
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(row_key))?;
+        let inside = format!("{}/", row.path);
+        let badge = els.iter().find(|e| {
+            !e.exiting
+                && e.path.starts_with(&inside)
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("sess-alt-num-"))
+        })?;
+        let badge_inside = format!("{}/", badge.path);
+        els.iter()
+            .filter(|e| !e.exiting && e.path.starts_with(&badge_inside))
+            .find_map(|e| e.text.clone())
+    }
+
+    fn t123_all_visible_row_ids(rt: &Runtime<DesktopState>) -> Vec<u64> {
+        rt.elements()
+            .iter()
+            .filter(|e| !e.exiting && e.path.contains("sidebar-grouped-list"))
+            .filter_map(|e| {
+                let k = e.key.as_deref()?;
+                let rest = k.strip_prefix("sess-row-")?;
+                if rest.contains("-kid-") {
+                    return None;
+                }
+                rest.rsplit('-').next()?.parse::<u64>().ok()
+            })
+            .collect()
+    }
+
+    #[inline(never)]
+    fn t123_pinned_order_recent() {
+        use crate::ui::boards::SessionIndexState;
+        use crate::worker::cmd_schedules::{TzData, zoned_to_unix_ms};
+
+        const MS_PER_DAY: u64 = 86_400_000;
+        let tz = TzData::from_fixed_offset(0);
+        let now_ms = zoned_to_unix_ms(2026, 12, 18, 12, 0, &tz).expect("noon");
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_tab = SidebarTab::Recent;
+        st.sidebar_pane.set_width(220.0);
+        st.app.sessions = vec![
+            t123_session(1, "Newest pinned", "/repo/alpha", now_ms),
+            t123_session(2, "Today unpinned", "/repo/alpha", now_ms - 60_000),
+            t123_session(3, "Older pinned", "/repo/beta", now_ms - MS_PER_DAY),
+            t123_session(4, "Earlier unpinned", "/repo/gamma", now_ms - 40 * MS_PER_DAY),
+        ];
+        // Pin order intentionally opposes updated_at order: 3 (older) before 1 (newer).
+        st.app.set_pinned_sessions([3, 1]);
+        st.app.active_session = Some(1);
+        st.alt_held = true;
+        st.session_index
+            .get_or_insert_with(SessionIndexState::new_boxed)
+            .test_tz = Some(tz);
+
+        let mut rt = run(st, (900.0, 700.0));
+        assert!(rt.duplicate_keys().is_empty(), "Recent must have no duplicate keys");
+
+        let pinned_head = rect_of(&rt, "sec-pinned");
+        let today_head = rect_of(&rt, "sec-date-today");
+        assert!(
+            pinned_head[1] < today_head[1],
+            "Pinned header {pinned_head:?} must appear above Today {today_head:?}"
+        );
+        assert!(
+            pinned_head[3] >= 24.0,
+            "Pinned header button must be at least 24 pt tall: {pinned_head:?}"
+        );
+        assert!(has_text(&rt, "Pinned"), "Pinned group header must read 'Pinned'");
+        assert_eq!(t41_badge(&rt, "sec-pinned"), 2, "Pinned badge must count 2 pinned rows");
+
+        let pinned_rows = t41_rows_under(&rt, "sec-pinned");
+        assert_eq!(
+            pinned_rows,
+            vec![
+                "sess-row-recent-pinned-3".to_string(),
+                "sess-row-recent-pinned-1".to_string(),
+            ],
+            "Recent Pinned group must show rows in user pin order [3, 1]"
+        );
+        let r3 = rect_of(&rt, "sess-row-recent-pinned-3");
+        let r1 = rect_of(&rt, "sess-row-recent-pinned-1");
+        assert!(
+            r3[1] < r1[1],
+            "pinned row 3 {r3:?} must lay out above pinned row 1 {r1:?}"
+        );
+
+        // Alt+1..9 badges follow the shown pin order and match workspace shortcut order.
+        let shortcuts: Vec<u64> = rt
+            .state
+            .app
+            .ordered_sessions_for_shortcuts()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(&shortcuts[..2], &[3, 1]);
+        assert_eq!(
+            t123_row_alt_badge(&rt, "sess-row-recent-pinned-3").as_deref(),
+            Some("1"),
+            "first pinned row must carry Alt+1 badge"
+        );
+        assert_eq!(
+            t123_row_alt_badge(&rt, "sess-row-recent-pinned-1").as_deref(),
+            Some("2"),
+            "second pinned row must carry Alt+2 badge"
+        );
+
+        let a11y_issues: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("sec-pinned"))
+            .map(|i| format!("{:?}: {}", i.rule, i.detail))
+            .collect();
+        assert!(
+            a11y_issues.is_empty(),
+            "Pinned header must have zero a11y issues: {a11y_issues:?}"
+        );
+        assert_no_horizontal_overflow(&rt, "sidebar-panel", "t123-x269-recent-pinned-220");
+
+        // Clicking Pinned collapses and re-expands cleanly without a bogus Show more button.
+        rt.click("sec-pinned");
+        rt.frame(2.5);
+        assert!(
+            !has_key(&rt, "sess-row-recent-pinned-3")
+                && !has_key(&rt, "sess-row-recent-pinned-1"),
+            "collapsing Pinned must hide pinned rows"
+        );
+        assert!(
+            !has_key(&rt, "more-recent"),
+            "collapsing Pinned must not trigger a bogus Show more button"
+        );
+        rt.click("sec-pinned");
+        rt.frame(3.0);
+        let _ = rect_of(&rt, "sess-row-recent-pinned-3");
+        let _ = rect_of(&rt, "sess-row-recent-pinned-1");
+    }
+
+    #[inline(never)]
+    fn t123_pinned_order_folders() {
+        let now_ms = 1_760_000_000_000u64;
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_tab = SidebarTab::Folders;
+        st.app.sessions = vec![
+            t123_session(1, "Alpha pinned", "/repo/alpha", now_ms),
+            t123_session(2, "Alpha unpinned", "/repo/alpha", now_ms - 60_000),
+            t123_session(3, "Beta pinned", "/repo/beta", now_ms - 120_000),
+            t123_session(4, "Gamma unpinned", "/repo/gamma", now_ms - 180_000),
+        ];
+        // Pin order: 3 (older, /repo/beta) before 1 (newer, /repo/alpha).
+        st.app.set_pinned_sessions([3, 1]);
+        st.app.active_session = Some(1);
+        st.alt_held = true;
+
+        let rt = run(st, (1280.0, 800.0));
+        assert!(rt.duplicate_keys().is_empty(), "Folders must have no duplicate keys");
+
+        let pinned_head = rect_of(&rt, "sec-pinned");
+        let first_folder = rect_of(&rt, "sec-folder-0");
+        assert!(
+            pinned_head[1] < first_folder[1],
+            "Pinned header {pinned_head:?} must sit above first folder header {first_folder:?}"
+        );
+        assert_eq!(t41_badge(&rt, "sec-pinned"), 2);
+
+        let pinned_rows = t41_rows_under(&rt, "sec-pinned");
+        assert_eq!(
+            pinned_rows,
+            vec![
+                "sess-row-folder-pinned-3".to_string(),
+                "sess-row-folder-pinned-1".to_string(),
+            ],
+            "Folders Pinned group must show rows in user pin order [3, 1]"
+        );
+        let r3 = rect_of(&rt, "sess-row-folder-pinned-3");
+        let r1 = rect_of(&rt, "sess-row-folder-pinned-1");
+        assert!(r3[1] < r1[1], "pinned row 3 must lay out above pinned row 1");
+
+        assert_eq!(
+            t123_row_alt_badge(&rt, "sess-row-folder-pinned-3").as_deref(),
+            Some("1"),
+            "first pinned folder row must carry Alt+1 badge"
+        );
+        assert_eq!(
+            t123_row_alt_badge(&rt, "sess-row-folder-pinned-1").as_deref(),
+            Some("2"),
+            "second pinned folder row must carry Alt+2 badge"
+        );
+        assert_no_horizontal_overflow(&rt, "sidebar-panel", "t123-x269-folders-pinned");
+    }
+
+    /// X-269: Recent and Folders show a top "Pinned" group in the person's pin order, with
+    /// Alt+1..9 badges matching the shown pin order.
+    #[test]
+    fn t123_x269_pinned_group_first_in_pin_order() {
+        t123_pinned_order_recent();
+        t123_pinned_order_folders();
+    }
+
+    #[inline(never)]
+    fn t123_not_repeated_recent() {
+        use crate::ui::boards::SessionIndexState;
+        use crate::worker::cmd_schedules::{TzData, zoned_to_unix_ms};
+
+        const MS_PER_DAY: u64 = 86_400_000;
+        let tz = TzData::from_fixed_offset(0);
+        let now_ms = zoned_to_unix_ms(2026, 12, 18, 12, 0, &tz).expect("noon");
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_tab = SidebarTab::Recent;
+        let mut archived = t123_session(5, "Archived pin", "/repo/arch", now_ms - 10_000);
+        archived.archived = Some(true);
+        st.app.sessions = vec![
+            t123_session(1, "Today pinned", "/repo/alpha", now_ms),
+            t123_session(2, "Today unpinned", "/repo/alpha", now_ms - 60_000),
+            t123_session(3, "Yesterday only pinned", "/repo/beta", now_ms - MS_PER_DAY),
+            t123_session(4, "Earlier unpinned", "/repo/gamma", now_ms - 40 * MS_PER_DAY),
+            archived,
+        ];
+        st.app.set_pinned_sessions([3, 1, 5]);
+        st.app.active_session = Some(1);
+        st.session_index
+            .get_or_insert_with(SessionIndexState::new_boxed)
+            .test_tz = Some(tz);
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let shown_ids = t123_all_visible_row_ids(&rt);
+        assert_eq!(
+            shown_ids,
+            vec![3, 1, 2, 4],
+            "Recent must show pinned [3, 1] first then unpinned [2, 4] with no duplicates and no archived pin"
+        );
+        assert!(
+            !has_key(&rt, "sec-date-yesterday"),
+            "Yesterday bucket emptied by Pinned must render no header"
+        );
+        assert_eq!(t41_badge(&rt, "sec-pinned"), 2);
+        assert_eq!(t41_badge(&rt, "sec-date-today"), 1);
+        assert_eq!(t41_badge(&rt, "sec-date-earlier"), 1);
+        assert!(
+            !has_key(&rt, "sess-row-recent-today-1")
+                && !has_key(&rt, "sess-row-recent-yesterday-3"),
+            "pinned sessions must not repeat in date buckets"
+        );
+
+        // When only an archived session is pinned (no visible pins), no Pinned header appears.
+        rt.state.app.set_pinned_sessions([5]);
+        rt.invalidate();
+        rt.frame(2.5);
+        assert!(
+            !has_key(&rt, "sec-pinned"),
+            "empty Pinned group must render no header in Recent"
+        );
+        assert_eq!(t41_badge(&rt, "sec-date-today"), 2);
+        assert_eq!(t41_badge(&rt, "sec-date-yesterday"), 1);
+    }
+
+    #[inline(never)]
+    fn t123_not_repeated_folders() {
+        let now_ms = 1_760_000_000_000u64;
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_tab = SidebarTab::Folders;
+
+        let mut pinned_child = t123_session(6, "Pinned linked child", "/repo/shared", now_ms - 90_000);
+        pinned_child.linked_from = Some(LinkRef { id: 2 });
+
+        st.app.sessions = vec![
+            t123_session(1, "Shared pinned", "/repo/shared", now_ms),
+            t123_session(2, "Shared unpinned", "/repo/shared", now_ms - 60_000),
+            pinned_child,
+            t123_session(3, "Beta only pinned", "/repo/beta", now_ms - 120_000),
+            t123_session(4, "Gamma unpinned", "/repo/gamma", now_ms - 180_000),
+        ];
+        st.app.set_pinned_sessions([3, 6, 1]);
+        st.app.active_session = Some(1);
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let shown_ids = t123_all_visible_row_ids(&rt);
+        assert_eq!(
+            shown_ids,
+            vec![3, 6, 1, 2, 4],
+            "Folders must show pinned [3, 6, 1] first then unpinned [2, 4] with no duplicates"
+        );
+        assert_eq!(t41_badge(&rt, "sec-pinned"), 3);
+        let folder_header_labels = |rt: &Runtime<DesktopState>| -> Vec<String> {
+            let els = rt.elements();
+            els.iter()
+                .filter(|e| {
+                    !e.exiting
+                        && e.key
+                            .as_deref()
+                            .is_some_and(|k| k.starts_with("sec-folder-"))
+                })
+                .filter_map(|head| {
+                    let inside = format!("{}/", head.path);
+                    els.iter()
+                        .filter(|c| !c.exiting && c.path.starts_with(&inside))
+                        .find_map(|c| {
+                            let txt = c.text.as_deref()?;
+                            (txt.parse::<usize>().is_err()).then(|| txt.to_string())
+                        })
+                })
+                .collect()
+        };
+        assert_eq!(
+            folder_header_labels(&rt),
+            vec!["shared".to_string(), "gamma".to_string()],
+            "folder emptied by Pinned (/repo/beta) must render no header"
+        );
+        assert!(
+            !has_key(&rt, "sess-row-folder-1")
+                && !has_key(&rt, "sess-row-folder-3")
+                && !has_key(&rt, "sess-row-folder-6"),
+            "pinned sessions must not repeat under folder headers"
+        );
+        let folder_heads: Vec<String> = rt
+            .elements()
+            .iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key.clone())
+            .filter(|k| k.starts_with("sec-folder-"))
+            .collect();
+        assert_eq!(folder_heads.len(), 2, "only /repo/shared and /repo/gamma remain");
+        for head in &folder_heads {
+            t41_assert_badge_matches_rows(&rt, head, "Folders after Pinned");
+        }
+
+        // Clearing pins removes the Pinned header and restores all folder groups.
+        rt.state.app.set_pinned_sessions([]);
+        rt.invalidate();
+        rt.frame(2.5);
+        assert!(
+            !has_key(&rt, "sec-pinned"),
+            "empty Pinned group must render no header in Folders"
+        );
+        assert!(
+            folder_header_labels(&rt).iter().any(|l| l == "beta"),
+            "unpinned folder header reappears once pins clear"
+        );
+    }
+
+    /// X-269: pinned sessions are not repeated in date or folder groups, and empty Pinned /
+    /// date / folder groups render no header.
+    #[test]
+    fn t123_x269_pinned_session_not_repeated() {
+        t123_not_repeated_recent();
+        t123_not_repeated_folders();
     }
 }
