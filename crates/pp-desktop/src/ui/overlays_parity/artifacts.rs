@@ -6,11 +6,11 @@ use rune::{
     Cursor, El, Icon, ScrollSpec, SurfaceFit, Tx, col,
     el, row, text,
 };
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 
 use crate::app_state::{ArtifactViewerState, DesktopState, Overlay};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::markdown::reply_md;
 use crate::worker::BackendCommand;
@@ -484,7 +484,7 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
             .min_h(0.0)
             .scroll(ScrollSpec::default())
             .child(inner)
-            .scroll_bar(k)
+            .pocket_scroll_bar(k)
     };
 
     let card = col()
@@ -840,6 +840,6 @@ fn render_artifact_share_panel(
                 .child(publish_box.key("artifact-share-publish"))
                 .child(shares_col),
         )
-        .scroll_bar(k)
+        .pocket_scroll_bar(k)
 }
 

@@ -5,10 +5,10 @@ use rune::{
     Cursor, El, Icon, ScrollSpec, TextEdit, Tx, col,
     el, row, text,
 };
-use rune_kit::{Kit, ScrollBar, TextInput, headless};
+use rune_kit::{Kit, TextInput, headless};
 
 use crate::app_state::{DesktopState, Overlay, is_worktree_released};
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::boards::can_steer;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
@@ -523,7 +523,7 @@ pub(super) fn push_session_actions(
             .min_h(0.0)
             .scroll(ScrollSpec::default())
             .child(body)
-            .scroll_bar(k),
+            .pocket_scroll_bar(k),
     );
 
     push_modal(

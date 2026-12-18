@@ -3,11 +3,11 @@ use pp_protocol::types::{
 };
 use pp_state::{ActiveModal, AppAction};
 use rune::{Cursor, El, Icon, ScrollSpec, Tx, WakeKey, col, row, text};
-use rune_kit::{AnsiLog, AnsiLogView, Kit, ScrollBar, headless};
+use rune_kit::{AnsiLog, AnsiLogView, Kit, headless};
 
 use crate::app_state::{AgyRunViewerState, DesktopState, Overlay};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{
     badge_pill, compact_btn, compact_icon_btn, danger_compact_icon_btn, kit_focus_ring,
@@ -757,7 +757,7 @@ pub fn render_background_modal(s: &DesktopState, k: &Kit) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .scroll(ScrollSpec::default())
         .child(tasks_inner)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     // Live ANSI output section (P-197)
     let selected_task = room
@@ -838,7 +838,7 @@ pub fn render_background_modal(s: &DesktopState, k: &Kit) -> El {
                 }
             })
             .child(ansi_view)
-            .scroll_bar(k)
+            .pocket_scroll_bar(k)
     } else {
         let empty_msg = if let Some(ref err) = s.background_ui.tail_error {
             err.as_str()
@@ -1136,7 +1136,7 @@ fn render_job_status_section(
         .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
         .scroll(ScrollSpec::default())
         .child(body)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     section = section.child(scroll);
     section

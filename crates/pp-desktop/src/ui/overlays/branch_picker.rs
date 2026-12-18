@@ -1,11 +1,11 @@
 use pp_protocol::types::{BranchStatus, BranchUpstream, BranchesResponse, ConversationId};
 use pp_state::{AppAction, RoomState};
 use rune::{Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Kit, ScrollBar, TextInput};
+use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 
 use super::widgets::{
@@ -526,7 +526,7 @@ pub(super) fn push_branch_picker(
             .min_h(0.0)
             .scroll(ScrollSpec::default())
             .child(list_inner)
-            .scroll_bar(k),
+            .pocket_scroll_bar(k),
     );
 
     if let Some(br) = branches

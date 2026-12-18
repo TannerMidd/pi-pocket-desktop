@@ -4,12 +4,12 @@ use std::rc::Rc;
 use pp_protocol::types::{DefaultModelSpec, ModelSummary};
 use pp_state::AppAction;
 use rune::{Color, El, ScrollSpec, col, el, row, text};
-use rune_kit::{Kit, ScrollBar, TextInput};
+use rune_kit::{Kit, TextInput};
 use serde_json::{Value, json};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 
 use super::super::widgets::{
@@ -484,7 +484,7 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(list_inner)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     let card = col()
         .w_full()

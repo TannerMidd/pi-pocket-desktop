@@ -6,12 +6,12 @@ use rune::{
     Color, Cursor, El, Icon, ScrollSpec, TextEdit, TextStyle, Tx, col,
     el, row, text,
 };
-use rune_kit::{AnsiLog, AnsiLogView, Kit, ScrollBar, TextInput};
+use rune_kit::{AnsiLog, AnsiLogView, Kit, TextInput};
 use serde_json::Value;
 
 use crate::app_state::{AgyRunViewerState, DesktopState, Overlay};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::markdown::plain_md;
 use crate::worker::BackendCommand;
@@ -121,7 +121,7 @@ pub(super) fn push_agy_runs(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
             .min_h(0.0)
             .scroll(ScrollSpec::default())
             .child(list_inner)
-            .scroll_bar(k),
+            .pocket_scroll_bar(k),
     );
 
     push_modal(
@@ -864,7 +864,7 @@ pub(super) fn push_agy_run_view(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
         .fill(t.desk)
         .scroll(ScrollSpec::default())
         .child(feed)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     // ── Bottom Steering Prompt ──────────────────────────────────────────────
     let steer_bar = if can_steer {

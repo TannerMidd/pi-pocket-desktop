@@ -3,10 +3,10 @@ mod worktree;
 
 use pp_state::AppAction;
 use rune::{Cursor, El, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Kit, ScrollBar, TextInput};
+use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
@@ -257,7 +257,7 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(form_body)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         )
         .child(footer);
 

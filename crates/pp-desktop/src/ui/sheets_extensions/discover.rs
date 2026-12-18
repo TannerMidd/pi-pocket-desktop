@@ -3,11 +3,11 @@ use pp_protocol::types::{
 };
 use pp_state::AppAction;
 use rune::{El, ScrollSpec, col, row, text};
-use rune_kit::{Kit, ScrollBar, TextInput};
+use rune_kit::{Kit, TextInput};
 use serde_json::Value;
 
 use crate::app_state::DesktopState;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 
 use super::widgets::{wrapped_text, badge_pill, badge_pill_icon, primary_icon_button, secondary_button, danger_icon_button};
@@ -95,7 +95,7 @@ pub(super) fn render_discover_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) -
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(list_body)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         )
 }
 

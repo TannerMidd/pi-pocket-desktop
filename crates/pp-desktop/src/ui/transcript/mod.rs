@@ -24,11 +24,11 @@ use pp_state::{
     TranscriptSegment, build_transcript_parts, earlier_anchor, folder_color_hex, loaded_from,
 };
 use rune::{Cursor, El, IntersectionSpec, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketTokens, color_u32, mix};
+use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32, mix};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
@@ -453,7 +453,7 @@ pub fn render_transcript_pane(
             tx.live_only();
         })
         .child(content)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     let mut root = col()
         .key(format!("{pane_key}-root"))
@@ -1654,7 +1654,7 @@ fn render_missing_state(
             stick_bottom: false,
         })
         .child(card)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     col()
         .key(format!("{pane_key}-root"))

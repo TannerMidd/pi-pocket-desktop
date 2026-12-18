@@ -3,11 +3,11 @@ use pp_protocol::types::{
 };
 use pp_state::format_bytes;
 use rune::{Align, El, ScrollSpec, TextStyle, col, el, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
@@ -172,7 +172,7 @@ pub(super) fn render_system_tab(
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(inner)
-        .scroll_bar(k)
+        .pocket_scroll_bar(k)
 }
 
 fn render_populated_design_system(

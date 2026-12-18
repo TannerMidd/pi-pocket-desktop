@@ -1,9 +1,9 @@
 use rune::{El, ScrollSpec, col, el, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 
 use crate::keys::{SHORTCUT_TABLE, ShortcutGroup, format_shortcut_keys};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 
 use super::widgets::{modal_header_with_icon, push_modal};
@@ -133,7 +133,7 @@ pub(crate) fn push_shortcuts(overlays: &mut Vec<El>, k: &Kit, t: &PocketTokens) 
             .min_h(0.0)
             .scroll(ScrollSpec::default())
             .child(body)
-            .scroll_bar(k),
+            .pocket_scroll_bar(k),
     );
 
     push_modal(

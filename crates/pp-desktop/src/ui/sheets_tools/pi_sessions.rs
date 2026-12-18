@@ -4,10 +4,10 @@ use rune::{
     El, ScrollSpec, Tx, col,
     el, row, text,
 };
-use rune_kit::{Kit, ScrollBar, TextInput};
+use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 
 use super::widgets::{modal_header, badge_pill, primary_icon_button};
@@ -89,7 +89,7 @@ pub fn render_pi_sessions_modal(s: &DesktopState, k: &Kit) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(list_inner)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     col()
         .key("pi-sessions-modal-card")

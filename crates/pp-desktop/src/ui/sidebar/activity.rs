@@ -6,10 +6,10 @@ use pp_protocol::types::{
 use pp_state::family::FamilyIndex;
 use pp_state::{AppState, RailDestination, RoomState, group_sessions_priority};
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, WorkspaceBoard};
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
@@ -702,7 +702,7 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(body_inner)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     col()
         .key("sidebar-activity-page")

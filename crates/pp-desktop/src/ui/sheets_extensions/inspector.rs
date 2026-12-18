@@ -3,12 +3,12 @@ use pp_protocol::types::{
 };
 use pp_state::AppAction;
 use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 use serde_json::json;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 
 use super::widgets::{is_drop_in, resolve_selected_file, wrapped_text, badge_pill, badge_pill_icon, primary_button, secondary_button, secondary_icon_button};
@@ -61,7 +61,7 @@ pub(super) fn render_inspector_pane(
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(content)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         )
 }
 

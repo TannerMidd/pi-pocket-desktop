@@ -7,11 +7,11 @@ use pp_state::{ActiveModal, AppAction, RoomState};
 use rune::{
     Cursor, El, ScrollSpec, TextEdit, Tx, col, row, text,
 };
-use rune_kit::{Kit, ScrollBar, TextArea, TextInput};
+use rune_kit::{Kit, TextArea, TextInput};
 
 use crate::app_state::{DesktopState, full_entry_markdown};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
@@ -777,7 +777,7 @@ pub(super) fn push_message_actions(
                         .border(1.0, t.hair)
                         .scroll(ScrollSpec::default())
                         .child(model_rows)
-                        .scroll_bar(k),
+                        .pocket_scroll_bar(k),
                 ),
         );
     } else {
@@ -948,7 +948,7 @@ pub(super) fn push_message_actions(
             .min_h(0.0)
             .scroll(ScrollSpec::default())
             .child(body)
-            .scroll_bar(k),
+            .pocket_scroll_bar(k),
     );
 
     push_modal(

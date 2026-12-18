@@ -1,11 +1,11 @@
 use pp_protocol::types::ConversationId;
 use pp_state::AppAction;
 use rune::{Cursor, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Kit, ScrollBar, TextInput};
+use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
 use crate::worker::BackendCommand;
@@ -322,7 +322,7 @@ pub(crate) fn push_change_folder_modal(
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(form_body)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         )
         .child(footer);
 
@@ -668,7 +668,7 @@ pub(super) fn append_folder_picker_sections(
                         .border(1.0, t.hair)
                         .scroll(ScrollSpec::default())
                         .child(dir_rows)
-                        .scroll_bar(k),
+                        .pocket_scroll_bar(k),
                 ),
         );
     }

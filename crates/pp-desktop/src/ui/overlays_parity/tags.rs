@@ -5,11 +5,11 @@ use rune::{
     Cursor, El, ScrollSpec, TextEdit, Tx, col,
     el, row, text,
 };
-use rune_kit::{Kit, ScrollBar, TextInput};
+use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
@@ -232,7 +232,7 @@ pub(super) fn push_edit_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, 
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(body)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         )
         .child(footer);
 
@@ -363,7 +363,7 @@ pub(super) fn push_filter_tags(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(list_inner)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         )
         .child(footer);
 

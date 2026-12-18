@@ -6,11 +6,11 @@ use pp_state::{
     PALETTES, ThemeLook,
 };
 use rune::{El, ScrollSpec, col, el, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::sheet_toggle;
 
@@ -273,7 +273,7 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(body)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         );
 
     push_modal(

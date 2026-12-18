@@ -13,12 +13,12 @@ use pp_protocol::types::{
     RelayConnectorsResponse, RelaySecretChange, RelaySessionRef,
 };
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Kit, ScrollBar, TextArea, TextInput};
+use rune_kit::{Kit, TextArea, TextInput};
 use serde_json::{Number, Value};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{
     badge_pill, choice_pill, compact_btn, compact_icon_btn, danger_compact_icon_btn,
@@ -1532,7 +1532,7 @@ pub(super) fn render_kind_picker_modal(s: &DesktopState, k: &Kit) -> El {
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(body_inner)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         )
 }
 
@@ -2066,7 +2066,7 @@ pub(super) fn render_form_modal(s: &DesktopState, form: &RelayFormState, k: &Kit
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(body_inner)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         )
 }
 

@@ -2,11 +2,11 @@ use pp_protocol::types::{
     ConversationId, DesignArtifactSummary, DesignComment, DesignDetailResponse,
 };
 use rune::{Align, Color, Cursor, El, ScrollSpec, col, el, row, text};
-use rune_kit::{Kit, ScrollBar, TextArea, TextInput};
+use rune_kit::{Kit, TextArea, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
@@ -58,7 +58,7 @@ pub(super) fn render_comments_tab(
             .min_h(0.0)
             .scroll(ScrollSpec::default())
             .child(inner)
-            .scroll_bar(k);
+            .pocket_scroll_bar(k);
     };
 
     let ver = active_version.unwrap_or_else(|| art.latest_version());
@@ -234,7 +234,7 @@ pub(super) fn render_comments_tab(
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(inner)
-        .scroll_bar(k)
+        .pocket_scroll_bar(k)
 }
 
 fn render_comment_card(

@@ -1,11 +1,11 @@
 use pp_protocol::types::{HookTarget, HookView, NewHook, RepoWatchView};
 use pp_state::AppAction;
 use rune::{Cursor, El, Icon, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Kit, ScrollBar, TextInput, headless};
+use rune_kit::{Kit, TextInput, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{
     badge_pill, badge_pill_icon, compact_btn, compact_icon_btn, compact_icon_btn_disabled,
@@ -312,7 +312,7 @@ pub fn render_hooks_modal(s: &DesktopState, k: &Kit) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(body_inner)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     col()
         .key("hooks-modal-card")

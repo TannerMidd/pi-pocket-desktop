@@ -1,11 +1,11 @@
 use pp_protocol::types::{ConversationId, DesignArtifactSummary};
 use pp_state::format_bytes;
 use rune::{Align, Cursor, El, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 
 use crate::app_state::{DesignBackdrop, DesignTab, DesignViewport, DesktopState};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketTokens, color_u32};
+use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
@@ -668,5 +668,5 @@ pub(super) fn render_canvas_tab(
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(inner)
-        .scroll_bar(k)
+        .pocket_scroll_bar(k)
 }

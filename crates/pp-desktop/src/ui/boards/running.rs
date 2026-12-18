@@ -4,11 +4,11 @@ use pp_protocol::types::{ConversationId, RunningBoardTask, SessionListItem};
 use pp_state::AppAction;
 use pp_state::family::{at_work, relative_age};
 use rune::{Color, Cursor, El, Icon, ScrollSpec, TextEdit, TextStyle, Tx, WakeKey, col, el, row, text};
-use rune_kit::{Kit, ScrollBar, TextInput};
+use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
 use crate::worker::BackendCommand;
@@ -3394,7 +3394,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
         .min_h(0.0)
         .min_w(0.0)
         .child(header)
-        .child(body.scroll_bar(k))
+        .child(body.pocket_scroll_bar(k))
 }
 
 #[cfg(test)]

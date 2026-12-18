@@ -5,12 +5,12 @@ use pp_protocol::types::{
 };
 use pp_state::format_bytes;
 use rune::{Color, El, Icon, ScrollSpec, Tx, WakeKey, col, el, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 use serde_json::Value;
 
 use crate::app_state::{DesktopState, Overlay};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::overlays::{badge_pill, push_modal};
 use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
@@ -2356,7 +2356,7 @@ pub(super) fn push_session_cleanup(
                 .shrink()
                 .scroll(ScrollSpec::default())
                 .child(body)
-                .scroll_bar(k),
+                .pocket_scroll_bar(k),
         )
         .child(footer);
 

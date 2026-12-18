@@ -3,11 +3,11 @@ use std::collections::HashSet;
 use pp_protocol::types::{ApprovalRequest, ConversationId, SessionApprovalBrief};
 use pp_state::{AppAction, ColumnWidth, RoomState};
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, el, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, WorkspaceBoard};
 use crate::text_flow::TextFlow;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
@@ -884,7 +884,7 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
 
             card = card
                 .child(el().w_full().h(1.0).fill(t.hair))
-                .child(rows_col.scroll_bar(k))
+                .child(rows_col.pocket_scroll_bar(k))
                 .child(footer);
         } else {
             let mut rendered_any = false;
@@ -1038,7 +1038,7 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
 
             card = card
                 .child(el().w_full().h(1.0).fill(t.hair))
-                .child(rows_col.scroll_bar(k))
+                .child(rows_col.pocket_scroll_bar(k))
                 .child(footer);
         }
     }
