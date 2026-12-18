@@ -15,6 +15,7 @@ use crate::ui::icons;
 use super::widgets::{push_modal, modal_header_with_icon, close_active_modal, badge_pill};
 use self::palettes::render_palette_grid;
 pub(crate) use self::palettes::launcher_swatch;
+pub(crate) use self::themes::ThemeUiState;
 use self::toggles::render_layout_controls;
 
 // ---------------------------------------------------------------------------

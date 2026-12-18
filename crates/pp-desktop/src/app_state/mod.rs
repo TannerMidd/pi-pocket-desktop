@@ -674,12 +674,8 @@ pub struct DesktopState {
     // ── lane: appearance ──────────────────────────────────────────────
     //    appearance: add new items at the end of this lane.
     // ── end of appearance lane header ──
-    /// The server theme whose tools show in Appearance (P-051).
-    pub theme_open: Option<String>,
-    /// The server theme whose Remove waits for a second press.
-    pub theme_remove_confirm: Option<String>,
-    /// The server themes (id, rev) whose stylesheets were asked for (X-35).
-    pub theme_css_requested: HashSet<(String, Option<String>)>,
+    /// The server themes section of Appearance (P-051, X-35), on the heap.
+    pub(crate) theme_ui: Box<crate::ui::overlays::appearance::ThemeUiState>,
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
@@ -1027,9 +1023,7 @@ impl DesktopState {
             // ── lane: appearance ──────────────────────────────────────────────
             //    appearance: add new items at the end of this lane.
             // ── end of appearance lane header ──
-            theme_open: None,
-            theme_remove_confirm: None,
-            theme_css_requested: HashSet::new(),
+            theme_ui: Box::default(),
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──

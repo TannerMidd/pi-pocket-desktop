@@ -19,6 +19,17 @@ use crate::ui::sheets_settings::widgets::{
 };
 use crate::worker::BackendCommand;
 
+/// The state of the server themes section of Appearance.
+#[derive(Debug, Default)]
+pub(crate) struct ThemeUiState {
+    /// The server theme whose tools show (P-051).
+    pub(crate) open: Option<String>,
+    /// The server theme whose Remove waits for a second press.
+    pub(crate) remove_confirm: Option<String>,
+    /// The server themes (id, rev) whose stylesheets were asked for (X-35).
+    pub(crate) css_requested: std::collections::HashSet<(String, Option<String>)>,
+}
+
 /// The palette the desktop starts with (web `DEFAULT_COLORS`, `pocket-neutral`).
 const DEFAULT_COLORS: &str = "pocket-neutral";
 
@@ -141,7 +152,7 @@ impl DesktopState {
         for theme in themes.iter().filter(|theme| theme.has_palette()) {
             let paths = theme.stylesheet_paths();
             let key = (theme.id.clone(), theme.rev.clone());
-            if paths.is_empty() || self.theme_css_requested.contains(&key) {
+            if paths.is_empty() || self.theme_ui.css_requested.contains(&key) {
                 continue;
             }
             sheets.push((theme.id.clone(), theme.rev.clone(), paths));
@@ -150,7 +161,7 @@ impl DesktopState {
             return;
         }
         for (id, rev, _) in &sheets {
-            self.theme_css_requested.insert((id.clone(), rev.clone()));
+            self.theme_ui.css_requested.insert((id.clone(), rev.clone()));
         }
         self.send_command(BackendCommand::LoadThemeStylesheets { sheets });
     }
@@ -177,22 +188,22 @@ impl DesktopState {
     pub(crate) fn on_theme_made(&mut self, id: String, name: String) {
         self.app.push_notice("info", format!("Made “{name}”."));
         self.use_server_theme(&id);
-        self.theme_open = Some(id);
+        self.theme_ui.open = Some(id);
     }
 
     /// Removes a theme of the owner's after a second press; colors in use from it go back to the
     /// app's own (web `ColorsTools` and `LookTools` `remove`).
     pub(crate) fn remove_server_theme(&mut self, id: &str) {
-        if self.theme_remove_confirm.as_deref() != Some(id) {
-            self.theme_remove_confirm = Some(id.to_string());
+        if self.theme_ui.remove_confirm.as_deref() != Some(id) {
+            self.theme_ui.remove_confirm = Some(id.to_string());
             return;
         }
-        self.theme_remove_confirm = None;
+        self.theme_ui.remove_confirm = None;
         if split_palette_id(&self.theme_id).is_some_and(|(base, _)| base == id) {
             self.select_theme_id("pocket-dark");
         }
-        if self.theme_open.as_deref() == Some(id) {
-            self.theme_open = None;
+        if self.theme_ui.open.as_deref() == Some(id) {
+            self.theme_ui.open = None;
         }
         self.send_command(BackendCommand::DeleteTheme {
             theme_id: id.to_string(),
@@ -233,7 +244,7 @@ pub(super) fn render_server_themes(s: &DesktopState, k: &Kit, t: &PocketTokens) 
 
 fn theme_row(s: &DesktopState, theme: &ServerTheme, owner: bool, k: &Kit, t: &PocketTokens) -> El {
     let id = theme.id.clone();
-    let open = s.theme_open.as_deref() == Some(theme.id.as_str());
+    let open = s.theme_ui.open.as_deref() == Some(theme.id.as_str());
     let in_use = split_palette_id(&s.theme_id).is_some_and(|(base, _)| base == theme.id)
         && theme.has_palette();
 
@@ -299,8 +310,8 @@ fn theme_row(s: &DesktopState, theme: &ServerTheme, owner: bool, k: &Kit, t: &Po
         false,
         k,
         move |st: &mut DesktopState| {
-            st.theme_remove_confirm = None;
-            st.theme_open = if st.theme_open.as_deref() == Some(id.as_str()) {
+            st.theme_ui.remove_confirm = None;
+            st.theme_ui.open = if st.theme_ui.open.as_deref() == Some(id.as_str()) {
                 None
             } else {
                 Some(id.clone())
@@ -377,7 +388,7 @@ fn theme_tools(
             },
         ));
         let id = theme.id.clone();
-        let confirming = s.theme_remove_confirm.as_deref() == Some(theme.id.as_str());
+        let confirming = s.theme_ui.remove_confirm.as_deref() == Some(theme.id.as_str());
         buttons = buttons.child(compact_btn(
             format!("server-theme-remove-{}", theme.id),
             if confirming { "Remove: press again" } else { "Remove" },
@@ -393,7 +404,7 @@ fn theme_tools(
         .gap(8.0)
         .pl(12.0)
         .child(buttons);
-    if owner && s.theme_remove_confirm.as_deref() == Some(theme.id.as_str()) {
+    if owner && s.theme_ui.remove_confirm.as_deref() == Some(theme.id.as_str()) {
         tools = tools.child(
             text("Its folder moves to themes/.removed/ in the data folder, so you can get it back from there.")
                 .font(k.ty.small)
@@ -641,7 +652,7 @@ mod b329b_tests {
         assert_no_horizontal_overflow(&rt, "server-themes", "server theme rows");
 
         rt.click("server-theme-cat");
-        assert_eq!(rt.state.theme_open.as_deref(), Some("cat"));
+        assert_eq!(rt.state.theme_ui.open.as_deref(), Some("cat"));
         rt.click("server-theme-use-cat");
         assert_eq!(rt.state.theme_id, "cat");
         let theme = PocketTheme::from_state(&rt.state);
@@ -740,7 +751,7 @@ mod b329b_tests {
 
         let (mut guest, mut rx) = state("guest");
         guest.select_theme_id("gruvbox");
-        guest.theme_open = Some("cat".into());
+        guest.theme_ui.open = Some("cat".into());
         drain(&mut rx);
         let mut rt = run(guest);
         assert!(!has_key(&rt, "theme-default-tools"), "only the owner sees the default");
