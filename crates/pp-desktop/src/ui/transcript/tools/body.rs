@@ -15,6 +15,7 @@ use super::body_agents::{try_render_agents_early_body, try_render_subagent_brief
 use super::body_files::try_render_files_body;
 use super::body_other::{append_fallback_result, append_other_args};
 use super::body_shell::try_render_shell_body;
+use super::toolbar::render_step_toolbar;
 use super::{call_has_clipped_args, is_clipped_value, maybe_append_load_full};
 
 pub(super) enum BodyStep {
@@ -39,16 +40,18 @@ pub(super) fn render_tool_body(
 ) -> El {
     let conv_id = room.header.id;
     let lower = name.to_ascii_lowercase();
-    let (result_id, result_text, result_clipped, result_images) = match result {
+    let (result_id, result_text, result_is_error, result_clipped, result_images) = match result {
         Some(ClientEntry::ToolResult {
             id,
             text,
+            is_error,
             clipped,
             images,
             ..
         }) => (
             Some(*id),
             text.as_str(),
+            *is_error,
             clipped.as_ref().is_some_and(is_clipped_value),
             images.unwrap_or(0),
         ),
@@ -57,6 +60,7 @@ pub(super) fn render_tool_body(
             live_slot
                 .and_then(|slot| slot.output.as_deref())
                 .unwrap_or(""),
+            false,
             false,
             0,
         ),
@@ -78,6 +82,22 @@ pub(super) fn render_tool_body(
         .pb(10.0)
         .gap(8.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.hair);
+
+    if let Some(toolbar_el) = render_step_toolbar(
+        s,
+        conv_id,
+        stable_id,
+        &lower,
+        args,
+        details,
+        result_text,
+        result_is_error,
+        pane_key,
+        k,
+        t,
+    ) {
+        body = body.child(toolbar_el);
+    }
 
     // Inline tool-result images (e.g. `read` image or browser screenshot)
     if let Some(res_id) = result_id
