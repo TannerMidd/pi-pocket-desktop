@@ -132,7 +132,7 @@ pub(crate) fn modal_header_with_icon(
 
 pub(crate) fn close_active_modal(st: &mut DesktopState) {
     st.app.active_modal = None;
-    st.app.preview_palette_index = None;
+    st.app.preview_palette_id = None;
     st.surface_text_edits.remove(KEY_NEW_FOLDER);
 }
 

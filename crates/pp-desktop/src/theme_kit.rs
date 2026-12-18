@@ -121,6 +121,37 @@ impl PocketPaletteSpec {
             accent_hue: AccentHue::Palette,
         }
     }
+
+    /// Applies stylesheet `--o-*` token overrides (X-35, X-181) on top of this palette spec.
+    pub fn apply_css_tokens(&mut self, tokens: &pp_state::CssTokens) {
+        for (token, raw) in tokens {
+            let Some(rgb) = pp_state::parse_palette_hex(raw) else {
+                continue;
+            };
+            match token.as_str() {
+                "--o-bg" => self.bg = rgb,
+                "--o-bg-dark" => self.bg_dark = rgb,
+                "--o-bg-darker" => self.bg_darker = rgb,
+                "--o-bg-light" => self.bg_light = rgb,
+                "--o-fg" => self.fg = rgb,
+                "--o-fg-dim" => self.fg_dim = rgb,
+                "--o-fg-bright" => self.fg_bright = rgb,
+                "--o-accent" => {
+                    self.accent = rgb;
+                    self.accent_hue = AccentHue::Palette;
+                }
+                "--o-selection" => self.selection = rgb,
+                "--o-red" => self.red = rgb,
+                "--o-yellow" => self.yellow = rgb,
+                "--o-orange" => self.brand = rgb,
+                "--o-green" => self.green = rgb,
+                "--o-cyan" => self.cyan = rgb,
+                "--o-blue" => self.blue = rgb,
+                "--o-magenta" => self.magenta = rgb,
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Pi Pocket semantic design tokens attached to a [`rune_kit::Kit`] via [`Kit::with_ext`].
@@ -540,63 +571,97 @@ pub struct PocketTheme {
 }
 
 impl PocketTheme {
-    /// Resolves the active theme from [`DesktopState`].
-    ///
-    /// When `state.theme_id == "desktop"` (and no hover preview is active):
-    /// - Uses `state.app.desktop_theme` via [`Palette::from_desktop_theme`] when available.
-    /// - Falls back cleanly to `tokyo-night` if `desktop_theme` has not loaded yet.
-    pub fn from_state(state: &DesktopState) -> Self {
-        if let Some(preview_idx) = state.app.preview_palette_index {
-            let p = palette_at(preview_idx);
+    fn resolve_desktop(state: &DesktopState) -> Self {
+        if let Some(dt) = &state.app.desktop_theme {
+            let pal = Palette::from_desktop_theme(&dt.name, &dt.colors);
             return Self {
+                spec: palette_spec_from_palette(&pal, state.app.look),
+                stamp: dt.stamp.clone(),
+                name: pal.name,
+                is_desktop: true,
+            };
+        }
+        let fallback = palette_by_id("tokyo-night")
+            .map(|(_, p)| p)
+            .unwrap_or_else(|| palette_at(0));
+        Self {
+            spec: palette_spec_from_def(fallback, state.app.look),
+            stamp: "desktop-fallback:tokyo-night".to_string(),
+            name: fallback.name.to_string(),
+            is_desktop: true,
+        }
+    }
+
+    /// Resolves one preview palette id (`"desktop"`, built-in palette id, or server palette id).
+    fn resolve_preview_id(state: &DesktopState, id: &str) -> Option<Self> {
+        if id == "desktop" {
+            return Some(Self::resolve_desktop(state));
+        }
+        if let Some((_, p)) = palette_by_id(id) {
+            return Some(Self {
                 spec: palette_spec_from_def(p, state.app.look),
                 stamp: p.id.to_string(),
                 name: p.name.to_string(),
                 is_desktop: false,
-            };
+            });
         }
+        let pal = state
+            .app
+            .server_themes
+            .as_deref()
+            .and_then(|themes| pp_state::server_palette(themes, id, system_light()))?;
+        Some(Self {
+            spec: palette_spec_from_palette(&pal, state.app.look),
+            stamp: format!("server:{}", pal.id),
+            name: pal.name,
+            is_desktop: false,
+        })
+    }
 
-        if state.theme_id == "desktop" {
-            if let Some(dt) = &state.app.desktop_theme {
-                let pal = Palette::from_desktop_theme(&dt.name, &dt.colors);
-                return Self {
-                    spec: palette_spec_from_palette(&pal, state.app.look),
-                    stamp: dt.stamp.clone(),
-                    name: pal.name,
-                    is_desktop: true,
-                };
-            }
-            let fallback = palette_by_id("tokyo-night")
-                .map(|(_, p)| p)
-                .unwrap_or_else(|| palette_at(0));
-            return Self {
-                spec: palette_spec_from_def(fallback, state.app.look),
-                stamp: "desktop-fallback:tokyo-night".to_string(),
-                name: fallback.name.to_string(),
-                is_desktop: true,
-            };
-        }
-
-        // A palette of a server theme folder (P-051), with its stylesheet tokens (X-35).
-        if palette_by_id(&state.theme_id).is_none()
+    /// Resolves the active theme from [`DesktopState`].
+    ///
+    /// Honors live hover preview (`preview_palette_id`, including built-in, desktop, and server
+    /// palettes: X-180), then the chosen `theme_id` / `palette_index`, and layers any active
+    /// stylesheet server look's `--o-*` tokens on top (X-181).
+    pub fn from_state(state: &DesktopState) -> Self {
+        let mut theme = if let Some(preview) = state
+            .app
+            .preview_palette_id
+            .as_deref()
+            .and_then(|id| Self::resolve_preview_id(state, id))
+        {
+            preview
+        } else if state.theme_id == "desktop" {
+            Self::resolve_desktop(state)
+        } else if palette_by_id(&state.theme_id).is_none()
             && let Some(pal) = state.app.server_themes.as_deref().and_then(|themes| {
                 pp_state::server_palette(themes, &state.theme_id, system_light())
             })
         {
-            return Self {
+            Self {
                 spec: palette_spec_from_palette(&pal, state.app.look),
                 stamp: format!("server:{}", pal.id),
                 name: pal.name,
                 is_desktop: false,
-            };
+            }
+        } else {
+            let p = state.app.active_palette();
+            Self {
+                spec: palette_spec_from_def(p, state.app.look),
+                stamp: p.id.to_string(),
+                name: p.name.to_string(),
+                is_desktop: false,
+            }
+        };
+        if let Some(look_theme) = state.active_server_look() {
+            theme.spec.apply_css_tokens(&look_theme.css_tokens);
+            theme.stamp.push_str(&format!(
+                "+look:{}:{}",
+                look_theme.id,
+                look_theme.rev.as_deref().unwrap_or("")
+            ));
         }
-        let p = state.app.active_palette();
-        Self {
-            spec: palette_spec_from_def(p, state.app.look),
-            stamp: p.id.to_string(),
-            name: p.name.to_string(),
-            is_desktop: false,
-        }
+        theme
     }
 }
 
@@ -666,7 +731,7 @@ fn fonts_theme(state: &DesktopState) -> Option<&ServerTheme> {
     split_palette_id(&state.theme_id)
         .and_then(|(base, _)| usable(base))
         .filter(|theme| !theme.css.is_empty())
-        .or_else(|| usable(state.app.look.id()))
+        .or_else(|| usable(state.active_look_id()))
 }
 
 /// A family list for a Rune slot: the family that a theme names (a web font name of

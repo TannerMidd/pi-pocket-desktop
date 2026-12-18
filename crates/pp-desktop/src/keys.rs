@@ -264,7 +264,7 @@ pub(crate) fn on_key(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if s.app.active_modal.is_some() {
             s.app.active_modal = None;
-            s.app.preview_palette_index = None;
+            s.app.preview_palette_id = None;
             return true;
         }
         if s.workspace_board.is_some() {

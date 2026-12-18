@@ -305,7 +305,7 @@ fn t72_x168_measure_state_sizes() {
             expanded_thoughts,
             look,
             palette_index,
-            preview_palette_index,
+            preview_palette_id,
             density,
             column_width,
             thinking_mode,

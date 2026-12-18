@@ -28,17 +28,19 @@ impl DesktopState {
         self.app.launcher_open = true;
         self.app.launcher_query = prefix.to_string();
         self.app.launcher_selected = 0;
-        self.app.preview_palette_index = None;
+        self.app.preview_palette_id = None;
         self.launcher_edit.replace_text(prefix);
     }
 
     pub fn close_launcher(&mut self, keep_preview: bool) {
         if keep_preview {
-            if let Some(idx) = self.app.preview_palette_index.take() {
+            if let Some(id) = self.app.preview_palette_id.take()
+                && let Some((idx, _)) = palette_by_id(&id)
+            {
                 self.app.palette_index = idx;
             }
         } else {
-            self.app.preview_palette_index = None;
+            self.app.preview_palette_id = None;
         }
         self.app.launcher_open = false;
     }
@@ -82,9 +84,10 @@ impl DesktopState {
     /// (web `chooseLook`, `web/theme.js:555-573`). Choosing the look already in use is a no-op
     /// so a palette chosen under that look stays.
     pub fn choose_look(&mut self, look: ThemeLook) {
-        if self.app.look == look {
+        if self.app.look == look && self.theme_ui.server_look.is_none() {
             return;
         }
+        self.theme_ui.server_look = None;
         self.app.look = look;
         let id = look.id();
         let has_colors = match self.app.server_themes.as_deref() {

@@ -48,7 +48,7 @@ pub(super) fn modal_header(
         .hit()
         .on_press(|st: &mut DesktopState| {
             st.app.active_modal = None;
-            st.app.preview_palette_index = None;
+            st.app.preview_palette_id = None;
         })
         .child(icons::svg(&icons::CLOSE, 14.5, t.muted));
 

@@ -4,12 +4,12 @@
 
 use pp_protocol::types::ThemeFontsChange;
 use pp_state::{
-    BASE_SERVER_THEME, ServerTheme, THEME_CODE_FONTS, THEME_TEXT_FONTS, ThemeDefault,
+    BASE_SERVER_THEME, ServerTheme, THEME_CODE_FONTS, THEME_TEXT_FONTS, ThemeDefault, ThemeLook,
     palette_by_id, server_palette, split_palette_id, theme_default_of, theme_font_name,
     web_palette_id,
 };
-use rune::{El, col, el, row, text};
-use rune_kit::Kit;
+use rune::{El, TextEdit, Tx, col, el, row, text};
+use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
@@ -19,6 +19,13 @@ use crate::ui::sheets_settings::widgets::{
 };
 use crate::worker::BackendCommand;
 
+/// Maximum length of a duplicated theme name (`maxlength="60"` in `web/sheets/appearance.js`).
+const DUPLICATE_NAME_MAX: usize = 60;
+
+fn clamp_duplicate_name(raw: &str) -> String {
+    raw.chars().take(DUPLICATE_NAME_MAX).collect()
+}
+
 /// The state of the server themes section of Appearance.
 #[derive(Debug, Default)]
 pub(crate) struct ThemeUiState {
@@ -26,6 +33,12 @@ pub(crate) struct ThemeUiState {
     pub(crate) open: Option<String>,
     /// The server theme whose Remove waits for a second press.
     pub(crate) remove_confirm: Option<String>,
+    /// The server theme whose Duplicate name form is open (`from` theme id, X-179).
+    pub(crate) duplicate_from: Option<String>,
+    /// Text edit for the new theme's name in the Duplicate form (max 60 chars, X-179).
+    pub(crate) duplicate_edit: TextEdit,
+    /// Active custom server look id, when a stylesheet server theme is chosen (X-181).
+    pub(crate) server_look: Option<String>,
     /// The server themes (id, rev) whose stylesheets were asked for (X-35).
     pub(crate) css_requested: std::collections::HashSet<(String, Option<String>)>,
 }
@@ -54,10 +67,92 @@ impl DesktopState {
         theme_default_of(&self.app.server_meta.extra)
     }
 
+    /// The active custom server look, when chosen and still usable with stylesheets (X-181).
+    pub(crate) fn active_server_look(&self) -> Option<&ServerTheme> {
+        let id = self.theme_ui.server_look.as_deref()?;
+        self.server_theme(id)
+            .filter(|theme| theme.usable && !theme.css.is_empty())
+    }
+
+    /// The active look id: the chosen server look when still usable, else the built-in look.
+    pub(crate) fn active_look_id(&self) -> &str {
+        self.active_server_look()
+            .map_or_else(|| self.app.look.id(), |theme| theme.id.as_str())
+    }
+
+    /// Display label of the active look (built-in or custom server look).
+    pub(crate) fn active_look_label(&self) -> &str {
+        self.active_server_look()
+            .map_or_else(|| self.app.look.label(), ServerTheme::display_name)
+    }
+
+    /// Switches to a server look by id (T-75 / X-181), matching web `chooseLook`: built-in looks
+    /// go through `choose_look`; a usable stylesheet server theme becomes the active server look
+    /// on top of Pocket chrome, bringing its own colors if it has any or keeping the active
+    /// palette when stylesheet-only.
+    pub(crate) fn choose_server_look(&mut self, id: &str) {
+        if let Some(builtin) = ThemeLook::from_id(id) {
+            self.choose_look(builtin);
+            return;
+        }
+        if self.theme_ui.server_look.as_deref() == Some(id) {
+            return;
+        }
+        let Some(theme) = self.server_theme(id).cloned() else {
+            return;
+        };
+        if !theme.usable || theme.css.is_empty() {
+            return;
+        }
+        self.app.look = ThemeLook::Pocket;
+        self.theme_ui.server_look = Some(theme.id.clone());
+        self.request_theme_stylesheets();
+        if theme.has_palette() {
+            self.select_theme_id(theme.id);
+        } else {
+            self.save_prefs();
+        }
+    }
+
+    /// Opens the inline Duplicate name form pre-filled with `My <display_name>` (max 60, X-179).
+    pub(crate) fn open_duplicate_theme(&mut self, from: &str, display_name: &str) {
+        self.theme_ui.remove_confirm = None;
+        self.theme_ui.duplicate_from = Some(from.to_string());
+        let default_name = clamp_duplicate_name(&format!("My {display_name}"));
+        self.theme_ui.duplicate_edit.replace_text(&default_name);
+    }
+
+    /// Closes the inline Duplicate name form without creating a copy (X-179).
+    pub(crate) fn cancel_duplicate_theme(&mut self) {
+        self.theme_ui.duplicate_from = None;
+    }
+
+    /// Enforces the 60-character limit on the Duplicate theme name input (X-179).
+    pub(crate) fn clamp_duplicate_edit(&mut self) {
+        if self.theme_ui.duplicate_edit.text.chars().count() > DUPLICATE_NAME_MAX {
+            let clamped = clamp_duplicate_name(&self.theme_ui.duplicate_edit.text);
+            self.theme_ui.duplicate_edit.replace_text(&clamped);
+        }
+    }
+
+    /// Submits the Duplicate theme name form if non-empty (capped at 60 chars, X-179).
+    pub(crate) fn submit_duplicate_theme(&mut self, from: &str, colors_only: bool) {
+        let name = clamp_duplicate_name(self.theme_ui.duplicate_edit.text.trim());
+        if name.is_empty() {
+            return;
+        }
+        self.theme_ui.duplicate_from = None;
+        self.send_command(BackendCommand::DuplicateTheme {
+            from: from.to_string(),
+            name,
+            colors_only,
+        });
+    }
+
     /// The theme and colors in use here, as the server knows them (web `DefaultTools`): a look the
     /// server does not list as usable is Pocket, and the colors are in the web app's ids.
     pub(crate) fn theme_default_here(&self) -> ThemeDefault {
-        let look_id = self.app.look.id();
+        let look_id = self.active_look_id();
         let look = if self
             .server_theme(look_id)
             .is_some_and(|theme| theme.usable)
@@ -142,14 +237,18 @@ impl DesktopState {
         }
     }
 
-    /// Asks once for the stylesheets of each listed theme with colors and stylesheets (X-35): their
-    /// `--o-*` tokens win over the theme's `colors.toml`, as in the web app.
+    /// Asks once for the stylesheets of each listed usable theme with stylesheets (X-35, X-181),
+    /// skipping the base `pocket` theme unless it carries custom colors: their `--o-*` tokens win
+    /// over the active palette, as in the web app.
     pub(crate) fn request_theme_stylesheets(&mut self) {
         let Some(themes) = self.app.server_themes.as_deref() else {
             return;
         };
         let mut sheets = Vec::new();
-        for theme in themes.iter().filter(|theme| theme.has_palette()) {
+        for theme in themes
+            .iter()
+            .filter(|theme| theme.usable && (theme.has_palette() || theme.id != BASE_SERVER_THEME))
+        {
             let paths = theme.stylesheet_paths();
             let key = (theme.id.clone(), theme.rev.clone());
             if paths.is_empty() || self.theme_ui.css_requested.contains(&key) {
@@ -184,21 +283,35 @@ impl DesktopState {
         }
     }
 
-    /// The owner made a theme: say so, open its tools, and use its colors when it has some.
+    /// The owner made a theme: say so, open its tools, and use its colors (or look) when usable.
     pub(crate) fn on_theme_made(&mut self, id: String, name: String) {
         self.app.push_notice("info", format!("Made “{name}”."));
-        self.use_server_theme(&id);
+        self.theme_ui.duplicate_from = None;
+        if self.server_theme(&id).is_some_and(ServerTheme::has_palette) {
+            self.use_server_theme(&id);
+        } else if self
+            .server_theme(&id)
+            .is_some_and(|theme| theme.usable && !theme.css.is_empty())
+        {
+            self.choose_server_look(&id);
+        }
         self.theme_ui.open = Some(id);
     }
 
-    /// Removes a theme of the owner's after a second press; colors in use from it go back to the
-    /// app's own (web `ColorsTools` and `LookTools` `remove`).
+    /// Removes a theme of the owner's after a second press; colors or look in use from it go back
+    /// to the app's own (web `ColorsTools` and `LookTools` `remove`).
     pub(crate) fn remove_server_theme(&mut self, id: &str) {
         if self.theme_ui.remove_confirm.as_deref() != Some(id) {
             self.theme_ui.remove_confirm = Some(id.to_string());
             return;
         }
         self.theme_ui.remove_confirm = None;
+        if self.theme_ui.duplicate_from.as_deref() == Some(id) {
+            self.theme_ui.duplicate_from = None;
+        }
+        if self.theme_ui.server_look.as_deref() == Some(id) {
+            self.theme_ui.server_look = None;
+        }
         if split_palette_id(&self.theme_id).is_some_and(|(base, _)| base == id) {
             self.select_theme_id("pocket-dark");
         }
@@ -245,8 +358,10 @@ pub(super) fn render_server_themes(s: &DesktopState, k: &Kit, t: &PocketTokens) 
 fn theme_row(s: &DesktopState, theme: &ServerTheme, owner: bool, k: &Kit, t: &PocketTokens) -> El {
     let id = theme.id.clone();
     let open = s.theme_ui.open.as_deref() == Some(theme.id.as_str());
-    let in_use = split_palette_id(&s.theme_id).is_some_and(|(base, _)| base == theme.id)
+    let colors_in_use = split_palette_id(&s.theme_id).is_some_and(|(base, _)| base == theme.id)
         && theme.has_palette();
+    let look_in_use = s.active_look_id() == theme.id && !theme.css.is_empty();
+    let in_use = colors_in_use || look_in_use;
 
     let mut badges = row().gap(5.0).items_center().flex_wrap();
     if in_use {
@@ -311,6 +426,7 @@ fn theme_row(s: &DesktopState, theme: &ServerTheme, owner: bool, k: &Kit, t: &Po
         k,
         move |st: &mut DesktopState| {
             st.theme_ui.remove_confirm = None;
+            st.theme_ui.duplicate_from = None;
             st.theme_ui.open = if st.theme_ui.open.as_deref() == Some(id.as_str()) {
                 None
             } else {
@@ -321,7 +437,7 @@ fn theme_row(s: &DesktopState, theme: &ServerTheme, owner: bool, k: &Kit, t: &Po
 
     let mut block = col().w_full().gap(6.0).child(head);
     if open {
-        block = block.child(theme_tools(s, theme, owner, in_use, k, t));
+        block = block.child(theme_tools(s, theme, owner, colors_in_use, look_in_use, k, t));
     }
     block
 }
@@ -330,13 +446,14 @@ fn theme_tools(
     s: &DesktopState,
     theme: &ServerTheme,
     owner: bool,
-    in_use: bool,
+    colors_in_use: bool,
+    look_in_use: bool,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
     let mut buttons = row().w_full().gap(6.0).items_center().flex_wrap();
     if theme.has_palette() {
-        if in_use {
+        if colors_in_use {
             buttons = buttons.child(badge_pill("Its colors are in use", t.brand, t.brand_soft, k, t));
         } else {
             let id = theme.id.clone();
@@ -348,29 +465,32 @@ fn theme_tools(
                 move |st: &mut DesktopState| st.use_server_theme(&id),
             ));
         }
-    } else if theme.usable {
-        buttons = buttons.child(
-            text("A theme of stylesheets only: the desktop keeps its own look.")
-                .font(k.ty.small)
-                .color(t.muted)
-                .flow(),
-        );
+    } else if theme.usable && !theme.css.is_empty() {
+        if look_in_use {
+            buttons = buttons.child(badge_pill("This look is in use", t.brand, t.brand_soft, k, t));
+        } else {
+            let id = theme.id.clone();
+            buttons = buttons.child(compact_btn(
+                format!("server-theme-use-{}", theme.id),
+                "Use this look",
+                k,
+                t,
+                move |st: &mut DesktopState| st.choose_server_look(&id),
+            ));
+        }
     }
-    if owner && theme.usable {
+    let duplicating =
+        owner && theme.usable && s.theme_ui.duplicate_from.as_deref() == Some(theme.id.as_str());
+    if owner && theme.usable && !duplicating {
         let from = theme.id.clone();
-        let name = format!("My {}", theme.display_name());
-        let colors_only = theme.is_colors_only();
+        let display_name = theme.display_name().to_string();
         buttons = buttons.child(compact_btn(
             format!("server-theme-duplicate-{}", theme.id),
             "Duplicate",
             k,
             t,
             move |st: &mut DesktopState| {
-                st.send_command(BackendCommand::DuplicateTheme {
-                    from: from.clone(),
-                    name: name.clone(),
-                    colors_only,
-                });
+                st.open_duplicate_theme(&from, &display_name);
             },
         ));
     }
@@ -404,6 +524,67 @@ fn theme_tools(
         .gap(8.0)
         .pl(12.0)
         .child(buttons);
+    if duplicating {
+        let from_sub = theme.id.clone();
+        let from_save = theme.id.clone();
+        let colors_only = theme.is_colors_only();
+        let blank = s.theme_ui.duplicate_edit.text.trim().is_empty();
+        let name_input = TextInput::new(&s.theme_ui.duplicate_edit)
+            .label("The new theme's name")
+            .placeholder("Theme name")
+            .width(None)
+            .height(30.0)
+            .autofocus()
+            .on_edit(|st: &mut DesktopState| &mut st.theme_ui.duplicate_edit)
+            .on_change(|st: &mut DesktopState, _tx: &mut Tx| {
+                st.clamp_duplicate_edit();
+            })
+            .on_submit(move |st: &mut DesktopState, _tx: &mut Tx| {
+                st.submit_duplicate_theme(&from_sub, colors_only);
+            })
+            .build(k);
+        let save_body = row()
+            .key(format!("server-theme-duplicate-save-{}", theme.id))
+            .px(10.0)
+            .py(5.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.brand_fill)
+            .child(text("Save").font(k.ty.small_medium).color(t.brand_fill_ink));
+        let save_btn = sheet_button(
+            save_body,
+            "Save",
+            blank,
+            k,
+            move |st: &mut DesktopState| {
+                st.submit_duplicate_theme(&from_save, colors_only);
+            },
+        );
+        let cancel_btn = compact_btn(
+            format!("server-theme-duplicate-cancel-{}", theme.id),
+            "Cancel",
+            k,
+            t,
+            |st: &mut DesktopState| st.cancel_duplicate_theme(),
+        );
+        tools = tools.child(
+            row()
+                .key(format!("server-theme-duplicate-form-{}", theme.id))
+                .w_full()
+                .min_w(0.0)
+                .gap(6.0)
+                .items_center()
+                .child(
+                    el().key(format!("server-theme-duplicate-input-{}", theme.id))
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .child(name_input),
+                )
+                .child(save_btn)
+                .child(cancel_btn),
+        );
+    }
     if owner && s.theme_ui.remove_confirm.as_deref() == Some(theme.id.as_str()) {
         tools = tools.child(
             text("Its folder moves to themes/.removed/ in the data folder, so you can get it back from there.")
@@ -745,6 +926,7 @@ mod b329b_tests {
         }
         assert_no_horizontal_overflow(&rt, "server-themes", "the open theme's tools");
         rt.click("server-theme-duplicate-reader");
+        rt.click("server-theme-duplicate-save-reader");
         let made = drain(&mut rx);
         assert!(
             made.iter().any(|cmd| matches!(
@@ -752,7 +934,7 @@ mod b329b_tests {
                 BackendCommand::DuplicateTheme { from, name, colors_only: false }
                     if from == "reader" && name == "My Reader"
             )),
-            "Duplicate asks the server for a copy: {made:?}"
+            "Duplicate asks for a name and Save asks the server for a copy: {made:?}"
         );
 
         // The `themes` event replaces the list: a removed theme goes.
@@ -879,5 +1061,189 @@ mod b329b_tests {
             serde_json::json!({"ligatures": false}),
         );
         assert_no_horizontal_overflow(&rt, "server-themes", "the font tools");
+    }
+}
+
+#[cfg(test)]
+mod t80_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use pp_protocol::types::{ServerEvent, ThemeInfo};
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+    use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::worker::{BackendCommand, BackendEvent};
+
+    const THEMES: &str = r##"[
+      {"id": "pocket", "name": "Pocket", "builtIn": true, "css": ["/themes/pocket/r1/theme.css"],
+       "fonts": [], "rev": "r1", "usable": true},
+      {"id": "reader", "name": "Reader", "builtIn": false, "css": ["/themes/reader/x1/theme.css"],
+       "colors": {"background": "#202020", "foreground": "#e0e0e0", "accent": "#c08040"},
+       "fonts": [], "rev": "x1", "usable": true}
+    ]"##;
+
+    fn make_state() -> (DesktopState, UnboundedReceiver<BackendCommand>) {
+        let mut st = DesktopState::default();
+        st.apply_scene("appearance");
+        st.app.demo_mode = false;
+        st.set_prefs_saver_for_test(Duration::from_secs(3600), Arc::new(|_| Ok(())));
+        let (tx, rx) = unbounded_channel();
+        st.cmd_tx = Some(tx);
+        st.app.user.role = "owner".to_string();
+        let list: Vec<ThemeInfo> = serde_json::from_str(THEMES).expect("the theme list parses");
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::Themes(list)));
+        (st, rx)
+    }
+
+    fn run(st: DesktopState) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        rt
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn drain(rx: &mut UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
+        let mut out = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            out.push(cmd);
+        }
+        out
+    }
+
+    #[inline(never)]
+    fn scenario_duplicate_default_cancel_and_custom_name() {
+        let (st, mut rx) = make_state();
+        let mut rt = run(st);
+        drain(&mut rx);
+
+        rt.click("server-theme-reader");
+        rt.frame(2.5);
+        rt.click("server-theme-duplicate-reader");
+        rt.frame(3.0);
+
+        let sent_immediately = drain(&mut rx);
+        assert!(
+            !sent_immediately
+                .iter()
+                .any(|cmd| matches!(cmd, BackendCommand::DuplicateTheme { .. })),
+            "X-179: pressing Duplicate must ask for a name instead of copying immediately: {sent_immediately:?}"
+        );
+        for key in [
+            "server-theme-duplicate-input-reader",
+            "server-theme-duplicate-save-reader",
+            "server-theme-duplicate-cancel-reader",
+        ] {
+            assert!(has_key(&rt, key), "X-179: duplicate form must render `{key}`");
+        }
+        assert_no_horizontal_overflow(&rt, "server-themes", "duplicate name form");
+
+        // Cancel closes the form without sending DuplicateTheme.
+        rt.click("server-theme-duplicate-cancel-reader");
+        rt.frame(3.5);
+        assert!(
+            !has_key(&rt, "server-theme-duplicate-input-reader"),
+            "X-179: Cancel must close the duplicate form"
+        );
+        assert!(
+            !drain(&mut rx)
+                .iter()
+                .any(|cmd| matches!(cmd, BackendCommand::DuplicateTheme { .. })),
+            "X-179: Cancel must not send DuplicateTheme"
+        );
+
+        // Re-open Duplicate and save default `My Reader`.
+        rt.click("server-theme-duplicate-reader");
+        rt.frame(4.0);
+        rt.click("server-theme-duplicate-save-reader");
+        rt.frame(4.5);
+        let sent_default = drain(&mut rx);
+        assert!(
+            sent_default.iter().any(|cmd| matches!(
+                cmd,
+                BackendCommand::DuplicateTheme { from, name, colors_only: false }
+                    if from == "reader" && name == "My Reader"
+            )),
+            "X-179: Save with default name sends `My Reader`: {sent_default:?}"
+        );
+        assert!(
+            !has_key(&rt, "server-theme-duplicate-input-reader"),
+            "X-179: form closes after Save"
+        );
+    }
+
+    #[inline(never)]
+    fn scenario_duplicate_custom_and_max_60_and_blank() {
+        let (st, mut rx) = make_state();
+        let mut rt = run(st);
+        drain(&mut rx);
+
+        rt.click("server-theme-reader");
+        rt.frame(2.5);
+        rt.click("server-theme-duplicate-reader");
+        rt.frame(3.0);
+
+        // Select all & clear -> blank name must disable Save and send nothing.
+        rt.key(KeyEvent {
+            key: Key::Command('a'),
+            mods: Mods::CTRL,
+        });
+        rt.key(KeyEvent {
+            key: Key::Backspace,
+            mods: Mods::NONE,
+        });
+        rt.frame(3.5);
+        let save_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("server-theme-duplicate-save-reader"))
+            .expect("save button exists");
+        assert!(
+            save_el.disabled,
+            "X-179: Save button must be disabled when name is empty"
+        );
+        rt.click("server-theme-duplicate-save-reader");
+        rt.frame(4.0);
+        assert!(
+            !drain(&mut rx)
+                .iter()
+                .any(|cmd| matches!(cmd, BackendCommand::DuplicateTheme { .. })),
+            "X-179: blank name must not send DuplicateTheme"
+        );
+
+        // Type 75 characters -> must clamp to 60 characters max.
+        let over_limit = "A".repeat(75);
+        rt.key(KeyEvent {
+            key: Key::Text(over_limit),
+            mods: Mods::NONE,
+        });
+        rt.frame(4.5);
+        rt.click("server-theme-duplicate-save-reader");
+        rt.frame(5.0);
+        let sent_clamped = drain(&mut rx);
+        let expected_60 = "A".repeat(60);
+        assert!(
+            sent_clamped.iter().any(|cmd| matches!(
+                cmd,
+                BackendCommand::DuplicateTheme { from, name, colors_only: false }
+                    if from == "reader" && *name == expected_60
+            )),
+            "X-179: duplicate name must be capped at 60 characters: {sent_clamped:?}"
+        );
+    }
+
+    #[test]
+    fn t80_x179_duplicate_asks_name() {
+        scenario_duplicate_default_cancel_and_custom_name();
+        scenario_duplicate_custom_and_max_60_and_blank();
     }
 }

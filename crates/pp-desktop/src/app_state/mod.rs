@@ -1410,7 +1410,7 @@ impl DesktopState {
             self.app.palette_index = idx;
         }
         self.theme_id = id;
-        self.app.preview_palette_index = None;
+        self.app.preview_palette_id = None;
         self.last_synced_palette_index = self.app.palette_index;
         self.send_command(BackendCommand::SetDesktopThemePolling {
             enabled: is_desktop,
