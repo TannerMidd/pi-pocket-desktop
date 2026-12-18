@@ -431,11 +431,29 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
 /// The composer's text area is the first control in this box that can take focus.
 const COMPOSER_FOCUS: &str = "composer-card-inner";
 
-/// SH-02: focus came into the workspace, or left it. It keeps its value when focus goes into
-/// an overlay (the overlay's opener had focus).
+/// Whether focus currently sits inside a modal layer rendered within `root-workspace` (X-233).
+pub(crate) fn focus_in_workspace_modal(tx: &rune::Tx) -> bool {
+    if tx.focus_within("composer-send-mode-menu")
+        || tx.focus_within("family-filter-menu")
+        || tx.focus_within("family-sort-menu")
+    {
+        return true;
+    }
+    tx.focused_path().is_some_and(|path| {
+        path.split('/')
+            .any(|seg| seg.starts_with("topbar-more-menu-"))
+    })
+}
+
+/// SH-02 / X-233: focus came into the workspace, or left it. It keeps its value when focus goes
+/// into an overlay (the overlay's opener had focus) or into an in-workspace modal layer (such as
+/// the top-bar More menu), so a redraw while that modal is open does not drop the composer
+/// fallback.
 fn note_workspace_focus(s: &mut DesktopState, within: bool, tx: &mut rune::Tx) {
     if within {
-        s.workspace_had_focus = true;
+        if !focus_in_workspace_modal(tx) {
+            s.workspace_had_focus = true;
+        }
     } else if tx.focused().is_none() {
         s.workspace_had_focus = false;
     }
