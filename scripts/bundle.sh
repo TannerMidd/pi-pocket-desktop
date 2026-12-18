@@ -147,6 +147,7 @@ require_tested_server() {
 BIN_SRC="$REPO_ROOT/target/release/pi-pocket-desktop"
 if [[ "$SKIP_BUILD" -eq 0 || ! -f "$BIN_SRC" ]]; then
     echo "==> Building pi-pocket-desktop (--release)…"
+    # Built without `--features dev-tooling` so Rune's inspect socket stays out of releases (SEC-03).
     cargo build --locked --release --manifest-path "$REPO_ROOT/Cargo.toml" -p pp-desktop --bin pi-pocket-desktop
 fi
 
