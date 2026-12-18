@@ -1,4 +1,5 @@
 mod palettes;
+mod status_items;
 mod themes;
 mod toggles;
 
@@ -260,7 +261,8 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                         .color(t.faint),
                 )
                 .children(quote_controls),
-        );
+        )
+        .child(self::status_items::render_status_items_section(s, k, t));
 
     let card = col()
         .w_full()
@@ -753,6 +755,10 @@ mod t80_tests {
         // Scroll to the quotes section and interact with each control.
         let scroller = crate::text_flow::check::rect_of(&rt, "appearance-scroll");
         for step in 0..12 {
+            let bottom = crate::text_flow::check::rect_of(&rt, "appearance-ask-pip-quote");
+            if bottom[1] + bottom[3] <= scroller[1] + scroller[3] - 8.0 {
+                break;
+            }
             rt.wheel(
                 scroller[0] + scroller[2] * 0.5,
                 scroller[1] + scroller[3] * 0.5,
@@ -798,6 +804,409 @@ mod t80_tests {
                 .any(|e| !e.exiting && e.key.as_deref() == Some("appearance-ask-pip-quote")),
             "X-291: Ask PiP about a passage is hidden when PiP is unavailable"
         );
+    }
+}
+
+#[cfg(test)]
+mod b3_29d_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use pp_state::{ActiveModal, ConnectionStatus};
+    use rune::{A11yAuditRule, Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+    use serde_json::{from_value, json};
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+    use crate::theme_kit::build_kit_cached_for_state;
+    use crate::ui::a11y_budget_tests::{Counts, View, measure, measure_prefixes};
+
+    fn busy_appearance_state() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.set_prefs_saver_for_test(Duration::from_secs(3600), Arc::new(|_| Ok(())));
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.user.role = "owner".into();
+        st.app.guard.available = true;
+        st.app.guard.enabled = true;
+        st.app.guard.ready = true;
+        st.app.usage_snapshot = Some(
+            from_value(json!({
+                "at": 1,
+                "providers": [{"id": "anthropic", "name": "Anthropic",
+                    "windows": [{"tag": "5h", "label": "5 hours", "left": 58}]}]
+            }))
+            .expect("usage snapshot"),
+        );
+        if let Some(room) = st.app.rooms.get_mut(&101) {
+            room.agent.context_window = Some(200_000);
+            room.stats.context_tokens = Some(84_000);
+            room.stats.ttft_ms = Some(1100);
+            room.stats.tokens_per_sec = Some(64.0);
+            room.stats.cache_rate = Some(0.61);
+            room.header.spend.spent = 12.4;
+            room.header.spend.budget = Some(50.0);
+            room.schedules = from_value(json!([{"id": "s1"}])).expect("schedules");
+        }
+        st.app.active_session = Some(101);
+        st.app.active_modal = Some(ActiveModal::Appearance);
+        st
+    }
+
+    fn run(st: DesktopState) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        rt
+    }
+
+    fn scroll_into_view(rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64) {
+        let scroller = rect_of(rt, "appearance-scroll");
+        let cx = scroller[0] + scroller[2] * 0.5;
+        let cy = scroller[1] + scroller[3] * 0.5;
+        for _ in 0..40 {
+            let Some(r) = rect_opt(rt, key) else {
+                break;
+            };
+            let top = scroller[1] + 8.0;
+            let bottom = scroller[1] + scroller[3] - 8.0;
+            if r[1] >= top && r[1] + r[3] <= bottom {
+                break;
+            }
+            let dy = if r[1] < top { 180.0 } else { -180.0 };
+            rt.wheel(cx, cy, dy);
+            *clock += 0.25;
+            rt.frame(*clock);
+        }
+    }
+
+    fn press_key(rt: &mut Runtime<DesktopState>, key: Key, clock: &mut f64) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::NONE,
+        });
+        *clock += 0.25;
+        rt.frame(*clock);
+    }
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn has_kit_focus_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring_color: Color) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn tab_to(rt: &mut Runtime<DesktopState>, target: &str, clock: &mut f64, ring_color: Color) {
+        let mut reached = false;
+        let mut count = 0usize;
+        for step in 1..=400 {
+            press_key(rt, Key::Tab, clock);
+            count = step;
+            if rt.presented_focus_key() == Some(target) {
+                reached = true;
+                break;
+            }
+        }
+        println!("b3_29d tab_to `{target}`: {count} tabs (reached={reached})");
+        assert!(
+            reached,
+            "B3-29d: Tab must reach `{target}` within 400 steps; last focused = {:?}",
+            rt.presented_focus_key()
+        );
+        *clock += 0.25;
+        assert!(
+            has_kit_focus_ring(rt, *clock, ring_color),
+            "B3-29d: focused `{target}` must paint the kit focus ring"
+        );
+    }
+
+    fn rect_opt(rt: &Runtime<DesktopState>, key: &str) -> Option<[f32; 4]> {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .map(|e| e.rect)
+    }
+
+    #[inline(never)]
+    fn scenario_reset_restores_default() {
+        let st = busy_appearance_state();
+        let mut rt = run(st);
+        let mut clock = 3.0;
+
+        // Initially unchanged: Reset is not shown, Cache is visible, Usage is left of Spend.
+        assert!(
+            rect_opt(&rt, "appearance-status-reset").is_none(),
+            "B3-29d: Reset must be hidden until status line items change"
+        );
+        assert!(
+            rect_opt(&rt, "status-cache").is_some(),
+            "B3-29d: status-cache should render before hiding"
+        );
+        let usage_before = rect_opt(&rt, "status-usage-pill").expect("usage pill before");
+        let spend_before = rect_opt(&rt, "status-spend").expect("spend pill before");
+        assert!(usage_before[0] < spend_before[0]);
+
+        // Scroll to the Status line items section and hide Cache + move Spend up before Usage.
+        assert!(
+            rect_opt(&rt, "appearance-status-toggle-core-cache").is_some(),
+            "B3-29d: Appearance must render `appearance-status-toggle-core-cache`"
+        );
+        scroll_into_view(&mut rt, "appearance-status-toggle-core-cache", &mut clock);
+        rt.click("appearance-status-toggle-core-cache");
+        clock += 0.25;
+        rt.frame(clock);
+        clock += 0.25;
+        rt.frame(clock);
+
+        scroll_into_view(&mut rt, "appearance-status-up-core-spend", &mut clock);
+        rt.click("appearance-status-up-core-spend");
+        clock += 0.25;
+        rt.frame(clock);
+        clock += 0.25;
+        rt.frame(clock);
+
+        assert!(
+            rect_opt(&rt, "status-cache").is_none(),
+            "B3-29d: toggling Cache off in Appearance must hide status-cache live"
+        );
+        let usage_moved = rect_opt(&rt, "status-usage-pill").expect("usage pill after move");
+        let spend_moved = rect_opt(&rt, "status-spend").expect("spend pill after move");
+        assert!(
+            spend_moved[0] < usage_moved[0],
+            "B3-29d: moving Spend up must place status-spend ({}) left of status-usage-pill ({})",
+            spend_moved[0],
+            usage_moved[0]
+        );
+        assert!(
+            rect_opt(&rt, "appearance-status-reset").is_some(),
+            "B3-29d: Reset button must appear once status line items change"
+        );
+
+        // Round-trip persistence check before reset.
+        let saved = rt.state.to_local_prefs();
+        let raw = serde_json::to_value(&saved).expect("prefs serialize");
+        assert!(
+            raw.get("statusHidden").is_some() && raw.get("statusOrder").is_some(),
+            "B3-29d: custom status layout must serialize into LocalPrefs, got {raw}"
+        );
+
+        // Click Reset: defaults restored, Reset hides again.
+        scroll_into_view(&mut rt, "appearance-status-reset", &mut clock);
+        rt.click("appearance-status-reset");
+        clock += 0.25;
+        rt.frame(clock);
+        clock += 0.25;
+        rt.frame(clock);
+
+        assert!(
+            rect_opt(&rt, "appearance-status-reset").is_none(),
+            "B3-29d: Reset button must hide again after restoring defaults"
+        );
+        assert!(
+            rect_opt(&rt, "status-cache").is_some(),
+            "B3-29d: Reset must restore hidden status-cache"
+        );
+        let usage_reset = rect_opt(&rt, "status-usage-pill").expect("usage pill after reset");
+        let spend_reset = rect_opt(&rt, "status-spend").expect("spend pill after reset");
+        assert!(
+            usage_reset[0] < spend_reset[0],
+            "B3-29d: Reset must restore default order (usage {} < spend {})",
+            usage_reset[0],
+            spend_reset[0]
+        );
+    }
+
+    #[test]
+    fn b3_29d_reset_restores_default() {
+        scenario_reset_restores_default();
+    }
+
+    #[inline(never)]
+    fn scenario_appearance_status_items_audit_and_keyboard() {
+        // 1. Shared budget harness: zero issues in View::Appearance for our prefix, A11Y-13, and whole view.
+        assert_eq!(
+            measure_prefixes(View::Appearance, (1280.0, 800.0), &["appearance-status-"]),
+            Counts::default(),
+            "B3-29d: appearance-status-* must add 0 audit issues to View::Appearance"
+        );
+        assert_eq!(
+            measure_prefixes(View::Appearance, (1280.0, 800.0), &["appearance-"]),
+            Counts::default(),
+            "B3-29d: appearance-* must keep 0 audit issues in View::Appearance"
+        );
+        assert_eq!(
+            measure(View::Appearance, (1280.0, 800.0)),
+            Counts::default(),
+            "B3-29d: View::Appearance overall must have 0 audit issues"
+        );
+
+        // 2. Render Appearance modal, verify section, names, roles, 24pt targets, overflow, and keyboard.
+        let st = busy_appearance_state();
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run(st);
+        let mut clock = 3.0;
+
+        assert!(
+            rect_opt(&rt, "appearance-status-section").is_some(),
+            "B3-29d: Appearance must render `appearance-status-section`"
+        );
+        assert_no_horizontal_overflow(&rt, "appearance-scroll", "B3-29d appearance status items");
+
+        let expected_controls = [
+            ("appearance-status-toggle-core-context", "Context in the status line", false),
+            ("appearance-status-up-core-context", "Move Context up", true),
+            ("appearance-status-down-core-context", "Move Context down", false),
+            ("appearance-status-toggle-core-here", "People here in the status line", false),
+            ("appearance-status-up-core-here", "Move People here up", false),
+            ("appearance-status-down-core-here", "Move People here down", true),
+            ("appearance-status-toggle-core-speed", "Reply speed in the status line", false),
+            ("appearance-status-up-core-speed", "Move Reply speed up", true),
+            ("appearance-status-toggle-core-cache", "Cache in the status line", false),
+            ("appearance-status-toggle-core-spend", "Spend in the status line", false),
+            ("appearance-status-up-core-spend", "Move Spend up", false),
+            ("appearance-status-down-core-spend", "Move Spend down", false),
+            ("appearance-status-toggle-desktop-help", "Keyboard shortcuts in the status line", false),
+            ("appearance-status-down-desktop-help", "Move Keyboard shortcuts down", true),
+        ];
+
+        let els = rt.elements();
+        for (key, expected_name, expect_disabled) in expected_controls {
+            let el = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("B3-29d: missing `{key}` in Appearance"));
+            assert_eq!(el.role, "button", "B3-29d: `{key}` must have role button");
+            assert_eq!(
+                el.disabled, expect_disabled,
+                "B3-29d: `{key}` disabled state mismatch"
+            );
+            assert_eq!(
+                el.focusable, !expect_disabled,
+                "B3-29d: `{key}` focusable must match enabled state"
+            );
+            assert!(
+                el.target[2] >= 24.0 - 0.1 && el.target[3] >= 24.0 - 0.1,
+                "B3-29d: `{key}` hit target {:.1}x{:.1} pt must be >= 24x24 pt",
+                el.target[2],
+                el.target[3]
+            );
+            let name = el
+                .accessible_name
+                .as_deref()
+                .or(el.label.as_deref())
+                .unwrap_or_default();
+            assert_eq!(name, expected_name, "B3-29d: `{key}` accessible name");
+        }
+
+        // Fixed items have no hide toggle or move arrows.
+        for forbidden in [
+            "appearance-status-toggle-core-connection",
+            "appearance-status-up-core-connection",
+            "appearance-status-toggle-core-guard",
+            "appearance-status-up-core-guard",
+        ] {
+            assert!(
+                rect_opt(&rt, forbidden).is_none(),
+                "B3-29d: fixed slot must not render `{forbidden}`"
+            );
+        }
+
+        // Keyboard Tab + Space on Cache toggle hides Cache and reveals Reset (which also passes audit).
+        tab_to(&mut rt, "appearance-status-toggle-core-cache", &mut clock, ring_color);
+        press_key(&mut rt, Key::Text(" ".into()), &mut clock);
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(
+            rect_opt(&rt, "status-cache").is_none(),
+            "B3-29d: Space on Cache switch must hide status-cache"
+        );
+
+        let reset = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("appearance-status-reset"))
+            .expect("B3-29d: Reset button must appear after keyboard toggle");
+        assert_eq!(reset.role, "button");
+        assert!(reset.focusable);
+        assert!(
+            reset.target[2] >= 24.0 - 0.1 && reset.target[3] >= 24.0 - 0.1,
+            "B3-29d: Reset hit target {:.1}x{:.1} pt must be >= 24x24 pt",
+            reset.target[2],
+            reset.target[3]
+        );
+        let reset_name = reset
+            .accessible_name
+            .as_deref()
+            .or(reset.label.as_deref())
+            .unwrap_or_default();
+        assert!(
+            reset_name.starts_with("Reset"),
+            "B3-29d: Reset name {reset_name:?} must start with 'Reset'"
+        );
+
+        let bad_after: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key.as_deref().is_some_and(|k| k.starts_with("appearance-status-"))
+                    && matches!(
+                        i.rule,
+                        A11yAuditRule::UnnamedControl
+                            | A11yAuditRule::LabelInNameMismatch
+                            | A11yAuditRule::SmallTarget
+                            | A11yAuditRule::FocusRoleMismatch
+                            | A11yAuditRule::UnnamedImage
+                            | A11yAuditRule::DuplicateSiblingName
+                    )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad_after.is_empty(),
+            "B3-29d: appearance-status-* must have 0 audit issues after change, got {bad_after:#?}"
+        );
+
+        // Return on Reset restores defaults.
+        tab_to(&mut rt, "appearance-status-reset", &mut clock, ring_color);
+        press_key(&mut rt, Key::Enter, &mut clock);
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(
+            rect_opt(&rt, "status-cache").is_some(),
+            "B3-29d: Return on Reset must restore status-cache"
+        );
+    }
+
+    #[test]
+    fn b3_29d_appearance_status_items_pass_audit() {
+        scenario_appearance_status_items_audit_and_keyboard();
     }
 }
 
