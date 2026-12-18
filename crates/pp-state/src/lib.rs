@@ -1021,4 +1021,25 @@ mod tests {
             Some(crate::NOTICE_ERROR_TTL_SECS)
         );
     }
+
+    /// TR-09 (+ST-15): `switched` is an answer to this tab's own switch; a late echo for an
+    /// older click must not move the session on screen.
+    #[test]
+    fn t01_tr09_switched_echo_never_moves_active_session() {
+        let mut state = AppState {
+            active_session: Some(2),
+            ..AppState::default()
+        };
+        for (seq, id) in [(1u64, 1u64), (2, 2)] {
+            apply_server_event(
+                &mut state,
+                ServerEvent::Switched(pp_protocol::types::SwitchedEvent {
+                    seq,
+                    conversation_id: Some(id),
+                }),
+            );
+            assert_eq!(state.active_session, Some(2), "after switched seq {seq}");
+        }
+        assert_eq!(state.switch_seq, 2);
+    }
 }
