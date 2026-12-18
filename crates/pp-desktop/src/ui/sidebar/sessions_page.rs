@@ -1,21 +1,90 @@
 use std::collections::HashMap;
 
 use pp_protocol::types::{ConversationId, SessionListItem};
-use pp_state::family::{FamilyIndex, at_work};
-use pp_state::SidebarTab;
-use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, el, row, text};
+use pp_state::family::{FamilyIndex, IndexFilter, IndexScope, index_scope_counts};
+use pp_state::{Priority, SidebarTab};
+use rune::{Color, Cursor, El, Icon, ScrollSpec, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 
-use crate::app_state::DesktopState;
+use crate::app_state::{DesktopState, WorkspaceBoard};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
+use crate::ui::boards::SessionIndexState;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_button;
 
-use super::groups::render_grouped_sessions_list;
+use super::groups::{prefetch_local_tz, render_grouped_sessions_list};
 use super::search::render_search_and_filters;
 use super::select_bar::render_bulk_select_bar;
-use super::matches_tag_filter;
+
+fn open_session_index(st: &mut DesktopState, scope: IndexScope, query: &str) {
+    let idx = st
+        .session_index
+        .get_or_insert_with(SessionIndexState::new_boxed);
+    idx.reset();
+    idx.set_scope(scope, 0);
+    let trimmed = query.trim();
+    if !trimmed.is_empty() {
+        idx.search = TextEdit::new(trimmed);
+    }
+    st.open_workspace_board(WorkspaceBoard::Family {
+        root_id: 0,
+        filter: IndexFilter::All.as_str().to_string(),
+        page: 0,
+    });
+}
+
+fn render_index_shortcut(
+    key: &'static str,
+    scope: IndexScope,
+    label: String,
+    icon: &'static Icon,
+    warn: bool,
+    t: &PocketTokens,
+    k: &Kit,
+) -> El {
+    let (accent, icon_color) = if warn {
+        (t.warn, t.warn)
+    } else {
+        (t.text, t.muted)
+    };
+    sheet_button(
+        row()
+            .key(key)
+            .h(24.0)
+            .px(7.0)
+            .gap(4.0)
+            .items_center()
+            .radius(t.r_row)
+            .hover_fill(t.card)
+            .fluid()
+            .child(icons::svg(icon, 12.5, icon_color).a11y_hidden())
+            .child(
+                text(label.clone())
+                    .font(k.ty.small_medium)
+                    .color(accent)
+                    .truncate(),
+            ),
+        label,
+        false,
+        k,
+        move |st: &mut DesktopState| {
+            open_session_index(st, scope, "");
+        },
+    )
+}
 
 pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> El {
+    #[cfg(test)]
+    let has_test_tz = s
+        .session_index
+        .as_deref()
+        .is_some_and(|idx| idx.test_tz.is_some());
+    #[cfg(not(test))]
+    let has_test_tz = false;
+    if !has_test_tz {
+        prefetch_local_tz();
+    }
     let needs_you_count = s.app.needs_you_count();
     let total_visible = if s.app.sidebar_tab == SidebarTab::Archived {
         s.app.sessions.iter().filter(|x| x.is_archived()).count()
@@ -146,96 +215,114 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
         tabs_bar = tabs_bar.child(btn);
     }
 
-    let tabs_wrap = row().w_full().px(12.0).pb(7.0).child(tabs_bar);
+    let tabs_wrap = row()
+        .key("sidebar-tabs-wrap")
+        .w_full()
+        .px(12.0)
+        .pb(7.0)
+        .child(tabs_bar);
 
-    // Recent tab segmented toggle: "All sessions" | "Pinned & working · N"
-    let recent_toggle_bar = if s.app.sidebar_tab == SidebarTab::Recent {
-        let pinned_working_count = s
-            .app
-            .sessions
-            .iter()
-            .filter(|sess| {
-                !sess.is_archived()
-                    && matches_tag_filter(s, sess)
-                    && (s.app.pinned_sessions.contains(&sess.id) || at_work(sess))
-            })
-            .count();
-
-        let all_active = !s.recent_filter_pinned;
-        let pw_active = s.recent_filter_pinned;
-
+    // Session Index shortcut links (`web/sessions.js:3902-3912`, X-173):
+    // - While searching: one full-width link forwarding the query to the Session Index (`all`).
+    // - On the Recent tab: `All sessions`, `Needs you · N`, `Pinned & working · N`.
+    let search_query = s.app.sidebar_search.trim();
+    let searching = !search_query.is_empty();
+    let index_shortcuts_bar = if searching {
+        let query_owned = search_query.to_string();
+        let search_btn = sheet_button(
+            row()
+                .key("sidebar-index-search")
+                .w_full()
+                .min_h(30.0)
+                .px(8.0)
+                .py(4.0)
+                .gap(7.0)
+                .items_center()
+                .radius(t.r_row)
+                .hover_fill(t.card)
+                .fluid()
+                .child(icons::svg(&icons::SEARCH, 13.0, t.muted).a11y_hidden())
+                .child(
+                    col()
+                        .fluid()
+                        .grow(1.0)
+                        .gap(1.0)
+                        .child(
+                            text("Filter sessions by these words")
+                                .font(k.ty.small_medium)
+                                .color(t.text)
+                                .truncate(),
+                        )
+                        .child(
+                            text("Titles, folders and more · Not messages")
+                                .font(TextStyle::new(10.5, 450.0).lh(13.0))
+                                .color(t.muted)
+                                .truncate(),
+                        ),
+                )
+                .child(icons::svg(&icons::CHEVRON_RIGHT, 12.0, t.faint).a11y_hidden()),
+            "Filter sessions by these words",
+            false,
+            k,
+            move |st: &mut DesktopState| {
+                open_session_index(st, IndexScope::All, &query_owned);
+            },
+        );
         Some(
             row()
-                .key("sidebar-recent-filter-bar")
+                .key("sidebar-index-search-bar")
                 .w_full()
                 .px(12.0)
                 .pb(7.0)
-                .gap(4.0)
-                .items_center()
-                .justify_between()
-                .child(
-                    el().key("recent-filter-all")
-                        .px(6.0)
-                        .py(3.0)
-                        .radius(t.r_row)
-                        .fill(if all_active {
-                            t.card_raised
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .hover_fill(t.card)
-                        .cursor(Cursor::Pointer)
-                        .hit()
-                        .on_press(|st: &mut DesktopState| {
-                            st.recent_filter_pinned = false;
-                            st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
-                        })
-                        .child(
-                            text("All sessions")
-                                .font(if all_active {
-                                    k.ty.small_medium
-                                } else {
-                                    k.ty.small
-                                })
-                                .color(if all_active { t.text } else { t.muted }),
-                        ),
-                )
-                .child(
-                    el().key("recent-filter-pinned-working")
-                        .px(6.0)
-                        .py(3.0)
-                        .radius(t.r_row)
-                        .fill(if pw_active {
-                            t.brand_soft
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .border(
-                            1.0,
-                            if pw_active {
-                                t.brand.alpha(0.35)
-                            } else {
-                                Color::TRANSPARENT
-                            },
-                        )
-                        .hover_fill(if pw_active { t.brand_soft } else { t.card })
-                        .cursor(Cursor::Pointer)
-                        .hit()
-                        .on_press(|st: &mut DesktopState| {
-                            st.recent_filter_pinned = true;
-                            st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
-                        })
-                        .child(
-                            text(format!("Pinned & working · {pinned_working_count}"))
-                                .font(if pw_active {
-                                    k.ty.small_medium
-                                } else {
-                                    k.ty.small
-                                })
-                                .color(if pw_active { t.brand } else { t.muted }),
-                        ),
-                ),
+                .child(search_btn),
         )
+    } else if s.app.sidebar_tab == SidebarTab::Recent && !s.app.sessions.is_empty() {
+        let priority = Priority::new(&s.app);
+        let counts = index_scope_counts(&s.app, &priority);
+
+        let mut bar = row()
+            .key("sidebar-index-shortcuts")
+            .w_full()
+            .px(12.0)
+            .pb(7.0)
+            .gap(4.0)
+            .flex_wrap()
+            .items_center()
+            .child(render_index_shortcut(
+                "sidebar-index-all",
+                IndexScope::All,
+                "All sessions".to_string(),
+                &icons::SEARCH,
+                false,
+                t,
+                k,
+            ));
+
+        if counts.attention > 0 {
+            bar = bar.child(render_index_shortcut(
+                "sidebar-index-attention",
+                IndexScope::Attention,
+                format!("Needs you · {}", counts.attention),
+                &icons::SHIELD,
+                true,
+                t,
+                k,
+            ));
+        }
+
+        if counts.work > 0 {
+            bar = bar.child(render_index_shortcut(
+                "sidebar-index-work",
+                IndexScope::Work,
+                format!("Pinned & working · {}", counts.work),
+                &icons::PIN,
+                false,
+                t,
+                k,
+            ));
+        }
+
+        Some(bar)
     } else {
         None
     };
@@ -265,12 +352,12 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
 
     page = page.child(tabs_wrap);
 
-    if let Some(toggle) = recent_toggle_bar {
-        page = page.child(toggle);
+    if let Some(shortcuts) = index_shortcuts_bar {
+        page = page.child(shortcuts);
     }
 
     page = page
-        .child(el().w_full().h(1.0).fill(t.hair))
+        .child(el().key("sidebar-sessions-divider").w_full().h(1.0).fill(t.hair))
         .child(list_scroll);
 
     if !s.app.multi_selected.is_empty() {
