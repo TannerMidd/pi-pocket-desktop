@@ -1,6 +1,6 @@
 # Security policy
 
-Pi Pocket Desktop is an experimental alpha maintained by one person. Only the latest release and the `main` branch get fixes.
+Pi Pocket Desktop is an alpha maintained by one person. Only the latest release and the `main` branch get fixes.
 
 ## Report a vulnerability privately
 

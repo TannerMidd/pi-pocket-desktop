@@ -6,7 +6,7 @@ A native desktop app for [Pi Pocket](https://github.com/TannerMidd/pi-pocket), w
 [![MIT license](https://img.shields.io/badge/license-MIT-7ca3d2)](LICENSE)
 
 > [!WARNING]
-> Experimental alpha: expect defects. Linux x86_64 is tested live. The macOS and Windows builds compile and pass their tests on CI, but no person has run them yet.
+> Alpha: expect defects. Linux x86_64 is tested live. The macOS and Windows builds compile and pass their tests on CI, but no person has run them yet.
 
 <p align="center">
   <img src="docs/images/hero.png" alt="Pi Pocket Desktop: the lead session 'Checkout release' with 3 linked sessions at work under it in the Priority sidebar, its plan in the transcript, and the team bar showing '3 working' above the message box." width="100%">
