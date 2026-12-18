@@ -13,7 +13,10 @@ pub use paging::{
     EARLIER_CONTEXT_ROWS, HISTORY_REQUEST_KEY, apply_context_page, apply_history_page,
     earlier_anchor, loaded_from, loaded_segments, tag_history_page,
 };
-pub use segments::{ActivityItem, TranscriptSegment, build_transcript_segments};
+pub use segments::{
+    ActivityItem, TranscriptPart, TranscriptSegment, build_transcript_parts,
+    build_transcript_segments,
+};
 pub use sessions::{PriorityBuckets, filter_sessions, group_sessions_priority};
 pub use view::apply_live_message_delta;
 use view::apply_view_payload;
