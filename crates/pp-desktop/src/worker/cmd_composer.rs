@@ -75,11 +75,32 @@ pub(super) async fn handle(
             text,
             mode,
             attachments,
+            request_id,
+            inline_files,
         } => {
-            let req_id = PocketClient::new_request_id();
-            client
-                .submit(id, &text, &req_id, Some(mode.as_api_str()), &attachments)
-                .await?;
+            // The answer goes to the composer, which gives the text back on a failure (P-121):
+            // so a failure is no `ActionError` banner too.
+            let sent = client
+                .submit_with_inline_files(
+                    id,
+                    &text,
+                    &request_id,
+                    Some(mode.as_api_str()),
+                    &attachments,
+                    inline_files,
+                )
+                .await;
+            emit(match sent {
+                Ok(_) => BackendEvent::SubmitAccepted {
+                    conv_id: id,
+                    request_id,
+                },
+                Err(err) => BackendEvent::SubmitFailed {
+                    conv_id: id,
+                    request_id,
+                    error: err.to_string(),
+                },
+            });
         }
         BackendCommand::UploadAttachment {
             conv_id,

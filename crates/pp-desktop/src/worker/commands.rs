@@ -95,11 +95,17 @@ pub enum BackendCommand {
         model: Option<(String, String)>,
         worktree: bool,
     },
+    /// The composer's send (P-121, P-129). The worker answers with
+    /// [`BackendEvent::SubmitAccepted`] or [`BackendEvent::SubmitFailed`].
     SubmitWithAttachments {
         id: ConversationId,
         text: String,
         mode: SendMode,
         attachments: Vec<Attachment>,
+        /// Kept for the same message until the server accepts it.
+        request_id: String,
+        /// "Send @files along": the files the message names with `@` go along.
+        inline_files: bool,
     },
     // ── lane: composer.queue ──────────────────────────────────────────
     //    composer.queue: add new items at the end of this lane.
@@ -815,6 +821,17 @@ pub enum BackendEvent {
     //    composer.send: add new items at the end of this lane.
     // ── end of composer.send lane header ──
     SwitchedToNewSession(ConversationId),
+    /// The server accepted the composer message `request_id`.
+    SubmitAccepted {
+        conv_id: ConversationId,
+        request_id: String,
+    },
+    /// The composer message `request_id` did not go: the composer gives its text back (P-121).
+    SubmitFailed {
+        conv_id: ConversationId,
+        request_id: String,
+        error: String,
+    },
     // ── lane: composer.queue ──────────────────────────────────────────
     //    composer.queue: add new items at the end of this lane.
     // ── end of composer.queue lane header ──
