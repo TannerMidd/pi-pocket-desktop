@@ -94,7 +94,18 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             let mut changed = false;
             for (k, ts) in seen_map {
                 if let Ok(id) = k.parse::<ConversationId>() {
-                    changed |= state.seen_at.insert(id, ts) != Some(ts);
+                    match state.seen_at.get_mut(&id) {
+                        Some(existing) => {
+                            if ts > *existing {
+                                *existing = ts;
+                                changed = true;
+                            }
+                        }
+                        None => {
+                            state.seen_at.insert(id, ts);
+                            changed = true;
+                        }
+                    }
                 }
             }
             // A read on another device must reach the sidebar memo (X-149).
@@ -441,7 +452,13 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
         }
         ServerEvent::Notes(notes_ev) => {
             let room = state.rooms.entry(notes_ev.conversation_id).or_default();
-            room.notes = Some(notes_ev);
+            if room
+                .notes
+                .as_ref()
+                .is_none_or(|kept| notes_ev.rev > kept.rev)
+            {
+                room.notes = Some(notes_ev);
+            }
         }
         ServerEvent::Presence(pres_ev) => {
             let room = state.rooms.entry(pres_ev.conversation_id).or_default();
@@ -805,9 +822,11 @@ pub fn is_other_person(state: &AppState, user_id: &str) -> bool {
 /// Keeps the connection fields (`connection`, `server_url`, `server_token`, `tab_id`,
 /// `switch_seq`, `connect_trial`, `connect_error`, `connect_keeps_current`, the in-memory keys
 /// `server_tokens` and `found_token_origins`), the notices about the connection itself,
-/// the look, and the local prefs (pins, drafts, sent history, favorite models, viewed marks,
-/// cleared work, tag filter). The other notices (with their Undo and links) belonged to the old
-/// server and go (SC-01).
+/// the look, and the local prefs (pins, drafts, sent history, favorite models, cleared work,
+/// tag filter). Viewed marks move with the server scope on the desktop
+/// (`forget_server_scope` -> `stash_kept_scope`) and come back at the next `hello` of that
+/// scope. The other notices (with their Undo and links) belonged to the old server and go
+/// (SC-01).
 pub fn reset_server_scope(state: &mut AppState) {
     state.notices.retain(|n| n.connection);
     state.connection_id = None;
@@ -1341,5 +1360,145 @@ mod b111c_tests {
             })),
         );
         assert_eq!(st.rooms[&7].missing, None);
+    }
+}
+
+#[cfg(test)]
+mod t10_tests {
+    use std::collections::HashMap;
+
+    use pp_protocol::types::{NotesEvent, ServerEvent};
+
+    use super::*;
+
+    #[test]
+    fn t10_st21_seen_event_never_lowers_local_mark() {
+        let mut st = AppState::default();
+        st.seen_at.insert(7, 100);
+        let rev_before = st.sessions_rev;
+
+        // An older server seen mark must not lower the local mark or bump sessions_rev.
+        apply_server_event(
+            &mut st,
+            ServerEvent::Seen(HashMap::from([("7".to_string(), 50_u64)])),
+        );
+        assert_eq!(st.seen_at.get(&7), Some(&100));
+        assert_eq!(st.sessions_rev, rev_before);
+
+        // An equal mark changes nothing.
+        apply_server_event(
+            &mut st,
+            ServerEvent::Seen(HashMap::from([("7".to_string(), 100_u64)])),
+        );
+        assert_eq!(st.seen_at.get(&7), Some(&100));
+        assert_eq!(st.sessions_rev, rev_before);
+
+        // A newer mark (and a brand-new session mark) applies and bumps sessions_rev (T-57).
+        apply_server_event(
+            &mut st,
+            ServerEvent::Seen(HashMap::from([
+                ("7".to_string(), 150_u64),
+                ("8".to_string(), 40_u64),
+            ])),
+        );
+        assert_eq!(st.seen_at.get(&7), Some(&150));
+        assert_eq!(st.seen_at.get(&8), Some(&40));
+        assert_eq!(st.sessions_rev, rev_before.wrapping_add(1));
+
+        // Mixed batch: older entry stays at max, newer entry advances and bumps sessions_rev.
+        let rev_mid = st.sessions_rev;
+        apply_server_event(
+            &mut st,
+            ServerEvent::Seen(HashMap::from([
+                ("7".to_string(), 120_u64),
+                ("8".to_string(), 90_u64),
+            ])),
+        );
+        assert_eq!(st.seen_at.get(&7), Some(&150));
+        assert_eq!(st.seen_at.get(&8), Some(&90));
+        assert_eq!(st.sessions_rev, rev_mid.wrapping_add(1));
+    }
+
+    #[test]
+    fn t10_tr15_older_notes_rev_is_ignored() {
+        let mut st = AppState::default();
+
+        // Initial notes at rev 0 apply when the room has no notes yet.
+        apply_server_event(
+            &mut st,
+            ServerEvent::Notes(NotesEvent {
+                conversation_id: 7,
+                text: String::new(),
+                rev: 0,
+                by: None,
+                at: None,
+            }),
+        );
+        let initial = st.rooms[&7].notes.as_ref().expect("initial notes stored");
+        assert_eq!(initial.rev, 0);
+        assert_eq!(initial.text, "");
+
+        // Newer rev applies.
+        apply_server_event(
+            &mut st,
+            ServerEvent::Notes(NotesEvent {
+                conversation_id: 7,
+                text: "newer".into(),
+                rev: 6,
+                by: Some("bob".into()),
+                at: Some(600),
+            }),
+        );
+        let kept = st.rooms[&7].notes.as_ref().expect("rev 6 stored");
+        assert_eq!(kept.rev, 6);
+        assert_eq!(kept.text, "newer");
+
+        // Older rev (for example a late REST SaveNotes answer) must be ignored.
+        apply_server_event(
+            &mut st,
+            ServerEvent::Notes(NotesEvent {
+                conversation_id: 7,
+                text: "older".into(),
+                rev: 5,
+                by: Some("alice".into()),
+                at: Some(500),
+            }),
+        );
+        let after_older = st.rooms[&7].notes.as_ref().expect("rev 6 kept");
+        assert_eq!(after_older.rev, 6);
+        assert_eq!(after_older.text, "newer");
+        assert_eq!(after_older.by.as_deref(), Some("bob"));
+
+        // Equal rev is not newer and must also be ignored.
+        apply_server_event(
+            &mut st,
+            ServerEvent::Notes(NotesEvent {
+                conversation_id: 7,
+                text: "same rev".into(),
+                rev: 6,
+                by: Some("alice".into()),
+                at: Some(550),
+            }),
+        );
+        let after_same = st.rooms[&7].notes.as_ref().expect("rev 6 still kept");
+        assert_eq!(after_same.rev, 6);
+        assert_eq!(after_same.text, "newer");
+        assert_eq!(after_same.by.as_deref(), Some("bob"));
+
+        // Strictly newer rev replaces the kept notes.
+        apply_server_event(
+            &mut st,
+            ServerEvent::Notes(NotesEvent {
+                conversation_id: 7,
+                text: "newest".into(),
+                rev: 7,
+                by: Some("alice".into()),
+                at: Some(700),
+            }),
+        );
+        let after_newer = st.rooms[&7].notes.as_ref().expect("rev 7 stored");
+        assert_eq!(after_newer.rev, 7);
+        assert_eq!(after_newer.text, "newest");
+        assert_eq!(after_newer.by.as_deref(), Some("alice"));
     }
 }
