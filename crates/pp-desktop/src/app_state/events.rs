@@ -393,6 +393,27 @@ impl DesktopState {
             } => {
                 self.submit_failed(conv_id, &request_id, &error);
             }
+            BackendEvent::ShellStarted {
+                conv_id,
+                task_id,
+                command,
+            } => {
+                let server = pp_state::normalize_server_url(&self.app.server_url);
+                let now = self.now_secs;
+                self.started_shells.retain(|sh| {
+                    sh.server == server
+                        && sh.is_fresh(now)
+                        && !(sh.conv_id == conv_id && sh.task_id == task_id)
+                });
+                let started = crate::ui::transcript::StartedShell {
+                    conv_id,
+                    task_id,
+                    command,
+                    server,
+                    at_secs: now,
+                };
+                self.started_shells.push(started);
+            }
             // ── lane: composer.queue ──────────────────────────────────────────
             //    composer.queue: add new items at the end of this lane.
             // ── end of composer.queue lane header ──

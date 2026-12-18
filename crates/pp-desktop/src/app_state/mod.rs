@@ -495,6 +495,8 @@ pub struct DesktopState {
     /// The fingerprint and request id of the last failed send of each session: the same message
     /// sent again keeps its id, so the server does not post it twice.
     pub retry_requests: HashMap<ConversationId, (String, String)>,
+    /// `!` commands this window started that have no entry yet (X-119, web `pendingShells`).
+    pub(crate) started_shells: Vec<crate::ui::transcript::StartedShell>,
     // ── lane: composer.queue ──────────────────────────────────────────
     //    composer.queue: add new items at the end of this lane.
     // ── end of composer.queue lane header ──
@@ -524,6 +526,10 @@ pub struct DesktopState {
     pub code_copied: Option<(String, f64)>,
     /// Long code blocks (> 30 lines) expanded by the user, keyed by block id (X-30).
     pub code_expanded: HashSet<String>,
+    /// Where each transcript pane's view is, by pane key (X-99). Interior-mutable: the view
+    /// notes new rows while it draws.
+    pub(crate) pane_scroll:
+        std::cell::RefCell<HashMap<String, crate::ui::transcript::PaneScrollState>>,
     // ── lane: transcript.tools ────────────────────────────────────────
     //    transcript.tools: add new items at the end of this lane.
     // ── end of transcript.tools lane header ──
@@ -828,6 +834,7 @@ impl DesktopState {
             pending_attachments: SessionAttachments::default(),
             sending_messages: HashMap::new(),
             retry_requests: HashMap::new(),
+            started_shells: Vec::new(),
             // ── lane: composer.queue ──────────────────────────────────────────
             //    composer.queue: add new items at the end of this lane.
             // ── end of composer.queue lane header ──
@@ -848,6 +855,7 @@ impl DesktopState {
             image_auto_requested: std::sync::Mutex::new(HashSet::new()),
             code_copied: None,
             code_expanded: HashSet::new(),
+            pane_scroll: std::cell::RefCell::new(HashMap::new()),
             // ── lane: transcript.tools ────────────────────────────────────────
             //    transcript.tools: add new items at the end of this lane.
             // ── end of transcript.tools lane header ──

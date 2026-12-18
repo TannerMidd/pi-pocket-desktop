@@ -952,6 +952,13 @@ pub enum BackendEvent {
         request_id: String,
         error: String,
     },
+    /// The server started the `!` command `task_id` (X-119): its pending row shows until its
+    /// entry comes, also when the Running board does not list it.
+    ShellStarted {
+        conv_id: ConversationId,
+        task_id: u64,
+        command: String,
+    },
     // ── lane: composer.queue ──────────────────────────────────────────
     //    composer.queue: add new items at the end of this lane.
     // ── end of composer.queue lane header ──

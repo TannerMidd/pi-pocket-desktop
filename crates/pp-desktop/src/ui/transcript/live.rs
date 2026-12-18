@@ -24,6 +24,8 @@ use super::wells::{render_ansi_well, status_pill};
 // Live Streaming Section
 // ---------------------------------------------------------------------------
 
+/// The answer being written: its live thoughts, words, calls, and tool slots. `None` when it has
+/// none yet. The live line draws apart, last (`render_live_tail`, X-120).
 pub(super) fn render_live_section(
     s: &DesktopState,
     room: &RoomState,
@@ -31,7 +33,8 @@ pub(super) fn render_live_section(
     metrics: TranscriptMetrics,
     k: &Kit,
     t: &PocketTokens,
-) -> El {
+) -> Option<El> {
+    let mut any = false;
     let mut section = col()
         .key(format!("{pane_key}-live-sec"))
         .w_full()
@@ -70,6 +73,7 @@ pub(super) fn render_live_section(
                     t,
                 ) {
                     section = section.child(node);
+                    any = true;
                 }
             }
             ClientBlock::Text { text: txt } if !txt.trim().is_empty() => {
@@ -98,6 +102,7 @@ pub(super) fn render_live_section(
                         .child(pi_avatar)
                         .child(col().grow(1.0).min_w(0.0).child(md)),
                 );
+                any = true;
             }
             ClientBlock::ToolCall {
                 id, name, args, ..
@@ -139,6 +144,7 @@ pub(super) fn render_live_section(
                                 t,
                             )),
                     );
+                    any = true;
                 }
             }
             ClientBlock::Text { .. } | ClientBlock::Unknown => {}
@@ -149,22 +155,42 @@ pub(super) fn render_live_section(
         if !slot.call_id.is_empty() && paired_calls.contains(slot.call_id.as_str()) {
             continue;
         }
+        // A `!` command's slot is its pending row (`shell::render_pending_shells`): draw it once.
+        if is_shell_task_slot(slot) {
+            continue;
+        }
         section = section.child(render_live_tool_slot(slot, idx, pane_key, k, t));
+        any = true;
     }
 
+    any.then_some(section)
+}
+
+fn is_shell_task_slot(slot: &ClientToolSlot) -> bool {
+    slot.task_id.is_some()
+        && (slot.name.eq_ignore_ascii_case("pocket.shell")
+            || slot.name.eq_ignore_ascii_case("shell"))
+}
+
+/// The live line, while the room works, compacts, or waits for a limit; it draws last, under
+/// the approvals, the run failure, and the post-turn footer (web `transcript.js`, X-120).
+pub(super) fn render_live_tail(
+    s: &DesktopState,
+    room: &RoomState,
+    pane_key: &str,
+    k: &Kit,
+    t: &PocketTokens,
+) -> Option<El> {
     let has_active_live_line = room.live.busy
         || !room.live.compactions.is_empty()
         || room.live.limit.is_some()
         || !room.live_blocks.is_empty()
         || !room.live.tools.is_empty();
-
-    if has_active_live_line {
-        observe_turn_exit(s, room);
-        section = section.child(render_live_line(s, room, pane_key, k, t));
-    } else if let Some(footer) = render_post_turn_footer(s, room, pane_key, k, t) {
-        section = section.child(footer);
+    if !has_active_live_line {
+        return None;
     }
-    section
+    observe_turn_exit(s, room);
+    Some(render_live_line(s, room, pane_key, k, t))
 }
 
 fn render_live_tool_slot(
@@ -925,7 +951,7 @@ pub(crate) fn render_turn_exit_dot(pane_key: &str, t: &PocketTokens) -> El {
 /// Renders either the stopped-before-answer quiet line (P-082) or the turn-exit hand-off dot
 /// (P-083) when the room is idle.
 ///
-/// Wiring hook for `D:ui/transcript/mod.rs` right after `render_live_section`.
+/// `D:ui/transcript/mod.rs` draws it after the run failure box, above the live line.
 pub(crate) fn render_post_turn_footer(
     s: &DesktopState,
     room: &RoomState,

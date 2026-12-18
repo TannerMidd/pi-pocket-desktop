@@ -171,6 +171,12 @@ pub(super) async fn handle_action(
             context,
         } => {
             let task_id = client.run_shell(id, &command, context).await?;
+            // This window lists the command it started at once (X-119, web `pendingShells`).
+            emit_ev(BackendEvent::ShellStarted {
+                conv_id: id,
+                task_id,
+                command: command.clone(),
+            });
             // The pending `!` row (with Stop) reads the Running board: reload it at once, and
             // list the new task when the board was read before the task showed (P-088).
             match client.get_running_board().await {
