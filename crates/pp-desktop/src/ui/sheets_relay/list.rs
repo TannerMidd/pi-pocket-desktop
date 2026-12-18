@@ -14,13 +14,14 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{
-    compact_btn, compact_icon_btn, danger_compact_icon_btn, modal_header, sheet_toggle,
+    compact_btn, compact_icon_btn, danger_compact_icon_btn, modal_header, primary_icon_btn,
+    sheet_button, sheet_toggle,
 };
 use crate::worker::BackendCommand;
 
 use super::RELAY_ICON;
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -100,7 +101,7 @@ fn kind_label<'a>(resp: &'a RelayConnectorsResponse, kind: &'a str) -> &'a str {
         .unwrap_or(kind)
 }
 
-fn session_label(resp: &RelayConnectorsResponse, target: u64) -> String {
+pub(super) fn session_label(resp: &RelayConnectorsResponse, target: u64) -> String {
     match resp.sessions.iter().find(|s| s.id == target) {
         Some(session) if session.archived => format!("{} (archived)", session.title),
         Some(session) => session.title.clone(),
@@ -124,7 +125,7 @@ fn render_status_chip(id: &str, status: &RelayConnectorStatus, k: &Kit, t: &Pock
         .child(text(label).font(k.ty.small_medium).color(fg).truncate())
 }
 
-fn render_switch(
+pub(super) fn render_switch(
     key: String,
     name: &str,
     on: bool,
@@ -179,7 +180,7 @@ fn render_switch(
     }
 }
 
-fn render_error_box(key: String, message: &str, k: &Kit, t: &PocketTokens) -> El {
+pub(super) fn render_error_box(key: String, message: &str, k: &Kit, t: &PocketTokens) -> El {
     col()
         .key(key)
         .w_full()
@@ -191,7 +192,7 @@ fn render_error_box(key: String, message: &str, k: &Kit, t: &PocketTokens) -> El
         .child(text(message).font(k.ty.small).color(t.err).flow())
 }
 
-fn render_status_block(
+pub(super) fn render_status_block(
     connector: &RelayConnectorView,
     now_ms: u64,
     k: &Kit,
@@ -322,6 +323,37 @@ fn render_connector_card(
         },
     );
 
+    let cid_edit = cid.clone();
+    let edit_a11y = format!("Edit {}", connector.name);
+    let edit_body = row()
+        .key(format!("relay-edit-{cid}"))
+        .px(9.0)
+        .py(4.0)
+        .gap(5.0)
+        .items_center()
+        .radius(t.r_control)
+        .fill(t.card)
+        .border(1.0, t.hair_strong)
+        .hover_fill(if is_busy { Color::TRANSPARENT } else { k.c.hover })
+        .child(icons::svg(&icons::EDIT, 12.0, t.muted).a11y_hidden())
+        .child(text("Edit").font(k.ty.small_medium).color(t.text));
+    let edit_btn = sheet_button(
+        edit_body,
+        edit_a11y,
+        is_busy,
+        k,
+        move |st: &mut DesktopState| {
+            let Some((conn, kind)) = st.relay_ui.data.as_ref().and_then(|resp| {
+                let c = resp.connectors.iter().find(|c| c.id == cid_edit)?.clone();
+                let k = resp.kinds.iter().find(|k| k.kind == c.kind).cloned();
+                Some((c, k))
+            }) else {
+                return;
+            };
+            st.relay_ui.open_edit_form(&conn, kind.as_ref());
+        },
+    );
+
     let cid_ask = cid.clone();
     let delete_btn = if is_busy {
         crate::ui::sheets_settings::widgets::compact_icon_btn_disabled(
@@ -385,6 +417,7 @@ fn render_connector_card(
                 .gap(6.0)
                 .items_center()
                 .child(switch_ctrl)
+                .child(edit_btn)
                 .child(delete_btn),
         );
 
@@ -465,8 +498,8 @@ fn render_connector_card(
     card
 }
 
-/// Renders the Relay sheet modal card (`ActiveModal::Relay`).
-pub fn render_relay_modal(s: &DesktopState, k: &Kit) -> El {
+/// Renders the Relay sheet list view modal card (`RelaySheetView::List`).
+pub(super) fn render_relay_list_modal(s: &DesktopState, k: &Kit) -> El {
     let t = k.ext::<PocketTokens>();
     let refresh_btn = compact_icon_btn(
         "relay-refresh-btn",
@@ -583,6 +616,22 @@ pub fn render_relay_modal(s: &DesktopState, k: &Kit) -> El {
                                 .font(k.ty.small)
                                 .color(t.muted)
                                 .flow(),
+                        )
+                        .child(
+                            row()
+                                .key("relay-empty-actions")
+                                .w_full()
+                                .min_w(0.0)
+                                .pt(6.0)
+                                .child(primary_icon_btn(
+                                    "relay-add-btn",
+                                    &icons::PLUS,
+                                    12.5,
+                                    "Add connector",
+                                    k,
+                                    &t,
+                                    |st: &mut DesktopState| st.relay_ui.open_kind_picker(),
+                                )),
                         ),
                 );
             } else {
@@ -597,7 +646,22 @@ pub fn render_relay_modal(s: &DesktopState, k: &Kit) -> El {
                         idx, connector, resp, s, now, k, &t,
                     ));
                 }
-                body_inner = body_inner.child(list_col);
+                body_inner = body_inner.child(list_col).child(
+                    row()
+                        .key("relay-list-footer")
+                        .w_full()
+                        .min_w(0.0)
+                        .justify_end()
+                        .child(primary_icon_btn(
+                            "relay-add-btn",
+                            &icons::PLUS,
+                            12.5,
+                            "Add connector",
+                            k,
+                            &t,
+                            |st: &mut DesktopState| st.relay_ui.open_kind_picker(),
+                        )),
+                );
             }
         }
     }
