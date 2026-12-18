@@ -1,6 +1,6 @@
 
 use pp_protocol::types::ConversationId;
-use pp_state::{ActiveModal, AppAction};
+use pp_state::{ActiveModal, AppAction, Priority};
 use rune::{
     Cursor, El, ScrollSpec, TextEdit, Tx, col,
     el, row, text,
@@ -38,11 +38,8 @@ pub(super) fn push_session_actions(
     let is_archived = item.is_some_and(|it| it.is_archived());
     let is_pinned = s.app.pinned_sessions.contains(&session_id);
 
-    let is_unread = item.is_some_and(|it| {
-        let seen = s.app.seen_at.get(&session_id).copied().unwrap_or(0);
-        let activity = it.ended_at.unwrap_or(0).max(it.chat_at.unwrap_or(0));
-        activity > 0 && activity > seen
-    });
+    // X-83: the one unread rule of the list (`Priority::unread`), with the marks of Mark unread.
+    let is_unread = item.is_some_and(|it| Priority::new(&s.app).unread(it));
 
     let header = parity_modal_header(
         &icons::SLIDERS,
@@ -190,32 +187,31 @@ pub(super) fn push_session_actions(
                     close_parity_overlay(st);
                 },
             ))
-            .child(sheet_action_row(
-                "sa-read",
-                if is_unread { &icons::CHECK } else { &icons::EYE },
-                if is_unread {
-                    "Mark read"
-                } else {
-                    "Mark unread"
-                },
-                "Sync read state",
-                false,
-                k,
-                t,
-                move |st| {
-                    if is_unread {
-                        st.maybe_mark_seen(session_id);
-                    } else {
-                        st.app.seen_at.remove(&session_id);
-                        st.last_seen_sent.remove(&session_id);
-                        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
-                        st.send_command(BackendCommand::MarkSeen {
-                            items: vec![(session_id, 0)],
-                        });
-                    }
-                    close_parity_overlay(st);
-                },
-            ))
+            // X-84, as web `sheets/session.js`: Mark read clears the seen gap and the mark; Mark
+            // unread keeps a mark in this app until the session opens. Not for an archived one.
+            .children((!is_archived).then(|| {
+                sheet_action_row(
+                    "sa-read",
+                    if is_unread { &icons::CHECK } else { &icons::EYE },
+                    if is_unread { "Mark read" } else { "Mark unread" },
+                    "In this app",
+                    false,
+                    k,
+                    t,
+                    move |st| {
+                        let marked = if is_unread {
+                            st.maybe_mark_seen(session_id);
+                            st.app.seen_clock.set_unread(session_id, false)
+                        } else {
+                            st.app.seen_clock.set_unread(session_id, true)
+                        };
+                        if marked {
+                            st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+                        }
+                        close_parity_overlay(st);
+                    },
+                )
+            }))
             .child(sheet_action_row(
                 "sa-tags",
                 &icons::TAG,
@@ -404,3 +400,77 @@ fn submit_session_rename(st: &mut DesktopState, session_id: ConversationId, key:
     close_parity_overlay(st);
 }
 
+
+#[cfg(test)]
+mod tests {
+    use pp_state::{Priority, SidebarTab};
+    use rune::{Env, Runtime};
+
+    use crate::app_state::{DesktopState, Overlay};
+    use crate::text_flow::check::rect_of;
+
+    fn run(st: DesktopState) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 900.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    /// X-84: Mark unread on a run older than `since` (old news by the seen rule) puts the session
+    /// in Ready to read with its unread mark, in this app only; opening it clears the mark.
+    #[test]
+    fn t41_x84_mark_unread_on_an_old_run_shows_it_unread_until_opened() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.quiet_expanded = true;
+        let ended = st.app.session_by_id(106).and_then(|s| s.ended_at).expect("106 ended");
+        st.app.seen_clock.since = Some(ended + 1);
+        st.app.seen_at.remove(&106);
+        let seen_before = st.app.seen_at.clone();
+        st.open_overlay(Overlay::SessionActions { session_id: 106 });
+
+        let mut rt = run(st);
+        let _ = rect_of(&rt, "sess-row-quiet-106");
+        rt.click("sa-read");
+        rt.frame(2.5);
+        assert!(rt.state.app.seen_clock.is_unread(106), "marked unread here");
+        assert_eq!(rt.state.app.seen_at, seen_before, "no seen mark changes");
+        let _ = rect_of(&rt, "sess-row-ready-106");
+        let _ = rect_of(&rt, "sess-unread-dot-ready-106");
+        assert!(!has_key(&rt, "sess-row-quiet-106"));
+
+        // The sheet now offers Mark read, which clears the mark again.
+        rt.state.open_overlay(Overlay::SessionActions { session_id: 106 });
+        rt.invalidate();
+        rt.frame(3.0);
+        assert!(
+            rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("Mark read")),
+            "a marked session offers Mark read"
+        );
+        rt.click("sa-read");
+        rt.frame(3.5);
+        assert!(!rt.state.app.seen_clock.is_unread(106));
+        let sess = rt.state.app.session_by_id(106).expect("106");
+        assert!(!Priority::new(&rt.state.app).unread(sess), "read again");
+
+        // Mark unread again, then open it: opening clears the mark.
+        rt.state.open_overlay(Overlay::SessionActions { session_id: 106 });
+        rt.invalidate();
+        rt.frame(4.0);
+        rt.click("sa-read");
+        rt.frame(4.5);
+        assert!(rt.state.app.seen_clock.is_unread(106));
+        rt.click("sess-main-ready-106");
+        rt.frame(5.0);
+        assert_eq!(rt.state.app.active_session, Some(106));
+        assert!(!rt.state.app.seen_clock.is_unread(106), "opening clears the mark");
+    }
+}

@@ -1507,6 +1507,7 @@ impl DesktopState {
                     self.app.people_quote = None;
                 }
                 if let Some(cid) = *id {
+                    self.app.seen_clock.opened(cid);
                     self.app.mark_session_seen(cid);
                     // Seed an instant placeholder room from session metadata so switching
                     // between sessions never flashes Home while SSE `view` is in flight.
@@ -1532,9 +1533,9 @@ impl DesktopState {
                     room.approvals.retain(|a| a.id != *approval_id);
                 }
                 for sess in &mut self.app.sessions {
-                    if sess.approval.as_ref().is_some_and(|a| a.id == *approval_id) {
-                        sess.approval = None;
-                        sess.waiting = false;
+                    if let Some(ask) = sess.approval.take_if(|a| a.id == *approval_id) {
+                        // X-85: more calls behind it keep the session in Needs you (web `answeredNow`).
+                        sess.waiting = ask.count > 1;
                     }
                 }
                 self.app.push_notice(
@@ -1594,6 +1595,7 @@ impl DesktopState {
                     self.app.people_quote = None;
                 }
                 if let Some(cid) = *id {
+                    self.app.seen_clock.opened(cid);
                     self.app.mark_session_seen(cid);
                     // Seed an instant placeholder room from session metadata so switching
                     // between sessions never flashes Home while SSE `view` is in flight.
@@ -1652,9 +1654,9 @@ impl DesktopState {
                     room.approvals.retain(|a| a.id != *approval_id);
                 }
                 for sess in &mut self.app.sessions {
-                    if sess.approval.as_ref().is_some_and(|a| a.id == *approval_id) {
-                        sess.approval = None;
-                        sess.waiting = false;
+                    if let Some(ask) = sess.approval.take_if(|a| a.id == *approval_id) {
+                        // X-85: more calls behind it keep the session in Needs you (web `answeredNow`).
+                        sess.waiting = ask.count > 1;
                     }
                 }
                 self.app.push_notice(
