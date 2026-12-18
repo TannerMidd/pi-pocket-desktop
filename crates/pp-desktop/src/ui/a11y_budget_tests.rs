@@ -670,7 +670,7 @@ const BUDGET_A11Y_13: PkgBudget = PkgBudget {
 const BUDGET_A11Y_14: PkgBudget = PkgBudget {
     prefixes: &["launcher-"],
     rows: &[
-        (View::Launcher, WIDE, budget(0, 28, 3, 0, 0, 0, 0)),
+        (View::Launcher, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     ],
 };
 

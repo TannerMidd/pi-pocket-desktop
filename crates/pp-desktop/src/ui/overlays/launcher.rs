@@ -281,8 +281,11 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         let active = !prefix.is_empty() && s.app.launcher_query.trim_start().starts_with(prefix);
         let pill_body = row()
             .key(format!("launcher-prefix-{label}"))
-            .px(8.0)
-            .py(3.0)
+            .min_w(24.0)
+            .min_h(24.0)
+            .px(10.0)
+            .py(4.0)
+            .items_center()
             .radius(t.r_pill)
             .fill(if active { t.brand_soft } else { t.card })
             .border(
@@ -465,13 +468,27 @@ fn render_launcher_row(
             .size(18.0, 18.0)
             .center()
             .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.muted).a11y_hidden()),
-    };
+    }
+    .a11y_hidden();
 
-    let accessible_name = if item.subtitle.is_empty() {
-        item.title.clone()
-    } else {
-        format!("{}, {}", item.title, item.subtitle)
-    };
+    // Match the web launcher's `aria-label` order (`web/launcher.js:1336-1344`): title first,
+    // followed by subtitle and status/shortcut badge. Secondary text and the badge pill are
+    // hidden from the accessibility tree so the row's visible label starts with the title
+    // (WCAG 2.5.3 Label in Name) without double-speaking.
+    let mut name_parts: Vec<&str> = Vec::with_capacity(3);
+    let title_trimmed = item.title.trim();
+    if !title_trimmed.is_empty() {
+        name_parts.push(title_trimmed);
+    }
+    let subtitle_trimmed = item.subtitle.trim();
+    if !subtitle_trimmed.is_empty() {
+        name_parts.push(subtitle_trimmed);
+    }
+    let badge_trimmed = item.badge.trim();
+    if !badge_trimmed.is_empty() {
+        name_parts.push(badge_trimmed);
+    }
+    let accessible_name = name_parts.join(", ");
 
     let mut text_col = col().grow(1.0).min_w(0.0).gap(1.0).child(
         text(&item.title)
@@ -484,7 +501,8 @@ fn render_launcher_row(
             text(&item.subtitle)
                 .font(k.ty.small)
                 .color(t.muted)
-                .truncate(),
+                .truncate()
+                .a11y_hidden(),
         );
     }
 
@@ -528,23 +546,42 @@ fn render_launcher_row(
                 execute_launcher_entry(st, &item_key, tx);
                 return true;
             }
-            handle_launcher_key(st, ev, tx)
+            let prev_sel = st.app.launcher_selected;
+            st.app.launcher_selected = idx;
+            if handle_launcher_key(st, ev, tx) {
+                if st.app.launcher_open {
+                    let list = query_launcher_augmented(st, &st.app.launcher_query);
+                    let len = list.len().min(LAUNCHER_MAX_VISIBLE);
+                    if len > 0 {
+                        let sel = st.app.launcher_selected.min(len - 1);
+                        if let Some(next_item) = list.get(sel) {
+                            tx.focus(launcher_row_key(sel, next_item), true);
+                        }
+                    }
+                }
+                return true;
+            }
+            st.app.launcher_selected = prev_sel;
+            false
         })
         .child(leading)
         .child(text_col);
 
     if !item.badge.is_empty() {
-        row_el = row_el.child(badge_pill(
-            &item.badge,
-            if selected { t.brand } else { t.muted },
-            if selected {
-                t.brand.alpha(0.18)
-            } else {
-                t.card
-            },
-            k,
-            t,
-        ));
+        row_el = row_el.child(
+            badge_pill(
+                &item.badge,
+                if selected { t.brand } else { t.muted },
+                if selected {
+                    t.brand.alpha(0.18)
+                } else {
+                    t.card
+                },
+                k,
+                t,
+            )
+            .a11y_hidden(),
+        );
     }
 
     if let LauncherItemKind::Theme(palette_idx) = item.kind {
@@ -1244,6 +1281,371 @@ mod b225b_tests {
         t117_assert_updates_visibility_for_role("", false);
         t117_assert_updates_visibility_for_role("owner", true);
         t117_assert_updates_visibility_for_role("Owner", true);
+    }
+}
+
+#[cfg(test)]
+mod a11y14_tests {
+    use pp_state::ConnectionStatus;
+    use rune::{A11yAuditRule, Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+
+    use super::*;
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+    use crate::theme_kit::build_kit_cached_for_state;
+    use crate::ui::a11y_budget_tests::{View, measure_prefixes};
+
+    const WIDE: (f32, f32) = (1280.0, 800.0);
+    const COMPACT: (f32, f32) = (800.0, 560.0);
+    const PREFIX_CHIPS: &[(&str, &str)] = &[
+        ("launcher-prefix-> Actions", "> Actions"),
+        ("launcher-prefix-@ Sessions", "@ Sessions"),
+        ("launcher-prefix-# Themes", "# Themes"),
+    ];
+
+    fn demo_launcher_state(query: &str) -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.user.id = "u-me".into();
+        st.app.user.role = "owner".into();
+        st.open_launcher(query);
+        st
+    }
+
+    fn run_launcher(st: DesktopState, size: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, size, Env::new(true, 1.0));
+        rt.on_key = Some(crate::keys::on_key);
+        for step in 1..=6 {
+            rt.frame(f64::from(step) * 0.25);
+        }
+        rt
+    }
+
+    fn expected_row_name(item: &LauncherItem) -> String {
+        let mut parts = Vec::with_capacity(3);
+        let title = item.title.trim();
+        if !title.is_empty() {
+            parts.push(title);
+        }
+        let subtitle = item.subtitle.trim();
+        if !subtitle.is_empty() {
+            parts.push(subtitle);
+        }
+        let badge = item.badge.trim();
+        if !badge.is_empty() {
+            parts.push(badge);
+        }
+        parts.join(", ")
+    }
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 1e-3
+            && (a.g - b.g).abs() < 1e-3
+            && (a.b - b.b).abs() < 1e-3
+            && (a.a - b.a).abs() < 1e-3
+    }
+
+    fn has_focus_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring_color: Color) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && color_close(*color, ring_color)
+            )
+        })
+    }
+
+    #[inline(never)]
+    fn assert_query_rows_label_in_name(query: &str) {
+        let st = demo_launcher_state(query);
+        let items: Vec<LauncherItem> = query_launcher_augmented(&st, query)
+            .into_iter()
+            .take(LAUNCHER_MAX_VISIBLE)
+            .collect();
+        assert!(!items.is_empty(), "expected launcher items for query {query:?}");
+
+        let rt = run_launcher(st, WIDE);
+        let mismatches: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|issue| {
+                issue.rule == A11yAuditRule::LabelInNameMismatch
+                    && issue
+                        .key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("launcher-"))
+            })
+            .collect();
+        assert!(
+            mismatches.is_empty(),
+            "A11Y-14: query {query:?} has {} LabelInNameMismatch issue(s): {mismatches:#?}",
+            mismatches.len()
+        );
+
+        let els = rt.elements();
+        for (idx, item) in items.iter().enumerate() {
+            let key = launcher_row_key(idx, item);
+            let el = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+                .unwrap_or_else(|| panic!("missing launcher row `{key}` for query {query:?}"));
+            assert_eq!(el.role, "option", "row `{key}` must have role option");
+            assert!(el.focusable, "row `{key}` must be focusable");
+            let name = el
+                .accessible_name
+                .as_deref()
+                .or(el.label.as_deref())
+                .unwrap_or("");
+            let expected = expected_row_name(item);
+            assert_eq!(
+                name, expected,
+                "A11Y-14: row `{key}` accessible name must follow web aria-label order (title, subtitle, badge)"
+            );
+            assert!(
+                name.starts_with(item.title.trim()),
+                "A11Y-14: row `{key}` accessible name {name:?} must start with visible title {:?}",
+                item.title.trim()
+            );
+        }
+    }
+
+    #[inline(never)]
+    fn assert_focused_row_arrows_and_ring() {
+        let st = demo_launcher_state("");
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let items: Vec<LauncherItem> = query_launcher_augmented(&st, "")
+            .into_iter()
+            .take(LAUNCHER_MAX_VISIBLE)
+            .collect();
+        assert!(items.len() >= 2, "expected at least 2 demo launcher rows");
+
+        let mut rt = run_launcher(st, WIDE);
+        let row0_key = launcher_row_key(0, &items[0]);
+        let row1_key = launcher_row_key(1, &items[1]);
+
+        // Tab from autofocused search input lands on row 0.
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods::NONE,
+        });
+        rt.frame(1.75);
+        let focused = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.focused)
+            .expect("expected a focused launcher row after Tab from search input");
+        assert_eq!(focused.key.as_deref(), Some(row0_key.as_str()));
+        assert!(
+            focused
+                .accessible_name
+                .as_deref()
+                .is_some_and(|n| n.starts_with(items[0].title.trim())),
+            "focused row 0 name {:?} must start with visible title {:?}",
+            focused.accessible_name,
+            items[0].title.trim()
+        );
+        assert!(
+            has_focus_ring(&mut rt, 1.80, ring_color),
+            "focused launcher row 0 must draw the kit focus ring"
+        );
+
+        // Down from focused row 0 moves selection and focus to row 1.
+        rt.key(KeyEvent {
+            key: Key::Down,
+            mods: Mods::NONE,
+        });
+        rt.frame(2.0);
+        assert_eq!(rt.state.app.launcher_selected, 1);
+        let focused = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.focused)
+            .expect("expected a focused launcher row after Down");
+        assert_eq!(
+            focused.key.as_deref(),
+            Some(row1_key.as_str()),
+            "Down on focused row 0 must move focus to row 1"
+        );
+        assert!(
+            focused
+                .accessible_name
+                .as_deref()
+                .is_some_and(|n| n.starts_with(items[1].title.trim())),
+            "focused row 1 name {:?} must start with visible title {:?}",
+            focused.accessible_name,
+            items[1].title.trim()
+        );
+
+        // Up from focused row 1 moves selection and focus back to row 0.
+        rt.key(KeyEvent {
+            key: Key::Up,
+            mods: Mods::NONE,
+        });
+        rt.frame(2.25);
+        assert_eq!(rt.state.app.launcher_selected, 0);
+        let focused = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.focused)
+            .expect("expected a focused launcher row after Up");
+        assert_eq!(
+            focused.key.as_deref(),
+            Some(row0_key.as_str()),
+            "Up on focused row 1 must move focus back to row 0"
+        );
+    }
+
+    #[inline(never)]
+    fn assert_prefix_chips_at(size: (f32, f32)) {
+        let st = demo_launcher_state("");
+        let rt = run_launcher(st, size);
+        assert_no_horizontal_overflow(&rt, "launcher-panel", "A11Y-14 launcher");
+
+        let small_prefix_issues: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|issue| {
+                issue.rule == A11yAuditRule::SmallTarget
+                    && issue
+                        .key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("launcher-prefix-"))
+            })
+            .collect();
+        assert!(
+            small_prefix_issues.is_empty(),
+            "A11Y-14: prefix chips at {size:?} must have zero SmallTarget audit issues: {small_prefix_issues:#?}"
+        );
+
+        let els = rt.elements();
+        for &(key, label) in PREFIX_CHIPS {
+            let r = rect_of(&rt, key);
+            assert!(
+                r[2] >= 24.0 && r[3] >= 24.0,
+                "A11Y-14: `{key}` at {size:?} rect {r:?} must be at least 24x24 pt"
+            );
+            let el = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing `{key}`"));
+            assert_eq!(el.role, "button", "`{key}` must have role button");
+            assert!(el.focusable, "`{key}` must be focusable");
+            assert_eq!(
+                el.accessible_name.as_deref(),
+                Some(label),
+                "`{key}` accessible name must match its visible label"
+            );
+            assert!(
+                el.target[2] >= 24.0 && el.target[3] >= 24.0,
+                "A11Y-14: `{key}` at {size:?} hit target {:?} must be at least 24x24 pt",
+                el.target
+            );
+        }
+    }
+
+    #[inline(never)]
+    fn assert_prefix_chip_keyboard_and_focus_ring() {
+        let st = demo_launcher_state("");
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run_launcher(st, WIDE);
+
+        // Shift+Tab from autofocused search input reaches `# Themes`, `@ Sessions`, `> Actions`.
+        let mut reverse_keys = Vec::new();
+        for step in 0..3 {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods {
+                    shift: true,
+                    ..Mods::NONE
+                },
+            });
+            rt.frame(1.75 + f64::from(step) * 0.25);
+            let focused = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.focused)
+                .expect("expected focused prefix chip after Shift+Tab");
+            assert!(
+                has_focus_ring(&mut rt, 1.80 + f64::from(step) * 0.25, ring_color),
+                "focused prefix chip {:?} must draw the kit focus ring",
+                focused.key
+            );
+            reverse_keys.push(focused.key.unwrap_or_default());
+        }
+        assert_eq!(
+            reverse_keys,
+            vec![
+                "launcher-prefix-# Themes",
+                "launcher-prefix-@ Sessions",
+                "launcher-prefix-> Actions",
+            ]
+        );
+
+        // Return on `> Actions` activates the `>` prefix.
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::NONE,
+        });
+        rt.frame(2.75);
+        assert_eq!(
+            rt.state.app.launcher_query, ">",
+            "Return on `> Actions` must activate the `>` prefix"
+        );
+
+        // Focus `> Actions` again and press Space to clear the prefix.
+        rt.update(|_, tx| tx.focus("launcher-prefix-> Actions", true));
+        rt.frame(3.0);
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::NONE,
+        });
+        rt.frame(3.25);
+        assert_eq!(
+            rt.state.app.launcher_query, "",
+            "Space on active `> Actions` must toggle the prefix off"
+        );
+    }
+
+    #[test]
+    fn a11y14_launcher_names_start_with_visible_text() {
+        let counts = measure_prefixes(View::Launcher, WIDE, &["launcher-"]);
+        assert_eq!(
+            counts.label_in_name, 0,
+            "A11Y-14: expected 0 LabelInNameMismatch under launcher-*, got {counts:?}"
+        );
+        assert_eq!(counts.unnamed_control, 0, "unexpected UnnamedControl: {counts:?}");
+        assert_eq!(counts.focus_role, 0, "unexpected FocusRoleMismatch: {counts:?}");
+        assert_eq!(counts.unnamed_image, 0, "unexpected UnnamedImage: {counts:?}");
+        assert_eq!(counts.duplicate_name, 0, "unexpected DuplicateSiblingName: {counts:?}");
+        assert_eq!(counts.raw_hit_no_focus, 0, "unexpected raw hit with no focus: {counts:?}");
+
+        for query in ["", ">", "@", "#"] {
+            assert_query_rows_label_in_name(query);
+        }
+        assert_focused_row_arrows_and_ring();
+    }
+
+    #[test]
+    fn a11y14_prefix_chips_24pt() {
+        let counts = measure_prefixes(View::Launcher, WIDE, &["launcher-"]);
+        assert_eq!(
+            counts.small_target, 0,
+            "A11Y-14: expected 0 SmallTarget under launcher-*, got {counts:?}"
+        );
+        assert_prefix_chips_at(WIDE);
+        assert_prefix_chips_at(COMPACT);
+        assert_prefix_chip_keyboard_and_focus_ring();
     }
 }
 
