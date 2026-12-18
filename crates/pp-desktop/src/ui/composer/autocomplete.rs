@@ -1,7 +1,9 @@
+use std::collections::HashMap;
 use std::ops::Range;
 
+use pp_protocol::types::{ChangesResponse, ClientEntry, ConversationId, ServerEvent};
 use pp_state::{
-    RoomState, SendMode, filter_slash_commands,
+    AppAction, AppState, RoomState, SendMode, filter_slash_commands,
 };
 use rune::{
     Color, Cursor, El, Key, KeyEvent, ScrollSpec, Shadow, TextEdit, col, row, spacer, text,
@@ -12,8 +14,295 @@ use rune_kit::{
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
+use crate::worker::BackendCommand;
 
 use super::has_blocking_attachments;
+
+/// Minimum interval (logical `now_secs`) before a new `@` mention re-checks the folder file list
+/// (`RECHECK_MS = 5_000` in `pi-pocket/web/files.js`).
+const FILES_RECHECK_SECS: f64 = 5.0;
+
+#[derive(Debug, Default)]
+struct RoomFilesRefresh {
+    files_known: bool,
+    last_cwd: String,
+    last_branch: Option<String>,
+    last_changes_sig: Option<u64>,
+    last_mutating_entry_id: u64,
+    last_requested_at: Option<f64>,
+}
+
+/// Tracks per-room file-list staleness and mention-triggered background refreshes (P-137).
+#[derive(Debug, Default)]
+pub(crate) struct AutocompleteFilesState {
+    rooms: HashMap<ConversationId, RoomFilesRefresh>,
+    last_mention_key: Option<(ConversationId, usize)>,
+}
+
+impl AutocompleteFilesState {
+    pub(super) fn clear_mention_key(&mut self) {
+        self.last_mention_key = None;
+    }
+}
+
+pub(crate) enum FilesEventSnapshot {
+    None,
+    Hello,
+    FilesLoaded(ConversationId),
+    ChangesLoaded(ConversationId),
+    View {
+        conv_id: ConversationId,
+        full: bool,
+        before_order_empty: bool,
+        before_cwd: String,
+        before_branch: Option<String>,
+        before_mutating_id: u64,
+    },
+}
+
+fn is_readonly_tool_name(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "read" | "read_file" | "view" | "grep" | "find" | "ls" | "glob" | "search" | "list_files"
+    )
+}
+
+fn max_mutating_entry_id(room: &RoomState) -> u64 {
+    room.entries
+        .values()
+        .filter_map(|entry| match entry {
+            ClientEntry::ToolResult { id, name, .. } if !is_readonly_tool_name(name) => Some(*id),
+            ClientEntry::Shell { id, .. } => Some(*id),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+fn changes_signature(changes: &ChangesResponse) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut h = DefaultHasher::new();
+    if let Some(repo) = &changes.repo {
+        repo.root.hash(&mut h);
+        repo.branch.hash(&mut h);
+        repo.head.hash(&mut h);
+    }
+    changes.files.len().hash(&mut h);
+    for f in &changes.files {
+        f.path.hash(&mut h);
+        f.kind.hash(&mut h);
+        f.version.hash(&mut h);
+    }
+    changes.pi_only.len().hash(&mut h);
+    for p in &changes.pi_only {
+        p.path.hash(&mut h);
+        p.entry_id.hash(&mut h);
+    }
+    h.finish()
+}
+
+fn is_deleted_change_kind(kind: &str) -> bool {
+    matches!(
+        kind.trim().to_ascii_lowercase().as_str(),
+        "d" | "deleted" | "delete" | "removed"
+    )
+}
+
+fn changes_disagrees_with_room_files(room: &RoomState, changes: &ChangesResponse) -> bool {
+    for f in &changes.files {
+        let present = room.files.iter().any(|p| p == &f.path);
+        if is_deleted_change_kind(&f.kind) {
+            if present {
+                return true;
+            }
+        } else if !present {
+            return true;
+        }
+    }
+    for p in &changes.pi_only {
+        if !room.files.iter().any(|path| path == &p.path) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Captures pre-event room file metadata before `apply_server_event` runs (P-137).
+pub(crate) fn capture_files_event(app: &AppState, ev: &ServerEvent) -> FilesEventSnapshot {
+    match ev {
+        ServerEvent::Hello(_) => FilesEventSnapshot::Hello,
+        ServerEvent::FilesLoaded {
+            conversation_id, ..
+        } => FilesEventSnapshot::FilesLoaded(*conversation_id),
+        ServerEvent::ChangesLoaded {
+            conversation_id, ..
+        } => FilesEventSnapshot::ChangesLoaded(*conversation_id),
+        ServerEvent::View(v) => {
+            let conv_id = v.conversation.id;
+            let room = app.rooms.get(&conv_id);
+            FilesEventSnapshot::View {
+                conv_id,
+                full: v.full,
+                before_order_empty: room.is_none_or(|r| r.order.is_empty()),
+                before_cwd: room
+                    .map(|r| crate::app_state::effective_room_cwd(r).to_string())
+                    .unwrap_or_default(),
+                before_branch: room
+                    .and_then(|r| r.branch.as_ref())
+                    .map(|b| b.label().to_string()),
+                before_mutating_id: room.map_or(0, max_mutating_entry_id),
+            }
+        }
+        _ => FilesEventSnapshot::None,
+    }
+}
+
+/// Refreshes a session's file list at most once per observed file change (P-137).
+pub(crate) fn handle_files_event(s: &mut DesktopState, snapshot: FilesEventSnapshot) {
+    match snapshot {
+        FilesEventSnapshot::None => {}
+        FilesEventSnapshot::Hello => {
+            s.autocomplete_files.clear_mention_key();
+        }
+        FilesEventSnapshot::FilesLoaded(conv_id) => {
+            let cwd = s
+                .app
+                .rooms
+                .get(&conv_id)
+                .map(|r| crate::app_state::effective_room_cwd(r).to_string())
+                .unwrap_or_default();
+            let entry = s.autocomplete_files.rooms.entry(conv_id).or_default();
+            entry.files_known = true;
+            entry.last_requested_at = Some(s.now_secs);
+            if !cwd.is_empty() {
+                entry.last_cwd = cwd;
+            }
+        }
+        FilesEventSnapshot::ChangesLoaded(conv_id) => {
+            if s.cmd_tx.is_none() || s.app.demo_mode {
+                return;
+            }
+            let Some(room) = s.app.rooms.get(&conv_id) else {
+                return;
+            };
+            let Some(changes) = room.changes.as_ref() else {
+                return;
+            };
+            let sig = changes_signature(changes);
+            let files_known = !room.files.is_empty()
+                || s.autocomplete_files
+                    .rooms
+                    .get(&conv_id)
+                    .is_some_and(|e| e.files_known);
+            let disagrees = files_known && changes_disagrees_with_room_files(room, changes);
+            let cwd = crate::app_state::effective_room_cwd(room).to_string();
+
+            let entry = s.autocomplete_files.rooms.entry(conv_id).or_default();
+            if entry.last_changes_sig == Some(sig) {
+                return;
+            }
+            let had_prev = entry.last_changes_sig.is_some();
+            entry.last_changes_sig = Some(sig);
+            if !cwd.is_empty() {
+                entry.last_cwd = cwd;
+            }
+            if had_prev || disagrees {
+                entry.last_requested_at = Some(s.now_secs);
+                s.send_command(BackendCommand::App(AppAction::LoadFiles(conv_id)));
+            }
+        }
+        FilesEventSnapshot::View {
+            conv_id,
+            full,
+            before_order_empty,
+            before_cwd,
+            before_branch,
+            before_mutating_id,
+        } => {
+            if s.app.active_session != Some(conv_id) || s.cmd_tx.is_none() || s.app.demo_mode {
+                return;
+            }
+            let Some(room) = s.app.rooms.get(&conv_id) else {
+                return;
+            };
+            let after_cwd = crate::app_state::effective_room_cwd(room).to_string();
+            let after_branch = room.branch.as_ref().map(|b| b.label().to_string());
+            let after_mutating_id = max_mutating_entry_id(room);
+
+            let entry = s.autocomplete_files.rooms.entry(conv_id).or_default();
+            let cwd_changed = !before_cwd.is_empty()
+                && !after_cwd.is_empty()
+                && before_cwd != after_cwd
+                && entry.last_cwd != after_cwd;
+            let branch_changed = before_branch.is_some()
+                && after_branch.is_some()
+                && before_branch != after_branch
+                && entry.last_branch != after_branch;
+            let is_initial_full_load = full && before_order_empty;
+            let tool_changed = !is_initial_full_load
+                && after_mutating_id > before_mutating_id
+                && after_mutating_id > entry.last_mutating_entry_id;
+
+            if !after_cwd.is_empty() {
+                entry.last_cwd = after_cwd;
+            }
+            if after_branch.is_some() {
+                entry.last_branch = after_branch;
+            }
+            entry.last_mutating_entry_id = entry.last_mutating_entry_id.max(after_mutating_id);
+
+            if cwd_changed || branch_changed || tool_changed {
+                entry.last_requested_at = Some(s.now_secs);
+                s.send_command(BackendCommand::App(AppAction::LoadFiles(conv_id)));
+            }
+        }
+    }
+}
+
+fn maybe_refresh_files_for_mention(s: &mut DesktopState) {
+    if s.cmd_tx.is_none() || s.app.demo_mode {
+        return;
+    }
+    let Some(conv_id) = s.app.active_session else {
+        s.autocomplete_files.clear_mention_key();
+        return;
+    };
+    let Some((token_range, _)) = find_at_token_at_caret(&s.composer_edit) else {
+        s.autocomplete_files.clear_mention_key();
+        return;
+    };
+    if s.autocomplete_hidden_mention == Some(token_range.start) {
+        return;
+    }
+    let mention_key = (conv_id, token_range.start);
+    if s.autocomplete_files.last_mention_key == Some(mention_key) {
+        return;
+    }
+    s.autocomplete_files.last_mention_key = Some(mention_key);
+
+    let Some(room) = s.app.rooms.get(&conv_id) else {
+        return;
+    };
+    let cwd = crate::app_state::effective_room_cwd(room).to_string();
+    let files_empty = room.files.is_empty();
+    let now = s.now_secs;
+
+    let entry = s.autocomplete_files.rooms.entry(conv_id).or_default();
+    let cwd_changed = !cwd.is_empty() && !entry.last_cwd.is_empty() && entry.last_cwd != cwd;
+    let stale = entry
+        .last_requested_at
+        .is_none_or(|at| now - at >= FILES_RECHECK_SECS || now < at);
+
+    if cwd_changed || stale || (files_empty && !entry.files_known) {
+        entry.last_requested_at = Some(now);
+        if !cwd.is_empty() {
+            entry.last_cwd = cwd;
+        }
+        s.send_command(BackendCommand::App(AppAction::LoadFiles(conv_id)));
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Inline Floating Autocomplete Popup (`/` commands & `@` files)
@@ -41,12 +330,13 @@ pub(super) fn sync_autocomplete_dismissal(s: &mut DesktopState) {
     if !text.starts_with('/') || text == "/" {
         s.autocomplete_hide_slash = false;
     }
-    let trailing_at_start = find_trailing_at_token(&s.composer_edit).map(|(r, _)| r.start);
+    let mention_start = find_at_token_at_caret(&s.composer_edit).map(|(r, _)| r.start);
     if s.autocomplete_hidden_mention.is_some()
-        && s.autocomplete_hidden_mention != trailing_at_start
+        && s.autocomplete_hidden_mention != mention_start
     {
         s.autocomplete_hidden_mention = None;
     }
+    maybe_refresh_files_for_mention(s);
 }
 
 pub(super) fn resolve_autocomplete_for_state(
@@ -187,8 +477,13 @@ pub(super) fn resolve_autocomplete(
         return Some(AutocompleteKind::Slash(items));
     }
 
-    // `@file` mention at the end of composer text
-    if let Some((token_range, query)) = find_trailing_at_token(edit) {
+    // Shell commands (`!` / `!!`) do not offer `@` file suggestions (matches web `composer.js`).
+    if text.trim_start().starts_with('!') {
+        return None;
+    }
+
+    // `@file` mention at the caret (anywhere in composer text)
+    if let Some((token_range, query)) = find_at_token_at_caret(edit) {
         let files = match_room_files(&room.files, query, 24);
         if files.is_empty() {
             return None;
@@ -199,31 +494,111 @@ pub(super) fn resolve_autocomplete(
     None
 }
 
-fn find_trailing_at_token(edit: &TextEdit) -> Option<(Range<usize>, &str)> {
+fn clamp_char_boundary(s: &str, idx: usize) -> usize {
+    let mut i = idx.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn is_mention_boundary(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '(' | '[' | '{')
+}
+
+fn matching_close_delim(open: char) -> Option<char> {
+    match open {
+        '(' => Some(')'),
+        '[' => Some(']'),
+        '{' => Some('}'),
+        _ => None,
+    }
+}
+
+/// Finds the `@path` (or `@"path`) mention under the caret, matching `mentionAt` in
+/// `pi-pocket/web/files.js`: `token_range` covers from `@` through the end of the word past the
+/// caret, and the returned slice is the query typed before the caret.
+fn find_at_token_at_caret(edit: &TextEdit) -> Option<(Range<usize>, &str)> {
     let text = edit.text.as_str();
-    if text.is_empty() || text.ends_with(char::is_whitespace) {
+    let caret = clamp_char_boundary(text, edit.focus);
+    if text.is_empty() || caret == 0 {
         return None;
     }
-    let start = match text.rfind(char::is_whitespace) {
-        Some(ws_idx) => {
-            let ch_len = text[ws_idx..]
-                .chars()
-                .next()
-                .map_or(1, char::len_utf8);
-            ws_idx + ch_len
-        }
-        None => 0,
+    let before = &text[..caret];
+    let after = &text[caret..];
+
+    // 1. Quoted mention: `(?:^|[\s([{])@"([^"\n]*)$`
+    let quoted_hit = before
+        .char_indices()
+        .rev()
+        .find(|&(_, ch)| ch == '"' || ch == '\n')
+        .and_then(|(quote_idx, ch)| {
+            if ch != '"' || quote_idx == 0 || before.as_bytes()[quote_idx - 1] != b'@' {
+                return None;
+            }
+            let at_idx = quote_idx - 1;
+            let boundary_ok = at_idx == 0
+                || before[..at_idx]
+                    .chars()
+                    .next_back()
+                    .is_some_and(is_mention_boundary);
+            if !boundary_ok {
+                return None;
+            }
+            let query = &before[quote_idx + 1..caret];
+            let mut rest_len = after
+                .char_indices()
+                .find(|&(_, c)| c == '"' || c == '\n')
+                .map_or(after.len(), |(i, _)| i);
+            if after[rest_len..].starts_with('"') {
+                rest_len += 1;
+            }
+            Some((at_idx..caret + rest_len, query))
+        });
+
+    let (token_range, query) = if let Some(hit) = quoted_hit {
+        hit
+    } else {
+        // 2. Unquoted mention: `(?:^|[\s([{])@([^\s"]*)$`
+        let seg_start = before
+            .char_indices()
+            .rev()
+            .find(|&(_, ch)| ch.is_whitespace() || ch == '"')
+            .map_or(0, |(idx, ch)| idx + ch.len_utf8());
+        let segment = &before[seg_start..];
+        let at_idx = segment.char_indices().find_map(|(rel, ch)| {
+            if ch != '@' {
+                return None;
+            }
+            let abs = seg_start + rel;
+            let boundary_ok = abs == 0
+                || before[..abs]
+                    .chars()
+                    .next_back()
+                    .is_some_and(is_mention_boundary);
+            boundary_ok.then_some(abs)
+        })?;
+        let query = &before[at_idx + 1..caret];
+        let close_delim = (at_idx > 0)
+            .then(|| before[..at_idx].chars().next_back())
+            .flatten()
+            .and_then(matching_close_delim);
+        let rest_len = after
+            .char_indices()
+            .find(|&(_, ch)| ch.is_whitespace() || close_delim == Some(ch))
+            .map_or(after.len(), |(i, _)| i);
+        (at_idx..caret + rest_len, query)
     };
-    let end = text.len();
-    let token = &text[start..end];
-    let query = token.strip_prefix('@')?;
 
     // Do not re-trigger autocomplete on a token that is already a native Rune pill
-    if edit.pills().any(|(r, _)| r.start < end && r.end > start) {
+    if edit
+        .pills()
+        .any(|(r, _)| r.start < token_range.end && r.end > token_range.start)
+    {
         return None;
     }
 
-    Some((start..end, query))
+    Some((token_range, query))
 }
 
 fn match_room_files(files: &[String], query: &str, limit: usize) -> Vec<String> {
@@ -311,15 +686,35 @@ fn apply_slash_candidate(s: &mut DesktopState, cmd: &SlashCandidate) {
     }
 }
 
+fn format_mention_label(path: &str) -> String {
+    if path.chars().any(|c| c.is_whitespace() || c == '"') {
+        format!("@\"{path}\"")
+    } else {
+        format!("@{path}")
+    }
+}
+
 fn apply_file_candidate(s: &mut DesktopState, token_range: Range<usize>, path: &str) {
-    let end = token_range.end.min(s.composer_edit.text.len());
-    let start = token_range.start.min(end);
+    let end = clamp_char_boundary(&s.composer_edit.text, token_range.end);
+    let start = clamp_char_boundary(&s.composer_edit.text, token_range.start).min(end);
+    let next_ch = s.composer_edit.text[end..].chars().next();
+    let label = format_mention_label(path);
     s.composer_edit
-        .replace_with_pill(start..end, format!("file:{path}"), &format!("@{path}"));
-    s.composer_edit.insert(" ");
+        .replace_with_pill(start..end, format!("file:{path}"), &label);
+    match next_ch {
+        Some(' ') => {
+            let after_pill = s.composer_edit.focus;
+            s.composer_edit.set_caret(after_pill + 1);
+        }
+        Some(ch) if ch.is_whitespace() || matches!(ch, ')' | ']' | '}') => {}
+        _ => {
+            s.composer_edit.insert(" ");
+        }
+    }
     s.save_current_draft();
     s.autocomplete_idx = 0;
     s.autocomplete_hidden_mention = None;
+    s.autocomplete_files.clear_mention_key();
 }
 
 pub(super) fn handle_composer_key_preview(s: &mut DesktopState, ev: &KeyEvent) -> bool {
@@ -823,6 +1218,344 @@ mod tests {
         assert!(
             rt.state.app.esc_pressed_at.is_some(),
             "Escape after composer blurs while busy must arm double-Esc abort"
+        );
+    }
+
+    #[test]
+    fn b224b_p137_mention_at_caret_in_middle() {
+        let mut rt = chat_runtime();
+        rt.update(|s, _| {
+            if let Some(room) = s.app.active_room_mut() {
+                room.files = vec![
+                    "README.md".into(),
+                    "Cargo.toml".into(),
+                    "src/main.rs".into(),
+                    "src/lib.rs".into(),
+                    "docs/my guide.md".into(),
+                ];
+            }
+        });
+        rt.frame(0.024);
+        focus_composer(&mut rt);
+
+        // Type text with surrounding words, move caret into the middle, and type `@ma`.
+        rt.key(KeyEvent {
+            key: Key::Text("Check  please".into()),
+            mods: Mods::NONE,
+        });
+        for _ in 0..7 {
+            rt.key(KeyEvent {
+                key: Key::Left,
+                mods: Mods::NONE,
+            });
+        }
+        rt.key(KeyEvent {
+            key: Key::Text("@ma".into()),
+            mods: Mods::NONE,
+        });
+        rt.frame(0.048);
+
+        assert_eq!(rt.state.composer_edit.text, "Check @ma please");
+        assert_eq!(rt.state.composer_edit.focus, 9);
+        assert!(
+            popup_open(&rt),
+            "P-137: `@ma` at the caret in the middle of text must open file suggestions"
+        );
+
+        // Picking with Tab replaces only `@ma` and preserves surrounding text without double spaces.
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods::NONE,
+        });
+        rt.frame(0.064);
+
+        assert_eq!(
+            rt.state.composer_edit.text, "Check @src/main.rs please",
+            "P-137: picking a file mention in the middle must replace only that word"
+        );
+        assert!(
+            !popup_open(&rt),
+            "P-137: popup must close after picking a file mention"
+        );
+        let pills: Vec<(std::ops::Range<usize>, String)> = rt
+            .state
+            .composer_edit
+            .pills()
+            .map(|(r, id)| (r, id.to_string()))
+            .collect();
+        assert_eq!(pills, vec![(6..18, "file:src/main.rs".to_string())]);
+        assert_eq!(
+            rt.state.composer_edit.focus, 19,
+            "P-137: caret must land after the existing space following the inserted mention"
+        );
+
+        // Caret inside an existing `@` word replaces the entire word (not just the prefix before caret).
+        rt.update(|s, _| {
+            s.composer_edit.replace_text("See @sr_old now");
+            s.composer_edit.set_caret(7); // "See @sr|_old now"
+            super::sync_autocomplete_dismissal(s);
+        });
+        rt.frame(0.080);
+        assert!(
+            popup_open(&rt),
+            "P-137: caret inside `@sr_old` must open suggestions for prefix `sr`"
+        );
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::NONE,
+        });
+        rt.frame(0.096);
+        assert!(
+            rt.state.composer_edit.text == "See @src/lib.rs now"
+                || rt.state.composer_edit.text == "See @src/main.rs now",
+            "P-137: picking with caret mid-word must replace the entire `@sr_old` token, got {:?}",
+            rt.state.composer_edit.text
+        );
+        assert!(
+            !rt.state.composer_edit.text.contains("_old"),
+            "P-137: trailing suffix of replaced `@` token must not remain"
+        );
+
+        // Email address in middle of text must NOT open file suggestions.
+        rt.update(|s, _| {
+            s.composer_edit.replace_text("email user@main.rs now");
+            s.composer_edit.set_caret(15); // "email user@main|.rs now"
+            super::sync_autocomplete_dismissal(s);
+        });
+        rt.frame(0.112);
+        assert!(
+            !popup_open(&rt),
+            "P-137: `@` embedded inside an email word must not trigger file suggestions"
+        );
+
+        // Mention directly after opening delimiter `(` in middle of text DOES open suggestions,
+        // and picking preserves the closing `)`.
+        rt.update(|s, _| {
+            s.composer_edit.replace_text("see (@ma) later");
+            s.composer_edit.set_caret(8); // "see (@ma|) later"
+            super::sync_autocomplete_dismissal(s);
+        });
+        rt.frame(0.128);
+        assert!(
+            popup_open(&rt),
+            "P-137: `(@ma` at the caret in the middle of text must open file suggestions"
+        );
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods::NONE,
+        });
+        rt.frame(0.144);
+        assert_eq!(
+            rt.state.composer_edit.text, "see (@src/main.rs) later",
+            "P-137: picking inside `(@ma)` must keep the closing `)`"
+        );
+
+        // Quoted mention with space in middle of text matches and quotes the inserted path.
+        rt.update(|s, _| {
+            s.composer_edit.replace_text("read @\"my gui\" next");
+            s.composer_edit.set_caret(13); // read @"my gui|" next
+            super::sync_autocomplete_dismissal(s);
+        });
+        rt.frame(0.160);
+        assert!(
+            popup_open(&rt),
+            "P-137: quoted `@\"my gui` at the caret must open file suggestions"
+        );
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods::NONE,
+        });
+        rt.frame(0.176);
+        assert_eq!(
+            rt.state.composer_edit.text, "read @\"docs/my guide.md\" next",
+            "P-137: picking a spaced path must quote it and replace the whole quoted token"
+        );
+
+        // Shell mode (`!`) must not trigger `@` file suggestions.
+        rt.update(|s, _| {
+            s.composer_edit.replace_text("!echo @ma now");
+            s.composer_edit.set_caret(9);
+            super::sync_autocomplete_dismissal(s);
+        });
+        rt.frame(0.192);
+        assert!(
+            !popup_open(&rt),
+            "P-137: shell mode (`!`) must not trigger `@` file suggestions"
+        );
+    }
+
+    #[test]
+    fn b224b_p137_file_list_refreshes_after_files_change() {
+        use pp_protocol::types::{
+            ChangedFile, ChangesResponse, ClientEntry, ConversationHeader, ServerEvent,
+            ViewPayload,
+        };
+        use pp_state::AppAction;
+
+        use crate::worker::{BackendCommand, BackendEvent};
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.now_secs = 10.0;
+        let conv_id = st.app.active_session.expect("chat scene has active session");
+        {
+            let room = st.app.rooms.get_mut(&conv_id).expect("active room");
+            room.files = vec!["README.md".into(), "src/main.rs".into()];
+            room.changes = None;
+            if room.header.cwd.is_empty() {
+                room.header.cwd = "/tmp/workspace".into();
+            }
+            if room.agent.cwd.is_empty() {
+                room.agent.cwd = room.header.cwd.clone();
+            }
+        }
+        while rx.try_recv().is_ok() {}
+
+        let drain_load_files =
+            |rx: &mut tokio::sync::mpsc::UnboundedReceiver<BackendCommand>| -> Vec<u64> {
+                let mut ids = Vec::new();
+                while let Ok(cmd) = rx.try_recv() {
+                    if let BackendCommand::App(AppAction::LoadFiles(id)) = cmd {
+                        ids.push(id);
+                    }
+                }
+                ids
+            };
+
+        // 1. ChangesLoaded introduces a newly added file -> refreshes LoadFiles once.
+        let added_changes = ChangesResponse {
+            repo: None,
+            files: vec![ChangedFile {
+                path: "src/fresh.rs".into(),
+                kind: "added".into(),
+                added: Some(12),
+                removed: Some(0),
+                by_pi: true,
+                version: Some("v1".into()),
+            }],
+            more: 0,
+            pi_only: Vec::new(),
+        };
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::ChangesLoaded {
+            conversation_id: conv_id,
+            changes: added_changes.clone(),
+        }));
+        assert_eq!(
+            drain_load_files(&mut rx),
+            vec![conv_id],
+            "P-137: ChangesLoaded with a new file must trigger one LoadFiles refresh"
+        );
+
+        // Re-delivering the exact same ChangesLoaded must NOT trigger a second refresh.
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::ChangesLoaded {
+            conversation_id: conv_id,
+            changes: added_changes,
+        }));
+        assert!(
+            drain_load_files(&mut rx).is_empty(),
+            "P-137: repeated identical ChangesLoaded must refresh at most once per change"
+        );
+
+        // Once FilesLoaded arrives with the refreshed list, `@fresh` at the caret suggests it.
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::FilesLoaded {
+            conversation_id: conv_id,
+            files: vec![
+                "README.md".into(),
+                "src/main.rs".into(),
+                "src/fresh.rs".into(),
+            ],
+        }));
+        assert!(drain_load_files(&mut rx).is_empty());
+
+        st.composer_edit.replace_text("open @fresh please");
+        st.composer_edit.set_caret(11);
+        let room = st.app.rooms.get(&conv_id).expect("room");
+        match super::resolve_autocomplete_for_state(&st, room) {
+            Some(super::AutocompleteKind::File { token_range, files }) => {
+                assert_eq!(token_range, 5..11);
+                assert_eq!(files, vec!["src/fresh.rs".to_string()]);
+            }
+            _ => panic!("P-137: refreshed file list must immediately feed `@` suggestions"),
+        }
+
+        // 2. View event carrying a new file-writing ToolResult refreshes LoadFiles once.
+        let mut header = ConversationHeader::default();
+        header.id = conv_id;
+        header.cwd = room.header.cwd.clone();
+        let write_view = ViewPayload {
+            full: false,
+            conversation: header.clone(),
+            entries: vec![ClientEntry::ToolResult {
+                id: 9001,
+                call_id: "call-write-1".into(),
+                name: "write".into(),
+                text: "Wrote src/generated.rs".into(),
+                is_error: false,
+                at: Some(1_700_000_000),
+                details: None,
+                clipped: None,
+                images: None,
+                partial: None,
+            }],
+            ..Default::default()
+        };
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(
+            write_view.clone(),
+        ))));
+        assert_eq!(
+            drain_load_files(&mut rx),
+            vec![conv_id],
+            "P-137: View with a new mutating ToolResult must refresh LoadFiles once"
+        );
+
+        // Replaying the same View must NOT trigger another LoadFiles.
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(write_view))));
+        assert!(
+            drain_load_files(&mut rx).is_empty(),
+            "P-137: unchanged View must not re-request LoadFiles"
+        );
+
+        // 2b. View event changing the session's folder (`cwd`) refreshes LoadFiles once.
+        let mut moved_header = header;
+        moved_header.cwd = "/tmp/other-workspace".into();
+        let mut moved_view = ViewPayload {
+            full: false,
+            conversation: moved_header,
+            ..Default::default()
+        };
+        moved_view.agent.cwd = "/tmp/other-workspace".into();
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(
+            moved_view.clone(),
+        ))));
+        assert_eq!(
+            drain_load_files(&mut rx),
+            vec![conv_id],
+            "P-137: View changing session cwd must refresh LoadFiles once"
+        );
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(moved_view))));
+        assert!(
+            drain_load_files(&mut rx).is_empty(),
+            "P-137: repeated View with same cwd must not re-request LoadFiles"
+        );
+
+        // 3. Starting a new `@` mention after the recheck window refreshes once, not per keystroke.
+        st.now_secs = 20.0;
+        st.composer_edit.replace_text("check @g");
+        st.composer_edit.set_caret(8);
+        super::sync_autocomplete_dismissal(&mut st);
+        assert_eq!(
+            drain_load_files(&mut rx),
+            vec![conv_id],
+            "P-137: starting a new `@` mention after the recheck interval must refresh LoadFiles"
+        );
+        st.composer_edit.replace_text("check @ge");
+        st.composer_edit.set_caret(9);
+        super::sync_autocomplete_dismissal(&mut st);
+        assert!(
+            drain_load_files(&mut rx).is_empty(),
+            "P-137: continuing the same `@` mention must not re-request LoadFiles"
         );
     }
 }
