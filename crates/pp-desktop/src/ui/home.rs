@@ -330,12 +330,38 @@ fn status_note(
     }
 }
 
+/// Matches web `@container splash (max-width: 639px)` (`web/style.css:10507`):
+/// when the Home pane is narrow, RECENT rows stack folder, status, and age under the title
+/// so session titles stay readable instead of collapsing to 8-10 characters.
+const HOME_COMPACT_PANE_W: f32 = 639.0;
+
+fn home_rows_compact(s: &DesktopState) -> bool {
+    if let Some(compact) = rune::memo::layout_with("home-root", |r: [f32; 4]| {
+        r[2] > 0.0 && r[2] <= HOME_COMPACT_PANE_W
+    }) {
+        return compact;
+    }
+    if let Some(win_w) = rune::memo::window_width() {
+        let mut used = 64.0 + 22.0; // rail + workspace padding/gap
+        if !s.app.sidebar_folded {
+            used += s.sidebar_pane.width().clamp(220.0, 480.0) + 10.0;
+        }
+        if s.app.inspector.is_open() && win_w > 1100.0 {
+            used += s.inspector_pane.width().clamp(280.0, 960.0) + 10.0;
+        }
+        return (win_w - used).max(320.0) <= HOME_COMPACT_PANE_W;
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_session_row(
     slot: usize,
     sess: &SessionListItem,
     mark: SessionMark,
     is_unread: bool,
     ref_ts: u64,
+    compact: bool,
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
@@ -351,6 +377,81 @@ fn render_session_row(
     };
 
     let status_note = status_note(sess, mark, t);
+
+    if compact {
+        let mut meta_row = row().w_full().fluid().gap(8.0).items_center().child(
+            text(folder_name)
+                .font(TextStyle::new(11.5, 440.0).mono().lh(15.0))
+                .color(t.muted)
+                .grow(1.0)
+                .fluid()
+                .truncate(),
+        );
+
+        if let Some((label, color)) = status_note {
+            meta_row = meta_row.child(
+                text(label)
+                    .font(TextStyle::new(11.5, 540.0).lh(15.0))
+                    .color(color),
+            );
+        } else if let Some(model) = sess.model.as_deref().filter(|m| !m.trim().is_empty()) {
+            let short_model = model.rsplit('/').next().unwrap_or(model);
+            meta_row = meta_row.child(
+                el().max_w(96.0).fluid().child(
+                    text(short_model)
+                        .font(TextStyle::new(11.5, 440.0).mono().lh(15.0))
+                        .color(t.faint)
+                        .truncate(),
+                ),
+            );
+        }
+
+        if is_unread && status_note.is_none() {
+            meta_row = meta_row.child(el().size(6.0, 6.0).radius(t.r_pill).fill(t.ok));
+        }
+
+        if !age.is_empty() {
+            meta_row = meta_row.child(
+                text(age)
+                    .font(TextStyle::new(11.5, 440.0).mono().lh(15.0))
+                    .color(t.faint),
+            );
+        }
+
+        return row()
+            .key(format!("home-jump-{sess_id}"))
+            .role("button")
+            .w_full()
+            .min_h(52.0)
+            .px(10.0)
+            .py(7.0)
+            .gap(10.0)
+            .items_center()
+            .radius(t.r_row)
+            .fill(Color::TRANSPARENT)
+            .hover_fill(k.c.surface_hover)
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut DesktopState| {
+                s.select_session(sess_id);
+            })
+            .child(render_status_dot(mark, folder_color, t))
+            .child(
+                col()
+                    .grow(1.0)
+                    .fluid()
+                    .gap(2.0)
+                    .child(
+                        text(sess.display_title())
+                            .font(TextStyle::new(14.0, 560.0).lh(19.0).tracking(-0.08))
+                            .color(t.text)
+                            .w_full()
+                            .fluid()
+                            .truncate(),
+                    )
+                    .child(meta_row),
+            )
+            .child(render_keycap(&shortcut_label, t));
+    }
 
     let mut row_el = row()
         .key(format!("home-jump-{sess_id}"))
@@ -486,7 +587,7 @@ fn render_inline_link(
 /// Renders the centered Desktop Home splash screen inside the main pane.
 pub fn render_home(s: &DesktopState, k: &Kit) -> El {
     let t = k.ext::<PocketTokens>();
-    let pal = s.app.active_palette();
+    let resolved = crate::theme_kit::PocketTheme::from_state(s);
     let conn_color = connection_dot(&s.app.connection, &t);
 
     // 1. Borderless top row with subtle top-right Menu button
@@ -706,7 +807,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .help(format!(
             "Appearance · {} ({})",
             s.active_look_label(),
-            pal.name
+            resolved.name
         ))
         .on_press(|s: &mut DesktopState| {
             s.run_named_action("appearance");
@@ -913,6 +1014,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             )
     } else {
         let count = top_sessions.len();
+        let compact_rows = home_rows_compact(s);
         let priority = Priority::new(&s.app);
         let mut rows_col = col().key("home-jump-rows").w_full();
         for (idx, sess) in top_sessions.into_iter().enumerate() {
@@ -925,6 +1027,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 mark,
                 is_unread,
                 ref_ts,
+                compact_rows,
                 &t,
                 k,
             ));
@@ -1128,15 +1231,16 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             &t,
         ));
 
+    let spec = resolved.spec;
     let swatches = [
-        ("red", pal.red),
-        ("yellow", pal.yellow),
-        ("green", pal.green),
-        ("cyan", pal.cyan),
-        ("blue", pal.blue),
-        ("magenta", pal.magenta),
-        ("accent", pal.accent),
-        ("fg", pal.fg),
+        ("red", spec.red),
+        ("yellow", spec.yellow),
+        ("green", spec.green),
+        ("cyan", spec.cyan),
+        ("blue", spec.blue),
+        ("magenta", spec.magenta),
+        ("accent", spec.accent),
+        ("fg", spec.fg),
     ];
 
     let mut swatch_strip = row()
@@ -2695,5 +2799,425 @@ mod t113_tests {
             "Aurora Full · SW-K Pair",
             "SK-05: server look with a different server palette must name both"
         );
+    }
+}
+
+#[cfg(test)]
+mod t125_tests {
+    use std::collections::HashMap;
+
+    use pp_protocol::types::{
+        DesktopTheme, ServerEvent, SessionApprovalBrief, SessionListItem, ThemeInfo,
+    };
+    use pp_state::ThemeLook;
+    use rune::{Color, Env, PaintCommand, Runtime};
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+    use crate::theme_kit::{PocketPaletteSpec, PocketTheme, color_u32};
+    use crate::worker::BackendEvent;
+
+    fn server_themes() -> Vec<ThemeInfo> {
+        serde_json::from_str(
+            r##"[
+              {"id": "pocket", "name": "Pocket", "builtIn": true,
+               "css": ["/themes/pocket/r1/theme.css"], "fonts": [], "rev": "r1", "usable": true},
+              {"id": "swk-studio", "name": "SW-K Studio",
+               "description": "Stylesheet-only server look",
+               "builtIn": false, "css": ["/themes/swk-studio/s1/theme.css"],
+               "fonts": [], "rev": "s1", "usable": true},
+              {"id": "swk-pair", "name": "SW-K Pair",
+               "description": "Server color pair",
+               "builtIn": false, "css": [],
+               "colors": {
+                 "mode": "dark",
+                 "background": "#0b1120",
+                 "foreground": "#f1f5f9",
+                 "accent": "#f97316",
+                 "red": "#e11d48",
+                 "yellow": "#eab308",
+                 "green": "#10b981",
+                 "cyan": "#06b6d4",
+                 "blue": "#2563eb",
+                 "magenta": "#a855f7"
+               },
+               "colorsLight": {
+                 "mode": "light",
+                 "background": "#f8fafc",
+                 "foreground": "#0f172a",
+                 "accent": "#0284c7",
+                 "red": "#be123c",
+                 "yellow": "#a16207",
+                 "green": "#047857",
+                 "cyan": "#0e7490",
+                 "blue": "#1d4ed8",
+                 "magenta": "#7e22ce"
+               },
+               "fonts": [], "rev": "p1", "usable": true}
+            ]"##,
+        )
+        .expect("server themes parse")
+    }
+
+    fn custom_desktop_theme() -> DesktopTheme {
+        let mut colors = HashMap::new();
+        colors.insert("mode".into(), "dark".into());
+        colors.insert("background".into(), "#191724".into());
+        colors.insert("foreground".into(), "#e0def4".into());
+        colors.insert("accent".into(), "#c4a7e7".into());
+        colors.insert("red".into(), "#eb6f92".into());
+        colors.insert("yellow".into(), "#f6c177".into());
+        colors.insert("green".into(), "#9ccfd8".into());
+        colors.insert("cyan".into(), "#31748f".into());
+        colors.insert("blue".into(), "#56949f".into());
+        colors.insert("magenta".into(), "#ea9a97".into());
+        DesktopTheme {
+            name: "Rose Pine".into(),
+            stamp: "rose-pine-custom".into(),
+            colors,
+            ..DesktopTheme::default()
+        }
+    }
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 0.01
+            && (a.g - b.g).abs() < 0.01
+            && (a.b - b.b).abs() < 0.01
+            && (a.a - b.a).abs() < 0.01
+    }
+
+    fn is_descendant_of(all: &[rune::ElementInfo], mut idx: usize, anc: usize) -> bool {
+        if idx == anc {
+            return true;
+        }
+        while let Some(p) = all[idx].parent {
+            if p == anc {
+                return true;
+            }
+            idx = p;
+        }
+        false
+    }
+
+    #[inline(never)]
+    fn rendered_appearance_tooltip(
+        look: Result<ThemeLook, &str>,
+        theme_id: &str,
+        desktop: Option<DesktopTheme>,
+    ) -> String {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::Themes(server_themes())));
+        st.app.desktop_theme = desktop;
+        match look {
+            Ok(builtin) => st.choose_look(builtin),
+            Err(server_look) => st.choose_server_look(server_look),
+        }
+        st.select_theme_id(theme_id);
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("home-act-appearance"))
+            .and_then(|e| e.help)
+            .expect("home-act-appearance tooltip present")
+    }
+
+    #[test]
+    fn t125_x273_appearance_tooltip_names_server_palette() {
+        assert_eq!(
+            rendered_appearance_tooltip(Err("swk-studio"), "swk-pair", None),
+            "Appearance · SW-K Studio (SW-K Pair)",
+            "X-273: Home Appearance tooltip must name the active server palette"
+        );
+        assert_eq!(
+            rendered_appearance_tooltip(Err("swk-studio"), "swk-pair@light", None),
+            "Appearance · SW-K Studio (SW-K Pair · light)",
+            "X-273: Home Appearance tooltip must name the active server palette half"
+        );
+        assert_eq!(
+            rendered_appearance_tooltip(Ok(ThemeLook::Pocket), "swk-pair", None),
+            "Appearance · Pocket (SW-K Pair)",
+            "X-273: Home Appearance tooltip with Pocket look must name server palette"
+        );
+        assert_eq!(
+            rendered_appearance_tooltip(
+                Ok(ThemeLook::Pocket),
+                "desktop",
+                Some(custom_desktop_theme()),
+            ),
+            "Appearance · Pocket (Rose Pine)",
+            "X-273: Home Appearance tooltip with desktop palette must name desktop theme"
+        );
+    }
+
+    #[inline(never)]
+    fn inspect_footer_swatches(
+        theme_id: &str,
+        desktop: Option<DesktopTheme>,
+    ) -> (Vec<(&'static str, String, Color)>, PocketPaletteSpec) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::Themes(server_themes())));
+        st.app.desktop_theme = desktop;
+        st.select_theme_id(theme_id);
+        let expected_spec = PocketTheme::from_state(&st).spec;
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        let all = rt.elements();
+        let snap = rt.frame_snapshot(2.0);
+
+        let names = [
+            "red", "yellow", "green", "cyan", "blue", "magenta", "accent", "fg",
+        ];
+        let mut out = Vec::with_capacity(names.len());
+        for name in names {
+            let key = format!("home-swatch-{name}");
+            let idx = all
+                .iter()
+                .position(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+                .unwrap_or_else(|| panic!("expected swatch `{key}`"));
+            let help = all[idx]
+                .help
+                .clone()
+                .unwrap_or_else(|| panic!("expected tooltip on `{key}`"));
+            let fill = snap
+                .snapshot
+                .commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    PaintCommand::Fill {
+                        element_index: Some(ei),
+                        color,
+                        ..
+                    } if *ei == idx && color.a > 0.01 => Some(*color),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("expected Fill paint command on `{key}`"));
+            out.push((name, help, fill));
+        }
+
+        (out, expected_spec)
+    }
+
+    fn assert_swatches_match_spec(
+        label: &str,
+        swatches: &[(&'static str, String, Color)],
+        spec: &PocketPaletteSpec,
+    ) {
+        let want = [
+            ("red", spec.red),
+            ("yellow", spec.yellow),
+            ("green", spec.green),
+            ("cyan", spec.cyan),
+            ("blue", spec.blue),
+            ("magenta", spec.magenta),
+            ("accent", spec.accent),
+            ("fg", spec.fg),
+        ];
+        for ((got_name, got_help, got_fill), (want_name, want_hex)) in
+            swatches.iter().zip(want.iter())
+        {
+            assert_eq!(got_name, want_name, "{label}: swatch order");
+            assert_eq!(
+                got_help,
+                &format!("{want_name}: #{want_hex:06x}"),
+                "X-274 ({label}): swatch `{want_name}` tooltip must reflect active theme color"
+            );
+            let want_color = color_u32(*want_hex);
+            assert!(
+                color_close(*got_fill, want_color),
+                "X-274 ({label}): swatch `{want_name}` fill {got_fill:?} must match #{want_hex:06x} ({want_color:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn t125_x274_swatches_use_active_theme_colors() {
+        let (server_swatches, server_spec) = inspect_footer_swatches("swk-pair", None);
+        assert_swatches_match_spec("server dark palette", &server_swatches, &server_spec);
+
+        let (light_swatches, light_spec) = inspect_footer_swatches("swk-pair@light", None);
+        assert_swatches_match_spec("server light palette", &light_swatches, &light_spec);
+
+        let (desktop_swatches, desktop_spec) =
+            inspect_footer_swatches("desktop", Some(custom_desktop_theme()));
+        assert_swatches_match_spec("desktop palette", &desktop_swatches, &desktop_spec);
+    }
+
+    #[inline(never)]
+    fn check_recent_row_geometry(viewport: (f32, f32), expect_compact: bool, label: &str) {
+        let now = 1_800_000_000_000u64;
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.app.sidebar_folded = false;
+        st.app.sessions = vec![
+            SessionListItem {
+                id: 901,
+                title: Some("Guard Approval Check".into()),
+                cwd: "/work/analytics-api".into(),
+                updated_at: now - 60_000,
+                approval: Some(SessionApprovalBrief {
+                    id: "ap-901".into(),
+                    conversation_id: 901,
+                    tool: "bash".into(),
+                    subject: "ls -l ./pocket.sqlite".into(),
+                    reason: "check".into(),
+                    requested_by: None,
+                    form: None,
+                    at: now - 60_000,
+                    count: 1,
+                }),
+                ..SessionListItem::default()
+            },
+            SessionListItem {
+                id: 902,
+                title: Some("Billing Webhook Retry Worker".into()),
+                cwd: "/work/analytics-api".into(),
+                model: Some("faux/faux-1".into()),
+                updated_at: now - 120_000,
+                ended_at: Some(now - 120_000),
+                ..SessionListItem::default()
+            },
+            SessionListItem {
+                id: 903,
+                title: Some("Released Artifact Index".into()),
+                cwd: "/work/rune-canvas".into(),
+                model: Some("faux/faux-1".into()),
+                updated_at: now - 180_000,
+                ..SessionListItem::default()
+            },
+            SessionListItem {
+                id: 904,
+                title: Some("Tool Card Layout".into()),
+                cwd: "/work/shop-web".into(),
+                model: Some("faux/faux-1".into()),
+                updated_at: now - 240_000,
+                ..SessionListItem::default()
+            },
+            SessionListItem {
+                id: 905,
+                title: Some("Surface Contrast Pass".into()),
+                cwd: "/work/shop-web".into(),
+                model: Some("faux/faux-1".into()),
+                updated_at: now - 300_000,
+                ..SessionListItem::default()
+            },
+            SessionListItem {
+                id: 906,
+                title: Some("Long Session Title On Alt Six Slot".into()),
+                cwd: "/work/very-long-workspace-folder-name-here".into(),
+                model: Some("provider/very-long-model-identifier-v2".into()),
+                updated_at: now - 360_000,
+                ..SessionListItem::default()
+            },
+        ];
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        assert_no_horizontal_overflow(&rt, "home-", label);
+        assert!(
+            rt.duplicate_keys().is_empty(),
+            "{label}: duplicate keys: {:?}",
+            rt.duplicate_keys()
+        );
+        let home_a11y: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|issue| issue.key.as_deref().is_some_and(|k| k.starts_with("home-")))
+            .collect();
+        assert!(
+            home_a11y.is_empty(),
+            "{label}: home a11y issues: {home_a11y:#?}"
+        );
+
+        let all = rt.elements();
+        for (id, title, folder) in [
+            (901u64, "Guard Approval Check", "analytics-api"),
+            (902u64, "Billing Webhook Retry Worker", "analytics-api"),
+            (
+                906u64,
+                "Long Session Title On Alt Six Slot",
+                "very-long-workspace-folder-name-here",
+            ),
+        ] {
+            let row_key = format!("home-jump-{id}");
+            let row_idx = all
+                .iter()
+                .position(|e| !e.exiting && e.key.as_deref() == Some(row_key.as_str()))
+                .unwrap_or_else(|| panic!("{label}: missing `{row_key}`"));
+            let row_rect = rect_of(&rt, &row_key);
+            let title_rect = all
+                .iter()
+                .enumerate()
+                .find(|(i, e)| {
+                    !e.exiting
+                        && is_descendant_of(&all, *i, row_idx)
+                        && e.text.as_deref() == Some(title)
+                })
+                .map(|(_, e)| e.rect)
+                .unwrap_or_else(|| panic!("{label}: missing title `{title}` in `{row_key}`"));
+            let folder_rect = all
+                .iter()
+                .enumerate()
+                .find(|(i, e)| {
+                    !e.exiting
+                        && is_descendant_of(&all, *i, row_idx)
+                        && e.text.as_deref() == Some(folder)
+                })
+                .map(|(_, e)| e.rect)
+                .unwrap_or_else(|| panic!("{label}: missing folder `{folder}` in `{row_key}`"));
+
+            assert!(
+                title_rect[0] >= row_rect[0] - 1.0
+                    && title_rect[0] + title_rect[2] <= row_rect[0] + row_rect[2] + 1.0,
+                "{label}: title {title_rect:?} runs outside row {row_rect:?}"
+            );
+            assert!(
+                folder_rect[0] >= row_rect[0] - 1.0
+                    && folder_rect[0] + folder_rect[2] <= row_rect[0] + row_rect[2] + 1.0,
+                "{label}: folder {folder_rect:?} runs outside row {row_rect:?}"
+            );
+
+            if expect_compact {
+                // At 800x600 with sidebar open, the old single-row layout squeezed titles to
+                // ~70-90 pt (~8-10 chars). Compact 2-line rows must give the title >= 200 pt
+                // and place the folder on the line below it.
+                assert!(
+                    title_rect[2] >= 200.0,
+                    "X-275 ({label}): title `{title}` got only {:.1} pt (row={row_rect:?}, title={title_rect:?})",
+                    title_rect[2]
+                );
+                assert!(
+                    folder_rect[1] >= title_rect[1] + title_rect[3] - 1.0,
+                    "X-275 ({label}): expected folder {folder_rect:?} below title {title_rect:?}"
+                );
+            } else {
+                // Wide layout keeps folder and title on a single row.
+                let title_cy = title_rect[1] + title_rect[3] * 0.5;
+                let folder_cy = folder_rect[1] + folder_rect[3] * 0.5;
+                assert!(
+                    (title_cy - folder_cy).abs() < 6.0 && title_rect[0] > folder_rect[0],
+                    "X-275 ({label}): wide row should keep folder {folder_rect:?} beside title {title_rect:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn t125_x275_recent_title_width_at_800() {
+        check_recent_row_geometry((800.0, 600.0), true, "X-275 home 800x600 sidebar open");
+        check_recent_row_geometry((1280.0, 800.0), false, "X-275 home 1280x800 sidebar open");
     }
 }
