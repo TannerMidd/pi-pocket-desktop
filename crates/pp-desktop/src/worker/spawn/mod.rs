@@ -1,8 +1,11 @@
 mod config;
 mod connect;
 mod launcher;
+mod order;
 
 pub use config::LaunchConfig;
+#[cfg(test)]
+pub(super) use order::{Lane, OrderedQueues, lane_of};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -108,6 +111,8 @@ pub fn spawn_backend_worker(
             // The session that each new connection names, kept across connections (TR-02).
             let sse_link = pp_protocol::sse::SseLink::default();
             let mut server_choice = ServerChoice::default();
+            // User commands of one conversation run in order (TR-06).
+            let mut ordered = order::OrderedQueues::default();
 
             let cancel_bootstrap = |slot: &mut Option<tokio::task::JoinHandle<()>>| {
                 if let Some(handle) = slot.take() {
@@ -619,7 +624,8 @@ pub fn spawn_backend_worker(
                                 let seq = switch_seq;
                                 let guard_update = server_app_owned.load(Ordering::Relaxed)
                                     && matches!(other, BackendCommand::ApplyUpdates { .. });
-                                tokio::spawn(async move {
+                                let lane = order::lane_of(&other);
+                                ordered.run(lane, async move {
                                     if guard_update
                                         && let Some(reason) =
                                             blocked_app_owned_update(&client, &emit_srv).await
@@ -640,6 +646,7 @@ pub fn spawn_backend_worker(
                 }
             }
 
+            drop(ordered);
             cancel_bootstrap(&mut bootstrap_task);
             cancel_bootstrap(&mut access_switch_task);
             stop_browser_frames(&mut browser_frames_task);

@@ -1077,3 +1077,188 @@ async fn b219d_p088_stop_shell_posts_stop_route() {
     );
     err_task.abort();
 }
+
+// ── T-08: user commands of one conversation run in order (TR-06) ─────────────
+
+/// A mock server that holds the FIRST `POST …/submit` for 200 ms. It writes a line to its log
+/// when it takes a request in: `submit:<text>` after the hold, `files:<path>` at once.
+async fn t08_spawn_mock_order_server()
+-> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let log_srv = log.clone();
+    let held_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let log = log_srv.clone();
+            let held_once = held_once.clone();
+            tokio::spawn(async move {
+                let (head, body) = read_request(&mut sock).await;
+                let first_line = head.lines().next().unwrap_or("").to_string();
+                let path = first_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("")
+                    .to_string();
+                let json = if path.ends_with("/submit") {
+                    if !held_once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    }
+                    let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                    let text = v
+                        .get("text")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    log.lock().unwrap().push(format!("submit:{text}"));
+                    r#"{"submissionId":1,"requestId":"r"}"#
+                } else if path.ends_with("/files") {
+                    log.lock().unwrap().push(format!("files:{path}"));
+                    r#"{"files":[]}"#
+                } else {
+                    r#"{"error":"Not found"}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}"), log, handle)
+}
+
+/// Sends `cmd` as the worker loop does: into its ordered queue (`spawn::lane_of`).
+fn t08_run(queues: &mut super::spawn::OrderedQueues, client: &PocketClient, cmd: BackendCommand) {
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = Arc::new(|_| {});
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = Arc::new(|_| {});
+    let client = client.clone();
+    let lane = super::spawn::lane_of(&cmd);
+    queues.run(lane, async move {
+        execute_command(
+            client,
+            Some("conn-1".into()),
+            "tab-1".into(),
+            1,
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(Mutex::new(HashMap::new())),
+            cmd,
+            &emit,
+            &emit_srv,
+        )
+        .await;
+    });
+}
+
+fn t08_submit(id: u64, text: &str) -> BackendCommand {
+    BackendCommand::App(AppAction::Submit {
+        id,
+        text: text.into(),
+        mode: pp_state::SendMode::FollowUp,
+    })
+}
+
+async fn t08_wait_for(log: &Arc<Mutex<Vec<String>>>, count: usize) -> Vec<String> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let now = log.lock().unwrap().clone();
+        if now.len() >= count {
+            return now;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the server got only {now:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// TR-06: two sends of one conversation reach the server in the order the person sent them,
+/// also when the server is slow with the first one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn t08_tr06_two_sends_of_one_conversation_keep_their_order() {
+    let (base_url, log, server) = t08_spawn_mock_order_server().await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+    let mut queues = super::spawn::OrderedQueues::default();
+
+    t08_run(&mut queues, &client, t08_submit(1, "A"));
+    t08_run(&mut queues, &client, t08_submit(1, "B"));
+
+    let log = t08_wait_for(&log, 2).await;
+    assert_eq!(log, vec!["submit:A".to_string(), "submit:B".to_string()]);
+    drop(queues);
+    server.abort();
+}
+
+/// TR-06: sends of two conversations do not wait for each other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn t08_tr06_sends_of_two_conversations_do_not_wait() {
+    let (base_url, log, server) = t08_spawn_mock_order_server().await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+    let mut queues = super::spawn::OrderedQueues::default();
+
+    t08_run(&mut queues, &client, t08_submit(1, "A"));
+    // The first send must be at the server (held) before the second one starts.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    t08_run(&mut queues, &client, t08_submit(2, "B"));
+
+    let log = t08_wait_for(&log, 2).await;
+    assert_eq!(log, vec!["submit:B".to_string(), "submit:A".to_string()]);
+    assert_eq!(queues.open_queues(), 2);
+    drop(queues);
+    server.abort();
+}
+
+/// TR-06: a load of the same conversation does not wait for a slow send.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn t08_tr06_a_load_is_not_blocked_by_a_slow_send() {
+    let (base_url, log, server) = t08_spawn_mock_order_server().await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+    let mut queues = super::spawn::OrderedQueues::default();
+
+    let load = BackendCommand::App(AppAction::LoadFiles(1));
+    assert_eq!(super::spawn::lane_of(&load), None);
+    t08_run(&mut queues, &client, t08_submit(1, "A"));
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    t08_run(&mut queues, &client, load);
+
+    let log = t08_wait_for(&log, 2).await;
+    assert!(log[0].starts_with("files:"), "{log:?}");
+    assert_eq!(log[1], "submit:A");
+    drop(queues);
+    server.abort();
+}
+
+/// TR-06: a stop after a send of the same conversation goes to the same queue, so it can not
+/// pass the send; a command with no conversation goes to the global queue.
+#[test]
+fn t08_tr06_send_then_stop_share_one_queue() {
+    use super::spawn::Lane;
+    assert_eq!(
+        super::spawn::lane_of(&t08_submit(3, "A")),
+        super::spawn::lane_of(&BackendCommand::App(AppAction::Abort(3)))
+    );
+    assert_eq!(
+        super::spawn::lane_of(&BackendCommand::App(AppAction::UpdateSession {
+            id: 3,
+            title: Some("x".into()),
+            archived: None,
+        })),
+        Some(Lane::Conversation(3))
+    );
+    assert_eq!(
+        super::spawn::lane_of(&BackendCommand::App(AppAction::CreateSession {
+            cwd: "/tmp".into(),
+            title: None,
+            worktree: false,
+        })),
+        Some(Lane::Global)
+    );
+}
