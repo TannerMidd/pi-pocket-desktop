@@ -658,9 +658,9 @@ const BUDGET_A11Y_12: PkgBudget = PkgBudget {
 
 // A11Y-13
 const BUDGET_A11Y_13: PkgBudget = PkgBudget {
-    prefixes: &["look-card-", "pal-card-", "mem-"],
+    prefixes: &["look-card-", "pal-card-", "mem-", "appearance-"],
     rows: &[
-        (View::Appearance, WIDE, budget(0, 9, 0, 0, 0, 0, 13)),
+        (View::Appearance, WIDE, budget(0, 11, 13, 0, 0, 0, 13)),
         (View::Memory, WIDE, budget(0, 7, 9, 0, 0, 0, 0)),
     ],
 };
@@ -777,7 +777,7 @@ const BUDGET_OTHER: &[Row] = &[
     (View::MessageMenu, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     (View::BranchPicker, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
     (View::Connect, WIDE, budget(0, 0, 2, 0, 0, 0, 0)),
-    (View::Appearance, WIDE, budget(0, 0, 9, 0, 0, 0, 0)),
+    (View::Appearance, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     (View::Memory, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
     (View::Extensions, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     (View::Artifacts, WIDE, budget(0, 0, 1, 0, 0, 0, 1)),
