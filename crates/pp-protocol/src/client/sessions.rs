@@ -98,7 +98,7 @@ impl PocketClient {
         worktree: bool,
     ) -> Result<ConversationId, ProtocolError> {
         let resp: IdResponse = self
-            .post_json(
+            .post_json_long(
                 "/api/sessions",
                 &CreateSessionBody {
                     cwd,

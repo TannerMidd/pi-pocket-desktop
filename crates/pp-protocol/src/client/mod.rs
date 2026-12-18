@@ -14,6 +14,19 @@ const POCKET_HEADER_VALUE: HeaderValue = HeaderValue::from_static("1");
 /// The total time limit of a normal request (SEC-11). The event stream, uploads, and downloads have none.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The total time limit of a request to a route that can work for minutes before it answers:
+/// package installs and updates, design renders, sandbox VMs, git work on worktrees (SEC-11).
+pub const LONG_REQUEST_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// Which total time limit a request has (SEC-11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RequestLimit {
+    /// [`REQUEST_TIMEOUT`]: most routes answer in seconds.
+    Normal,
+    /// [`LONG_REQUEST_TIMEOUT`]: the route does long work before it answers.
+    Long,
+}
+
 /// The largest JSON or text answer that the client reads (SEC-11).
 pub const MAX_JSON_BODY_BYTES: usize = 64 * 1024 * 1024;
 
@@ -71,6 +84,7 @@ pub struct PocketClient {
     base_url: String,
     token: String,
     request_timeout: Duration,
+    long_request_timeout: Duration,
 }
 
 impl std::fmt::Debug for PocketClient {
@@ -118,6 +132,7 @@ impl PocketClient {
             base_url: normalized,
             token: token.into(),
             request_timeout: REQUEST_TIMEOUT,
+            long_request_timeout: LONG_REQUEST_TIMEOUT,
         })
     }
 
@@ -133,6 +148,7 @@ impl PocketClient {
             base_url: normalized,
             token: token.into(),
             request_timeout: REQUEST_TIMEOUT,
+            long_request_timeout: LONG_REQUEST_TIMEOUT,
         })
     }
 
@@ -141,6 +157,20 @@ impl PocketClient {
     pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
         self.request_timeout = timeout;
         self
+    }
+
+    /// Sets the total time limit of a request to a slow route ([`LONG_REQUEST_TIMEOUT`] by default).
+    #[must_use]
+    pub fn with_long_request_timeout(mut self, timeout: Duration) -> Self {
+        self.long_request_timeout = timeout;
+        self
+    }
+
+    pub(crate) fn timeout_of(&self, limit: RequestLimit) -> Duration {
+        match limit {
+            RequestLimit::Normal => self.request_timeout,
+            RequestLimit::Long => self.long_request_timeout,
+        }
     }
 
     pub fn base_url(&self) -> &str {
@@ -161,6 +191,7 @@ impl PocketClient {
             base_url: self.base_url.clone(),
             token: token.into(),
             request_timeout: self.request_timeout,
+            long_request_timeout: self.long_request_timeout,
         }
     }
 
@@ -220,18 +251,18 @@ impl PocketClient {
             .await
     }
 
-    /// Sends a normal request: it fails when it and its answer take longer than the request time
-    /// limit (SEC-11).
-    async fn send_normal_request(
+    /// Sends a request that fails when it and its answer take longer than its time limit (SEC-11).
+    async fn send_limited_request(
         &self,
         method: Method,
         url: Url,
         include_auth: bool,
         include_pocket_header: bool,
         json_body: Option<String>,
+        limit: RequestLimit,
     ) -> Result<reqwest::Response, ProtocolError> {
-        let limit = Some(self.request_timeout);
-        self.send_request_within(method, url, include_auth, include_pocket_header, json_body, limit)
+        let timeout = Some(self.timeout_of(limit));
+        self.send_request_within(method, url, include_auth, include_pocket_header, json_body, timeout)
             .await
     }
 
@@ -278,7 +309,7 @@ impl PocketClient {
     ) -> Result<T, ProtocolError> {
         let url = self.build_url(path, query)?;
         let resp = self
-            .send_normal_request(Method::GET, url, include_auth, false, None)
+            .send_limited_request(Method::GET, url, include_auth, false, None, RequestLimit::Normal)
             .await?;
         read_json(resp).await
     }
@@ -288,11 +319,30 @@ impl PocketClient {
         path: &str,
         query: &[(&str, &str)],
     ) -> Result<T, ProtocolError> {
+        self.get_pocket_json_within(path, query, RequestLimit::Normal)
+            .await
+    }
+
+    async fn get_pocket_json_within<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        limit: RequestLimit,
+    ) -> Result<T, ProtocolError> {
         let url = self.build_url(path, query)?;
         let resp = self
-            .send_normal_request(Method::GET, url, true, true, None)
+            .send_limited_request(Method::GET, url, true, true, None, limit)
             .await?;
         read_json(resp).await
+    }
+
+    /// GET JSON with `X-Pocket: 1` from a route that does long work ([`LONG_REQUEST_TIMEOUT`]).
+    pub(crate) async fn get_json_with_pocket_header_long<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<T, ProtocolError> {
+        self.get_pocket_json_within(path, &[], RequestLimit::Long)
+            .await
     }
 
     async fn get_text_with_query(
@@ -302,7 +352,7 @@ impl PocketClient {
     ) -> Result<String, ProtocolError> {
         let url = self.build_url(path, query)?;
         let resp = self
-            .send_normal_request(Method::GET, url, true, false, None)
+            .send_limited_request(Method::GET, url, true, false, None, RequestLimit::Normal)
             .await?;
         let bytes = read_body_capped(resp, MAX_JSON_BODY_BYTES).await?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
@@ -342,12 +392,33 @@ impl PocketClient {
         query: &[(&str, &str)],
         body: &B,
     ) -> Result<T, ProtocolError> {
+        self.post_json_within(path, query, body, RequestLimit::Normal)
+            .await
+    }
+
+    async fn post_json_within<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        body: &B,
+        limit: RequestLimit,
+    ) -> Result<T, ProtocolError> {
         let url = self.build_url(path, query)?;
         let payload = serde_json::to_string(body)?;
         let resp = self
-            .send_normal_request(Method::POST, url, true, true, Some(payload))
+            .send_limited_request(Method::POST, url, true, true, Some(payload), limit)
             .await?;
         read_json(resp).await
+    }
+
+    /// POST JSON to a route that does long work before it answers ([`LONG_REQUEST_TIMEOUT`]).
+    pub(crate) async fn post_json_long<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, ProtocolError> {
+        self.post_json_within(path, &[], body, RequestLimit::Long)
+            .await
     }
 
     pub async fn post_json<B: Serialize + ?Sized, T: DeserializeOwned>(
@@ -366,15 +437,31 @@ impl PocketClient {
         let url = self.build_url(path, &[])?;
         let payload = serde_json::to_string(body)?;
         let resp = self
-            .send_normal_request(Method::PUT, url, true, true, Some(payload))
+            .send_limited_request(Method::PUT, url, true, true, Some(payload), RequestLimit::Normal)
             .await?;
         read_json(resp).await
     }
 
     pub async fn delete_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ProtocolError> {
+        self.delete_json_within(path, RequestLimit::Normal).await
+    }
+
+    /// DELETE on a route that does long work before it answers ([`LONG_REQUEST_TIMEOUT`]).
+    pub(crate) async fn delete_json_long<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<T, ProtocolError> {
+        self.delete_json_within(path, RequestLimit::Long).await
+    }
+
+    async fn delete_json_within<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        limit: RequestLimit,
+    ) -> Result<T, ProtocolError> {
         let url = self.build_url(path, &[])?;
         let resp = self
-            .send_normal_request(Method::DELETE, url, true, true, None)
+            .send_limited_request(Method::DELETE, url, true, true, None, limit)
             .await?;
         read_json(resp).await
     }
@@ -1328,6 +1415,74 @@ mod tests {
             PocketClient::new("http://127.0.0.1:8787", "tok").unwrap().request_timeout,
             Duration::from_secs(60)
         );
+        server.abort();
+    }
+
+    fn t94_timed_out<T: std::fmt::Debug>(res: &Result<T, ProtocolError>) -> bool {
+        matches!(res, Err(ProtocolError::Http(err)) if err.is_timeout())
+    }
+
+    /// SEC-11: the calls to slow routes use the long time limit; other calls use the normal one.
+    /// The server answers each request after 250 ms: a normal limit of 50 ms ends a normal call,
+    /// and a long limit of 60 s lets a slow-route call get its answer.
+    #[tokio::test]
+    async fn t94_sec11_slow_routes_use_the_long_limit() {
+        assert_eq!(REQUEST_TIMEOUT, Duration::from_secs(60));
+        assert_eq!(LONG_REQUEST_TIMEOUT, Duration::from_secs(600));
+        let defaults = PocketClient::new("http://127.0.0.1:8787", "tok").unwrap();
+        assert_eq!(defaults.timeout_of(RequestLimit::Normal), REQUEST_TIMEOUT);
+        assert_eq!(defaults.timeout_of(RequestLimit::Long), LONG_REQUEST_TIMEOUT);
+        assert_eq!(defaults.with_token("t2").timeout_of(RequestLimit::Long), LONG_REQUEST_TIMEOUT);
+
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_vec();
+        let (base, server) = t94_spawn_server(Some(answer), Duration::from_millis(250)).await;
+        let c = PocketClient::new(base, "tok")
+            .unwrap()
+            .with_request_timeout(Duration::from_millis(50))
+            .with_long_request_timeout(Duration::from_secs(60));
+        let apply = GondolinApplyRequest::default();
+        let create = GondolinCreateSandbox::default();
+
+        let slow: Vec<(&str, bool)> = vec![
+            ("create_session", t94_timed_out(&c.create_session(None, None, true).await)),
+            ("fork", t94_timed_out(&c.fork(3, None, true).await)),
+            ("remove_worktree", t94_timed_out(&c.remove_worktree(3, false).await)),
+            ("switch_branch", t94_timed_out(&c.switch_branch(3, "main", false, None).await)),
+            ("check_updates", t94_timed_out(&c.check_updates().await)),
+            ("apply_updates", t94_timed_out(&c.apply_updates(false).await)),
+            ("apply_updates_with", t94_timed_out(&c.apply_updates_with(false, true).await)),
+            ("cleanup_plan", t94_timed_out(&c.cleanup_plan(None, Some(30)).await)),
+            ("cleanup_worktrees", t94_timed_out(&c.cleanup_worktrees(&[3]).await)),
+            ("cleanup_remove", t94_timed_out(&c.cleanup_remove(&[3], false).await)),
+            ("cleanup_worktree_inventory", t94_timed_out(&c.cleanup_worktree_inventory().await)),
+            ("cleanup_auto_preview", t94_timed_out(&c.cleanup_auto_preview(None).await)),
+            ("gallery_install", t94_timed_out(&c.gallery_install("x", "p").await)),
+            ("gallery_update_preview", t94_timed_out(&c.gallery_update_preview("x").await)),
+            ("gallery_update_apply", t94_timed_out(&c.gallery_update_apply("x", "p", true).await)),
+            ("gallery_source", t94_timed_out(&c.gallery_source("x").await)),
+            ("export_design", t94_timed_out(&c.export_design(3, "a", None, "png", None).await)),
+            ("check_design", t94_timed_out(&c.check_design(3, "a", None, None, None).await)),
+            ("fix_design", t94_timed_out(&c.fix_design(3, "a", None, None, None).await)),
+            ("gondolin_create_sandbox", t94_timed_out(&c.gondolin_create_sandbox(&create).await)),
+            ("gondolin_stop_sandbox", t94_timed_out(&c.gondolin_stop_sandbox("sb").await)),
+            ("gondolin_reset_sandbox", t94_timed_out(&c.gondolin_reset_sandbox("sb").await)),
+            ("gondolin_delete_sandbox", t94_timed_out(&c.gondolin_delete_sandbox("sb").await)),
+            ("gondolin_sandbox_diff", t94_timed_out(&c.gondolin_sandbox_diff("sb").await)),
+            ("gondolin_apply_sandbox", t94_timed_out(&c.gondolin_apply_sandbox("sb", &apply).await)),
+        ];
+        let cut: Vec<&str> = slow.iter().filter(|(_, t)| *t).map(|(n, _)| *n).collect();
+        assert!(cut.is_empty(), "slow-route calls ended by the normal limit: {cut:?}");
+
+        let normal: Vec<(&str, bool)> = vec![
+            ("sessions", t94_timed_out(&c.sessions().await)),
+            ("gondolin_setup", t94_timed_out(&c.gondolin_setup().await)),
+            ("gallery_index", t94_timed_out(&c.gallery_index(true).await)),
+            ("cleanup_job", t94_timed_out(&c.cleanup_job().await)),
+            ("gallery_uninstall", t94_timed_out(&c.gallery_uninstall("x").await)),
+            ("delete_design_comment", t94_timed_out(&c.delete_design_comment(3, "a", "c").await)),
+        ];
+        let kept: Vec<&str> = normal.iter().filter(|(_, t)| !*t).map(|(n, _)| *n).collect();
+        assert!(kept.is_empty(), "normal calls not ended by the normal limit: {kept:?}");
         server.abort();
     }
 

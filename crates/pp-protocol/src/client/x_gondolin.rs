@@ -25,7 +25,7 @@ impl PocketClient {
         &self,
         request: &GondolinCreateSandbox,
     ) -> Result<GondolinCreateSandboxResponse, ProtocolError> {
-        self.post_json("/api/x/gondolin/sandboxes", request).await
+        self.post_json_long("/api/x/gondolin/sandboxes", request).await
     }
 
     /// POST `/api/x/gondolin/sandboxes/:id/stop`: saves `/workspace` and stops the VM.
@@ -34,7 +34,7 @@ impl PocketClient {
         id: &str,
     ) -> Result<GondolinOkResponse, ProtocolError> {
         let encoded_id = percent_encode_segment(id);
-        self.post_json(
+        self.post_json_long(
             &format!("/api/x/gondolin/sandboxes/{encoded_id}/stop"),
             &EmptyBody {},
         )
@@ -47,7 +47,7 @@ impl PocketClient {
         id: &str,
     ) -> Result<GondolinOkResponse, ProtocolError> {
         let encoded_id = percent_encode_segment(id);
-        self.post_json(
+        self.post_json_long(
             &format!("/api/x/gondolin/sandboxes/{encoded_id}/reset"),
             &EmptyBody {},
         )
@@ -60,14 +60,14 @@ impl PocketClient {
         id: &str,
     ) -> Result<GondolinOkResponse, ProtocolError> {
         let encoded_id = percent_encode_segment(id);
-        self.delete_json(&format!("/api/x/gondolin/sandboxes/{encoded_id}"))
+        self.delete_json_long(&format!("/api/x/gondolin/sandboxes/{encoded_id}"))
             .await
     }
 
     /// GET `/api/x/gondolin/sandboxes/:id/diff`
     pub async fn gondolin_sandbox_diff(&self, id: &str) -> Result<GondolinDiff, ProtocolError> {
         let encoded_id = percent_encode_segment(id);
-        self.get_json_with_pocket_header(&format!("/api/x/gondolin/sandboxes/{encoded_id}/diff"))
+        self.get_json_with_pocket_header_long(&format!("/api/x/gondolin/sandboxes/{encoded_id}/diff"))
             .await
     }
 
@@ -78,7 +78,7 @@ impl PocketClient {
         request: &GondolinApplyRequest,
     ) -> Result<GondolinApplyResponse, ProtocolError> {
         let encoded_id = percent_encode_segment(id);
-        self.post_json(
+        self.post_json_long(
             &format!("/api/x/gondolin/sandboxes/{encoded_id}/apply"),
             request,
         )

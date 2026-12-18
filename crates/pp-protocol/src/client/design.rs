@@ -211,7 +211,7 @@ impl PocketClient {
         if let Some(vp) = viewport {
             map.insert("viewport".to_string(), Value::String(vp.to_string()));
         }
-        self.post_json(&format!("/api/x/design/c/{conv_id}/export"), &Value::Object(map))
+        self.post_json_long(&format!("/api/x/design/c/{conv_id}/export"), &Value::Object(map))
             .await
     }
 
@@ -247,7 +247,7 @@ impl PocketClient {
                 Value::String(scheme.to_string()),
             );
         }
-        self.post_json(
+        self.post_json_long(
             &format!("/api/x/design/c/{conv_id}/system/check"),
             &Value::Object(map),
         )
@@ -278,7 +278,7 @@ impl PocketClient {
                 Value::String(scheme.to_string()),
             );
         }
-        self.post_json(
+        self.post_json_long(
             &format!("/api/x/design/c/{conv_id}/system/fix"),
             &Value::Object(map),
         )

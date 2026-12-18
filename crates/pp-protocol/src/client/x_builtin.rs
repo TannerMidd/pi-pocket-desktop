@@ -231,12 +231,12 @@ impl PocketClient {
 
     /// POST `/api/x/updates/check`
     pub async fn check_updates(&self) -> Result<UpdatesStatus, ProtocolError> {
-        self.post_json("/api/x/updates/check", &EmptyBody {}).await
+        self.post_json_long("/api/x/updates/check", &EmptyBody {}).await
     }
 
     /// POST `/api/x/updates/apply`
     pub async fn apply_updates(&self, confirm_warning: bool) -> Result<Value, ProtocolError> {
-        self.post_json(
+        self.post_json_long(
             "/api/x/updates/apply",
             &ApplyUpdatesBody { confirm_warning },
         )
@@ -249,7 +249,7 @@ impl PocketClient {
         ids: Option<&[ConversationId]>,
         older_than_days: Option<u32>,
     ) -> Result<CleanupPlanResponse, ProtocolError> {
-        self.post_json(
+        self.post_json_long(
             "/api/x/session-cleanup/plan",
             &CleanupPlanBody {
                 ids,
@@ -264,7 +264,7 @@ impl PocketClient {
         &self,
         ids: &[ConversationId],
     ) -> Result<Value, ProtocolError> {
-        self.post_json("/api/x/session-cleanup/clean-up", &CleanupIdsBody { ids })
+        self.post_json_long("/api/x/session-cleanup/clean-up", &CleanupIdsBody { ids })
             .await
     }
 
@@ -274,7 +274,7 @@ impl PocketClient {
         ids: &[ConversationId],
         async_mode: bool,
     ) -> Result<Value, ProtocolError> {
-        self.post_json(
+        self.post_json_long(
             "/api/x/session-cleanup/remove",
             &CleanupRemoveBody { ids, async_mode },
         )
@@ -348,7 +348,7 @@ impl PocketClient {
         confirm_warning: bool,
         allow_busy: bool,
     ) -> Result<UpdatesApplyResponse, ProtocolError> {
-        self.post_json(
+        self.post_json_long(
             "/api/x/updates/apply",
             &ApplyUpdatesWithBusyBody {
                 confirm_warning,
@@ -361,7 +361,7 @@ impl PocketClient {
     /// POST `/api/x/session-cleanup/worktree-inventory`
     pub async fn cleanup_worktree_inventory(&self) -> Result<WorktreeInventory, ProtocolError> {
         let resp: WorktreeInventoryResponse = self
-            .post_json("/api/x/session-cleanup/worktree-inventory", &EmptyBody {})
+            .post_json_long("/api/x/session-cleanup/worktree-inventory", &EmptyBody {})
             .await?;
         Ok(resp.inventory)
     }
@@ -380,7 +380,7 @@ impl PocketClient {
         idle_days: Option<u32>,
     ) -> Result<AutoCleanupPreview, ProtocolError> {
         let resp: AutoCleanupPreviewResponse = self
-            .post_json(
+            .post_json_long(
                 "/api/x/session-cleanup/auto-cleanup-preview",
                 &AutoCleanupPreviewBody { idle_days },
             )
