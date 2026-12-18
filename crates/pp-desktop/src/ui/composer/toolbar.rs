@@ -4,7 +4,7 @@ use pp_state::{
     AppAction, RoomState, SendMode,
 };
 use rune::{
-    Color, Cursor, El, FileDialogOptions,
+    Color, Cursor, El, FileDialogOptions, TextStyle,
     Tx, row, spacer, text,
 };
 use rune_kit::Kit;
@@ -15,6 +15,202 @@ use crate::ui::icons;
 
 use super::mode::render_send_mode_segment;
 use super::{has_blocking_attachments, short_model_label};
+
+const TOOLBAR_KEY: &str = "composer-toolbar";
+/// Safety buffer so glyph rounding never pushes an item past the toolbar edge.
+const TOOLBAR_SLACK: f32 = 4.0;
+const ICON_BTN_SIZE: f32 = 28.0;
+const ROUND_BTN_SIZE: f32 = 30.0;
+const RIGHT_GAP: f32 = 6.0;
+/// Floor width for the model name (~8 characters with ellipsis) before other left controls
+/// compact or drop to protect the model name.
+const MODEL_NAME_MIN_FLOOR: f32 = 52.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ToolbarForm {
+    show_thinking: bool,
+    tight: bool,
+    show_queue: bool,
+    short_compact: bool,
+    icon_plan: bool,
+    show_history: bool,
+    show_compact: bool,
+    show_plan: bool,
+    show_caret: bool,
+    show_attach: bool,
+}
+
+impl ToolbarForm {
+    const FULL: Self = Self {
+        show_thinking: true,
+        tight: false,
+        show_queue: true,
+        short_compact: false,
+        icon_plan: false,
+        show_history: true,
+        show_compact: true,
+        show_plan: true,
+        show_caret: true,
+        show_attach: true,
+    };
+
+    fn toolbar_gap(self) -> f32 {
+        if self.tight { 6.0 } else { 8.0 }
+    }
+
+    fn left_gap(self) -> f32 {
+        if self.tight { 4.0 } else { 6.0 }
+    }
+
+    fn chip_px(self) -> f32 {
+        if self.tight { 7.0 } else { 10.0 }
+    }
+
+    fn chip_gap(self) -> f32 {
+        if self.tight { 4.0 } else { 5.0 }
+    }
+}
+
+struct ToolbarMetrics {
+    has_thinking: bool,
+    has_plan: bool,
+    has_compact: bool,
+    has_queue: bool,
+    name_natural_w: f32,
+    name_min_w: f32,
+    thinking_text_w: f32,
+    dot_text_w: f32,
+    plan_full_w: f32,
+    compact_full_w: f32,
+    compact_short_w: f32,
+    queue_w: f32,
+    right_w: f32,
+}
+
+impl ToolbarMetrics {
+    fn toolbar_needed_width(&self, form: ToolbarForm, name_w: f32) -> f32 {
+        let mut left_items: Vec<f32> = Vec::with_capacity(5);
+        if form.show_attach {
+            left_items.push(ICON_BTN_SIZE);
+        }
+
+        let chip_gap = form.chip_gap();
+        let mut chip_w = form.chip_px() * 2.0 + 2.0 + name_w;
+        if form.show_thinking && self.has_thinking {
+            chip_w += chip_gap + self.dot_text_w + chip_gap + self.thinking_text_w;
+        }
+        if form.show_caret {
+            chip_w += chip_gap + 12.0;
+        }
+        left_items.push(chip_w);
+
+        if self.has_plan && form.show_plan {
+            left_items.push(if form.icon_plan {
+                ICON_BTN_SIZE
+            } else {
+                self.plan_full_w
+            });
+        }
+        if form.show_history {
+            left_items.push(ICON_BTN_SIZE);
+        }
+        if self.has_compact && form.show_compact {
+            left_items.push(if form.short_compact {
+                self.compact_short_w
+            } else {
+                self.compact_full_w
+            });
+        } else if self.has_queue && form.show_queue {
+            left_items.push(self.queue_w);
+        }
+
+        let left_w: f32 = left_items.iter().sum::<f32>()
+            + form.left_gap() * left_items.len().saturating_sub(1) as f32;
+        // Left cluster, spacer, right cluster: two gaps.
+        left_w + form.toolbar_gap() * 2.0 + self.right_w + TOOLBAR_SLACK
+    }
+
+    fn fit(&self, avail: f32) -> ToolbarForm {
+        let mut form = ToolbarForm::FULL;
+        if !self.has_thinking {
+            form.show_thinking = false;
+        } else if self.toolbar_needed_width(form, self.name_natural_w) <= avail {
+            return form;
+        } else {
+            // Model name has priority: drop the thinking level first before shrinking the name
+            // or compacting other toolbar controls.
+            form.show_thinking = false;
+        }
+
+        let steps: &[fn(&mut ToolbarForm)] = &[
+            |f| f.tight = true,
+            |f| f.show_queue = false,
+            |f| f.short_compact = true,
+            |f| f.icon_plan = true,
+            |f| f.show_history = false,
+            |f| f.show_compact = false,
+            |f| f.show_plan = false,
+            |f| f.show_caret = false,
+            |f| f.show_attach = false,
+        ];
+
+        for apply in steps {
+            if self.toolbar_needed_width(form, self.name_min_w) <= avail {
+                break;
+            }
+            apply(&mut form);
+        }
+        form
+    }
+}
+
+fn toolbar_width() -> f32 {
+    rune::memo::layout_with(TOOLBAR_KEY, |r: [f32; 4]| (r[2] * 2.0).round() / 2.0)
+        .or_else(rune::memo::window_width)
+        .unwrap_or(f32::INFINITY)
+}
+
+fn text_width(s: &str, style: TextStyle) -> f32 {
+    rune::text::measure(s, &[], style, None).0
+}
+
+fn send_mode_segment_width(active: SendMode, k: &Kit) -> f32 {
+    let options: &[(SendMode, &str)] = if active == SendMode::Interrupt {
+        &[
+            (SendMode::Steer, "Steer"),
+            (SendMode::FollowUp, "Queue"),
+            (SendMode::Interrupt, "Interrupt"),
+        ]
+    } else {
+        &[(SendMode::Steer, "Steer"), (SendMode::FollowUp, "Queue")]
+    };
+    let pills: f32 = options
+        .iter()
+        .map(|&(mode, label)| {
+            let style = if mode == active {
+                k.ty.small_medium
+            } else {
+                k.ty.small
+            };
+            16.0 + text_width(label, style)
+        })
+        .sum();
+    // 2 pt padding each side, 2 pt border safety, 2 pt gap between pills.
+    4.0 + 2.0 + 2.0 * options.len().saturating_sub(1) as f32 + pills
+}
+
+fn full_model_label(room: &RoomState) -> String {
+    if let Some(name) = room
+        .agent
+        .model_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        return name.to_string();
+    }
+    short_model_label(room)
+}
 
 pub(super) fn render_composer_toolbar(
     s: &DesktopState,
@@ -35,147 +231,232 @@ pub(super) fn render_composer_toolbar(
     let blocked_by_attachments = uploading_any || error_any;
     let can_submit = (!is_empty || has_ready_attachments) && !blocked_by_attachments;
 
+    let model_label = short_model_label(room);
+    let thinking = room.agent.thinking_level.trim();
+    let has_thinking = !thinking.is_empty() && !thinking.eq_ignore_ascii_case("off");
+    let thinking_lower = thinking.to_ascii_lowercase();
+
+    let compact_pct = room.context_percent().filter(|&pct| pct >= 70.0);
+    let compact_full_label = compact_pct.map(|pct| format!("Compact · {:.0}%", pct.round()));
+    let compact_short_label = compact_pct.map(|pct| format!("{:.0}%", pct.round()));
+    let queue_label = (compact_pct.is_none() && !room.inbox.is_empty())
+        .then(|| format!("{} queued", room.inbox.len()));
+
+    let name_natural_w = text_width(&model_label, k.ty.small_medium);
+    let eight_char_w = text_width("aaaaaaaa", k.ty.small_medium).max(MODEL_NAME_MIN_FLOOR);
+    let right_w = if busy {
+        send_mode_segment_width(s.app.send_mode, k) + RIGHT_GAP + ROUND_BTN_SIZE + RIGHT_GAP + ROUND_BTN_SIZE
+    } else {
+        ROUND_BTN_SIZE
+    };
+
+    let metrics = ToolbarMetrics {
+        has_thinking,
+        has_plan: !is_subagent,
+        has_compact: compact_pct.is_some(),
+        has_queue: queue_label.is_some(),
+        name_natural_w,
+        name_min_w: name_natural_w.min(eight_char_w),
+        thinking_text_w: if has_thinking {
+            text_width(&thinking_lower, k.ty.small)
+        } else {
+            0.0
+        },
+        dot_text_w: if has_thinking {
+            text_width("·", k.ty.small)
+        } else {
+            0.0
+        },
+        plan_full_w: 20.0 + 2.0 + 13.0 + 5.5 + text_width("Plan", k.ty.small_medium),
+        compact_full_w: compact_full_label
+            .as_deref()
+            .map_or(0.0, |lbl| 18.0 + 2.0 + 12.5 + 5.0 + text_width(lbl, k.ty.small_medium)),
+        compact_short_w: compact_short_label
+            .as_deref()
+            .map_or(0.0, |lbl| 14.0 + 2.0 + 12.5 + 4.0 + text_width(lbl, k.ty.small_medium)),
+        queue_w: queue_label
+            .as_deref()
+            .map_or(0.0, |lbl| 16.0 + 2.0 + text_width(lbl, k.ty.small)),
+        right_w,
+    };
+    let form = metrics.fit(toolbar_width());
+
     // Left controls: Attach, Model + Thinking pill, Plan pill (non-subagent), History Search, Compact/queue pill
     let mut left = row()
         .key("composer-toolbar-left")
         .items_center()
-        .gap(6.0)
+        .gap(form.left_gap())
         .shrink()
         .min_w(0.0);
 
     // Attach button
-    left = left.child(
-        row()
-            .key("composer-attach-btn")
-            .role("button")
-            .label("Attach files")
-            .help("Attach files (or drag and drop onto composer)")
-            .cursor(Cursor::Pointer)
-            .hit()
-            .center()
-            .size(28.0, 28.0)
-            .radius(8.0)
-            .fill(Color::TRANSPARENT)
-            .hover_fill(t.card_raised)
-            .on_press(move |_s: &mut DesktopState, tx: &mut Tx| {
-                tx.open_files(
-                    FileDialogOptions {
-                        title: "Attach files".into(),
-                        ..Default::default()
-                    },
-                    move |s: &mut DesktopState, res, _| {
-                        if let Ok(Some(paths)) = res {
-                            for p in paths {
-                                s.enqueue_attachment_upload(room_id, p);
-                            }
-                        }
-                    },
-                );
-            })
-            .child(icons::svg(&icons::CLIP, 15.0, t.muted)),
-    );
-
-    // Model + Thinking pill
-    left = left.child(render_model_chip(room, k, t));
-
-    // Plan mode pill — hidden for subagent rooms (matching Web parity)
-    if !is_subagent {
-        let plan_fg = if plan_on { t.brand } else { t.muted };
+    if form.show_attach {
         left = left.child(
             row()
-                .key("composer-plan-toggle")
+                .key("composer-attach-btn")
                 .role("button")
-                .label(if plan_on {
-                    "Disable plan mode"
-                } else {
-                    "Enable plan mode"
-                })
-                .help("Toggle read-only planning mode (/plan)")
+                .label("Attach files")
+                .help("Attach files (or drag and drop onto composer)")
                 .cursor(Cursor::Pointer)
                 .hit()
-                .items_center()
-                .h(28.0)
-                .gap(5.5)
-                .px(10.0)
+                .center()
+                .size(ICON_BTN_SIZE, ICON_BTN_SIZE)
                 .radius(8.0)
-                .fill(if plan_on { t.brand_soft } else { t.well })
-                .hover_fill(if plan_on {
-                    t.brand.alpha(0.22)
-                } else {
-                    t.card_raised
+                .fill(Color::TRANSPARENT)
+                .hover_fill(t.card_raised)
+                .on_press(move |_s: &mut DesktopState, tx: &mut Tx| {
+                    tx.open_files(
+                        FileDialogOptions {
+                            title: "Attach files".into(),
+                            ..Default::default()
+                        },
+                        move |s: &mut DesktopState, res, _| match res {
+                            Ok(Some(paths)) => {
+                                for p in paths {
+                                    s.enqueue_attachment_upload(room_id, p);
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                let raw = err.to_string();
+                                let reason = raw.trim().trim_end_matches('.');
+                                let reason = if reason.is_empty() {
+                                    "unknown error"
+                                } else {
+                                    reason
+                                };
+                                s.app.push_notice(
+                                    "error",
+                                    format!(
+                                        "Cannot open the file dialog: {reason}. Drag files into the message box instead."
+                                    ),
+                                );
+                            }
+                        },
+                    );
                 })
-                .border(
-                    1.0,
-                    if plan_on {
-                        t.brand.alpha(0.45)
-                    } else {
-                        t.hair
-                    },
-                )
-                .on_press(move |s: &mut DesktopState| {
-                    s.dispatch(AppAction::SetPlan {
-                        id: room_id,
-                        on: !plan_on,
-                    });
-                })
-                .child(icons::svg(&icons::PLAN, 13.0, plan_fg))
-                .child(text("Plan").font(k.ty.small_medium).color(plan_fg)),
+                .child(icons::svg(&icons::CLIP, 15.0, t.muted)),
         );
     }
 
-    // History search button
-    left = left.child(
-        row()
-            .key("composer-history-btn")
+    // Model + Thinking pill
+    left = left.child(render_model_chip(room, &model_label, &thinking_lower, has_thinking, form, k, t));
+
+    // Plan mode pill — hidden for subagent rooms (matching Web parity)
+    if !is_subagent && form.show_plan {
+        let plan_fg = if plan_on { t.brand } else { t.muted };
+        let mut plan_btn = row()
+            .key("composer-plan-toggle")
             .role("button")
-            .label("Search prompt history")
-            .help("Prompt history (Ctrl R)")
+            .label(if plan_on {
+                "Disable plan mode"
+            } else {
+                "Enable plan mode"
+            })
+            .help("Toggle read-only planning mode (/plan)")
             .cursor(Cursor::Pointer)
             .hit()
-            .center()
-            .size(28.0, 28.0)
             .radius(8.0)
-            .fill(Color::TRANSPARENT)
-            .hover_fill(t.card_raised)
-            .on_press(|s: &mut DesktopState| {
-                s.open_overlay(Overlay::HistorySearch);
+            .fill(if plan_on { t.brand_soft } else { t.well })
+            .hover_fill(if plan_on {
+                t.brand.alpha(0.22)
+            } else {
+                t.card_raised
             })
-            .child(icons::svg(&icons::HISTORY, 14.5, t.muted)),
-    );
+            .border(
+                1.0,
+                if plan_on {
+                    t.brand.alpha(0.45)
+                } else {
+                    t.hair
+                },
+            )
+            .on_press(move |s: &mut DesktopState| {
+                s.dispatch(AppAction::SetPlan {
+                    id: room_id,
+                    on: !plan_on,
+                });
+            });
 
-    // Compact subtle pill when context >= 70%
-    if let Some(pct) = room.context_percent()
-        && pct >= 70.0
-    {
-        let compact_fg = if pct >= 85.0 { t.err } else { t.warn };
-        let compact_bg = if pct >= 85.0 { t.err_soft } else { t.warn_soft };
+        if form.icon_plan {
+            plan_btn = plan_btn
+                .center()
+                .size(ICON_BTN_SIZE, ICON_BTN_SIZE)
+                .child(icons::svg(&icons::PLAN, 13.0, plan_fg));
+        } else {
+            plan_btn = plan_btn
+                .items_center()
+                .h(ICON_BTN_SIZE)
+                .gap(5.5)
+                .px(10.0)
+                .child(icons::svg(&icons::PLAN, 13.0, plan_fg))
+                .child(text("Plan").font(k.ty.small_medium).color(plan_fg));
+        }
+        left = left.child(plan_btn);
+    }
+
+    // History search button
+    if form.show_history {
         left = left.child(
             row()
-                .key("composer-compact-pill")
+                .key("composer-history-btn")
                 .role("button")
-                .label("Compact context")
-                .help("Summarize earlier turns to reclaim context window (/compact)")
+                .label("Search prompt history")
+                .help("Prompt history (Ctrl R)")
                 .cursor(Cursor::Pointer)
                 .hit()
-                .items_center()
-                .h(28.0)
-                .gap(5.0)
-                .px(9.0)
+                .center()
+                .size(ICON_BTN_SIZE, ICON_BTN_SIZE)
                 .radius(8.0)
-                .fill(compact_bg)
-                .hover_fill(compact_fg.alpha(0.22))
-                .border(1.0, compact_fg.alpha(0.35))
-                .on_press(move |s: &mut DesktopState| {
-                    s.dispatch(AppAction::Compact(room_id));
+                .fill(Color::TRANSPARENT)
+                .hover_fill(t.card_raised)
+                .on_press(|s: &mut DesktopState| {
+                    s.open_overlay(Overlay::HistorySearch);
                 })
-                .child(icons::svg(&icons::COMPACT, 12.5, compact_fg))
-                .child(
-                    text(format!("Compact · {:.0}%", pct.round()))
-                        .font(k.ty.small_medium)
-                        .color(compact_fg),
-                ),
+                .child(icons::svg(&icons::HISTORY, 14.5, t.muted)),
         );
-    } else if !room.inbox.is_empty() {
+    }
+
+    // Compact subtle pill when context >= 70%
+    if let Some(pct) = compact_pct {
+        if form.show_compact {
+            let compact_fg = if pct >= 85.0 { t.err } else { t.warn };
+            let compact_bg = if pct >= 85.0 { t.err_soft } else { t.warn_soft };
+            let (compact_label, compact_px, compact_gap) = if form.short_compact {
+                (compact_short_label.unwrap_or_default(), 7.0, 4.0)
+            } else {
+                (compact_full_label.unwrap_or_default(), 9.0, 5.0)
+            };
+            left = left.child(
+                row()
+                    .key("composer-compact-pill")
+                    .role("button")
+                    .label(format!("Compact context ({:.0}%)", pct.round()))
+                    .help("Summarize earlier turns to reclaim context window (/compact)")
+                    .cursor(Cursor::Pointer)
+                    .hit()
+                    .items_center()
+                    .h(ICON_BTN_SIZE)
+                    .gap(compact_gap)
+                    .px(compact_px)
+                    .radius(8.0)
+                    .fill(compact_bg)
+                    .hover_fill(compact_fg.alpha(0.22))
+                    .border(1.0, compact_fg.alpha(0.35))
+                    .on_press(move |s: &mut DesktopState| {
+                        s.dispatch(AppAction::Compact(room_id));
+                    })
+                    .child(icons::svg(&icons::COMPACT, 12.5, compact_fg))
+                    .child(
+                        text(compact_label)
+                            .font(k.ty.small_medium)
+                            .color(compact_fg),
+                    ),
+            );
+        }
+    } else if let Some(q_label) = queue_label
+        && form.show_queue
+    {
         left = left.child(
             row()
                 .key("composer-queue-badge")
@@ -185,11 +466,7 @@ pub(super) fn render_composer_toolbar(
                 .radius(t.r_pill)
                 .fill(t.well)
                 .border(1.0, t.hair)
-                .child(
-                    text(format!("{} queued", room.inbox.len()))
-                        .font(k.ty.small)
-                        .color(t.muted),
-                ),
+                .child(text(q_label).font(k.ty.small).color(t.muted)),
         );
     }
 
@@ -197,7 +474,7 @@ pub(super) fn render_composer_toolbar(
     let mut right = row()
         .key("composer-toolbar-right")
         .items_center()
-        .gap(6.0);
+        .gap(RIGHT_GAP);
 
     if busy {
         right = right.child(render_send_mode_segment(s.app.send_mode, k, t));
@@ -211,7 +488,7 @@ pub(super) fn render_composer_toolbar(
                 .cursor(Cursor::Pointer)
                 .hit()
                 .center()
-                .size(30.0, 30.0)
+                .size(ROUND_BTN_SIZE, ROUND_BTN_SIZE)
                 .radius(15.0)
                 .fill(t.err_soft)
                 .hover_fill(t.err.alpha(0.24))
@@ -259,7 +536,7 @@ pub(super) fn render_composer_toolbar(
         .label(send_help)
         .help(send_help)
         .center()
-        .size(30.0, 30.0)
+        .size(ROUND_BTN_SIZE, ROUND_BTN_SIZE)
         .radius(15.0);
 
     if can_submit {
@@ -294,33 +571,56 @@ pub(super) fn render_composer_toolbar(
     right = right.child(send_btn);
 
     row()
-        .key("composer-toolbar")
+        .key(TOOLBAR_KEY)
         .w_full()
         .items_center()
-        .gap(8.0)
+        .gap(form.toolbar_gap())
         .pt(6.0)
         .child(left)
         .child(spacer())
         .child(right)
 }
 
-fn render_model_chip(room: &RoomState, k: &Kit, t: &PocketTokens) -> El {
-    let model_label = short_model_label(room);
-    let thinking = room.agent.thinking_level.trim();
-    let show_thinking = !thinking.is_empty() && !thinking.eq_ignore_ascii_case("off");
-    let model_help = format!("Switch model and thinking level ({})", icons::mod_chord("M"));
+fn render_model_chip(
+    room: &RoomState,
+    model_label: &str,
+    thinking_lower: &str,
+    has_thinking: bool,
+    form: ToolbarForm,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let full_label = full_model_label(room);
+    let unavailable_label = if room.agent.available { "" } else { ", unavailable" };
+    let unavailable_help = if room.agent.available { "" } else { " (unavailable)" };
+    let chip_label = if has_thinking {
+        format!("Model: {full_label}, thinking {thinking_lower}{unavailable_label}")
+    } else {
+        format!("Model: {full_label}{unavailable_label}")
+    };
+    let chip_help = if has_thinking {
+        format!(
+            "Model and thinking: {full_label}, {thinking_lower}{unavailable_help} ({})",
+            icons::mod_chord("M")
+        )
+    } else {
+        format!(
+            "Model and thinking: {full_label}{unavailable_help} ({})",
+            icons::mod_chord("M")
+        )
+    };
 
     let mut chip = row()
         .key("composer-model-chip")
         .role("button")
-        .label(format!("Model: {model_label}"))
-        .help(model_help)
+        .label(chip_label)
+        .help(chip_help)
         .cursor(Cursor::Pointer)
         .hit()
         .items_center()
-        .h(28.0)
-        .gap(5.0)
-        .px(10.0)
+        .h(ICON_BTN_SIZE)
+        .gap(form.chip_gap())
+        .px(form.chip_px())
         .radius(8.0)
         .fill(t.well)
         .hover_fill(t.card_raised)
@@ -338,15 +638,272 @@ fn render_model_chip(room: &RoomState, k: &Kit, t: &PocketTokens) -> El {
                 .truncate(),
         );
 
-    if show_thinking {
+    if has_thinking && form.show_thinking {
         chip = chip
             .child(text("·").font(k.ty.small).color(t.faint))
-            .child(
-                text(thinking.to_ascii_lowercase())
-                    .font(k.ty.small)
-                    .color(t.muted),
-            );
+            .child(text(thinking_lower).font(k.ty.small).color(t.muted));
     }
 
-    chip.child(icons::svg(&icons::CHEVRON_DOWN, 12.0, t.muted))
+    if form.show_caret {
+        chip = chip.child(icons::svg(&icons::CHEVRON_DOWN, 12.0, t.muted));
+    }
+    chip
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::ModelRef;
+    use rune::{Cx, El, Env, Runtime, col};
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+    use crate::theme_kit::build_kit_cached_for_state;
+    use crate::ui::composer::render_composer;
+
+    fn composer_only(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
+        let k = build_kit_cached_for_state(s);
+        let room = s.app.active_room().expect("active room");
+        col()
+            .key("test-main-col")
+            .w_full()
+            .child(render_composer(s, room, &k))
+    }
+
+    fn run_composer(st: DesktopState, col_w: f32) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, composer_only, (col_w, 400.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn chat_state(busy: bool) -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.live.busy = busy;
+        if !busy {
+            room.live.generation = None;
+            room.live.tools.clear();
+        }
+        assert_eq!(room.is_busy(), busy);
+        st
+    }
+
+    fn check_chip_and_toolbar(
+        rt: &Runtime<DesktopState>,
+        expected_short: &str,
+        expected_full_in_meta: &str,
+        expected_thinking: &str,
+        label: &str,
+    ) {
+        assert_no_horizontal_overflow(rt, "composer-toolbar", label);
+
+        let bar = rect_of(rt, "composer-toolbar");
+        let all = rt.elements();
+        let (chip_idx, chip) = all
+            .iter()
+            .enumerate()
+            .find(|(_, e)| !e.exiting && e.key.as_deref() == Some("composer-model-chip"))
+            .unwrap_or_else(|| panic!("{label}: composer-model-chip missing"));
+
+        assert!(
+            chip.rect[0] >= bar[0] - 0.5 && chip.rect[0] + chip.rect[2] <= bar[0] + bar[2] + 0.5,
+            "{label}: chip {:?} overflows toolbar {bar:?}",
+            chip.rect
+        );
+
+        let acc = chip
+            .accessible_name
+            .as_deref()
+            .or(chip.label.as_deref())
+            .unwrap_or("");
+        assert!(
+            acc.contains(expected_full_in_meta) && acc.contains(expected_thinking),
+            "{label}: accessible name {acc:?} must contain {expected_full_in_meta:?} and {expected_thinking:?}"
+        );
+        let tip = chip.help.as_deref().unwrap_or("");
+        assert!(
+            tip.contains(expected_full_in_meta) && tip.contains(expected_thinking),
+            "{label}: tooltip {tip:?} must contain {expected_full_in_meta:?} and {expected_thinking:?}"
+        );
+
+        let children: Vec<_> = all
+            .iter()
+            .filter(|e| !e.exiting && e.parent == Some(chip_idx))
+            .collect();
+        let name_el = children
+            .iter()
+            .find(|e| e.text.as_deref() == Some(expected_short))
+            .unwrap_or_else(|| panic!("{label}: model name text {expected_short:?} missing"));
+        let thinking_el = children
+            .iter()
+            .find(|e| e.text.as_deref() == Some(expected_thinking));
+
+        assert!(
+            name_el.rect[2] >= 48.0,
+            "{label}: model name width {:.1} pt is below ~8-char floor (chip {:?}, thinking present: {})",
+            name_el.rect[2],
+            chip.rect,
+            thinking_el.is_some()
+        );
+        assert!(
+            name_el.rect[0] + name_el.rect[2] <= chip.rect[0] + chip.rect[2] + 0.5,
+            "{label}: model name {:?} runs past chip {:?}",
+            name_el.rect,
+            chip.rect
+        );
+        if thinking_el.is_some() {
+            assert!(
+                !name_el.text_cut,
+                "{label}: thinking level stayed visible even though model name was cut (name rect {:?})",
+                name_el.rect
+            );
+        }
+    }
+
+    #[test]
+    fn b106c_l016_composer_toolbar_fits_and_keeps_model_name_at_narrow_widths() {
+        for busy in [false, true] {
+            for col_w in [360.0, 408.0, 480.0, 640.0] {
+                let rt = run_composer(chat_state(busy), col_w);
+                let label = format!("col_w={col_w} busy={busy}");
+                check_chip_and_toolbar(&rt, "claude-sonnet-4-6", "Claude Sonnet 4.6", "medium", &label);
+            }
+        }
+    }
+
+    #[test]
+    fn b106c_l016_long_model_name_drops_thinking_first_and_truncates_with_min_width() {
+        let long_id = "claude-opus-4-6-extended-thinking-preview-2026";
+        for busy in [false, true] {
+            for col_w in [360.0, 480.0, 640.0] {
+                let mut st = chat_state(busy);
+                let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+                room.agent.model = Some(ModelRef {
+                    provider: "anthropic".into(),
+                    model_id: format!("anthropic/{long_id}"),
+                });
+                room.agent.model_name = Some("Claude Opus 4.6 Extended Thinking Preview".into());
+                room.agent.thinking_level = "high".into();
+                let rt = run_composer(st, col_w);
+                let label = format!("long model col_w={col_w} busy={busy}");
+                check_chip_and_toolbar(
+                    &rt,
+                    long_id,
+                    "Claude Opus 4.6 Extended Thinking Preview",
+                    "high",
+                    &label,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn b106c_l016_thinking_shows_when_wide_and_drops_before_model_name() {
+        // Wide idle composer: both model name and thinking level are visible without truncation.
+        let rt_wide = run_composer(chat_state(false), 640.0);
+        check_chip_and_toolbar(
+            &rt_wide,
+            "claude-sonnet-4-6",
+            "Claude Sonnet 4.6",
+            "medium",
+            "wide 640 idle",
+        );
+        assert!(
+            rt_wide
+                .elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("medium")),
+            "wide 640 idle composer should show the thinking level"
+        );
+
+        // Narrow idle composer (360 pt) and narrow busy composer (360 pt): thinking level is
+        // dropped, model name stays visible (>= 48 pt, ~8+ chars with ellipsis), and full model
+        // + level remain in label/tooltip.
+        for busy in [false, true] {
+            let rt_narrow = run_composer(chat_state(busy), 360.0);
+            let label = format!("narrow 360 busy={busy}");
+            check_chip_and_toolbar(
+                &rt_narrow,
+                "claude-sonnet-4-6",
+                "Claude Sonnet 4.6",
+                "medium",
+                &label,
+            );
+            assert!(
+                !rt_narrow
+                    .elements()
+                    .iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some("medium")),
+                "{label}: must drop the thinking level to protect the model name"
+            );
+        }
+
+        // High-context room (>= 70%, showing Compact pill instead of queue badge) also stays
+        // overflow-free at 360, 480, and 640 pt.
+        for col_w in [360.0, 480.0, 640.0] {
+            let mut st = chat_state(true);
+            let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+            room.agent.context_window = Some(200_000);
+            room.stats.context_tokens = Some(164_000); // 82% -> Compact pill
+            let rt = run_composer(st, col_w);
+            let label = format!("high-context col_w={col_w}");
+            check_chip_and_toolbar(
+                &rt,
+                "claude-sonnet-4-6",
+                "Claude Sonnet 4.6",
+                "medium",
+                &label,
+            );
+        }
+    }
+
+    #[test]
+    fn b106c_x36_attach_open_files_error_pushes_notice() {
+        let mut st = chat_state(false);
+        st.app.notices.clear();
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        rt.try_click("composer-attach-btn")
+            .expect("composer-attach-btn clickable");
+        rt.frame(2.5);
+        assert!(
+            rt.file_dialog().is_some(),
+            "Attach press must request a file dialog"
+        );
+        assert!(
+            rt.file_dialog_multiple(),
+            "Attach press must request multi-file selection"
+        );
+
+        rt.refuse_file_dialog("portal unavailable");
+        rt.frame(3.0);
+        rt.frame(3.5);
+
+        let expected =
+            "Cannot open the file dialog: portal unavailable. Drag files into the message box instead.";
+        assert!(
+            rt.state
+                .app
+                .notices
+                .iter()
+                .any(|n| n.level == "error" && n.message == expected),
+            "expected error notice {expected:?}, got {:?}",
+            rt.state
+                .app
+                .notices
+                .iter()
+                .map(|n| (&n.level, &n.message))
+                .collect::<Vec<_>>()
+        );
+    }
 }
