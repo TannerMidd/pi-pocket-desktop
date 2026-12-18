@@ -1,9 +1,13 @@
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::family::{FamilyIndex, relative_age};
 use pp_state::{AppAction, Need, Priority, SessionMark, folder_color_hex};
-use rune::{Color, Cursor, El, Key, KeyEvent, Mods, TextStyle, Tx, col, el, row, text};
+use rune::{
+    Color, Cursor, Drag, El, ElementInfo, Key, KeyEvent, Mods, Phase, TextStyle, Tx, col, el, row,
+    text,
+};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::{DesktopState, Overlay, WorkspaceBoard};
@@ -13,6 +17,371 @@ use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::kit_focus_ring;
 
 use super::{add_tag_to_filter, toggle_multi_select};
+
+#[derive(Default)]
+struct SelectionDrag {
+    seq: u64,
+    start_id: ConversationId,
+    adding: bool,
+    before: HashSet<ConversationId>,
+    reached: Option<ConversationId>,
+}
+
+#[derive(Default)]
+struct SelectionTrack {
+    state_ptr: usize,
+    last_rev: u64,
+    last_now_secs: f64,
+    last_selected_nonempty: bool,
+    anchor: Option<ConversationId>,
+    suppress_press: Option<ConversationId>,
+    next_drag_seq: u64,
+    active_drag: Option<SelectionDrag>,
+}
+
+thread_local! {
+    static SELECTION_TRACK: RefCell<SelectionTrack> = RefCell::new(SelectionTrack::default());
+}
+
+pub(super) fn clear_selection_anchor() {
+    SELECTION_TRACK.with(|cell| {
+        let mut track = cell.borrow_mut();
+        track.anchor = None;
+        track.last_selected_nonempty = false;
+        track.active_drag = None;
+    });
+}
+
+fn sync_track(track: &mut SelectionTrack, st: &DesktopState) {
+    let ptr = st as *const DesktopState as usize;
+    if track.state_ptr != ptr
+        || st.app.sessions_rev < track.last_rev
+        || st.now_secs < track.last_now_secs
+    {
+        *track = SelectionTrack {
+            state_ptr: ptr,
+            last_rev: st.app.sessions_rev,
+            last_now_secs: st.now_secs,
+            ..SelectionTrack::default()
+        };
+    } else {
+        if track.last_selected_nonempty && st.app.multi_selected.is_empty() {
+            track.anchor = None;
+            track.active_drag = None;
+            track.last_selected_nonempty = false;
+        }
+        track.last_rev = st.app.sessions_rev;
+        track.last_now_secs = st.now_secs;
+    }
+}
+
+struct VisibleSidebarRows {
+    rows: Vec<(ConversationId, [f32; 4])>,
+    scroll_rect: Option<[f32; 4]>,
+}
+
+fn visible_sidebar_rows(elements: &[ElementInfo]) -> VisibleSidebarRows {
+    let list_idx = elements
+        .iter()
+        .position(|e| !e.exiting && e.key.as_deref() == Some("sidebar-grouped-list"));
+    let scroll_rect = elements
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("sidebar-sessions-scroll"))
+        .map(|e| e.rect);
+
+    let mut rows = Vec::new();
+    let mut seen = HashSet::new();
+    for e in elements {
+        if e.exiting {
+            continue;
+        }
+        let Some(key) = e.key.as_deref() else {
+            continue;
+        };
+        let Some(rest) = key.strip_prefix("sess-row-") else {
+            continue;
+        };
+        if let Some(anc) = list_idx {
+            let mut cur = e.parent;
+            let mut under_list = false;
+            while let Some(i) = cur {
+                if i == anc {
+                    under_list = true;
+                    break;
+                }
+                cur = elements[i].parent;
+            }
+            if !under_list {
+                continue;
+            }
+        }
+        let Some(id_str) = rest.rsplit('-').next() else {
+            continue;
+        };
+        let Ok(id) = id_str.parse::<ConversationId>() else {
+            continue;
+        };
+        if seen.insert(id) {
+            rows.push((id, e.rect));
+        }
+    }
+    VisibleSidebarRows { rows, scroll_rect }
+}
+
+fn visible_span(
+    rows: &[(ConversationId, [f32; 4])],
+    from: ConversationId,
+    to: ConversationId,
+) -> Vec<ConversationId> {
+    let a = rows.iter().position(|&(id, _)| id == from);
+    let b = rows.iter().position(|&(id, _)| id == to);
+    match (a, b) {
+        (Some(i), Some(j)) => {
+            let (lo, hi) = if i <= j { (i, j) } else { (j, i) };
+            rows[lo..=hi].iter().map(|&(id, _)| id).collect()
+        }
+        _ => vec![to],
+    }
+}
+
+fn row_at_window_y(
+    rows: &[(ConversationId, [f32; 4])],
+    scroll_rect: Option<[f32; 4]>,
+    wy: f32,
+) -> Option<ConversationId> {
+    let first = rows.first()?;
+    let last = rows.last()?;
+    let clamped_y = match scroll_rect {
+        Some([_, sy, _, sh]) if sh > 4.0 => wy.clamp(sy + 2.0, sy + sh - 2.0),
+        _ => wy,
+    };
+    for &(id, [_, ry, _, rh]) in rows {
+        if rh > 0.0 && clamped_y >= ry && clamped_y <= ry + rh {
+            return Some(id);
+        }
+    }
+    if clamped_y < first.1[1] {
+        return Some(first.0);
+    }
+    if clamped_y > last.1[1] + last.1[3] {
+        return Some(last.0);
+    }
+    None
+}
+
+fn select_range_to(st: &mut DesktopState, target_id: ConversationId, elements: &[ElementInfo]) {
+    let VisibleSidebarRows { rows, .. } = visible_sidebar_rows(elements);
+    let is_visible = |id: ConversationId| rows.iter().any(|&(rid, _)| rid == id);
+
+    let anchor = SELECTION_TRACK.with(|cell| {
+        let mut track = cell.borrow_mut();
+        sync_track(&mut track, st);
+        match track.anchor {
+            Some(a) if is_visible(a) => a,
+            _ => {
+                let single_selected = if st.app.multi_selected.len() == 1 {
+                    st.app
+                        .multi_selected
+                        .iter()
+                        .copied()
+                        .next()
+                        .filter(|&id| is_visible(id))
+                } else {
+                    None
+                };
+                let chosen = single_selected
+                    .or_else(|| st.app.active_session.filter(|&id| is_visible(id)))
+                    .unwrap_or(target_id);
+                track.anchor = Some(chosen);
+                chosen
+            }
+        }
+    });
+
+    for id in visible_span(&rows, anchor, target_id) {
+        st.app.multi_selected.insert(id);
+    }
+    st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+    SELECTION_TRACK.with(|cell| {
+        let mut track = cell.borrow_mut();
+        track.last_rev = st.app.sessions_rev;
+        track.last_selected_nonempty = !st.app.multi_selected.is_empty();
+    });
+}
+
+fn toggle_row_selection(st: &mut DesktopState, id: ConversationId) {
+    toggle_multi_select(st, id);
+    SELECTION_TRACK.with(|cell| {
+        let mut track = cell.borrow_mut();
+        sync_track(&mut track, st);
+        track.anchor = Some(id);
+        track.last_rev = st.app.sessions_rev;
+        track.last_selected_nonempty = !st.app.multi_selected.is_empty();
+    });
+}
+
+fn handle_row_plain_press(st: &mut DesktopState, sess_id: ConversationId) {
+    let suppressed = SELECTION_TRACK.with(|cell| {
+        let mut track = cell.borrow_mut();
+        let hit = track.suppress_press == Some(sess_id);
+        track.suppress_press = None;
+        hit
+    });
+    if suppressed {
+        return;
+    }
+    if !st.app.multi_selected.is_empty() {
+        st.app.multi_selected.clear();
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+    }
+    clear_selection_anchor();
+    st.select_session(sess_id);
+}
+
+fn is_mod_drag(d: &Drag) -> bool {
+    let m = d.press_mods();
+    (m.cmd || m.ctrl) && !m.alt && !m.shift && !d.touch()
+}
+
+fn apply_mod_drag_at(st: &mut DesktopState, seq: u64, wy: f32, elements: &[ElementInfo]) {
+    let VisibleSidebarRows { rows, scroll_rect } = visible_sidebar_rows(elements);
+    let Some(target_id) = row_at_window_y(&rows, scroll_rect, wy) else {
+        return;
+    };
+    let updated = SELECTION_TRACK.with(|cell| {
+        let mut track = cell.borrow_mut();
+        let drag = track.active_drag.as_mut()?;
+        if drag.seq != seq || drag.reached == Some(target_id) {
+            return None;
+        }
+        drag.reached = Some(target_id);
+        let mut next = drag.before.clone();
+        for id in visible_span(&rows, drag.start_id, target_id) {
+            if drag.adding {
+                next.insert(id);
+            } else {
+                next.remove(&id);
+            }
+        }
+        Some(next)
+    });
+    if let Some(next) = updated {
+        st.app.multi_selected = next;
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        SELECTION_TRACK.with(|cell| {
+            let mut track = cell.borrow_mut();
+            track.last_rev = st.app.sessions_rev;
+            track.last_selected_nonempty = !st.app.multi_selected.is_empty();
+        });
+    }
+}
+
+fn handle_row_drag(st: &mut DesktopState, sess_id: ConversationId, d: &mut Drag, tx: &mut Tx) {
+    if !is_mod_drag(d) {
+        if d.phase == Phase::Down {
+            SELECTION_TRACK.with(|cell| {
+                cell.borrow_mut().suppress_press = None;
+            });
+        }
+        return;
+    }
+
+    match d.phase {
+        Phase::Down => {
+            let before = st.app.multi_selected.clone();
+            let adding = !before.contains(&sess_id);
+            if adding {
+                st.app.multi_selected.insert(sess_id);
+            } else {
+                st.app.multi_selected.remove(&sess_id);
+            }
+            st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+            SELECTION_TRACK.with(|cell| {
+                let mut track = cell.borrow_mut();
+                sync_track(&mut track, st);
+                track.next_drag_seq = track.next_drag_seq.wrapping_add(1);
+                let seq = track.next_drag_seq;
+                track.anchor = Some(sess_id);
+                track.suppress_press = Some(sess_id);
+                track.last_rev = st.app.sessions_rev;
+                track.last_selected_nonempty = !st.app.multi_selected.is_empty();
+                track.active_drag = Some(SelectionDrag {
+                    seq,
+                    start_id: sess_id,
+                    adding,
+                    before,
+                    reached: Some(sess_id),
+                });
+            });
+        }
+        Phase::Move => {
+            let seq = SELECTION_TRACK.with(|cell| {
+                cell.borrow()
+                    .active_drag
+                    .as_ref()
+                    .filter(|drag| drag.start_id == sess_id)
+                    .map(|drag| drag.seq)
+            });
+            if let Some(seq) = seq {
+                let wy = d.window_point()[1];
+                tx.read_elements(move |st: &mut DesktopState, elements: &[ElementInfo], _tx| {
+                    apply_mod_drag_at(st, seq, wy, elements);
+                });
+            }
+        }
+        Phase::Up => {
+            if d.cancelled() {
+                let restore = SELECTION_TRACK.with(|cell| {
+                    let mut track = cell.borrow_mut();
+                    track.suppress_press = None;
+                    track
+                        .active_drag
+                        .take_if(|drag| drag.start_id == sess_id)
+                        .map(|drag| drag.before)
+                });
+                if let Some(before) = restore {
+                    st.app.multi_selected = before;
+                    st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+                    SELECTION_TRACK.with(|cell| {
+                        let mut track = cell.borrow_mut();
+                        track.last_rev = st.app.sessions_rev;
+                        track.last_selected_nonempty = !st.app.multi_selected.is_empty();
+                    });
+                }
+                return;
+            }
+
+            let moved_past_slop = d.dx.abs() > 4.0 || d.dy.abs() > 4.0;
+            let seq = SELECTION_TRACK.with(|cell| {
+                let mut track = cell.borrow_mut();
+                if moved_past_slop {
+                    track.suppress_press = None;
+                }
+                track
+                    .active_drag
+                    .as_ref()
+                    .filter(|drag| drag.start_id == sess_id)
+                    .map(|drag| drag.seq)
+            });
+            if let Some(seq) = seq {
+                let wy = d.window_point()[1];
+                tx.read_elements(move |st: &mut DesktopState, elements: &[ElementInfo], _tx| {
+                    apply_mod_drag_at(st, seq, wy, elements);
+                    SELECTION_TRACK.with(|cell| {
+                        let mut track = cell.borrow_mut();
+                        if track
+                            .active_drag
+                            .as_ref()
+                            .is_some_and(|drag| drag.seq == seq)
+                        {
+                            track.active_drag = None;
+                        }
+                    });
+                });
+            }
+        }
+    }
+}
 
 fn row_action_button(
     content: El,
@@ -710,31 +1079,42 @@ pub(super) fn render_session_row(
             .role("button")
             .label(row_label)
             .on_press(move |st: &mut DesktopState| {
-                st.select_session(sess_id);
+                handle_row_plain_press(st, sess_id);
             })
-            .on_press_with(Mods::CMD, move |st: &mut DesktopState| {
-                toggle_multi_select(st, sess_id);
+            .on_press_with(Mods::SHIFT, move |_st: &mut DesktopState, tx: &mut Tx| {
+                tx.read_elements(move |st: &mut DesktopState, elements: &[ElementInfo], _tx| {
+                    select_range_to(st, sess_id, elements);
+                });
+            })
+            .on_drag(move |st: &mut DesktopState, d: &mut Drag, tx: &mut Tx| {
+                handle_row_drag(st, sess_id, d, tx);
             })
             .on_secondary_press(move |st: &mut DesktopState, _pt, _tx| {
                 st.open_overlay(Overlay::SessionActions {
                     session_id: sess_id,
                 });
             })
-            .on_key(move |st: &mut DesktopState, ev: &KeyEvent, _tx: &mut Tx| {
-                if ev.mods.alt || ev.mods.ctrl || ev.mods.cmd {
+            .on_key(move |st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
+                if ev.mods.alt {
                     return false;
                 }
-                match &ev.key {
-                    Key::Enter => {
-                        st.select_session(sess_id);
-                        true
-                    }
-                    Key::Text(ch) if ch == " " => {
-                        st.select_session(sess_id);
-                        true
-                    }
-                    _ => false,
+                let is_activate = matches!(&ev.key, Key::Enter)
+                    || matches!(&ev.key, Key::Text(ch) if ch == " ");
+                if !is_activate {
+                    return false;
                 }
+                if ev.mods.shift {
+                    tx.read_elements(move |st: &mut DesktopState, elements: &[ElementInfo], _tx| {
+                        select_range_to(st, sess_id, elements);
+                    });
+                    return true;
+                }
+                if ev.mods.cmd || ev.mods.ctrl {
+                    toggle_row_selection(st, sess_id);
+                    return true;
+                }
+                handle_row_plain_press(st, sess_id);
+                true
             }),
         k,
     );
@@ -750,7 +1130,12 @@ pub(super) fn render_session_row(
                 .cursor(Cursor::Pointer)
                 .hit()
                 .on_press(move |st: &mut DesktopState| {
-                    toggle_multi_select(st, sess_id);
+                    toggle_row_selection(st, sess_id);
+                })
+                .on_press_with(Mods::SHIFT, move |_st: &mut DesktopState, tx: &mut Tx| {
+                    tx.read_elements(move |st: &mut DesktopState, elements: &[ElementInfo], _tx| {
+                        select_range_to(st, sess_id, elements);
+                    });
                 })
                 .child(if is_selected {
                     icons::svg(&icons::CHECK, 10.0, t.brand_fill_ink)
@@ -987,7 +1372,7 @@ mod tests {
         WorktreeReleased,
     };
     use pp_state::{AppAction, Priority, SidebarTab};
-    use rune::{Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+    use rune::{Color, Env, Key, KeyEvent, Mods, PaintCommand, PhysicalInput, Runtime};
     use tokio::sync::mpsc;
 
     use crate::app_state::DesktopState;
@@ -1747,6 +2132,259 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn make_selection_test_state(ids_and_slots: &[(u64, &str)]) -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.quiet_expanded = true;
+        st.app.active_session = None;
+        st.app.seen_at.clear();
+        st.app.multi_selected.clear();
+
+        let now = 1_700_000_000_000u64;
+        let mut sessions = Vec::new();
+        for (idx, &(id, slot)) in ids_and_slots.iter().enumerate() {
+            let ts = now - (idx as u64 + 1) * 1_000;
+            let mut item = SessionListItem {
+                id,
+                title: Some(format!("Session {id}")),
+                cwd: "/work/shop-web".into(),
+                created_at: ts - 500,
+                updated_at: ts,
+                ended_at: Some(ts),
+                ..SessionListItem::default()
+            };
+            match slot {
+                "needs" => {
+                    item.waiting = true;
+                }
+                "ready" => {}
+                "working" => {
+                    item.busy = true;
+                    item.ended_at = None;
+                }
+                "quiet" => {
+                    st.app.seen_at.insert(id, now);
+                }
+                other => panic!("unknown slot {other}"),
+            }
+            sessions.push(item);
+        }
+        st.app.sessions = sessions;
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        st
+    }
+
+    fn click_key_with_mods(rt: &mut Runtime<DesktopState>, key: &str, mods: Mods, clock: &mut f64) {
+        let (x, y) = rt
+            .find(key)
+            .unwrap_or_else(|| panic!("expected element `{key}`"));
+        rt.physical_input(PhysicalInput::Modifiers(mods));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        *clock += 0.05;
+        rt.frame(*clock);
+        rt.physical_input(PhysicalInput::Modifiers(Mods::NONE));
+    }
+
+    #[inline(never)]
+    fn shift_click_across_groups_scenario() {
+        let st = make_selection_test_state(&[
+            (101, "needs"),
+            (102, "ready"),
+            (103, "ready"),
+            (104, "working"),
+            (105, "quiet"),
+            (106, "quiet"),
+        ]);
+        let mut rt = run(st, (1280.0, 900.0));
+        let mut clock = 2.5;
+
+        // Mod+Click 101 (Needs you) to anchor selection, then Shift+Click 105 (Quiet).
+        click_key_with_mods(&mut rt, "sess-main-needs-101", Mods::CMD, &mut clock);
+        assert_eq!(rt.state.app.multi_selected.len(), 1);
+        assert!(rt.state.app.multi_selected.contains(&101));
+
+        click_key_with_mods(&mut rt, "sess-main-quiet-105", Mods::SHIFT, &mut clock);
+        let expected: std::collections::HashSet<u64> = [101, 102, 103, 104, 105].into_iter().collect();
+        assert_eq!(
+            rt.state.app.multi_selected, expected,
+            "P-011: Shift+Click across groups must select every shown row in range"
+        );
+        assert_eq!(
+            rt.state.app.active_session, None,
+            "P-011: Shift+Click must not open the clicked session"
+        );
+
+        // Clear, then select in reverse (anchor 105 -> Shift+Click 102).
+        rt.click("select-bar-clear");
+        clock += 0.05;
+        rt.frame(clock);
+        assert!(rt.state.app.multi_selected.is_empty());
+
+        click_key_with_mods(&mut rt, "sess-main-quiet-105", Mods::CMD, &mut clock);
+        click_key_with_mods(&mut rt, "sess-main-ready-102", Mods::SHIFT, &mut clock);
+        let expected_rev: std::collections::HashSet<u64> = [102, 103, 104, 105].into_iter().collect();
+        assert_eq!(
+            rt.state.app.multi_selected, expected_rev,
+            "P-011: reverse Shift+Click must select every shown row between anchor and target"
+        );
+    }
+
+    #[inline(never)]
+    fn shift_click_from_open_session_scenario() {
+        let st = make_selection_test_state(&[
+            (111, "needs"),
+            (112, "ready"),
+            (113, "ready"),
+            (114, "working"),
+            (115, "quiet"),
+        ]);
+        let mut rt = run(st, (1280.0, 900.0));
+        let mut clock = 2.5;
+
+        // Plain click opens 112 (no selection yet), then Shift+Click 114 selects 112..=114.
+        rt.click("sess-main-ready-112");
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(rt.state.app.active_session, Some(112));
+        assert!(rt.state.app.multi_selected.is_empty());
+
+        click_key_with_mods(&mut rt, "sess-main-working-114", Mods::SHIFT, &mut clock);
+        let expected: std::collections::HashSet<u64> = [112, 113, 114].into_iter().collect();
+        assert_eq!(
+            rt.state.app.multi_selected, expected,
+            "P-011: Shift+Click with no prior selection must anchor at the open session"
+        );
+
+        // Plain click clears selection and opens 115.
+        rt.click("sess-main-quiet-115");
+        clock += 0.05;
+        rt.frame(clock);
+        assert!(
+            rt.state.app.multi_selected.is_empty(),
+            "plain click on a session row must clear multi_selected"
+        );
+        assert_eq!(rt.state.app.active_session, Some(115));
+    }
+
+    /// P-011: Shift+Click selects the range from the last selected row (or open session) to the
+    /// clicked row in the shown order, across groups.
+    #[test]
+    fn b326d_p011_shift_click_selects_range() {
+        shift_click_across_groups_scenario();
+        shift_click_from_open_session_scenario();
+    }
+
+    /// P-010: Mod+drag adds every row the pointer passes (across groups), shrinks when dragged
+    /// back, unselects a run when started on an already-selected row, and keeps plain Mod+Click
+    /// and subsequent plain clicks working.
+    #[test]
+    fn b326d_p010_mod_drag_selects_run() {
+        let st = make_selection_test_state(&[
+            (201, "needs"),
+            (202, "ready"),
+            (203, "ready"),
+            (204, "working"),
+            (205, "quiet"),
+        ]);
+        let mut rt = run(st, (1280.0, 900.0));
+        let mut clock = 2.5;
+
+        let p201 = rt.find("sess-main-needs-201").expect("row 201");
+        let p202 = rt.find("sess-main-ready-202").expect("row 202");
+        let p203 = rt.find("sess-main-ready-203").expect("row 203");
+        let p204 = rt.find("sess-main-working-204").expect("row 204");
+
+        // Mod+drag from 201 down to 204 across Needs -> Ready -> Working.
+        rt.physical_input(PhysicalInput::Modifiers(Mods::CMD));
+        rt.pointer_move(p201.0, p201.1);
+        rt.pointer_down(p201.0, p201.1);
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.multi_selected,
+            [201].into_iter().collect(),
+            "P-010: Mod+press must select the starting row on pointer down"
+        );
+
+        rt.pointer_move(p202.0, p202.1);
+        clock += 0.05;
+        rt.frame(clock);
+        rt.pointer_move(p203.0, p203.1);
+        clock += 0.05;
+        rt.frame(clock);
+        rt.pointer_move(p204.0, p204.1);
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.multi_selected,
+            [201, 202, 203, 204].into_iter().collect(),
+            "P-010: Mod+drag must select every row passed across groups"
+        );
+
+        // Drag back up to 202 shrinks the drag span cleanly to 201..=202, then back to 204.
+        rt.pointer_move(p202.0, p202.1);
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.multi_selected,
+            [201, 202].into_iter().collect(),
+            "P-010: dragging back up must shrink the dragged span"
+        );
+
+        rt.pointer_move(p204.0, p204.1);
+        rt.pointer_up(p204.0, p204.1);
+        clock += 0.05;
+        rt.frame(clock);
+        rt.physical_input(PhysicalInput::Modifiers(Mods::NONE));
+        assert_eq!(
+            rt.state.app.multi_selected,
+            [201, 202, 203, 204].into_iter().collect(),
+            "P-010: releasing Mod+drag must keep the selected run"
+        );
+        assert_eq!(
+            rt.state.app.active_session, None,
+            "P-010: Mod+drag must not open any session"
+        );
+
+        // Mod+drag starting on an already-selected row (202 -> 203) unselects that run.
+        let p202 = rt.find("sess-main-ready-202").expect("row 202");
+        let p203 = rt.find("sess-main-ready-203").expect("row 203");
+        rt.physical_input(PhysicalInput::Modifiers(Mods::CMD));
+        rt.pointer_move(p202.0, p202.1);
+        rt.pointer_down(p202.0, p202.1);
+        rt.pointer_move(p203.0, p203.1);
+        rt.pointer_up(p203.0, p203.1);
+        clock += 0.05;
+        rt.frame(clock);
+        rt.physical_input(PhysicalInput::Modifiers(Mods::NONE));
+        assert_eq!(
+            rt.state.app.multi_selected,
+            [201, 204].into_iter().collect(),
+            "P-010: Mod+drag from a selected row must unselect the dragged run"
+        );
+
+        // Plain Mod+Click (no movement) on 205 still toggles 205 without opening it.
+        click_key_with_mods(&mut rt, "sess-main-quiet-205", Mods::CMD, &mut clock);
+        assert_eq!(
+            rt.state.app.multi_selected,
+            [201, 204, 205].into_iter().collect(),
+            "P-010: plain Mod+Click must still toggle selection"
+        );
+        assert_eq!(rt.state.app.active_session, None);
+
+        // Subsequent plain click on 201 opens 201 and clears selection.
+        rt.click("sess-main-needs-201");
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(rt.state.app.active_session, Some(201));
+        assert!(rt.state.app.multi_selected.is_empty());
     }
 }
 
