@@ -1114,7 +1114,14 @@ impl DesktopState {
     /// Hydrates desktop state from a loaded [`LocalPrefs`] snapshot.
     pub fn hydrate_from_prefs(&mut self, prefs: LocalPrefs) {
         self.load_kept_prefs(&prefs);
-        self.app.look = prefs.look;
+        if let Some(builtin) = ThemeLook::from_id(&prefs.look) {
+            self.app.look = builtin;
+            self.theme_ui.server_look = None;
+        } else {
+            let id = prefs.look.trim();
+            self.app.look = ThemeLook::Pocket;
+            self.theme_ui.server_look = (!id.is_empty()).then(|| id.to_string());
+        }
         self.theme_id = prefs.theme_id;
         if self.theme_id != "desktop"
             && let Some((idx, _)) = palette_by_id(&self.theme_id)
@@ -1261,8 +1268,20 @@ impl DesktopState {
         let mut favorite_models: Vec<String> = self.app.favorite_models.iter().cloned().collect();
         favorite_models.sort();
         let viewed_diff_files = self.unscoped_viewed_for_prefs();
+        let look = if !self.has_safe_live_scope()
+            && let Some(server_look) = self
+                .theme_ui
+                .server_look
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+        {
+            server_look.to_string()
+        } else {
+            self.app.look.id().to_string()
+        };
         LocalPrefs {
-            look: self.app.look,
+            look,
             theme_id: self.theme_id.clone(),
             density: self.app.density,
             column_width: self.app.column_width,

@@ -91,16 +91,63 @@ impl DesktopState {
         }
     }
 
-    /// After a `hello`: puts back what the prefs keep for this server and person (seen `since`,
-    /// Mark unread, viewed marks, attachments). A reconnect of the same scope changes nothing.
-    pub fn restore_kept_scope(&mut self) {
-        let current = self.current_person_scope();
-        if current.person_id.is_empty() || self.kept.live.as_ref() == Some(&current) {
+    /// `true` when the live scope has a safe `(origin, person)` key that `LocalPrefs::scopes` keeps.
+    pub(crate) fn has_safe_live_scope(&self) -> bool {
+        self.kept.live.as_ref().is_some_and(|live| {
+            !live.person_id.trim().is_empty()
+                && pp_state::normalize_origin(&live.server_origin).as_deref()
+                    == Some(live.server_origin.as_str())
+        })
+    }
+
+    /// Reconciles a kept look id against the server's listed themes at `hello` (X-229).
+    /// A usable stylesheet server theme is chosen; a missing or unusable one falls back to
+    /// Pocket and keeps nothing.
+    fn apply_kept_server_look(&mut self, wanted: Option<String>) {
+        let Some(id) = wanted else {
+            return;
+        };
+        if let Some(builtin) = pp_state::ThemeLook::from_id(&id) {
+            self.app.look = builtin;
+            self.theme_ui.server_look = None;
             return;
         }
-        if self.kept.live.is_some() {
-            self.stash_kept_scope();
+        if self
+            .server_theme(&id)
+            .is_some_and(|theme| theme.usable && !theme.css.is_empty())
+        {
+            self.app.look = pp_state::ThemeLook::Pocket;
+            self.theme_ui.server_look = Some(id);
+            self.request_theme_stylesheets();
+        } else {
+            self.app.look = pp_state::ThemeLook::Pocket;
+            self.theme_ui.server_look = None;
+            self.save_prefs();
         }
+    }
+
+    /// After a `hello`: puts back what the prefs keep for this server and person (seen `since`,
+    /// Mark unread, viewed marks, attachments, server look). A reconnect of the same scope still
+    /// drops a server look that disappeared from the server.
+    pub fn restore_kept_scope(&mut self) {
+        let current = self.current_person_scope();
+        if current.person_id.is_empty() {
+            let pending = self.theme_ui.server_look.take();
+            self.apply_kept_server_look(pending);
+            return;
+        }
+        if self.kept.live.as_ref() == Some(&current) {
+            let active = self.theme_ui.server_look.clone();
+            self.apply_kept_server_look(active);
+            return;
+        }
+        let pending_unscoped = if self.kept.live.is_some() {
+            self.stash_kept_scope();
+            None
+        } else {
+            self.theme_ui.server_look.take()
+        };
+        let mut kept_look = None;
         if let Some(kept) = self.kept.scopes.remove(&current) {
             self.app
                 .seen_clock
@@ -118,8 +165,10 @@ impl DesktopState {
             if self.app.active_session.is_some() {
                 self.pending_attachments.show(self.app.active_session);
             }
+            kept_look = kept.look;
         }
         self.kept.live = Some(current);
+        self.apply_kept_server_look(kept_look.or(pending_unscoped));
     }
 
     fn restore_attachment(
@@ -176,6 +225,7 @@ impl DesktopState {
         self.app.viewed_diffs.clear();
         self.app.viewed_diff_keys.clear();
         self.app.stale_viewed_diffs.clear();
+        self.theme_ui.server_look = None;
         if kept.is_empty() {
             self.kept.scopes.remove(&live);
         } else {
@@ -210,6 +260,7 @@ impl DesktopState {
             viewed_diffs,
             viewed_diff_keys,
             attachments,
+            look: self.theme_ui.server_look.clone(),
             ..ScopedPrefs::default()
         }
     }
@@ -290,6 +341,7 @@ impl DesktopState {
             ),
             self.composer_input.history().rev(),
             diff_layout_name(self.app.diff_layout),
+            self.theme_ui.server_look.as_deref(),
             &self.kept.live,
         ))
     }

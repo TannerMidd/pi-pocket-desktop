@@ -3934,3 +3934,259 @@ fn b223b_p136_copy_writes_last_reply_to_clipboard() {
         Some("Copied Pi’s last reply.")
     );
 }
+
+// ── T-104: server looks survive restart per server and person (X-229) ────────
+
+const T104_THEMES_WITH_GALLERY: &str = r##"[
+  {"id": "pocket", "name": "Pocket", "builtIn": true, "css": ["/themes/pocket/r1/theme.css"],
+   "fonts": [], "rev": "r1", "usable": true},
+  {"id": "lantern", "name": "Lantern", "builtIn": true, "css": ["/themes/lantern/r1/theme.css"],
+   "colors": {"mode": "dark", "background": "#211e1b", "foreground": "#ddd3c4", "accent": "#d0a463"},
+   "fonts": [], "rev": "r1", "usable": true},
+  {"id": "gallery-look", "name": "Gallery Look",
+   "description": "Stylesheet-only server look",
+   "builtIn": false, "css": ["/themes/gallery-look/g1/theme.css"],
+   "fonts": [], "rev": "g1", "usable": true}
+]"##;
+
+const T104_THEMES_WITHOUT_GALLERY: &str = r##"[
+  {"id": "pocket", "name": "Pocket", "builtIn": true, "css": ["/themes/pocket/r1/theme.css"],
+   "fonts": [], "rev": "r1", "usable": true}
+]"##;
+
+fn t104_hello_with_themes(user: &str, now: u64, themes_json: &str) -> BackendEvent {
+    let server: pp_protocol::types::ServerMeta =
+        serde_json::from_value(serde_json::json!({ "now": now })).expect("server meta");
+    let themes: Vec<pp_protocol::types::ThemeInfo> =
+        serde_json::from_str(themes_json).expect("themes parse");
+    BackendEvent::Server(ServerEvent::Hello(Box::new(
+        pp_protocol::types::HelloPayload {
+            connection: format!("conn-{user}-{now}"),
+            user: pp_protocol::types::UserInfo {
+                id: user.into(),
+                name: user.into(),
+                role: "owner".into(),
+                sessions: None,
+            },
+            users: Vec::new(),
+            models: Vec::new(),
+            guard: pp_protocol::types::GuardStatus::default(),
+            server,
+            folder_favorites: Vec::new(),
+            themes,
+        },
+    )))
+}
+
+#[inline(never)]
+fn t104_connect_with_themes(
+    st: &mut DesktopState,
+    url: &str,
+    user: &str,
+    now: u64,
+    themes_json: &str,
+) {
+    if !st.app.server_url.is_empty()
+        && pp_state::normalize_server_url(&st.app.server_url) != pp_state::normalize_server_url(url)
+    {
+        st.forget_server_scope();
+    }
+    st.app.server_url = url.into();
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: url.into(),
+    }));
+    st.take_backend_event(t104_hello_with_themes(user, now, themes_json));
+}
+
+#[inline(never)]
+fn t104_save_to_file(st: &DesktopState, path: &std::path::Path) -> String {
+    let prefs = st.to_local_prefs();
+    prefs.save_to(path).expect("save prefs");
+    std::fs::read_to_string(path).expect("read saved prefs")
+}
+
+#[inline(never)]
+fn t104_start_from_file(path: &std::path::Path) -> DesktopState {
+    let loaded = pp_state::LocalPrefs::load_from(path);
+    let mut next = t45_window();
+    next.app.server_url = String::new();
+    next.hydrate_from_prefs(loaded);
+    next
+}
+
+#[inline(never)]
+fn t104_x229_choose_and_save_server_look(path: &std::path::Path) {
+    let mut st = t45_window();
+    t104_connect_with_themes(&mut st, T45_A, "alice", 1_000, T104_THEMES_WITH_GALLERY);
+    st.select_theme_id("gruvbox");
+    st.choose_server_look("gallery-look");
+    assert_eq!(
+        st.active_server_look().map(|t| t.id.as_str()),
+        Some("gallery-look")
+    );
+    let raw = t104_save_to_file(&st, path);
+    assert!(
+        raw.contains("gallery-look"),
+        "X-229: prefs file must keep the chosen server look id: {raw}"
+    );
+}
+
+#[inline(never)]
+fn t104_x229_verify_restored_and_scoped(path: &std::path::Path) {
+    let mut st = t104_start_from_file(path);
+    assert_eq!(st.theme_id, "gruvbox");
+
+    // Reconnecting to Server A as alice restores the stylesheet-only server look.
+    t104_connect_with_themes(&mut st, T45_A, "alice", 2_000, T104_THEMES_WITH_GALLERY);
+    assert_eq!(
+        st.active_server_look().map(|t| t.id.as_str()),
+        Some("gallery-look"),
+        "X-229: chosen server look must survive restart"
+    );
+    assert_eq!(st.active_look_label(), "Gallery Look");
+    assert_eq!(
+        st.theme_id, "gruvbox",
+        "X-229: restoring stylesheet-only server look keeps chosen palette"
+    );
+
+    // Scoped per server and person (T-45): Server B (even with a theme of the same id) and
+    // another person on Server A do not inherit alice's Server A server look.
+    t104_connect_with_themes(&mut st, T45_B, "alice", 2_100, T104_THEMES_WITH_GALLERY);
+    assert_eq!(
+        st.active_server_look().map(|t| t.id.as_str()),
+        None,
+        "X-229: server look is scoped per server"
+    );
+    t104_connect_with_themes(&mut st, T45_A, "bob", 2_200, T104_THEMES_WITH_GALLERY);
+    assert_eq!(
+        st.active_server_look().map(|t| t.id.as_str()),
+        None,
+        "X-229: server look is scoped per person"
+    );
+    t104_connect_with_themes(&mut st, T45_A, "alice", 2_300, T104_THEMES_WITH_GALLERY);
+    assert_eq!(
+        st.active_server_look().map(|t| t.id.as_str()),
+        Some("gallery-look"),
+        "X-229: switching back to Server A as alice restores her server look"
+    );
+
+    // Switching back to built-in Lantern clears the scope's server look and keeps Lantern.
+    st.choose_look(ThemeLook::Lantern);
+    t104_save_to_file(&st, path);
+}
+
+#[inline(never)]
+fn t104_x229_verify_lantern_replaces_server_look(path: &std::path::Path) {
+    let mut st = t104_start_from_file(path);
+    t104_connect_with_themes(&mut st, T45_A, "alice", 3_000, T104_THEMES_WITH_GALLERY);
+    assert_eq!(st.active_server_look().map(|t| t.id.as_str()), None);
+    assert_eq!(st.app.look, ThemeLook::Lantern);
+    assert_eq!(st.active_look_label(), "Lantern");
+}
+
+#[test]
+fn t104_x229_server_look_kept_after_restart() {
+    let dir = std::env::temp_dir().join(format!("pp-t104-keep-{}", uuid::Uuid::new_v4()));
+    let path = dir.join("prefs.json");
+
+    t104_x229_choose_and_save_server_look(&path);
+    t104_x229_verify_restored_and_scoped(&path);
+    t104_x229_verify_lantern_replaces_server_look(&path);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[inline(never)]
+fn t104_x229_restart_without_theme_falls_back(path: &std::path::Path) {
+    let mut st = t104_start_from_file(path);
+    t104_connect_with_themes(&mut st, T45_A, "alice", 2_000, T104_THEMES_WITHOUT_GALLERY);
+    assert_eq!(st.app.look, ThemeLook::Pocket);
+    assert_eq!(st.active_server_look().map(|t| t.id.as_str()), None);
+    assert_eq!(st.active_look_label(), "Pocket");
+    assert_eq!(st.theme_id, "gruvbox");
+
+    let raw = t104_save_to_file(&st, path);
+    assert!(
+        !raw.contains("gallery-look"),
+        "X-229: a missing server look must not stay kept in prefs: {raw}"
+    );
+}
+
+#[inline(never)]
+fn t104_x229_verify_nothing_kept_when_theme_returns(path: &std::path::Path) {
+    let mut st = t104_start_from_file(path);
+    t104_connect_with_themes(&mut st, T45_A, "alice", 3_000, T104_THEMES_WITH_GALLERY);
+    assert_eq!(st.app.look, ThemeLook::Pocket);
+    assert_eq!(
+        st.active_server_look().map(|t| t.id.as_str()),
+        None,
+        "X-229: once dropped at hello, nothing is kept even if the theme returns later"
+    );
+}
+
+#[test]
+fn t104_x229_missing_server_look_falls_back_to_pocket() {
+    let dir = std::env::temp_dir().join(format!("pp-t104-missing-{}", uuid::Uuid::new_v4()));
+    let path = dir.join("prefs.json");
+
+    t104_x229_choose_and_save_server_look(&path);
+    t104_x229_restart_without_theme_falls_back(&path);
+    t104_x229_verify_nothing_kept_when_theme_returns(&path);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[inline(never)]
+fn t104_x229_load_old_builtin_look(dir: &std::path::Path, json: &str, want: ThemeLook) {
+    let path = dir.join("prefs.json");
+    let bak = dir.join("prefs.json.bak");
+    std::fs::write(&path, json).expect("write old prefs");
+    let mut st = t104_start_from_file(&path);
+    assert!(!bak.exists(), "X-229: old prefs file must not be marked corrupt");
+    assert_eq!(st.app.look, want);
+    assert_eq!(st.theme_id, "gruvbox");
+    t104_connect_with_themes(&mut st, T45_A, "alice", 1_000, T104_THEMES_WITH_GALLERY);
+    assert_eq!(st.app.look, want);
+    assert_eq!(st.active_server_look().map(|t| t.id.as_str()), None);
+}
+
+#[inline(never)]
+fn t104_x229_load_unscoped_server_look(dir: &std::path::Path) {
+    let path = dir.join("prefs.json");
+    let bak = dir.join("prefs.json.bak");
+    std::fs::write(&path, r#"{"look":"gallery-look","themeId":"gruvbox"}"#)
+        .expect("write unscoped server look prefs");
+    let mut st = t104_start_from_file(&path);
+    assert!(
+        !bak.exists(),
+        "X-229: prefs with a server look id in `look` must load without loss"
+    );
+    assert_eq!(st.theme_id, "gruvbox");
+    t104_connect_with_themes(&mut st, T45_A, "alice", 1_000, T104_THEMES_WITH_GALLERY);
+    assert_eq!(
+        st.active_server_look().map(|t| t.id.as_str()),
+        Some("gallery-look"),
+        "X-229: unscoped server look id in `look` must apply at hello when present"
+    );
+}
+
+#[test]
+fn t104_x229_old_prefs_look_still_loads() {
+    let dir = std::env::temp_dir().join(format!("pp-t104-old-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    t104_x229_load_old_builtin_look(
+        &dir,
+        r#"{"look":"lantern","themeId":"gruvbox"}"#,
+        ThemeLook::Lantern,
+    );
+    t104_x229_load_old_builtin_look(
+        &dir,
+        r#"{"look":"pocket","themeId":"gruvbox"}"#,
+        ThemeLook::Pocket,
+    );
+    t104_x229_load_old_builtin_look(&dir, r#"{"themeId":"gruvbox"}"#, ThemeLook::Pocket);
+    t104_x229_load_unscoped_server_look(&dir);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
