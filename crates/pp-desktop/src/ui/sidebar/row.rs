@@ -4,15 +4,89 @@ use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::family::{FamilyIndex, relative_age};
 use pp_state::{AppAction, Need, Priority, Slot, folder_color_hex};
 use rune::{Color, Cursor, El, Mods, TextStyle, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 
 use crate::app_state::{DesktopState, Overlay, WorkspaceBoard};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::icons;
-use crate::worker::BackendCommand;
+use crate::ui::sheets_settings::widgets::kit_focus_ring;
 
 use super::{add_tag_to_filter, toggle_multi_select};
+
+fn row_action_button(
+    content: El,
+    label: impl Into<String>,
+    help: &str,
+    k: &Kit,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let content = kit_focus_ring(content.cursor(Cursor::Pointer).hit().help(help), k);
+    headless::Button::new(content)
+        .label(label)
+        .press_on_return(true)
+        .on_press(on_press)
+        .build()
+}
+
+fn can_steer(s: &DesktopState) -> bool {
+    !s.app.user.role.eq_ignore_ascii_case("viewer")
+}
+
+/// Whether `sess`'s worktree is released or releasing (`web/store-state.js:363` `worktreeReleasedOf`).
+fn is_released(s: &DesktopState, sess: &SessionListItem) -> bool {
+    sess.worktree_released.is_some()
+        || s.app
+            .rooms
+            .get(&sess.id)
+            .is_some_and(|r| r.header.worktree_released.is_some())
+}
+
+/// Whether the row should show the "Released" status text (`web/sessions.js:1211-1255`).
+fn show_released_badge(sess: &SessionListItem, status: RowStatus, released: bool) -> bool {
+    released
+        && !sess.waiting
+        && sess.approval.is_none()
+        && !sess.is_failed()
+        && !sess.has_failed_agents()
+        && sess.limited.is_none()
+        && status != RowStatus::Working
+        && sess.background.unwrap_or(0) == 0
+}
+
+/// Short local-draft marker for the session list (`web/session-draft.js:15-47, 74-140`), never
+/// exposing the draft's words or filenames.
+fn draft_label(s: &DesktopState, sess: &SessionListItem, released: bool) -> Option<String> {
+    if released || !can_steer(s) {
+        return None;
+    }
+
+    let untitled = sess.title.as_deref().is_none_or(|t| t.trim().is_empty());
+    let draft = s.draft_for(sess.id).trim();
+    if !draft.is_empty() {
+        if !untitled || draft.chars().count() > 500 {
+            return Some("Draft".to_string());
+        }
+        if draft.contains("[Pasted text #") {
+            return Some("Draft · paste".to_string());
+        }
+        let words = draft.split_whitespace().count();
+        return Some(format!(
+            "Draft · {words} {}",
+            if words == 1 { "word" } else { "words" }
+        ));
+    }
+
+    if !s.pending_attachments.of(sess.id).is_empty() {
+        return Some(if untitled {
+            "Draft · file".to_string()
+        } else {
+            "Draft".to_string()
+        });
+    }
+
+    None
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RowStatus {
@@ -253,6 +327,9 @@ pub(super) fn render_session_row(
 
     let is_unread = priority.unread(sess);
     let has_new_chat = priority.chat_unread(sess);
+    let need = priority.need_of(sess);
+    let steers = can_steer(s);
+    let released = is_released(s, sess);
 
     let status = classify_row_status(sess, priority);
     let active_kids = family.active_kids(sess_id);
@@ -308,8 +385,11 @@ pub(super) fn render_session_row(
         );
     }
 
-    // Subtitle row: folder basename (+ optional worktree branch); tags live on their own wrapped row
-    let (folder_sub, worktree_branch) = folder_and_branch(sess);
+    // Subtitle row: optional Draft mark, folder basename (+ optional worktree branch when not
+    // released), optional Released / New chat badge; tags live on their own wrapped row so 3 tags
+    // never crowd out the folder name.
+    let (folder_sub, raw_worktree_branch) = folder_and_branch(sess);
+    let worktree_branch = if released { None } else { raw_worktree_branch };
     let tags = s
         .app
         .session_tags
@@ -317,7 +397,29 @@ pub(super) fn render_session_row(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
 
-    let mut sub_row = row().w_full().gap(5.0).items_center().child(
+    let mut sub_row = row().w_full().gap(5.0).items_center();
+
+    if let Some(draft_text) = draft_label(s, sess, released) {
+        sub_row = sub_row.child(
+            el().key(format!("sess-draft-{section_tag}-{sess_id}"))
+                .fluid()
+                .px(4.5)
+                .py(0.5)
+                .radius(t.r_pill)
+                .fill(t.brand_soft)
+                .border(1.0, t.brand.alpha(0.38))
+                .help("Unsent draft")
+                .child(
+                    text(draft_text)
+                        .font(TextStyle::new(9.5, 600.0).lh(12.0))
+                        .color(t.brand)
+                        .truncate()
+                        .fluid(),
+                ),
+        );
+    }
+
+    sub_row = sub_row.child(
         text(folder_sub)
             .font(k.ty.small)
             .color(t.muted)
@@ -343,9 +445,30 @@ pub(super) fn render_session_row(
             );
     }
 
+    if show_released_badge(sess, status, released) {
+        sub_row = sub_row.child(
+            el().key(format!("sess-released-{section_tag}-{sess_id}"))
+                .fluid()
+                .px(5.0)
+                .py(0.5)
+                .radius(t.r_pill)
+                .fill(t.well)
+                .border(1.0, t.hair)
+                .help("Worktree released, read-only")
+                .child(
+                    text("Released")
+                        .font(TextStyle::new(9.5, 560.0).lh(12.0))
+                        .color(t.muted)
+                        .truncate()
+                        .fluid(),
+                ),
+        );
+    }
+
     if has_new_chat {
         sub_row = sub_row.child(
             el().key(format!("sess-new-chat-{section_tag}-{sess_id}"))
+                .fluid()
                 .px(5.0)
                 .py(0.5)
                 .radius(t.r_pill)
@@ -355,7 +478,9 @@ pub(super) fn render_session_row(
                 .child(
                     text("New chat")
                         .font(TextStyle::new(9.5, 580.0).lh(12.0))
-                        .color(t.brand),
+                        .color(t.brand)
+                        .truncate()
+                        .fluid(),
                 ),
         );
     }
@@ -643,12 +768,17 @@ pub(super) fn render_session_row(
         card = card.child(tags_row);
     }
 
-    // Inline approval prompt + Allow / Deny actions directly in sidebar
+    // Inline approval prompt: Decline-only from the list (X-14: the whole command is not seen
+    // here; Open inspects or answers it inside the session).
     if let Some(approval) = &sess.approval {
-        let approval_id_allow = approval.id.clone();
-        let approval_id_deny = approval.id.clone();
+        let is_pi_question = approval.form == Some(true)
+            && approval.tool == "ask"
+            && approval.subject == "Pi asks"
+            && !approval.reason.trim().is_empty();
 
-        let summary = if !approval.subject.trim().is_empty() {
+        let summary = if is_pi_question {
+            approval.reason.clone()
+        } else if !approval.subject.trim().is_empty() {
             format!("{} · {}", approval.tool, approval.subject)
         } else if !approval.reason.trim().is_empty() {
             format!("{} · {}", approval.tool, approval.reason)
@@ -656,43 +786,75 @@ pub(super) fn render_session_row(
             format!("Approval required: {}", approval.tool)
         };
 
-        let allow_btn = el()
-            .key(format!("sess-allow-{section_tag}-{sess_id}-{}", approval.id))
-            .grow(1.0)
-            .h(24.0)
-            .center()
-            .radius(t.r_row)
-            .fill(t.ok_soft)
-            .border(1.0, t.ok.alpha(0.45))
-            .hover_fill(t.ok.alpha(0.24))
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(move |st: &mut DesktopState| {
-                st.dispatch(AppAction::RespondApproval {
-                    approval_id: approval_id_allow.clone(),
-                    allow: true,
-                });
-            })
-            .child(text("Allow").font(k.ty.small_medium).color(t.ok));
+        let mut actions_row = row().w_full().gap(6.0);
 
-        let deny_btn = el()
-            .key(format!("sess-deny-{section_tag}-{sess_id}-{}", approval.id))
+        if steers {
+            let approval_id_decline = approval.id.clone();
+            let decline_visual = el()
+                .key(format!("sess-decline-{section_tag}-{sess_id}-{}", approval.id))
+                .grow(1.0)
+                .fluid()
+                .h(24.0)
+                .center()
+                .radius(t.r_row)
+                .fill(t.err_soft)
+                .border(1.0, t.err.alpha(0.45))
+                .hover_fill(t.err.alpha(0.24))
+                .child(
+                    text("Decline")
+                        .font(k.ty.small_medium)
+                        .color(t.err)
+                        .truncate()
+                        .fluid(),
+                );
+            actions_row = actions_row.child(row_action_button(
+                decline_visual,
+                "Decline",
+                "Decline from the list; open the session to review and allow",
+                k,
+                move |st: &mut DesktopState| {
+                    st.dispatch(AppAction::RespondApproval {
+                        approval_id: approval_id_decline.clone(),
+                        allow: false,
+                    });
+                },
+            ));
+        }
+
+        let open_help = if approval.form == Some(true) {
+            "Open session to answer the question"
+        } else {
+            "Open session to see the full command"
+        };
+        let open_visual = el()
+            .key(format!(
+                "sess-approval-open-{section_tag}-{sess_id}-{}",
+                approval.id
+            ))
             .grow(1.0)
+            .fluid()
             .h(24.0)
             .center()
             .radius(t.r_row)
-            .fill(t.err_soft)
-            .border(1.0, t.err.alpha(0.45))
-            .hover_fill(t.err.alpha(0.24))
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(move |st: &mut DesktopState| {
-                st.dispatch(AppAction::RespondApproval {
-                    approval_id: approval_id_deny.clone(),
-                    allow: false,
-                });
-            })
-            .child(text("Deny").font(k.ty.small_medium).color(t.err));
+            .fill(t.card)
+            .border(1.0, t.hair_strong)
+            .hover_fill(t.card_raised)
+            .child(
+                text("Open")
+                    .font(k.ty.small_medium)
+                    .color(t.text)
+                    .truncate()
+                    .fluid(),
+            );
+        actions_row = actions_row.child(row_action_button(
+            open_visual,
+            "Open",
+            open_help,
+            k,
+            move |st: &mut DesktopState| {
+                st.select_session(sess_id);
+            },
+        ));
 
         let approval_box = col()
             .key(format!("sess-approval-{section_tag}-{sess_id}-{}", approval.id))
@@ -711,54 +873,856 @@ pub(super) fn render_session_row(
                     .shrink()
                     .min_w(0.0),
             )
-            .child(row().w_full().gap(6.0).child(allow_btn).child(deny_btn));
+            .child(actions_row);
 
         card = card.child(approval_box);
-    } else if needs_wash && (sess.is_failed() || sess.has_failed_agents()) {
-        let failure_msg = sess
-            .failure
-            .as_deref()
-            .filter(|f| !f.trim().is_empty())
-            .unwrap_or("Run failed");
+    } else if needs_wash && matches!(need, Some(Need::Failed | Need::Agents)) {
+        let failure_msg = if need == Some(Need::Failed) {
+            sess.failure
+                .as_deref()
+                .filter(|f| !f.trim().is_empty())
+                .unwrap_or("Run failed")
+                .to_string()
+        } else {
+            let agents = sess.failed_agents.as_deref().unwrap_or(&[]);
+            let failed_count = sess
+                .subagents
+                .as_ref()
+                .map(|counts| {
+                    counts
+                        .get("failed")
+                        .copied()
+                        .unwrap_or(0)
+                        .saturating_sub(counts.get("dealt").copied().unwrap_or(0))
+                })
+                .unwrap_or(0)
+                .max(agents.len() as u32);
+            if failed_count == 1
+                && let Some(first) = agents.first()
+                && !first.name.trim().is_empty()
+            {
+                format!("Subagent {} failed", first.name)
+            } else if failed_count > 1 {
+                format!("{failed_count} subagents failed")
+            } else {
+                "Subagent failed".to_string()
+            }
+        };
 
-        let dismiss_btn = el()
-            .key(format!("sess-dismiss-{section_tag}-{sess_id}"))
-            .px(6.0)
-            .py(2.0)
-            .radius(t.r_row)
-            .fill(t.card)
-            .border(1.0, t.err.alpha(0.35))
-            .hover_fill(t.err_soft)
-            .cursor(Cursor::Pointer)
-            .hit()
-            .help("Dismiss failed status")
-            .on_press(move |st: &mut DesktopState| {
-                st.send_command(BackendCommand::DismissSubagent {
-                    conv_id: sess_id,
-                    at: 0,
-                });
-            })
-            .child(text("Dismiss").font(k.ty.small_medium).color(t.err));
+        let can_dismiss = need == Some(Need::Failed)
+            || (need == Some(Need::Agents) && steers && sess.has_failed_agents());
 
-        card = card.child(
-            row()
-                .key(format!("sess-failed-{section_tag}-{sess_id}"))
-                .w_full()
-                .gap(6.0)
-                .items_center()
-                .child(
-                    text(failure_msg)
-                        .font(k.ty.small)
-                        .color(t.err)
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .truncate(),
-                )
-                .child(dismiss_btn),
-        );
+        let mut failed_row = row()
+            .key(format!("sess-failed-{section_tag}-{sess_id}"))
+            .w_full()
+            .gap(6.0)
+            .items_center()
+            .child(
+                text(failure_msg)
+                    .font(k.ty.small)
+                    .color(t.err)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
+            );
+
+        if can_dismiss {
+            let dismiss_visual = el()
+                .key(format!("sess-dismiss-{section_tag}-{sess_id}"))
+                .h(24.0)
+                .px(7.0)
+                .center()
+                .radius(t.r_row)
+                .fill(t.card)
+                .border(1.0, t.err.alpha(0.35))
+                .hover_fill(t.err_soft)
+                .child(text("Dismiss").font(k.ty.small_medium).color(t.err));
+
+            failed_row = failed_row.child(row_action_button(
+                dismiss_visual,
+                "Dismiss",
+                "Dismiss failed status",
+                k,
+                move |st: &mut DesktopState| {
+                    st.dismiss_session_failure(sess_id);
+                },
+            ));
+        }
+
+        card = card.child(failed_row);
     }
 
     card
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{
+        FailedSubagentBrief, SessionApprovalBrief, SessionListItem, SessionWorktree,
+        WorktreeReleased,
+    };
+    use pp_state::{AppAction, Priority, SidebarTab};
+    use rune::{Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+    use tokio::sync::mpsc;
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+    use crate::theme_kit::build_kit_cached_for_state;
+    use crate::worker::BackendCommand;
+
+    fn run(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn find_el(rt: &Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("expected element with key `{key}`"))
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn descendant_texts(rt: &Runtime<DesktopState>, ancestor_key: &str) -> Vec<String> {
+        let all = rt.elements();
+        let anc_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(ancestor_key))
+            .unwrap_or_else(|| panic!("no ancestor element with key `{ancestor_key}`"));
+
+        let mut out = Vec::new();
+        for e in &all {
+            if e.exiting {
+                continue;
+            }
+            let Some(txt) = e.text.as_ref() else {
+                continue;
+            };
+            let mut cur = e.parent;
+            while let Some(i) = cur {
+                if i == anc_idx {
+                    out.push(txt.clone());
+                    break;
+                }
+                cur = all[i].parent;
+            }
+        }
+        out
+    }
+
+    fn descendant_text_rect(
+        rt: &Runtime<DesktopState>,
+        ancestor_key: &str,
+        needle: &str,
+    ) -> [f32; 4] {
+        let all = rt.elements();
+        let anc_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(ancestor_key))
+            .unwrap_or_else(|| panic!("no ancestor element with key `{ancestor_key}`"));
+
+        for e in &all {
+            if e.exiting || e.text.as_deref() != Some(needle) {
+                continue;
+            }
+            let mut cur = e.parent;
+            while let Some(i) = cur {
+                if i == anc_idx {
+                    return e.rect;
+                }
+                cur = all[i].parent;
+            }
+        }
+        panic!("no descendant text `{needle}` under `{ancestor_key}`");
+    }
+
+    fn key_press(rt: &mut Runtime<DesktopState>, key: Key, clock: &mut f64) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::NONE,
+        });
+        *clock += 0.05;
+        rt.frame(*clock);
+    }
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 1e-3
+            && (a.g - b.g).abs() < 1e-3
+            && (a.b - b.b).abs() < 1e-3
+            && (a.a - b.a).abs() < 1e-3
+    }
+
+    fn has_kit_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn drain_commands(rx: &mut mpsc::UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            cmds.push(cmd);
+        }
+        cmds
+    }
+
+    /// P-007: Dismissing a failed top-level session marks it seen (sends `MarkSeen`) and clears
+    /// any Mark unread flag — never `POST /api/c/:id/dismiss` with `at: 0`. Failed subagents are
+    /// dismissed with each subagent's own `conversation_id` and `at` (and only when steering).
+    #[test]
+    fn b326a_p007_dismiss_failed_top_level_session_uses_failures_path_not_subagent_at_zero() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.apply_scene("home");
+        st.app.demo_mode = false;
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        let focus_ring_color = build_kit_cached_for_state(&st).c.border_focus;
+
+        let now = 1_700_000_000_000u64;
+        st.app.sessions = vec![
+            // Top-level failed session (no failed subagents).
+            SessionListItem {
+                id: 501,
+                title: Some("Deploy pipeline".into()),
+                cwd: "/work/shop-web".into(),
+                created_at: now - 5_000,
+                updated_at: now - 1_000,
+                ended_at: Some(now - 1_000),
+                failed: Some(true),
+                failure: Some("exit code 1".into()),
+                ..SessionListItem::default()
+            },
+            // Top-level session with a failed subagent (must dismiss subagent 901 with at 555_000).
+            SessionListItem {
+                id: 502,
+                title: Some("Lead with failed subagent".into()),
+                cwd: "/work/shop-web".into(),
+                created_at: now - 6_000,
+                updated_at: now - 2_000,
+                ended_at: Some(now - 2_000),
+                failed_agents: Some(vec![FailedSubagentBrief {
+                    name: "helper".into(),
+                    conversation_id: 901,
+                    at: 555_000,
+                }]),
+                ..SessionListItem::default()
+            },
+        ];
+        st.app.seen_at.clear();
+        st.app.seen_clock.set_unread(501, true);
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let _ = drain_commands(&mut rx);
+
+        // Dismiss button is a proper accessible button with focus ring and Return/Space support.
+        let dismiss_el = find_el(&rt, "sess-dismiss-needs-501");
+        assert_eq!(dismiss_el.role, "button", "Dismiss must have role button");
+        assert!(dismiss_el.focusable, "Dismiss must be Tab-focusable");
+        assert!(
+            dismiss_el
+                .accessible_name
+                .as_deref()
+                .or(dismiss_el.label.as_deref())
+                .is_some_and(|n| !n.is_empty()),
+            "Dismiss must have an accessible name"
+        );
+        let dismiss_a11y: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("sess-dismiss-needs-501"))
+            .map(|i| format!("{:?}: {}", i.rule, i.detail))
+            .collect();
+        assert!(
+            dismiss_a11y.is_empty(),
+            "Dismiss button must have zero a11y issues: {dismiss_a11y:?}"
+        );
+
+        let mut clock = 2.5;
+        let mut focused_dismiss = false;
+        for _ in 0..80 {
+            key_press(&mut rt, Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some("sess-dismiss-needs-501") {
+                focused_dismiss = true;
+                break;
+            }
+        }
+        assert!(focused_dismiss, "Tab must reach sess-dismiss-needs-501");
+        assert!(
+            has_kit_focus_ring(&mut rt, clock, focus_ring_color),
+            "Tab-focused Dismiss must paint the kit focus ring"
+        );
+
+        // Activate via Return on the top-level failed session.
+        key_press(&mut rt, Key::Enter, &mut clock);
+        let cmds = drain_commands(&mut rx);
+
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| matches!(c, BackendCommand::DismissSubagent { .. })),
+            "P-007: dismissing a failed top-level session must NOT send DismissSubagent: {cmds:?}"
+        );
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::MarkSeen { items }
+                    if items.iter().any(|&(id, ts)| id == 501 && ts >= now - 1_000)
+            )),
+            "P-007: dismissing a failed top-level session must send MarkSeen for 501: {cmds:?}"
+        );
+        assert!(
+            !rt.state.app.seen_clock.is_unread(501),
+            "P-007: dismissing a marked failed session must clear its Mark unread flag"
+        );
+        let s501 = rt.state.app.session_by_id(501).expect("session 501");
+        assert!(
+            Priority::new(&rt.state.app).need_of(s501).is_none(),
+            "P-007: dismissed top-level failed session must leave Needs you"
+        );
+        assert!(
+            rt.state
+                .app
+                .notices
+                .iter()
+                .any(|n| n.message.contains("Dismissed")),
+            "P-007: dismissing a failure must show a confirmation notice"
+        );
+
+        // Now dismiss session 502 (failed subagent 901 with at = 555_000).
+        rt.click("sess-dismiss-needs-502");
+        clock += 0.25;
+        rt.frame(clock);
+        let cmds = drain_commands(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::DismissSubagent {
+                    conv_id: 901,
+                    at: 555_000,
+                }
+            )),
+            "P-007: dismissing failed subagents must use each subagent's conversation_id and at: {cmds:?}"
+        );
+        assert!(
+            !cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::DismissSubagent {
+                    conv_id: 502,
+                    ..
+                }
+            )),
+            "P-007: must never send DismissSubagent for parent session 502: {cmds:?}"
+        );
+
+        // Viewer cannot dismiss failed subagents (button hidden for Need::Agents).
+        rt.state.app.user.role = "viewer".into();
+        rt.state.app.sessions_rev = rt.state.app.sessions_rev.wrapping_add(1);
+        rt.invalidate();
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(
+            !has_key(&rt, "sess-dismiss-needs-502"),
+            "P-007: viewer must not see Dismiss on a failed-subagents-only row"
+        );
+    }
+
+    /// P-006: Released worktree sessions show "Released" status text and hide stale worktree branch.
+    #[test]
+    fn b326a_p006_released_worktree_row_shows_released_status_and_hides_branch() {
+        for sb_w in [220.0, 320.0] {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("home");
+            st.app.sidebar_folded = false;
+            st.app.sidebar_tab = SidebarTab::Priority;
+            st.quiet_expanded = true;
+            st.sidebar_pane.set_width(sb_w);
+
+            let now = 1_700_000_000_000u64;
+            st.app.sessions = vec![
+                SessionListItem {
+                    id: 601,
+                    title: Some("Accepted worktree task".into()),
+                    cwd: "/work/shop-web".into(),
+                    created_at: now - 5_000,
+                    updated_at: now - 1_000,
+                    ended_at: Some(now - 1_000),
+                    worktree: Some(SessionWorktree {
+                        path: None,
+                        branch: "pocket/w-601".into(),
+                        source: "/work/shop-web".into(),
+                    }),
+                    worktree_released: Some(WorktreeReleased {
+                        branch: "pocket/w-601".into(),
+                        source: Some("/work/shop-web".into()),
+                        at: now,
+                        state: "released".into(),
+                    }),
+                    ..SessionListItem::default()
+                },
+                SessionListItem {
+                    id: 602,
+                    title: Some("Active worktree task".into()),
+                    cwd: "/work/shop-web".into(),
+                    created_at: now - 5_000,
+                    updated_at: now - 2_000,
+                    ended_at: Some(now - 2_000),
+                    worktree: Some(SessionWorktree {
+                        path: None,
+                        branch: "pocket/w-602".into(),
+                        source: "/work/shop-web".into(),
+                    }),
+                    ..SessionListItem::default()
+                },
+            ];
+            st.app.seen_at.insert(601, now);
+            st.app.seen_at.insert(602, now);
+            st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+            let rt = run(st, (1280.0, 800.0));
+            let released_rect = rect_of(&rt, "sess-released-quiet-601");
+            assert!(
+                released_rect[2] > 20.0 && released_rect[3] > 8.0,
+                "P-006 sb={sb_w}: Released badge must have non-zero rect: {released_rect:?}"
+            );
+            let texts_601 = descendant_texts(&rt, "sess-row-quiet-601");
+            assert!(
+                texts_601.iter().any(|t| t == "Released"),
+                "P-006 sb={sb_w}: released session row must show \"Released\", got {texts_601:?}"
+            );
+            assert!(
+                !has_key(&rt, "sess-branch-quiet-601"),
+                "P-006 sb={sb_w}: released session row must hide stale worktree branch"
+            );
+            assert!(
+                !has_key(&rt, "sess-released-quiet-602"),
+                "P-006 sb={sb_w}: non-released session must not show Released"
+            );
+            let _ = rect_of(&rt, "sess-branch-quiet-602");
+            assert_no_horizontal_overflow(&rt, "sidebar-panel", &format!("p006-released-{sb_w}"));
+        }
+    }
+
+    /// P-141: Sessions with a local draft show a Draft mark (never the draft text itself), hide
+    /// it for released worktrees and viewers, and update when the draft is cleared.
+    #[test]
+    fn b326a_p141_draft_mark_shows_for_session_with_draft_and_hides_for_released_or_viewer() {
+        for sb_w in [220.0, 320.0] {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("home");
+            st.app.user.role = "owner".into();
+            st.app.sidebar_folded = false;
+            st.app.sidebar_tab = SidebarTab::Priority;
+            st.quiet_expanded = true;
+            st.sidebar_pane.set_width(sb_w);
+
+            let now = 1_700_000_000_000u64;
+            st.app.sessions = vec![
+                SessionListItem {
+                    id: 701,
+                    title: Some("Release checklist".into()),
+                    cwd: "/work/shop-web".into(),
+                    created_at: now - 5_000,
+                    updated_at: now - 1_000,
+                    ended_at: Some(now - 1_000),
+                    ..SessionListItem::default()
+                },
+                SessionListItem {
+                    id: 702,
+                    title: None,
+                    cwd: "/work/shop-web".into(),
+                    created_at: now - 5_000,
+                    updated_at: now - 2_000,
+                    ended_at: Some(now - 2_000),
+                    ..SessionListItem::default()
+                },
+                SessionListItem {
+                    id: 703,
+                    title: Some("Released with draft".into()),
+                    cwd: "/work/shop-web".into(),
+                    created_at: now - 5_000,
+                    updated_at: now - 3_000,
+                    ended_at: Some(now - 3_000),
+                    worktree_released: Some(WorktreeReleased {
+                        branch: "pocket/w-703".into(),
+                        source: Some("/work/shop-web".into()),
+                        at: now,
+                        state: "released".into(),
+                    }),
+                    ..SessionListItem::default()
+                },
+                SessionListItem {
+                    id: 704,
+                    title: Some("Whitespace only".into()),
+                    cwd: "/work/shop-web".into(),
+                    created_at: now - 5_000,
+                    updated_at: now - 4_000,
+                    ended_at: Some(now - 4_000),
+                    ..SessionListItem::default()
+                },
+            ];
+            for id in [701, 702, 703, 704] {
+                st.app.seen_at.insert(id, now);
+            }
+            st.set_draft_for(701, "secret draft words".into());
+            st.set_draft_for(702, "check this bug".into());
+            st.set_draft_for(703, "draft on released".into());
+            st.set_draft_for(704, "   \n\t ".into());
+            st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+            let mut rt = run(st, (1280.0, 800.0));
+            let r701 = rect_of(&rt, "sess-draft-quiet-701");
+            assert!(r701[2] > 16.0 && r701[3] > 8.0);
+            let texts_701 = descendant_texts(&rt, "sess-row-quiet-701");
+            assert!(
+                texts_701.iter().any(|t| t == "Draft"),
+                "P-141 sb={sb_w}: titled session with draft must show \"Draft\", got {texts_701:?}"
+            );
+            assert!(
+                !texts_701.iter().any(|t| t.contains("secret draft words")),
+                "P-141: row must never expose draft contents"
+            );
+
+            let _ = rect_of(&rt, "sess-draft-quiet-702");
+            let texts_702 = descendant_texts(&rt, "sess-row-quiet-702");
+            assert!(
+                texts_702.iter().any(|t| t == "Draft · 3 words"),
+                "P-141 sb={sb_w}: untitled session with 3-word draft must show \"Draft · 3 words\", got {texts_702:?}"
+            );
+            assert!(
+                !has_key(&rt, "sess-draft-quiet-703"),
+                "P-141: released worktree row must not show draft mark"
+            );
+            assert!(
+                !has_key(&rt, "sess-draft-quiet-704"),
+                "P-141: whitespace-only draft must not show draft mark"
+            );
+            assert_no_horizontal_overflow(&rt, "sidebar-panel", &format!("p141-draft-{sb_w}"));
+
+            // Clearing the draft via set_draft_for must bump sidebar_memo_version and hide the mark.
+            let ver_before = crate::ui::sidebar_memo_version(&rt.state);
+            rt.state.set_draft_for(701, String::new());
+            assert_ne!(
+                crate::ui::sidebar_memo_version(&rt.state),
+                ver_before,
+                "P-141: clearing draft must invalidate sidebar_memo_version"
+            );
+            rt.invalidate();
+            rt.frame(2.5);
+            assert!(
+                !has_key(&rt, "sess-draft-quiet-701"),
+                "P-141: clearing draft must hide the draft mark immediately"
+            );
+
+            // Viewer must never see draft marks.
+            rt.state.app.user.role = "viewer".into();
+            rt.state.app.sessions_rev = rt.state.app.sessions_rev.wrapping_add(1);
+            rt.invalidate();
+            rt.frame(3.0);
+            assert!(
+                !has_key(&rt, "sess-draft-quiet-702"),
+                "P-141: viewer must not see draft mark"
+            );
+        }
+    }
+
+    /// X-14: Sidebar approval rows never offer Allow (only Decline + Open, or Open-only for
+    /// viewers), and the row action buttons support role, name, Tab focus ring, Return & Space.
+    #[test]
+    fn b326a_x14_approval_row_is_decline_only_with_no_allow_and_accessible_controls() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.apply_scene("home");
+        st.app.demo_mode = false;
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.sidebar_pane.set_width(240.0);
+        let focus_ring_color = build_kit_cached_for_state(&st).c.border_focus;
+
+        let now = 1_700_000_000_000u64;
+        st.app.sessions = vec![SessionListItem {
+            id: 801,
+            title: Some("Run migration".into()),
+            cwd: "/work/shop-web".into(),
+            created_at: now - 5_000,
+            updated_at: now - 1_000,
+            waiting: true,
+            approval: Some(SessionApprovalBrief {
+                id: "appr-801".into(),
+                conversation_id: 801,
+                tool: "bash".into(),
+                subject: "rm -rf /var/data && echo done".into(),
+                reason: "Clean old files".into(),
+                requested_by: None,
+                form: None,
+                at: now - 1_000,
+                count: 1,
+            }),
+            ..SessionListItem::default()
+        }];
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let _ = drain_commands(&mut rx);
+
+        // No Allow button or text anywhere under the approval row.
+        assert!(
+            !has_key(&rt, "sess-allow-needs-801-appr-801"),
+            "X-14: sidebar approval row must not render Allow button"
+        );
+        let texts = descendant_texts(&rt, "sess-row-needs-801");
+        assert!(
+            !texts.iter().any(|t| t == "Allow"),
+            "X-14: sidebar approval row must not contain \"Allow\" text: {texts:?}"
+        );
+
+        let decline_el = find_el(&rt, "sess-decline-needs-801-appr-801");
+        assert_eq!(decline_el.role, "button", "X-14: Decline must have role button");
+        assert!(decline_el.focusable, "X-14: Decline must be Tab-focusable");
+        assert_eq!(
+            decline_el
+                .accessible_name
+                .as_deref()
+                .or(decline_el.label.as_deref()),
+            Some("Decline"),
+            "X-14: Decline must have accessible name \"Decline\""
+        );
+
+        let open_el = find_el(&rt, "sess-approval-open-needs-801-appr-801");
+        assert_eq!(open_el.role, "button", "X-14: Open must have role button");
+        assert!(open_el.focusable, "X-14: Open must be Tab-focusable");
+        assert_eq!(
+            open_el
+                .accessible_name
+                .as_deref()
+                .or(open_el.label.as_deref()),
+            Some("Open"),
+            "X-14: Open must have accessible name \"Open\""
+        );
+        let appr_a11y: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                matches!(
+                    i.key.as_deref(),
+                    Some("sess-decline-needs-801-appr-801" | "sess-approval-open-needs-801-appr-801")
+                )
+            })
+            .map(|i| format!("{:?}: {}", i.rule, i.detail))
+            .collect();
+        assert!(
+            appr_a11y.is_empty(),
+            "X-14: Decline and Open buttons must have zero a11y issues: {appr_a11y:?}"
+        );
+        assert_no_horizontal_overflow(&rt, "sidebar-panel", "x14-approval-row");
+
+        // Tab to Decline, verify kit focus ring, then Tab to Open and press Space -> selects 801.
+        let mut clock = 2.5;
+        let mut reached_decline = false;
+        for _ in 0..80 {
+            key_press(&mut rt, Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some("sess-decline-needs-801-appr-801") {
+                reached_decline = true;
+                break;
+            }
+        }
+        assert!(reached_decline, "X-14: Tab must reach Decline button");
+        assert!(
+            has_kit_focus_ring(&mut rt, clock, focus_ring_color),
+            "X-14: Tab-focused Decline must paint the kit focus ring"
+        );
+
+        // Tab to Open and activate via Space -> selects session 801 while approval remains visible.
+        key_press(&mut rt, Key::Tab, &mut clock);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("sess-approval-open-needs-801-appr-801"),
+            "Tab after Decline must move to Open"
+        );
+        key_press(&mut rt, Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(801),
+            "Space on Open must select session 801"
+        );
+
+        // Viewer sees Open only (no Decline, no Allow) while approval is still pending.
+        rt.state.app.user.role = "viewer".into();
+        rt.state.app.sessions_rev = rt.state.app.sessions_rev.wrapping_add(1);
+        rt.invalidate();
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(
+            !has_key(&rt, "sess-decline-needs-801-appr-801"),
+            "X-14: viewer must not see Decline on approval row"
+        );
+        let _ = rect_of(&rt, "sess-approval-open-needs-801-appr-801");
+
+        // Switch back to owner, Tab to Decline, press Return -> RespondApproval { allow: false }.
+        rt.state.app.user.role = "owner".into();
+        rt.state.app.sessions_rev = rt.state.app.sessions_rev.wrapping_add(1);
+        rt.invalidate();
+        clock += 0.25;
+        rt.frame(clock);
+        let _ = drain_commands(&mut rx);
+
+        let mut reached_decline_again = false;
+        for _ in 0..80 {
+            key_press(&mut rt, Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some("sess-decline-needs-801-appr-801") {
+                reached_decline_again = true;
+                break;
+            }
+        }
+        assert!(reached_decline_again, "X-14: Tab must reach Decline again");
+
+        key_press(&mut rt, Key::Enter, &mut clock);
+        let cmds = drain_commands(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::RespondApproval {
+                    approval_id,
+                    allow: false,
+                }) if approval_id == "appr-801"
+            )),
+            "X-14: Return on Decline must dispatch RespondApproval(allow: false): {cmds:?}"
+        );
+        assert!(
+            !cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::RespondApproval { allow: true, .. })
+            )),
+            "X-14: sidebar must never dispatch RespondApproval(allow: true): {cmds:?}"
+        );
+    }
+
+    /// 3 long tags keep the folder name visible and truncate tags cleanly without horizontal
+    /// overflow at narrow (220 pt) and standard (320 pt) sidebar widths, even when active +
+    /// multi-select + draft.
+    #[test]
+    fn b326a_three_tags_keep_folder_visible_and_truncate_tags_first() {
+        let wide_st = {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("home");
+            st.app.sidebar_folded = false;
+            st.app.sidebar_tab = SidebarTab::Priority;
+            st.quiet_expanded = true;
+            st.sidebar_pane.set_width(480.0);
+            let now = 1_700_000_000_000u64;
+            st.app.sessions = vec![SessionListItem {
+                id: 901,
+                title: Some("Tagged session".into()),
+                cwd: "/work/shop-web".into(),
+                created_at: now - 1_000,
+                updated_at: now - 1_000,
+                ended_at: Some(now - 1_000),
+                ..SessionListItem::default()
+            }];
+            st.app.seen_at.insert(901, now);
+            st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+            st
+        };
+        let wide_rt = run(wide_st, (1280.0, 800.0));
+        let natural_folder_w = descendant_text_rect(&wide_rt, "sess-row-quiet-901", "shop-web")[2];
+
+        for (sb_w, multi_active) in [(220.0, false), (220.0, true), (320.0, false)] {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("home");
+            st.app.user.role = "owner".into();
+            st.app.sidebar_folded = false;
+            st.app.sidebar_tab = SidebarTab::Priority;
+            st.quiet_expanded = true;
+            st.sidebar_pane.set_width(sb_w);
+
+            let now = 1_700_000_000_000u64;
+            st.app.sessions = vec![SessionListItem {
+                id: 901,
+                title: Some("Tagged session".into()),
+                cwd: "/work/shop-web".into(),
+                created_at: now - 1_000,
+                updated_at: now - 1_000,
+                ended_at: Some(now - 1_000),
+                ..SessionListItem::default()
+            }];
+            st.app.seen_at.insert(901, now);
+            st.app.session_tags.insert(
+                901,
+                vec![
+                    "extremely-long-priority-tag-one-without-breaks".into(),
+                    "second-super-long-category-tag-name".into(),
+                    "third-long-workspace-tag-label".into(),
+                ],
+            );
+            st.set_draft_for(901, "draft note".into());
+            if multi_active {
+                st.app.active_session = Some(901);
+                st.app.multi_selected.insert(901);
+            }
+            st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+            let rt = run(st, (1280.0, 800.0));
+            assert_no_horizontal_overflow(
+                &rt,
+                "sidebar-panel",
+                &format!("b326a-3tags-sb{sb_w}-multi{multi_active}"),
+            );
+
+            let row_rect = rect_of(&rt, "sess-row-quiet-901");
+            let folder_rect = descendant_text_rect(&rt, "sess-row-quiet-901", "shop-web");
+            assert!(
+                folder_rect[2] > 20.0 && folder_rect[3] > 8.0,
+                "sb={sb_w} multi={multi_active}: folder must stay visible: {folder_rect:?}"
+            );
+            if !multi_active {
+                assert!(
+                    folder_rect[2] >= natural_folder_w - 0.5,
+                    "sb={sb_w}: folder `shop-web` must stay whole with 3 long tags: got {:.1} < natural {:.1}",
+                    folder_rect[2],
+                    natural_folder_w
+                );
+            }
+
+            for t_idx in 0..3 {
+                let pill_key = format!("sess-tag-quiet-901-{t_idx}");
+                let pill_rect = rect_of(&rt, &pill_key);
+                assert!(
+                    pill_rect[0] + pill_rect[2] <= row_rect[0] + row_rect[2] + 0.5,
+                    "sb={sb_w} multi={multi_active}: tag {t_idx} must stay inside row: pill={pill_rect:?} row={row_rect:?}"
+                );
+                assert!(
+                    pill_rect[1] >= folder_rect[1] + folder_rect[3] - 0.5,
+                    "sb={sb_w} multi={multi_active}: tag {t_idx} must stay below folder line"
+                );
+            }
+        }
+    }
 }
 
