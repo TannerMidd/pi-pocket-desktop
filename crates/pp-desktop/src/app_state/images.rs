@@ -73,6 +73,11 @@ impl DesktopState {
         self.svg_rasters.drawn.contains(key)
     }
 
+    /// Number of SVG previews whose font-aware rasterization has completed.
+    pub fn svg_rasters_drawn_count(&self) -> usize {
+        self.svg_rasters.drawn.len()
+    }
+
     /// Puts the SVG previews that their background jobs finished in `decoded_images`. Returns
     /// whether one changed.
     pub fn finish_svg_rasters(&mut self) -> bool {
@@ -90,7 +95,8 @@ impl DesktopState {
                         .get_or_insert_with(|| ImageCache::new(Arc::new(|| {})));
                     let img = cache.rgba(w, h, rgba);
                     self.decoded_images.insert(key.clone(), img);
-                    self.svg_rasters.drawn.insert(key);
+                    self.svg_rasters.drawn.insert(key.clone());
+                    self.bump_image_memo_revs(&key);
                     changed = true;
                 }
                 Some(Ok(Err(err))) => tracing::warn!("SVG preview {key}: {err}"),
@@ -162,6 +168,12 @@ impl DesktopState {
                 let rev = room.entry_revs.entry(eid).or_insert(0);
                 *rev = rev.wrapping_add(1);
             }
+        } else if let Some(rest) = key.strip_prefix("artifact:")
+            && let Some((cid_s, _)) = rest.split_once(':')
+            && let Ok(cid) = cid_s.parse::<ConversationId>()
+            && let Some(room) = self.app.rooms.get_mut(&cid)
+        {
+            room.entries_rev = room.entries_rev.wrapping_add(1);
         }
     }
 
