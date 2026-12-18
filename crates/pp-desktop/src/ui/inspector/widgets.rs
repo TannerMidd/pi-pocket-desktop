@@ -465,7 +465,26 @@ pub(crate) fn peek_tool_label(val: &serde_json::Value) -> Option<String> {
     if name.is_empty() {
         return None;
     }
-    let args = val.get("args").cloned().unwrap_or(serde_json::Value::Null);
+    let mut args = val.get("args").cloned().unwrap_or(serde_json::Value::Null);
+    let arg = |key: &str| {
+        args.get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    };
+    // `web/calls.js` `describeCall`: an artifact by its title, else its id (CH-02).
+    if matches!(name, "artifact" | "artifact_inline") {
+        return Some(match arg("title").or_else(|| arg("id")) {
+            Some(subject) => format!("Artifact {}", truncate_chars(subject, 110)),
+            None => "Artifact".to_string(),
+        });
+    }
+    // A label never shows the body of a file or an edit, only what names it (CH-02).
+    if let Some(map) = args.as_object_mut() {
+        for key in ["content", "edits", "oldText", "newText", "old_text", "new_text"] {
+            map.remove(key);
+        }
+    }
     let label = crate::ui::transcript::friendly_tool_label(name, &args);
     let subject = crate::ui::transcript::extract_tool_subject(name, &args);
     Some(if subject.trim().is_empty() {
@@ -734,5 +753,27 @@ mod own2_tests {
             peek_line_preview(&legacy),
             Some((None, "Running cargo test".to_string()))
         );
+    }
+}
+
+#[cfg(test)]
+mod ch02_tests {
+    use serde_json::json;
+
+    use super::peek_tool_label;
+
+    /// CH-02: a tool label never shows the body of an artifact, a file, or an edit.
+    #[test]
+    fn ch02_tool_label_never_shows_raw_content() {
+        let artifact = json!({ "name": "artifact", "args": { "id": "flow", "title": "Server to Desktop Flow", "content": "<svg xmlns=\"http://www.w3.org/2000/svg\"/>" } });
+        assert_eq!(
+            peek_tool_label(&artifact).as_deref(),
+            Some("Artifact Server to Desktop Flow")
+        );
+        let by_id = json!({ "name": "artifact_inline", "args": { "id": "chart", "content": "<html>" } });
+        assert_eq!(peek_tool_label(&by_id).as_deref(), Some("Artifact chart"));
+        let no_path = json!({ "name": "mystery", "args": { "content": "<svg/>", "edits": "x", "name": "plan" } });
+        let label = peek_tool_label(&no_path).expect("label");
+        assert!(!label.contains("<svg") && label.contains("plan"), "{label}");
     }
 }

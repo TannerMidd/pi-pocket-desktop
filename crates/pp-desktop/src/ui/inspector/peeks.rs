@@ -1092,4 +1092,31 @@ mod tests {
             assert!(got.contains(words), "words {words:?} missing: {got:?}");
         }
     }
+
+    /// CH-02: a Peeks tile whose last line is an `artifact` call shows its title, not its SVG.
+    #[test]
+    fn ch02_peek_tile_artifact_call_shows_its_title() {
+        let (mut st, _rx) = peeks_state(None);
+        st.app.peeks.insert(
+            PEEK_ID,
+            PeekSummary {
+                conversation_id: PEEK_ID,
+                lines: vec![json!({ "kind": "tool", "name": "artifact", "args": { "id": "flow", "title": "Server to Desktop Flow", "content": "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect/></svg>" }, "status": "running" })],
+                agents: Vec::new(),
+                approvals: Vec::new(),
+            },
+        );
+        let rt = run_app(st, (1280.0, 900.0));
+        let texts: Vec<String> = rt
+            .elements()
+            .iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text.clone())
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("Artifact Server to Desktop Flow")),
+            "{texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t.contains("<svg")), "{texts:?}");
+    }
 }
