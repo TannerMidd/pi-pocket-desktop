@@ -103,7 +103,7 @@ fn pick_thinking_level_for_model(model: &ModelSummary, preferred: Option<&str>) 
         .unwrap_or_else(|| "off".to_string())
 }
 
-fn apply_default_model(
+pub(crate) fn apply_default_model(
     st: &mut DesktopState,
     provider: String,
     model_id: String,
