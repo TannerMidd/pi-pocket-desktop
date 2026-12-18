@@ -170,7 +170,7 @@ pub fn spawn_backend_worker(
             };
 
             let launch_bootstrap = |slot: &mut Option<tokio::task::JoinHandle<()>>,
-                                    repo_dir: PathBuf,
+                                    repo_dir: Option<PathBuf>,
                                     data_dir: Option<PathBuf>,
                                     access_mode: String,
                                     ui_handle: AppHandle<DesktopState>,
@@ -182,7 +182,7 @@ pub fn spawn_backend_worker(
                 }
                 *slot = Some(tokio::spawn(async move {
                     let result = try_spawn_and_wait(
-                        &repo_dir,
+                        repo_dir.as_deref(),
                         data_dir.as_deref(),
                         Some(access_mode.as_str()),
                         &ui_handle,
@@ -488,7 +488,7 @@ pub fn spawn_backend_worker(
                                         }));
                                         old_child.shutdown().await;
                                         match try_spawn_and_wait(
-                                            &repo_dir,
+                                            repo_dir.as_deref(),
                                             data_dir.as_deref(),
                                             Some(mode.as_str()),
                                             &ui_handle,
@@ -542,7 +542,7 @@ pub fn spawn_backend_worker(
                                     let number = server_choice.next();
                                     access_switch_task = Some(tokio::spawn(async move {
                                         match try_spawn_and_wait(
-                                            &repo_dir,
+                                            repo_dir.as_deref(),
                                             data_dir.as_deref(),
                                             Some(mode.as_str()),
                                             &ui_handle,

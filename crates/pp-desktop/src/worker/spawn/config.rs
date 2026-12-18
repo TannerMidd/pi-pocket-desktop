@@ -7,7 +7,7 @@ pub struct LaunchConfig {
     pub url: Option<String>,
     pub token: Option<String>,
     pub data_dir: Option<PathBuf>,
-    pub repo_dir: PathBuf,
+    pub repo_dir: Option<PathBuf>,
     pub auto_spawn: bool,
     pub access_mode: Option<String>,
     pub demo_scene: Option<String>,
@@ -29,10 +29,9 @@ impl LaunchConfig {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
         let mut access_mode = env_var("PI_POCKET_ACCESS").filter(|s| is_valid_access_mode(s));
-        let repo_dir = env_var("PI_POCKET_REPO")
+        let mut repo_dir = env_var("PI_POCKET_REPO")
             .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/mnt/games/Development/pi-pocket"));
+            .map(PathBuf::from);
         let mut auto_spawn = true;
         let mut demo_scene = None;
 
@@ -50,6 +49,16 @@ impl LaunchConfig {
                 "--data-dir" if i + 1 < args.len() => {
                     data_dir = Some(PathBuf::from(&args[i + 1]));
                     i += 2;
+                }
+                "--dev-repo" if i + 1 < args.len() => {
+                    let value = &args[i + 1];
+                    repo_dir = (!value.is_empty()).then(|| PathBuf::from(value));
+                    i += 2;
+                }
+                arg if arg.starts_with("--dev-repo=") => {
+                    let value = &arg["--dev-repo=".len()..];
+                    repo_dir = (!value.is_empty()).then(|| PathBuf::from(value));
+                    i += 1;
                 }
                 "--access" | "-a" if i + 1 < args.len() => {
                     if is_valid_access_mode(&args[i + 1]) {
@@ -192,5 +201,73 @@ mod tests {
         std::fs::write(dir.0.join("launcher.json"), r#"{"access":"cloudflare"}"#).unwrap();
         assert_eq!(initial_access_mode(&cfg_with(&dir, Some("lan"))), "lan");
         assert_eq!(initial_access_mode(&cfg_with(&dir, Some("bogus"))), "local");
+    }
+
+    #[test]
+    fn t21_sec04_launch_config_repo_dir_only_from_env_or_flag() {
+        let no_env = |_: &str| None;
+        let empty_args = vec!["pi-pocket-desktop".to_string()];
+
+        // No env and no flag -> None
+        let defaults = LaunchConfig::from_env_and_args_with(no_env, &empty_args);
+        assert_eq!(defaults.repo_dir, None);
+
+        // Empty PI_POCKET_REPO -> None
+        let empty_env = LaunchConfig::from_env_and_args_with(
+            |key| (key == "PI_POCKET_REPO").then(String::new),
+            &empty_args,
+        );
+        assert_eq!(empty_env.repo_dir, None);
+
+        // PI_POCKET_REPO set -> Some
+        let from_env = LaunchConfig::from_env_and_args_with(
+            |key| (key == "PI_POCKET_REPO").then(|| "/env/pi-pocket".to_string()),
+            &empty_args,
+        );
+        assert_eq!(from_env.repo_dir, Some(PathBuf::from("/env/pi-pocket")));
+
+        // --dev-repo <path> without env -> Some
+        let flag_args = vec![
+            "pi-pocket-desktop".to_string(),
+            "--dev-repo".to_string(),
+            "/flag/pi-pocket".to_string(),
+        ];
+        let from_flag = LaunchConfig::from_env_and_args_with(no_env, &flag_args);
+        assert_eq!(from_flag.repo_dir, Some(PathBuf::from("/flag/pi-pocket")));
+
+        // --dev-repo=<path> without env -> Some
+        let eq_args = vec![
+            "pi-pocket-desktop".to_string(),
+            "--dev-repo=/eq/pi-pocket".to_string(),
+        ];
+        let from_eq_flag = LaunchConfig::from_env_and_args_with(no_env, &eq_args);
+        assert_eq!(from_eq_flag.repo_dir, Some(PathBuf::from("/eq/pi-pocket")));
+
+        // --dev-repo overrides PI_POCKET_REPO
+        let override_cfg = LaunchConfig::from_env_and_args_with(
+            |key| (key == "PI_POCKET_REPO").then(|| "/env/pi-pocket".to_string()),
+            &flag_args,
+        );
+        assert_eq!(
+            override_cfg.repo_dir,
+            Some(PathBuf::from("/flag/pi-pocket"))
+        );
+
+        // Empty --dev-repo clears PI_POCKET_REPO
+        let clear_args = vec![
+            "pi-pocket-desktop".to_string(),
+            "--dev-repo".to_string(),
+            String::new(),
+        ];
+        let cleared = LaunchConfig::from_env_and_args_with(
+            |key| (key == "PI_POCKET_REPO").then(|| "/env/pi-pocket".to_string()),
+            &clear_args,
+        );
+        assert_eq!(cleared.repo_dir, None);
+
+        // Dangling --dev-repo without a value stays None
+        let dangling_args = vec!["pi-pocket-desktop".to_string(), "--dev-repo".to_string()];
+        let dangling = LaunchConfig::from_env_and_args_with(no_env, &dangling_args);
+        assert_eq!(dangling.repo_dir, None);
     }
 }
