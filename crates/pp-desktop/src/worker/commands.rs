@@ -536,6 +536,13 @@ pub enum BackendCommand {
     DeleteRelayConnector {
         id: String,
     },
+    CreateRelayConnector {
+        input: Box<pp_protocol::types::RelayConnectorInput>,
+    },
+    UpdateRelayConnector {
+        id: String,
+        input: Box<pp_protocol::types::RelayConnectorInput>,
+    },
     // ── lane: extensions.sandbox ──────────────────────────────────────
     //    extensions.sandbox: add new items at the end of this lane.
     // ── end of extensions.sandbox lane header ──
@@ -1054,7 +1061,10 @@ impl BackendCommand {
             //    extensions.relay: add new items at the end of this lane.
             // ── end of extensions.relay lane header ──
             Self::LoadRelayConnectors => true,
-            Self::ToggleRelayConnector { .. } | Self::DeleteRelayConnector { .. } => false,
+            Self::ToggleRelayConnector { .. }
+            | Self::DeleteRelayConnector { .. }
+            | Self::CreateRelayConnector { .. }
+            | Self::UpdateRelayConnector { .. } => false,
             // ── lane: extensions.sandbox ──────────────────────────────────────
             //    extensions.sandbox: add new items at the end of this lane.
             // ── end of extensions.sandbox lane header ──
@@ -1535,6 +1545,11 @@ pub enum BackendEvent {
     },
     RelayConnectorDeleteFailed {
         id: String,
+        error: String,
+    },
+    RelayConnectorCreated(Box<pp_protocol::types::RelayConnectorView>),
+    RelayConnectorSaved(Box<pp_protocol::types::RelayConnectorView>),
+    RelayConnectorSaveFailed {
         error: String,
     },
     // ── lane: extensions.sandbox ──────────────────────────────────────
