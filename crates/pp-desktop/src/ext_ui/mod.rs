@@ -495,6 +495,7 @@ pub fn open_in_system_browser(url: &str) -> Result<(), String> {
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+    pp_protocol::proc_util::no_console(&mut cmd);
     cmd.spawn()
         .map(|_| ())
         .map_err(|err| format!("Could not open web app in browser: {err}"))
