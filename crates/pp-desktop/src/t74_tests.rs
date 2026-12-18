@@ -52,6 +52,21 @@ impl Rig {
         rig
     }
 
+    /// [`Rig::chat`] on Home: no session is open.
+    #[inline(never)]
+    fn home() -> Self {
+        let (mut st, rx) = chat_state();
+        st.app.active_session = None;
+        let rt = Runtime::new(st, crate::ui::render_root, VIEW, Env::new(true, 1.0));
+        let mut rig = Rig {
+            rt,
+            clock: 0.0,
+            _rx: rx,
+        };
+        rig.frames(4);
+        rig
+    }
+
     fn frames(&mut self, n: usize) {
         for _ in 0..n {
             self.clock += 0.25;
@@ -522,4 +537,33 @@ fn t74_x195_status_pills_are_tab_stops() {
     assert_eq!(rig.rt.state.app.active_modal, Some(ActiveModal::Shortcuts));
     rig.key(Key::Escape);
     assert_eq!(rig.focus().as_deref(), Some("status-shortcuts"));
+}
+
+
+/// SH-02 with T-26: Home's Menu button takes focus. A sheet that a row of the Session Menu opens
+/// gives focus back to the Menu button (the menu closes as the sheet opens in its place).
+#[test]
+fn t74_sh02_home_menu_then_sheet_returns_focus_to_menu_button() {
+    for (row, modal, close) in [
+        ("smenu-act-settings", ActiveModal::Settings, None),
+        ("smenu-act-providers", ActiveModal::Providers, Some("providers-close")),
+    ] {
+        let mut rig = Rig::home();
+        assert!(rig.live("home-top-menu").is_some_and(|e| e.focusable));
+        rig.click("home-top-menu");
+        assert_eq!(rig.rt.state.app.active_modal, Some(ActiveModal::SessionMenu));
+        rig.click(row);
+        assert_eq!(rig.rt.state.app.active_modal, Some(modal), "{row}: the sheet opens");
+        match close {
+            Some(close) => rig.click(close),
+            None => rig.key(Key::Escape),
+        }
+        assert!(rig.no_dialog(), "{row}: the sheet closes");
+        assert_eq!(
+            rig.focus().as_deref(),
+            Some("home-top-menu"),
+            "SH-02 {row}: focus goes back to the Home Menu button"
+        );
+        assert_eq!(rig.type_letters(), "nowhere", "{row}: a button takes no text");
+    }
 }
