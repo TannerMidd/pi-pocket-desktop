@@ -254,7 +254,7 @@ impl DesktopState {
                 self.cache_image_bytes(key, bytes);
             }
             BackendEvent::ImageFetchFailed { key } => {
-                self.image_requests_inflight.remove(&key);
+                self.mark_image_fetch_failed(&key);
             }
             // ── lane: transcript.tools ────────────────────────────────────────
             //    transcript.tools: add new items at the end of this lane.

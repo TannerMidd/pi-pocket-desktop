@@ -477,6 +477,10 @@ pub struct DesktopState {
     // ── lane: transcript.view ─────────────────────────────────────────
     //    transcript.view: add new items at the end of this lane.
     // ── end of transcript.view lane header ──
+    /// Image keys whose latest fetch failed (P-068): shows an inline error line and stops auto-refetch loops.
+    pub image_fetch_failed: HashSet<String>,
+    /// Image keys already auto-requested during row rendering (interior-mutable so `&DesktopState` views deduplicate).
+    pub(crate) image_auto_requested: std::sync::Mutex<HashSet<String>>,
     // ── lane: transcript.tools ────────────────────────────────────────
     //    transcript.tools: add new items at the end of this lane.
     // ── end of transcript.tools lane header ──
@@ -727,6 +731,8 @@ impl DesktopState {
             // ── lane: transcript.view ─────────────────────────────────────────
             //    transcript.view: add new items at the end of this lane.
             // ── end of transcript.view lane header ──
+            image_fetch_failed: HashSet::new(),
+            image_auto_requested: std::sync::Mutex::new(HashSet::new()),
             // ── lane: transcript.tools ────────────────────────────────────────
             //    transcript.tools: add new items at the end of this lane.
             // ── end of transcript.tools lane header ──
