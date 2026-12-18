@@ -280,8 +280,10 @@ pub(super) fn collect_team_bar_items(
             .filter(|a| !a.trim().is_empty())
         {
             strip_markdown_preview(asked)
+        } else if sub.limited.is_some() {
+            "Waiting to retry".to_string()
         } else {
-            peek_snippet(s, sub.conversation_id).unwrap_or_default()
+            peek_snippet(s, sub.conversation_id, state == WorkState::Working).unwrap_or_default()
         };
 
         let spend = s
@@ -380,8 +382,10 @@ pub(super) fn collect_team_bar_items(
             .filter(|st| !st.trim().is_empty())
         {
             strip_markdown_preview(step)
+        } else if sess.limited.is_some() {
+            "Waiting to retry".to_string()
         } else {
-            peek_snippet(s, sess.id).unwrap_or_default()
+            peek_snippet(s, sess.id, state == WorkState::Working).unwrap_or_default()
         };
 
         let item = TeamItem {
@@ -2677,6 +2681,7 @@ mod tests {
             rt.frame(step as f64 * 0.016);
         }
         let row = element_text_inside(&rt, "team-row-snippet-201");
+        eprintln!("own2 team bar: folded={folded:?} row={row:?}");
         (folded, row)
     }
 

@@ -354,6 +354,127 @@ pub(crate) fn extract_json_line_preview(val: &serde_json::Value) -> Option<Strin
     None
 }
 
+/// A message to Pi as a tile shows it: who sent it, and its words without the app's wrapper.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MessageGist {
+    pub source: Option<String>,
+    pub text: String,
+}
+
+const ATTACHMENTS_HEADING: &str = "\n\nAttached files (saved on the server):\n";
+const LINKED_OPEN: &str = "<linked-session-message>\n";
+const LINKED_CLOSE: &str = "\n</linked-session-message>";
+const FENCE_TAGS: [&str; 6] = [
+    "<subagent-report>",
+    "</subagent-report>",
+    "<linked-session-message>",
+    "</linked-session-message>",
+    "<background-output>",
+    "</background-output>",
+];
+
+/// The label of a `[via <label>] ` head at the start of `text`, and the text after it.
+fn via_head(text: &str) -> Option<(&str, &str)> {
+    let rest = text.strip_prefix("[via ")?;
+    let close = rest.find("] ")?;
+    let label = &rest[..close];
+    if label.is_empty() || label.len() > 300 || label.contains('\n') || label.contains(']') {
+        return None;
+    }
+    Some((label, &rest[close + 2..]))
+}
+
+/// The web's `messageGist` (`web/running-board.js`): `[scheduled] ` is "Scheduled"; a linked
+/// session's message is "From a linked session" with the words inside its fence (the server cuts a
+/// peek line at 2000 characters, so the closing tag can be gone); another `[via <label>] ` is
+/// "Via <label>". Fence tags never show.
+pub(crate) fn message_gist(message: &str) -> MessageGist {
+    let whole = match message.rfind(ATTACHMENTS_HEADING) {
+        Some(at) if message.rfind(LINKED_CLOSE).is_none_or(|close| at > close) => &message[..at],
+        _ => message,
+    };
+    let mut rest = whole.trim();
+    let mut source = None;
+    if let Some(after) = rest.strip_prefix("[scheduled] ") {
+        source = Some("Scheduled".to_string());
+        rest = after;
+    }
+    if let Some((label, after)) = via_head(rest) {
+        let linked = label
+            .strip_prefix("linked session ")
+            .is_some_and(|addr| !addr.is_empty() && !addr.chars().any(char::is_whitespace));
+        if linked {
+            source = Some("From a linked session".to_string());
+            rest = match rest.find(LINKED_OPEN) {
+                Some(open) => &rest[open + LINKED_OPEN.len()..],
+                None => after,
+            };
+        } else {
+            source = Some(format!("Via {label}"));
+            rest = after;
+        }
+        if let Some(after) = rest.strip_prefix("[scheduled] ") {
+            rest = after;
+        }
+    }
+    let mut words = rest.to_string();
+    for tag in FENCE_TAGS {
+        words = words.replace(tag, "");
+    }
+    let text = strip_markdown_preview(&words);
+    MessageGist {
+        source,
+        text: if text.is_empty() {
+            "No words".to_string()
+        } else {
+            text
+        },
+    }
+}
+
+/// The words of one peek line for a tile, as (source in bold, words): a `user` line through
+/// [`message_gist`], a tool call by its step label, a shell line as `$ command`.
+pub(crate) fn peek_line_preview(val: &serde_json::Value) -> Option<(Option<String>, String)> {
+    let field = |key: &str| val.get(key).and_then(|v| v.as_str()).map(str::trim);
+    match field("kind") {
+        Some("user") => {
+            let gist = message_gist(field("text")?);
+            let source = gist
+                .source
+                .or_else(|| field("from").filter(|f| !f.is_empty()).map(str::to_string));
+            Some((source, gist.text))
+        }
+        Some("tool") => peek_tool_label(val).map(|label| (None, label)),
+        Some("shell") => field("command")
+            .filter(|c| !c.is_empty())
+            .map(|c| (None, format!("$ {c}"))),
+        Some("presented") => {
+            let label = field("label").filter(|l| !l.is_empty())?;
+            Some(match field("summary").filter(|s| !s.is_empty()) {
+                Some(summary) => (Some(label.to_string()), summary.to_string()),
+                None => (None, label.to_string()),
+            })
+        }
+        _ => extract_json_line_preview(val).map(|text| (None, text)),
+    }
+}
+
+/// The step label of a peek `tool` line: the transcript's tool label and its subject.
+pub(crate) fn peek_tool_label(val: &serde_json::Value) -> Option<String> {
+    let name = val.get("name").and_then(|v| v.as_str())?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let args = val.get("args").cloned().unwrap_or(serde_json::Value::Null);
+    let label = crate::ui::transcript::friendly_tool_label(name, &args);
+    let subject = crate::ui::transcript::extract_tool_subject(name, &args);
+    Some(if subject.trim().is_empty() {
+        label
+    } else {
+        format!("{label} {subject}")
+    })
+}
+
 #[cfg(test)]
 mod t120_tests {
     use std::cell::Cell;
@@ -566,3 +687,52 @@ mod t120_tests {
     }
 }
 
+#[cfg(test)]
+mod own2_tests {
+    use serde_json::json;
+
+    use super::{message_gist, peek_line_preview};
+
+    #[test]
+    fn own2_x353_message_gist_rules() {
+        let g = message_gist(
+            "[scheduled] [via linked session session-1] Message from linked session session-1.\n<linked-session-message>\nDo **this**.\n</linked-session-message>\n\nAttached files (saved on the server):\n- a.png",
+        );
+        assert_eq!(g.source.as_deref(), Some("From a linked session"));
+        assert_eq!(g.text, "Do this.");
+
+        let g = message_gist("[via PiP] [scheduled] Check it.");
+        assert_eq!(g.source.as_deref(), Some("Via PiP"));
+        assert_eq!(g.text, "Check it.");
+
+        let g = message_gist("Plain words\n\nAttached files (saved on the server):\n- a.png");
+        assert_eq!(g.source, None);
+        assert_eq!(g.text, "Plain words");
+
+        let g = message_gist("[via relay telegram] <background-output>\n</background-output>");
+        assert_eq!(g.source.as_deref(), Some("Via relay telegram"));
+        assert_eq!(g.text, "No words");
+
+        let g = message_gist("[via linked session a b] text");
+        assert_eq!(g.source.as_deref(), Some("Via linked session a b"));
+    }
+
+    #[test]
+    fn own2_x353_peek_line_preview_kinds() {
+        let user = json!({ "kind": "user", "text": "Hello", "from": "Tanner" });
+        assert_eq!(
+            peek_line_preview(&user),
+            Some((Some("Tanner".to_string()), "Hello".to_string()))
+        );
+        let shell = json!({ "kind": "shell", "command": "ls -la", "status": "done" });
+        assert_eq!(peek_line_preview(&shell), Some((None, "$ ls -la".to_string())));
+        let tool = json!({ "kind": "tool", "name": "read", "args": { "path": "a.rs" }, "status": "done" });
+        let (_, label) = peek_line_preview(&tool).expect("tool label");
+        assert!(label.contains("a.rs"), "{label}");
+        let legacy = json!({ "text": "Running cargo test" });
+        assert_eq!(
+            peek_line_preview(&legacy),
+            Some((None, "Running cargo test".to_string()))
+        );
+    }
+}

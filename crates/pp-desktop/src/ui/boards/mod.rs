@@ -294,27 +294,53 @@ pub(super) fn format_future_delta(target_ms: u64, now_ms: u64) -> String {
     }
 }
 
-pub(super) fn peek_snippet(s: &DesktopState, conv_id: ConversationId) -> Option<String> {
-    let peek = s.app.peeks.get(&conv_id)?;
-    for line in peek.lines.iter().rev() {
-        if let Some(st) = line.as_str().filter(|x| !x.trim().is_empty()) {
-            let clean = strip_markdown_preview(st);
-            if !clean.is_empty() {
-                return Some(clean);
-            }
-        }
-        if let Some(st) = line
-            .get("text")
-            .and_then(|v| v.as_str())
-            .filter(|x| !x.trim().is_empty())
-        {
-            let clean = strip_markdown_preview(st);
-            if !clean.is_empty() {
-                return Some(clean);
-            }
-        }
+/// What worker `conv_id` does this moment, as the web's `nowDoing` (`web/agent-now.js`): the call
+/// its peek waits on, else ONLY its last peek line: a running tool by its step label, a shell line
+/// as `$ command`, Pi's words; anything else (the lead's message too) is "Thinking…" while it
+/// works, and "Working…" before its peek arrives. A worker that does not work gets Pi's last words
+/// or nothing (X-353).
+pub(super) fn peek_snippet(
+    s: &DesktopState,
+    conv_id: ConversationId,
+    working: bool,
+) -> Option<String> {
+    let idle = || working.then(|| "Thinking…".to_string());
+    let Some(peek) = s.app.peeks.get(&conv_id) else {
+        return working.then(|| "Working…".to_string());
+    };
+    if let Some(call) = peek.approvals.first() {
+        return Some(
+            format!("Waiting for approval: {} {}", call.tool, call.subject)
+                .trim()
+                .to_string(),
+        );
     }
-    None
+    let Some(last) = peek.lines.last() else {
+        return idle();
+    };
+    let kind = last.get("kind").and_then(|v| v.as_str());
+    let words = match kind {
+        Some("tool") => {
+            if last.get("status").and_then(|v| v.as_str()) == Some("running") {
+                crate::ui::inspector::peek_tool_label(last)
+            } else {
+                None
+            }
+        }
+        Some("shell") => last
+            .get("command")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(|c| format!("$ {c}")),
+        Some("text") | None => last
+            .as_str()
+            .or_else(|| last.get("text").and_then(|v| v.as_str()))
+            .map(strip_markdown_preview)
+            .filter(|t| !t.is_empty()),
+        Some(_) => None,
+    };
+    words.or_else(idle)
 }
 
 /// The kept room of `conv_id`, only when it is the open room (X-236). A room that the person left

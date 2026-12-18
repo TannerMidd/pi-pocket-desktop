@@ -10,7 +10,7 @@ use crate::ui::boards::{can_steer, is_own_call, whole_on_tile};
 use crate::ui::icons;
 
 use super::widgets::{
-    badge_pill, empty_state, extract_json_line_preview, icon_small_button, session_status_visual,
+    badge_pill, empty_state, icon_small_button, peek_line_preview, session_status_visual,
     strip_markdown_preview, truncate_chars,
 };
 
@@ -248,21 +248,38 @@ fn render_peek_card(
             );
         }
     } else if let Some(pk) = peek
-        && let Some(line_preview) = pk.lines.last().and_then(extract_json_line_preview)
+        && let Some((source, line_preview)) = pk.lines.last().and_then(peek_line_preview)
     {
         let preview = strip_markdown_preview(&line_preview);
         if !preview.is_empty() {
+            let words = text(truncate_chars(&preview, 120))
+                .key(format!("peek-preview-words-{sid}"))
+                .font(k.ty.small)
+                .color(t.muted);
+            let body = match source {
+                Some(source) => row()
+                    .key(format!("peek-preview-line-{sid}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(4.0)
+                    .items_center()
+                    .child(
+                        text(source)
+                            .key(format!("peek-preview-source-{sid}"))
+                            .font(k.ty.small_medium)
+                            .color(t.body)
+                            .truncate()
+                            .fluid(),
+                    )
+                    .child(words.truncate().grow(1.0).fluid()),
+                None => words.flow(),
+            };
             card = card.child(
                 col()
                     .key(format!("peek-preview-{sid}"))
                     .w_full()
                     .min_w(0.0)
-                    .child(
-                        text(truncate_chars(&preview, 120))
-                            .font(k.ty.small)
-                            .color(t.muted)
-                            .flow(),
-                    ),
+                    .child(body),
             );
         }
     }
@@ -1011,6 +1028,7 @@ mod tests {
             },
         );
         let rt = run_app(st, (1280.0, 900.0));
+        assert_no_horizontal_overflow(&rt, "peeks-tab", "peek tile with a user line");
         let key = format!("peek-preview-{PEEK_ID}");
         let all = rt.elements();
         let Some(root) = all
@@ -1034,7 +1052,9 @@ mod tests {
                 cur = all[i].parent;
             }
         }
-        parts.join(" ")
+        let shown = parts.join(" ");
+        eprintln!("own2 tile: {shown:?}");
+        shown
     }
 
     /// X-353: a `user` line in the Peeks tile shows its source and its words, never the relay marker.
@@ -1053,7 +1073,7 @@ mod tests {
             ),
             ("[via PiP] Check the build.", "Via PiP", "Check the build."),
             (
-                "[via relay discord] Hello from the chat.",
+                "[via relay discord-with-a-very-long-channel-name-that-keeps-going-on-and-on] Hello from the chat.",
                 "Via relay discord",
                 "Hello from the chat.",
             ),
