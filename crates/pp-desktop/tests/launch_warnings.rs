@@ -35,12 +35,22 @@ const INFO_PREFIXES: &[&str] = &[
     "the window stays on the CPU renderer",
 ];
 
+/// Minimum `blocked_ms` on a solo rerun before a repeated stall fails the guard.
+/// Matches Rune's `STALL_MS` (8 ms).
+const STALL_RETRY_THRESHOLD_MS: u64 = 8;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Warning {
     /// `memo(id, ..)` replaced its root's key.
     MemoKey { id: String },
     /// An element runs past its parent (from the `--tree` warnings).
     Overflow { path: String },
+    /// Main-thread stall reported by Rune (`<name> blocked N ms (CPU M ms…) on the main thread`).
+    Stall {
+        name: String,
+        blocked_ms: u64,
+        cpu_ms: u64,
+    },
     /// Any other `rune: ` warning line or tree warning.
     Other { text: String },
 }
@@ -57,11 +67,44 @@ impl Warning {
     }
 }
 
+fn format_stall_name(name: &str) -> String {
+    if name.contains('`') || name.contains(' ') {
+        name.to_owned()
+    } else {
+        format!("`{name}`")
+    }
+}
+
+fn is_prefs_load_stall(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "init" || lower.contains("prefs")
+}
+
 impl std::fmt::Display for Warning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Warning::MemoKey { id } => write!(f, "memo(\"{id}\") replaced its root's key"),
             Warning::Overflow { path } => write!(f, "overflow: {path}"),
+            Warning::Stall {
+                name,
+                blocked_ms,
+                cpu_ms,
+            } => {
+                let label = format_stall_name(name);
+                if is_prefs_load_stall(name) {
+                    write!(
+                        f,
+                        "main-thread file IO stall in {label}: blocked {blocked_ms} ms \
+                         (CPU {cpu_ms} ms; see ST-13 / T-17)"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "main-thread file IO stall in {label}: blocked {blocked_ms} ms \
+                         (CPU {cpu_ms} ms)"
+                    )
+                }
+            }
             Warning::Other { text } => write!(f, "{text}"),
         }
     }
@@ -107,8 +150,38 @@ fn classify_stderr_line(line: &str) -> Option<Warning> {
     if let Some(rest) = body.strip_prefix("overflow: ") {
         return Some(overflow(rest));
     }
+    if let Some(stall) = parse_stall(body) {
+        return Some(stall);
+    }
     Some(Warning::Other {
         text: body.to_owned(),
+    })
+}
+
+/// Parses Rune's `<name> blocked N ms (CPU M ms…) on the main thread…` stall line.
+fn parse_stall(body: &str) -> Option<Warning> {
+    let (before_thread, _) = body.split_once(") on the main thread")?;
+    let (before_cpu, cpu_part) = before_thread.rsplit_once(" ms (CPU ")?;
+    let (cpu_str, cpu_rest) = cpu_part.split_once(" ms")?;
+    if !cpu_rest.is_empty() && !cpu_rest.starts_with(',') {
+        return None;
+    }
+    let cpu_ms: u64 = cpu_str.parse().ok()?;
+    let (raw_name, blocked_str) = before_cpu.rsplit_once(" blocked ")?;
+    let blocked_ms: u64 = blocked_str.parse().ok()?;
+    let raw_name = raw_name.trim();
+    if raw_name.is_empty() {
+        return None;
+    }
+    let name = raw_name
+        .strip_prefix('`')
+        .and_then(|s| s.strip_suffix('`'))
+        .filter(|s| !s.contains('`'))
+        .unwrap_or(raw_name);
+    Some(Warning::Stall {
+        name: name.to_owned(),
+        blocked_ms,
+        cpu_ms,
     })
 }
 
@@ -220,9 +293,8 @@ fn run_scene(dir: &Path, scene: &str) -> SceneRun {
     }
 }
 
-fn run_all_scenes() -> Vec<SceneRun> {
-    let dir = scratch_dir();
-    let scenes = scenes(&dir);
+fn run_all_scenes(dir: &Path) -> Vec<SceneRun> {
+    let scenes = scenes(dir);
     let mut runs = Vec::with_capacity(scenes.len());
     for chunk in scenes.chunks(PARALLEL) {
         std::thread::scope(|s| {
@@ -236,15 +308,96 @@ fn run_all_scenes() -> Vec<SceneRun> {
             runs.extend(handles.into_iter().map(|h| h.join().expect("scene thread")));
         });
     }
-    let _ = std::fs::remove_dir_all(&dir);
     runs
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct SceneDecision {
+    /// Warnings that must fail the guard (empty means the scene passed).
+    failures: Vec<Warning>,
+    /// Notes printed to test output when a stall triggers a solo rerun.
+    notes: Vec<String>,
+}
+
+/// Evaluates one scene's initial warnings, calling `rerun` once (alone) only when the scene
+/// reported stall warning(s) and no other unallowed warnings.
+fn decide_scene(
+    scene: &str,
+    first: Vec<Warning>,
+    rerun: impl FnOnce() -> Vec<Warning>,
+) -> SceneDecision {
+    let mut immediate = Vec::new();
+    let mut first_stalls = Vec::new();
+    for w in first {
+        if w.known_open_issue() {
+            continue;
+        }
+        match w {
+            Warning::Stall { .. } => first_stalls.push(w),
+            other => immediate.push(other),
+        }
+    }
+
+    if !immediate.is_empty() {
+        return SceneDecision {
+            failures: immediate,
+            notes: Vec::new(),
+        };
+    }
+
+    if first_stalls.is_empty() {
+        return SceneDecision {
+            failures: Vec::new(),
+            notes: Vec::new(),
+        };
+    }
+
+    let mut notes = Vec::with_capacity(first_stalls.len());
+    let mut stalled_names: Vec<String> = Vec::with_capacity(first_stalls.len());
+    for w in &first_stalls {
+        if let Warning::Stall {
+            name,
+            blocked_ms,
+            cpu_ms,
+        } = w
+        {
+            let label = format_stall_name(name);
+            notes.push(format!(
+                "note: scene `{scene}` stalled on first run ({label} blocked {blocked_ms} ms, \
+                 CPU {cpu_ms} ms); rerunning alone"
+            ));
+            if !stalled_names.contains(name) {
+                stalled_names.push(name.clone());
+            }
+        }
+    }
+
+    let second = rerun();
+    let mut failures = Vec::new();
+    for w in second {
+        if w.known_open_issue() {
+            continue;
+        }
+        match &w {
+            Warning::Stall {
+                name, blocked_ms, ..
+            } => {
+                if stalled_names.contains(name) && *blocked_ms >= STALL_RETRY_THRESHOLD_MS {
+                    failures.push(w);
+                }
+            }
+            _ => failures.push(w),
+        }
+    }
+
+    SceneDecision { failures, notes }
+}
+
 /// One line per distinct warning, with the scenes that print it.
-fn report(runs: &[SceneRun], keep: impl Fn(&Warning) -> bool) -> Vec<String> {
+fn report(runs: &[SceneRun]) -> Vec<String> {
     let mut seen: Vec<(Warning, Vec<&str>)> = Vec::new();
     for run in runs {
-        for w in run.warnings.iter().filter(|w| keep(w)) {
+        for w in &run.warnings {
             match seen.iter_mut().find(|(known, _)| known == w) {
                 Some((_, scenes)) if !scenes.contains(&run.scene.as_str()) => {
                     scenes.push(&run.scene)
@@ -275,8 +428,25 @@ fn launch_prints_no_rune_warning() {
     if !cfg!(debug_assertions) {
         return; // Rune prints these warnings only in debug builds.
     }
-    let runs = run_all_scenes();
-    let left = report(&runs, |w| !w.known_open_issue());
+    let dir = scratch_dir();
+    let initial = run_all_scenes(&dir);
+    let mut evaluated = Vec::with_capacity(initial.len());
+    for run in initial {
+        let scene = run.scene;
+        let decision = decide_scene(&scene, run.warnings, || {
+            let rerun_dir = dir.join(format!("{scene}-rerun"));
+            run_scene(&rerun_dir, &scene).warnings
+        });
+        for note in &decision.notes {
+            eprintln!("{note}");
+        }
+        evaluated.push(SceneRun {
+            scene,
+            warnings: decision.failures,
+        });
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let left = report(&evaluated);
     fail_on(&left, "Rune warning(s) at launch");
 }
 
@@ -349,5 +519,218 @@ mod classify {
             }
         );
         assert!(!word.known_open_issue());
+    }
+
+    #[test]
+    fn t44_stall_line_from_t11_parses_and_memo_is_unchanged() {
+        let t11 = "rune: `init` blocked 19 ms (CPU 1 ms) on the main thread: move IO off it \
+                   with `rune::Latest` or a thread. (debug builds only; RUNE_PERF_WARN=0 silences)";
+        assert_eq!(
+            classify_stderr_line(t11),
+            Some(Warning::Stall {
+                name: "init".into(),
+                blocked_ms: 19,
+                cpu_ms: 1,
+            })
+        );
+
+        let with_wait = "rune: `init` blocked 19 ms (CPU 1 ms, waited 4 ms for a core) on the \
+                         main thread: move IO off it with `rune::Latest` or a thread. \
+                         (debug builds only; RUNE_PERF_WARN=0 silences)";
+        assert_eq!(
+            classify_stderr_line(with_wait),
+            Some(Warning::Stall {
+                name: "init".into(),
+                blocked_ms: 19,
+                cpu_ms: 1,
+            })
+        );
+
+        let handler = "rune: `on_press` on \"kit-root/pal-card-catppuccin-latte\" blocked \
+                       15 ms (CPU 0 ms) on the main thread: move IO off it with `rune::Latest` \
+                       or a thread. (debug builds only; RUNE_PERF_WARN=0 silences)";
+        assert_eq!(
+            classify_stderr_line(handler),
+            Some(Warning::Stall {
+                name: "`on_press` on \"kit-root/pal-card-catppuccin-latte\"".into(),
+                blocked_ms: 15,
+                cpu_ms: 0,
+            })
+        );
+
+        assert_eq!(
+            classify_stderr_line(MEMO),
+            Some(Warning::MemoKey {
+                id: "primary-seg-grp-group-20".into(),
+            })
+        );
+
+        // Real non-stall warnings stay Warning::Other and are never hidden as stalls.
+        for other in [
+            "rune: paint keep (scroll) on \"kit-root/primary-md-56-1/b3/#0\": inherited state mismatch",
+            "rune: slow first frame: 4554 ms (first view 1371 ms)",
+        ] {
+            assert!(
+                matches!(classify_stderr_line(other), Some(Warning::Other { .. })),
+                "{other}"
+            );
+        }
+    }
+
+    #[test]
+    fn t44_decision_retries_stall_once_and_fails_other_warnings_immediately() {
+        let init_stall = Warning::Stall {
+            name: "init".into(),
+            blocked_ms: 19,
+            cpu_ms: 1,
+        };
+
+        // [stall] then [] on the rerun -> pass with a note.
+        let mut reruns = 0;
+        let cleared = decide_scene("chat", vec![init_stall.clone()], || {
+            reruns += 1;
+            Vec::new()
+        });
+        assert_eq!(reruns, 1);
+        assert!(cleared.failures.is_empty());
+        assert_eq!(cleared.notes.len(), 1);
+        assert!(cleared.notes[0].contains("chat"));
+        assert!(cleared.notes[0].contains("`init`"));
+        assert!(cleared.notes[0].contains("19 ms"));
+
+        // [stall] then [stall] (>= 8 ms) -> fail with file IO name and ST-13 / T-17 hint.
+        let mut reruns = 0;
+        let repeated = decide_scene("chat", vec![init_stall.clone()], || {
+            reruns += 1;
+            vec![Warning::Stall {
+                name: "init".into(),
+                blocked_ms: 12,
+                cpu_ms: 1,
+            }]
+        });
+        assert_eq!(reruns, 1);
+        assert_eq!(repeated.failures.len(), 1);
+        let lines = report(&[SceneRun {
+            scene: "chat".into(),
+            warnings: repeated.failures,
+        }]);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("`init`"), "{}", lines[0]);
+        assert!(lines[0].contains("12 ms"), "{}", lines[0]);
+        assert!(lines[0].contains("ST-13"), "{}", lines[0]);
+        assert!(lines[0].contains("T-17"), "{}", lines[0]);
+
+        // Below 8 ms on the rerun -> pass; at 8 ms -> fail.
+        let below_threshold = decide_scene("chat", vec![init_stall.clone()], || {
+            vec![Warning::Stall {
+                name: "init".into(),
+                blocked_ms: 7,
+                cpu_ms: 1,
+            }]
+        });
+        assert!(below_threshold.failures.is_empty());
+
+        let at_threshold = decide_scene("chat", vec![init_stall], || {
+            vec![Warning::Stall {
+                name: "init".into(),
+                blocked_ms: 8,
+                cpu_ms: 1,
+            }]
+        });
+        assert_eq!(at_threshold.failures.len(), 1);
+
+        // Non-prefs stall names the IO site without pointing to ST-13 / T-17.
+        let non_prefs = decide_scene(
+            "chat",
+            vec![Warning::Stall {
+                name: "poll".into(),
+                blocked_ms: 14,
+                cpu_ms: 1,
+            }],
+            || {
+                vec![Warning::Stall {
+                    name: "poll".into(),
+                    blocked_ms: 11,
+                    cpu_ms: 0,
+                }]
+            },
+        );
+        let non_prefs_lines = report(&[SceneRun {
+            scene: "chat".into(),
+            warnings: non_prefs.failures,
+        }]);
+        assert_eq!(non_prefs_lines.len(), 1);
+        assert!(
+            non_prefs_lines[0].contains("`poll`"),
+            "{}",
+            non_prefs_lines[0]
+        );
+        assert!(
+            !non_prefs_lines[0].contains("ST-13"),
+            "{}",
+            non_prefs_lines[0]
+        );
+
+        // Prefs-named stall points to ST-13 / T-17.
+        let prefs_named = decide_scene(
+            "chat",
+            vec![Warning::Stall {
+                name: "prefs_load".into(),
+                blocked_ms: 14,
+                cpu_ms: 1,
+            }],
+            || {
+                vec![Warning::Stall {
+                    name: "prefs_load".into(),
+                    blocked_ms: 10,
+                    cpu_ms: 1,
+                }]
+            },
+        );
+        let prefs_lines = report(&[SceneRun {
+            scene: "chat".into(),
+            warnings: prefs_named.failures,
+        }]);
+        assert!(
+            prefs_lines[0].contains("`prefs_load`"),
+            "{}",
+            prefs_lines[0]
+        );
+        assert!(prefs_lines[0].contains("ST-13"), "{}", prefs_lines[0]);
+        assert!(prefs_lines[0].contains("T-17"), "{}", prefs_lines[0]);
+
+        // [memo] -> fail immediately without a rerun.
+        let memo = Warning::MemoKey {
+            id: "primary-seg-grp-group-20".into(),
+        };
+        let mut reruns = 0;
+        let failed = decide_scene("chat", vec![memo.clone()], || {
+            reruns += 1;
+            Vec::new()
+        });
+        assert_eq!(reruns, 0);
+        assert_eq!(failed.failures, vec![memo.clone()]);
+        assert!(failed.notes.is_empty());
+
+        // [memo, stall] -> non-stall still fails immediately without a rerun.
+        let mut reruns = 0;
+        let mixed = decide_scene(
+            "chat",
+            vec![
+                memo.clone(),
+                Warning::Stall {
+                    name: "init".into(),
+                    blocked_ms: 19,
+                    cpu_ms: 1,
+                },
+            ],
+            || {
+                reruns += 1;
+                Vec::new()
+            },
+        );
+        assert_eq!(reruns, 0);
+        assert_eq!(mixed.failures, vec![memo]);
+        assert!(mixed.notes.is_empty());
     }
 }
