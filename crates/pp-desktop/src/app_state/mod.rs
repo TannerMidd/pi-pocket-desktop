@@ -315,6 +315,10 @@ pub struct DesktopState {
 
     // Rich parity overlays
     pub overlay: Option<Overlay>,
+    /// SH-02: an element of the workspace had focus when focus last left it for an overlay.
+    /// Rune's modal layer keeps that element and gives focus back to it when the overlay
+    /// closes. `false` when nothing had focus: the overlay then gives focus to the composer.
+    pub(crate) workspace_had_focus: bool,
 
     // Off-thread image decoding & live browser frame state
     pub image_cache: Option<ImageCache>,
@@ -772,6 +776,7 @@ impl DesktopState {
             presentation_mode: HashMap::new(),
             last_synced_palette_index: app.palette_index,
             overlay: None,
+            workspace_had_focus: false,
             image_cache: None,
             decoded_images: HashMap::new(),
             svg_rasters: Default::default(),

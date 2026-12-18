@@ -76,6 +76,7 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
 
     let mut workspace = row()
         .key("root-workspace")
+        .on_focus_within_change(note_workspace_focus)
         .w_full()
         .h_full()
         .min_h(0.0)
@@ -402,13 +403,41 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     }
 
     let mut overlay_layer = overlays::render_overlays(s, &k);
+    // SH-02: an overlay that opened while nothing had focus gives focus to the composer when
+    // it closes. With an opener, Rune's modal layer gives focus back to it.
+    if !s.workspace_had_focus && s.app.active_session.is_some() {
+        overlay_layer = overlay_layer
+            .into_iter()
+            .map(|o| o.focus_return(COMPOSER_FOCUS))
+            .collect();
+    }
     if !s.app.notices.is_empty() || !s.undo_archive_ids.is_empty() {
         overlay_layer.push(topbar::render_notices(s, &k));
     }
     if let Some(guide) = s.active_resize {
         overlay_layer.push(render_resize_guide_overlay(guide, &k, &t));
     }
-    rune_kit::root(workspace, overlay_layer)
+    rune_kit::root(workspace, overlay_layer).on_focus_within_change(note_window_focus)
+}
+
+/// The composer's text area is the first control in this box that can take focus.
+const COMPOSER_FOCUS: &str = "composer-card-inner";
+
+/// SH-02: focus came into the workspace, or left it. It keeps its value when focus goes into
+/// an overlay (the overlay's opener had focus).
+fn note_workspace_focus(s: &mut DesktopState, within: bool, tx: &mut rune::Tx) {
+    if within {
+        s.workspace_had_focus = true;
+    } else if tx.focused().is_none() {
+        s.workspace_had_focus = false;
+    }
+}
+
+/// SH-02: focus left the window's content: nothing has focus.
+fn note_window_focus(s: &mut DesktopState, within: bool, _tx: &mut rune::Tx) {
+    if !within {
+        s.workspace_had_focus = false;
+    }
 }
 
 const INSPECTOR_MIN_WIDTH: f32 = 280.0;
