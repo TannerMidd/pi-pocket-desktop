@@ -394,7 +394,7 @@ pub(super) async fn blocked_app_owned_update(
 }
 
 pub(super) async fn try_spawn_and_wait(
-    repo_dir: &Path,
+    repo_dir: Option<&Path>,
     data_dir: Option<&Path>,
     access_mode: Option<&str>,
     ui: &AppHandle<DesktopState>,
@@ -415,7 +415,7 @@ pub(super) async fn try_spawn_and_wait(
 
     set_discovering();
 
-    let source = match ensure_server_installed(Some(repo_dir), |status| {
+    let source = match ensure_server_installed(repo_dir, |status| {
         info!("{status}");
         set_discovering();
         emit_notice("info", status.to_string());
