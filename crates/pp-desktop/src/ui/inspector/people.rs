@@ -826,7 +826,7 @@ mod tests {
             "P-075: Discuss must store entry 7 in app.people_quote"
         );
         assert!(
-            rt.state.app.quoted_entry.is_none(),
+            rt.state.app.active_quoted_entry().is_none(),
             "P-075: Discuss must not quote into the Pi composer"
         );
         assert!(

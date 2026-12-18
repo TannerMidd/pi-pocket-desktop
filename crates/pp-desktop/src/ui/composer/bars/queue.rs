@@ -8,7 +8,10 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::worker::BackendCommand;
 
-use super::super::{dismiss_icon_button, mode_badge, parse_send_mode, single_line_preview};
+use super::super::{
+    dismiss_icon_button, mode_badge, parse_send_mode, queue_author_label, single_line_preview,
+    strip_from_prefix,
+};
 
 /// Confirmation window in seconds for queued-message Interrupt (`web/composer.js:262-266, 609`).
 pub(crate) const QUEUE_INTERRUPT_CONFIRM_SECS: f64 = 4.0;
@@ -172,25 +175,26 @@ impl DesktopState {
             list.extend(existing);
         }
 
-        if !draft.text.is_empty() {
+        let clean_text = strip_from_prefix(&draft.text).to_string();
+        if !clean_text.is_empty() {
             let on_screen = self.app.active_session == Some(conv_id);
             if !on_screen {
                 let next = match self.app.drafts.get(&conv_id) {
                     Some(existing) if !existing.trim().is_empty() => {
-                        format!("{}\n\n{existing}", draft.text)
+                        format!("{clean_text}\n\n{existing}")
                     }
-                    _ => draft.text,
+                    _ => clean_text,
                 };
                 self.app.drafts.insert(conv_id, next);
             } else if self.composer_edit.text.trim().is_empty() {
-                self.composer_edit.replace_text(&draft.text);
+                self.composer_edit.replace_text(&clean_text);
                 self.app.set_active_draft(self.composer_edit.text.clone());
             } else {
-                let added = format!("{}\n\n", draft.text);
+                let added = format!("{clean_text}\n\n");
                 self.composer_edit.set_selection(0, 0);
                 self.composer_edit.insert(&added);
                 self.composer_edit
-                    .set_selection(draft.text.len(), draft.text.len());
+                    .set_selection(clean_text.len(), clean_text.len());
                 self.app.set_active_draft(self.composer_edit.text.clone());
             }
         }
@@ -232,11 +236,13 @@ pub(crate) fn render_queued_inbox_strip_for_state(
         let raw_preview = item
             .text
             .as_deref()
+            .map(strip_from_prefix)
             .filter(|s| !s.trim().is_empty())
             .or_else(|| item.summary.as_deref().filter(|s| !s.trim().is_empty()))
             .or_else(|| item.label.as_deref().filter(|s| !s.trim().is_empty()))
             .unwrap_or("Queued message");
         let preview = single_line_preview(raw_preview, "Queued message");
+        let author = queue_author_label(s, item.by.as_deref(), item.name.as_deref());
 
         let edit_btn = row()
             .key(format!("inbox-edit-{submission_id}"))
@@ -332,17 +338,29 @@ pub(crate) fn render_queued_inbox_strip_for_state(
                 .color(if confirming { t.err } else { t.warn }),
             );
 
+        let mut item_row = row()
+            .key(format!("inbox-row-{submission_id}"))
+            .w_full()
+            .items_center()
+            .gap(4.0)
+            .px(6.0)
+            .py(3.0)
+            .radius(t.r_row)
+            .fill(t.well)
+            .child(mode_badge(current_mode, k, t));
+
+        if let Some(author) = author {
+            item_row = item_row.child(
+                text(author)
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .max_w(96.0)
+                    .truncate(),
+            );
+        }
+
         strip = strip.child(
-            row()
-                .key(format!("inbox-row-{submission_id}"))
-                .w_full()
-                .items_center()
-                .gap(4.0)
-                .px(6.0)
-                .py(3.0)
-                .radius(t.r_row)
-                .fill(t.well)
-                .child(mode_badge(current_mode, k, t))
+            item_row
                 .child(
                     text(preview)
                         .font(k.ty.text_xsmall)
@@ -598,5 +616,125 @@ mod tests {
             "Interrupt now?"
         );
         assert_no_horizontal_overflow(&rt, "composer-inbox-strip", "queue bar armed at 360");
+    }
+
+    #[test]
+    fn sb03_queue_bar_strips_from_prefix_shows_author_and_fits_narrow() {
+        let make_state = || {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("chat");
+            st.app.users.push(pp_protocol::types::PersonSummary {
+                id: "u-alex".into(),
+                name: "Alex Rivera".into(),
+                role: "member".into(),
+                avatar: None,
+                online: true,
+                last_seen: None,
+                sessions: None,
+            });
+            let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+            room.live.busy = true;
+            room.inbox = vec![
+                InboxItem {
+                    id: 501,
+                    mode: "steer".into(),
+                    by: Some("u-tanner".into()),
+                    name: Some("Owner".into()),
+                    text: Some("[from: Owner] SW-B queued msg 1".into()),
+                    label: None,
+                    summary: None,
+                },
+                InboxItem {
+                    id: 502,
+                    mode: "followUp".into(),
+                    by: Some("u-alex".into()),
+                    name: Some("Alex Rivera".into()),
+                    text: Some("[from: Alex Rivera] Ship the fix".into()),
+                    label: None,
+                    summary: None,
+                },
+            ];
+            st
+        };
+
+        for width in [640.0, 360.0] {
+            let mut rt = Runtime::new(
+                make_state(),
+                composer_view,
+                (width, 400.0),
+                Env::new(true, 1.0),
+            );
+            for step in 0..4 {
+                rt.frame(step as f64 * 0.5);
+            }
+            let own_row = element_text_inside(&rt, "inbox-row-501");
+            let other_row = element_text_inside(&rt, "inbox-row-502");
+            assert!(
+                !own_row.contains("[from:"),
+                "queued own row must strip [from: ...] prefix: {own_row:?}"
+            );
+            assert!(
+                own_row.contains("SW-B queued msg 1"),
+                "queued own row must keep message body: {own_row:?}"
+            );
+            assert!(
+                own_row.contains("· you"),
+                "queued own row must show web author label `· you`: {own_row:?}"
+            );
+            assert!(
+                !other_row.contains("[from:"),
+                "queued other row must strip [from: ...] prefix: {other_row:?}"
+            );
+            assert!(
+                other_row.contains("Ship the fix"),
+                "queued other row must keep message body: {other_row:?}"
+            );
+            assert!(
+                other_row.contains("· Alex Rivera"),
+                "queued other row must show web author label `· Alex Rivera`: {other_row:?}"
+            );
+            assert_no_horizontal_overflow(
+                &rt,
+                "composer-inbox-strip",
+                &format!("queue bar with author at {width}"),
+            );
+        }
+    }
+
+    #[test]
+    fn sb03_edit_queued_strips_from_prefix() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.live.busy = true;
+        room.inbox = vec![InboxItem {
+            id: 501,
+            mode: "steer".into(),
+            by: Some("u-tanner".into()),
+            name: Some("Owner".into()),
+            text: Some("[from: Owner] SW-B queued msg 1".into()),
+            label: None,
+            summary: None,
+        }];
+        st.edit_queued_message(101, 501);
+        assert_eq!(
+            st.composer_edit.text, "SW-B queued msg 1",
+            "Edit on queued message must not leave [from: Owner] prefix in composer"
+        );
+
+        // Also check direct apply_taken_back_draft if server/fixture ever returns prefixed text.
+        st.composer_edit.clear();
+        st.app.set_active_draft(String::new());
+        st.apply_taken_back_draft(
+            101,
+            EditableDraft {
+                text: "[from: Owner] Taken back text".into(),
+                attachments: Vec::new(),
+            },
+        );
+        assert_eq!(
+            st.composer_edit.text, "Taken back text",
+            "apply_taken_back_draft must strip [from: ...] prefix"
+        );
     }
 }
