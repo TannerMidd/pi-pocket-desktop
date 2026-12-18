@@ -21,6 +21,8 @@ pub mod status_line;
 pub mod surfaces;
 pub mod topbar;
 pub mod transcript;
+#[cfg(test)]
+mod a11y_budget_tests;
 
 use rune::{Cursor, Cx, El, col, el, memo, row, text};
 use rune_kit::Kit;
