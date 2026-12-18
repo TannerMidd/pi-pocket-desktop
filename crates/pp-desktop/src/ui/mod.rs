@@ -9,6 +9,7 @@ pub mod markdown;
 pub mod overlays;
 pub mod overlays_parity;
 pub mod rail;
+pub mod server_compat;
 pub mod sheets_extensions;
 pub mod sheets_settings;
 pub mod sheets_tools;
@@ -138,6 +139,10 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
         .radius(t.r_window)
         .border(1.0, main_border)
         .clip_rounded(t.r_window);
+
+    if let Some(banner) = server_compat::render_server_compat_banner(s, &k) {
+        main_pane = main_pane.child(banner);
+    }
 
     // Optional horizontal numbered session tabs strip (memoized)
     if s.app.show_session_tabs && !s.app.sessions.is_empty() {
