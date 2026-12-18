@@ -98,10 +98,16 @@ pub(super) fn render_subagents_tab(
             ));
     }
 
-    let mut content = col().w_full().min_w(0.0).padding(10.0).gap(12.0);
+    let mut content = col()
+        .key("subagents-content")
+        .w_full()
+        .min_w(0.0)
+        .padding(10.0)
+        .gap(12.0);
 
     if !room_subs.is_empty() {
         let mut group = col()
+            .key("subagents-room-group")
             .w_full()
             .min_w(0.0)
             .radius(t.r_card)
@@ -110,12 +116,18 @@ pub(super) fn render_subagents_tab(
             .clip_rounded(t.r_card);
         for (i, sub) in room_subs.iter().enumerate() {
             if i > 0 {
-                group = group.child(el().w_full().h(1.0).fill(t.hair));
+                group = group.child(
+                    el().key(format!("subagent-div-{}", sub.conversation_id))
+                        .w_full()
+                        .h(1.0)
+                        .fill(t.hair),
+                );
             }
             group = group.child(render_subagent_row(sub, k, t));
         }
         content = content.child(
             col()
+                .key("subagents-section-room")
                 .w_full()
                 .min_w(0.0)
                 .gap(6.0)
@@ -140,6 +152,7 @@ pub(super) fn render_subagents_tab(
 
     if !board_subs.is_empty() {
         let mut group = col()
+            .key("subagents-workspace-group")
             .w_full()
             .min_w(0.0)
             .radius(t.r_card)
@@ -148,12 +161,23 @@ pub(super) fn render_subagents_tab(
             .clip_rounded(t.r_card);
         for (i, sub) in board_subs.iter().take(24).enumerate() {
             if i > 0 {
-                group = group.child(el().w_full().h(1.0).fill(t.hair));
+                let div_cid = if sub.conversation_id != 0 {
+                    sub.conversation_id
+                } else {
+                    sub.id
+                };
+                group = group.child(
+                    el().key(format!("board-sub-div-{div_cid}"))
+                        .w_full()
+                        .h(1.0)
+                        .fill(t.hair),
+                );
             }
             group = group.child(render_board_subagent_row(sub, k, t));
         }
         content = content.child(
             col()
+                .key("subagents-section-workspace")
                 .w_full()
                 .min_w(0.0)
                 .gap(6.0)
@@ -178,6 +202,7 @@ pub(super) fn render_subagents_tab(
 
     if !running_sessions.is_empty() {
         let mut group = col()
+            .key("subagents-running-group")
             .w_full()
             .min_w(0.0)
             .radius(t.r_card)
@@ -186,12 +211,18 @@ pub(super) fn render_subagents_tab(
             .clip_rounded(t.r_card);
         for (i, sess) in running_sessions.iter().enumerate() {
             if i > 0 {
-                group = group.child(el().w_full().h(1.0).fill(t.hair));
+                group = group.child(
+                    el().key(format!("running-sess-div-{}", sess.id))
+                        .w_full()
+                        .h(1.0)
+                        .fill(t.hair),
+                );
             }
             group = group.child(render_running_session_row(sess, k, t));
         }
         content = content.child(
             col()
+                .key("subagents-section-running")
                 .w_full()
                 .min_w(0.0)
                 .gap(6.0)
@@ -317,6 +348,7 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
             t.err,
             t.err_soft,
             "Stop subagent",
+            k,
             move |st: &mut DesktopState| {
                 st.dispatch(AppAction::Abort(cid));
             },
@@ -329,6 +361,7 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
             t.muted,
             t.well,
             "Dismiss failure",
+            k,
             move |st: &mut DesktopState| {
                 st.send_command(BackendCommand::DismissSubagent {
                     conv_id: cid,
@@ -343,6 +376,7 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
         t.muted,
         t.well,
         "Open subagent",
+        k,
         move |st: &mut DesktopState| {
             st.open_subagent(cid);
         },
@@ -405,7 +439,7 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
     row_col
 }
 
-fn render_board_subagent_row(sub: &SubagentBoardEntry, _k: &Kit, t: &PocketTokens) -> El {
+fn render_board_subagent_row(sub: &SubagentBoardEntry, k: &Kit, t: &PocketTokens) -> El {
     let cid = if sub.conversation_id != 0 {
         sub.conversation_id
     } else {
@@ -458,6 +492,7 @@ fn render_board_subagent_row(sub: &SubagentBoardEntry, _k: &Kit, t: &PocketToken
             t.err,
             t.err_soft,
             "Stop subagent",
+            k,
             move |st: &mut DesktopState| {
                 st.dispatch(AppAction::Abort(cid));
             },
@@ -470,6 +505,7 @@ fn render_board_subagent_row(sub: &SubagentBoardEntry, _k: &Kit, t: &PocketToken
             t.muted,
             t.well,
             "Dismiss failure",
+            k,
             move |st: &mut DesktopState| {
                 st.send_command(BackendCommand::DismissSubagent {
                     conv_id: cid,
@@ -484,6 +520,7 @@ fn render_board_subagent_row(sub: &SubagentBoardEntry, _k: &Kit, t: &PocketToken
         t.muted,
         t.well,
         "Open subagent",
+        k,
         move |st: &mut DesktopState| {
             st.open_subagent(cid);
         },
@@ -607,6 +644,7 @@ fn render_running_session_row(sess: &SessionListItem, k: &Kit, t: &PocketTokens)
             t.err,
             t.err_soft,
             "Stop session",
+            k,
             move |st: &mut DesktopState| {
                 st.dispatch(AppAction::Abort(sid));
             },
@@ -618,6 +656,7 @@ fn render_running_session_row(sess: &SessionListItem, k: &Kit, t: &PocketTokens)
         t.muted,
         t.well,
         "Open session",
+        k,
         move |st: &mut DesktopState| {
             st.select_session(sid);
         },
@@ -851,6 +890,143 @@ mod tests {
         }
         let rt_empty = run_inspector(empty_st, (1280.0, 900.0));
         assert_no_horizontal_overflow(&rt_empty, "subagents-tab-empty", "L-015 empty tab 280pt");
+    }
+
+    #[inline(never)]
+    fn sk06_approval_agents_state() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.inspector = InspectorTab::Subagents;
+        st.inspector_pane.set_width(360.0);
+        st.app.subagents_board.clear();
+        for sess in &mut st.app.sessions {
+            sess.busy = false;
+            sess.waiting = false;
+            sess.approval = None;
+        }
+        if let Some(room) = st.app.rooms.get_mut(&101) {
+            room.subagents = vec![SubagentSummary {
+                conversation_id: 9101,
+                name: "Room worker".into(),
+                busy: false,
+                ..Default::default()
+            }];
+        }
+        st.app.sessions.push(SessionListItem {
+            id: 9102,
+            title: Some("Guard Approval Check".into()),
+            cwd: "/mnt/games/Development/pi-pocket-desktop-polish".into(),
+            waiting: true,
+            approval: Some(pp_protocol::types::SessionApprovalBrief {
+                id: "appr-sk06".into(),
+                conversation_id: 9102,
+                tool: "bash".into(),
+                subject: "ls".into(),
+                reason: "Needs approval".into(),
+                requested_by: None,
+                form: None,
+                at: 1_797_536_470_000,
+                count: 1,
+            }),
+            ..Default::default()
+        });
+        st
+    }
+
+    #[test]
+    fn t120_sk06_removing_running_section_prints_no_unkeyed_shift() {
+        let mut rt = Runtime::new(
+            sk06_approval_agents_state(),
+            crate::ui::render_root,
+            (1280.0, 900.0),
+            Env::new(true, 1.0),
+        );
+        rt.enable_key_warnings();
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.25);
+        }
+
+        // Verify both ROOM SUBAGENTS and RUNNING SESSIONS are rendered initially.
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("subagent-card-9101")),
+            "SK-06 setup: room subagent card must render"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("running-sess-9102")),
+            "SK-06 setup: running session with pending approval must render"
+        );
+
+        // Answer the approval so RUNNING SESSIONS disappears while Agents tab stays open,
+        // and update the remaining room subagent's preview (mirroring live SSE updates that
+        // resize the surviving #0 section when the sibling count drops 2 -> 1).
+        if let Some(sess) = rt.state.app.sessions.iter_mut().find(|s| s.id == 9102) {
+            sess.approval = None;
+            sess.waiting = false;
+            sess.busy = false;
+        }
+        if let Some(room) = rt.state.app.rooms.get_mut(&101)
+            && let Some(sub) = room.subagents.first_mut()
+        {
+            sub.task = Some("Completed approval check and wrote summary.".into());
+        }
+        rt.state.app.sessions_rev = rt.state.app.sessions_rev.wrapping_add(1);
+        rt.invalidate();
+        rt.frame(1.25);
+        let warnings_after_remove: Vec<String> = rt
+            .key_warnings()
+            .unwrap_or(&[])
+            .to_vec();
+        rt.frame(1.50);
+        let warnings_next_frame: Vec<String> = rt
+            .key_warnings()
+            .unwrap_or(&[])
+            .to_vec();
+
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("running-sess-9102")),
+            "SK-06: running session card must disappear after approval is answered"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("subagent-card-9101")),
+            "SK-06: room subagent card must remain rendered"
+        );
+        assert!(
+            warnings_after_remove.is_empty() && warnings_next_frame.is_empty(),
+            "SK-06: removing RUNNING SESSIONS must emit no key warnings (unkeyed sibling shift), \
+             got frame1={warnings_after_remove:?}, frame2={warnings_next_frame:?}"
+        );
+
+        // Also verify direct children of the scroll content column are explicitly keyed.
+        let all = rt.elements();
+        let scroll_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("subagents-scroll"))
+            .expect("SK-06: subagents-scroll must exist");
+        let content_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.parent == Some(scroll_idx))
+            .expect("SK-06: scroll content column must exist");
+        let section_children: Vec<_> = all
+            .iter()
+            .filter(|e| !e.exiting && e.parent == Some(content_idx))
+            .collect();
+        assert!(!section_children.is_empty(), "SK-06: at least one section must render");
+        for child in section_children {
+            assert!(
+                child.key.is_some(),
+                "SK-06: every section inside subagents-scroll content must carry .key(..), \
+                 found unkeyed child at {}",
+                child.path
+            );
+        }
     }
 }
 
