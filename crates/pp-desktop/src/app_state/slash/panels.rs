@@ -60,6 +60,10 @@ impl DesktopState {
                 self.open_overlay(Overlay::Shortcuts);
                 true
             }
+            "trust" => {
+                self.open_overlay(Overlay::Trust);
+                true
+            }
             "memory" => {
                 self.run_named_action("memory");
                 true

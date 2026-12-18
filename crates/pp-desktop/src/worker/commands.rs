@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use pp_protocol::{
     AgyRunSummary, AgyStepsResponse, Attachment, CleanupJobResponse, CleanupPlanResponse,
     ClientEntry, ConversationId, DesignArtifactSummary, DesignCheckResponse, DesignDetailResponse,
-    DesignExportResponse, DesignSystemResponse, ServerEvent, TypingPlace, UploadedAttachment,
+    DesignExportResponse, DesignSystemResponse, ProjectTrust, ServerEvent, TrustChoice,
+    TypingPlace, UploadedAttachment,
 };
 use pp_state::{AppAction, SendMode};
 use serde_json::Value;
@@ -87,6 +88,15 @@ pub enum BackendCommand {
     StopShell {
         conv_id: ConversationId,
         task_id: u64,
+    },
+    /// Fetches project trust status for `id` (`GET /api/c/:id/trust`, P-050).
+    LoadTrust {
+        id: ConversationId,
+    },
+    /// Saves the owner's project trust choice (`POST /api/c/:id/trust`, P-050).
+    SetTrust {
+        id: ConversationId,
+        choice: TrustChoice,
     },
     // ── lane: composer.send ───────────────────────────────────────────
     //    composer.send: add new items at the end of this lane.
@@ -690,8 +700,11 @@ impl BackendCommand {
             // ── end of conversation lane header ──
             Self::LoadWorktreePreview { .. }
             | Self::LoadEarlierContext { .. }
-            | Self::LoadFullEntry { .. } => true,
-            Self::ExportMarkdown { .. } | Self::StopShell { .. } => false,
+            | Self::LoadFullEntry { .. }
+            | Self::LoadTrust { .. } => true,
+            Self::ExportMarkdown { .. }
+            | Self::StopShell { .. }
+            | Self::SetTrust { .. } => false,
             // ── lane: composer.send ───────────────────────────────────────────
             //    composer.send: add new items at the end of this lane.
             // ── end of composer.send lane header ──
@@ -896,6 +909,26 @@ pub enum BackendEvent {
     ExportedMarkdown {
         conv_id: ConversationId,
         markdown: String,
+    },
+    /// Project trust loaded via `GET /api/c/:id/trust` (P-050).
+    TrustLoaded {
+        conv_id: ConversationId,
+        trust: ProjectTrust,
+    },
+    /// Project trust load failed (shown inside the Trust sheet if open, P-050).
+    TrustLoadFailed {
+        conv_id: ConversationId,
+        error: String,
+    },
+    /// Project trust decision saved via `POST /api/c/:id/trust` (P-050).
+    TrustUpdated {
+        conv_id: ConversationId,
+        choice: TrustChoice,
+        trust: ProjectTrust,
+    },
+    /// Saving project trust failed; clears the in-flight saving flag (P-050).
+    TrustUpdateFailed {
+        conv_id: ConversationId,
     },
     // ── lane: composer.send ───────────────────────────────────────────
     //    composer.send: add new items at the end of this lane.

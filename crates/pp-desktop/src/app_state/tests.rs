@@ -2328,3 +2328,196 @@ fn b111b_p026_worktree_remove_events_update_state_and_show_web_notice() {
         "Removed the worktree. The branch feat/demo stays."
     );
 }
+
+#[test]
+fn b111a_p050_slash_trust_opens_sheet_and_auto_loads_per_cwd() {
+    let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.app.user.role = "owner".into();
+    st.app.active_session = Some(42);
+    let mut room = RoomState::default();
+    room.header.id = 42;
+    room.header.cwd = "/home/owner/proj-a".into();
+    room.agent.cwd = "/home/owner/proj-a".into();
+    st.app.rooms.insert(42, room);
+    // Even if an extension registered a "trust" command, /trust is a client sheet command.
+    st.app
+        .server_meta
+        .extension_commands
+        .push(pp_protocol::types::ExtensionCommandInfo {
+            id: "ext:trust".into(),
+            name: "trust".into(),
+            description: String::new(),
+            scope: String::new(),
+            args: None,
+        });
+
+    assert!(st.execute_slash_command("/trust"));
+    assert_eq!(st.overlay, Some(Overlay::Trust));
+    let mut cmds = Vec::new();
+    while let Ok(c) = rx.try_recv() {
+        cmds.push(c);
+    }
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, BackendCommand::LoadTrust { id: 42 })),
+        "/trust must open the sheet and request LoadTrust: {cmds:?}"
+    );
+    assert!(
+        !cmds.iter().any(|c| matches!(
+            c,
+            BackendCommand::App(AppAction::RunExtensionCommand { .. })
+        )),
+        "/trust must never dispatch RunExtensionCommand: {cmds:?}"
+    );
+
+    // `/trust trust` also opens the sheet instead of invoking an extension command.
+    st.overlay = None;
+    assert!(st.execute_slash_command("/trust trust"));
+    assert_eq!(st.overlay, Some(Overlay::Trust));
+    cmds.clear();
+    while let Ok(c) = rx.try_recv() {
+        cmds.push(c);
+    }
+    assert!(
+        !cmds.iter().any(|c| matches!(
+            c,
+            BackendCommand::App(AppAction::RunExtensionCommand { .. })
+        )),
+        "/trust with args must never dispatch RunExtensionCommand: {cmds:?}"
+    );
+
+    // Same cwd does not re-request LoadTrust on repeated non-forced checks, while a new cwd does.
+    st.maybe_load_trust(42, false);
+    assert!(rx.try_recv().is_err(), "same cwd must not refetch LoadTrust");
+
+    st.app.rooms.get_mut(&42).unwrap().agent.cwd = "/home/owner/proj-b".into();
+    st.maybe_load_trust(42, false);
+    assert!(
+        matches!(rx.try_recv(), Ok(BackendCommand::LoadTrust { id: 42 })),
+        "changing cwd must refetch LoadTrust"
+    );
+
+    // Viewer does not request LoadTrust.
+    st.app.user.role = "viewer".into();
+    st.app.rooms.get_mut(&42).unwrap().agent.cwd = "/home/owner/proj-c".into();
+    st.maybe_load_trust(42, true);
+    assert!(rx.try_recv().is_err(), "viewer must not request LoadTrust");
+
+    // ServerEvent::View for owner auto-loads trust, preserves project_trust across full views
+    // for the same cwd, and refetches when cwd changes (e.g. after /cwd).
+    st.app.user.role = "owner".into();
+    let make_view = |cwd: &str| {
+        pp_protocol::types::ViewPayload {
+            conversation: pp_protocol::types::ConversationHeader {
+                id: 42,
+                title: Some("Trust test".into()),
+                cwd: cwd.into(),
+                created_at: 100,
+                updated_at: 200,
+                archived: false,
+                kind: "session".into(),
+                parent: None,
+                pip: None,
+                worktree: None,
+                worktree_released: None,
+                budget: None,
+            },
+            full: true,
+            entries: Vec::new(),
+            order: Some(Vec::new()),
+            order_from: None,
+            has_more: Some(false),
+            live: None,
+            agent: Some(pp_protocol::types::AgentConfigView {
+                cwd: cwd.into(),
+                ..Default::default()
+            }),
+            stats: None,
+            clients: None,
+            viewers: None,
+            approvals: None,
+            inbox: None,
+            held: None,
+            subagents: None,
+            subagents_held: None,
+            linked_reports_held: None,
+            artifacts: None,
+            trust: None,
+            authors: None,
+            reactions: None,
+            pins: None,
+            turns: None,
+            plan: None,
+            branch: None,
+            workspace_unavailable: None,
+            goal: None,
+            watch: None,
+            schedules: None,
+            surfaces: None,
+            surfaces_gone: None,
+            decisions: None,
+            linked_peers: None,
+            artifacts_ended: None,
+        }
+    };
+    st.apply_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(
+        make_view("/home/owner/proj-d"),
+    ))));
+    let mut view_cmds = Vec::new();
+    while let Ok(c) = rx.try_recv() {
+        view_cmds.push(c);
+    }
+    assert!(
+        view_cmds
+            .iter()
+            .any(|c| matches!(c, BackendCommand::LoadTrust { id: 42 })),
+        "View with new cwd must dispatch LoadTrust: {view_cmds:?}"
+    );
+    st.apply_backend_event(BackendEvent::TrustLoaded {
+        conv_id: 42,
+        trust: pp_protocol::types::ProjectTrust {
+            folder: "/home/owner/proj-d".into(),
+            ask: true,
+            settings: true,
+            ..Default::default()
+        },
+    });
+    assert!(current_trust(&st.app.rooms[&42]).is_some());
+    // Another full View for the same cwd keeps project_trust and does not refetch.
+    st.apply_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(
+        make_view("/home/owner/proj-d"),
+    ))));
+    assert!(
+        current_trust(&st.app.rooms[&42]).is_some(),
+        "full View with unchanged cwd must preserve room.project_trust"
+    );
+    let mut same_cwd_cmds = Vec::new();
+    while let Ok(c) = rx.try_recv() {
+        same_cwd_cmds.push(c);
+    }
+    assert!(
+        !same_cwd_cmds
+            .iter()
+            .any(|c| matches!(c, BackendCommand::LoadTrust { .. })),
+        "same-cwd View must not refetch LoadTrust: {same_cwd_cmds:?}"
+    );
+    // View with a changed cwd hides stale trust immediately and refetches LoadTrust.
+    st.apply_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(
+        make_view("/home/owner/proj-e"),
+    ))));
+    assert!(
+        current_trust(&st.app.rooms[&42]).is_none(),
+        "changed cwd must invalidate stale project_trust until reloaded"
+    );
+    let mut changed_cwd_cmds = Vec::new();
+    while let Ok(c) = rx.try_recv() {
+        changed_cwd_cmds.push(c);
+    }
+    assert!(
+        changed_cwd_cmds
+            .iter()
+            .any(|c| matches!(c, BackendCommand::LoadTrust { id: 42 })),
+        "changed-cwd View must dispatch LoadTrust: {changed_cwd_cmds:?}"
+    );
+}

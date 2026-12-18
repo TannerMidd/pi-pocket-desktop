@@ -113,31 +113,6 @@ impl DesktopState {
                 self.run_named_action("cleanup");
                 true
             }
-            "trust" => {
-                if !arg.is_empty()
-                    && let Some(id) = active_id
-                {
-                    if let Some(ext_cmd) = self
-                        .app
-                        .server_meta
-                        .extension_commands
-                        .iter()
-                        .find(|c| c.name.eq_ignore_ascii_case("trust"))
-                        .cloned()
-                    {
-                        self.dispatch(AppAction::RunExtensionCommand {
-                            id,
-                            command_id: ext_cmd.id,
-                            args: arg.to_string(),
-                        });
-                    } else {
-                        self.open_overlay(Overlay::Trust);
-                    }
-                } else {
-                    self.open_overlay(Overlay::Trust);
-                }
-                true
-            }
             "branch" => {
                 self.run_named_action("branch-picker");
                 true

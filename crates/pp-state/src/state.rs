@@ -10,7 +10,8 @@ use pp_protocol::types::{
     GalleryUpdatePreview, GoalState, GuardStatus, HeldItem, HooksResponse, InboxItem,
     InviteResponse, MemoryView, ModelRef, ModelSummary, NotesEvent, NoticeLink, PeekSummary,
     PersonSummary,
-    PiCliSessionItem, PinItem, PipStatus, PlanState, PresencePerson, PromptTemplate, ProviderRow,
+    PiCliSessionItem, PinItem, PipStatus, PlanState, PresencePerson, ProjectTrust, PromptTemplate,
+    ProviderRow,
     RunningBoard, ScheduleItem, ServerMeta, SessionArtifact, SessionListItem, SharesResponse,
     SpendSummary, SubagentBoardEntry, SubagentSummary, SurfaceView, TurnsState, UpdatesStatus,
     UsageSnapshot, UserInfo, WatchState, WorktreePreview,
@@ -438,6 +439,9 @@ pub struct RoomState {
     // ── lane: conversation ────────────────────────────────────────────
     //    conversation: add new items at the end of this lane.
     // ── end of conversation lane header ──
+    /// Project trust status loaded via `GET`/`POST /api/c/:id/trust`, tagged with the room `cwd`
+    /// it was fetched for so a folder change does not display a stale answer (P-050).
+    pub project_trust: Option<(String, ProjectTrust)>,
     // ── lane: composer.send ───────────────────────────────────────────
     //    composer.send: add new items at the end of this lane.
     // ── end of composer.send lane header ──

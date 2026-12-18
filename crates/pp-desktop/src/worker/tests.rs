@@ -3154,3 +3154,250 @@ async fn b111b_p026_remove_worktree_posts_payload_and_409_uncommitted_leads_to_r
 
     server.abort();
 }
+
+#[tokio::test]
+async fn b111a_p050_load_trust_and_set_trust_posts_choice_and_updates_room_state() {
+    let seen_requests: Arc<Mutex<Vec<(String, String, serde_json::Value)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let seen_srv = seen_requests.clone();
+    let post_count = Arc::new(AtomicU64::new(0));
+    let post_count_srv = post_count.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let seen = seen_srv.clone();
+            let post_count = post_count_srv.clone();
+            tokio::spawn(async move {
+                let (head, body) = read_request(&mut sock).await;
+                let first_line = head.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("").to_string();
+                let json_body: serde_json::Value =
+                    serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
+                let route = path.strip_prefix("/api").unwrap_or(&path).to_string();
+                seen.lock()
+                    .unwrap()
+                    .push((method.clone(), route.clone(), json_body));
+
+                let (status, resp_body) = if method == "GET" && route == "/c/42/trust" {
+                    (
+                        "200 OK",
+                        r#"{"folder":"/home/owner/work/app","parent":"/home/owner/work","saved":null,"defaultProjectTrust":"ask","trusted":false,"folders":["/home/owner/work/app/.agents/skills"],"skills":[{"name":"deploy","description":"Ship it"}],"ownSkills":[],"settings":true,"ask":true}"#,
+                    )
+                } else if method == "POST" && route == "/c/42/trust" {
+                    let idx = post_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    match idx {
+                        0 => (
+                            "200 OK",
+                            r#"{"folder":"/home/owner/work/app","parent":"/home/owner/work","saved":{"path":"/home/owner/work/app","trusted":true},"defaultProjectTrust":"ask","trusted":true,"folders":["/home/owner/work/app/.agents/skills"],"skills":[{"name":"deploy","description":"Ship it"}],"ownSkills":[],"settings":true,"ask":false}"#,
+                        ),
+                        1 => (
+                            "200 OK",
+                            r#"{"folder":"/home/owner/work/app","parent":"/home/owner/work","saved":{"path":"/home/owner/work","trusted":true},"defaultProjectTrust":"ask","trusted":true,"folders":["/home/owner/work/app/.agents/skills"],"skills":[{"name":"deploy","description":"Ship it"}],"ownSkills":[],"settings":false,"ask":false}"#,
+                        ),
+                        2 => (
+                            "200 OK",
+                            r#"{"folder":"/home/owner/work/app","parent":"/home/owner/work","saved":{"path":"/home/owner/work/app","trusted":false},"defaultProjectTrust":"ask","trusted":false,"folders":["/home/owner/work/app/.agents/skills"],"skills":[{"name":"deploy","description":"Ship it"}],"ownSkills":[],"settings":true,"ask":false}"#,
+                        ),
+                        _ => (
+                            "409 Conflict",
+                            r#"{"error":"Pi's trust store (~/.pi/agent/trust.json) cannot be read, so no answer can be saved. Mend or delete it first."}"#,
+                        ),
+                    }
+                } else {
+                    ("404 Not Found", r#"{"error":"Not found"}"#)
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+
+    let client = PocketClient::new(format!("http://{addr}"), "test-token").expect("client");
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+    let bg_map = Arc::new(Mutex::new(HashMap::new()));
+
+    let mut st = crate::app_state::DesktopState::new_with_demo(None, None, false);
+    st.app.user.role = "owner".into();
+    st.app.server_meta.home = Some("/home/owner".into());
+    st.app.active_session = Some(42);
+    let mut room = pp_state::RoomState::default();
+    room.header.id = 42;
+    room.header.cwd = "/home/owner/work/app".into();
+    room.agent.cwd = "/home/owner/work/app".into();
+    st.app.rooms.insert(42, room);
+
+    // 1. LoadTrust is passive, calls GET /api/c/42/trust, and populates room.project_trust.
+    let load_cmd = BackendCommand::LoadTrust { id: 42 };
+    assert!(load_cmd.is_passive(), "LoadTrust must be passive");
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        1,
+        bg_map.clone(),
+        load_cmd,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    for ev in events.lock().unwrap().drain(..) {
+        st.apply_backend_event(ev);
+    }
+    let loaded = st.app.rooms[&42]
+        .project_trust
+        .as_ref()
+        .expect("room.project_trust populated after LoadTrust");
+    assert_eq!(loaded.0, "/home/owner/work/app");
+    assert!(loaded.1.ask && !loaded.1.trusted && loaded.1.settings);
+
+    // 2. SetTrust(Trust) is non-passive, posts { choice: "trust" }, updates room, closes sheet, shows notice.
+    st.open_overlay(crate::app_state::Overlay::Trust);
+    st.trust_saving = Some(42);
+    let trust_cmd = BackendCommand::SetTrust {
+        id: 42,
+        choice: pp_protocol::types::TrustChoice::Trust,
+    };
+    assert!(!trust_cmd.is_passive(), "SetTrust must be user-initiated");
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        2,
+        bg_map.clone(),
+        trust_cmd,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    for ev in events.lock().unwrap().drain(..) {
+        st.apply_backend_event(ev);
+    }
+    assert_eq!(st.overlay, None, "saving trust must close the Trust sheet");
+    assert_eq!(st.trust_saving, None);
+    assert!(st.app.rooms[&42].project_trust.as_ref().unwrap().1.trusted);
+    let notice = st.app.notices.last().expect("trust notice");
+    assert!(
+        notice.message.contains("Trusted this project.")
+            && notice.message.contains("deploy")
+            && notice.message.contains("later new sessions"),
+        "unexpected trust notice: {}",
+        notice.message
+    );
+
+    // 3. SetTrust(TrustParent) posts { choice: "trust-parent" } and mentions the shortened parent folder.
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        3,
+        bg_map.clone(),
+        BackendCommand::SetTrust {
+            id: 42,
+            choice: pp_protocol::types::TrustChoice::TrustParent,
+        },
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    for ev in events.lock().unwrap().drain(..) {
+        st.apply_backend_event(ev);
+    }
+    let parent_notice = st.app.notices.last().expect("trust-parent notice");
+    assert!(
+        parent_notice
+            .message
+            .contains("Trusted ~/work and the folders in it."),
+        "unexpected trust-parent notice: {}",
+        parent_notice.message
+    );
+
+    // 4. SetTrust(Distrust) posts { choice: "distrust" } and shows the distrust notice.
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        4,
+        bg_map.clone(),
+        BackendCommand::SetTrust {
+            id: 42,
+            choice: pp_protocol::types::TrustChoice::Distrust,
+        },
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    for ev in events.lock().unwrap().drain(..) {
+        st.apply_backend_event(ev);
+    }
+    assert!(!st.app.rooms[&42].project_trust.as_ref().unwrap().1.trusted);
+    assert_eq!(
+        st.app.notices.last().map(|n| n.message.as_str()),
+        Some(
+            "Not trusted: project model defaults and its own skills stay off. /trust changes that."
+        )
+    );
+
+    // 5. 409 error on SetTrust clears trust_saving and emits user-facing ActionError.
+    st.trust_saving = Some(42);
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        5,
+        bg_map,
+        BackendCommand::SetTrust {
+            id: 42,
+            choice: pp_protocol::types::TrustChoice::Trust,
+        },
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let err_evs: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        err_evs
+            .iter()
+            .any(|e| matches!(e, BackendEvent::TrustUpdateFailed { conv_id: 42 })),
+        "expected TrustUpdateFailed, got {err_evs:?}"
+    );
+    assert!(
+        err_evs.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::ActionError(msg))
+                if msg.contains("trust.json")
+        )),
+        "expected user-facing ActionError, got {err_evs:?}"
+    );
+    for ev in err_evs {
+        st.apply_backend_event(ev);
+    }
+    assert_eq!(st.trust_saving, None);
+
+    let reqs = seen_requests.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 5, "{reqs:?}");
+    assert_eq!(reqs[0].0, "GET");
+    assert_eq!(reqs[0].1, "/c/42/trust");
+    assert_eq!(reqs[1], ("POST".into(), "/c/42/trust".into(), serde_json::json!({ "choice": "trust" })));
+    assert_eq!(reqs[2], ("POST".into(), "/c/42/trust".into(), serde_json::json!({ "choice": "trust-parent" })));
+    assert_eq!(reqs[3], ("POST".into(), "/c/42/trust".into(), serde_json::json!({ "choice": "distrust" })));
+    assert_eq!(reqs[4], ("POST".into(), "/c/42/trust".into(), serde_json::json!({ "choice": "trust" })));
+
+    server.abort();
+}
