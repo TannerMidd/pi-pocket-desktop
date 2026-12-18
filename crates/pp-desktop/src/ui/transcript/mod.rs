@@ -136,11 +136,13 @@ pub fn render_transcript_pane(
         content = content.child(render_workspace_warning(reason, pane_key, k, &t));
     }
 
+    let pending_shells_el = shell::render_pending_shells(s, room, pane_key, k, &t);
     let has_live = !room.live_blocks.is_empty()
         || !room.live.tools.is_empty()
         || room.live.busy
         || !room.live.compactions.is_empty()
-        || room.live.limit.is_some();
+        || room.live.limit.is_some()
+        || pending_shells_el.is_some();
 
     if room.order.is_empty() && room.history_entries.is_empty() && !has_live {
         content = content.child(render_empty_state(room, pane_key, k, &t));
@@ -223,6 +225,10 @@ pub fn render_transcript_pane(
             })
         };
         content = content.child(segments_el);
+
+        if let Some(pending_shells) = pending_shells_el {
+            content = content.child(pending_shells);
+        }
 
         if has_live {
             content = content.child(render_live_section(s, room, pane_key, metrics, k, &t));
@@ -1472,7 +1478,7 @@ fn render_empty_state(room: &RoomState, pane_key: &str, k: &Kit, t: &PocketToken
 #[cfg(test)]
 mod tests {
     use pp_protocol::types::{
-        ApprovalRequest, ClientBlock, ClientEntry, ForkRef, SessionArtifact,
+        ApprovalRequest, ClientBlock, ClientEntry, ClientToolSlot, ForkRef, SessionArtifact,
     };
     use pp_state::ThinkingMode;
     use rune::{Env, Runtime};
@@ -2092,6 +2098,76 @@ mod tests {
         assert!(
             has_text_containing(&rt, "This artifact was deleted."),
             "inline artifact card must re-render as deleted even when entries_rev did not change"
+        );
+    }
+
+    #[test]
+    fn b119a_b219d_pending_shell_row_renders_in_transcript_with_stop() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.entries.clear();
+        room.order.clear();
+        room.approvals.clear();
+        room.surfaces.clear();
+        room.live_blocks.clear();
+        room.live.busy = false;
+        room.live.generation = None;
+        room.live.tools = vec![ClientToolSlot {
+            call_id: "sh-slot-42".into(),
+            name: "pocket.shell".into(),
+            status: "running".into(),
+            output: Some("compiling...".into()),
+            details: Some(json!({ "command": "cargo check" })),
+            task_id: Some(42),
+        }];
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+
+        let mut rt = run(st, (1280.0, 800.0));
+        assert!(
+            !has_key(&rt, "primary-empty"),
+            "empty state must hide while a pending shell task is active"
+        );
+        assert!(
+            has_key(&rt, "primary-sh-pending"),
+            "pending shell container must render in transcript"
+        );
+        assert!(
+            has_text_containing(&rt, "Running cargo check…"),
+            "pending shell row must show the running command"
+        );
+        assert!(
+            has_key(&rt, "primary-sh-pend-42-stop"),
+            "pending shell row must show a Stop button"
+        );
+
+        // Once the finished shell entry arrives with the same task_id, the pending row disappears.
+        rt.update(|st, _| {
+            let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+            room.entries.insert(
+                50,
+                ClientEntry::Shell {
+                    id: 50,
+                    command: "cargo check".into(),
+                    output: "Finished".into(),
+                    status: "done".into(),
+                    code: Some(0),
+                    truncated: Some(false),
+                    by: None,
+                    name: None,
+                    task_id: Some(42),
+                    context: None,
+                },
+            );
+            room.order.push(50);
+            room.live.tools.clear();
+            room.entries_rev = room.entries_rev.wrapping_add(1);
+        });
+        advance(&mut rt, 3.0, 4);
+
+        assert!(
+            !has_key(&rt, "primary-sh-pending"),
+            "pending shell row must hide once the finished shell entry arrives"
         );
     }
 }
