@@ -116,6 +116,7 @@ fn line_width(items: &[(Slot, Pill)], form: Form) -> f32 {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Slot {
     Connection,
+    Reconnect,
     Context,
     Agy,
     Ask,
@@ -134,7 +135,12 @@ impl Slot {
     fn is_left(self) -> bool {
         matches!(
             self,
-            Self::Connection | Self::Context | Self::Agy | Self::Ask | Self::People
+            Self::Connection
+                | Self::Reconnect
+                | Self::Context
+                | Self::Agy
+                | Self::Ask
+                | Self::People
         )
     }
 
@@ -284,6 +290,7 @@ struct Action {
 struct Pill {
     key: &'static str,
     action: Option<Action>,
+    keyboard_button: bool,
     px: f32,
     gap: f32,
     radius: f32,
@@ -302,6 +309,7 @@ impl Pill {
         Pill {
             key,
             action: None,
+            keyboard_button: false,
             px: 0.0,
             gap: 0.0,
             radius: t.r_row,
@@ -312,6 +320,11 @@ impl Pill {
             parts: Vec::new(),
             tokens: *t,
         }
+    }
+
+    fn keyboard_button(mut self) -> Self {
+        self.keyboard_button = true;
+        self
     }
 
     fn button(
@@ -373,7 +386,7 @@ impl Pill {
         self.px * 2.0 + parts + gaps
     }
 
-    fn into_el(self, _k: &Kit) -> El {
+    fn into_el(self, k: &Kit) -> El {
         let t = self.tokens;
         let mut out = row()
             .key(self.key)
@@ -382,13 +395,38 @@ impl Pill {
             .fill(self.fill);
         out = match self.square {
             Some(side) => out.center().size(side, side),
-            None => out.h(20.0).gap(self.gap).px(self.px),
+            None => out
+                .h(if self.keyboard_button { 24.0 } else { 20.0 })
+                .gap(self.gap)
+                .px(self.px),
         };
         if let Some(border) = self.border {
             out = out.border(BORDER_W, border);
         }
         if let Some(action) = self.action {
             let press = action.press;
+            if self.keyboard_button {
+                let fr = k
+                    .metrics
+                    .focus_ring
+                    .unwrap_or_else(|| rune_kit::FocusRingMetrics::kit(k));
+                out = k.focus_ring(
+                    out.help(action.help)
+                        .cursor(Cursor::Pointer)
+                        .hit()
+                        .hover_fill(self.hover),
+                    fr.width,
+                    fr.offset,
+                );
+                for part in self.parts {
+                    out = out.child(part.into_el(&t));
+                }
+                return rune_kit::headless::Button::new(out)
+                    .label(action.label)
+                    .press_on_return(true)
+                    .on_press(move |s: &mut DesktopState| press(s))
+                    .build();
+            }
             out = out
                 .role("button")
                 .label(action.label)
@@ -430,6 +468,7 @@ fn build_items(
     };
 
     add(Slot::Connection, Some(connection_pill(s, k, t, form)));
+    add(Slot::Reconnect, reconnect_pill(s, k, t));
     if let Some(r) = room {
         add(Slot::Context, context_pill(r, k, t, form));
         add(Slot::Agy, agy_pill(r.header.id, &r.agy_runs, k, t));
@@ -459,41 +498,150 @@ fn build_items(
     out
 }
 
+/// True when no live connection has been established yet or retries have stopped (X-136).
+fn is_offline_state(s: &DesktopState) -> bool {
+    if s.app.demo_mode {
+        return false;
+    }
+    match &s.app.connection {
+        ConnectionStatus::Disconnected | ConnectionStatus::Error { .. } => true,
+        ConnectionStatus::Reconnecting { .. } => {
+            s.app.connection_id.is_none()
+                || (s.app.connect_trial.is_some() && !s.app.connect_keeps_current)
+        }
+        ConnectionStatus::Connected { .. }
+        | ConnectionStatus::Discovering
+        | ConnectionStatus::Connecting { .. } => false,
+    }
+}
+
+/// True when the status line offers a direct "Reconnect" try-now button (X-136).
+fn show_reconnect_button(s: &DesktopState) -> bool {
+    if s.app.demo_mode {
+        return false;
+    }
+    matches!(
+        s.app.connection,
+        ConnectionStatus::Disconnected
+            | ConnectionStatus::Error { .. }
+            | ConnectionStatus::Reconnecting { .. }
+    )
+}
+
+/// Asks the worker to connect now to the current server address (or opens the Connect dialog if
+/// no server address is configured yet; X-136).
+fn reconnect_now(s: &mut DesktopState) {
+    let url = s
+        .app
+        .connection
+        .url()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .or_else(|| {
+            let u = s.app.server_url.trim();
+            (!u.is_empty()).then_some(u)
+        })
+        .map(str::to_string);
+
+    let Some(url) = url else {
+        s.run_named_action("connect");
+        return;
+    };
+
+    let origin = pp_state::normalize_origin(&url);
+    let token = if !s.app.server_token.trim().is_empty()
+        && origin == pp_state::normalize_origin(&s.app.server_url)
+    {
+        s.app.server_token.clone()
+    } else {
+        origin
+            .as_deref()
+            .and_then(|o| s.app.server_tokens.get(o))
+            .cloned()
+            .unwrap_or_default()
+    };
+
+    s.dispatch(pp_state::AppAction::Connect { url, token });
+}
+
+fn reconnect_pill(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Option<Pill> {
+    if !show_reconnect_button(s) {
+        return None;
+    }
+    let offline = is_offline_state(s);
+    let (fg, bg, hover, border) = if offline {
+        (
+            t.warn,
+            t.warn_soft,
+            t.warn.alpha(0.22),
+            Some(t.warn.alpha(0.38)),
+        )
+    } else {
+        (t.body, t.card, k.c.hover, Some(t.hair_strong))
+    };
+    Some(
+        Pill::new("status-reconnect-btn", t)
+            .button("Reconnect", "Try reconnecting now", reconnect_now)
+            .keyboard_button()
+            .px(7.0)
+            .radius(t.r_pill)
+            .fill(bg)
+            .hover(hover)
+            .border(border)
+            .part(Part::Text("Reconnect".into(), k.ty.small_medium, fg)),
+    )
+}
+
 fn connection_pill(s: &DesktopState, k: &Kit, t: &PocketTokens, form: Form) -> Pill {
     let demo = s.app.demo_mode;
-    let (dot_color, label, short) = match &s.app.connection {
-        ConnectionStatus::Connected { url } => {
-            let label = if demo {
-                "Demo Mode".to_string()
-            } else {
-                display_host(url)
-            };
-            (t.ok, label, String::new())
-        }
-        ConnectionStatus::Discovering => {
-            (t.warn, "Discovering…".to_string(), "Discovering…".into())
-        }
-        ConnectionStatus::Connecting { url } => (
-            t.warn,
-            format!("Connecting · {}", display_host(url)),
-            "Connecting…".into(),
-        ),
-        ConnectionStatus::Reconnecting { attempt, .. } => (
-            t.warn,
-            format!("Reconnecting ({attempt})…"),
-            "Reconnecting…".into(),
-        ),
-        ConnectionStatus::Disconnected => {
-            let label = if demo { "Demo Mode" } else { "Offline" };
-            (t.err, label.to_string(), label.to_string())
-        }
-        ConnectionStatus::Error { message } => {
-            let label = if message.trim().is_empty() {
-                "Connection error".to_string()
-            } else {
-                format!("Error · {}", message.trim())
-            };
-            (t.err, label, "Error".into())
+    let offline = is_offline_state(s);
+    let (dot_color, label, short, help) = if offline {
+        let detail = match &s.app.connection {
+            ConnectionStatus::Error { message } => pp_state::readable_connection_error(message),
+            ConnectionStatus::Reconnecting { reason, .. } => {
+                pp_state::readable_connection_error(reason)
+            }
+            _ => String::new(),
+        };
+        let help = if detail.is_empty() {
+            "Configure Pi Pocket server connection".to_string()
+        } else {
+            format!("Offline ({detail}) — configure Pi Pocket server connection")
+        };
+        (t.err, "Offline".to_string(), "Offline".to_string(), help)
+    } else {
+        let help = "Configure Pi Pocket server connection".to_string();
+        match &s.app.connection {
+            ConnectionStatus::Connected { url } => {
+                let label = if demo {
+                    "Demo Mode".to_string()
+                } else {
+                    display_host(url)
+                };
+                (t.ok, label, String::new(), help)
+            }
+            ConnectionStatus::Discovering => (
+                t.warn,
+                "Discovering…".to_string(),
+                "Discovering…".into(),
+                help,
+            ),
+            ConnectionStatus::Connecting { url } => (
+                t.warn,
+                format!("Connecting · {}", display_host(url)),
+                "Connecting…".into(),
+                help,
+            ),
+            ConnectionStatus::Reconnecting { attempt, .. } => (
+                t.warn,
+                format!("Reconnecting ({attempt})…"),
+                "Reconnecting…".into(),
+                help,
+            ),
+            ConnectionStatus::Disconnected | ConnectionStatus::Error { .. } => {
+                // Only reachable here when `demo_mode` is true.
+                (t.err, "Demo Mode".to_string(), "Demo Mode".to_string(), help)
+            }
         }
     };
 
@@ -509,18 +657,17 @@ fn connection_pill(s: &DesktopState, k: &Kit, t: &PocketTokens, form: Form) -> P
     } else {
         format!("{shown}: server connection")
     };
+    let text_color = if offline { t.text } else { t.muted };
     let mut pill = Pill::new("status-connection-pill", t)
-        .button(
-            name,
-            "Configure Pi Pocket server connection",
-            |s: &mut DesktopState| s.run_named_action("connect"),
-        )
+        .button(name, help, |s: &mut DesktopState| {
+            s.run_named_action("connect")
+        })
         .px(6.0)
         .gap(6.0)
         .hover(k.c.hover)
         .part(Part::Dot(6.5, dot_color));
     if !shown.is_empty() {
-        pill = pill.part(Part::Text(shown, style, t.muted));
+        pill = pill.part(Part::Text(shown, style, text_color));
     }
     pill
 }
@@ -1576,6 +1723,270 @@ mod tests {
                 rt.frame(step as f64 * 0.5);
             }
             check_line(&rt, label);
+            assert_no_horizontal_overflow(&rt, BAR_KEY, label);
+        }
+    }
+
+    /// X-136: when the app has never connected yet, the status line shows "Offline" (not
+    /// "Reconnecting (n)…") with a keyboard-accessible "Reconnect" button that asks the worker to
+    /// connect now.
+    #[test]
+    fn t58_x136_never_connected_shows_offline_with_reconnect_button() {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+        use tokio::sync::mpsc::unbounded_channel;
+
+        let (tx, mut rx) = unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.server_url = "http://127.0.0.2:9".into();
+        st.app.server_token = "tok-a".into();
+        st.app.connection_id = None;
+        st.app.connection = ConnectionStatus::Reconnecting {
+            url: "http://127.0.0.2:9".into(),
+            attempt: 3,
+            reason: "Connection refused".into(),
+        };
+
+        let mut rt = run(st, crate::ui::render_root, (1280.0, 800.0));
+        check_line(&rt, "X-136 never connected");
+        assert_no_horizontal_overflow(&rt, BAR_KEY, "X-136 never connected");
+
+        let els = live(&rt);
+        assert!(
+            els.iter().any(|e| e.text.as_deref() == Some("Offline")),
+            "X-136: never-connected status line must show Offline"
+        );
+        assert!(
+            !els.iter()
+                .any(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Reconnecting"))),
+            "X-136: never-connected status line must not show Reconnecting"
+        );
+        let btn = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some("status-reconnect-btn"))
+            .expect("X-136: status line must render status-reconnect-btn");
+        assert_eq!(btn.role, "button", "X-136: Reconnect must have button role");
+        assert!(btn.focusable, "X-136: Reconnect must be Tab focusable");
+        assert!(
+            btn.label
+                .as_deref()
+                .is_some_and(|l| l.starts_with("Reconnect")),
+            "X-136: accessible name must start with Reconnect, got {:?}",
+            btn.label
+        );
+        assert!(
+            els.iter().any(|e| e.text.as_deref() == Some("Reconnect")),
+            "X-136: Reconnect button text must be visible"
+        );
+
+        rt.click("status-reconnect-btn");
+        rt.frame(2.5);
+
+        let mut sent = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            sent.push(cmd);
+        }
+        assert!(
+            sent.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(pp_state::AppAction::Connect { url, token })
+                    if url == "http://127.0.0.2:9" && token == "tok-a"
+            )),
+            "X-136: clicking Reconnect must ask the worker to connect now, got {sent:?}"
+        );
+
+        let a11y_issues: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("status-reconnect-btn"))
+            .collect();
+        assert!(
+            a11y_issues.is_empty(),
+            "X-136: Reconnect button must pass a11y_audit, got {a11y_issues:?}"
+        );
+    }
+
+    /// X-136: stopped retries (`Disconnected` and `Error`) show Offline with a Reconnect button
+    /// reachable by Tab with the kit focus ring and activatable via Return and Space; empty server
+    /// URL opens the Connect dialog instead of sending an empty address.
+    #[test]
+    fn t58_x136_stopped_retries_show_offline_and_reconnect_via_keyboard() {
+        use rune::{Key, KeyEvent, Mods, PaintCommand};
+        use tokio::sync::mpsc::unbounded_channel;
+
+        let press_key = |rt: &mut Runtime<DesktopState>, key: Key, clock: &mut f64| {
+            rt.key(KeyEvent {
+                key,
+                mods: Mods::NONE,
+            });
+            *clock += 0.1;
+            rt.frame(*clock);
+            *clock += 0.1;
+            rt.frame(*clock);
+        };
+
+        for (label, status, key) in [
+            ("Disconnected + Return", ConnectionStatus::Disconnected, Key::Enter),
+            (
+                "Error + Space",
+                ConnectionStatus::Error {
+                    message: "Connection refused".into(),
+                },
+                Key::Text(" ".into()),
+            ),
+        ] {
+            let (tx, mut rx) = unbounded_channel();
+            let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+            st.app.server_url = "http://127.0.0.2:4001".into();
+            st.app.server_token = "tok-stop".into();
+            st.app.connection = status;
+
+            let kit_ring = crate::theme_kit::build_kit_cached_for_state(&st)
+                .c
+                .border_focus;
+            let mut rt = run(st, line_only, (640.0, 120.0));
+            check_line(&rt, label);
+
+            let els = live(&rt);
+            assert!(
+                els.iter().any(|e| e.text.as_deref() == Some("Offline")),
+                "{label}: expected Offline pill"
+            );
+
+            let mut clock = 3.0;
+            let mut reached = false;
+            for _ in 0..10 {
+                press_key(&mut rt, Key::Tab, &mut clock);
+                if rt.presented_focus_key() == Some("status-reconnect-btn") {
+                    reached = true;
+                    break;
+                }
+            }
+            assert!(reached, "{label}: Tab must reach status-reconnect-btn");
+
+            let snap = rt.frame_snapshot(clock);
+            let has_ring = snap.snapshot.commands.iter().any(|cmd| {
+                matches!(
+                    cmd,
+                    PaintCommand::Outline {
+                        width,
+                        offset,
+                        color,
+                        ..
+                    } if (*width - 2.0).abs() < 0.05
+                        && (*offset - 2.0).abs() < 0.05
+                        && (color.r - kit_ring.r).abs() < 0.02
+                        && (color.g - kit_ring.g).abs() < 0.02
+                        && (color.b - kit_ring.b).abs() < 0.02
+                )
+            });
+            assert!(has_ring, "{label}: focused Reconnect button must draw kit focus ring");
+
+            press_key(&mut rt, key, &mut clock);
+            let mut sent = Vec::new();
+            while let Ok(cmd) = rx.try_recv() {
+                sent.push(cmd);
+            }
+            assert!(
+                sent.iter().any(|c| matches!(
+                    c,
+                    BackendCommand::App(pp_state::AppAction::Connect { url, token })
+                        if url == "http://127.0.0.2:4001" && token == "tok-stop"
+                )),
+                "{label}: activating Reconnect via keyboard must send Connect, got {sent:?}"
+            );
+        }
+
+        // No configured URL yet: clicking Reconnect opens the Connect dialog instead of sending "".
+        let (tx, mut rx) = unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.server_url.clear();
+        st.app.connection = ConnectionStatus::Disconnected;
+        let mut rt = run(st, line_only, (640.0, 120.0));
+        rt.click("status-reconnect-btn");
+        rt.frame(2.5);
+        assert_eq!(
+            rt.state.app.active_modal,
+            Some(ActiveModal::Connect),
+            "empty server URL must open Connect modal"
+        );
+        assert!(rx.try_recv().is_err(), "must not send Connect with empty URL");
+    }
+
+    /// X-136: a previously working connection that drops keeps "Reconnecting (n)…" AND offers the
+    /// "Reconnect" button; narrow widths and docked inspector fit with zero overflow.
+    #[test]
+    fn t58_x136_working_reconnect_and_narrow_offline_fit_without_overflow() {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+        use tokio::sync::mpsc::unbounded_channel;
+
+        let (tx, mut rx) = unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.server_url = "http://127.0.0.1:4001".into();
+        st.app
+            .server_tokens
+            .insert("http://127.0.0.1:4001".into(), "tok-remembered".into());
+        st.app.connection_id = Some("conn-1".into());
+        st.app.connection = ConnectionStatus::Reconnecting {
+            url: "http://127.0.0.1:4001".into(),
+            attempt: 2,
+            reason: "The server closed the connection".into(),
+        };
+
+        let mut rt = run(st, line_only, (640.0, 120.0));
+        check_line(&rt, "X-136 working reconnect");
+        let els = live(&rt);
+        assert!(
+            els.iter()
+                .any(|e| e.text.as_deref() == Some("Reconnecting (2)…")),
+            "previously connected drop must still show Reconnecting (2)…"
+        );
+        assert!(
+            els.iter()
+                .any(|e| e.key.as_deref() == Some("status-reconnect-btn")),
+            "reconnecting status line must offer Reconnect button"
+        );
+        rt.click("status-reconnect-btn");
+        rt.frame(2.5);
+        let mut sent = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            sent.push(cmd);
+        }
+        assert!(
+            sent.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(pp_state::AppAction::Connect { url, token })
+                    if url == "http://127.0.0.1:4001" && token == "tok-remembered"
+            )),
+            "clicking Reconnect must reuse remembered origin token, got {sent:?}"
+        );
+
+        // Offline + Reconnect fits cleanly at narrow widths and docked inspector.
+        for (label, size, inspector) in [
+            ("offline 320x120", (320.0, 120.0), false),
+            ("offline 900x700", (900.0, 700.0), false),
+            ("offline 1280x800 docked", (1280.0, 800.0), true),
+        ] {
+            let mut st = busy_state();
+            st.app.connection_id = None;
+            st.app.connection = ConnectionStatus::Reconnecting {
+                url: format!("http://{HOST}"),
+                attempt: 1,
+                reason: "Connection refused".into(),
+            };
+            if inspector {
+                st.open_inspector(InspectorTab::Changes);
+            }
+            let view = if size.1 <= 200.0 {
+                line_only
+            } else {
+                crate::ui::render_root
+            };
+            let rt = run(st, view, size);
+            let shown = check_line(&rt, label);
+            assert!(
+                shown.contains(&Slot::Connection) && shown.contains(&Slot::Reconnect),
+                "{label}: both Offline and Reconnect must stay visible"
+            );
             assert_no_horizontal_overflow(&rt, BAR_KEY, label);
         }
     }

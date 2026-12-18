@@ -4398,3 +4398,170 @@ async fn b223a_p130_p132_goal_and_watch_worker_roundtrip() {
 
     server.abort();
 }
+
+/// X-134: every person-visible worker command error path goes through `user_facing_error` and
+/// never leaks `http://` or raw `reqwest` text (`error sending request`).
+#[tokio::test]
+async fn t58_x134_worker_error_paths_omit_url_and_raw_reqwest_text() {
+    use super::user_facing_error;
+    use pp_protocol::ProtocolError;
+
+    // InvalidUrl and HTML proxy Api errors must never expose raw URLs or HTML tags.
+    let invalid_url_msg = user_facing_error(&ProtocolError::InvalidUrl(
+        "http://127.0.0.2:9/bad: invalid port".into(),
+    ));
+    assert!(
+        !invalid_url_msg.contains("http://") && !invalid_url_msg.contains("127.0.0.2"),
+        "X-134: InvalidUrl leaked URL: {invalid_url_msg:?}"
+    );
+
+    let html_api_msg = user_facing_error(&ProtocolError::Api {
+        status: 502,
+        message: "<html><body>502 Bad Gateway</body></html>".into(),
+    });
+    assert!(
+        !html_api_msg.contains("<html"),
+        "X-134: HTML proxy body leaked tags: {html_api_msg:?}"
+    );
+
+    let unreachable = closed_loopback_url().await;
+    let client = PocketClient::new(&unreachable, "test-token").expect("client");
+
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+    let bg_map = Arc::new(Mutex::new(HashMap::new()));
+
+    let commands: Vec<(&str, BackendCommand)> = vec![
+        ("LoadAskSomeone", BackendCommand::LoadAskSomeone { conv_id: 7 }),
+        ("LoadBrowser", BackendCommand::App(AppAction::LoadBrowser(7))),
+        ("LoadDesignArtifacts", BackendCommand::LoadDesignArtifacts { conv_id: 7 }),
+        (
+            "LoadDesignDetail",
+            BackendCommand::LoadDesignDetail {
+                conv_id: 7,
+                artifact_id: "card-1".into(),
+            },
+        ),
+        (
+            "RenderDesignPreview",
+            BackendCommand::RenderDesignPreview {
+                conv_id: 7,
+                artifact_id: "card-1".into(),
+                version: Some(1),
+                viewport: "desktop".into(),
+            },
+        ),
+        ("LoadDesignSystem", BackendCommand::LoadDesignSystem { conv_id: 7 }),
+        (
+            "RunDesignCheck",
+            BackendCommand::RunDesignCheck {
+                conv_id: 7,
+                artifact_id: "card-1".into(),
+                version: Some(1),
+                viewport: "desktop".into(),
+                color_scheme: None,
+            },
+        ),
+        ("LoadAgyRuns", BackendCommand::LoadAgyRuns { conv_id: 7 }),
+        ("LoadUpdatesStatus", BackendCommand::LoadUpdatesStatus),
+        ("CheckUpdates", BackendCommand::CheckUpdates),
+        (
+            "ApplyUpdates",
+            BackendCommand::ApplyUpdates {
+                confirm_warning: true,
+                allow_busy: true,
+            },
+        ),
+        ("LoadTrust", BackendCommand::LoadTrust { id: 7 }),
+        (
+            "SubmitWithAttachments",
+            BackendCommand::SubmitWithAttachments {
+                id: 7,
+                text: "hello".into(),
+                mode: pp_state::SendMode::Steer,
+                attachments: Vec::new(),
+                request_id: "req-1".into(),
+                inline_files: false,
+            },
+        ),
+        (
+            "DiscoverCustomModels",
+            BackendCommand::DiscoverCustomModels {
+                base_url: "http://gpu:8000/v1".into(),
+                api_key: None,
+                saved_id: None,
+            },
+        ),
+        (
+            "OpenInWebApp",
+            BackendCommand::OpenInWebApp {
+                target: "/".into(),
+                owner: true,
+            },
+        ),
+    ];
+
+    for (name, cmd) in commands {
+        events.lock().unwrap().clear();
+        execute_command(
+            client.clone(),
+            Some("conn-1".into()),
+            1,
+            bg_map.clone(),
+            cmd,
+            &emit,
+            &emit_srv,
+        )
+        .await;
+        let emitted: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+        let error_texts: Vec<String> = emitted
+            .iter()
+            .filter_map(|ev| match ev {
+                BackendEvent::AskSomeoneFailed { error, .. }
+                | BackendEvent::BrowserLoadFailed { error, .. }
+                | BackendEvent::DesignArtifactsFailed { error, .. }
+                | BackendEvent::DesignDetailFailed { error, .. }
+                | BackendEvent::DesignPreviewFailed { error, .. }
+                | BackendEvent::DesignSystemFailed { error, .. }
+                | BackendEvent::DesignCheckFailed { error, .. }
+                | BackendEvent::UpdatesStatusFailed { error }
+                | BackendEvent::UpdatesCheckFailed { error }
+                | BackendEvent::UpdatesApplyFailed { error, .. }
+                | BackendEvent::TrustLoadFailed { error, .. }
+                | BackendEvent::SubmitFailed { error, .. }
+                | BackendEvent::CustomModelsDiscoverFailed { error }
+                | BackendEvent::CustomProviderSaveFailed { error }
+                | BackendEvent::ScheduleSaveFailed { error, .. }
+                | BackendEvent::ModelsRefreshFailed(error) => Some(error.clone()),
+                BackendEvent::AgyRunsStatus {
+                    error: Some(error), ..
+                } => Some(error.clone()),
+                BackendEvent::Server(ServerEvent::ActionError(error)) => Some(error.clone()),
+                BackendEvent::Server(ServerEvent::Notice(n)) if n.level == "error" => {
+                    Some(n.message.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !error_texts.is_empty(),
+            "X-134: {name} on unreachable server must emit a readable error, got {emitted:?}"
+        );
+        for msg in &error_texts {
+            let lower = msg.to_ascii_lowercase();
+            assert!(
+                !lower.contains("http://")
+                    && !lower.contains("error sending request")
+                    && !lower.contains("for url"),
+                "X-134: {name} leaked raw transport text: {msg:?}"
+            );
+        }
+    }
+}

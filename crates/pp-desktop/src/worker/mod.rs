@@ -42,7 +42,9 @@ pub use spawn::{LaunchConfig, spawn_backend_worker};
 
 fn user_facing_error(err: &pp_protocol::ProtocolError) -> String {
     match err {
-        pp_protocol::ProtocolError::Api { message, .. } if !message.trim().is_empty() => {
+        pp_protocol::ProtocolError::Api { message, .. }
+            if !message.trim().is_empty() && !message.trim_start().starts_with('<') =>
+        {
             message.trim().to_string()
         }
         pp_protocol::ProtocolError::Api {
@@ -61,6 +63,9 @@ fn user_facing_error(err: &pp_protocol::ProtocolError) -> String {
             }
         }
         pp_protocol::ProtocolError::Json(_) => "Unexpected response from the server".to_string(),
+        pp_protocol::ProtocolError::InvalidUrl(_) => {
+            pp_state::INVALID_SERVER_ADDRESS.to_string()
+        }
         other => other.to_string(),
     }
 }

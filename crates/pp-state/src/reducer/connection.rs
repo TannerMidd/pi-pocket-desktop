@@ -7,8 +7,12 @@
 
 use pp_protocol::sse::AUTH_REFUSED_REASON;
 
-/// No server answers at the address (refused, no route, no such host). Same words as T-09.
+/// No server answers at the address (no route, unreachable). Same words as T-09.
 pub const CANNOT_REACH_SERVER: &str = "Cannot reach the server";
+/// The host refused the TCP connection (X-135).
+pub const CONNECTION_REFUSED: &str = "Connection refused";
+/// Host name lookup failed (X-135).
+pub const NO_SUCH_HOST: &str = "No such host";
 /// The request took too long. Same words as T-09.
 pub const REQUEST_TIMED_OUT: &str = "Request timed out";
 /// Any other transport failure. Same words as T-09.
@@ -63,18 +67,29 @@ pub fn readable_connection_error(raw: &str) -> String {
     if lower.contains("timed out") || lower.contains("timeout") {
         return REQUEST_TIMED_OUT.to_string();
     }
-    if lower.contains("error sending request")
-        || lower.contains("http request failed")
-        || lower.contains("connection refused")
-        || lower.contains("tcp connect error")
+    if lower.contains("connection refused") {
+        return CONNECTION_REFUSED.to_string();
+    }
+    if lower.contains("no such host")
         || lower.contains("dns error")
         || lower.contains("failed to lookup")
+        || lower.contains("name or service not known")
+        || lower.contains("nodename nor servname")
+        || lower.contains("temporary failure in name resolution")
+    {
+        return NO_SUCH_HOST.to_string();
+    }
+    if lower.contains("error sending request")
+        || lower.contains("http request failed")
+        || lower.contains("cannot reach the server")
+        || lower.contains("tcp connect error")
         || lower.contains("no route to host")
         || lower.contains("network is unreachable")
     {
         return CANNOT_REACH_SERVER.to_string();
     }
-    if lower.contains("://")
+    if lower == "connection failed"
+        || lower.contains("://")
         || lower.contains("for url")
         || lower.contains("reqwest")
         || lower.contains("hyper")
@@ -150,6 +165,8 @@ pub fn connect_failure(url: &str, reason: &str) -> ConnectFailure {
     }
     let detail = match reason.as_str() {
         CANNOT_REACH_SERVER | "" => format!("No server answers at this address. {CHECK_AND_RETRY}"),
+        CONNECTION_REFUSED => format!("Connection refused at this address. {CHECK_AND_RETRY}"),
+        NO_SUCH_HOST => format!("No such host was found. {CHECK_AND_RETRY}"),
         REQUEST_TIMED_OUT => format!("The server did not answer in time. {CHECK_AND_RETRY}"),
         other => format!("{}. {CHECK_AND_RETRY}", other.trim_end_matches('.')),
     };
@@ -452,6 +469,49 @@ mod tests {
                 .get("http://127.0.0.2:45903")
                 .map(String::as_str),
             Some("typed")
+        );
+    }
+
+    /// X-135: classified SSE reasons keep their specific words (connection refused, no such host,
+    /// timed out) through `readable_connection_error` and `connect_failure`.
+    #[test]
+    fn t58_x135_readable_connection_error_words_refused_dns_and_timeout() {
+        let refused = readable_connection_error("connection refused");
+        assert!(
+            refused.to_ascii_lowercase().contains("connection refused"),
+            "X-135: refused must say connection refused, got {refused:?}"
+        );
+        assert_eq!(readable_connection_error(&refused), refused);
+
+        let dns = readable_connection_error("no such host");
+        assert!(
+            dns.to_ascii_lowercase().contains("no such host"),
+            "X-135: dns must say no such host, got {dns:?}"
+        );
+        assert_eq!(readable_connection_error(&dns), dns);
+        assert_eq!(
+            readable_connection_error("dns error: failed to lookup address information"),
+            dns
+        );
+
+        let timed_out = readable_connection_error("timed out");
+        assert!(
+            timed_out.to_ascii_lowercase().contains("timed out"),
+            "X-135: timeout must say timed out, got {timed_out:?}"
+        );
+        assert_eq!(readable_connection_error(&timed_out), timed_out);
+
+        let f_refused = connect_failure("http://127.0.0.2:9", "connection refused");
+        assert!(
+            f_refused.detail.to_ascii_lowercase().contains("connection refused"),
+            "X-135: dialog detail for refused: {:?}",
+            f_refused.detail
+        );
+        let f_dns = connect_failure("http://nope.invalid:8787", "no such host");
+        assert!(
+            f_dns.detail.to_ascii_lowercase().contains("no such host"),
+            "X-135: dialog detail for dns: {:?}",
+            f_dns.detail
         );
     }
 }

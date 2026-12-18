@@ -387,9 +387,13 @@ pub(super) async fn blocked_app_owned_update(
             }
             reason
         }
-        Err(e) => Some(format!(
-            "Could not check the server update before applying it: {e}"
-        )),
+        Err(e) => {
+            warn!("Could not check the server update before applying it: {e}");
+            Some(format!(
+                "Could not check the server update before applying it: {}",
+                super::super::user_facing_error(&e)
+            ))
+        }
     }
 }
 
@@ -424,8 +428,8 @@ pub(super) async fn try_spawn_and_wait(
     {
         Ok(src) => src,
         Err(e) => {
-            let msg = e.to_string();
-            warn!("Failed to install/locate local Pi Pocket server: {msg}");
+            warn!("Failed to install/locate local Pi Pocket server: {e}");
+            let msg = super::super::user_facing_error(&e);
             emit_notice("error", msg.clone());
             emit(ServerEvent::Disconnected { reason: msg });
             return None;
@@ -994,5 +998,27 @@ mod tests {
             );
             assert_no_horizontal_overflow(&rt, "connect", reason);
         }
+    }
+
+    /// X-134: `blocked_app_owned_update` on an unreachable server formats its reason through
+    /// `user_facing_error` (no `http://` and no `error sending request`).
+    #[tokio::test]
+    async fn t58_x134_blocked_app_owned_update_uses_user_facing_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let client = PocketClient::new(format!("http://{addr}"), "tok").unwrap();
+        let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = Arc::new(|_| {});
+        let msg = blocked_app_owned_update(&client, &emit_srv)
+            .await
+            .expect("unreachable server must return a refusal message");
+        let lower = msg.to_ascii_lowercase();
+        assert!(
+            !lower.contains("http://")
+                && !lower.contains("error sending request")
+                && !lower.contains("for url"),
+            "X-134: blocked_app_owned_update leaked raw transport text: {msg:?}"
+        );
     }
 }
