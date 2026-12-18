@@ -1206,24 +1206,29 @@ mod tests {
         );
 
         // Short path helper replaces home directory with ~ and respects component boundaries.
+        let home_alice = std::path::Path::new("/home/alice");
         assert_eq!(
             super::format_short_path(
-                std::path::Path::new("/home/alice/Downloads/README.md"),
-                Some(std::path::Path::new("/home/alice")),
+                &home_alice.join("Downloads").join("README.md"),
+                Some(home_alice),
             ),
-            "~/Downloads/README.md"
+            std::path::Path::new("~")
+                .join("Downloads")
+                .join("README.md")
+                .display()
+                .to_string()
         );
         assert_eq!(
             super::format_short_path(
                 std::path::Path::new("/home/alice2/Downloads/README.md"),
-                Some(std::path::Path::new("/home/alice")),
+                Some(home_alice),
             ),
             "/home/alice2/Downloads/README.md"
         );
         assert_eq!(
             super::format_short_path(
                 std::path::Path::new("/tmp/other.txt"),
-                Some(std::path::Path::new("/home/alice")),
+                Some(home_alice),
             ),
             "/tmp/other.txt"
         );
@@ -1231,7 +1236,9 @@ mod tests {
         // With HOME set, a download under ~/Downloads formats as "Saved to ~/Downloads/<name>"
         // and a stale server_origin is dropped.
         if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-            let dl_path = std::path::PathBuf::from(home).join("Downloads/report.pdf");
+            let dl_path = std::path::PathBuf::from(home)
+                .join("Downloads")
+                .join("report.pdf");
             rt.state
                 .apply_backend_event(crate::worker::BackendEvent::FileDownloaded {
                     dest: dl_path.clone(),
@@ -1248,7 +1255,12 @@ mod tests {
                     server_origin: Some(origin),
                 });
             let short_notice = rt.state.app.notices.last().expect("short path notice");
-            assert_eq!(short_notice.message, "Saved to ~/Downloads/report.pdf");
+            let expected_short = std::path::Path::new("~")
+                .join("Downloads")
+                .join("report.pdf")
+                .display()
+                .to_string();
+            assert_eq!(short_notice.message, format!("Saved to {expected_short}"));
             assert_eq!(
                 short_notice.action,
                 Some(pp_state::UiNoticeAction::ShowInFolder { path: dl_path })
@@ -1419,7 +1431,9 @@ mod tests {
 
         // A download under HOME formats with ~/ and drops a stale server_origin.
         if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-            let dl_path = std::path::PathBuf::from(home).join("Downloads/my-chart-v2.html");
+            let dl_path = std::path::PathBuf::from(home)
+                .join("Downloads")
+                .join("my-chart-v2.html");
             rt.state
                 .apply_backend_event(crate::worker::BackendEvent::FileDownloaded {
                     dest: dl_path.clone(),
@@ -1436,7 +1450,12 @@ mod tests {
                     server_origin: Some(origin),
                 });
             let short_notice = rt.state.app.notices.last().expect("short path notice");
-            assert_eq!(short_notice.message, "Saved to ~/Downloads/my-chart-v2.html");
+            let expected_short = std::path::Path::new("~")
+                .join("Downloads")
+                .join("my-chart-v2.html")
+                .display()
+                .to_string();
+            assert_eq!(short_notice.message, format!("Saved to {expected_short}"));
             assert_eq!(
                 short_notice.action,
                 Some(pp_state::UiNoticeAction::ShowInFolder { path: dl_path })

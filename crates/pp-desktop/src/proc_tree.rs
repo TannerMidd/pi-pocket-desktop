@@ -17,8 +17,8 @@ use std::time::Duration;
 #[cfg(target_os = "linux")]
 use pp_protocol::discovery::is_pid_or_descendant;
 
-/// The processes under `pid`, without `pid`. An empty list on Windows, where `taskkill /T` walks
-/// the tree itself.
+/// The processes under `pid`, without `pid`.
+#[cfg(unix)]
 pub(crate) fn processes_under(pid: u32) -> Vec<u32> {
     #[cfg(target_os = "linux")]
     {
@@ -30,14 +30,9 @@ pub(crate) fn processes_under(pid: u32) -> Vec<u32> {
             .filter(|&other| other != pid && is_pid_or_descendant(other, pid))
             .collect()
     }
-    #[cfg(all(unix, not(target_os = "linux")))]
+    #[cfg(not(target_os = "linux"))]
     {
         processes_under_by_pgrep(pid)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        Vec::new()
     }
 }
 

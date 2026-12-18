@@ -110,6 +110,7 @@ pub(crate) fn artifact_extension(artifact_type: &str, bytes: &[u8]) -> &'static 
 }
 
 /// Parses `XDG_DOWNLOAD_DIR="..."` from an XDG `user-dirs.dirs` file, expanding `$HOME`.
+#[cfg_attr(not(any(test, all(unix, not(target_os = "macos")))), allow(dead_code))]
 pub(crate) fn parse_xdg_download_dir(contents: &str, home: Option<&Path>) -> Option<PathBuf> {
     for raw_line in contents.lines() {
         let line = raw_line.trim();
@@ -148,7 +149,7 @@ pub(crate) fn default_downloads_dir() -> PathBuf {
         if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
             return PathBuf::from(profile).join("Downloads");
         }
-        return std::env::temp_dir();
+        std::env::temp_dir()
     }
 
     #[cfg(target_os = "macos")]
@@ -156,7 +157,7 @@ pub(crate) fn default_downloads_dir() -> PathBuf {
         if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
             return PathBuf::from(home).join("Downloads");
         }
-        return std::env::temp_dir();
+        std::env::temp_dir()
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -287,14 +288,17 @@ mod tests {
         let cfg = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/MyDownloads\"\n";
         assert_eq!(
             parse_xdg_download_dir(cfg, Some(home)),
-            Some(PathBuf::from("/home/alice/MyDownloads"))
+            Some(home.join("MyDownloads"))
         );
 
-        let abs = "XDG_DOWNLOAD_DIR=\"/mnt/data/dl\"\n";
-        assert_eq!(
-            parse_xdg_download_dir(abs, Some(home)),
-            Some(PathBuf::from("/mnt/data/dl"))
-        );
+        #[cfg(unix)]
+        {
+            let abs = "XDG_DOWNLOAD_DIR=\"/mnt/data/dl\"\n";
+            assert_eq!(
+                parse_xdg_download_dir(abs, Some(home)),
+                Some(PathBuf::from("/mnt/data/dl"))
+            );
+        }
     }
 
     #[tokio::test]

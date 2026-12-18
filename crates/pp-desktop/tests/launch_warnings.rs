@@ -238,6 +238,21 @@ fn app(dir: &Path) -> Command {
         .env("PI_POCKET_DIR", dir.join("data"))
         .env("PI_CODING_AGENT_DIR", dir.join("agent"))
         .env("RUST_LOG", "warn");
+    #[cfg(windows)]
+    {
+        for key in ["SYSTEMROOT", "WINDIR", "COMSPEC"] {
+            if let Some(val) = std::env::var_os(key) {
+                cmd.env(key, val);
+            }
+        }
+        let tmp = dir.join("tmp");
+        let _ = std::fs::create_dir_all(&tmp);
+        cmd.env("USERPROFILE", dir.join("home"))
+            .env("APPDATA", dir.join("xdg-config"))
+            .env("LOCALAPPDATA", dir.join("xdg-data"))
+            .env("TEMP", &tmp)
+            .env("TMP", &tmp);
+    }
     cmd
 }
 
