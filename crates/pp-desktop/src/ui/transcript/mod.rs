@@ -1976,6 +1976,7 @@ mod tests {
             versions: 1,
             size: 120,
             updated_at: 1_700_000_000_000,
+            ..SessionArtifact::default()
         }];
         room.artifacts_ended.clear();
         room.entries.insert(

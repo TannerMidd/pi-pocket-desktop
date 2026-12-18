@@ -124,7 +124,7 @@ pub struct LiveCompaction {
     pub retry: Option<RetryInfo>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveLimit {
     #[serde(default)]
@@ -135,6 +135,9 @@ pub struct LiveLimit {
     pub kind: String,
     #[serde(default, deserialize_with = "de_u64_lenient")]
     pub until: u64,
+    /// The reset time the provider gave (milliseconds since epoch), when it gave one.
+    #[serde(default, deserialize_with = "de_opt_u64_lenient")]
+    pub reset_at: Option<u64>,
     #[serde(default)]
     pub reason: String,
     #[serde(default)]

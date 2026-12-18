@@ -353,8 +353,8 @@ impl RoomState {
 
     /// Whether version `version` of artifact `id` was deleted (web `rich.js` `InlineArtifact`): the
     /// artifact is listed as deleted (`artifactsEnded`) at or above that version, and `artifacts` no
-    /// longer has that version. `SessionArtifact` keeps only the count and the newest version, so a
-    /// listed artifact has the versions `current - versions + 1 ..= current`.
+    /// longer has that version. Uses `SessionArtifact::version_list` when the server sent it; falls
+    /// back to `current - versions + 1 ..= current` only when `version_list` is empty.
     pub fn artifact_deleted(
         &self,
         id: &str,
@@ -365,8 +365,13 @@ impl RoomState {
             return false;
         };
         let has_version = artifacts.iter().any(|artifact| {
-            artifact.id == id
-                && version <= artifact.current
+            if artifact.id != id {
+                return false;
+            }
+            if !artifact.version_list.is_empty() {
+                return artifact.version_list.contains(&version);
+            }
+            version <= artifact.current
                 && (artifact.versions == 0
                     || version > artifact.current.saturating_sub(artifact.versions))
         });
@@ -758,5 +763,47 @@ mod tests {
             live_view(json!({"blocks": [{"type": "text", "text": "Second"}]})),
         );
         assert_eq!(room(&state).live_blocks, vec![text("Second")]);
+    }
+
+    #[test]
+    fn t32_x70_artifact_deleted_uses_exact_version_list() {
+        let mut state = AppState::default();
+        apply_server_event(
+            &mut state,
+            view(json!({
+                "full": true,
+                "artifacts": [{
+                    "id": "dash",
+                    "title": "Metrics Dashboard",
+                    "type": "text/html",
+                    "versions": [
+                        {"version": 1, "size": 100, "createdAt": 1},
+                        {"version": 5, "size": 200, "createdAt": 2}
+                    ]
+                }],
+                "artifactsEnded": {"dash": 5},
+            })),
+        );
+        let room = room(&state);
+        assert!(
+            !room.artifact_deleted("dash", 1, &room.artifacts),
+            "v1 is in the server's exact version list and must not be marked deleted"
+        );
+        assert!(
+            room.artifact_deleted("dash", 4, &room.artifacts),
+            "v4 is absent from the exact version list [1, 5] and must be marked deleted"
+        );
+        assert!(
+            room.artifact_deleted("dash", 2, &room.artifacts),
+            "v2 is absent from the exact version list [1, 5] and must be marked deleted"
+        );
+        assert!(
+            !room.artifact_deleted("dash", 5, &room.artifacts),
+            "v5 is in the exact version list and must not be marked deleted"
+        );
+        assert!(
+            !room.artifact_deleted("dash", 6, &room.artifacts),
+            "v6 is above artifactsEnded and must not be marked deleted"
+        );
     }
 }

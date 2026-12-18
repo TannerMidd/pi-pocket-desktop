@@ -48,6 +48,9 @@ pub struct ConversationHeader {
     pub spend: ConversationSpend,
     #[serde(default)]
     pub worktree: Option<SessionWorktree>,
+    /// Present when the session's worktree was released (or is releasing); arrives ahead of the coalesced session list.
+    #[serde(default)]
+    pub worktree_released: Option<WorktreeReleased>,
     #[serde(default)]
     pub in_repository: Option<bool>,
 }
@@ -390,6 +393,9 @@ pub struct SessionArtifact {
     pub current: u32,
     #[serde(default)]
     pub versions: u32,
+    /// Exact version numbers present on the server when `versions` arrived as a list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub version_list: Vec<u32>,
     #[serde(default)]
     pub size: u64,
     #[serde(default, deserialize_with = "de_u64_lenient")]
@@ -436,24 +442,28 @@ impl<'de> Deserialize<'de> for SessionArtifact {
             #[serde(default)]
             pub versions: Option<RawArtifactVersions>,
             #[serde(default)]
+            pub version_list: Vec<u32>,
+            #[serde(default)]
             pub size: Option<u64>,
             #[serde(default, deserialize_with = "de_opt_u64_lenient")]
             pub updated_at: Option<u64>,
         }
 
         let h = Helper::deserialize(deserializer)?;
-        let (versions, fallback_current, fallback_size, fallback_updated_at) = match h.versions {
-            Some(RawArtifactVersions::Count(n)) => (n, n, 0, 0),
-            Some(RawArtifactVersions::List(list)) => {
-                let count = list.len() as u32;
-                let latest = list.iter().max_by_key(|v| v.version);
-                let cur = latest.map(|v| v.version).unwrap_or(count);
-                let sz = latest.map(|v| v.size).unwrap_or(0);
-                let ts = latest.map(|v| v.created_at).unwrap_or(0);
-                (count, cur, sz, ts)
-            }
-            None => (0, 0, 0, 0),
-        };
+        let (versions, version_list, fallback_current, fallback_size, fallback_updated_at) =
+            match h.versions {
+                Some(RawArtifactVersions::Count(n)) => (n, h.version_list, n, 0, 0),
+                Some(RawArtifactVersions::List(list)) => {
+                    let count = list.len() as u32;
+                    let nums: Vec<u32> = list.iter().map(|v| v.version).collect();
+                    let latest = list.iter().max_by_key(|v| v.version);
+                    let cur = latest.map(|v| v.version).unwrap_or(count);
+                    let sz = latest.map(|v| v.size).unwrap_or(0);
+                    let ts = latest.map(|v| v.created_at).unwrap_or(0);
+                    (count, nums, cur, sz, ts)
+                }
+                None => (0, h.version_list, 0, 0, 0),
+            };
 
         Ok(SessionArtifact {
             id: h.id,
@@ -463,6 +473,7 @@ impl<'de> Deserialize<'de> for SessionArtifact {
             group: h.group,
             current: h.current.unwrap_or(fallback_current),
             versions,
+            version_list,
             size: h.size.unwrap_or(fallback_size),
             updated_at: h.updated_at.unwrap_or(fallback_updated_at),
         })
@@ -543,7 +554,7 @@ pub struct ViewPayload {
     /// The session each linked session's message is from, by its address (only sessions this person may open).
     #[serde(default)]
     pub linked_peers: Option<HashMap<String, ConversationId>>,
-    /// Artifacts deleted, by id, with when (milliseconds): an inline card shows them as removed.
+    /// The last version number of each deleted artifact, by id: inline cards at or under it show as deleted.
     #[serde(default)]
     pub artifacts_ended: Option<HashMap<String, u64>>,
 }

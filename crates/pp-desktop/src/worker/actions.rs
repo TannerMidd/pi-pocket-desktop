@@ -161,6 +161,7 @@ pub(super) async fn handle_action(
                             kind: "pocket.shell".into(),
                             label: format!("running {command}"),
                             status: "running".into(),
+                            conversation_id: Some(id),
                             subagent: None,
                         });
                     }

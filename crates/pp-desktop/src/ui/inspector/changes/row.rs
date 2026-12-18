@@ -570,6 +570,7 @@ mod tests {
             }),
             files,
             more: 0,
+            ..ChangesResponse::default()
         });
         st.app.rooms.insert(cid, room);
         st.app.active_session = Some(cid);
@@ -633,6 +634,7 @@ mod tests {
             added: Some(4),
             removed: Some(1),
             by_pi: false,
+            ..ChangedFile::default()
         }];
         let (mut rt, mut rx) = changes_runtime(files, 10.0);
         drain_cmds(&mut rx);
@@ -725,6 +727,7 @@ mod tests {
                 added: Some(12),
                 removed: Some(0),
                 by_pi: true,
+                ..ChangedFile::default()
             },
             ChangedFile {
                 path: "untracked.rs".into(),
@@ -732,6 +735,7 @@ mod tests {
                 added: Some(3),
                 removed: Some(0),
                 by_pi: false,
+                ..ChangedFile::default()
             },
         ];
         let (mut rt, mut rx) = changes_runtime(files, 10.0);
@@ -797,6 +801,7 @@ mod tests {
                 added: Some(5),
                 removed: Some(2),
                 by_pi: false,
+                ..ChangedFile::default()
             },
             ChangedFile {
                 path: "removed.rs".into(),
@@ -804,6 +809,7 @@ mod tests {
                 added: Some(0),
                 removed: Some(10),
                 by_pi: false,
+                ..ChangedFile::default()
             },
         ];
         let (mut rt, mut rx) = changes_runtime(files, 10.0);
@@ -853,6 +859,7 @@ mod tests {
                 added: Some(1),
                 removed: Some(0),
                 by_pi: false,
+                ..ChangedFile::default()
             };
             let k = build_kit_cached_for_state(s);
             let t = k.ext::<PocketTokens>();
@@ -901,6 +908,7 @@ mod tests {
                 added: Some(123),
                 removed: Some(45),
                 by_pi: true,
+                ..ChangedFile::default()
             },
             ChangedFile {
                 path: "crates/pp-desktop/src/ui/another-long-path-without-spaces/brand_new_module.rs".into(),
@@ -908,6 +916,7 @@ mod tests {
                 added: Some(99),
                 removed: Some(0),
                 by_pi: true,
+                ..ChangedFile::default()
             },
         ];
         let (mut rt, _rx) = changes_runtime(files, 10.0);

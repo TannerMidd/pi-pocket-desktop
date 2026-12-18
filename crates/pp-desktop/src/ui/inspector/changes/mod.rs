@@ -727,6 +727,7 @@ mod tests {
             }),
             files,
             more: 0,
+            ..ChangesResponse::default()
         });
         st.app.rooms.insert(cid, room);
         st.app.active_session = Some(cid);
@@ -759,6 +760,7 @@ mod tests {
                 added: Some(1),
                 removed: Some(1),
                 by_pi: false,
+                ..ChangedFile::default()
             }],
             Some(path),
             Some(patch),
@@ -989,6 +991,7 @@ mod tests {
                 added: Some(2),
                 removed: Some(2),
                 by_pi: false,
+                ..ChangedFile::default()
             }],
             Some("src/multi.rs"),
             Some(patch),
@@ -1074,6 +1077,7 @@ mod tests {
                 added: Some(2),
                 removed: Some(1),
                 by_pi: false,
+                ..ChangedFile::default()
             },
             ChangedFile {
                 path: "crates/pp-desktop/src/alpha.rs".into(),
@@ -1081,6 +1085,7 @@ mod tests {
                 added: Some(10),
                 removed: Some(3),
                 by_pi: true,
+                ..ChangedFile::default()
             },
             ChangedFile {
                 path: "crates/pp-desktop/src/beta.rs".into(),
@@ -1088,6 +1093,7 @@ mod tests {
                 added: Some(25),
                 removed: Some(0),
                 by_pi: false,
+                ..ChangedFile::default()
             },
         ];
         let (mut rt, _rx) = changes_runtime_with_files(files, None, None, (1280.0, 800.0));

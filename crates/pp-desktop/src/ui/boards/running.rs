@@ -603,6 +603,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
     // internal tasks stay hidden unless held or errored.
     struct TaskRow {
         conv_id: ConversationId,
+        stop_conv_id: ConversationId,
         task_id: u64,
         kind: String,
         group: TaskGroup,
@@ -618,10 +619,12 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 if !is_visible_board_task(task) {
                     continue;
                 }
-                if seen_tasks.insert((rs.id, task.id)) {
+                let stop_conv_id = task.conversation_id.unwrap_or(rs.id);
+                if seen_tasks.insert((stop_conv_id, task.id)) {
                     let group = TaskGroup::from_kind(&task.kind);
                     task_rows.push(TaskRow {
                         conv_id: rs.id,
+                        stop_conv_id,
                         task_id: task.id,
                         kind: task.kind.clone(),
                         group,
@@ -651,6 +654,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             if is_running && seen_tasks.insert((cid, task.task_id)) {
                 task_rows.push(TaskRow {
                     conv_id: cid,
+                    stop_conv_id: cid,
                     task_id: task.task_id,
                     kind: "pocket.background".into(),
                     group: TaskGroup::Background,
@@ -1028,6 +1032,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
 
             for task in group_items {
                 let cid = task.conv_id;
+                let stop_cid = task.stop_conv_id;
                 let tid = task.task_id;
                 let kind_stop = task.kind.clone();
                 let slug = group.slug();
@@ -1092,7 +1097,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                             k,
                             move |s: &mut DesktopState| {
                                 s.send_command(BackendCommand::StopTask {
-                                    conv_id: cid,
+                                    conv_id: stop_cid,
                                     kind: kind_stop.clone(),
                                     task_id: tid,
                                 });
@@ -1498,6 +1503,7 @@ mod tests {
                         label: "watching subagents for work with no progress".into(),
                         status: stall_status.into(),
                         subagent: None,
+                        ..RunningBoardTask::default()
                     },
                     RunningBoardTask {
                         id: 2,
@@ -1505,6 +1511,7 @@ mod tests {
                         label: "watching linked sessions for work with no progress".into(),
                         status: "sleeping".into(),
                         subagent: None,
+                        ..RunningBoardTask::default()
                     },
                     RunningBoardTask {
                         id: 3,
@@ -1512,6 +1519,7 @@ mod tests {
                         label: "waiting for a subagent's answer".into(),
                         status: "running".into(),
                         subagent: None,
+                        ..RunningBoardTask::default()
                     },
                     RunningBoardTask {
                         id: 4,
@@ -1519,6 +1527,7 @@ mod tests {
                         label: courier_label.into(),
                         status: "sleeping".into(),
                         subagent: None,
+                        ..RunningBoardTask::default()
                     },
                 ],
             }],
@@ -1604,6 +1613,7 @@ mod tests {
                         label: "!cargo check".into(),
                         status: "running".into(),
                         subagent: None,
+                        ..RunningBoardTask::default()
                     },
                     RunningBoardTask {
                         id: 12,
@@ -1611,6 +1621,7 @@ mod tests {
                         label: "running in the background: npm test".into(),
                         status: "running".into(),
                         subagent: None,
+                        ..RunningBoardTask::default()
                     },
                     RunningBoardTask {
                         id: 13,
@@ -1618,6 +1629,7 @@ mod tests {
                         label: "running /deploy".into(),
                         status: "running".into(),
                         subagent: None,
+                        ..RunningBoardTask::default()
                     },
                     RunningBoardTask {
                         id: 14,
@@ -1625,6 +1637,7 @@ mod tests {
                         label: "running bash".into(),
                         status: "running".into(),
                         subagent: None,
+                        ..RunningBoardTask::default()
                     },
                 ],
             }],
@@ -1823,6 +1836,7 @@ mod tests {
                             label: format!("!{long}"),
                             status: "running".into(),
                             subagent: None,
+                            ..RunningBoardTask::default()
                         },
                         RunningBoardTask {
                             id: 2,
@@ -1830,6 +1844,7 @@ mod tests {
                             label: format!("running in the background: {long}"),
                             status: "queued".into(),
                             subagent: None,
+                            ..RunningBoardTask::default()
                         },
                         RunningBoardTask {
                             id: 3,
@@ -1837,6 +1852,7 @@ mod tests {
                             label: format!("running /{long}"),
                             status: "running".into(),
                             subagent: None,
+                            ..RunningBoardTask::default()
                         },
                         RunningBoardTask {
                             id: 4,
@@ -1844,6 +1860,7 @@ mod tests {
                             label: format!("holding subagents' reports: {long}"),
                             status: "error".into(),
                             subagent: None,
+                            ..RunningBoardTask::default()
                         },
                     ],
                 }],
@@ -1937,6 +1954,77 @@ mod tests {
                 .iter()
                 .any(|c| matches!(c, BackendCommand::App(AppAction::CancelSchedule { .. }))),
             "second press after > 4 s must NOT queue CancelSchedule: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn t32_x76_stop_task_uses_child_conversation_id() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.workspace_board = Some(WorkspaceBoard::Running);
+        st.app.running_board = Some(RunningBoard {
+            now: 1_760_000_000_000,
+            sessions: vec![RunningBoardSession {
+                id: 101,
+                title: "Parent Session".into(),
+                busy: true,
+                approvals: 0,
+                cwd: "/repo/app".into(),
+                model: Some("faux-1".into()),
+                spent: 0.25,
+                tasks: vec![
+                    RunningBoardTask {
+                        id: 55,
+                        kind: "pocket.shell".into(),
+                        label: "!cargo test".into(),
+                        status: "running".into(),
+                        conversation_id: Some(202),
+                        subagent: Some("worker".into()),
+                    },
+                    RunningBoardTask {
+                        id: 56,
+                        kind: "pocket.background".into(),
+                        label: "running in the background: npm test".into(),
+                        status: "running".into(),
+                        conversation_id: None,
+                        subagent: None,
+                    },
+                ],
+            }],
+            schedules: vec![],
+        });
+
+        let mut rt = run_board(st, (1280.0, 900.0));
+        drain_cmds(&mut rx);
+
+        rt.click("running-task-stop-shell-101-55");
+        rt.frame(0.016);
+        let cmds = drain_cmds(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::StopTask {
+                    conv_id: 202,
+                    kind,
+                    task_id: 55,
+                } if kind == "pocket.shell"
+            )),
+            "clicking Stop on child subagent task must post StopTask to child conv_id 202, got: {cmds:?}"
+        );
+
+        rt.click("running-task-stop-bg-101-56");
+        rt.frame(0.016);
+        let cmds = drain_cmds(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::StopTask {
+                    conv_id: 101,
+                    kind,
+                    task_id: 56,
+                } if kind == "pocket.background"
+            )),
+            "clicking Stop on a task without conversation_id must fall back to board session 101, got: {cmds:?}"
         );
     }
 }
