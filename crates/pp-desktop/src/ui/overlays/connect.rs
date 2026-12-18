@@ -1,4 +1,4 @@
-use pp_state::{ActiveModal, AppAction, ConnectionStatus};
+use pp_state::{AppAction, ConnectionStatus};
 use rune::{Cursor, El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Kit, ScrollBar, TextInput};
 
@@ -14,6 +14,9 @@ use super::widgets::{push_modal, modal_header_with_icon, close_active_modal, pri
 // ---------------------------------------------------------------------------
 // Connect to Server Modal
 // ---------------------------------------------------------------------------
+
+/// The status-line pill that opens the Connect dialog: focus goes back to it when it closes.
+const CONNECT_OPENER: &str = "status-connection-pill";
 
 pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketTokens) {
     let header = modal_header_with_icon(
@@ -198,7 +201,8 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
         .child(actions)
         .child(hint);
 
-    let card = col().w_full().min_h(0.0).child(header).child(
+    // SH-02: when the dialog closes, focus goes back to the control that opens it.
+    let card = col().w_full().min_h(0.0).focus_return(CONNECT_OPENER).child(header).child(
         col()
             .key("connect-scroll")
             .w_full()
@@ -384,24 +388,15 @@ fn submit_connect(st: &mut DesktopState) {
     };
     let live = !st.app.demo_mode && st.cmd_tx.is_some();
     st.app.connect_error = None;
-    if live && st.app.connection.is_connected() && st.app.connection_id.is_some() {
-        // SF-01: a connection works. It stays until the new address answers.
+    if live {
+        // SF-01, SH-01: the worker asks the new address once, and connects only when it
+        // answers. A working connection stays until then; with none, the app stays as it was
+        // (offline, or the retry of the old address), and nothing retries a bad address.
         st.try_connect(url, token);
         return;
     }
-    st.dispatch(AppAction::Connect {
-        url: url.clone(),
-        token,
-    });
-    if live {
-        // SB-04: the dialog stays open until the first connection to this address succeeds
-        // (the Connected event closes it) or fails (the dialog shows why). A switch of server
-        // in `dispatch` forgets the old server's modal: open it again.
-        st.app.connect_trial = Some(url);
-        st.app.active_modal = Some(ActiveModal::Connect);
-    } else {
-        st.app.connect_trial = None;
-        st.app.active_modal = None;
-    }
+    st.dispatch(AppAction::Connect { url, token });
+    st.app.connect_trial = None;
+    st.app.active_modal = None;
 }
 
