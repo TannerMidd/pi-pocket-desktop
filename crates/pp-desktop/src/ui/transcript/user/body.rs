@@ -1575,4 +1575,244 @@ mod tests {
             )
         );
     }
+
+    fn dump_entry_layout(rt: &Runtime<DesktopState>, tag: &str) {
+        let all = rt.elements();
+        println!("=== T-87 headless 1280x800 layout ({tag}) ===");
+        for e in &all {
+            if e.exiting {
+                continue;
+            }
+            let key = e.key.as_deref().unwrap_or("");
+            let interesting = key.starts_with("primary-user-1")
+                || key.starts_with("primary-agent-1")
+                || key.starts_with("primary-agent-raw-1")
+                || e.text.as_deref().is_some_and(|txt| {
+                    txt.contains("demo-skill")
+                        || txt.contains("pricing.ts")
+                        || txt.contains("subtotalCents")
+                        || txt.contains("Show raw")
+                        || txt.contains("<skill")
+                });
+            if interesting {
+                println!(
+                    "  key={:?} role={:?} label={:?} help={:?} text={:?} rect=[{:.1}, {:.1}, {:.1}, {:.1}]",
+                    e.key,
+                    e.role,
+                    e.accessible_name,
+                    e.help,
+                    e.text,
+                    e.rect[0],
+                    e.rect[1],
+                    e.rect[2],
+                    e.rect[3],
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn t87_si01_skill_message_renders_user_bubble_with_chip_code_and_mention() {
+        let skill_path = "/tmp/shop-web/.pi/skills/demo-skill/SKILL.md";
+        let swi_msg = format!(
+            "<skill name=\"demo-skill\" location=\"{skill_path}\">\n\
+             References are relative to /tmp/shop-web/.pi/skills/demo-skill.\n\n\
+             Review pricing carefully.\n\
+             </skill>\n\n\
+             Review @src/pricing.ts with `subtotalCents`"
+        );
+        let mut st = room_state(vec![user_entry(1, &swi_msg, None)]);
+        st.app.look = ThemeLook::Pocket;
+        st.app.user.id = "u-owner".into();
+        st.app.user.name = "Owner".into();
+        st.app.users = vec![make_user("u-owner", "Owner", "owner")];
+        st.app
+            .rooms
+            .get_mut(&101)
+            .expect("room 101")
+            .authors
+            .insert("1".into(), "u-owner".into());
+
+        let mut rt = run(st, (1280.0, 800.0));
+        dump_entry_layout(&rt, "SW-I skill message");
+
+        // Must render as the person's bubble, never as an agent card with Show raw.
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("primary-user-1-card")),
+            "SI-01: skill message must render inside the user bubble card"
+        );
+        assert!(
+            !rt.elements().iter().any(|e| {
+                !e.exiting
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("primary-agent-1"))
+            }),
+            "SI-01: skill message must not render as an agent card"
+        );
+        assert!(
+            !has_text(&rt, "Show raw"),
+            "SI-01: skill user bubble must not show agent card 'Show raw'"
+        );
+        assert!(
+            !has_text(&rt, "<skill") && !has_text(&rt, "References are relative"),
+            "SI-01: expanded skill XML wrapper must stay hidden"
+        );
+
+        // Author header is preserved.
+        assert!(
+            has_exact_text(&rt, "Owner"),
+            "SI-01: author name 'Owner' must appear in the user bubble"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("primary-user-1-avatar")),
+            "SI-01: author avatar must appear in the user bubble"
+        );
+
+        // Skill chip shows skill name, location tooltip/help, and opens the skill file on click.
+        let chip_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("primary-user-1-skill"))
+            .expect("SI-01: skill chip must render inside the user bubble");
+        assert_eq!(chip_el.role, "button");
+        assert_eq!(
+            chip_el.accessible_name.as_deref(),
+            Some("Open skill demo-skill")
+        );
+        assert_eq!(
+            chip_el.help.as_deref(),
+            Some(skill_path),
+            "SI-01: skill chip tooltip/help must show the skill file location"
+        );
+        assert!(
+            has_exact_text(&rt, "demo-skill"),
+            "SI-01: skill chip must display the skill name 'demo-skill'"
+        );
+
+        // Request body parses inline code run and @file mention (no literal backticks).
+        assert_eq!(
+            parse_inline("Review @src/pricing.ts with `subtotalCents`", &[]),
+            vec![
+                InlinePart::Plain("Review "),
+                InlinePart::Mention {
+                    written: "@src/pricing.ts",
+                    path: "src/pricing.ts",
+                },
+                InlinePart::Plain(" with "),
+                InlinePart::Code("subtotalCents"),
+            ]
+        );
+        assert!(
+            !has_text(&rt, "`subtotalCents`"),
+            "SI-01: inline code backticks must be formatted, not literal"
+        );
+        assert!(
+            has_text(&rt, "subtotalCents"),
+            "SI-01: inline code run 'subtotalCents' must render in the request body"
+        );
+
+        let mention_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("primary-user-1-mention-0"))
+            .expect("SI-01: @src/pricing.ts must render as a clickable mention button");
+        assert_eq!(mention_el.role, "button");
+        assert_eq!(
+            mention_el.accessible_name.as_deref(),
+            Some("Open src/pricing.ts")
+        );
+        assert_eq!(mention_el.text.as_deref(), Some("@src/pricing.ts"));
+
+        assert_no_horizontal_overflow(&rt, "primary-user-1", "SI-01 skill bubble at 1280x800");
+
+        // Pressing the skill chip opens the skill file in the Files viewer.
+        let chip_pos = rt
+            .find("primary-user-1-skill")
+            .expect("skill chip hittable");
+        rt.pointer_move(chip_pos.0, chip_pos.1);
+        rt.frame(3.0);
+        rt.pointer_down(chip_pos.0, chip_pos.1);
+        rt.pointer_up(chip_pos.0, chip_pos.1);
+        rt.frame(3.2);
+        assert_eq!(rt.state.app.inspector, InspectorTab::Files);
+        assert_eq!(
+            rt.state.app.rooms[&101].selected_file_path.as_deref(),
+            Some(skill_path),
+            "SI-01: pressing skill chip must open its location in Files"
+        );
+
+        // Pressing @src/pricing.ts opens src/pricing.ts in the Files viewer.
+        let mention_pos = rt
+            .find("primary-user-1-mention-0")
+            .expect("mention button hittable");
+        rt.pointer_move(mention_pos.0, mention_pos.1);
+        rt.frame(4.0);
+        rt.pointer_down(mention_pos.0, mention_pos.1);
+        rt.pointer_up(mention_pos.0, mention_pos.1);
+        rt.frame(4.2);
+        assert_eq!(rt.state.app.inspector, InspectorTab::Files);
+        assert_eq!(
+            rt.state.app.rooms[&101].selected_file_path.as_deref(),
+            Some("src/pricing.ts"),
+            "SI-01: pressing @src/pricing.ts must open src/pricing.ts in Files"
+        );
+    }
+
+    #[test]
+    fn t87_si01_skill_without_request_shows_chip_only() {
+        let skill_path = "/repo/skills/lint/SKILL.md";
+        let bare_msg = format!(
+            "<skill name=\"lint\" location=\"{skill_path}\">\n\
+             References are relative to /repo/skills/lint.\n\n\
+             Lint instructions.\n\
+             </skill>"
+        );
+        let mut st = room_state(vec![user_entry(1, &bare_msg, None)]);
+        st.app.look = ThemeLook::Pocket;
+        st.app.user.id = "u-owner".into();
+        st.app.user.name = "Owner".into();
+        st.app.users = vec![make_user("u-owner", "Owner", "owner")];
+        st.app
+            .rooms
+            .get_mut(&101)
+            .expect("room 101")
+            .authors
+            .insert("1".into(), "u-owner".into());
+
+        let rt = run(st, (1280.0, 800.0));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("primary-user-1-card")),
+            "SI-01: bare skill message must render inside the user bubble"
+        );
+        assert!(
+            !has_text(&rt, "Show raw"),
+            "SI-01: bare skill message must not show agent card 'Show raw'"
+        );
+        assert!(
+            !has_text(&rt, "Lint instructions.") && !has_text(&rt, "<skill"),
+            "SI-01: expanded skill XML body must not leak"
+        );
+        let chip_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("primary-user-1-skill"))
+            .expect("SI-01: bare skill message must render the skill chip");
+        assert_eq!(chip_el.role, "button");
+        assert_eq!(chip_el.help.as_deref(), Some(skill_path));
+        assert!(has_exact_text(&rt, "lint"));
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("primary-user-1-prose-0")),
+            "SI-01: skill message without a request must render the chip only (no prose block)"
+        );
+        assert_no_horizontal_overflow(&rt, "primary-user-1", "SI-01 bare skill bubble at 1280x800");
+    }
 }

@@ -15,7 +15,7 @@ use super::tools::open_agy_run_viewer;
 use super::util::{AGENT_CARD_PREVIEW_LINES, format_clock_hm, truncate_chars};
 
 // ---------------------------------------------------------------------------
-// Agent / Task / Background / Schedule / Goal / Linked / Relay / Surface / Skill Cards
+// Agent / Task / Background / Schedule / Goal / Linked / Relay / Surface Cards
 // ---------------------------------------------------------------------------
 
 /// Character threshold for folding long plain/markdown card bodies (matches web `FOLD_CHARS`).
@@ -37,7 +37,6 @@ pub(crate) enum AgentCardKind {
     Watch,
     Via,
     Scheduled,
-    Skill,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,7 +86,6 @@ pub(crate) struct ParsedAgentCard {
     agy_has_report: bool,
     subagent_name: Option<String>,
     linked_address: Option<String>,
-    skill_location: Option<String>,
     raw: String,
 }
 
@@ -106,13 +104,6 @@ pub(crate) fn parse_agent_cards_authored(
     let trimmed = body.trim();
     if trimmed.is_empty() {
         return None;
-    }
-
-    // `/skill:name` expansions are sent by people (so `from` may be present on multi-user servers).
-    if trimmed.starts_with("<skill ")
-        && let Some(card) = parse_skill_card(trimmed, body)
-    {
-        return Some(vec![card]);
     }
 
     // On multi-user servers `from` carries `[from: Name]` (`named` on web).
@@ -156,7 +147,6 @@ pub(crate) fn parse_agent_cards_authored(
                 agy_has_report: false,
                 subagent_name: None,
                 linked_address: None,
-                skill_location: None,
                 raw: body.to_string(),
             }]);
         }
@@ -207,7 +197,6 @@ pub(crate) fn parse_agent_cards_authored(
             agy_has_report: false,
             subagent_name: None,
             linked_address: None,
-            skill_location: None,
             raw: body.to_string(),
         }]);
     }
@@ -316,7 +305,6 @@ fn parse_single_background_card(part: &str, raw: &str) -> Option<ParsedAgentCard
         agy_has_report,
         subagent_name: None,
         linked_address: None,
-        skill_location: None,
         raw: raw.to_string(),
     })
 }
@@ -439,7 +427,6 @@ fn parse_single_subagent_card(part: &str, raw: &str) -> Option<ParsedAgentCard> 
         agy_has_report: false,
         subagent_name: Some(name.to_string()),
         linked_address: None,
-        skill_location: None,
         raw: raw.to_string(),
     })
 }
@@ -491,62 +478,6 @@ fn parse_goal_card(text: &str, raw: &str) -> Option<ParsedAgentCard> {
         agy_has_report: false,
         subagent_name: None,
         linked_address: None,
-        skill_location: None,
-        raw: raw.to_string(),
-    })
-}
-
-// ---------------------------------------------------------------------------
-// Skill expansion (`/skill:name`, P-066)
-// ---------------------------------------------------------------------------
-
-fn parse_skill_card(trimmed: &str, raw: &str) -> Option<ParsedAgentCard> {
-    let rest = trimmed.strip_prefix("<skill name=\"")?;
-    let (name, after_name) = rest.split_once("\" location=\"")?;
-    if name.is_empty() || name.contains('\n') {
-        return None;
-    }
-    let (location, after_loc) = after_name.split_once("\">")?;
-    if location.is_empty() || location.contains('\n') {
-        return None;
-    }
-
-    // Match server's `>\n...\n</skill>` as well as single-line `<skill ...>...</skill>`.
-    let after_close = if let Some(body_after_nl) = after_loc.strip_prefix('\n') {
-        let end_idx = body_after_nl.find("\n</skill>")?;
-        &body_after_nl[end_idx + "\n</skill>".len()..]
-    } else {
-        let end_idx = after_loc.find("</skill>")?;
-        &after_loc[end_idx + "</skill>".len()..]
-    };
-
-    let request = if after_close.is_empty() {
-        None
-    } else {
-        let after_nl = after_close.strip_prefix('\n')?;
-        let req = after_nl.trim();
-        (!req.is_empty()).then(|| req.to_string())
-    };
-
-    Some(ParsedAgentCard {
-        kind: AgentCardKind::Skill,
-        icon: &icons::SPARKLE,
-        tone: AgentTone::Agent,
-        state_badge: "Skill".to_string(),
-        source: String::new(),
-        title: format!("/skill:{name}"),
-        unknown_sender: false,
-        mono_title: false,
-        lead: None,
-        command: None,
-        body: request.map(|r| (AgentBodyKind::Plain, r)),
-        outcome: None,
-        meta: Vec::new(),
-        agy_run: None,
-        agy_has_report: false,
-        subagent_name: None,
-        linked_address: None,
-        skill_location: Some(location.to_string()),
         raw: raw.to_string(),
     })
 }
@@ -709,7 +640,6 @@ fn parse_relay_card(label: &str, sent: &str, raw: &str) -> Option<ParsedAgentCar
         agy_has_report: false,
         subagent_name: None,
         linked_address: None,
-        skill_location: None,
         raw: raw.to_string(),
     })
 }
@@ -751,7 +681,6 @@ fn parse_surface_card(id: &str, sent: &str, raw: &str) -> Option<ParsedAgentCard
         agy_has_report: false,
         subagent_name: None,
         linked_address: None,
-        skill_location: None,
         raw: raw.to_string(),
     })
 }
@@ -865,7 +794,6 @@ fn parse_linked_card(
         agy_has_report: false,
         subagent_name: None,
         linked_address: Some(address.to_string()),
-        skill_location: None,
         raw: raw.to_string(),
     })
 }
@@ -989,7 +917,6 @@ fn parse_via_card(text: &str, outer_scheduled: bool, raw: &str) -> Option<Parsed
         agy_has_report: false,
         subagent_name: None,
         linked_address: None,
-        skill_location: None,
         raw: raw.to_string(),
     })
 }
@@ -1137,142 +1064,96 @@ pub(crate) fn render_agent_cards(
                 (card.title.as_str(), card.unknown_sender, None)
             };
 
-        let header_left = if card.kind == AgentCardKind::Skill {
-            let mut chip = row()
-                .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-skill-chip"))
-                .items_center()
-                .gap(5.0)
-                .px(9.0)
-                .py(3.5)
-                .radius(t.r_pill)
-                .fill(accent.alpha(0.14))
-                .fluid()
-                .child(icons::svg(card.icon, 12.5, accent))
+        let mut meta_line = row()
+            .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-meta"))
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(6.0)
+            .flex_wrap()
+            .child(
+                text(card.state_badge.as_str())
+                    .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-state"))
+                    .font(k.ty.small_medium)
+                    .color(accent)
+                    .truncate()
+                    .fluid(),
+            );
+
+        if !card.source.is_empty() && !card.source.eq_ignore_ascii_case(&card.state_badge) {
+            meta_line = meta_line
                 .child(
-                    text(card.title.as_str())
-                        .font(k.ty.small_medium)
-                        .color(accent)
+                    text("·")
+                        .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-dot1"))
+                        .font(k.ty.small)
+                        .color(t.faint),
+                )
+                .child(
+                    text(card.source.as_str())
+                        .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-src"))
+                        .font(k.ty.small)
+                        .color(t.muted)
                         .truncate()
                         .fluid(),
                 );
-            if let Some(loc) = card.skill_location.clone() {
-                chip = chip
-                    .role("button")
-                    .label(format!("Open skill {}", card.title))
-                    .hover_fill(accent.alpha(0.22))
-                    .cursor(Cursor::Pointer)
-                    .on_press(move |st: &mut DesktopState| {
-                        st.open_file_in_viewer(conv_id, &loc, None);
-                    });
-            }
-            let mut skill_row = row()
-                .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-hl"))
-                .grow(1.0)
-                .fluid()
-                .items_center()
-                .gap(8.0)
-                .child(chip);
-            if let Some(ref ts) = time_str {
-                skill_row = skill_row.child(
+        }
+
+        if let Some(ref ts) = time_str {
+            meta_line = meta_line
+                .child(
+                    text("·")
+                        .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-dot2"))
+                        .font(k.ty.small)
+                        .color(t.faint),
+                )
+                .child(
                     text(ts.as_str())
                         .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-ts"))
                         .font(k.ty.small)
                         .color(t.muted),
                 );
-            }
-            skill_row
-        } else {
-            let mut meta_line = row()
-                .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-meta"))
-                .w_full()
-                .min_w(0.0)
-                .items_center()
-                .gap(6.0)
-                .flex_wrap()
-                .child(
-                    text(card.state_badge.as_str())
-                        .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-state"))
-                        .font(k.ty.small_medium)
-                        .color(accent)
-                        .truncate()
-                        .fluid(),
-                );
+        }
 
-            if !card.source.is_empty() && !card.source.eq_ignore_ascii_case(&card.state_badge) {
-                meta_line = meta_line
+        let title_font = if card.mono_title {
+            k.ty.mono
+        } else if is_unknown_title {
+            k.ty.ui
+        } else {
+            k.ty.ui_medium
+        };
+        let title_color = if is_unknown_title { t.muted } else { t.text };
+
+        let header_left = row()
+            .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-hl"))
+            .grow(1.0)
+            .fluid()
+            .items_center()
+            .gap(10.0)
+            .child(
+                row()
+                    .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-ic"))
+                    .size(24.0, 24.0)
+                    .center()
+                    .radius(t.r_row)
+                    .fill(accent.alpha(0.14))
+                    .child(icons::svg(card.icon, 13.5, accent)),
+            )
+            .child(
+                col()
+                    .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-who"))
+                    .grow(1.0)
+                    .fluid()
+                    .gap(2.0)
+                    .child(meta_line)
                     .child(
-                        text("·")
-                            .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-dot1"))
-                            .font(k.ty.small)
-                            .color(t.faint),
-                    )
-                    .child(
-                        text(card.source.as_str())
-                            .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-src"))
-                            .font(k.ty.small)
-                            .color(t.muted)
+                        text(display_title)
+                            .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-title"))
+                            .font(title_font)
+                            .color(title_color)
                             .truncate()
                             .fluid(),
-                    );
-            }
-
-            if let Some(ref ts) = time_str {
-                meta_line = meta_line
-                    .child(
-                        text("·")
-                            .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-dot2"))
-                            .font(k.ty.small)
-                            .color(t.faint),
-                    )
-                    .child(
-                        text(ts.as_str())
-                            .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-ts"))
-                            .font(k.ty.small)
-                            .color(t.muted),
-                    );
-            }
-
-            let title_font = if card.mono_title {
-                k.ty.mono
-            } else if is_unknown_title {
-                k.ty.ui
-            } else {
-                k.ty.ui_medium
-            };
-            let title_color = if is_unknown_title { t.muted } else { t.text };
-
-            row()
-                .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-hl"))
-                .grow(1.0)
-                .fluid()
-                .items_center()
-                .gap(10.0)
-                .child(
-                    row()
-                        .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-ic"))
-                        .size(24.0, 24.0)
-                        .center()
-                        .radius(t.r_row)
-                        .fill(accent.alpha(0.14))
-                        .child(icons::svg(card.icon, 13.5, accent)),
-                )
-                .child(
-                    col()
-                        .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-who"))
-                        .grow(1.0)
-                        .fluid()
-                        .gap(2.0)
-                        .child(meta_line)
-                        .child(
-                            text(display_title)
-                                .key(format!("{pane_key}-agent-{entry_id}-{card_idx}-title"))
-                                .font(title_font)
-                                .color(title_color)
-                                .truncate()
-                                .fluid(),
-                        ),
-                )
-        };
+                    ),
+            );
 
         // Top-right Open button: only rendered when an actual target exists (linked peer in
         // `s.app.sessions`, subagent conversation, or Antigravity run).
@@ -2052,34 +1933,27 @@ mod tests {
             Deploy steps.\n\
             </skill>\n\n\
             Ship v2 to staging";
-        let cards = parse_agent_cards(text, Some("Tanner")).expect("skill card");
-        assert_eq!(cards.len(), 1);
-        let card = &cards[0];
-        assert_eq!(card.kind, AgentCardKind::Skill);
-        assert_eq!(card.title, "/skill:deploy");
-        assert_eq!(
-            card.skill_location.as_deref(),
-            Some("/repo/skills/deploy/SKILL.md")
-        );
-        assert_eq!(
-            card.body,
-            Some((AgentBodyKind::Plain, "Ship v2 to staging".to_string()))
+        assert!(
+            parse_agent_cards(text, Some("Tanner")).is_none(),
+            "SI-01: skill message with request belongs to the user bubble, not an agent card"
         );
 
         let no_request = "<skill name=\"lint\" location=\"/repo/skills/lint/SKILL.md\">\n\
             Lint instructions.\n\
             </skill>";
-        let bare_cards = parse_agent_cards(no_request, None).expect("skill without request");
-        assert_eq!(bare_cards[0].title, "/skill:lint");
-        assert_eq!(bare_cards[0].body, None);
+        assert!(
+            parse_agent_cards(no_request, None).is_none(),
+            "SI-01: skill message without request belongs to the user bubble, not an agent card"
+        );
 
-        // Headless render: shows `/skill:deploy` chip and request, never `<skill` XML.
+        // Headless render: draws as the person's bubble with chip and request, never `<skill` XML.
         let st = room_with_user_entry(text.to_string(), Some("Tanner".into()));
         let rt = run(st, (390.0, 844.0));
-        assert!(has_text_exact(&rt, "/skill:deploy"));
+        assert!(has_text_exact(&rt, "deploy"));
         assert!(has_text_containing(&rt, "Ship v2 to staging"));
         assert!(!has_text_containing(&rt, "<skill name="));
-        assert_no_horizontal_overflow(&rt, "primary-agent-42", "skill card at 390x844");
+        assert!(!has_text_exact(&rt, "Show raw"));
+        assert_no_horizontal_overflow(&rt, "primary-user-42", "skill user bubble at 390x844");
     }
 
     #[test]
@@ -2226,6 +2100,36 @@ mod tests {
             &rt,
             "primary-agent-42",
             "relay card raw well with 400-char sender at 390x844",
+        );
+    }
+
+    #[test]
+    fn t87_si01_skill_message_is_not_an_agent_card() {
+        let swi_skill = "<skill name=\"demo-skill\" location=\"/tmp/shop-web/.pi/skills/demo-skill/SKILL.md\">\n\
+            References are relative to /tmp/shop-web/.pi/skills/demo-skill.\n\n\
+            Review pricing carefully.\n\
+            </skill>\n\n\
+            Review @src/pricing.ts with `subtotalCents`";
+        assert!(
+            parse_agent_cards(swi_skill, None).is_none(),
+            "SI-01: skill message without from must not parse as an agent card"
+        );
+        assert!(
+            parse_agent_cards(swi_skill, Some("Owner")).is_none(),
+            "SI-01: skill message with from must not parse as an agent card"
+        );
+        assert!(
+            parse_agent_cards_authored(swi_skill, Some("Owner"), true).is_none(),
+            "SI-01: authored skill message must not parse as an agent card"
+        );
+
+        let bare_skill = "<skill name=\"lint\" location=\"/repo/skills/lint/SKILL.md\">\n\
+            References are relative to /repo/skills/lint.\n\n\
+            Lint instructions.\n\
+            </skill>";
+        assert!(
+            parse_agent_cards(bare_skill, None).is_none(),
+            "SI-01: bare skill message without request must not parse as an agent card"
         );
     }
 }
