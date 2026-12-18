@@ -668,8 +668,8 @@ impl DesktopState {
     }
 
     /// Cancel of a local start that keeps the working connection (X-161): the window stops
-    /// waiting and stays on the working server, and the dialog stays open. A server that
-    /// started already keeps running; a later local start finds it.
+    /// waiting and stays on the working server, and the dialog stays open. The worker ends the
+    /// start, and the server that it spawned stops with its process tree (X-171).
     pub(crate) fn cancel_local_start(&mut self) {
         if !self.local_start_try {
             return;

@@ -19,21 +19,84 @@ use rune::AppHandle;
 use tokio::sync::{mpsc as tokio_mpsc, oneshot, watch};
 use tracing::{info, warn};
 
+use super::start_guard::{ServerStops, StartedChild, wait_for_stops};
 use crate::app_state::DesktopState;
 
 /// Gracefully shuts down a Desktop-managed `pi-pocket --desktop` launcher process.
 ///
 /// Dropping `stdin` triggers the launcher's built-in `--desktop` EOF shutdown path, which cleanly
 /// tears down any Cloudflare tunnel or Tailscale Serve mount and releases `launcher.lock`.
-/// Falls back to SIGKILL if the process does not exit within 5 seconds.
+/// Falls back to SIGKILL of the whole process tree if the process does not exit within 5
+/// seconds.
 pub(super) async fn shutdown_managed_child(mut child: tokio::process::Child) {
     drop(child.stdin.take());
-    if tokio::time::timeout(Duration::from_secs(5), child.wait())
-        .await
-        .is_err()
+    stop_after_grace(&mut child).await;
+}
+
+/// The time that a launcher whose standard input closed gets to stop its server and quit.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// Waits [`STOP_GRACE`] for `child` to quit. Then it kills `child` and every process under it
+/// (CONN-FIX-7): a launcher killed alone leaves its server running, which holds the port and the
+/// data folder.
+async fn stop_after_grace(child: &mut tokio::process::Child) {
+    if tokio::time::timeout(STOP_GRACE, child.wait()).await.is_ok() {
+        return;
+    }
+    let tree = child.id().map(processes_under).unwrap_or_default();
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    kill_processes(&tree).await;
+}
+
+/// The processes under `pid`, found with the process-tree walk of T-03
+/// ([`is_pid_or_descendant`]). Only Linux lists them; elsewhere the list is empty.
+fn processes_under(pid: u32) -> Vec<u32> {
+    #[cfg(target_os = "linux")]
     {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+            .filter(|&other| other != pid && is_pid_or_descendant(other, pid))
+            .collect()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        Vec::new()
+    }
+}
+
+/// `true` while `pid` runs (Linux); a zombie does not run.
+#[cfg(target_os = "linux")]
+pub(super) fn process_runs(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(')')
+            .is_some_and(|(_, rest)| !rest.trim_start().starts_with(['Z', 'X']))
+    })
+}
+
+/// Kills the processes `pids` (SIGKILL) and waits a short time until they end.
+async fn kill_processes(pids: &[u32]) {
+    if pids.is_empty() {
+        return;
+    }
+    let _ = tokio::process::Command::new("kill")
+        .arg("-KILL")
+        .args(pids.iter().map(u32::to_string))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await;
+    #[cfg(target_os = "linux")]
+    for _ in 0..40 {
+        if !pids.iter().any(|&pid| process_runs(pid)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
@@ -84,13 +147,7 @@ pub(super) fn watch_managed_child(
             biased;
             _ = stop_rx => {
                 drop(stdin.take());
-                if tokio::time::timeout(Duration::from_secs(5), child.wait())
-                    .await
-                    .is_err()
-                {
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                }
+                stop_after_grace(&mut child).await;
             }
             res = child.wait() => {
                 drop(stdin.take());
@@ -402,6 +459,7 @@ pub(super) async fn try_spawn_and_wait(
     data_dir: Option<&Path>,
     access_mode: Option<&str>,
     keep_status: bool,
+    stops: &ServerStops,
     ui: &AppHandle<DesktopState>,
     emit: &Arc<dyn Fn(ServerEvent) + Send + Sync>,
 ) -> Option<SpawnedServer> {
@@ -460,6 +518,8 @@ pub(super) async fn try_spawn_and_wait(
         .filter(|m| is_valid_access_mode(m))
         .map(access_mode_label)
         .unwrap_or("Local");
+    // CONN-FIX-7: the server of a cancelled or replaced start quits first.
+    wait_for_stops(stops, Duration::from_secs(1), emit).await;
     info!(
         source = source.label(),
         version = version_label,
@@ -480,7 +540,7 @@ pub(super) async fn try_spawn_and_wait(
 
     let mut child = match spawn_server_from_source_with_access(&source, data_dir, None, access_mode)
     {
-        Ok(c) => super::start_guard::StartedChild::new(c),
+        Ok(c) => StartedChild::new(c, stops.clone()),
         Err(e) => {
             let msg = format!(
                 "Failed to spawn local Pi Pocket server ({}): {e}",
@@ -1121,7 +1181,7 @@ mod tests {
         // for the server to answer; then the worker cancels it (`cancel_bootstrap`).
         let (held_tx, held_rx) = oneshot::channel();
         let start = tokio::spawn(async move {
-            let _child = super::super::start_guard::StartedChild::new(child);
+            let _child = StartedChild::new(child, ServerStops::default());
             let _ = held_tx.send(());
             std::future::pending::<()>().await;
         });
