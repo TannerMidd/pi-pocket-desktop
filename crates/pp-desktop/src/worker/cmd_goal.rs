@@ -32,6 +32,7 @@ pub(super) async fn handle(
                         "Pi keeps going until {command} passes, checked after each answer."
                     ),
                     link: None,
+                    server_origin: super::server_origin_of(client.base_url()),
                 }));
                 Ok(())
             }
@@ -68,6 +69,7 @@ pub(super) async fn handle(
                             started.number
                         ),
                         link: None,
+                        server_origin: super::server_origin_of(client.base_url()),
                     }));
                     Ok(())
                 }

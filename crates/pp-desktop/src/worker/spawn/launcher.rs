@@ -418,6 +418,7 @@ pub(super) async fn try_spawn_and_wait(
             level: level.to_string(),
             link: None,
             message,
+            server_origin: None,
         }));
     };
 

@@ -33,6 +33,7 @@ pub(super) async fn handle(
                 level: "info".into(),
                 link: None,
                 message: "Opened the new session. The original is unchanged.".into(),
+                server_origin: super::server_origin_of(client.base_url()),
             }));
         }
         BackendCommand::ResendEntry {

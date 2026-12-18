@@ -98,6 +98,7 @@ pub(super) async fn handle(
                     level,
                     message,
                     link: None,
+                    server_origin: super::server_origin_of(client.base_url()),
                 }));
                 if let Ok(plan) = client.cleanup_plan(None, older_than_days).await {
                     emit(BackendEvent::CleanupPlanLoaded(plan));
@@ -167,6 +168,7 @@ pub(super) async fn handle(
                         level: "info".to_string(),
                         message: notice,
                         link: None,
+                        server_origin: super::server_origin_of(client.base_url()),
                     }));
                 }
                 Err(err) => {
@@ -196,6 +198,7 @@ pub(super) async fn handle(
                     level: "info".to_string(),
                     message: notice,
                     link: None,
+                    server_origin: super::server_origin_of(client.base_url()),
                 }));
                 if let Ok(plan) = client.cleanup_plan(None, older_than_days).await {
                     emit(BackendEvent::CleanupPlanLoaded(plan));
@@ -217,6 +220,7 @@ pub(super) async fn handle(
                             level: "info".to_string(),
                             message: "Cancelled scheduled database purge.".to_string(),
                             link: None,
+                            server_origin: super::server_origin_of(client.base_url()),
                         }));
                     }
                     if let Ok(plan) = client.cleanup_plan(None, older_than_days).await {

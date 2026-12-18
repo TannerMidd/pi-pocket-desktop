@@ -43,6 +43,7 @@ pub(super) async fn handle(
                         level: "info".into(),
                         message: format!("{}: {count} {noun} saved.", saved.name),
                         link: None,
+                        server_origin: super::server_origin_of(client.base_url()),
                     }));
                     emit(BackendEvent::CustomProviderSaved { id: saved.id });
                 }
@@ -65,6 +66,7 @@ pub(super) async fn handle(
                         level: "info".into(),
                         message: format!("{}: {count} {noun} saved.", saved.name),
                         link: None,
+                        server_origin: super::server_origin_of(client.base_url()),
                     }));
                     emit(BackendEvent::CustomProviderSaved { id: saved.id });
                 }

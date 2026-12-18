@@ -111,6 +111,7 @@ pub(super) async fn handle(
                 level: "info".into(),
                 link: None,
                 message: format!("Exported {} to {}", export.name, export.path),
+                server_origin: super::server_origin_of(client.base_url()),
             }));
             emit(BackendEvent::DesignExported {
                 conv_id,
@@ -130,6 +131,7 @@ pub(super) async fn handle(
                 level: "info".into(),
                 link: None,
                 message: format!("Restored v{version} as new version v{new_version}"),
+                server_origin: super::server_origin_of(client.base_url()),
             }));
             emit(BackendEvent::DesignVersionRestored {
                 conv_id,
@@ -302,6 +304,7 @@ pub(super) async fn handle(
                     if made.fixed == 1 { "" } else { "es" },
                     made.version
                 ),
+                server_origin: super::server_origin_of(client.base_url()),
             }));
             emit(BackendEvent::DesignVersionRestored {
                 conv_id,

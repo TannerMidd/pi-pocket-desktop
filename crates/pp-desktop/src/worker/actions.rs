@@ -331,6 +331,7 @@ pub(super) async fn handle_action(
                 level: "info".into(),
                 message: "Restarting… Running work continues after the restart.".into(),
                 link: None,
+                server_origin: super::server_origin_of(client.base_url()),
             }));
         }
         AppAction::SetModelAutoCompact { model, tokens } => {
@@ -347,7 +348,9 @@ pub(super) async fn handle_action(
         AppAction::RefreshModels => match client.refresh_models().await {
             Ok(result) => {
                 emit_ev(BackendEvent::ModelsRefreshed(result.clone()));
-                emit(ServerEvent::Notice(model_refresh_notice(&result)));
+                let mut notice = model_refresh_notice(&result);
+                notice.server_origin = super::server_origin_of(client.base_url());
+                emit(ServerEvent::Notice(notice));
             }
             Err(err) => {
                 let message = super::user_facing_error(&err);
@@ -616,6 +619,7 @@ pub(super) async fn handle_action(
                 level: "info".into(),
                 message: crate::ui::inspector::revert_notice_text(&path, is_new),
                 link: None,
+                server_origin: super::server_origin_of(client.base_url()),
             }));
             let changes = client.get_changes(id).await?;
             emit(ServerEvent::ChangesLoaded {
@@ -720,6 +724,7 @@ pub(super) async fn handle_action(
                 level: "info".into(),
                 link: None,
                 message: "Extension settings saved".into(),
+                server_origin: super::server_origin_of(client.base_url()),
             }));
         }
         AppAction::RunExtensionCommand {
@@ -738,6 +743,7 @@ pub(super) async fn handle_action(
                     level: receipt.level.unwrap_or_else(|| "info".into()),
                     link: None,
                     message: msg,
+                    server_origin: super::server_origin_of(client.base_url()),
                 }));
             }
         }
@@ -859,5 +865,6 @@ pub(crate) fn model_refresh_notice(
         level: if has_errors { "error" } else { "info" }.to_string(),
         message: format!("{summary}{suffix}"),
         link: None,
+        server_origin: None,
     }
 }

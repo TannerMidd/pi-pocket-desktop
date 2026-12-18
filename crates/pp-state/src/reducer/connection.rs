@@ -376,6 +376,7 @@ mod tests {
                 level: "info".into(),
                 message: "Restarting Pi Pocket server in LAN mode…".into(),
                 link: None,
+                server_origin: None,
             }),
         );
         assert!(st.notices.last().is_some_and(|n| n.connection));
@@ -387,6 +388,7 @@ mod tests {
                 level: "info".into(),
                 message: "Saved".into(),
                 link: None,
+                server_origin: None,
             }),
         );
         assert!(st.notices.last().is_some_and(|n| !n.connection));
@@ -512,6 +514,120 @@ mod tests {
             f_dns.detail.to_ascii_lowercase().contains("no such host"),
             "X-135: dialog detail for dns: {:?}",
             f_dns.detail
+        );
+    }
+
+    /// X-162: a server-tagged notice is never promoted to a connection notice while reconnecting
+    /// (so `reset_server_scope` drops it on switch), and a tagged notice for another server is
+    /// dropped immediately even when not connected. Untagged connection notices keep the SC-01 rule.
+    #[test]
+    fn t68_x162_tagged_notice_drops_for_other_server_and_clears_on_switch() {
+        let mut st = connected("http://127.0.0.1:4001");
+        st.connection_id = Some("conn-a".into());
+
+        // Server A reconnects; a tagged notice from A arrives while not Connected.
+        apply_server_event(
+            &mut st,
+            ServerEvent::Reconnecting {
+                attempt: 1,
+                reason: "stream closed by server".into(),
+            },
+        );
+        apply_server_event(
+            &mut st,
+            ServerEvent::Notice(NoticeEvent {
+                level: "info".into(),
+                message: "Saved artifact on A".into(),
+                link: None,
+                server_origin: Some("http://127.0.0.1:4001".into()),
+            }),
+        );
+        assert!(
+            st.notices
+                .last()
+                .is_some_and(|n| n.message == "Saved artifact on A" && !n.connection),
+            "X-162: tagged notice of A while reconnecting must not be a connection notice: {:?}",
+            st.notices
+        );
+
+        // An untagged connection notice while not Connected still counts as a connection notice.
+        apply_server_event(
+            &mut st,
+            ServerEvent::Notice(NoticeEvent {
+                level: "info".into(),
+                message: "Starting Pi Pocket server…".into(),
+                link: None,
+                server_origin: None,
+            }),
+        );
+        assert!(
+            st.notices
+                .last()
+                .is_some_and(|n| n.message == "Starting Pi Pocket server…" && n.connection)
+        );
+
+        // Switch to server B: A's notice goes, the connection notice stays.
+        apply_server_event(
+            &mut st,
+            ServerEvent::Connected {
+                url: "http://127.0.0.1:4002".into(),
+            },
+        );
+        let left: Vec<&str> = st.notices.iter().map(|n| n.message.as_str()).collect();
+        assert_eq!(left, vec!["Starting Pi Pocket server…"]);
+
+        // A late tagged notice of A arriving after switching to B is dropped (both Connected and
+        // Reconnecting on B).
+        apply_server_event(
+            &mut st,
+            ServerEvent::Notice(NoticeEvent {
+                level: "info".into(),
+                message: "Late notice from A while connected to B".into(),
+                link: None,
+                server_origin: Some("http://127.0.0.1:4001".into()),
+            }),
+        );
+        apply_server_event(
+            &mut st,
+            ServerEvent::Reconnecting {
+                attempt: 1,
+                reason: "stream closed by server".into(),
+            },
+        );
+        apply_server_event(
+            &mut st,
+            ServerEvent::Notice(NoticeEvent {
+                level: "info".into(),
+                message: "Late notice from A while B reconnects".into(),
+                link: None,
+                server_origin: Some("http://127.0.0.1:4001".into()),
+            }),
+        );
+        let left: Vec<&str> = st.notices.iter().map(|n| n.message.as_str()).collect();
+        assert_eq!(left, vec!["Starting Pi Pocket server…"]);
+
+        // Origin matching normalizes default ports and trailing slashes.
+        apply_server_event(
+            &mut st,
+            ServerEvent::Connected {
+                url: "HTTP://Example.COM/".into(),
+            },
+        );
+        apply_server_event(
+            &mut st,
+            ServerEvent::Notice(NoticeEvent {
+                level: "info".into(),
+                message: "Normalized origin match".into(),
+                link: None,
+                server_origin: Some("http://example.com:80".into()),
+            }),
+        );
+        assert!(
+            st.notices
+                .iter()
+                .any(|n| n.message == "Normalized origin match" && !n.connection),
+            "{:?}",
+            st.notices
         );
     }
 }

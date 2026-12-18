@@ -556,8 +556,32 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
                 notice.level
             };
             if !notice.message.trim().is_empty() {
-                if notice.link.is_none() && !state.connection.is_connected() {
-                    // No server stream is open: the worker tells about the connection (SC-01).
+                if let Some(origin) = notice
+                    .server_origin
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let matches_current = match (
+                        normalize_origin(origin),
+                        normalize_origin(&state.server_url),
+                    ) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => {
+                            !state.server_url.trim().is_empty()
+                                && normalize_server_url(origin)
+                                    == normalize_server_url(&state.server_url)
+                        }
+                    };
+                    if matches_current {
+                        // Tagged with a server origin (X-162): belongs to that server, never a
+                        // connection notice, so a switch to another server clears it even if it
+                        // arrived while the stream was reconnecting.
+                        state.push_server_notice(level, notice.message, notice.link);
+                    }
+                } else if notice.link.is_none() && !state.connection.is_connected() {
+                    // No server origin and no server stream is open: the worker tells about the
+                    // connection (SC-01).
                     state.push_connection_notice(level, notice.message);
                 } else {
                     state.push_server_notice(level, notice.message, notice.link);

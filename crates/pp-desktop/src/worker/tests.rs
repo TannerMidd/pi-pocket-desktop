@@ -408,6 +408,7 @@ async fn switch_rig(
     let client = PocketClient::new(&base_url, "test-token").expect("client");
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let mut st = crate::app_state::DesktopState::new_with_demo(Some(tx), None, false);
+    st.app.server_url = base_url;
     st.app.connection_id = Some("conn-1".into());
     let rig = SwitchRig {
         client,
