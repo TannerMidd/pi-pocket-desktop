@@ -1199,6 +1199,10 @@ pub enum BackendEvent {
     CleanupPurgeFailed {
         error: String,
     },
+    /// Cleanup plan load failed with a user-facing message (X-221).
+    CleanupPlanFailed {
+        error: String,
+    },
     // ── lane: sessions.find ───────────────────────────────────────────
     //    sessions.find: add new items at the end of this lane.
     // ── end of sessions.find lane header ──

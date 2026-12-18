@@ -110,6 +110,9 @@ impl DesktopState {
                 true
             }
             "cleanup" => {
+                if !self.app.user.role.eq_ignore_ascii_case("owner") {
+                    return Some(false);
+                }
                 self.run_named_action("cleanup");
                 true
             }

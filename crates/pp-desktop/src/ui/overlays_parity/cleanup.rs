@@ -4,11 +4,11 @@ use pp_protocol::types::{
     AutoCleanupPreview, AutoCleanupStatus, ConversationId, ScheduledPurge, WorktreeInventory,
 };
 use pp_state::format_bytes;
-use rune::{Color, El, Icon, ScrollSpec, col, el, row, text};
+use rune::{Color, El, Icon, ScrollSpec, Tx, WakeKey, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 use serde_json::Value;
 
-use crate::app_state::DesktopState;
+use crate::app_state::{DesktopState, Overlay};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
@@ -23,10 +23,21 @@ use super::widgets::{empty_state_box, parity_modal_header, summary_stat_tile};
 // 11. Overlay::SessionCleanup (Clean up Archived Sessions)
 // ===========================================================================
 
+/// Keyed wake handle for refreshing relative ages in the Clean up sheet at most once per minute (X-222).
+const CLEANUP_AGE_WAKE_KEY: WakeKey = WakeKey::new(0x434C_4E55_5041);
+
 /// Local UI state for the Clean up Archived Sessions extras (P-018):
 /// worktree inventory, automatic worktree cleanup settings & preview, and database purge scheduling.
 #[derive(Debug, Clone)]
 pub(crate) struct CleanupUiState {
+    // Cleanup plan error
+    pub plan_error: Option<String>,
+
+    // Relative-age clock updated by `tick_cleanup_clock` (at most once per minute, X-222)
+    pub age_clock_ms: Option<u64>,
+    pub age_clock_last_minute: Option<i64>,
+    pub age_clock_anchor: Option<(u64, f64)>,
+
     // Worktree inventory
     pub inventory: Option<WorktreeInventory>,
     pub inventory_scanning: bool,
@@ -58,6 +69,10 @@ pub(crate) struct CleanupUiState {
 impl Default for CleanupUiState {
     fn default() -> Self {
         Self {
+            plan_error: None,
+            age_clock_ms: None,
+            age_clock_last_minute: None,
+            age_clock_anchor: None,
             inventory: None,
             inventory_scanning: false,
             inventory_removing_label: None,
@@ -96,6 +111,60 @@ fn now_epoch_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Pure read of the Clean up sheet's cached epoch timestamp (ms) for `view()`.
+/// Never calls `SystemTime::now()` during rendering so live-only pointer moves never drift (X-222).
+fn cleanup_clock_now_ms(s: &DesktopState) -> u64 {
+    s.cleanup_ui
+        .age_clock_ms
+        .or_else(|| s.cleanup_ui.inventory.as_ref().map(|inv| inv.scanned_at))
+        .unwrap_or(0)
+}
+
+impl DesktopState {
+    /// Updates `cleanup_ui.age_clock_ms` at most once per minute while `Overlay::SessionCleanup`
+    /// is open, scheduling a keyed wake on the next minute boundary (X-222).
+    pub(crate) fn tick_cleanup_clock(&mut self, now: f64, tx: &mut Tx) -> bool {
+        if !matches!(self.overlay, Some(Overlay::SessionCleanup)) || !now.is_finite() {
+            tx.cancel_wake(CLEANUP_AGE_WAKE_KEY);
+            self.cleanup_ui.age_clock_last_minute = None;
+            self.cleanup_ui.age_clock_anchor = None;
+            return false;
+        }
+
+        let minute = (now / 60.0).floor() as i64;
+        let next_wake = (minute as f64 + 1.0) * 60.0;
+        tx.wake_at_key(CLEANUP_AGE_WAKE_KEY, next_wake);
+
+        let (base_ms, base_secs) = match self.cleanup_ui.age_clock_anchor {
+            Some(anchor) => anchor,
+            None => {
+                let base_ms = now_epoch_ms();
+                let base_secs = (minute as f64) * 60.0;
+                self.cleanup_ui.age_clock_anchor = Some((base_ms, base_secs));
+                (base_ms, base_secs)
+            }
+        };
+
+        if self.cleanup_ui.age_clock_last_minute != Some(minute)
+            || self.cleanup_ui.age_clock_ms.is_none()
+        {
+            let base_min_secs = if base_secs.is_finite() {
+                (base_secs / 60.0).floor() * 60.0
+            } else {
+                0.0
+            };
+            let cur_min_secs = (minute as f64) * 60.0;
+            let delta_ms = ((cur_min_secs - base_min_secs).max(0.0) * 1000.0).round() as u64;
+            let next_ms = base_ms.saturating_add(delta_ms);
+            self.cleanup_ui.age_clock_last_minute = Some(minute);
+            let prev = self.cleanup_ui.age_clock_ms.replace(next_ms);
+            return prev != Some(next_ms);
+        }
+
+        false
+    }
 }
 
 fn format_age_ms(timestamp_ms: Option<u64>, now_ms: u64) -> String {
@@ -553,22 +622,27 @@ fn render_worktree_inventory_section(
     } else {
         "Scan worktrees"
     };
-    let scan_btn = cleanup_button(
-        "cleanup-scan-worktree-inventory",
-        scan_label,
-        Some(&icons::BRANCH),
-        false,
-        busy,
-        k,
-        t,
-        |st| {
-            st.cleanup_ui.inventory_scanning = true;
-            st.cleanup_ui.inventory_error = None;
-            st.send_command(BackendCommand::CleanupWorktreeInventory);
-        },
-    );
+    let header_right = if !has_inventory && ui.inventory_error.is_some() {
+        el()
+    } else {
+        cleanup_button(
+            "cleanup-scan-worktree-inventory",
+            scan_label,
+            Some(&icons::BRANCH),
+            false,
+            busy,
+            k,
+            t,
+            |st| {
+                st.cleanup_ui.inventory_scanning = true;
+                st.cleanup_ui.inventory_error = None;
+                st.send_command(BackendCommand::CleanupWorktreeInventory);
+            },
+        )
+    };
 
-    let mut section = section_card("cleanup-worktree-inventory", "Worktree inventory", scan_btn, t, k)
+    let mut section =
+        section_card("cleanup-worktree-inventory", "Worktree inventory", header_right, t, k)
         .child(
             text("Reconciles Pocket's managed worktree roots, session records, stale Git registrations, and retained Pocket branches across known local repositories on demand. Orphans, ambiguous entries, branches, and Git records are read-only and never deleted here.")
                 .font(k.ty.small)
@@ -1136,24 +1210,28 @@ fn render_auto_cleanup_section(s: &DesktopState, now_ms: u64, k: &Kit, t: &Pocke
         } else {
             "Load status"
         };
-        let load_btn = cleanup_button(
-            "cleanup-auto-load",
-            load_label,
-            Some(&icons::RELOAD),
-            false,
-            busy,
-            k,
-            t,
-            |st| {
-                st.cleanup_ui.auto_loading_status = true;
-                st.cleanup_ui.auto_error = None;
-                st.send_command(BackendCommand::CleanupAutoStatus);
-            },
-        );
+        let header_right = if ui.auto_error.is_some() {
+            el()
+        } else {
+            cleanup_button(
+                "cleanup-auto-load",
+                load_label,
+                Some(&icons::RELOAD),
+                false,
+                busy,
+                k,
+                t,
+                |st| {
+                    st.cleanup_ui.auto_loading_status = true;
+                    st.cleanup_ui.auto_error = None;
+                    st.send_command(BackendCommand::CleanupAutoStatus);
+                },
+            )
+        };
         let mut sec = section_card(
             "cleanup-auto-section",
             "Automatic worktree cleanup",
-            load_btn,
+            header_right,
             t,
             k,
         )
@@ -1939,7 +2017,8 @@ pub(super) fn push_session_cleanup(
     k: &Kit,
     t: &PocketTokens,
 ) {
-    let now_ms = now_epoch_ms();
+    let now_ms = cleanup_clock_now_ms(s);
+    let plan_error = s.cleanup_ui.plan_error.as_deref();
     let header = parity_modal_header(
         &icons::TRASH,
         t.err,
@@ -1971,6 +2050,8 @@ pub(super) fn push_session_cleanup(
             t,
             move |st| {
                 st.cleanup_age_days = days;
+                st.cleanup_plan = None;
+                st.cleanup_ui.plan_error = None;
                 st.send_command(BackendCommand::CleanupPlan {
                     ids: None,
                     older_than_days: (days > 0).then_some(days),
@@ -1982,7 +2063,9 @@ pub(super) fn push_session_cleanup(
     let mut body = col().w_full().min_w(0.0).padding(16.0).gap(12.0);
     let mut planned_ids: Vec<ConversationId> = Vec::new();
 
-    if let Some(plan) = s.cleanup_plan.as_ref() {
+    if let Some(err) = plan_error {
+        body = body.child(inline_error_box("cleanup-plan-error", err, k, t));
+    } else if let Some(plan) = s.cleanup_plan.as_ref() {
         planned_ids = extract_cleanup_ids(&plan.sessions);
         let sess_count = plan.sessions.len();
         let wt_count = plan
@@ -2161,11 +2244,24 @@ pub(super) fn push_session_cleanup(
         );
     }
 
-    // Extras (P-018): Worktree inventory, Automatic worktree cleanup, and Database purge scheduling
-    body = body.child(render_worktree_inventory_section(s, now_ms, k, t));
-    body = body.child(render_auto_cleanup_section(s, now_ms, k, t));
-    if let Some(db_section) = render_database_purge_section(s, now_ms, k, t) {
-        body = body.child(db_section);
+    // Extras (P-018): Worktree inventory, Automatic worktree cleanup, and Database purge scheduling.
+    // Hidden while the plan load failed (or before the initial plan loads without preloaded data, X-221).
+    if plan_error.is_none() {
+        if s.cleanup_plan.is_some()
+            || s.cleanup_ui.inventory.is_some()
+            || s.cleanup_ui.inventory_error.is_some()
+        {
+            body = body.child(render_worktree_inventory_section(s, now_ms, k, t));
+        }
+        if s.cleanup_plan.is_some()
+            || s.cleanup_ui.auto_status.is_some()
+            || s.cleanup_ui.auto_error.is_some()
+        {
+            body = body.child(render_auto_cleanup_section(s, now_ms, k, t));
+        }
+        if let Some(db_section) = render_database_purge_section(s, now_ms, k, t) {
+            body = body.child(db_section);
+        }
     }
 
     let ids_wt = planned_ids.clone();
@@ -2229,10 +2325,11 @@ pub(super) fn push_session_cleanup(
             el()
         });
 
-    let card = col()
-        .w_full()
-        .child(header)
-        .child(age_row)
+    let mut card = col().w_full().child(header);
+    if plan_error.is_none() {
+        card = card.child(age_row);
+    }
+    let card = card
         .child(
             col()
                 .key("cleanup-scroll")
@@ -2724,6 +2821,321 @@ mod tests {
         assert!(
             cancelled_cmd,
             "clicking Cancel scheduled purge must dispatch CleanupCancelPurge"
+        );
+    }
+
+    #[tokio::test]
+    async fn t99_x221_cleanup_load_error_shows_message() {
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+
+        use pp_protocol::{PocketClient, ServerEvent};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback mock server");
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        let n = sock.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&chunk[..n]);
+                        if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let body = r#"{"error":"Owner access required."}"#;
+                    let resp = format!(
+                        "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let client = PocketClient::new(format!("http://{addr}"), "guest-token").expect("client");
+        let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+            let events = events.clone();
+            Arc::new(move |ev| events.lock().unwrap().push(ev))
+        };
+        let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+            let emit = emit.clone();
+            Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+        };
+        let bg_map = Arc::new(Mutex::new(HashMap::new()));
+
+        crate::worker::dispatch::execute_command(
+            client,
+            Some("conn-t99".into()),
+            1,
+            bg_map,
+            BackendCommand::CleanupPlan {
+                ids: None,
+                older_than_days: Some(30),
+            },
+            &emit,
+            &emit_srv,
+        )
+        .await;
+
+        server_task.abort();
+
+        let emitted = events.lock().unwrap().clone();
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.app.demo_mode = false;
+        st.app.user.role = "guest".to_string();
+        st.cleanup_plan = None;
+        st.open_overlay(Overlay::SessionCleanup);
+        for ev in emitted {
+            st.apply_backend_event(ev);
+        }
+
+        let rt = run_cleanup(st, (1280.0, 800.0));
+        assert_no_horizontal_overflow(&rt, "", "t99 cleanup plan 403 error 1280x800");
+        let texts = visible_texts(&rt);
+
+        assert!(
+            texts.iter().any(|t| t == "Owner access required."),
+            "X-221: sheet must show user_facing_error message on 403, got {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("Loading cleanup plan")),
+            "X-221: sheet must never stay on Loading cleanup plan after 403, got {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t == "Scan worktrees"),
+            "X-221: sheet must hide Scan worktrees button after load failure, got {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t == "Load status"),
+            "X-221: sheet must hide Load status button after load failure, got {texts:?}"
+        );
+    }
+
+    #[test]
+    fn t99_x222_inventory_hover_has_no_live_only_warning() {
+        use crate::text_flow::check::rect_of;
+        use crate::worker::LaunchConfig;
+
+        let mut rt = crate::build_app(LaunchConfig {
+            url: None,
+            token: None,
+            data_dir: None,
+            repo_dir: None,
+            auto_spawn: false,
+            access_mode: None,
+            demo_scene: Some("chat".into()),
+        })
+        .headless_runtime((1280.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        rt.update(|st, _| {
+            st.app.demo_mode = false;
+            let now_ms = super::now_epoch_ms();
+            let folders: Vec<WorktreeFolderEntry> = (0..30)
+                .map(|idx| WorktreeFolderEntry {
+                    name: format!("wt-{idx}"),
+                    path: format!("/srv/data/worktrees/wt-{idx}"),
+                    kind: "session".to_string(),
+                    ownership: json!({
+                        "status": "session",
+                        "sessionId": 200 + idx,
+                        "title": format!("Archived worktree {idx}"),
+                        "archived": true,
+                        "ownerName": "Tanner"
+                    }),
+                    branch: Some(format!("pocket/wt-{idx}")),
+                    source: None,
+                    repo_path: Some("/srv/repos/app".to_string()),
+                    last_activity_at: Some(now_ms.saturating_sub(59_998 - (idx as u64) * 10)),
+                    last_activity_source: "session".to_string(),
+                    bytes: Some(4096),
+                    bytes_truncated: false,
+                    git_state: "clean".to_string(),
+                    eligible_for_removal: true,
+                    protected_reason: None,
+                    git_registered: Some(true),
+                    git_locked: Some(false),
+                })
+                .collect();
+            let count = folders.len() as u64;
+            st.cleanup_plan = Some(CleanupPlanResponse {
+                sessions: vec![],
+                storage: json!({ "fileBytes": 4096 }),
+                job: None,
+                auto_cleanup: None,
+            });
+            st.cleanup_ui.inventory = Some(WorktreeInventory {
+                scanned_at: now_ms,
+                root_path: "/srv/data/worktrees".to_string(),
+                root_error: None,
+                roots: vec![],
+                folders,
+                stale_registrations: vec![],
+                branches: vec![],
+                repos: vec![],
+                summary: WorktreeInventorySummary {
+                    folder_count: count,
+                    eligible_count: count,
+                    eligible_bytes: count * 4096,
+                    eligible_bytes_truncated: false,
+                    protected_count: 0,
+                    orphan_count: 0,
+                    ambiguous_count: 0,
+                    total_disk_bytes: count * 4096,
+                    total_disk_bytes_truncated: false,
+                    stale_registration_count: 0,
+                    leftover_branch_count: 0,
+                    live_branch_count: 0,
+                },
+                limits: WorktreeInventoryLimits::default(),
+                errors: vec![],
+            });
+            st.open_overlay(Overlay::SessionCleanup);
+        });
+        rt.frame(0.05);
+
+        let scroll_rect = rect_of(&rt, "cleanup-scroll-scroll-area");
+        let cx = scroll_rect[0] + scroll_rect[2] * 0.5;
+        let cy = scroll_rect[1] + scroll_rect[3] * 0.5;
+        for step in 0..20 {
+            rt.frame(0.25);
+            rt.pointer_move(cx + (step as f32) * 2.0, cy + (step as f32) * 3.0);
+        }
+
+        assert!(
+            rt.live_only_warnings().is_empty(),
+            "X-222: moving pointer over worktree inventory must emit zero Tx::live_only warnings, got: {:?}",
+            rt.live_only_warnings()
+        );
+    }
+
+    #[test]
+    fn t99_x222_cleanup_age_clock_ticks_once_per_minute() {
+        use crate::worker::LaunchConfig;
+
+        const BASE_MS: u64 = 1_765_000_000_000;
+
+        let mut rt = crate::build_app(LaunchConfig {
+            url: None,
+            token: None,
+            data_dir: None,
+            repo_dir: None,
+            auto_spawn: false,
+            access_mode: None,
+            demo_scene: Some("chat".into()),
+        })
+        .headless_runtime((1280.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        rt.update(|st, _| {
+            st.app.demo_mode = false;
+            st.cleanup_ui.age_clock_anchor = Some((BASE_MS, 0.0));
+            st.cleanup_ui.age_clock_ms = None;
+            st.cleanup_ui.age_clock_last_minute = None;
+            st.cleanup_plan = Some(CleanupPlanResponse {
+                sessions: vec![],
+                storage: json!({ "fileBytes": 4096 }),
+                job: None,
+                auto_cleanup: None,
+            });
+            st.cleanup_ui.inventory = Some(WorktreeInventory {
+                scanned_at: BASE_MS,
+                root_path: "/srv/data/worktrees".to_string(),
+                root_error: None,
+                roots: vec![],
+                folders: vec![WorktreeFolderEntry {
+                    name: "wt-clock".to_string(),
+                    path: "/srv/data/worktrees/wt-clock".to_string(),
+                    kind: "session".to_string(),
+                    ownership: json!({
+                        "status": "session",
+                        "sessionId": 301,
+                        "title": "Clock tick session",
+                        "archived": true,
+                        "ownerName": "Tanner"
+                    }),
+                    branch: Some("pocket/wt-clock".to_string()),
+                    source: None,
+                    repo_path: Some("/srv/repos/app".to_string()),
+                    last_activity_at: Some(BASE_MS - 10_000),
+                    last_activity_source: "session".to_string(),
+                    bytes: Some(4096),
+                    bytes_truncated: false,
+                    git_state: "clean".to_string(),
+                    eligible_for_removal: true,
+                    protected_reason: None,
+                    git_registered: Some(true),
+                    git_locked: Some(false),
+                }],
+                stale_registrations: vec![],
+                branches: vec![],
+                repos: vec![],
+                summary: WorktreeInventorySummary {
+                    folder_count: 1,
+                    eligible_count: 1,
+                    eligible_bytes: 4096,
+                    eligible_bytes_truncated: false,
+                    protected_count: 0,
+                    orphan_count: 0,
+                    ambiguous_count: 0,
+                    total_disk_bytes: 4096,
+                    total_disk_bytes_truncated: false,
+                    stale_registration_count: 0,
+                    leftover_branch_count: 0,
+                    live_branch_count: 0,
+                },
+                limits: WorktreeInventoryLimits::default(),
+                errors: vec![],
+            });
+            st.open_overlay(Overlay::SessionCleanup);
+        });
+
+        // Minute 0: shows "just now", stays unchanged through 59.1s (rt.frame takes delta seconds).
+        rt.frame(0.1);
+        assert_eq!(rt.state.cleanup_ui.age_clock_ms, Some(BASE_MS));
+        let texts_m0 = visible_texts(&rt);
+        assert!(
+            texts_m0.iter().any(|t| t.contains("Activity: just now")),
+            "X-222: expected 'just now' in minute 0, got {texts_m0:?}"
+        );
+
+        rt.frame(30.0);
+        assert_eq!(rt.state.cleanup_ui.age_clock_ms, Some(BASE_MS));
+        rt.frame(29.0);
+        assert_eq!(rt.state.cleanup_ui.age_clock_ms, Some(BASE_MS));
+        let texts_m0_late = visible_texts(&rt);
+        assert!(
+            texts_m0_late.iter().any(|t| t.contains("Activity: just now")),
+            "X-222: age must not change before the 60s tick, got {texts_m0_late:?}"
+        );
+
+        // Minute 1 (60.1s): timer ticks once and updates to "1m ago" with zero live_only warnings.
+        rt.frame(1.0);
+        assert_eq!(rt.state.cleanup_ui.age_clock_ms, Some(BASE_MS + 60_000));
+        let texts_m1 = visible_texts(&rt);
+        assert!(
+            texts_m1.iter().any(|t| t.contains("Activity: 1m ago")),
+            "X-222: expected '1m ago' after 60s timer tick, got {texts_m1:?}"
+        );
+        assert!(
+            rt.live_only_warnings().is_empty(),
+            "X-222: minute clock tick must produce zero live_only warnings, got: {:?}",
+            rt.live_only_warnings()
         );
     }
 }
