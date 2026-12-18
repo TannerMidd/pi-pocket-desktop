@@ -75,9 +75,12 @@ fn sync_track(track: &mut SelectionTrack, st: &DesktopState) {
     }
 }
 
-fn visible_sidebar_rows(
-    elements: &[ElementInfo],
-) -> (Vec<(ConversationId, [f32; 4])>, Option<[f32; 4]>) {
+struct VisibleSidebarRows {
+    rows: Vec<(ConversationId, [f32; 4])>,
+    scroll_rect: Option<[f32; 4]>,
+}
+
+fn visible_sidebar_rows(elements: &[ElementInfo]) -> VisibleSidebarRows {
     let list_idx = elements
         .iter()
         .position(|e| !e.exiting && e.key.as_deref() == Some("sidebar-grouped-list"));
@@ -122,7 +125,7 @@ fn visible_sidebar_rows(
             rows.push((id, e.rect));
         }
     }
-    (rows, scroll_rect)
+    VisibleSidebarRows { rows, scroll_rect }
 }
 
 fn visible_span(
@@ -167,7 +170,7 @@ fn row_at_window_y(
 }
 
 fn select_range_to(st: &mut DesktopState, target_id: ConversationId, elements: &[ElementInfo]) {
-    let (rows, _) = visible_sidebar_rows(elements);
+    let VisibleSidebarRows { rows, .. } = visible_sidebar_rows(elements);
     let is_visible = |id: ConversationId| rows.iter().any(|&(rid, _)| rid == id);
 
     let anchor = SELECTION_TRACK.with(|cell| {
@@ -241,7 +244,7 @@ fn is_mod_drag(d: &Drag) -> bool {
 }
 
 fn apply_mod_drag_at(st: &mut DesktopState, seq: u64, wy: f32, elements: &[ElementInfo]) {
-    let (rows, scroll_rect) = visible_sidebar_rows(elements);
+    let VisibleSidebarRows { rows, scroll_rect } = visible_sidebar_rows(elements);
     let Some(target_id) = row_at_window_y(&rows, scroll_rect, wy) else {
         return;
     };
