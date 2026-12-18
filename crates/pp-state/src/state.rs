@@ -616,6 +616,7 @@ pub struct AppState {
     pub sent_history: Vec<String>,
     pub history_idx: Option<usize>,
     pub quoted_entry: Option<(u64, String)>,
+    pub people_quote: Option<(u64, String)>,
 
     pub expanded_tools: HashSet<String>,
     pub expanded_groups: HashSet<String>,
@@ -830,6 +831,7 @@ impl Default for AppState {
             sent_history: Vec::new(),
             history_idx: None,
             quoted_entry: None,
+            people_quote: None,
 
             expanded_tools: HashSet::new(),
             expanded_groups: HashSet::new(),

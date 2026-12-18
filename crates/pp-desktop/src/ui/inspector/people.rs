@@ -13,7 +13,10 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
-use super::widgets::{empty_state, icon_small_button, icon_primary_button, truncate_chars, entry_excerpt};
+use super::widgets::{
+    compact_icon_action, empty_state, entry_excerpt, icon_primary_button, icon_small_button,
+    truncate_chars,
+};
 
 // ---------------------------------------------------------------------------
 // People Tab (Presence + Chat / Notes / Pins)
@@ -273,6 +276,7 @@ fn render_people_chat(
     t: &PocketTokens,
 ) -> El {
     let subtitle = row()
+        .key("people-chat-subtitle")
         .w_full()
         .px(12.0)
         .py(6.0)
@@ -372,7 +376,7 @@ fn render_people_chat(
                                     text(truncate_chars(&q.text, 120))
                                         .font(k.ty.small)
                                         .color(t.muted)
-                                        .wrap(),
+                                        .flow(),
                                 ),
                         ),
                 );
@@ -430,7 +434,7 @@ fn render_people_chat(
         .child(el().grow(1.0).min_w(0.0).child(chat_input))
         .child(send_btn);
 
-    col()
+    let mut body = col()
         .key("people-chat-body")
         .w_full()
         .grow(1.0)
@@ -445,8 +449,55 @@ fn render_people_chat(
                 .scroll(ScrollSpec { stick_bottom: true })
                 .child(messages)
                 .scroll_bar(k),
+        );
+
+    if let Some((entry_id, ref excerpt)) = s.app.people_quote {
+        body = body.child(render_people_quote_strip(entry_id, excerpt, k, t));
+    }
+
+    body.child(input_bar)
+}
+
+fn render_people_quote_strip(entry_id: u64, excerpt: &str, k: &Kit, t: &PocketTokens) -> El {
+    let single_line: String = excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let preview = if single_line.is_empty() {
+        format!("Entry #{entry_id}")
+    } else {
+        single_line
+    };
+    row()
+        .key("people-chat-quote-draft")
+        .w_full()
+        .min_w(0.0)
+        .px(12.0)
+        .py(6.0)
+        .gap(6.0)
+        .items_center()
+        .fill(t.well)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+        .child(
+            text("Discussing")
+                .font(k.ty.small_medium)
+                .color(t.brand),
         )
-        .child(input_bar)
+        .child(
+            text(preview)
+                .font(k.ty.small)
+                .color(t.muted)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(compact_icon_action(
+            "people-chat-quote-dismiss".to_string(),
+            &icons::CLOSE,
+            t.muted,
+            k.c.hover,
+            "Stop quoting",
+            |st: &mut DesktopState| {
+                st.app.people_quote = None;
+            },
+        ))
 }
 
 fn send_chat_message(st: &mut DesktopState, cid: ConversationId) {
@@ -455,10 +506,11 @@ fn send_chat_message(st: &mut DesktopState, cid: ConversationId) {
         return;
     }
     st.chat_edit.clear();
+    let quote_entry_id = st.app.people_quote.take().map(|(entry_id, _)| entry_id);
     st.dispatch(AppAction::SendChat {
         id: cid,
         text: trimmed,
-        quote_entry_id: None,
+        quote_entry_id,
     });
 }
 
@@ -675,5 +727,195 @@ fn render_pin_card(
         .hover_border(t.hair_strong)
         .child(header)
         .child(body_box)
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{
+        ClientBlock, ClientEntry, ConversationHeader, SessionListItem,
+    };
+    use pp_state::{AppAction, InspectorTab, PeopleTab, RoomState};
+    use rune::{Env, Runtime};
+    use tokio::sync::mpsc as tokio_mpsc;
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::worker::BackendCommand;
+
+    fn make_state_with_reply(
+        entry_id: u64,
+        reply_text: &str,
+    ) -> (DesktopState, tokio_mpsc::UnboundedReceiver<BackendCommand>) {
+        let mut room = RoomState {
+            header: ConversationHeader {
+                id: 101,
+                kind: "session".into(),
+                title: "Discuss test".into(),
+                cwd: "/tmp/repo".into(),
+                ..ConversationHeader::default()
+            },
+            ..RoomState::default()
+        };
+        let entry = ClientEntry::Assistant {
+            id: entry_id,
+            blocks: vec![ClientBlock::Text {
+                text: reply_text.into(),
+            }],
+            stop_reason: Some("stop".into()),
+            error: None,
+            model: Some("claude-sonnet-4-6".into()),
+            provider: None,
+            at: Some(1_765_970_000_000),
+            partial: None,
+        };
+        room.order.push(entry_id);
+        room.entries.insert(entry_id, entry);
+
+        let (tx, rx) = tokio_mpsc::unbounded_channel();
+        let mut st = DesktopState::new(Some(tx), None);
+        st.app.user.id = "u-me".into();
+        st.app.user.name = "Tester".into();
+        st.app.user.role = "owner".into();
+        st.app.sessions.push(SessionListItem {
+            id: 101,
+            title: Some("Discuss test".into()),
+            cwd: "/tmp/repo".into(),
+            ..SessionListItem::default()
+        });
+        st.app.rooms.insert(101, room);
+        st.app.active_session = Some(101);
+        (st, rx)
+    }
+
+    fn run_ui(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..3 {
+            rt.frame(step as f64 * 0.1);
+        }
+        rt
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn drain_cmds(rx: &mut tokio_mpsc::UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
+        let mut out = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            out.push(cmd);
+        }
+        out
+    }
+
+    #[test]
+    fn b107c_p075_discuss_quotes_into_people_chat_not_pi_composer() {
+        let (st, mut rx) = make_state_with_reply(7, "Architecture note for discussion");
+        let mut rt = run_ui(st, (1280.0, 900.0));
+
+        rt.click("primary-act-7-discuss");
+        rt.frame(0.4);
+        rt.frame(0.5);
+
+        assert_eq!(rt.state.app.inspector, InspectorTab::People);
+        assert_eq!(rt.state.app.people_tab, PeopleTab::Chat);
+        assert_eq!(
+            rt.state.app.people_quote.as_ref().map(|(id, _)| *id),
+            Some(7),
+            "P-075: Discuss must store entry 7 in app.people_quote"
+        );
+        assert!(
+            rt.state.app.quoted_entry.is_none(),
+            "P-075: Discuss must not quote into the Pi composer"
+        );
+        assert!(
+            !has_key(&rt, "composer-quote-strip"),
+            "P-075: Pi composer must not show a quote strip after Discuss"
+        );
+        assert!(
+            has_key(&rt, "people-chat-quote-draft"),
+            "P-075: People chat composer must show the pending quote strip"
+        );
+        assert_no_horizontal_overflow(&rt, "people-tab", "P-075 people quote draft");
+
+        rt.state.chat_edit.replace_text("ok");
+        rt.frame(0.6);
+        rt.click("people-chat-send");
+        rt.frame(0.7);
+        rt.frame(0.8);
+
+        let cmds = drain_cmds(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::SendChat {
+                    id: 101,
+                    text,
+                    quote_entry_id: Some(7),
+                }) if text == "ok"
+            )),
+            "P-075: expected SendChat with quote_entry_id == Some(7), got: {cmds:?}"
+        );
+        assert!(
+            rt.state.app.people_quote.is_none(),
+            "P-075: app.people_quote must clear after sending"
+        );
+        assert!(
+            !has_key(&rt, "people-chat-quote-draft"),
+            "P-075: People quote strip must clear after sending"
+        );
+    }
+
+    #[test]
+    fn b107c_p075_people_quote_dismiss_clears_and_long_quote_does_not_overflow() {
+        let long_reply = "Discuss /mnt/games/Development/pi-pocket-desktop-polish/crates/pp-desktop/src/ui/a-very-long-unbreakable-segment-for-people-quote-overflow-check-0123456789abcdef";
+        let (st, mut rx) = make_state_with_reply(7, long_reply);
+        let mut rt = run_ui(st, (900.0, 700.0));
+
+        rt.click("primary-act-7-discuss");
+        rt.frame(0.4);
+        rt.frame(0.5);
+
+        assert!(has_key(&rt, "people-chat-quote-draft"));
+        assert_no_horizontal_overflow(&rt, "people-tab", "P-075 long quote at 900x700");
+
+        rt.click("people-chat-quote-dismiss");
+        rt.frame(0.6);
+        rt.frame(0.7);
+
+        assert!(
+            !has_key(&rt, "people-chat-quote-draft"),
+            "P-075: dismiss button must clear the pending People quote"
+        );
+
+        rt.state.chat_edit.replace_text("plain follow-up");
+        rt.frame(0.8);
+        rt.click("people-chat-send");
+        rt.frame(0.9);
+
+        let cmds = drain_cmds(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::SendChat {
+                    id: 101,
+                    text,
+                    quote_entry_id: None,
+                }) if text == "plain follow-up"
+            )),
+            "P-075: dismissed quote must not be sent, got: {cmds:?}"
+        );
+
+        // Switching to another session clears any pending People quote from the previous room.
+        rt.click("primary-act-7-discuss");
+        rt.frame(1.0);
+        assert_eq!(rt.state.app.people_quote.as_ref().map(|(id, _)| *id), Some(7));
+        rt.state.dispatch(AppAction::SwitchSession(Some(202)));
+        assert!(
+            rt.state.app.people_quote.is_none(),
+            "P-075: switching sessions must clear people_quote"
+        );
+    }
 }
 

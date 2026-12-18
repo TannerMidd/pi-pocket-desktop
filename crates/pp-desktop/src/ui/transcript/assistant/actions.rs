@@ -74,7 +74,7 @@ pub(super) fn render_answer_actions(
             t,
         )
         .on_press(move |state: &mut DesktopState| {
-            state.app.quoted_entry = Some((entry_id, discuss_quote.clone()));
+            state.app.people_quote = Some((entry_id, discuss_quote.clone()));
             state.app.people_tab = PeopleTab::Chat;
             if state.app.inspector != InspectorTab::People {
                 state.open_inspector(InspectorTab::People);
