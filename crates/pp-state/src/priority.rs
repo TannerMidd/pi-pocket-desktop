@@ -475,10 +475,12 @@ impl<'a> Priority<'a> {
             state.sessions.iter().filter(|s| !s.is_archived()).collect();
         current.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| b.id.cmp(&a.id)));
 
-        let mut ordered: Vec<&'a SessionListItem> = current
+        let by_id: HashMap<ConversationId, &'a SessionListItem> =
+            current.iter().copied().map(|s| (s.id, s)).collect();
+        let mut ordered: Vec<&'a SessionListItem> = state
+            .pinned_sessions
             .iter()
-            .copied()
-            .filter(|s| state.pinned_sessions.contains(&s.id))
+            .filter_map(|id| by_id.get(id).copied())
             .collect();
         let mut slots: [Vec<&'a SessionListItem>; 4] = Default::default();
         for session in current {
@@ -941,7 +943,7 @@ mod tests {
             &[],
             0,
         );
-        state.pinned_sessions.insert(1);
+        state.pin_session(1);
         let order = |state: &AppState| ids(&state.ordered_sessions_for_shortcuts());
         assert_eq!(order(&state), vec![1, 4, 3, 2, 5]);
         state.sidebar_search = "s5".into();

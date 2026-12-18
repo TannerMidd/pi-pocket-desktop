@@ -648,7 +648,8 @@ pub struct AppState {
     pub sidebar_folded: bool,
     pub sidebar_search: String,
     pub show_session_tabs: bool,
-    pub pinned_sessions: HashSet<ConversationId>,
+    /// Pinned sessions in user pin order (web `pinned`, P-016).
+    pub pinned_sessions: Vec<ConversationId>,
     pub seen_at: HashMap<ConversationId, u64>,
 
     pub inspector: InspectorTab,
@@ -899,7 +900,7 @@ impl Default for AppState {
             sidebar_folded: false,
             sidebar_search: String::new(),
             show_session_tabs: false,
-            pinned_sessions: HashSet::new(),
+            pinned_sessions: Vec::new(),
             seen_at: HashMap::new(),
 
             inspector: InspectorTab::None,
@@ -1411,12 +1412,69 @@ impl AppState {
         }
     }
 
-    /// Toggles whether a session is pinned in the desktop tab/sidebar strip.
+    /// Pins a session at the end of the user's pin order if it is not already pinned (P-016).
+    pub fn pin_session(&mut self, id: ConversationId) -> bool {
+        if self.pinned_sessions.contains(&id) {
+            return false;
+        }
+        self.pinned_sessions.push(id);
+        self.sessions_rev = self.sessions_rev.wrapping_add(1);
+        true
+    }
+
+    /// Unpins a session while preserving the order of the remaining pinned sessions (P-016).
+    pub fn unpin_session(&mut self, id: ConversationId) -> bool {
+        let Some(pos) = self.pinned_sessions.iter().position(|&each| each == id) else {
+            return false;
+        };
+        self.pinned_sessions.remove(pos);
+        self.sessions_rev = self.sessions_rev.wrapping_add(1);
+        true
+    }
+
+    /// Toggles whether a session is pinned in the desktop tab/sidebar strip (web `togglePin`).
     pub fn toggle_pin_session(&mut self, id: ConversationId) {
-        if !self.pinned_sessions.remove(&id) {
-            self.pinned_sessions.insert(id);
+        if !self.unpin_session(id) {
+            self.pin_session(id);
+        }
+    }
+
+    /// Moves a pinned session to the top (`to_bottom == false`) or bottom (`to_bottom == true`)
+    /// of the user's pin order (web `movePin`, P-016). Returns `true` when the order changed.
+    pub fn move_pin_session(&mut self, id: ConversationId, to_bottom: bool) -> bool {
+        let Some(pos) = self.pinned_sessions.iter().position(|&each| each == id) else {
+            return false;
+        };
+        let target = if to_bottom {
+            self.pinned_sessions.len() - 1
+        } else {
+            0
+        };
+        if pos == target {
+            return false;
+        }
+        self.pinned_sessions.remove(pos);
+        if to_bottom {
+            self.pinned_sessions.push(id);
+        } else {
+            self.pinned_sessions.insert(0, id);
         }
         self.sessions_rev = self.sessions_rev.wrapping_add(1);
+        true
+    }
+
+    /// Replaces the pinned session list while deduplicating in order (P-016).
+    pub fn set_pinned_sessions(&mut self, ids: impl IntoIterator<Item = ConversationId>) {
+        let mut next = Vec::new();
+        for id in ids {
+            if !next.contains(&id) {
+                next.push(id);
+            }
+        }
+        if self.pinned_sessions != next {
+            self.pinned_sessions = next;
+            self.sessions_rev = self.sessions_rev.wrapping_add(1);
+        }
     }
 }
 

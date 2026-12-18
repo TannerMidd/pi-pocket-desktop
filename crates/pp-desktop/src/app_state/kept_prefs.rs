@@ -157,6 +157,9 @@ impl DesktopState {
                 self.app.viewed_diff_keys = kept.viewed_diff_keys.into_iter().collect();
                 self.app.stale_viewed_diffs.clear();
             }
+            if !kept.pinned_sessions.is_empty() {
+                self.app.set_pinned_sessions(kept.pinned_sessions);
+            }
             for (conv_id, files) in kept.attachments {
                 for file in files {
                     self.restore_attachment(conv_id, file);
@@ -225,6 +228,10 @@ impl DesktopState {
         self.app.viewed_diffs.clear();
         self.app.viewed_diff_keys.clear();
         self.app.stale_viewed_diffs.clear();
+        if !self.app.pinned_sessions.is_empty() {
+            self.app.pinned_sessions.clear();
+            self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
+        }
         self.theme_ui.server_look = None;
         if kept.is_empty() {
             self.kept.scopes.remove(&live);
@@ -261,6 +268,7 @@ impl DesktopState {
             viewed_diff_keys,
             attachments,
             look: self.theme_ui.server_look.clone(),
+            pinned_sessions: self.app.pinned_sessions.clone(),
             ..ScopedPrefs::default()
         }
     }
@@ -325,8 +333,17 @@ impl DesktopState {
             .collect()
     }
 
+    /// The unscoped `pinned_sessions`: only before a safe `(origin, person)` scope is live
+    /// (legacy pins not yet claimed by a scope, in exact user order, P-016).
+    pub(crate) fn unscoped_pinned_for_prefs(&self) -> Vec<pp_protocol::types::ConversationId> {
+        if self.has_safe_live_scope() {
+            return Vec::new();
+        }
+        self.app.pinned_sessions.clone()
+    }
+
     /// A fingerprint of the state that the prefs keep but no save call follows: the seen clock,
-    /// viewed marks, uploaded attachments, prompt history, and the diff layout.
+    /// viewed marks, uploaded attachments, prompt history, pin order, and the diff layout.
     fn kept_fingerprint(&self) -> u64 {
         let clock = &self.app.seen_clock;
         hash_one((
@@ -342,6 +359,7 @@ impl DesktopState {
             self.composer_input.history().rev(),
             diff_layout_name(self.app.diff_layout),
             self.theme_ui.server_look.as_deref(),
+            &self.app.pinned_sessions,
             &self.kept.live,
         ))
     }

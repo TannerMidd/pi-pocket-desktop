@@ -1076,8 +1076,8 @@ fn populate_home_base(state: &mut AppState) {
     state.seen_at.insert(106, NOW_MS - 3_600_000);
     state.seen_at.insert(107, NOW_MS - 10_800_000);
 
-    state.pinned_sessions.insert(101);
-    state.pinned_sessions.insert(102);
+    state.pin_session(101);
+    state.pin_session(102);
 
     state.rooms.insert(101, build_primary_room());
     state.rooms.insert(102, build_secondary_room());

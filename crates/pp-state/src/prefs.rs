@@ -20,6 +20,9 @@ pub const MAX_SCOPED_VIEWED: usize = 2_000;
 /// Most Mark unread marks kept for one scope (X-142).
 pub const MAX_SCOPED_UNREAD: usize = 1_000;
 
+/// Most pinned sessions kept in user order for one scope (P-016).
+pub const MAX_SCOPED_PINS: usize = 1_000;
+
 /// Most scopes kept in the file: the newest stay (X-154).
 pub const MAX_PREF_SCOPES: usize = 32;
 
@@ -76,6 +79,17 @@ pub struct ScopedPrefs {
     /// Chosen server theme look id for this server and person (X-229).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<String>,
+    /// Pinned sessions in user order for this server and person (P-016).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_sessions: Vec<ConversationId>,
+}
+
+fn dedup_pinned_in_order(list: &mut Vec<ConversationId>) {
+    let mut seen = std::collections::HashSet::with_capacity(list.len());
+    list.retain(|id| seen.insert(*id));
+    if list.len() > MAX_SCOPED_PINS {
+        list.truncate(MAX_SCOPED_PINS);
+    }
 }
 
 impl ScopedPrefs {
@@ -89,6 +103,7 @@ impl ScopedPrefs {
             && self.viewed_diffs.is_empty()
             && self.viewed_diff_keys.is_empty()
             && self.look.is_none()
+            && self.pinned_sessions.is_empty()
     }
 
     /// `true` when `origin` is a bare `scheme://host:port` origin and `person` is set, so the
@@ -109,6 +124,7 @@ impl ScopedPrefs {
         keep_last(&mut self.unread, MAX_SCOPED_UNREAD);
         keep_last(&mut self.viewed_diffs, MAX_SCOPED_VIEWED);
         keep_last(&mut self.viewed_diff_keys, MAX_SCOPED_VIEWED);
+        dedup_pinned_in_order(&mut self.pinned_sessions);
         self.attachments.retain(|_, list| {
             list.retain(|a| !a.path.is_empty());
             !list.is_empty()
@@ -524,6 +540,7 @@ impl LocalPrefs {
             }
         };
         prefs.trim_look();
+        prefs.trim_pinned_sessions();
         prefs.trim_sent_history();
         prefs.trim_scopes();
         prefs.trim_dismissed_extension_notices();
@@ -554,6 +571,7 @@ impl LocalPrefs {
 
         let mut normalized = self.clone();
         normalized.trim_look();
+        normalized.trim_pinned_sessions();
         normalized.trim_sent_history();
         normalized.trim_scopes();
         normalized.trim_dismissed_extension_notices();
@@ -651,6 +669,10 @@ impl LocalPrefs {
             let excess = self.sent_history.len() - MAX_SENT_HISTORY;
             self.sent_history.drain(0..excess);
         }
+    }
+
+    fn trim_pinned_sessions(&mut self) {
+        dedup_pinned_in_order(&mut self.pinned_sessions);
     }
 
     /// Drops unsafe keys (anything other than a bare `scheme://host[:port]` origin), trims and
@@ -988,6 +1010,42 @@ mod tests {
         assert!(
             loaded.scope("http://127.0.0.1:4002", "alice").is_none(),
             "built-in look in scope is dropped so empty scope is not kept"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn b226e_p016_scoped_pin_order_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-b226e-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("prefs.json");
+
+        let mut prefs = LocalPrefs {
+            pinned_sessions: vec![30, 10, 20, 10],
+            ..LocalPrefs::default()
+        };
+        prefs.scope_mut("http://127.0.0.1:4001", "alice").pinned_sessions = vec![103, 101, 102, 101];
+        prefs
+            .scope_mut("http://127.0.0.1:4001/?token=SECRET", "alice")
+            .pinned_sessions = vec![999];
+
+        prefs.save_to(&path).expect("save prefs");
+        let raw = fs::read_to_string(&path).expect("read prefs");
+        assert!(!raw.contains("SECRET"), "token must never reach prefs.json");
+        assert!(!raw.contains("999"));
+
+        let loaded = LocalPrefs::load_from(&path);
+        assert_eq!(
+            loaded.pinned_sessions,
+            vec![30, 10, 20],
+            "unscoped pins keep exact user order while deduplicating"
+        );
+        assert_eq!(
+            loaded
+                .scope("http://127.0.0.1:4001", "alice")
+                .map(|s| s.pinned_sessions.as_slice()),
+            Some([103, 101, 102].as_slice()),
+            "scoped pins keep exact user order while deduplicating"
         );
 
         let _ = fs::remove_dir_all(&dir);
