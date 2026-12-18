@@ -109,7 +109,27 @@ The app runs from the folder, next to its `node/` and `server/` folders. It runs
 
 ## Windows x64
 
+Windows 10 version 1809 or later, or Windows 11. Two files hold the same app: the installer `pi-pocket-desktop-windows-x64-setup.exe`, and `pi-pocket-desktop-windows-x64.zip` to run the app from a folder.
+
+### Installer
+
 In PowerShell, in the folder of the download:
+
+```powershell
+Get-FileHash pi-pocket-desktop-windows-x64-setup.exe -Algorithm SHA256   # compare with the line in SHA256SUMS
+Unblock-File pi-pocket-desktop-windows-x64-setup.exe
+.\pi-pocket-desktop-windows-x64-setup.exe
+```
+
+Setup needs no administrator rights. It puts the app, Node.js and the server in `%LOCALAPPDATA%\Programs\Pi Pocket Desktop`, adds **Pi Pocket Desktop** to the Start menu and to **Settings → Apps → Installed apps**, and can add a desktop shortcut. Its last page has a **Launch Pi Pocket Desktop** box. To update, run the Setup of the newer version: it closes a running app first (it asks). Pi Pocket Desktop and Pi Pocket's own Windows app can be installed side by side.
+
+The installer and the app are not signed. `Unblock-File` removes the download mark; run it only if you trust the file. Without it, Windows can show these warnings:
+
+- Microsoft Edge can show a warning like "… isn't commonly downloaded. Make sure you trust … before you open it." Open the menu of the download (**…**) and select **Keep**; if Edge asks again, select **Show more**, then **Keep anyway**.
+- Microsoft Defender SmartScreen can show a warning like "Windows protected your PC", with an unknown publisher. Select **More info**, then **Run anyway**.
+- Smart App Control (Windows 11, when it is on in **Windows Security → App & browser control**) blocks an unsigned installer, with no **Run anyway** button. Use the zip there, or turn Smart App Control off.
+
+### Zip
 
 ```powershell
 Get-FileHash pi-pocket-desktop-windows-x64.zip -Algorithm SHA256   # compare with the line in SHA256SUMS
@@ -118,11 +138,20 @@ Expand-Archive pi-pocket-desktop-windows-x64.zip -DestinationPath C:\PiPocketDes
 C:\PiPocketDesktop\pi-pocket-desktop-windows-x64\pi-pocket-desktop.exe
 ```
 
-There is no installer yet. The app runs from the folder, next to its `node` and `server` folders.
+The app runs from the folder, next to its `node` and `server` folders.
 
 - **Extract to a short folder** such as `C:\PiPocketDesktop`. Some files of the bundled server have paths of up to 195 characters, so below a deep folder (for example `Downloads` with a long user name) Windows can refuse to extract them.
-- **SmartScreen:** the build is not signed. `Unblock-File` removes the download mark; run it only if you trust the file. Without it, Microsoft Defender SmartScreen can show "Windows protected your PC": select **More info**, then **Run anyway**.
-- **Console window:** a console window opens with the app and shows its log. Closing it closes the app.
+- **SmartScreen:** without `Unblock-File`, Microsoft Defender SmartScreen can show a warning like "Windows protected your PC" at the first start: select **More info**, then **Run anyway**.
+
+### Known limits on Windows
+
+- The folder picker shows no drive letters and no network (UNC) paths (P-185).
+- The taskbar shows a generic icon for the app window.
+- The app writes no log file; see Logs below.
+
+### Logs
+
+The app opens no console window. Started from PowerShell or Command Prompt, it prints its log there. To keep the log in a file, start it as `pi-pocket-desktop.exe 2> "%TEMP%\pi-pocket-desktop.log"` in Command Prompt. The local Pi Pocket server writes its log to `%USERPROFILE%\.pi-pocket\launcher.log`.
 
 ## Uninstall
 
@@ -130,6 +159,7 @@ There is no installer yet. The app runs from the folder, next to its `node` and 
 - Linux `.deb`: `sudo apt remove pi-pocket-desktop`.
 - Linux `install.sh`: delete `~/.local/bin/pi-pocket-desktop`, `~/.local/share/pi-pocket-desktop/`, `~/.local/share/icons/hicolor/scalable/apps/pi-pocket-desktop.svg`, and `~/.local/share/applications/pi-pocket-desktop.desktop`.
 - macOS: drag `/Applications/Pi Pocket Desktop.app` to the Trash, or delete the extracted folder of the archive. If `~/.local/share/pi-pocket-desktop/` exists (a server update from the app), delete it too.
+- Windows installer: **Settings → Apps → Installed apps → Pi Pocket Desktop → … → Uninstall**. It closes the app and its local server first. It then asks if it must also delete the app's preferences (`%APPDATA%\pi-pocket-rune`) and a Node.js or server that the app downloaded itself (`%USERPROFILE%\.local\share\pi-pocket-desktop`). The default answer is **No**.
 - Windows zip: delete the extracted folder.
 - Preferences: the app keeps them in `~/.config/pi-pocket-rune/prefs.json` on Linux and macOS, and in `%APPDATA%\pi-pocket-rune\prefs.json` on Windows. Delete that `pi-pocket-rune` folder too.
 - Your Pi Pocket data in `~/.pi-pocket` stays.
