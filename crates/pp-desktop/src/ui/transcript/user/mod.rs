@@ -87,43 +87,25 @@ pub(crate) fn render_user_entry(
         actions_row = actions_row.child(text(ts.as_str()).font(k.ty.small).color(t.faint));
     }
 
-    actions_row = actions_row
-        .child(
-            row()
-                .key(format!("{pane_key}-user-{id}-editfork"))
-                .role("button")
-                .label("Edit or fork message")
-                .h(24.0)
-                .px(6.0)
-                .items_center()
-                .gap(4.5)
-                .radius(6.0)
-                .hover_fill(t.card_raised)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState| {
-                    st.open_overlay(Overlay::MessageActions { entry_id: id });
-                })
-                .child(icons::svg(&icons::EDIT, 12.5, t.faint))
-                .child(text("Edit / Fork").font(k.ty.small).color(t.faint)),
-        )
-        .child(
-            row()
-                .key(format!("{pane_key}-user-{id}-more"))
-                .role("button")
-                .label("Message actions")
-                .h(24.0)
-                .px(6.0)
-                .center()
-                .radius(6.0)
-                .hover_fill(t.card_raised)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState| {
-                    st.open_overlay(Overlay::MessageActions { entry_id: id });
-                })
-                .child(icons::svg(&icons::MORE, 13.0, t.muted)),
-        );
+    // A person's message has no Edit / Fork chip (X-53): it cannot be forked, and the sheet shows
+    // only what this person may do with it (web title "Edit, send again, or copy").
+    actions_row = actions_row.child(
+        row()
+            .key(format!("{pane_key}-user-{id}-more"))
+            .role("button")
+            .label("Edit, send again, or copy")
+            .h(24.0)
+            .px(6.0)
+            .center()
+            .radius(6.0)
+            .hover_fill(t.card_raised)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .on_press(move |st: &mut DesktopState| {
+                st.open_overlay(Overlay::MessageActions { entry_id: id });
+            })
+            .child(icons::svg(&icons::MORE, 13.0, t.muted)),
+    );
 
     render_user_look_body(
         s, id, split_attachments(body).0, pane_key, metrics, show_author, resolved_author,
