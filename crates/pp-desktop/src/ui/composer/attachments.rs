@@ -1,6 +1,7 @@
 
+use pp_protocol::types::ConversationId;
 use rune::{
-    Cursor, El, SurfaceFit, col, el, row, text,
+    Color, Cursor, El, SurfaceFit, col, el, row, text,
 };
 use rune_kit::Kit;
 
@@ -8,9 +9,14 @@ use crate::app_state::{DesktopState, PendingAttachment};
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
-use super::{dismiss_icon_button, format_byte_size, truncate_chars};
+use super::{dismiss_icon_button, format_byte_size, is_dismiss_disabled, truncate_chars};
 
-pub(super) fn render_pending_attachments_row(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
+pub(super) fn render_pending_attachments_row(
+    s: &DesktopState,
+    room_id: ConversationId,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
     let mut chips = row()
         .key("composer-attachments-row")
         .w_full()
@@ -20,7 +26,7 @@ pub(super) fn render_pending_attachments_row(s: &DesktopState, k: &Kit, t: &Pock
         .pb(6.0);
 
     for att in &s.pending_attachments {
-        chips = chips.child(render_attachment_chip(s, att, k, t));
+        chips = chips.child(render_attachment_chip(s, room_id, att, k, t));
     }
 
     chips
@@ -28,6 +34,7 @@ pub(super) fn render_pending_attachments_row(s: &DesktopState, k: &Kit, t: &Pock
 
 fn render_attachment_chip(
     s: &DesktopState,
+    room_id: ConversationId,
     att: &PendingAttachment,
     k: &Kit,
     t: &PocketTokens,
@@ -102,7 +109,7 @@ fn render_attachment_chip(
         )
         .child(meta);
 
-    row()
+    let mut chip = row()
         .key(format!("pending-att-{local_id}"))
         .items_center()
         .gap(7.0)
@@ -113,16 +120,49 @@ fn render_attachment_chip(
         .fill(if has_err { t.err_soft } else { t.well })
         .border(1.0, border_color)
         .child(thumb)
-        .child(info)
-        .child(dismiss_icon_button(
-            format!("pending-att-remove-{local_id}"),
-            "Remove attachment",
-            k,
-            t,
-            move |s: &mut DesktopState| {
-                s.pending_attachments.retain(|a| a.local_id != local_id);
-            },
-        ))
+        .child(info);
+
+    if has_err && !att.uploading {
+        let disabled = is_dismiss_disabled();
+        let retry_base = row()
+            .key(format!("pending-att-retry-{local_id}"))
+            .role("button")
+            .label(format!("Retry {}", att.filename))
+            .help("Retry uploading this attachment")
+            .items_center()
+            .px(6.0)
+            .py(2.0)
+            .radius(t.r_row)
+            .fill(Color::TRANSPARENT);
+        let retry_btn = if disabled {
+            retry_base
+                .disabled(true)
+                .cursor(Cursor::NotAllowed)
+                .hit()
+                .child(text("Retry").font(k.ty.small_medium).color(t.faint))
+        } else {
+            retry_base
+                .cursor(Cursor::Pointer)
+                .hit()
+                .focusable(true)
+                .hover_fill(k.c.hover)
+                .on_press(move |s: &mut DesktopState| {
+                    s.retry_attachment_upload(room_id, local_id);
+                })
+                .child(text("Retry").font(k.ty.small_medium).color(t.link))
+        };
+        chip = chip.child(retry_btn);
+    }
+
+    chip.child(dismiss_icon_button(
+        format!("pending-att-remove-{local_id}"),
+        "Remove attachment",
+        k,
+        t,
+        move |s: &mut DesktopState| {
+            s.remove_pending_attachment(local_id);
+        },
+    ))
 }
 
 pub(super) fn render_inline_files_strip(inline_on: bool, k: &Kit, t: &PocketTokens) -> El {
@@ -165,4 +205,132 @@ pub(super) fn render_inline_files_strip(inline_on: bool, k: &Kit, t: &PocketToke
                 .child(icons::svg(&icons::CLIP, 12.5, fg))
                 .child(text(label).font(k.ty.small_medium).color(fg)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use rune::{Cx, El, Env, Runtime, col};
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::theme_kit::build_kit_cached_for_state;
+    use crate::ui::composer::render_composer;
+    use crate::worker::BackendCommand;
+
+    fn composer_view(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
+        let k = build_kit_cached_for_state(s);
+        let room = s.app.active_room().expect("active demo room");
+        col()
+            .key("test-att-root")
+            .w_full()
+            .child(render_composer(s, room, &k))
+    }
+
+    #[test]
+    fn b224a_p127_failed_chip_shows_retry_button_and_resends_upload() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+
+        let file_path = PathBuf::from("/tmp/b224a-retry-sample.png");
+        st.enqueue_attachment_upload(101, file_path.clone());
+        let first_cmd = rx.try_recv().expect("initial UploadAttachment");
+        let local_id = match first_cmd {
+            BackendCommand::UploadAttachment {
+                conv_id: 101,
+                local_id,
+                path,
+            } => {
+                assert_eq!(path, file_path);
+                local_id
+            }
+            other => panic!("unexpected initial command: {other:?}"),
+        };
+
+        // Simulate upload failure.
+        let att = st
+            .pending_attachments
+            .of_mut(101)
+            .iter_mut()
+            .find(|a| a.local_id == local_id)
+            .expect("pending attachment");
+        att.uploading = false;
+        att.error = Some("Network timeout".into());
+
+        let retry_key = format!("pending-att-retry-{local_id}");
+        let mut rt = Runtime::new(st, composer_view, (640.0, 400.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(retry_key.as_str())),
+            "P-127: failed attachment chip must render a Retry button"
+        );
+        assert_no_horizontal_overflow(
+            &rt,
+            "composer-attachments-row",
+            "failed attachment chip with Retry at 640",
+        );
+
+        // Also verify narrow width layout with Retry button.
+        let mut st_narrow = DesktopState::new_with_demo(None, None, true);
+        st_narrow.apply_scene("chat");
+        st_narrow.enqueue_attachment_upload(
+            101,
+            PathBuf::from("/tmp/very-long-attachment-filename-that-truncates-cleanly.png"),
+        );
+        if let Some(a) = st_narrow.pending_attachments.of_mut(101).first_mut() {
+            a.uploading = false;
+            a.error = Some("Upload failed: server rejected payload".into());
+        }
+        let mut rt_narrow = Runtime::new(st_narrow, composer_view, (360.0, 400.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt_narrow.frame(step as f64 * 0.5);
+        }
+        assert_no_horizontal_overflow(
+            &rt_narrow,
+            "composer-attachments-row",
+            "failed attachment chip with Retry at 360",
+        );
+
+        // Press Retry -> chip returns to uploading state and sends UploadAttachment again.
+        rt.click(&retry_key);
+        rt.frame(2.5);
+
+        let retry_cmd = rx
+            .try_recv()
+            .expect("P-127: pressing Retry must send UploadAttachment again");
+        assert!(
+            matches!(
+                retry_cmd,
+                BackendCommand::UploadAttachment {
+                    conv_id: 101,
+                    local_id: lid,
+                    ref path,
+                } if lid == local_id && *path == file_path
+            ),
+            "P-127: Retry must resend UploadAttachment with the same file, got {retry_cmd:?}"
+        );
+        let att_after = rt
+            .state
+            .pending_attachments
+            .of(101)
+            .iter()
+            .find(|a| a.local_id == local_id)
+            .expect("attachment still present after retry");
+        assert!(att_after.uploading, "P-127: retried attachment must be uploading");
+        assert!(att_after.error.is_none(), "P-127: retried attachment must clear error");
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(retry_key.as_str())),
+            "P-127: Retry button must hide while re-uploading"
+        );
+    }
 }

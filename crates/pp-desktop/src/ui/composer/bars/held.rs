@@ -1,6 +1,6 @@
 use pp_protocol::types::{ConversationId, EditableDraft, HeldItem};
 use pp_state::AppAction;
-use rune::{Color, Cursor, El, col, row, spacer, text};
+use rune::{Color, Cursor, El, Tx, col, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app_state::DesktopState;
@@ -187,8 +187,9 @@ pub(crate) fn render_held_bar_for_state(
                     .radius(t.r_row)
                     .fill(Color::TRANSPARENT)
                     .hover_fill(k.c.hover)
-                    .on_press(move |s: &mut DesktopState| {
+                    .on_press(move |s: &mut DesktopState, tx: &mut Tx| {
                         s.edit_held_message(room_id, &key_for_edit);
+                        tx.focus_in("composer-card", "input", false);
                     })
                     .child(text("Edit").font(k.ty.small).color(t.muted)),
             );
@@ -497,5 +498,52 @@ mod tests {
             st.composer_edit.text, "SW-B held msg 1",
             "Edit on held message must not leave [from: Owner] prefix in composer"
         );
+    }
+
+    #[test]
+    fn sc03_edit_held_focuses_composer_and_puts_caret_at_end() {
+        use rune::{Key, KeyEvent, Mods};
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.held = vec![HeldItem {
+            key: "held-sc03".into(),
+            mode: "followUp".into(),
+            by: Some("u-tanner".into()),
+            text: "[from: Owner] held msg".into(),
+        }];
+        let mut rt = Runtime::new(st, composer_view, (640.0, 400.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        assert!(
+            !rt.state.composer_edit.focused,
+            "composer starts unfocused before clicking held Edit"
+        );
+
+        rt.click("held-edit-held-sc03");
+        rt.frame(2.5);
+        assert!(
+            rt.state.composer_edit.focused,
+            "SC-03: clicking Edit on a held message must focus the composer input"
+        );
+        assert_eq!(rt.state.composer_edit.text, "held msg");
+        assert_eq!(
+            (rt.state.composer_edit.anchor, rt.state.composer_edit.focus),
+            ("held msg".len(), "held msg".len()),
+            "SC-03: caret must sit at the end of the withdrawn held text"
+        );
+
+        rt.key(KeyEvent {
+            key: Key::Text("!".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(3.0);
+        assert_eq!(
+            rt.state.composer_edit.text, "held msg!",
+            "SC-03: typing immediately after held Edit must append to the composer draft"
+        );
+        assert_eq!(rt.state.app.active_draft(), "held msg!");
     }
 }

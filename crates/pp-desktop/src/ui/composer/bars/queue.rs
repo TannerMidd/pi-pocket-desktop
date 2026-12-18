@@ -176,8 +176,8 @@ impl DesktopState {
         }
 
         let clean_text = strip_from_prefix(&draft.text).to_string();
+        let on_screen = self.app.active_session == Some(conv_id);
         if !clean_text.is_empty() {
-            let on_screen = self.app.active_session == Some(conv_id);
             if !on_screen {
                 let next = match self.app.drafts.get(&conv_id) {
                     Some(existing) if !existing.trim().is_empty() => {
@@ -193,10 +193,13 @@ impl DesktopState {
                 let added = format!("{clean_text}\n\n");
                 self.composer_edit.set_selection(0, 0);
                 self.composer_edit.insert(&added);
-                self.composer_edit
-                    .set_selection(clean_text.len(), clean_text.len());
                 self.app.set_active_draft(self.composer_edit.text.clone());
             }
+        }
+        if on_screen {
+            let end = self.composer_edit.text.len();
+            self.composer_edit.set_selection(end, end);
+            self.composer_edit.focused = true;
         }
         self.save_prefs();
     }
@@ -257,8 +260,9 @@ pub(crate) fn render_queued_inbox_strip_for_state(
             .radius(t.r_row)
             .fill(Color::TRANSPARENT)
             .hover_fill(k.c.hover)
-            .on_press(move |s: &mut DesktopState| {
+            .on_press(move |s: &mut DesktopState, tx: &mut Tx| {
                 s.edit_queued_message(room_id, submission_id);
+                tx.focus_in("composer-card", "input", false);
             })
             .child(text("Edit").font(k.ty.small).color(t.muted));
 
@@ -735,6 +739,99 @@ mod tests {
         assert_eq!(
             st.composer_edit.text, "Taken back text",
             "apply_taken_back_draft must strip [from: ...] prefix"
+        );
+    }
+
+    #[test]
+    fn sc03_edit_queued_focuses_composer_and_puts_caret_at_end() {
+        use rune::{Key, KeyEvent, Mods};
+
+        // 1. Demo-mode click on inbox-edit-<id>: focus + caret at end + typing works immediately.
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.live.busy = true;
+        room.inbox = vec![InboxItem {
+            id: 601,
+            mode: "followUp".into(),
+            by: Some("u-tanner".into()),
+            name: Some("Owner".into()),
+            text: Some("[from: Owner] queued msg".into()),
+            label: None,
+            summary: None,
+        }];
+        let mut rt = Runtime::new(st, composer_view, (640.0, 400.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        assert!(
+            !rt.state.composer_edit.focused,
+            "composer starts unfocused before clicking Edit"
+        );
+
+        rt.click("inbox-edit-601");
+        rt.frame(2.5);
+        assert!(
+            rt.state.composer_edit.focused,
+            "SC-03: clicking Edit on a queued message must focus the composer input"
+        );
+        assert_eq!(rt.state.composer_edit.text, "queued msg");
+        assert_eq!(
+            (rt.state.composer_edit.anchor, rt.state.composer_edit.focus),
+            ("queued msg".len(), "queued msg".len()),
+            "SC-03: caret must sit at the end of the withdrawn text"
+        );
+
+        rt.key(KeyEvent {
+            key: Key::Text("!".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(3.0);
+        assert_eq!(
+            rt.state.composer_edit.text, "queued msg!",
+            "SC-03: typing immediately after Edit must append to the composer draft"
+        );
+        assert_eq!(rt.state.app.active_draft(), "queued msg!");
+
+        // 2. Live-mode path: DraftTakenBack arrives asynchronously after Edit click.
+        let (mut rt_live, mut rx_live) = queue_runtime("followUp", 10.0);
+        drain_cmds(&mut rx_live);
+        rt_live.click("inbox-edit-401");
+        rt_live.frame(2.5);
+        let cmds = drain_cmds(&mut rx_live);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::EditQueued {
+                    conv_id: 101,
+                    submission_id: 401
+                }
+            )),
+            "live Edit click must dispatch EditQueued"
+        );
+        // Simulate focus being lost before the server responds, then DraftTakenBack arriving.
+        rt_live.state.composer_edit.focused = false;
+        rt_live.frame(3.0);
+        rt_live.state.apply_taken_back_draft(
+            101,
+            EditableDraft {
+                text: "[from: Owner] server queued".into(),
+                attachments: Vec::new(),
+            },
+        );
+        rt_live.frame(3.5);
+        assert!(
+            rt_live.state.composer_edit.focused,
+            "SC-03: DraftTakenBack must focus the composer input"
+        );
+        rt_live.key(KeyEvent {
+            key: Key::Text("?".into()),
+            mods: Mods::default(),
+        });
+        rt_live.frame(4.0);
+        assert_eq!(
+            rt_live.state.composer_edit.text, "server queued?",
+            "SC-03: typing after DraftTakenBack must append at end of composer draft"
         );
     }
 }

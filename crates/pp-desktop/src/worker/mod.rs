@@ -21,6 +21,7 @@ mod cmd_settings;
 mod cmd_shell;
 mod cmd_tasks;
 mod cmd_tools;
+mod cmd_typing;
 mod commands;
 mod dispatch;
 mod events_loop;

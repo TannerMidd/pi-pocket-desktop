@@ -34,7 +34,9 @@ mod viewer;
 mod tests;
 
 pub use agy::{AgyRunViewerState, merge_agy_steps_response};
-pub use composer::{SendingMessage, SessionAttachments};
+pub use composer::{ComposerInputState, SendingMessage, SessionAttachments};
+#[cfg(test)]
+pub(crate) use composer::broken_pastes;
 pub(crate) use composer::mentions_files;
 use agy::format_agy_diff_value;
 pub use design::{DesignBackdrop, DesignStudioState, DesignTab, DesignViewport};
@@ -487,6 +489,8 @@ pub struct DesktopState {
     pub autocomplete_hide_slash: bool,
     /// Byte start offset of the `@` file-mention token dismissed by Escape (SB-01).
     pub autocomplete_hidden_mention: Option<usize>,
+    /// Long-paste placeholders (P-126) and typing throttle (P-049).
+    pub composer_input: ComposerInputState,
     // ── lane: composer.slash ──────────────────────────────────────────
     //    composer.slash: add new items at the end of this lane.
     // ── end of composer.slash lane header ──
@@ -783,6 +787,7 @@ impl DesktopState {
             // ── end of composer.input lane header ──
             autocomplete_hide_slash: false,
             autocomplete_hidden_mention: None,
+            composer_input: ComposerInputState::default(),
             // ── lane: composer.slash ──────────────────────────────────────────
             //    composer.slash: add new items at the end of this lane.
             // ── end of composer.slash lane header ──

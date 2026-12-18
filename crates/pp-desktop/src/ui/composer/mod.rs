@@ -11,7 +11,7 @@ use pp_state::{
     ColumnWidth, RoomState, SendMode,
 };
 use rune::{
-    AutoComplete, Color, Cursor, El, KeyEvent, Shadow,
+    AutoComplete, ClipboardContent, Color, Cursor, El, KeyEvent, Shadow,
     Tx, col, el, row, text,
 };
 use rune_kit::{
@@ -233,7 +233,7 @@ fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketT
     // Pending attachment chips row above input
     if !s.pending_attachments.is_empty() {
         inner = inner.child(with_dismiss_disabled(sending, || {
-            render_pending_attachments_row(s, k, t)
+            render_pending_attachments_row(s, room_id, k, t)
         }));
     }
 
@@ -260,10 +260,18 @@ fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketT
             handle_composer_key_preview(s, ev)
         })
         .on_edit(|s: &mut DesktopState| &mut s.composer_edit)
-        .on_change(|s: &mut DesktopState, _tx: &mut Tx| {
+        .on_input_paste(move |s: &mut DesktopState, content: &ClipboardContent, _tx: &mut Tx| {
+            let handled = s.handle_composer_paste(room_id, content);
+            if handled {
+                sync_autocomplete_dismissal(s);
+            }
+            handled
+        })
+        .on_change(move |s: &mut DesktopState, _tx: &mut Tx| {
             s.save_current_draft();
             s.autocomplete_idx = 0;
             sync_autocomplete_dismissal(s);
+            s.note_composer_typing(room_id);
         })
         .on_submit(move |s: &mut DesktopState, _tx: &mut Tx| {
             if !s.is_sending(room_id) && !has_blocking_attachments(s) {
@@ -363,6 +371,10 @@ pub(super) fn status_tint(status: &str, t: &PocketTokens) -> (Color, Color) {
     } else {
         (t.warn, t.warn_soft)
     }
+}
+
+pub(super) fn is_dismiss_disabled() -> bool {
+    DISMISS_DISABLED.with(Cell::get)
 }
 
 pub(super) fn dismiss_icon_button(
@@ -493,5 +505,328 @@ mod tests {
         assert_eq!(strip_from_prefix(&sixty), "ok");
         let sixty_one = format!("[from: {}] too long", "a".repeat(61));
         assert_eq!(strip_from_prefix(&sixty_one), sixty_one);
+    }
+
+    fn composer_test_view(
+        s: &crate::app_state::DesktopState,
+        _: &mut rune::Cx<crate::app_state::DesktopState>,
+    ) -> rune::El {
+        let k = crate::theme_kit::build_kit_cached_for_state(s);
+        let room = s.app.active_room().expect("active demo room");
+        rune::col()
+            .key("test-composer-root")
+            .w_full()
+            .child(super::render_composer(s, room, &k))
+    }
+
+    fn drain_cmds(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::worker::BackendCommand>,
+    ) -> Vec<crate::worker::BackendCommand> {
+        let mut out = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            out.push(cmd);
+        }
+        out
+    }
+
+    #[test]
+    fn b224a_p126_long_paste_placeholder_expands_on_send_and_broken_stays_verbatim() {
+        use crate::app_state::DesktopState;
+        use crate::worker::BackendCommand;
+        use pp_state::ConnectionStatus;
+        use rune::ClipboardContent;
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.connection = ConnectionStatus::Connected {
+            url: "http://127.0.0.1:8787".into(),
+        };
+        drain_cmds(&mut rx);
+
+        // 1. 25 lines -> placeholder `[Pasted text #1 · 25 lines]`; send -> 25 lines sent.
+        let twenty_five_lines = (1..=25)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let handled = st.handle_composer_paste(101, &ClipboardContent::new(&twenty_five_lines));
+        assert!(handled, "P-126: 25-line paste must be intercepted as placeholder");
+        assert_eq!(
+            st.composer_edit.text, "[Pasted text #1 · 25 lines]",
+            "P-126: composer box must hold web placeholder label"
+        );
+        assert_eq!(st.app.active_draft(), "[Pasted text #1 · 25 lines]");
+
+        st.submit_composer();
+        let cmds = drain_cmds(&mut rx);
+        let sent_text = cmds
+            .iter()
+            .find_map(|c| match c {
+                BackendCommand::SubmitWithAttachments { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("submit must send SubmitWithAttachments");
+        assert_eq!(
+            sent_text, twenty_five_lines,
+            "P-126: sent message must expand placeholder to all 25 lines"
+        );
+
+        // Clear in-flight sending record so we can send a second message.
+        st.sending_messages.clear();
+
+        // 2. A broken label (one character deleted) is detected by broken_pastes and sent as typed.
+        assert!(st.handle_composer_paste(101, &ClipboardContent::new(&twenty_five_lines)));
+        assert_eq!(st.composer_edit.text, "[Pasted text #1 · 25 lines]");
+        let mut broken = st.composer_edit.text.clone();
+        broken.pop(); // delete trailing ']'
+        st.composer_edit.replace_text(&broken);
+        assert_eq!(broken, "[Pasted text #1 · 25 lines");
+        let pastes_map = st
+            .composer_input
+            .pastes_of(101)
+            .expect("session 101 paste map");
+        assert_eq!(
+            crate::app_state::broken_pastes(&broken, pastes_map),
+            vec![1],
+            "P-126: broken_pastes must report paste #1"
+        );
+
+        st.submit_composer();
+        let cmds = drain_cmds(&mut rx);
+        let sent_broken = cmds
+            .iter()
+            .find_map(|c| match c {
+                BackendCommand::SubmitWithAttachments { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("submit with broken placeholder must send SubmitWithAttachments");
+        assert_eq!(
+            sent_broken, "[Pasted text #1 · 25 lines",
+            "P-126: broken placeholder must be sent verbatim as typed"
+        );
+
+        // 3. Single-line >2000 chars -> `[Pasted text #1 · 2500 characters]` and expands.
+        st.sending_messages.clear();
+        let long_single = "a".repeat(2500);
+        assert!(st.handle_composer_paste(101, &ClipboardContent::new(&long_single)));
+        assert_eq!(st.composer_edit.text, "[Pasted text #1 · 2500 characters]");
+        st.submit_composer();
+        let cmds = drain_cmds(&mut rx);
+        let sent_long = cmds
+            .iter()
+            .find_map(|c| match c {
+                BackendCommand::SubmitWithAttachments { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("submit must expand single-line long paste");
+        assert_eq!(sent_long, long_single);
+
+        // 4. Short paste (<=20 lines and <=2000 chars) returns false for normal text paste.
+        st.sending_messages.clear();
+        assert!(
+            !st.handle_composer_paste(101, &ClipboardContent::new("short text")),
+            "P-126: short text paste must fall through to normal insertion"
+        );
+    }
+
+    #[test]
+    fn b224a_p125_image_and_file_paste_dispatch_upload_attachment() {
+        use crate::app_state::DesktopState;
+        use crate::worker::BackendCommand;
+        use rune::{ClipboardContent, ClipboardImage, Env, Runtime};
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.composer_edit.focused = true;
+        drain_cmds(&mut rx);
+
+        let mut rt = Runtime::new(
+            st,
+            composer_test_view,
+            (640.0, 400.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        // 1. Image paste through headless Rune runtime (`ClipboardContent::with_image`).
+        let img = ClipboardImage::from_rgba(2, 1, &[255, 0, 0, 255, 0, 255, 0, 255])
+            .expect("valid 2x1 RGBA PNG");
+        let expected_png = img.png().to_vec();
+        rt.paste_content(ClipboardContent::new("").with_image(img));
+        rt.frame(2.5);
+
+        let cmds = drain_cmds(&mut rx);
+        let uploaded_paths: Vec<std::path::PathBuf> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                BackendCommand::UploadAttachment { conv_id: 101, path, .. } => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            uploaded_paths.len(),
+            1,
+            "P-125: pasting an image must dispatch exactly one UploadAttachment, got {cmds:?}"
+        );
+        let pasted_name = uploaded_paths[0]
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        assert!(
+            pasted_name.starts_with("pasted-") && pasted_name.ends_with(".png"),
+            "P-125: pasted image filename must match pasted-<time>.png, got {pasted_name:?}"
+        );
+        assert_eq!(
+            std::fs::read(&uploaded_paths[0]).expect("pasted PNG written to temp file"),
+            expected_png
+        );
+        assert!(
+            rt.state.composer_edit.text.is_empty(),
+            "P-125: image paste must not insert text into composer"
+        );
+        // Clean up temp file created by test.
+        let _ = std::fs::remove_file(&uploaded_paths[0]);
+        if let Some(parent) = uploaded_paths[0].parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+
+        // 2. File paste through headless Rune runtime (`ClipboardContent::with_files`).
+        let files = vec![
+            std::path::PathBuf::from("/tmp/b224a-one.txt"),
+            std::path::PathBuf::from("/tmp/b224a-two.rs"),
+        ];
+        rt.paste_content(ClipboardContent::new("").with_files(files.clone()));
+        rt.frame(3.0);
+
+        let cmds = drain_cmds(&mut rx);
+        let file_uploads: Vec<std::path::PathBuf> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                BackendCommand::UploadAttachment { conv_id: 101, path, .. } => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            file_uploads, files,
+            "P-125: pasting files must dispatch UploadAttachment for each file"
+        );
+    }
+
+    #[test]
+    fn b224a_p049_typing_throttle_and_clear_on_empty_or_send() {
+        use crate::app_state::DesktopState;
+        use crate::worker::BackendCommand;
+        use pp_protocol::types::TypingPlace;
+        use pp_state::ConnectionStatus;
+        use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.connection = ConnectionStatus::Connected {
+            url: "http://127.0.0.1:8787".into(),
+        };
+        st.now_secs = 10.0;
+        st.composer_edit.focused = true;
+        drain_cmds(&mut rx);
+
+        let mut rt = Runtime::new(
+            st,
+            composer_test_view,
+            (640.0, 400.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        // 3 inputs within 1 s -> exactly 1 SendTyping { place: Some(TypingPlace::Pi) }.
+        rt.state.now_secs = 10.0;
+        rt.key(KeyEvent {
+            key: Key::Text("h".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(2.5);
+
+        rt.state.now_secs = 10.3;
+        rt.key(KeyEvent {
+            key: Key::Text("i".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(3.0);
+
+        rt.state.now_secs = 10.8;
+        rt.key(KeyEvent {
+            key: Key::Text("!".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(3.5);
+
+        let typing_cmds = |cmds: Vec<BackendCommand>| -> Vec<(u64, Option<TypingPlace>)> {
+            cmds.into_iter()
+                .filter_map(|c| match c {
+                    BackendCommand::SendTyping { id, place } => Some((id, place)),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        assert_eq!(
+            typing_cmds(drain_cmds(&mut rx)),
+            vec![(101, Some(TypingPlace::Pi))],
+            "P-049: 3 inputs within 1 s must send only 1 SendTyping"
+        );
+
+        // After >= 3 s, another input renews the typing indicator.
+        rt.state.now_secs = 13.5;
+        rt.key(KeyEvent {
+            key: Key::Text("!".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(4.0);
+        assert_eq!(
+            typing_cmds(drain_cmds(&mut rx)),
+            vec![(101, Some(TypingPlace::Pi))],
+            "P-049: input after 3 s must renew SendTyping"
+        );
+
+        // Clearing the box -> SendTyping { place: None }.
+        for _ in 0..4 {
+            rt.key(KeyEvent {
+                key: Key::Backspace,
+                mods: Mods::default(),
+            });
+            rt.frame(4.5);
+        }
+        assert!(rt.state.composer_edit.text.is_empty());
+        assert_eq!(
+            typing_cmds(drain_cmds(&mut rx)),
+            vec![(101, None)],
+            "P-049: emptying the composer box must send SendTyping {{ place: None }}"
+        );
+
+        // Typing again and sending -> SendTyping { place: Some(Pi) } then SendTyping { place: None }.
+        rt.state.now_secs = 20.0;
+        rt.key(KeyEvent {
+            key: Key::Text("go".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(5.0);
+        assert_eq!(
+            typing_cmds(drain_cmds(&mut rx)),
+            vec![(101, Some(TypingPlace::Pi))]
+        );
+        rt.state.submit_composer();
+        assert_eq!(
+            typing_cmds(drain_cmds(&mut rx)),
+            vec![(101, None)],
+            "P-049: sending a message must send SendTyping {{ place: None }}"
+        );
     }
 }
