@@ -2021,3 +2021,113 @@ fn t16_st12_design_artifact_signatures_are_per_conversation() {
     st.apply_backend_event(t16_design_view(88, false, Some(hero_v2)));
     assert_eq!(t16_count_load_design_artifacts(&mut rx, 88), 1);
 }
+
+#[test]
+fn t22_sec05_tokens_per_origin_in_memory_only_and_stored_on_success() {
+    let (tx, _rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+
+    // Before Connected confirms A, token is not yet stored in server_tokens.
+    st.dispatch(AppAction::Connect {
+        url: "http://127.0.0.1:4001".into(),
+        token: "ta".into(),
+    });
+    assert!(
+        !st.app.server_tokens.contains_key("http://127.0.0.1:4001"),
+        "token must not be stored until Connected confirms success"
+    );
+
+    // Failed connect to A (Disconnected instead of Connected) does not persist token.
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Disconnected {
+        reason: "HTTP 401".into(),
+    }));
+    st.run_named_action("connect");
+    assert_eq!(st.connect_token_edit.text, "");
+
+    // Successful connect to A stores token under normalized origin A.
+    st.dispatch(AppAction::Connect {
+        url: "HTTP://127.0.0.1:4001/sub".into(),
+        token: "tok-alpha-99".into(),
+    });
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4001/sub".into(),
+    }));
+    assert_eq!(
+        st.app
+            .server_tokens
+            .get("http://127.0.0.1:4001")
+            .map(String::as_str),
+        Some("tok-alpha-99")
+    );
+
+    // Tokens are kept only in memory and never serialized into LocalPrefs.
+    let prefs_json = serde_json::to_string(&st.to_local_prefs()).expect("serialize prefs");
+    assert!(
+        !prefs_json.contains("tok-alpha-99") && !prefs_json.contains("server_tokens"),
+        "tokens must never be written to prefs: {prefs_json}"
+    );
+
+    // Connect to B with "tb" and confirm.
+    st.dispatch(AppAction::Connect {
+        url: "http://127.0.0.1:4002".into(),
+        token: "tok-beta-88".into(),
+    });
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4002".into(),
+    }));
+    assert_eq!(
+        st.app
+            .server_tokens
+            .get("http://127.0.0.1:4001")
+            .map(String::as_str),
+        Some("tok-alpha-99")
+    );
+    assert_eq!(
+        st.app
+            .server_tokens
+            .get("http://127.0.0.1:4002")
+            .map(String::as_str),
+        Some("tok-beta-88")
+    );
+
+    // Open Connect on B -> fills "tok-beta-88"; change to C -> clears & shows hint; change to A -> fills "tok-alpha-99".
+    st.run_named_action("connect");
+    assert_eq!(st.connect_token_edit.text, "tok-beta-88");
+    assert!(!st.connect_token_hint);
+
+    st.connect_url_edit.replace_text("http://127.0.0.1:4003");
+    st.sync_connect_url_origin();
+    assert_eq!(st.connect_token_edit.text, "");
+    assert!(st.connect_token_hint);
+
+    st.connect_url_edit.replace_text("http://127.0.0.1:4001/other");
+    st.sync_connect_url_origin();
+    assert_eq!(st.connect_token_edit.text, "tok-alpha-99");
+    assert!(!st.connect_token_hint);
+}
+
+#[test]
+fn t22_sec05_spawn_local_server_never_inherits_remote_token() {
+    let (tx, _rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+
+    st.dispatch(AppAction::Connect {
+        url: "https://remote.example.com".into(),
+        token: "remote-secret".into(),
+    });
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "https://remote.example.com".into(),
+    }));
+
+    st.dispatch(AppAction::SpawnLocalServer);
+    assert_eq!(st.app.server_token, "");
+    assert_eq!(st.app.pending_connect_token, None);
+
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "http://127.0.0.1:8787".into(),
+    }));
+    assert!(!st.app.server_tokens.contains_key("http://127.0.0.1:8787"));
+    st.run_named_action("connect");
+    assert_eq!(st.connect_url_edit.text, "http://127.0.0.1:8787");
+    assert_eq!(st.connect_token_edit.text, "");
+}

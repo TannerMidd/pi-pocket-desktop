@@ -2143,3 +2143,235 @@ fn b219b_p087_rate_limit_300_char_reason_fits_390x844() {
         rt.state.app.active_modal
     );
 }
+
+#[test]
+fn t22_sec05_connect_clears_token_on_origin_change_and_submits_empty() {
+    use pp_protocol::types::ServerEvent;
+    use pp_state::AppAction;
+    use rune::{Key, KeyEvent, Mods};
+
+    use crate::worker::{BackendCommand, BackendEvent};
+
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(cmd_tx), None, false);
+
+    // Connect to server A with token "ta" and receive Connected confirmation.
+    st.dispatch(AppAction::Connect {
+        url: "http://127.0.0.1:4001".into(),
+        token: "ta".into(),
+    });
+    while cmd_rx.try_recv().is_ok() {}
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4001".into(),
+    }));
+
+    // Open Connect modal: token for origin A is pre-filled.
+    st.run_named_action("connect");
+    assert_eq!(st.connect_url_edit.text, "http://127.0.0.1:4001");
+    assert_eq!(st.connect_token_edit.text, "ta");
+
+    let mut rt = run(st, (900.0, 720.0));
+    assert!(
+        !has_text(&rt, "Enter the key for this server"),
+        "hint must not show before the URL origin changes"
+    );
+
+    // Replace the URL in the Connect modal with server B (different port -> different origin).
+    rt.click_by_role_in("connect-scroll", "textbox", "http://127.0.0.1:8787");
+    rt.frame(2.5);
+    rt.key(KeyEvent {
+        key: Key::Command('a'),
+        mods: Mods::CTRL,
+    });
+    rt.key(KeyEvent {
+        key: Key::Text("http://127.0.0.1:4002".into()),
+        mods: Mods::NONE,
+    });
+    rt.frame(3.0);
+
+    assert_eq!(rt.state.connect_url_edit.text, "http://127.0.0.1:4002");
+    assert_eq!(
+        rt.state.connect_token_edit.text, "",
+        "changing the Connect URL to another origin must clear the previous origin's token"
+    );
+    assert!(
+        has_text(&rt, "Enter the key for this server"),
+        "changing the Connect URL to an origin with no saved token must show the key hint"
+    );
+    assert!(
+        rt.duplicate_keys().is_empty(),
+        "Connect modal must have no duplicate keys: {:?}",
+        rt.duplicate_keys()
+    );
+    assert_no_horizontal_overflow(
+        &rt,
+        "connect",
+        "T-22 SEC-05 Connect modal with origin-change hint at 900x720",
+    );
+
+    // Submit via Enter and verify the dispatched Connect action carries an empty token.
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::NONE,
+    });
+    rt.frame(3.5);
+
+    let mut dispatched = Vec::new();
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        if let BackendCommand::App(AppAction::Connect { url, token }) = cmd {
+            dispatched.push((url, token));
+        }
+    }
+    assert_eq!(
+        dispatched,
+        vec![("http://127.0.0.1:4002".to_string(), String::new())],
+        "host B must never receive host A's token"
+    );
+}
+
+#[test]
+fn t22_sec05_connect_keeps_token_for_same_origin_other_path() {
+    use pp_protocol::types::ServerEvent;
+    use pp_state::AppAction;
+    use rune::{Key, KeyEvent, Mods};
+
+    use crate::worker::{BackendCommand, BackendEvent};
+
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(cmd_tx), None, false);
+
+    st.dispatch(AppAction::Connect {
+        url: "http://127.0.0.1:4001".into(),
+        token: "ta".into(),
+    });
+    while cmd_rx.try_recv().is_ok() {}
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4001".into(),
+    }));
+
+    st.run_named_action("connect");
+    let mut rt = run(st, (900.0, 720.0));
+
+    // Change only the path (and case) while staying on the same normalized origin.
+    rt.click_by_role_in("connect-scroll", "textbox", "http://127.0.0.1:8787");
+    rt.frame(2.5);
+    rt.key(KeyEvent {
+        key: Key::Command('a'),
+        mods: Mods::CTRL,
+    });
+    rt.key(KeyEvent {
+        key: Key::Text("HTTP://127.0.0.1:4001/sub/path".into()),
+        mods: Mods::NONE,
+    });
+    rt.frame(3.0);
+
+    assert_eq!(
+        rt.state.connect_url_edit.text,
+        "HTTP://127.0.0.1:4001/sub/path"
+    );
+    assert_eq!(
+        rt.state.connect_token_edit.text, "ta",
+        "changing only the path on the same origin must keep the token"
+    );
+    assert!(
+        !has_text(&rt, "Enter the key for this server"),
+        "hint must not show when the origin did not change"
+    );
+
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::NONE,
+    });
+    rt.frame(3.5);
+
+    let mut dispatched = Vec::new();
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        if let BackendCommand::App(AppAction::Connect { url, token }) = cmd {
+            dispatched.push((url, token));
+        }
+    }
+    assert_eq!(
+        dispatched,
+        vec![("HTTP://127.0.0.1:4001/sub/path".to_string(), "ta".to_string())],
+        "same origin with another path must submit the origin's token"
+    );
+}
+
+#[test]
+fn t22_sec05_connect_click_submit_and_narrow_hint_layout() {
+    use pp_protocol::types::ServerEvent;
+    use pp_state::AppAction;
+
+    use crate::worker::{BackendCommand, BackendEvent};
+
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(cmd_tx), None, false);
+
+    st.dispatch(AppAction::Connect {
+        url: "http://127.0.0.1:4001".into(),
+        token: "ta".into(),
+    });
+    while cmd_rx.try_recv().is_ok() {}
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4001".into(),
+    }));
+
+    st.run_named_action("connect");
+    let mut rt = run(st, (390.0, 844.0));
+
+    // Even if URL is changed without firing on_change, clicking Connect must never leak token A.
+    rt.state.connect_url_edit.replace_text("http://127.0.0.1:4002");
+    rt.frame(2.5);
+    rt.click("connect-submit");
+    rt.frame(3.0);
+
+    let mut dispatched = Vec::new();
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        if let BackendCommand::App(AppAction::Connect { url, token }) = cmd {
+            dispatched.push((url, token));
+        }
+    }
+    assert_eq!(
+        dispatched,
+        vec![("http://127.0.0.1:4002".to_string(), String::new())],
+        "clicking Connect after a URL origin change must submit an empty token"
+    );
+
+    // Re-open Connect at narrow 390x844 and type a new origin to verify hint visibility + layout.
+    let (cmd_tx2, _cmd_rx2) = tokio::sync::mpsc::unbounded_channel();
+    let mut st2 = DesktopState::new_with_demo(Some(cmd_tx2), None, false);
+    st2.dispatch(AppAction::Connect {
+        url: "http://127.0.0.1:4001".into(),
+        token: "ta".into(),
+    });
+    st2.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: "http://127.0.0.1:4001".into(),
+    }));
+    st2.run_named_action("connect");
+    let mut rt2 = run(st2, (390.0, 844.0));
+    rt2.click_by_role_in("connect-scroll", "textbox", "http://127.0.0.1:8787");
+    rt2.frame(2.5);
+    rt2.key(rune::KeyEvent {
+        key: rune::Key::Command('a'),
+        mods: rune::Mods::CTRL,
+    });
+    rt2.key(rune::KeyEvent {
+        key: rune::Key::Text("http://127.0.0.1:4003".into()),
+        mods: rune::Mods::NONE,
+    });
+    rt2.frame(3.0);
+    assert!(
+        has_text(&rt2, "Enter the key for this server"),
+        "origin change at 390x844 must render the key hint"
+    );
+    assert!(
+        rt2.duplicate_keys().is_empty(),
+        "narrow Connect modal must have no duplicate keys: {:?}",
+        rt2.duplicate_keys()
+    );
+    assert_no_horizontal_overflow(
+        &rt2,
+        "connect",
+        "T-22 SEC-05 Connect modal with origin-change hint at 390x844",
+    );
+}

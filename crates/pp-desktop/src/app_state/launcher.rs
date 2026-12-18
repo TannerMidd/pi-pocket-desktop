@@ -78,9 +78,7 @@ impl DesktopState {
             }
             "appearance" => self.app.active_modal = Some(ActiveModal::Appearance),
             "connect" => {
-                self.connect_url_edit.replace_text(&self.app.server_url);
-                self.connect_token_edit.replace_text(&self.app.server_token);
-                self.app.active_modal = Some(ActiveModal::Connect);
+                self.open_connect_modal();
             }
             "model-picker" | "switch-model" => self.app.active_modal = Some(ActiveModal::ModelPicker),
             "shortcuts" => self.app.active_modal = Some(ActiveModal::Shortcuts),
@@ -268,6 +266,58 @@ impl DesktopState {
                 self.open_overlay(Overlay::Trust);
             }
             _ => {}
+        }
+    }
+
+    /// Opens the Connect modal, filling the token field only with a token remembered for the
+    /// URL field's normalized origin (SEC-05).
+    pub fn open_connect_modal(&mut self) {
+        self.connect_url_edit.replace_text(&self.app.server_url);
+        let origin = pp_state::normalize_origin(&self.connect_url_edit.text);
+        let token = origin
+            .as_deref()
+            .and_then(|o| self.app.server_tokens.get(o))
+            .map(String::as_str)
+            .unwrap_or("");
+        self.connect_token_edit.replace_text(token);
+        self.connect_url_origin = origin.clone();
+        self.connect_token_origin = if token.is_empty() { None } else { origin };
+        self.connect_token_hint = false;
+        self.app.active_modal = Some(ActiveModal::Connect);
+    }
+
+    /// Keeps the Connect modal's token field bound to the URL field's normalized origin.
+    ///
+    /// When the URL's origin changes, clears any previous origin's token (or restores the
+    /// in-memory token already confirmed for the new origin) and shows the key hint when none is
+    /// remembered (SEC-05).
+    pub fn sync_connect_url_origin(&mut self) {
+        let new_origin = pp_state::normalize_origin(&self.connect_url_edit.text);
+        if new_origin == self.connect_url_origin {
+            return;
+        }
+        self.connect_url_origin = new_origin.clone();
+        if let Some(saved) = new_origin
+            .as_deref()
+            .and_then(|o| self.app.server_tokens.get(o))
+            .filter(|t| !t.is_empty())
+            .cloned()
+        {
+            self.connect_token_edit.replace_text(&saved);
+            self.connect_token_origin = new_origin;
+            self.connect_token_hint = false;
+        } else {
+            self.connect_token_edit.clear();
+            self.connect_token_origin = None;
+            self.connect_token_hint = true;
+        }
+    }
+
+    /// Binds a manually edited Connect token to the current URL field's normalized origin (SEC-05).
+    pub fn on_connect_token_changed(&mut self) {
+        self.connect_token_origin = pp_state::normalize_origin(&self.connect_url_edit.text);
+        if !self.connect_token_edit.text.trim().is_empty() {
+            self.connect_token_hint = false;
         }
     }
 }
