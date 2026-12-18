@@ -164,7 +164,7 @@ fn render_module_list_pane(
     let server_ui = &s.app.server_meta.ui;
 
     let mut list_inner = col().w_full().min_w(0.0).padding(10.0).gap(12.0);
-    if let Some(notice) = crate::ext_ui::unseen_unsupported_notice(server_ui) {
+    if let Some(notice) = crate::ext_ui::unseen_unsupported_notice(s) {
         list_inner = list_inner.child(render_unsupported_ui_notice(notice, k, t));
     }
 
@@ -319,9 +319,9 @@ fn render_unsupported_ui_notice(
         .focusable(true)
         .press_on_return()
         .label(dismiss_label)
-        .help("Dismiss this notice for this session")
-        .on_press(move |_st: &mut DesktopState| {
-            crate::ext_ui::mark_unsupported_notice_seen(&notice_for_dismiss);
+        .help("Dismiss this notice for this server")
+        .on_press(move |st: &mut DesktopState| {
+            crate::ext_ui::dismiss_unsupported_notice(st, &notice_for_dismiss);
         })
         .child(text(dismiss_label).font(k.ty.small_medium).color(t.text));
 
@@ -548,8 +548,6 @@ mod tests {
 
     #[test]
     fn b222b_extensions_sheet_marks_unsupported_ui_and_open_in_web_passes_a11y() {
-        crate::ext_ui::reset_seen_unsupported_for_test();
-
         for vp in [(1280.0, 800.0), (900.0, 700.0)] {
             let (st, mut cmd_rx) = extensions_state("change-atlas.ts", "owner", Some(101));
             let mut rt = run(st, vp);
@@ -681,7 +679,6 @@ mod tests {
                 .any(|e| !e.exiting && e.key.as_deref() == Some("ext-unsupported-ui-notice")),
             "clicking Got it must dismiss the unsupported-UI notice for this launch"
         );
-        crate::ext_ui::reset_seen_unsupported_for_test();
     }
 }
 

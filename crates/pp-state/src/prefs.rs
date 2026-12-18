@@ -23,6 +23,9 @@ pub const MAX_SCOPED_UNREAD: usize = 1_000;
 /// Most scopes kept in the file: the newest stay (X-154).
 pub const MAX_PREF_SCOPES: usize = 32;
 
+/// Most dismissed extension start-up notice module names kept per server origin (X-209).
+pub const MAX_DISMISSED_EXT_NOTICES_PER_ORIGIN: usize = 200;
+
 /// A sent prompt of one conversation (web `history.js` record, X-154).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -236,6 +239,9 @@ pub struct LocalPrefs {
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
+    /// Extension UI modules whose start-up notice was already dismissed, per bare server origin (X-209).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub dismissed_extension_notices: HashMap<String, Vec<String>>,
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──
@@ -357,6 +363,7 @@ impl Default for LocalPrefs {
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
+            dismissed_extension_notices: HashMap::new(),
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──
@@ -502,6 +509,7 @@ impl LocalPrefs {
         };
         prefs.trim_sent_history();
         prefs.trim_scopes();
+        prefs.trim_dismissed_extension_notices();
         prefs
     }
 
@@ -530,6 +538,7 @@ impl LocalPrefs {
         let mut normalized = self.clone();
         normalized.trim_sent_history();
         normalized.trim_scopes();
+        normalized.trim_dismissed_extension_notices();
         let bytes = serde_json::to_vec_pretty(&normalized)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
 
@@ -612,6 +621,38 @@ impl LocalPrefs {
         if self.sent_history.len() > MAX_SENT_HISTORY {
             let excess = self.sent_history.len() - MAX_SENT_HISTORY;
             self.sent_history.drain(0..excess);
+        }
+    }
+
+    /// Drops unsafe keys (anything other than a bare `scheme://host[:port]` origin), trims and
+    /// deduplicates dismissed extension module names per server, and bounds both map and list
+    /// sizes (T-45 scope safety pattern, X-209).
+    fn trim_dismissed_extension_notices(&mut self) {
+        self.dismissed_extension_notices.retain(|origin, modules| {
+            if crate::normalize_origin(origin).as_deref() != Some(origin.as_str()) {
+                return false;
+            }
+            let mut deduped = Vec::with_capacity(modules.len());
+            for raw in modules.iter() {
+                let name = raw.trim();
+                if !name.is_empty() && !deduped.iter().any(|existing: &String| existing == name) {
+                    deduped.push(name.to_string());
+                }
+            }
+            if deduped.len() > MAX_DISMISSED_EXT_NOTICES_PER_ORIGIN {
+                let excess = deduped.len() - MAX_DISMISSED_EXT_NOTICES_PER_ORIGIN;
+                deduped.drain(0..excess);
+            }
+            *modules = deduped;
+            !modules.is_empty()
+        });
+        if self.dismissed_extension_notices.len() > MAX_PREF_SCOPES {
+            let mut keys: Vec<String> = self.dismissed_extension_notices.keys().cloned().collect();
+            keys.sort();
+            let excess = keys.len() - MAX_PREF_SCOPES;
+            for drop_key in keys.into_iter().take(excess) {
+                self.dismissed_extension_notices.remove(&drop_key);
+            }
         }
     }
 }
@@ -830,6 +871,51 @@ mod tests {
         let kept = again.scope("http://127.0.0.1:4001", "alice").unwrap();
         assert_eq!(kept.seen_since, Some(1_000));
         assert_eq!(kept.unread, vec![5]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t91_x209_dismissed_extension_notices_roundtrip_and_sanitizes_origin() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-t91-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("prefs.json");
+
+        let mut prefs = LocalPrefs::default();
+        prefs.dismissed_extension_notices.insert(
+            "http://127.0.0.1:8787".into(),
+            vec![
+                "classifier-hub".into(),
+                "  ".into(),
+                "classifier-hub".into(),
+                "hush".into(),
+            ],
+        );
+        prefs.dismissed_extension_notices.insert(
+            "http://127.0.0.1:8787/?token=SECRET".into(),
+            vec!["bad-origin".into()],
+        );
+        prefs
+            .dismissed_extension_notices
+            .insert(String::new(), vec!["empty-origin".into()]);
+        prefs
+            .dismissed_extension_notices
+            .insert("http://127.0.0.1:9999".into(), Vec::new());
+
+        prefs.save_to(&path).expect("save prefs");
+        let raw = fs::read_to_string(&path).expect("read saved json");
+        assert!(!raw.contains("SECRET"), "token must never reach prefs.json");
+        assert!(!raw.contains("bad-origin"));
+        assert!(!raw.contains("empty-origin"));
+
+        let loaded = LocalPrefs::load_from(&path);
+        assert_eq!(loaded.dismissed_extension_notices.len(), 1);
+        assert_eq!(
+            loaded
+                .dismissed_extension_notices
+                .get("http://127.0.0.1:8787")
+                .map(Vec::as_slice),
+            Some(["classifier-hub".to_string(), "hush".to_string()].as_slice())
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

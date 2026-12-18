@@ -693,6 +693,8 @@ pub struct DesktopState {
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
+    /// Per-server dismissed unsupported-extension start-up notices (X-209), on the heap.
+    pub(crate) ext_notices: Box<crate::ext_ui::ExtensionNoticeState>,
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──
@@ -1053,6 +1055,7 @@ impl DesktopState {
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
+            ext_notices: Box::default(),
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──
@@ -1221,6 +1224,8 @@ impl DesktopState {
         // ── lane: extensions.ui ───────────────────────────────────────────
         //    extensions.ui: add new items at the end of this lane.
         // ── end of extensions.ui lane header ──
+        self.ext_notices
+            .load_from_prefs(&prefs.dismissed_extension_notices);
         // ── lane: extensions.gallery ──────────────────────────────────────
         //    extensions.gallery: add new items at the end of this lane.
         // ── end of extensions.gallery lane header ──
@@ -1352,6 +1357,7 @@ impl DesktopState {
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
+            dismissed_extension_notices: self.ext_notices.to_prefs(),
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──

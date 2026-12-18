@@ -173,15 +173,24 @@ impl DesktopState {
                         self.last_peeks_sent = None;
                         self.resubscribe_open_panels();
                     }
-                    // Once per launch: the extension screens that only the web app can show (X-80).
-                    if let Some(notice) =
-                        crate::ext_ui::unseen_unsupported_notice(&self.app.server_meta.ui)
-                    {
-                        crate::ext_ui::mark_unsupported_notice_seen(&notice);
-                        self.app.push_action_notice(
+                    // Once per module and server: the extension screens that only the web app can show (X-80, X-209).
+                    if let Some(notice) = crate::ext_ui::unseen_startup_unsupported_notice(self) {
+                        let server_origin = pp_state::normalize_origin(&self.app.server_url);
+                        let modules: Vec<String> = notice
+                            .modules
+                            .iter()
+                            .map(|each| each.module.clone())
+                            .collect();
+                        self.ext_notices
+                            .mark_notified_this_launch(&self.app.server_url, &notice);
+                        self.app.push_labeled_typed_notice(
                             "info",
                             notice.body(),
                             notice.action_label(),
+                            pp_state::UiNoticeAction::OpenInWebApp {
+                                server_origin,
+                                modules,
+                            },
                         );
                     }
                 }
@@ -1009,6 +1018,37 @@ impl DesktopState {
                 let room = self.app.rooms.entry(conv_id).or_default();
                 room.browser = None;
                 room.browser_error = Some(error);
+            }
+            BackendEvent::FileDownloaded {
+                dest,
+                server_origin,
+            } => {
+                let matches_current = match server_origin
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(origin) => match (
+                        pp_state::normalize_origin(origin),
+                        pp_state::normalize_origin(&self.app.server_url),
+                    ) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => {
+                            !self.app.server_url.trim().is_empty()
+                                && pp_state::normalize_server_url(origin)
+                                    == pp_state::normalize_server_url(&self.app.server_url)
+                        }
+                    },
+                    None => true,
+                };
+                if matches_current {
+                    let short = crate::ui::topbar::notices::short_display_path(&dest);
+                    self.app.push_typed_notice(
+                        "info",
+                        format!("Saved to {short}"),
+                        pp_state::UiNoticeAction::ShowInFolder { path: dest },
+                    );
+                }
             }
             // ── lane: people ──────────────────────────────────────────────────
             //    people: add new items at the end of this lane.

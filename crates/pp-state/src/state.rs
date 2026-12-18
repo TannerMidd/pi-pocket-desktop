@@ -288,7 +288,7 @@ fn keep_bounded_notices(notices: Vec<UiNotice>) -> Vec<UiNotice> {
     let other_cap = 3usize.saturating_sub(keep_errors.len());
     let keep_others: HashSet<u64> = notices
         .iter()
-        .filter(|n| n.label.is_none() && !is_error_notice_level(&n.level))
+        .filter(|n| !n.has_action() && !is_error_notice_level(&n.level))
         .rev()
         .take(other_cap)
         .map(|n| n.id)
@@ -296,7 +296,7 @@ fn keep_bounded_notices(notices: Vec<UiNotice>) -> Vec<UiNotice> {
     notices
         .into_iter()
         .filter(|n| {
-            n.label.is_some() || keep_errors.contains(&n.id) || keep_others.contains(&n.id)
+            n.has_action() || keep_errors.contains(&n.id) || keep_others.contains(&n.id)
         })
         .collect()
 }
@@ -341,6 +341,19 @@ fn info_notice_kind(message: &str) -> Option<String> {
     None
 }
 
+/// Typed action carried by a [`UiNotice`] toast (X-208, X-209).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiNoticeAction {
+    /// Open the web app for unsupported extension browser modules (X-80, X-209).
+    /// Carries the server origin and module slugs so dismissing persists per server.
+    OpenInWebApp {
+        server_origin: Option<String>,
+        modules: Vec<String>,
+    },
+    /// Reveal a downloaded local file in the system file manager (X-208).
+    ShowInFolder { path: std::path::PathBuf },
+}
+
 /// Ephemeral floating toast notice shown in the UI.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiNotice {
@@ -349,6 +362,8 @@ pub struct UiNotice {
     pub message: String,
     /// Optional action button label (e.g. `"Undo"`). Labeled notices keep their place over bursts.
     pub label: Option<String>,
+    /// Optional typed action button (e.g. `"Show in folder"`, `"Open in web app"`).
+    pub action: Option<UiNoticeAction>,
     /// Optional navigation link (e.g. mention notice opening a session's chat).
     pub link: Option<NoticeLink>,
     /// True when triggered directly by a local user action (copy, archive, save, …).
@@ -364,6 +379,13 @@ pub struct UiNotice {
     pub remaining_secs: f64,
     /// Logical clock timestamp (`now_secs`) when first observed by the frame loop.
     pub created_at: Option<f64>,
+}
+
+impl UiNotice {
+    /// `true` when this notice carries a labeled or typed action button.
+    pub fn has_action(&self) -> bool {
+        self.label.is_some() || self.action.is_some()
+    }
 }
 
 /// Full projected view of a single conversation room.
@@ -1130,7 +1152,7 @@ impl AppState {
     /// `notices.js`): at most 2 errors and up to `3 - errors.len()` other unlabeled notices,
     /// while preserving any labeled action notice (such as Undo).
     pub fn push_notice(&mut self, level: impl Into<String>, message: impl Into<String>) {
-        self.push_notice_inner(level, message, None, None, true, false);
+        self.push_notice_inner(level, message, None, None, None, true, false);
     }
 
     /// Pushes a UI toast notice carrying an action button label (e.g. `"Undo"`, 7.0s TTL).
@@ -1140,13 +1162,42 @@ impl AppState {
         message: impl Into<String>,
         label: impl Into<String>,
     ) {
-        self.push_notice_inner(level, message, Some(label.into()), None, true, false);
+        self.push_notice_inner(level, message, Some(label.into()), None, None, true, false);
+    }
+
+    /// Pushes a UI toast notice carrying a typed [`UiNoticeAction`] (7.0s TTL, X-208).
+    pub fn push_typed_notice(
+        &mut self,
+        level: impl Into<String>,
+        message: impl Into<String>,
+        action: UiNoticeAction,
+    ) {
+        self.push_notice_inner(level, message, None, None, Some(action), true, false);
+    }
+
+    /// Pushes a UI toast notice carrying both a display label and a typed [`UiNoticeAction`] (X-209).
+    pub fn push_labeled_typed_notice(
+        &mut self,
+        level: impl Into<String>,
+        message: impl Into<String>,
+        label: impl Into<String>,
+        action: UiNoticeAction,
+    ) {
+        self.push_notice_inner(
+            level,
+            message,
+            Some(label.into()),
+            None,
+            Some(action),
+            true,
+            false,
+        );
     }
 
     /// Pushes a notice about the connection itself, which stays when the window switches
     /// servers (SC-01).
     pub fn push_connection_notice(&mut self, level: impl Into<String>, message: impl Into<String>) {
-        self.push_notice_inner(level, message, None, None, false, true);
+        self.push_notice_inner(level, message, None, None, None, false, true);
     }
 
     /// Pushes a server/background notice (such as `"Pi finished"` or a chat mention with a link).
@@ -1157,15 +1208,17 @@ impl AppState {
         message: impl Into<String>,
         link: Option<NoticeLink>,
     ) {
-        self.push_notice_inner(level, message, None, link, false, false);
+        self.push_notice_inner(level, message, None, link, None, false, false);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push_notice_inner(
         &mut self,
         level: impl Into<String>,
         message: impl Into<String>,
         label: Option<String>,
         link: Option<NoticeLink>,
+        action: Option<UiNoticeAction>,
         user_action: bool,
         connection: bool,
     ) {
@@ -1176,14 +1229,31 @@ impl AppState {
             self.notices
                 .retain(|n| n.label.as_deref() != Some(lbl.as_str()));
         }
+        // Replace an existing typed action notice of the same kind (e.g. consecutive downloads).
+        if let Some(ref act) = action {
+            self.notices.retain(|n| {
+                !matches!(
+                    (&n.action, act),
+                    (
+                        Some(UiNoticeAction::ShowInFolder { .. }),
+                        UiNoticeAction::ShowInFolder { .. }
+                    ) | (
+                        Some(UiNoticeAction::OpenInWebApp { .. }),
+                        UiNoticeAction::OpenInWebApp { .. }
+                    )
+                )
+            });
+        }
         // Info notices of the same kind replace each other instead of stacking.
         if label.is_none()
+            && action.is_none()
             && link.is_none()
             && level.eq_ignore_ascii_case("info")
             && let Some(kind) = info_notice_kind(&message)
         {
             self.notices.retain(|n| {
                 !(n.label.is_none()
+                    && n.action.is_none()
                     && n.link.is_none()
                     && n.level.eq_ignore_ascii_case("info")
                     && info_notice_kind(&n.message).as_deref() == Some(kind.as_str()))
@@ -1191,9 +1261,16 @@ impl AppState {
         }
         // Replace any existing identical notice so re-triggering refreshes its timer and order.
         self.notices.retain(|n| {
-            !(n.level == level && n.message == message && n.label == label && n.link == link)
+            !(n.level == level
+                && n.message == message
+                && n.label == label
+                && n.action == action
+                && n.link == link)
         });
-        let life_secs = notice_life_secs(&level, label.is_some() || link.is_some());
+        let life_secs = notice_life_secs(
+            &level,
+            label.is_some() || link.is_some() || action.is_some(),
+        );
         let id = self.next_notice_id;
         self.next_notice_id = self.next_notice_id.saturating_add(1);
         self.notices.push(UiNotice {
@@ -1201,6 +1278,7 @@ impl AppState {
             level,
             message,
             label,
+            action,
             link,
             user_action,
             connection,
@@ -1213,7 +1291,7 @@ impl AppState {
 
     /// Returns the front notice to display:
     /// 1. Keeps a currently hovered notice in place.
-    /// 2. Prioritizes the newest labeled action notice (e.g. Undo).
+    /// 2. Prioritizes the newest labeled or typed action notice (e.g. Undo, Show in folder).
     /// 3. Prioritizes the newest local user-action feedback notice (e.g. `"Copied reply"`).
     /// 4. Falls back to the oldest queued background/server notice (FIFO).
     pub fn front_notice(&self, held_id: Option<u64>) -> Option<&UiNotice> {
@@ -1225,7 +1303,7 @@ impl AppState {
         self.notices
             .iter()
             .rev()
-            .find(|n| n.label.is_some())
+            .find(|n| n.has_action())
             .or_else(|| self.notices.iter().rev().find(|n| n.user_action))
             .or_else(|| self.notices.first())
     }
