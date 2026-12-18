@@ -41,6 +41,7 @@ fn full_entry_markdown_extracts_full_text_blocks() {
 fn slash_commands_open_expected_overlays_and_boards() {
     let (tx, mut rx) = tokio_mpsc::unbounded_channel();
     let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.app.user.role = "owner".into();
     st.app.active_session = Some(42);
     st.app.rooms.insert(42, RoomState::default());
 
