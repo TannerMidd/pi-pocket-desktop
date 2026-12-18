@@ -5,12 +5,13 @@ use crate::types::{
     PipStatus, PresenceEvent, ServerEvent, SessionListItem, SubagentBoardEntry, SwitchedEvent,
     UsageSnapshot, ViewPayload,
 };
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use reqwest::header::{ACCEPT, CACHE_CONTROL};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tracing::{debug, trace, warn};
 
 const INITIAL_BACKOFF_MS: u64 = 500;
@@ -238,25 +239,113 @@ fn is_shutdown(shutdown: &watch::Receiver<bool>) -> bool {
     *shutdown.borrow()
 }
 
-/// Connects to `/api/events?tab=<tab>&p=4&embedder=notify` (plus `&c=<id>` when a conversation is
-/// active), streams events via `reqwest::Response::bytes_stream()`, reconnects with exponential
-/// backoff (500ms..10s) on disconnect, and exits cleanly when `shutdown` becomes `true` (or closes).
+/// What the owner of an SSE loop shares with the loop (TR-02): the session that each new
+/// connection names (`&c=<id>`), and a wake that ends the stream and connects again at once.
+///
+/// The owner sets the wanted session before it asks the server to switch. So a connection that
+/// starts later names the session on screen, also when the switch fails or comes during a
+/// reconnect. The loop clears it when the server says that this session is missing (TR-11).
+#[derive(Clone, Debug)]
+pub struct SseLink {
+    wanted: Arc<watch::Sender<Option<ConversationId>>>,
+    wake: Arc<Notify>,
+}
+
+impl Default for SseLink {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl SseLink {
+    pub fn new(wanted: Option<ConversationId>) -> Self {
+        Self {
+            wanted: Arc::new(watch::Sender::new(wanted)),
+            wake: Arc::new(Notify::new()),
+        }
+    }
+
+    /// The session that the next connection names.
+    pub fn wanted(&self) -> Option<ConversationId> {
+        *self.wanted.borrow()
+    }
+
+    /// Sets the session that the next connection names.
+    pub fn want(&self, id: Option<ConversationId>) {
+        self.wanted.send_replace(id);
+    }
+
+    /// Clears the wanted session when it is `id`. Returns `true` when it was.
+    pub fn forget(&self, id: ConversationId) -> bool {
+        self.wanted.send_if_modified(|wanted| {
+            if *wanted == Some(id) {
+                *wanted = None;
+                true
+            } else {
+                false
+            }
+        })
+    }
+
+    /// Asks the loop to end its stream (or its wait) and connect again at once.
+    pub fn reconnect(&self) {
+        self.wake.notify_one();
+    }
+
+    /// Takes a reconnect that was asked and that no loop took yet. Returns `true` when there was one.
+    pub fn take_reconnect(&self) -> bool {
+        self.wake.notified().now_or_never().is_some()
+    }
+}
+
+/// Runs [`run_linked_sse_loop`] with a link that only this loop uses: each connection names
+/// `initial_conversation` until the server says that it is missing.
 pub async fn run_sse_loop(
     client: PocketClient,
     tab_id: String,
     initial_conversation: Option<ConversationId>,
+    shutdown: watch::Receiver<bool>,
+    on_event: impl Fn(ServerEvent) + Send + Sync + 'static,
+) {
+    run_linked_sse_loop(
+        client,
+        tab_id,
+        SseLink::new(initial_conversation),
+        shutdown,
+        on_event,
+    )
+    .await;
+}
+
+/// How one stream ended.
+enum StreamEnd {
+    /// The owner asked for a new connection ([`SseLink::reconnect`]).
+    Woken,
+    /// The stream dropped or the connect failed, for this reason.
+    Dropped(String),
+}
+
+/// Connects to `/api/events?tab=<tab>&p=4&embedder=notify` (plus `&c=<id>` when `link` wants a
+/// session: read again before each connect), streams events via `reqwest::Response::bytes_stream()`,
+/// reconnects with exponential backoff (500ms..10s) on disconnect, connects again at once when
+/// `link` asks for it, and exits cleanly when `shutdown` becomes `true` (or closes).
+pub async fn run_linked_sse_loop(
+    client: PocketClient,
+    tab_id: String,
+    link: SseLink,
     mut shutdown: watch::Receiver<bool>,
     on_event: impl Fn(ServerEvent) + Send + Sync + 'static,
 ) {
     let mut attempt: u32 = 0;
-    let mut active_conversation = initial_conversation;
 
     loop {
         if is_shutdown(&shutdown) {
             return;
         }
 
-        let conv_str = active_conversation.map(|id| id.to_string());
+        // This connect reads the wanted session now, so it meets every reconnect asked before it.
+        link.take_reconnect();
+        let conv_str = link.wanted().map(|id| id.to_string());
         let mut query: Vec<(&str, &str)> = vec![
             ("tab", tab_id.as_str()),
             ("p", "4"),
@@ -285,16 +374,18 @@ pub async fn run_sse_loop(
             .header(CACHE_CONTROL, "no-cache");
 
         let connect_result = tokio::select! {
+            biased;
             changed = shutdown.changed() => {
                 if changed.is_err() || is_shutdown(&shutdown) {
                     return;
                 }
                 continue;
             }
+            () = link.wake.notified() => continue,
             res = req.send() => res,
         };
 
-        let disconnect_reason = match connect_result {
+        let end = match connect_result {
             Ok(resp) if resp.status().is_success() => {
                 attempt = 0;
                 on_event(ServerEvent::Connected {
@@ -306,34 +397,41 @@ pub async fn run_sse_loop(
 
                 loop {
                     let next_chunk = tokio::select! {
+                        biased;
                         changed = shutdown.changed() => {
                             if changed.is_err() || is_shutdown(&shutdown) {
                                 return;
                             }
                             continue;
                         }
+                        () = link.wake.notified() => break StreamEnd::Woken,
                         chunk = tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.next()) => chunk,
                     };
 
                     match next_chunk {
                         Ok(Some(Ok(bytes))) => {
                             for frame in parser.push_bytes(&bytes) {
+                                if is_shutdown(&shutdown) {
+                                    return;
+                                }
                                 if let Some(ev) = parse_sse_event(&frame.event, &frame.data) {
-                                    if let ServerEvent::Switched(ref switched) = ev {
-                                        active_conversation = switched.conversation_id;
+                                    if let ServerEvent::Missing(ref missing) = ev {
+                                        link.forget(missing.conversation_id);
                                     }
                                     on_event(ev);
                                 }
                             }
                         }
                         Ok(Some(Err(err))) => {
-                            break format!("stream error: {err}");
+                            break StreamEnd::Dropped(format!("stream error: {err}"));
                         }
                         Ok(None) => {
-                            break "stream closed by server".to_string();
+                            break StreamEnd::Dropped("stream closed by server".to_string());
                         }
                         Err(_) => {
-                            break "stream timed out waiting for server ping".to_string();
+                            break StreamEnd::Dropped(
+                                "stream timed out waiting for server ping".to_string(),
+                            );
                         }
                     }
                 }
@@ -342,18 +440,26 @@ pub async fn run_sse_loop(
                 let status = resp.status();
                 let body = resp.text().await.unwrap_or_default();
                 let trimmed = body.trim();
-                if trimmed.is_empty() {
+                StreamEnd::Dropped(if trimmed.is_empty() {
                     format!("HTTP {status}")
                 } else {
                     format!("HTTP {status}: {trimmed}")
-                }
+                })
             }
-            Err(err) => err.to_string(),
+            Err(err) => StreamEnd::Dropped(err.to_string()),
         };
 
         if is_shutdown(&shutdown) {
             return;
         }
+
+        let disconnect_reason = match end {
+            StreamEnd::Woken => {
+                debug!("SSE reconnect asked; connecting again");
+                continue;
+            }
+            StreamEnd::Dropped(reason) => reason,
+        };
 
         attempt = attempt.saturating_add(1);
         let delay = backoff_delay(attempt);
@@ -364,11 +470,13 @@ pub async fn run_sse_loop(
         });
 
         tokio::select! {
+            biased;
             changed = shutdown.changed() => {
                 if changed.is_err() || is_shutdown(&shutdown) {
                     return;
                 }
             }
+            () = link.wake.notified() => {}
             _ = tokio::time::sleep(delay) => {}
         }
     }
@@ -938,5 +1046,218 @@ mod tests {
                 other => panic!("unexpected: {other:?}"),
             }
         }
+    }
+
+    /// A mock event server for the T-02 tests: it answers one connection for each body in
+    /// `bodies`, in order, keeps the request line of each, and closes each stream after its
+    /// body (`None`: keeps the stream open until the test ends).
+    async fn t02_event_server(
+        bodies: Vec<Option<&'static str>>,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = requests.clone();
+        let task = tokio::spawn(async move {
+            let mut open = Vec::new();
+            for body in bodies {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut req_buf = Vec::new();
+                let mut tmp = [0u8; 1024];
+                while !req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    stream.readable().await.unwrap();
+                    match stream.try_read(&mut tmp) {
+                        Ok(0) => break,
+                        Ok(n) => req_buf.extend_from_slice(&tmp[..n]),
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                        Err(e) => panic!("read failed: {e}"),
+                    }
+                }
+                let line = String::from_utf8_lossy(&req_buf)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                seen.lock().unwrap().push(line);
+                let head = if body.is_some() {
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+                };
+                let response = format!("{head}{}", body.unwrap_or("event: ping\ndata: {}\n\n"));
+                let mut written = 0;
+                while written < response.len() {
+                    stream.writable().await.unwrap();
+                    match stream.try_write(&response.as_bytes()[written..]) {
+                        Ok(k) => written += k,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                        Err(e) => panic!("write failed: {e}"),
+                    }
+                }
+                if body.is_none() {
+                    open.push(stream);
+                }
+            }
+            std::future::pending::<()>().await;
+        });
+        (format!("http://{addr}"), requests, task)
+    }
+
+    /// TR-02 (+ST-04, TR-03): a reconnect names the session that the owner wants now, not the
+    /// session of the first connection.
+    #[tokio::test]
+    async fn t02_tr02_reconnect_names_the_session_wanted_now() {
+        let (base, requests, server) = t02_event_server(vec![
+            Some("event: ping\ndata: {}\n\n"),
+            Some("event: closing\ndata: {}\n\n"),
+        ])
+        .await;
+        let client = PocketClient::new(base, "test-tok").unwrap();
+        let (tx, rx) = watch::channel(false);
+        let link = SseLink::new(Some(7));
+        let owner = link.clone();
+        let loop_task = tokio::spawn(run_linked_sse_loop(
+            client,
+            "tab-1".to_string(),
+            link,
+            rx,
+            move |ev| match ev {
+                // The person opens session 9 while the stream is down.
+                ServerEvent::Reconnecting { .. } => owner.want(Some(9)),
+                ServerEvent::Closing => {
+                    let _ = tx.send(true);
+                }
+                _ => {}
+            },
+        ));
+
+        tokio::time::timeout(Duration::from_secs(5), loop_task)
+            .await
+            .expect("the SSE loop must reconnect and then stop")
+            .unwrap();
+        server.abort();
+
+        let requests = requests.lock().unwrap().clone();
+        assert_eq!(
+            requests,
+            vec![
+                "GET /api/events?tab=tab-1&p=4&embedder=notify&c=7 HTTP/1.1".to_string(),
+                "GET /api/events?tab=tab-1&p=4&embedder=notify&c=9 HTTP/1.1".to_string(),
+            ]
+        );
+    }
+
+    /// TR-11: after `missing` for the wanted session, the next connection does not ask for it again.
+    #[tokio::test]
+    async fn t02_tr11_missing_session_is_not_asked_for_again() {
+        let (base, requests, server) = t02_event_server(vec![
+            Some("event: missing\ndata: {\"conversationId\":7}\n\n"),
+            Some("event: closing\ndata: {}\n\n"),
+        ])
+        .await;
+        let client = PocketClient::new(base, "test-tok").unwrap();
+        let (tx, rx) = watch::channel(false);
+        let loop_task = tokio::spawn(run_sse_loop(
+            client,
+            "tab-1".to_string(),
+            Some(7),
+            rx,
+            move |ev| {
+                if matches!(ev, ServerEvent::Closing) {
+                    let _ = tx.send(true);
+                }
+            },
+        ));
+
+        tokio::time::timeout(Duration::from_secs(5), loop_task)
+            .await
+            .expect("the SSE loop must reconnect and then stop")
+            .unwrap();
+        server.abort();
+
+        let requests = requests.lock().unwrap().clone();
+        assert_eq!(
+            requests,
+            vec![
+                "GET /api/events?tab=tab-1&p=4&embedder=notify&c=7 HTTP/1.1".to_string(),
+                "GET /api/events?tab=tab-1&p=4&embedder=notify HTTP/1.1".to_string(),
+            ]
+        );
+    }
+
+    /// TR-11: `missing` for another session keeps the wanted one.
+    #[test]
+    fn t02_tr11_missing_for_another_session_keeps_the_wanted_one() {
+        let link = SseLink::new(Some(7));
+        assert!(!link.forget(8));
+        assert_eq!(link.wanted(), Some(7));
+        assert!(link.forget(7));
+        assert_eq!(link.wanted(), None);
+    }
+
+    /// TR-02: a reconnect that the owner asks for ends an open stream at once (no backoff wait,
+    /// no `Reconnecting` event), and the new connection names the session wanted now.
+    #[tokio::test]
+    async fn t02_tr02_asked_reconnect_ends_an_open_stream_at_once() {
+        let (base, requests, server) =
+            t02_event_server(vec![None, Some("event: closing\ndata: {}\n\n")]).await;
+        let client = PocketClient::new(base, "test-tok").unwrap();
+        let (tx, rx) = watch::channel(false);
+        let link = SseLink::new(Some(7));
+        let owner = link.clone();
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = events.clone();
+        let first_done = std::sync::atomic::AtomicBool::new(false);
+        let loop_task = tokio::spawn(run_linked_sse_loop(
+            client,
+            "tab-1".to_string(),
+            link,
+            rx,
+            move |ev| {
+                let label = match ev {
+                    ServerEvent::Connected { .. } => {
+                        if !first_done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                            // The first stream is open: the person opens session 9, and the
+                            // switch finds no open connection.
+                            owner.want(Some(9));
+                            owner.reconnect();
+                        }
+                        "connected"
+                    }
+                    ServerEvent::Reconnecting { .. } => "reconnecting",
+                    ServerEvent::Closing => {
+                        let _ = tx.send(true);
+                        "closing"
+                    }
+                    _ => "other",
+                };
+                seen.lock().unwrap().push(label.to_string());
+            },
+        ));
+
+        tokio::time::timeout(Duration::from_millis(400), loop_task)
+            .await
+            .expect("an asked reconnect must not wait for the backoff")
+            .unwrap();
+        server.abort();
+
+        let requests = requests.lock().unwrap().clone();
+        assert_eq!(
+            requests,
+            vec![
+                "GET /api/events?tab=tab-1&p=4&embedder=notify&c=7 HTTP/1.1".to_string(),
+                "GET /api/events?tab=tab-1&p=4&embedder=notify&c=9 HTTP/1.1".to_string(),
+            ]
+        );
+        assert_eq!(
+            events.lock().unwrap().clone(),
+            vec!["connected", "connected", "closing"]
+        );
     }
 }

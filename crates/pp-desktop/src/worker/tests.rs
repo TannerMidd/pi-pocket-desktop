@@ -791,3 +791,65 @@ async fn b107a_p121_worker_failure_gives_text_back_once() {
     assert_eq!(st.composer_edit.text, "");
     server_task.abort();
 }
+
+// ── T-02: a switch on a closed connection (TR-02) ────────────────────────────
+
+/// TR-02: `POST /api/switch` that answers 409 "This connection is not open" (the stream dropped
+/// or the server started again) is no error for the person: a new connection names the session.
+#[tokio::test]
+async fn t02_tr02_switch_409_emits_no_action_error() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let posted = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = posted.clone();
+    let server = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let (head, body) = read_request(&mut sock).await;
+            seen.lock()
+                .unwrap()
+                .push(format!("{} {body}", head.lines().next().unwrap_or("")));
+            let json = r#"{"error":"This connection is not open"}"#;
+            let resp = format!(
+                "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                json.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+    let client = PocketClient::new(format!("http://{addr}"), "test-token").expect("client");
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+
+    execute_command(
+        client,
+        Some("conn-closed".into()),
+        "tab-1".into(),
+        1,
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(Mutex::new(HashMap::new())),
+        BackendCommand::App(AppAction::SwitchSession(Some(9))),
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    server.abort();
+
+    assert_eq!(posted.lock().unwrap().len(), 1, "the switch is posted once");
+    let captured = events.lock().unwrap().clone();
+    assert!(
+        !captured
+            .iter()
+            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
+        "a 409 switch must not raise an error banner: {captured:?}"
+    );
+}

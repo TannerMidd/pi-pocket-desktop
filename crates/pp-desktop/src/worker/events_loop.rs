@@ -1,16 +1,22 @@
 use std::sync::{Arc, Mutex};
 
-use pp_protocol::{PocketClient, ServerEvent, sse::run_sse_loop};
+use pp_protocol::{
+    PocketClient, ServerEvent,
+    sse::{SseLink, run_linked_sse_loop},
+};
 use tokio::sync::watch;
 
 use super::{parse_conv_id_from_value, parse_session_tags_map};
 
 /// Runs the SSE event loop of `client`: it forwards every event to `emit_cb` and refetches
 /// extension data (theme, tags, updates, Antigravity runs, ask-someone) on the events that need it.
+/// Each connect names the session of `link` (TR-02). `conn_id_slot` holds the id of the open
+/// connection only: a dropped stream clears it, so no switch goes to a closed connection.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_sse_loop(
     client: PocketClient,
     tab: String,
+    link: SseLink,
     sd_rx: watch::Receiver<bool>,
     emit_cb: Arc<dyn Fn(ServerEvent) + Send + Sync>,
     conn_id_slot: Arc<Mutex<Option<String>>>,
@@ -18,8 +24,13 @@ pub(super) fn spawn_sse_loop(
     sse_client: PocketClient,
 ) {
     tokio::spawn(async move {
-        run_sse_loop(client, tab, None, sd_rx, move |ev| {
+        run_linked_sse_loop(client, tab, link, sd_rx, move |ev| {
             match &ev {
+                ServerEvent::Reconnecting { .. } | ServerEvent::Disconnected { .. } => {
+                    if let Ok(mut guard) = conn_id_slot.lock() {
+                        *guard = None;
+                    }
+                }
                 ServerEvent::Hello(h) => {
                     if let Ok(mut guard) = conn_id_slot.lock() {
                         *guard = Some(h.connection.clone());
