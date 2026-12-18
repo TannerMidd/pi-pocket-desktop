@@ -240,6 +240,8 @@ pub(super) struct TeamItem {
     runs_on: Option<SubagentRunsOn>,
     model_fallback: Option<String>,
     snippet: String,
+    /// A subagent's task, under what it does now (`web/team-bar.js` `agent-asked`, CH-01).
+    asked: Option<String>,
     approval_id: Option<String>,
     unresolved_failure: bool,
     dismiss_at: u64,
@@ -587,7 +589,10 @@ mod tests {
         let (active, finished) = collect_team_bar_items(&state, &room, now_ms);
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].name, "active-worker");
-        assert_eq!(active[0].snippet, "Run cargo test");
+        // CH-01: a working subagent says what it does now (no peek yet: "Working…"); its task,
+        // without Markdown, is the line under it.
+        assert_eq!(active[0].snippet, "Working…");
+        assert_eq!(active[0].asked.as_deref(), Some("Run cargo test"));
         assert_eq!(finished.len(), 1);
         assert_eq!(finished[0].name, "recent-done");
     }

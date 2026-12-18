@@ -262,6 +262,12 @@ pub(super) fn collect_team_bar_items(
             }
         }
 
+        let asked = sub
+            .asked
+            .as_deref()
+            .or(sub.task.as_deref())
+            .map(strip_markdown_preview)
+            .filter(|a| !a.is_empty());
         let approval_hit = lookup_team_approval(s, Some(room), sub.conversation_id);
         let snippet = if let Some(err) = sub.error.as_deref().filter(|e| !e.trim().is_empty()) {
             strip_markdown_preview(err)
@@ -273,18 +279,15 @@ pub(super) fn collect_team_bar_items(
             } else {
                 ab.tool.clone()
             }
-        } else if let Some(asked) = sub
-            .asked
-            .as_deref()
-            .or(sub.task.as_deref())
-            .filter(|a| !a.trim().is_empty())
-        {
-            strip_markdown_preview(asked)
-        } else if sub.limited.is_some() {
+        } else if state == WorkState::Working && sub.limited.is_some() {
             "Waiting to retry".to_string()
+        } else if state == WorkState::Working {
+            // A working subagent says what it does now, its task under it (web `nowDoing`, CH-01).
+            peek_snippet(s, sub.conversation_id, true).unwrap_or_default()
         } else {
-            peek_snippet(s, sub.conversation_id, state == WorkState::Working).unwrap_or_default()
+            asked.clone().unwrap_or_default()
         };
+        let asked = asked.filter(|a| *a != snippet);
 
         let spend = s
             .app
@@ -305,6 +308,7 @@ pub(super) fn collect_team_bar_items(
             runs_on: sub.runs_on.clone(),
             model_fallback: sub.model.clone(),
             snippet,
+            asked,
             approval_id: approval_hit.map(|a| a.id),
             unresolved_failure: unresolved,
             dismiss_at: ts,
@@ -396,6 +400,7 @@ pub(super) fn collect_team_bar_items(
             runs_on: None,
             model_fallback: sess.model.clone(),
             snippet,
+            asked: None,
             approval_id: approval_hit.map(|a| a.id),
             unresolved_failure: unresolved,
             dismiss_at: ts,
@@ -1438,6 +1443,22 @@ fn render_team_item_row(
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut DesktopState| open_team_target(s, kind, item_id, item_id))
                 .child(snippet_text),
+        );
+    }
+    if let Some(asked) = item.asked.as_deref() {
+        item_col = item_col.child(
+            col()
+                .key(format!("team-row-asked-{item_id}"))
+                .w_full()
+                .min_w(0.0)
+                .pl(22.0)
+                .child(
+                    text(asked)
+                        .font(TextStyle::new(12.0, 420.0).lh(16.0))
+                        .color(t.muted)
+                        .truncate()
+                        .fluid(),
+                ),
         );
     }
 
@@ -2775,5 +2796,76 @@ mod tests {
             element_text_inside(&rt, "team-row-snippet-201"),
             "Writing the fix."
         );
+    }
+
+    const CH_SVG_ARTIFACT: &str = r#"{ "kind": "tool", "name": "artifact", "args": { "id": "flow", "title": "Server to Desktop Flow", "content": "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect/></svg>" }, "status": "running" }"#;
+
+    /// The folded line, the row's first line and its task line of subagent 72 of the open room.
+    #[inline(never)]
+    fn ch01_subagent_texts(busy: bool, line: serde_json::Value) -> (String, String, String) {
+        let (mut st, _rx) = base_state();
+        let room = st.app.rooms.get_mut(&PARENT_ID).expect("lead room");
+        room.subagents.push(SubagentSummary {
+            conversation_id: 72,
+            name: "scout".into(),
+            busy,
+            asked: Some("Map the server routes".into()),
+            asked_at: Some(NOW_MS),
+            answered_at: (!busy).then_some(NOW_MS),
+            ..Default::default()
+        });
+        st.app.peeks.insert(
+            72,
+            pp_protocol::types::PeekSummary {
+                conversation_id: 72,
+                lines: vec![line],
+                agents: Vec::new(),
+                approvals: Vec::new(),
+            },
+        );
+        st.team_bar_open.insert(PARENT_ID, false);
+        let mut rt = run_app(st, (1280.0, 900.0));
+        let folded = element_text_inside(&rt, &format!("team-bar-summary-{PARENT_ID}"));
+        rt.update(|s, _tx| {
+            s.team_bar_open.insert(PARENT_ID, true);
+        });
+        for step in 4..8 {
+            rt.frame(step as f64 * 0.016);
+        }
+        let row = element_text_inside(&rt, "team-row-snippet-72");
+        let asked = element_text_inside(&rt, "team-row-asked-72");
+        eprintln!("ch01 busy={busy}: folded={folded:?} row={row:?} asked={asked:?}");
+        (folded, row, asked)
+    }
+
+    /// CH-01: a working subagent with a task shows what it does now, its task under it; an idle
+    /// one shows its task only (`web/team-bar.js` rows: `agent-now` while working, `agent-asked`).
+    #[test]
+    fn ch01_working_subagent_shows_its_peek_over_its_task() {
+        let (folded, row, asked) = ch01_subagent_texts(
+            true,
+            json!({ "kind": "tool", "name": "bash", "args": { "command": "rg routes" }, "status": "running" }),
+        );
+        assert!(row.contains("rg routes"), "working row: {row:?}");
+        assert!(folded.contains("rg routes"), "folded line: {folded:?}");
+        assert_eq!(asked, "Map the server routes", "task line under it");
+
+        let (_, row, asked) = ch01_subagent_texts(
+            false,
+            json!({ "kind": "text", "text": "Done mapping." }),
+        );
+        assert_eq!(row, "Map the server routes", "idle row: its task");
+        assert_eq!(asked, "", "no second task line when the first line is the task");
+    }
+
+    /// CH-02: a running `artifact` call shows its title on the team bar, never its SVG content.
+    #[test]
+    fn ch02_team_bar_artifact_call_shows_its_title() {
+        let line: serde_json::Value = serde_json::from_str(CH_SVG_ARTIFACT).expect("json");
+        let (folded, row, _) = ch01_subagent_texts(true, line);
+        for got in [&folded, &row] {
+            assert!(!got.contains("<svg"), "raw markup: {got:?}");
+            assert!(got.contains("Artifact Server to Desktop Flow"), "title: {got:?}");
+        }
     }
 }

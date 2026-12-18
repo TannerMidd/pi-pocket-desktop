@@ -736,3 +736,25 @@ mod own2_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod ch02_tests {
+    use serde_json::json;
+
+    use super::peek_tool_label;
+
+    /// CH-02: a tool label never shows the body of an artifact, a file, or an edit.
+    #[test]
+    fn ch02_tool_label_never_shows_raw_content() {
+        let artifact = json!({ "name": "artifact", "args": { "id": "flow", "title": "Server to Desktop Flow", "content": "<svg xmlns=\"http://www.w3.org/2000/svg\"/>" } });
+        assert_eq!(
+            peek_tool_label(&artifact).as_deref(),
+            Some("Artifact Server to Desktop Flow")
+        );
+        let by_id = json!({ "name": "artifact_inline", "args": { "id": "chart", "content": "<html>" } });
+        assert_eq!(peek_tool_label(&by_id).as_deref(), Some("Artifact chart"));
+        let no_path = json!({ "name": "mystery", "args": { "content": "<svg/>", "edits": "x", "name": "plan" } });
+        let label = peek_tool_label(&no_path).expect("label");
+        assert!(!label.contains("<svg") && label.contains("plan"), "{label}");
+    }
+}

@@ -32,9 +32,14 @@ use self::outcome::{
     format_decision_label, is_stopped_text,
 };
 
+/// Arguments that carry a body (a file, an edit, an artifact's markup): a tool's subject never
+/// shows them (`web/calls.js` `describeCall`, CH-02, CH-03).
+const BODY_ARGS: [&str; 6] = ["content", "edits", "oldText", "newText", "old_text", "new_text"];
+
 pub(crate) fn friendly_tool_label(name: &str, args: &Value) -> String {
     let lower = name.to_ascii_lowercase();
     match lower.as_str() {
+        "artifact" | "artifact_inline" => "Artifact".to_string(),
         "subagent" => args
             .get("name")
             .and_then(Value::as_str)
@@ -1105,6 +1110,9 @@ pub(crate) fn extract_tool_subject(name: &str, args: &Value) -> String {
         "ask_someone" => get_str("question")
             .or_else(|| get_str("title"))
             .map(|s| s.lines().next().unwrap_or(s).to_string()),
+        "artifact" | "artifact_inline" => get_str("title")
+            .or_else(|| get_str("id"))
+            .map(|s| s.lines().next().unwrap_or(s).to_string()),
         _ => get_str("path")
             .or_else(|| get_str("command"))
             .or_else(|| get_str("query"))
@@ -1112,8 +1120,9 @@ pub(crate) fn extract_tool_subject(name: &str, args: &Value) -> String {
             .or_else(|| get_str("url"))
             .or_else(|| {
                 args.as_object().and_then(|map| {
-                    map.values()
-                        .find_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                    map.iter()
+                        .filter(|(key, _)| !BODY_ARGS.contains(&key.as_str()))
+                        .find_map(|(_, v)| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
                 })
             })
             .map(|s| s.lines().next().unwrap_or(s).to_string()),
@@ -1977,5 +1986,123 @@ mod tests {
     fn swfix3_sn01_focus_does_not_move_the_layout() {
         check_sn01_focus_does_not_move_layout();
     }
-}
 
+    fn ch03_call(id: &str, name: &str, args: serde_json::Value) -> ClientBlock {
+        ClientBlock::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            args,
+            clipped: None,
+            partial: None,
+        }
+    }
+
+    fn ch03_svg_args() -> serde_json::Value {
+        json!({
+            "id": "flow",
+            "title": "Server to Desktop Flow",
+            "content": "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect/></svg>"
+        })
+    }
+
+    /// The texts of the transcript: three tool cards (artifact, write, bash) in an entry, and one
+    /// `artifact` call that still streams (the live row).
+    #[inline(never)]
+    fn ch03_transcript_texts() -> Vec<String> {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.inspector = InspectorTab::None;
+        st.app.fold_activity = false;
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.entries.clear();
+        room.live.tools.clear();
+        room.live.busy = true;
+        room.order = vec![9400];
+        room.entries.insert(
+            9400,
+            ClientEntry::Assistant {
+                id: 9400,
+                blocks: vec![
+                    ch03_call("ch03-art", "artifact", ch03_svg_args()),
+                    ch03_call(
+                        "ch03-write",
+                        "write",
+                        json!({ "path": "src/ch03.rs", "content": "<svg>body</svg>" }),
+                    ),
+                    ch03_call("ch03-bash", "bash", json!({ "command": "cargo test ch03" })),
+                ],
+                stop_reason: Some("toolUse".into()),
+                error: None,
+                model: None,
+                provider: None,
+                at: Some(START_MS),
+                partial: None,
+            },
+        );
+        room.live_blocks = vec![ch03_call("ch03-live", "artifact_inline", ch03_svg_args())];
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 900.0), Env::new(true, 1.0));
+        for i in 0..4 {
+            rt.frame(f64::from(i) * 0.05);
+        }
+        let all = rt.elements();
+        let live_row = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with("-live-tc-0")))
+            .expect("the live row of the streaming artifact call");
+        let live_texts: Vec<String> = all
+            .iter()
+            .filter(|e| !e.exiting && e.parent == Some(live_row))
+            .filter_map(|e| e.text.clone())
+            .collect();
+        eprintln!("ch03 live row: {live_texts:?}");
+        assert!(
+            live_texts.iter().any(|t| t == "Server to Desktop Flow")
+                && live_texts.iter().any(|t| t == "Artifact"),
+            "live row: {live_texts:?}"
+        );
+        all.into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text)
+            .collect()
+    }
+
+    /// CH-03: an `artifact` call shows "Artifact" and its title on its tool card and on its live
+    /// row, never its markup; other tools keep their subject (`web/calls.js` `describeCall`).
+    #[test]
+    fn ch03_artifact_call_subject_is_its_title_in_the_transcript() {
+        let texts = ch03_transcript_texts();
+        let has = |needle: &str| texts.iter().filter(|t| t.contains(needle)).count();
+        assert_eq!(has("<svg"), 0, "raw markup in the transcript: {texts:?}");
+        assert!(
+            has("Server to Desktop Flow") >= 2,
+            "the tool card and the live row show the title: {texts:?}"
+        );
+        assert!(has("Artifact") >= 2, "the label: {texts:?}");
+        assert!(has("src/ch03.rs") >= 1, "a write call keeps its path: {texts:?}");
+        assert!(has("cargo test ch03") >= 1, "a bash call keeps its command: {texts:?}");
+    }
+
+    /// CH-03: the helpers that both call sites use.
+    #[test]
+    fn ch03_tool_subject_never_reads_a_body_argument() {
+        use super::{extract_tool_subject, friendly_tool_label};
+        let svg = ch03_svg_args();
+        assert_eq!(friendly_tool_label("artifact", &svg), "Artifact");
+        assert_eq!(extract_tool_subject("artifact", &svg), "Server to Desktop Flow");
+        assert_eq!(
+            extract_tool_subject("artifact_inline", &json!({ "id": "chart", "content": "<html>" })),
+            "chart"
+        );
+        for key in ["content", "edits", "oldText", "newText", "old_text", "new_text"] {
+            let args = json!({ key: "<svg/>", "zz_name": "plan" });
+            assert_eq!(extract_tool_subject("mystery", &args), "plan", "{key}");
+        }
+        assert_eq!(
+            extract_tool_subject("write", &json!({ "path": "a.rs", "content": "x" })),
+            "a.rs"
+        );
+        assert_eq!(extract_tool_subject("bash", &json!({ "command": "ls -la" })), "ls -la");
+    }
+}
