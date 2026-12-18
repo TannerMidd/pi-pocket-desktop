@@ -1,15 +1,16 @@
-//! Native desktop port of the `pocket-relay` extension sheet (B3-32a: P-230).
+//! Native desktop port of the `pocket-relay` extension sheet (B3-32a + B3-32b: P-230).
 //!
 //! Displays configured relay connectors (Discord, Telegram, Slack, Matrix, RSS, HTTP), their
-//! live connection status and errors, on/off toggles, and inline-confirmed delete. Add and edit
-//! forms are added by B3-32b.
+//! live connection status and errors, on/off toggles, inline-confirmed delete, and Add / Edit
+//! connector forms.
 
+mod form;
 mod list;
 
 use std::collections::{HashMap, HashSet};
 
 use pp_protocol::types::{
-    RelayConnectorStatus, RelayConnectorView, RelayConnectorsResponse,
+    RelayConnectorKind, RelayConnectorStatus, RelayConnectorView, RelayConnectorsResponse,
 };
 use pp_state::ActiveModal;
 use rune::{El, Icon, row};
@@ -23,7 +24,17 @@ use crate::ui::sheets_settings::widgets::badge_pill;
 use crate::ui::sidebar::{ToolTrailing, render_tool_row};
 use crate::worker::BackendCommand;
 
-pub use list::render_relay_modal;
+pub(crate) use form::{RelayFormState, RelaySheetView};
+
+/// Renders the Relay sheet modal card (`ActiveModal::Relay`), switching between the connector
+/// list, kind picker, and Add / Edit form.
+pub fn render_relay_modal(s: &DesktopState, k: &Kit) -> El {
+    match &s.relay_ui.view {
+        RelaySheetView::List => list::render_relay_list_modal(s, k),
+        RelaySheetView::PickKind => form::render_kind_picker_modal(s, k),
+        RelaySheetView::Form(form) => form::render_form_modal(s, form, k),
+    }
+}
 
 /// Radio-tower icon matching `pi-pocket/src/server/extensions/pocket-relay/index.js:7`.
 pub(crate) static RELAY_ICON: Icon = Icon {
@@ -51,6 +62,8 @@ pub(crate) struct RelaySheetState {
     pub busy_ids: HashSet<String>,
     /// Per-connector error text from a failed toggle or delete request.
     pub row_errors: HashMap<String, String>,
+    /// Active view inside the Relay sheet (list, kind picker, or Add / Edit form).
+    pub view: RelaySheetView,
 }
 
 impl RelaySheetState {
@@ -130,6 +143,43 @@ impl RelaySheetState {
             self.confirm_delete_id = None;
         }
     }
+
+    /// Returns to the connector list view.
+    pub(crate) fn close_form(&mut self) {
+        self.view = RelaySheetView::List;
+    }
+
+    /// Opens the kind picker view to add a new connector.
+    pub(crate) fn open_kind_picker(&mut self) {
+        self.confirm_delete_id = None;
+        self.view = RelaySheetView::PickKind;
+    }
+
+    /// Opens the Edit form for `connector` (never populating secret values).
+    pub(crate) fn open_edit_form(
+        &mut self,
+        connector: &RelayConnectorView,
+        kind: Option<&RelayConnectorKind>,
+    ) {
+        self.confirm_delete_id = None;
+        self.view = RelaySheetView::Form(Box::new(RelayFormState::for_edit(connector, kind)));
+    }
+
+    /// Records a server save/delete error on the active form and re-enables saving.
+    pub(crate) fn set_form_error(&mut self, error: String) {
+        if let RelaySheetView::Form(form) = &mut self.view {
+            form.saving = false;
+            form.save_error = Some(error);
+        }
+    }
+
+    /// Returns true if the active Edit form is currently editing `id`.
+    pub(crate) fn is_editing(&self, id: &str) -> bool {
+        matches!(
+            &self.view,
+            RelaySheetView::Form(form) if form.editing_id.as_deref() == Some(id)
+        )
+    }
 }
 
 /// Returns whether the Relay entry point is available for the current user and server.
@@ -151,6 +201,7 @@ pub(crate) fn relay_available(s: &DesktopState) -> bool {
 /// Opens the Relay modal sheet and requests a fresh connector list (`pocket-relay/index.js:309-311`).
 pub(crate) fn open_relay_sheet(st: &mut DesktopState) {
     st.app.active_modal = Some(ActiveModal::Relay);
+    st.relay_ui.view = RelaySheetView::List;
     st.relay_ui.confirm_delete_id = None;
     st.relay_ui.load_error = None;
     if st.relay_ui.data.is_none() {

@@ -1096,11 +1096,32 @@ impl DesktopState {
                 self.relay_ui.row_errors.insert(id, error);
             }
             BackendEvent::RelayConnectorDeleted { id } => {
+                if self.relay_ui.is_editing(&id) {
+                    self.relay_ui.close_form();
+                }
                 self.relay_ui.drop_connector(&id);
             }
             BackendEvent::RelayConnectorDeleteFailed { id, error } => {
                 self.relay_ui.busy_ids.remove(&id);
+                if self.relay_ui.is_editing(&id) {
+                    self.relay_ui.set_form_error(error.clone());
+                }
                 self.relay_ui.row_errors.insert(id, error);
+            }
+            BackendEvent::RelayConnectorCreated(view) => {
+                self.relay_ui.upsert(*view);
+                self.relay_ui.close_form();
+                self.send_command(BackendCommand::LoadRelayConnectors);
+            }
+            BackendEvent::RelayConnectorSaved(view) => {
+                self.relay_ui.busy_ids.remove(&view.id);
+                self.relay_ui.row_errors.remove(&view.id);
+                self.relay_ui.upsert(*view);
+                self.relay_ui.close_form();
+                self.send_command(BackendCommand::LoadRelayConnectors);
+            }
+            BackendEvent::RelayConnectorSaveFailed { error } => {
+                self.relay_ui.set_form_error(error);
             }
             // ── lane: extensions.sandbox ──────────────────────────────────────
             //    extensions.sandbox: add new items at the end of this lane.
