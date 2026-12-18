@@ -563,9 +563,9 @@ pub fn is_other_person(state: &AppState, user_id: &str) -> bool {
     state.connection_id.is_some() && state.user.id != user_id
 }
 
-/// Forgets the state that belongs to one server and one person: sessions, rooms, the open and
-/// split session, seen marks, peeks, shares, tags, boards, PiP, extension and provider lists,
-/// and the server clock (`seen_clock`), so the next `hello` sets it from the new server.
+/// Forgets the state that belongs to one server and one person: sessions, rooms, the open
+/// session, seen marks, peeks, shares, tags, boards, PiP, extension and provider lists, and
+/// the server clock (`seen_clock`), so the next `hello` sets it from the new server.
 ///
 /// Keeps the connection fields (`connection`, `server_url`, `server_token`, `tab_id`,
 /// `switch_seq`), the notices, the look, and the local prefs (pins, drafts, sent history,
@@ -582,7 +582,6 @@ pub fn reset_server_scope(state: &mut AppState) {
     state.sessions.clear();
     state.sessions_rev = state.sessions_rev.wrapping_add(1);
     state.active_session = None;
-    state.split_session = None;
     state.rooms.clear();
     state.peeks.clear();
     state.seen_at.clear();
@@ -676,7 +675,6 @@ mod t18_tests {
         );
         st.rooms.insert(7, RoomState::default());
         st.active_session = Some(7);
-        st.split_session = Some(8);
         st.seen_at.insert(7, 500);
         st.session_tags.insert(7, vec!["a".into()]);
         st.pinned_sessions.insert(7);
@@ -693,7 +691,6 @@ mod t18_tests {
 
         assert!(st.rooms.is_empty());
         assert_eq!(st.active_session, None);
-        assert_eq!(st.split_session, None);
         assert!(st.sessions.is_empty());
         assert!(st.seen_at.is_empty());
         assert!(st.session_tags.is_empty());

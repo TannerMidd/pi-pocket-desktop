@@ -1309,6 +1309,7 @@ impl DesktopState {
         self.sending_messages.clear();
         self.retry_requests.clear();
         self.changes_revert_pending.clear();
+        self.queue_interrupt_pending = None;
     }
 
     /// Sends an `AppAction` to the background worker and applies responsive optimistic updates.
