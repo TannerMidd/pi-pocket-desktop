@@ -430,8 +430,8 @@ fn is_cmd_shortcut_char(ev: &KeyEvent, ch: char) -> bool {
     if ev.is_command(ch) {
         return true;
     }
-    let primary_or_ctrl = ev.mods.primary() || ev.mods.ctrl;
-    if !primary_or_ctrl || ev.mods.alt {
+    // The app's Mod key: ⌘ on macOS, where Control+letter goes to the page (CIFIX-1).
+    if !crate::keys::mod_held(ev.mods, rune::KeyPlatform::current()) || ev.mods.alt {
         return false;
     }
     if let Key::Text(c) = &ev.key
@@ -460,7 +460,8 @@ fn is_browser_stage_app_shortcut(ev: &KeyEvent) -> bool {
         return true;
     }
 
-    let mod_key = ev.mods.primary() || ev.mods.ctrl || matches!(ev.key, Key::Command(_));
+    let mod_key = crate::keys::mod_held(ev.mods, rune::KeyPlatform::current())
+        || matches!(ev.key, Key::Command(_));
     if ev.mods.alt && !mod_key {
         match &ev.key {
             Key::Text(c) if c.len() == 1 => {

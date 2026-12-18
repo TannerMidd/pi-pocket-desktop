@@ -1195,7 +1195,7 @@ mod t80_tests {
         // Select all & clear -> blank name must disable Save and send nothing.
         rt.key(KeyEvent {
             key: Key::Command('a'),
-            mods: Mods::CTRL,
+            mods: Mods::CMD,
         });
         rt.key(KeyEvent {
             key: Key::Backspace,

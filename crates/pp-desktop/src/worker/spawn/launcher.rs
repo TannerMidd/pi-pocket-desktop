@@ -114,17 +114,18 @@ pub(super) fn watch_managed_child(
     }
 }
 
-/// Either the actively watched managed launcher or a stale kept child process.
+/// Either the actively watched managed launcher or a stale kept child process. The child is
+/// boxed: `tokio::process::Child` is 272 bytes on Windows (`clippy::large_enum_variant`).
 pub(super) enum AnyManagedChild {
     Watched(ManagedChild),
-    Raw(tokio::process::Child),
+    Raw(Box<tokio::process::Child>),
 }
 
 impl AnyManagedChild {
     pub(super) async fn shutdown(self) {
         match self {
             Self::Watched(child) => child.shutdown().await,
-            Self::Raw(child) => shutdown_managed_child(child).await,
+            Self::Raw(child) => shutdown_managed_child(*child).await,
         }
     }
 }
@@ -136,7 +137,7 @@ pub(super) fn take_any_child(
     if let Some(w) = watched.take() {
         Some(AnyManagedChild::Watched(w))
     } else {
-        raw.take().map(AnyManagedChild::Raw)
+        raw.take().map(|child| AnyManagedChild::Raw(Box::new(child)))
     }
 }
 

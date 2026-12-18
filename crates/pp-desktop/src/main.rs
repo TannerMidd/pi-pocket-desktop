@@ -21,6 +21,8 @@ mod connfix10_tests;
 #[cfg(test)]
 mod paint_keep_tests;
 #[cfg(test)]
+mod platform_keys_tests;
+#[cfg(test)]
 mod size_tests;
 #[cfg(test)]
 mod t74_tests;
@@ -38,6 +40,8 @@ mod t95_tests;
 mod t110_tests;
 #[cfg(test)]
 mod t130_tests;
+#[cfg(test)]
+mod test_fonts;
 
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -488,6 +492,9 @@ mod tests {
             mods: rune::Mods::NONE,
         });
         rt.frame(0.064);
+        // Alt+letter outside a text field: on macOS, Option types inside one (web `altTypes`).
+        rt.update(|_, tx| tx.blur());
+        rt.frame(0.072);
         rt.key(KeyEvent {
             key: Key::Text("b".into()),
             mods: rune::Mods::ALT,

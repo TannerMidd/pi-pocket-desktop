@@ -3,7 +3,7 @@
 
 use pp_protocol::types::ConversationId;
 use pp_state::{ActiveModal, AppAction, InspectorTab};
-use rune::{Key, KeyEvent, Tx};
+use rune::{Key, KeyEvent, KeyPlatform, Mods, PhysicalKeyCode, Tx};
 
 use crate::app_state::{DesktopState, Overlay, WorkspaceBoard};
 use crate::ui::icons;
@@ -424,12 +424,82 @@ pub(crate) fn format_shortcut_keys(spec: &str) -> String {
     spec.replace("Mod ", icons::MOD_KEY)
 }
 
-fn is_cmd(ev: &KeyEvent, ch: char) -> bool {
+/// Whether the app's Mod key is held: ⌘ on macOS, Ctrl elsewhere (web `app.js`: `metaKey` on
+/// Apple, `ctrlKey` elsewhere). On macOS, Control+letter stays a text binding of the field
+/// (Control+K deletes to the line end) and is no app shortcut (CIFIX-1).
+pub(crate) fn mod_held(mods: Mods, platform: KeyPlatform) -> bool {
+    mods.primary() || (platform != KeyPlatform::Mac && mods.ctrl)
+}
+
+/// The lowercase letter or digit of an Alt chord. Option on macOS types another character
+/// (Option+B types "∫"), so past a typed letter or digit this is the key's own: its character
+/// with no modifier (`Tx::key_base`), else where it sits on the keyboard (`Tx::physical_key`),
+/// as the web matches `event.code` (CIFIX-1).
+fn alt_chord_char(ev: &KeyEvent, tx: &Tx) -> Option<char> {
+    let alnum = |c: char| c.is_ascii_alphanumeric().then(|| c.to_ascii_lowercase());
+    if let Key::Text(t) = &ev.key {
+        let mut chars = t.chars();
+        if let (Some(c), None) = (chars.next(), chars.next())
+            && let Some(c) = alnum(c)
+        {
+            return Some(c);
+        }
+    }
+    tx.key_base()
+        .and_then(alnum)
+        .or_else(|| tx.physical_key().and_then(physical_alnum))
+}
+
+/// The letter or digit printed on a key of a US keyboard.
+fn physical_alnum(code: PhysicalKeyCode) -> Option<char> {
+    use PhysicalKeyCode as P;
+
+    const KEYS: [(PhysicalKeyCode, char); 36] = [
+        (P::KeyA, 'a'),
+        (P::KeyB, 'b'),
+        (P::KeyC, 'c'),
+        (P::KeyD, 'd'),
+        (P::KeyE, 'e'),
+        (P::KeyF, 'f'),
+        (P::KeyG, 'g'),
+        (P::KeyH, 'h'),
+        (P::KeyI, 'i'),
+        (P::KeyJ, 'j'),
+        (P::KeyK, 'k'),
+        (P::KeyL, 'l'),
+        (P::KeyM, 'm'),
+        (P::KeyN, 'n'),
+        (P::KeyO, 'o'),
+        (P::KeyP, 'p'),
+        (P::KeyQ, 'q'),
+        (P::KeyR, 'r'),
+        (P::KeyS, 's'),
+        (P::KeyT, 't'),
+        (P::KeyU, 'u'),
+        (P::KeyV, 'v'),
+        (P::KeyW, 'w'),
+        (P::KeyX, 'x'),
+        (P::KeyY, 'y'),
+        (P::KeyZ, 'z'),
+        (P::Digit0, '0'),
+        (P::Digit1, '1'),
+        (P::Digit2, '2'),
+        (P::Digit3, '3'),
+        (P::Digit4, '4'),
+        (P::Digit5, '5'),
+        (P::Digit6, '6'),
+        (P::Digit7, '7'),
+        (P::Digit8, '8'),
+        (P::Digit9, '9'),
+    ];
+    KEYS.iter().find(|(k, _)| *k == code).map(|&(_, c)| c)
+}
+
+fn is_cmd(ev: &KeyEvent, ch: char, platform: KeyPlatform) -> bool {
     if ev.is_command(ch) {
         return true;
     }
-    let primary_or_ctrl = ev.mods.primary() || ev.mods.ctrl;
-    if !primary_or_ctrl {
+    if !mod_held(ev.mods, platform) {
         return false;
     }
     if let Key::Text(c) = &ev.key {
@@ -448,14 +518,14 @@ fn is_cmd(ev: &KeyEvent, ch: char) -> bool {
 }
 
 /// Extracts `1..=9` from a `Mod+1…9` chord (with neither Alt nor Shift held).
-fn mod_digit(ev: &KeyEvent) -> Option<usize> {
+fn mod_digit(ev: &KeyEvent, platform: KeyPlatform) -> Option<usize> {
     if ev.mods.alt || ev.mods.shift {
         return None;
     }
     match &ev.key {
         Key::Command(c) if ('1'..='9').contains(c) => Some((*c as u8 - b'0') as usize),
         Key::Text(t)
-            if (ev.mods.primary() || ev.mods.ctrl)
+            if mod_held(ev.mods, platform)
                 && t.len() == 1
                 && (b'1'..=b'9').contains(&t.as_bytes()[0]) =>
         {
@@ -466,14 +536,14 @@ fn mod_digit(ev: &KeyEvent) -> Option<usize> {
 }
 
 /// Handles `Mod+1…9` inside the New Session modal (`P-023`, matching `web/sheets/folder.js:344-378`).
-fn try_new_session_favorite_digit(s: &mut DesktopState, ev: &KeyEvent) -> bool {
+fn try_new_session_favorite_digit(s: &mut DesktopState, ev: &KeyEvent, tx: &Tx) -> bool {
     if s.app.active_modal != Some(ActiveModal::NewSession)
         || s.app.launcher_open
         || s.overlay.is_some()
     {
         return false;
     }
-    let Some(digit) = mod_digit(ev) else {
+    let Some(digit) = mod_digit(ev, tx.key_platform()) else {
         return false;
     };
     let Some(favorite) = s.app.folder_favorites.get(digit - 1).cloned() else {
@@ -656,9 +726,10 @@ fn dispatch_capture_entry(
     ev: &KeyEvent,
     tx: &mut Tx,
 ) -> bool {
+    let platform = tx.key_platform();
     match id {
         ShortcutId::CyclePanes => crate::ui::pane_focus::handle_pane_cycle_key(s, ev, tx),
-        ShortcutId::Launcher if is_cmd(ev, 'k') => {
+        ShortcutId::Launcher if is_cmd(ev, 'k', platform) => {
             if s.app.launcher_open {
                 s.close_launcher(false);
             } else {
@@ -666,31 +737,35 @@ fn dispatch_capture_entry(
             }
             true
         }
-        ShortcutId::ToggleSidebar if is_cmd(ev, 'b') => {
+        ShortcutId::ToggleSidebar if is_cmd(ev, 'b', platform) => {
             s.run_named_action("toggle-sidebar");
             true
         }
-        ShortcutId::FindInSession if is_cmd(ev, 'f') && s.app.active_session.is_some() => {
+        ShortcutId::FindInSession
+            if is_cmd(ev, 'f', platform) && s.app.active_session.is_some() =>
+        {
             s.open_find("");
             true
         }
-        ShortcutId::ModelPicker if is_cmd(ev, 'm') => {
+        ShortcutId::ModelPicker if is_cmd(ev, 'm', platform) => {
             s.open_overlay(Overlay::ModelPicker);
             true
         }
-        ShortcutId::ShortcutsSheet if is_cmd(ev, '/') => {
+        ShortcutId::ShortcutsSheet if is_cmd(ev, '/', platform) => {
             s.open_overlay(Overlay::Shortcuts);
             true
         }
-        ShortcutId::HistorySearch if is_cmd(ev, 'r') && s.app.active_session.is_some() => {
+        ShortcutId::HistorySearch
+            if is_cmd(ev, 'r', platform) && s.app.active_session.is_some() =>
+        {
             s.open_overlay(Overlay::HistorySearch);
             true
         }
-        ShortcutId::NewSession if is_cmd(ev, 'n') && !s.app.launcher_open => {
+        ShortcutId::NewSession if is_cmd(ev, 'n', platform) && !s.app.launcher_open => {
             s.run_named_action("new-session");
             true
         }
-        ShortcutId::NewSessionFavorite => try_new_session_favorite_digit(s, ev),
+        ShortcutId::NewSessionFavorite => try_new_session_favorite_digit(s, ev, tx),
         _ => false,
     }
 }
@@ -703,13 +778,13 @@ fn dispatch_bubble_entry(
     mod_key: bool,
 ) -> bool {
     let alt_only = ev.mods.alt && !mod_key;
+    let alt_key = alt_only.then(|| alt_chord_char(ev, tx)).flatten();
     match id {
         ShortcutId::AltDigits if alt_only => {
-            if let Key::Text(c) = &ev.key
-                && c.len() == 1
-                && c.as_bytes()[0].is_ascii_digit()
+            if let Some(c) = alt_key
+                && c.is_ascii_digit()
             {
-                let d = (c.as_bytes()[0] - b'0') as usize;
+                let d = (c as u8 - b'0') as usize;
                 if (1..=9).contains(&d) {
                     let ordered = s.app.ordered_sessions_for_shortcuts();
                     if let Some(sess) = ordered.get(d - 1) {
@@ -722,54 +797,42 @@ fn dispatch_bubble_entry(
             false
         }
         ShortcutId::NewSession if alt_only => {
-            if let Key::Text(c) = &ev.key
-                && c.eq_ignore_ascii_case("n")
-            {
+            if alt_key == Some('n') {
                 s.run_named_action("new-session");
                 return true;
             }
             false
         }
         ShortcutId::AltFilesChanges if alt_only => {
-            if let Key::Text(c) = &ev.key
-                && c.eq_ignore_ascii_case("e")
-            {
+            if alt_key == Some('e') {
                 s.open_inspector(InspectorTab::Changes);
                 return true;
             }
             false
         }
         ShortcutId::AltPeeks if alt_only => {
-            if let Key::Text(c) = &ev.key
-                && c.eq_ignore_ascii_case("p")
-            {
+            if alt_key == Some('p') {
                 s.open_inspector(InspectorTab::Peeks);
                 return true;
             }
             false
         }
         ShortcutId::AltBrowser if alt_only => {
-            if let Key::Text(c) = &ev.key
-                && c.eq_ignore_ascii_case("b")
-            {
+            if alt_key == Some('b') {
                 s.open_inspector(InspectorTab::Browser);
                 return true;
             }
             false
         }
         ShortcutId::AltPip if alt_only => {
-            if let Key::Text(c) = &ev.key
-                && c.eq_ignore_ascii_case("a")
-            {
+            if alt_key == Some('a') {
                 s.open_inspector(InspectorTab::Pip);
                 return true;
             }
             false
         }
         ShortcutId::AltThinking if alt_only => {
-            if let Key::Text(c) = &ev.key
-                && c.eq_ignore_ascii_case("t")
-            {
+            if alt_key == Some('t') {
                 s.run_named_action("toggle-thinking");
                 return true;
             }
@@ -940,7 +1003,7 @@ pub(crate) fn on_key_capture(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -
 }
 
 pub(crate) fn on_key(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let mod_key = ev.mods.primary() || ev.mods.ctrl || matches!(ev.key, Key::Command(_));
+    let mod_key = mod_held(ev.mods, tx.key_platform()) || matches!(ev.key, Key::Command(_));
 
     if on_key_capture(s, ev, tx) {
         return true;
@@ -1127,7 +1190,7 @@ mod b225c_tests {
         // Mod+2 while New Session modal is open (even with title input focused) starts in favorite #2.
         rt.key(KeyEvent {
             key: Key::Command('2'),
-            mods: Mods::CTRL,
+            mods: Mods::CMD,
         });
         step_frames(&mut rt, &mut clock, 4);
 
@@ -1176,7 +1239,7 @@ mod b225c_tests {
         // With worktree enabled and favorite != current cwd, Mod+1 selects the favorite and requests preview.
         rt.key(KeyEvent {
             key: Key::Text("1".into()),
-            mods: Mods::CTRL,
+            mods: Mods::CMD,
         });
         step_frames(&mut rt, &mut clock, 4);
 
@@ -1211,7 +1274,7 @@ mod b225c_tests {
 
         rt.key(KeyEvent {
             key: Key::Command('1'),
-            mods: Mods::CTRL,
+            mods: Mods::CMD,
         });
         step_frames(&mut rt, &mut clock, 4);
 

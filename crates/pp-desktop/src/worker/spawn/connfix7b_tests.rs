@@ -111,7 +111,10 @@ async fn connfix7b_quit_stops_every_server_tree_of_this_app() {
     stop_for_quit(
         vec![start_task],
         move || vec![queued_child],
-        vec![AnyManagedChild::Watched(managed_watch), AnyManagedChild::Raw(stale_child)],
+        vec![
+            AnyManagedChild::Watched(managed_watch),
+            AnyManagedChild::Raw(Box::new(stale_child)),
+        ],
         &stops,
     )
     .await;
