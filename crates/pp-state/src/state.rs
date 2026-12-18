@@ -698,6 +698,9 @@ pub struct AppState {
     // ── lane: conversation ────────────────────────────────────────────
     //    conversation: add new items at the end of this lane.
     // ── end of conversation lane header ──
+    /// Worktree placement previews keyed by folder path (`cwd`), including folders with no open
+    /// session (`P-024`).
+    pub worktree_previews: HashMap<String, WorktreePreview>,
     // ── lane: composer.send ───────────────────────────────────────────
     //    composer.send: add new items at the end of this lane.
     // ── end of composer.send lane header ──
@@ -924,6 +927,7 @@ impl Default for AppState {
             // ── lane: conversation ────────────────────────────────────────────
             //    conversation: add new items at the end of this lane.
             // ── end of conversation lane header ──
+            worktree_previews: HashMap::new(),
             // ── lane: composer.send ───────────────────────────────────────────
             //    composer.send: add new items at the end of this lane.
             // ── end of composer.send lane header ──

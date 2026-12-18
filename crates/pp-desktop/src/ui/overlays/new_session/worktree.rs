@@ -1,11 +1,54 @@
+use pp_protocol::types::WorktreePreview;
 use rune::{Cursor, El, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::worker::BackendCommand;
 
 use super::super::widgets::{checkbox_box, secondary_button};
+
+/// The folder currently chosen in the New Session modal (trimmed).
+pub(super) fn effective_cwd(s: &DesktopState) -> String {
+    let edited = s.new_session_cwd_edit.text.trim();
+    if !edited.is_empty() {
+        edited.to_string()
+    } else {
+        s.app.new_session_cwd.trim().to_string()
+    }
+}
+
+/// The loaded worktree preview for `cwd`, keyed by folder path (`P-024`).
+pub(super) fn worktree_preview_for<'a>(
+    s: &'a DesktopState,
+    cwd: &str,
+) -> Option<&'a WorktreePreview> {
+    let target = cwd.trim();
+    if target.is_empty() {
+        return None;
+    }
+    s.app.worktree_previews.get(target)
+}
+
+/// Whether `cwd` has a ready worktree preview (matching web `worktree-preview.js`:
+/// `preview.ok === true && preview.status === "ready"`).
+pub(super) fn worktree_preview_ready(s: &DesktopState, cwd: &str) -> bool {
+    worktree_preview_for(s, cwd).is_some_and(|p| p.ok && p.status == "ready")
+}
+
+/// Requests a folder-keyed worktree preview when `target` is non-empty.
+pub(super) fn request_worktree_preview(st: &mut DesktopState, target: &str) {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    st.app.new_session_cwd = trimmed.to_string();
+    st.send_command(BackendCommand::LoadWorktreePreview {
+        conv_id: None,
+        cwd: Some(trimmed.to_string()),
+    });
+}
 
 pub(super) fn append_worktree_section(
     mut form_body: El,
@@ -40,26 +83,20 @@ pub(super) fn append_worktree_section(
         .on_press(move |st: &mut DesktopState| {
             st.app.new_session_worktree = !st.app.new_session_worktree;
             if st.app.new_session_worktree {
-                let p = st.new_session_cwd_edit.text.trim().to_string();
-                let target = if p.is_empty() {
+                let target = effective_cwd(st);
+                let target = if target.is_empty() {
                     cwd_for_wt.clone()
                 } else {
-                    p
+                    target
                 };
-                let matching_cid = st.app.active_room().and_then(|r| {
-                    (r.header.cwd == target).then_some(r.header.id)
-                });
-                st.send_command(BackendCommand::LoadWorktreePreview {
-                    conv_id: matching_cid,
-                    cwd: (!target.is_empty()).then_some(target),
-                });
+                request_worktree_preview(st, &target);
             }
         })
         .child(checkbox_box(worktree_on, k, t))
         .child(
             col()
                 .grow(1.0)
-                .min_w(0.0)
+                .fluid()
                 .gap(1.0)
                 .child(
                     text("Create Git Worktree")
@@ -70,46 +107,109 @@ pub(super) fn append_worktree_section(
                     text("Start on a dedicated branch & worktree without touching your main checkout.")
                         .font(k.ty.small)
                         .color(t.muted)
-                        .wrap(),
+                        .flow(),
                 ),
         );
     form_body = form_body.child(worktree_toggle);
 
     if worktree_on {
-        let preview = s.app.active_room().and_then(|r| r.worktree_preview.as_ref());
-        let (dot_col, bg_col, status_line) = if let Some(prev) = preview {
-            let mut bits = Vec::new();
-            if !prev.status.is_empty() {
-                bits.push(prev.status.clone());
-            }
-            if let Some(b) = prev.branch.as_deref().filter(|b| !b.is_empty()) {
-                bits.push(format!("branch: {b}"));
-            }
-            if let Some(r) = prev.reason.as_deref().filter(|r| !r.is_empty()) {
-                bits.push(r.to_string());
-            }
-            let summary = if bits.is_empty() {
-                if prev.ok {
-                    "Git worktree ready".to_string()
-                } else {
-                    "Worktree unavailable".to_string()
+        let preview = worktree_preview_for(s, current_cwd);
+        let (dot_col, bg_col, status_line, detail_line, low_space_warn) =
+            if let Some(prev) = preview {
+                let placement = prev.extra.get("placement").and_then(|v| v.as_object());
+                let dest_label = placement
+                    .and_then(|p| p.get("destinationLabel"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let dest_path = placement
+                    .and_then(|p| p.get("destinationPath"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let low_space = prev
+                    .extra
+                    .get("space")
+                    .and_then(|v| v.get("lowSpaceWarning"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let guidance = prev
+                    .extra
+                    .get("guidance")
+                    .and_then(|v| v.as_array())
+                    .and_then(|arr| arr.first())
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
+                let mut bits = Vec::new();
+                if let Some(label) = dest_label {
+                    bits.push(format!("Destination: {label}"));
+                } else if !prev.status.trim().is_empty() {
+                    bits.push(prev.status.trim().to_string());
                 }
+                if let Some(b) = prev.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+                    bits.push(format!("branch: {b}"));
+                }
+                if let Some(r) = prev.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                    bits.push(r.to_string());
+                }
+                let summary = if bits.is_empty() {
+                    if prev.ok {
+                        "Git worktree ready".to_string()
+                    } else {
+                        "Worktree unavailable".to_string()
+                    }
+                } else {
+                    bits.join(" · ")
+                };
+
+                let detail = dest_path
+                    .map(str::to_string)
+                    .or_else(|| (!prev.ok).then(|| guidance.map(str::to_string)).flatten());
+
+                let (dot, bg) = if !prev.ok {
+                    (t.err, t.err_soft)
+                } else if low_space {
+                    (t.warn, t.warn_soft)
+                } else {
+                    (t.ok, t.ok_soft)
+                };
+                (dot, bg, summary, detail, prev.ok && low_space)
+            } else if current_cwd.trim().is_empty() {
+                (
+                    t.muted,
+                    t.well,
+                    "Choose a workspace folder to preview worktree placement.".to_string(),
+                    None,
+                    false,
+                )
             } else {
-                bits.join(" · ")
+                (
+                    t.link,
+                    t.well,
+                    "Checking worktree destination and free space…".to_string(),
+                    None,
+                    false,
+                )
             };
-            if prev.ok {
-                (t.ok, t.ok_soft, summary)
-            } else {
-                (t.warn, t.warn_soft, summary)
-            }
-        } else {
-            (
-                t.link,
-                t.well,
-                "Worktree preview will verify git repository eligibility for this folder."
-                    .to_string(),
-            )
-        };
+
+        let mut text_col = col()
+            .grow(1.0)
+            .fluid()
+            .gap(2.0)
+            .child(text(status_line).font(k.ty.small).color(t.text).flow());
+        if let Some(detail) = detail_line {
+            text_col = text_col.child(text(detail).font(k.ty.small).color(t.muted).flow());
+        }
+        if low_space_warn {
+            text_col = text_col.child(
+                text("Low free space will remain on this drive after checkout.")
+                    .font(k.ty.small)
+                    .color(t.warn)
+                    .flow(),
+            );
+        }
 
         form_body = form_body.child(
             row()
@@ -123,22 +223,14 @@ pub(super) fn append_worktree_section(
                 .fill(bg_col)
                 .border(1.0, dot_col.alpha(0.38))
                 .child(el().size(7.0, 7.0).radius(t.r_pill).fill(dot_col))
+                .child(text_col)
                 .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(text(status_line).font(k.ty.small).color(t.text).wrap()),
-                )
-                .child(secondary_button("Preview", k, t, |st| {
-                    let p = st.new_session_cwd_edit.text.trim().to_string();
-                    let matching_cid = st.app.active_room().and_then(|r| {
-                        (r.header.cwd == p).then_some(r.header.id)
-                    });
-                    st.send_command(BackendCommand::LoadWorktreePreview {
-                        conv_id: matching_cid,
-                        cwd: (!p.is_empty()).then_some(p),
-                    });
-                })),
+                    secondary_button("Preview", k, t, |st| {
+                        let target = effective_cwd(st);
+                        request_worktree_preview(st, &target);
+                    })
+                    .key("new-session-wt-preview-btn"),
+                ),
         );
     }
 

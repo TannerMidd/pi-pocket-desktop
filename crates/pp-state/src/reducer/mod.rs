@@ -154,6 +154,42 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             conversation_id,
             preview,
         } => {
+            let folder_cwd = preview
+                .extra
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| preview.path.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                .or_else(|| {
+                    conversation_id.and_then(|cid| {
+                        state
+                            .rooms
+                            .get(&cid)
+                            .map(|r| r.header.cwd.trim())
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| {
+                                state
+                                    .sessions
+                                    .iter()
+                                    .find(|s| s.id == cid)
+                                    .map(|s| s.cwd.trim())
+                                    .filter(|s| !s.is_empty())
+                            })
+                    })
+                })
+                .or_else(|| {
+                    if conversation_id.is_some() {
+                        return None;
+                    }
+                    let cwd = state.new_session_cwd.trim();
+                    (!cwd.is_empty()).then_some(cwd)
+                })
+                .map(str::to_string);
+
+            if let Some(cwd) = folder_cwd {
+                state.worktree_previews.insert(cwd, preview.clone());
+            }
             if let Some(cid) = conversation_id {
                 state.rooms.entry(cid).or_default().worktree_preview = Some(preview);
             }
@@ -733,6 +769,7 @@ pub fn reset_server_scope(state: &mut AppState) {
     state.active_modal = None;
     state.fs_browse = None;
     state.new_session_cwd.clear();
+    state.worktree_previews.clear();
 
     state.providers.clear();
     state.custom_providers.clear();
@@ -992,6 +1029,126 @@ mod t18_tests {
             st.server_tokens.get("http://127.0.0.1:4001").map(String::as_str),
             Some("ta"),
             "previous origin's token remains remembered for its own origin"
+        );
+    }
+}
+
+#[cfg(test)]
+mod b111c_tests {
+    use pp_protocol::types::{ConversationHeader, ServerEvent, WorktreePreview};
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn b111c_worktree_preview_without_session_is_stored_by_folder() {
+        let mut st = AppState::default();
+        let preview = WorktreePreview {
+            ok: true,
+            status: "ready".into(),
+            path: Some("/a".into()),
+            ..Default::default()
+        };
+
+        apply_server_event(
+            &mut st,
+            ServerEvent::WorktreePreviewLoaded {
+                conversation_id: None,
+                preview,
+            },
+        );
+
+        let stored = st
+            .worktree_previews
+            .get("/a")
+            .expect("preview for /a must be stored even without a session id");
+        assert!(stored.ok);
+        assert_eq!(stored.status, "ready");
+        assert!(st.rooms.is_empty(), "must not fabricate a room when conversation_id is None");
+    }
+
+    #[test]
+    fn b111c_worktree_preview_supports_extra_cwd_and_new_session_cwd_fallback() {
+        let mut st = AppState::default();
+
+        // Preview carrying `cwd` in extra JSON.
+        let mut with_extra_cwd = WorktreePreview {
+            ok: true,
+            status: "ready".into(),
+            ..Default::default()
+        };
+        with_extra_cwd.extra.insert("cwd".into(), json!("/b"));
+        apply_server_event(
+            &mut st,
+            ServerEvent::WorktreePreviewLoaded {
+                conversation_id: None,
+                preview: with_extra_cwd,
+            },
+        );
+        assert!(st.worktree_previews.get("/b").is_some_and(|p| p.ok));
+
+        // Real server response omits top-level `cwd`/`path`; falls back to `new_session_cwd`.
+        st.new_session_cwd = "/c".into();
+        let server_shape = WorktreePreview {
+            ok: false,
+            status: "blocked".into(),
+            reason: Some("Not a git repository.".into()),
+            ..Default::default()
+        };
+        apply_server_event(
+            &mut st,
+            ServerEvent::WorktreePreviewLoaded {
+                conversation_id: None,
+                preview: server_shape,
+            },
+        );
+        let stored_c = st
+            .worktree_previews
+            .get("/c")
+            .expect("preview must fall back to new_session_cwd when server omits cwd/path");
+        assert!(!stored_c.ok);
+        assert_eq!(stored_c.reason.as_deref(), Some("Not a git repository."));
+    }
+
+    #[test]
+    fn b111c_worktree_preview_with_session_keeps_room_field_and_indexes_by_folder() {
+        let mut st = AppState::default();
+        st.rooms.insert(
+            7,
+            RoomState {
+                header: ConversationHeader {
+                    id: 7,
+                    cwd: "/proj/alpha".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+
+        apply_server_event(
+            &mut st,
+            ServerEvent::WorktreePreviewLoaded {
+                conversation_id: Some(7),
+                preview: WorktreePreview {
+                    ok: true,
+                    status: "ready".into(),
+                    ..Default::default()
+                },
+            },
+        );
+
+        assert!(
+            st.rooms[&7]
+                .worktree_preview
+                .as_ref()
+                .is_some_and(|p| p.ok && p.status == "ready"),
+            "room worktree_preview must remain populated for the session case"
+        );
+        assert!(
+            st.worktree_previews
+                .get("/proj/alpha")
+                .is_some_and(|p| p.ok && p.status == "ready"),
+            "session preview must also be stored under the room's folder"
         );
     }
 }
