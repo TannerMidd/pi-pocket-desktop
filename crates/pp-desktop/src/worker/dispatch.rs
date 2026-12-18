@@ -188,7 +188,7 @@ async fn handle_command(
             cmd_extensions::handle(client, emit, emit_srv, cmd).await?;
         }
         cmd @ BackendCommand::DownloadArtifact { .. } => {
-            super::cmd_artifacts::handle(client, emit_srv, cmd).await?;
+            super::cmd_artifacts::handle(client, emit, cmd).await?;
         }
         // ── lane: transcript.live ─────────────────────────────────────────
         //    transcript.live: add new items at the end of this lane.

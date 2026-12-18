@@ -3,14 +3,14 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pp_protocol::{PocketClient, ProtocolError, ServerEvent};
+use pp_protocol::{PocketClient, ProtocolError};
 
-use super::BackendCommand;
+use super::{BackendCommand, BackendEvent};
 
 /// Runs artifact-specific [`BackendCommand`]s (lane `transcript.cards`).
 pub(super) async fn handle(
     client: PocketClient,
-    emit_srv: &Arc<dyn Fn(ServerEvent) + Send + Sync>,
+    emit: &Arc<dyn Fn(BackendEvent) + Send + Sync>,
     cmd: BackendCommand,
 ) -> Result<(), ProtocolError> {
     match cmd {
@@ -38,12 +38,10 @@ pub(super) async fn handle(
             .map_err(|err| ProtocolError::Io(io::Error::other(err)))?
             .map_err(ProtocolError::Io)?;
 
-            emit_srv(ServerEvent::Notice(pp_protocol::types::NoticeEvent {
-                level: "info".into(),
-                link: None,
-                message: format!("Saved artifact to {}", saved_path.display()),
+            emit(BackendEvent::FileDownloaded {
+                dest: saved_path,
                 server_origin: super::server_origin_of(client.base_url()),
-            }));
+            });
         }
         other => unreachable!("cmd_artifacts got a command of another area: {other:?}"),
     }

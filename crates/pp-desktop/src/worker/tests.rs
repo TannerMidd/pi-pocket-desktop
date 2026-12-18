@@ -2843,32 +2843,20 @@ async fn t28_x22_download_artifact_requests_version_url_saves_unique_file_and_em
     );
 
     let evs = events.lock().unwrap().clone();
-    let notices: Vec<String> = evs
+    let downloads: Vec<std::path::PathBuf> = evs
         .iter()
         .filter_map(|e| match e {
-            BackendEvent::Server(ServerEvent::Notice(n)) => Some(n.message.clone()),
+            BackendEvent::FileDownloaded {
+                dest,
+                server_origin: Some(_),
+            } => Some(dest.clone()),
             _ => None,
         })
         .collect();
     assert_eq!(
-        notices.len(),
-        3,
-        "X-22: each successful download must emit exactly one Notice: {notices:?}"
-    );
-    assert!(
-        notices[0].contains(&first_path.display().to_string()),
-        "notice 0 must contain saved path: {}",
-        notices[0]
-    );
-    assert!(
-        notices[1].contains(&second_path.display().to_string()),
-        "notice 1 must contain unique saved path: {}",
-        notices[1]
-    );
-    assert!(
-        notices[2].contains(&zip_path.display().to_string()),
-        "notice 2 must contain zip saved path: {}",
-        notices[2]
+        downloads,
+        vec![first_path, second_path, zip_path],
+        "X-22 / X-249: each successful artifact download must emit FileDownloaded with saved path and origin: {evs:?}"
     );
 
     let errors: Vec<String> = evs
