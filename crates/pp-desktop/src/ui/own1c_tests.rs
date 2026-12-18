@@ -369,8 +369,7 @@ fn own1c_app_animates_only_while_work_runs_and_never_rebuilds_per_beat() {
     }
     let rebuilds = rt.stats.rebuilds;
     let lit = |rt: &Runtime<DesktopState>| {
-        rt.presented(&format!("topbar-working-{OPEN}-lit"))
-            .map(|(r, _)| (r[0], r[1]))
+        crate::ui::working_mark::tests::lit_step(rt, &format!("topbar-working-{OPEN}"))
     };
     let mut places = Vec::new();
     for _ in 0..4 {
@@ -432,6 +431,57 @@ fn own1c_test_threads_draw_the_marks_still() {
     );
 }
 
+/// OWN-1f (CC-02, the live check on a real window: 1 square 10.00 frames a second, an open
+/// working session 20.00, a team bar 19.75): the whole app redraws only when a mark's picture
+/// changes. (a) 1 working session: its squares (topbar and row) step every 0.4 s, 2.5 frames a
+/// second; (b) a square and the jobs pulse: the pulse's 10 a second, the square adds none;
+/// (c) the team bar (spinners, pulsing dots, squares): 10 a second.
+#[test]
+fn own1f_app_redraws_only_when_a_mark_changes() {
+    let rate = |st: DesktopState| {
+        let mut rt = run(st);
+        crate::ui::working_mark::tests::redraws_per_s(&mut rt, 2.0);
+        crate::ui::working_mark::tests::redraws_per_s(&mut rt, 8.0)
+    };
+    let idle = rate(state(session(OPEN), vec![session(502)], false));
+    let mut subagents = session(OPEN);
+    subagents.subagents = Some([("working".to_string(), 1)].into_iter().collect());
+    let square = rate(state(subagents, vec![session(502)], false));
+    let pulse = rate(state(
+        background(session(OPEN), 1, 0),
+        vec![session(502)],
+        false,
+    ));
+    let mut team = state(
+        session(OPEN),
+        vec![
+            busy(linked_to(session(601), OPEN)),
+            busy(linked_to(session(602), OPEN)),
+            waiting(busy(linked_to(session(603), OPEN))),
+        ],
+        false,
+    );
+    team.team_bar_open.insert(OPEN, true);
+    let team = rate(team);
+    let got = format!(
+        "idle {idle:.2}/s, (a) square {square:.2}/s, (b) square + pulse {pulse:.2}/s, \
+         (c) team bar {team:.2}/s"
+    );
+    assert!(idle <= 1.0, "no work: at most 1 frame a second: {got}");
+    assert!(
+        (square - idle - 2.5).abs() <= 0.2,
+        "(a) 2.5 frames a second: {got}"
+    );
+    assert!(
+        (pulse - idle - 10.0).abs() <= 0.3,
+        "(b) 10 frames a second: {got}"
+    );
+    assert!(
+        (team - idle - 10.0).abs() <= 0.3,
+        "(c) 10 frames a second: {got}"
+    );
+}
+
 /// CPU time of this thread in seconds (`/proc/thread-self/stat` `utime + stime`).
 #[cfg(target_os = "linux")]
 fn thread_cpu_s() -> f64 {
@@ -460,11 +510,11 @@ fn own1c_measure_cpu_30s() {
             state(session(OPEN), vec![session(502)], false),
         ),
         (
-            "1 working mark (topbar square, 10 Hz)",
+            "1 working session (topbar and row squares, 2.5 Hz)",
             state(subagents, vec![session(502)], false),
         ),
         (
-            "background jobs (topbar square + jobs pulse, 20 Hz)",
+            "background jobs (squares + jobs pulse, 10 Hz)",
             state(background(session(OPEN), 1, 0), vec![session(502)], false),
         ),
     ];

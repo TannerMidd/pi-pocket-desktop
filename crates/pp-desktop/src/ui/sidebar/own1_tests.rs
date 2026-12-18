@@ -374,8 +374,7 @@ fn own1c_working_rows_and_the_working_head_draw_the_stepping_square() {
         assert!(!has_key(&rt, key), "`{key}`: no square");
     }
     let lit = |rt: &Runtime<DesktopState>| {
-        rt.presented("row-working-working-900-lit")
-            .map(|(r, _)| (r[0], r[1]))
+        crate::ui::working_mark::tests::lit_step(rt, "row-working-working-900")
     };
     let rebuilds = rt.stats.rebuilds;
     let mut places = Vec::new();

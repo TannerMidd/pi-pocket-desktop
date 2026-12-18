@@ -9,21 +9,23 @@
 //! - [`WorkingKind::LivePulse`]: web `@keyframes live-pulse` 1.8 s (`web/style.css:4600-4619`), the
 //!   "Working 46s" line's `.live-dot` (its opacity only, as `LIVE_PULSE` says).
 //!
-//! Every mark is a renderer-owned `El::sequence` track: Rune samples it on its own timer at the
-//! `fps` below, without a view rebuild, and stops it when the element leaves the tree or the window
-//! hides. Under the system's reduced-motion setting a repeating sequence holds its first beat, so
-//! the first beat of each mark is the web's reduced-motion pose (the top-left quadrant for the
-//! square, the top-right one for the spinner, full opacity for the pulses). The pulse dots carry a
-//! soft ring, so a still pulse dot differs in shape from the solid "not read" dot. Every mark is
-//! hidden from assistive technology: its owner element says the state in words.
+//! Every mark is a Rune `DotCycle` (OWN-1f): dots whose opacity follows a wall-clock `Cycle`.
+//! Rune redraws it only on its own steps, on a grid of the app clock that all marks share, with
+//! no view rebuild; it arms no wake when the window hides or the mark is out of view. Under the
+//! system's reduced-motion setting each dot holds its `still` opacity: the web's reduced-motion
+//! pose (the top-left quadrant for the square, the top-right one for the spinner, full opacity
+//! for the pulses). The pulse dots carry a soft ring, so a still pulse dot differs in shape from
+//! the solid "not read" dot. Every mark is hidden from assistive technology: its owner element
+//! says the state in words.
 use std::cell::Cell;
+use std::sync::LazyLock;
 
-use rune::{Beat, Color, Easing, El, Sequence, Shadow, StepPosition, col, el, row};
+use rune::{Color, Cycle, DotCycle, DotCycleDot, Easing, El, Shadow, col, el, row};
 
 use crate::theme_kit::PocketTokens;
 
 thread_local! {
-    /// Whether this thread draws the marks still: their first beat, with no sequence.
+    /// Whether this thread draws the marks still: their first step, with no cycle.
     static STILL: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -57,147 +59,223 @@ pub enum WorkingKind {
     LivePulse,
 }
 
-/// Sample rate of the stepping square (Hz): a step lands at most 0.1 s late.
-pub const QUADRANT_FPS: f32 = 10.0;
-/// Sample rate of the spinner (Hz): its steps are 0.2 s apart.
-pub const SPINNER_FPS: f32 = 20.0;
-/// Sample rate of the pulses (Hz).
-pub const PULSE_FPS: f32 = 20.0;
+/// Redraw rate of the stepping square (Hz): its picture changes every 0.4 s.
+pub const QUADRANT_FPS: f32 = 2.5;
+/// Redraw rate of the spinner (Hz): its picture changes every 0.2 s.
+pub const SPINNER_FPS: f32 = 5.0;
+/// Redraw rate of the pulses (Hz). At 10 a second the largest opacity change between 2 frames is
+/// 0.20 (`Pulse`, at the steepest point of its 1.4 s curve) and 0.12 (`LivePulse`), on a dot of 6
+/// to 8 pt; 20 a second halves them at twice the frames. Its 0.1 s grid holds every 0.4 s and
+/// 0.2 s step, so a square or a spinner beside a pulse adds no frame.
+pub const PULSE_FPS: f32 = 10.0;
 
-const STEP: Easing = Easing::Steps(1, StepPosition::End);
 /// Web `--ease-in-out`.
 const WEB_EASE_IN_OUT: Easing = Easing::cubic(0.65, 0.05, 0.36, 1.0);
+/// Web: `color-mix(in oklab, currentColor 28%, transparent)`, the square's dim quadrants.
+const DIM: f32 = 0.28;
 
-/// The lit quadrant's beats for a square whose quadrants are `step` points apart. The cycle
-/// starts on the top-left quadrant, the web's reduced-motion pose, and goes clockwise: top-left,
-/// top-right, bottom-right, bottom-left. The web starts the same cycle 1 step earlier, on the
-/// bottom-left quadrant; each mark starts its own cycle when it shows, so nobody can see the
-/// difference.
-const fn quadrant_beats(step: f32) -> [Beat; 5] {
+// Every mark is a `DotCycle`: dots whose opacity follows a `Cycle` of the wall clock. Rune draws a
+// dot cycle at its `fps` on a grid of the app clock (`(floor(clock * fps) + 1) / fps`, and it
+// samples the curve on the same grid), so all marks of the same rate are in phase and share 1
+// wake, a mark redraws only on its own steps, and on macOS Core Animation can draw it with no app
+// wake. A hidden window, a mark out of view and reduced motion arm no wake.
+
+/// 1 lit step out of 4: full opacity for the quarter of the period around phase 0, `off` for the
+/// rest. The steps are centred on the samples (`k / 4` of the period), so a sample never lands
+/// on an edge.
+const fn one_of_four(off: f32) -> [(f32, f32); 6] {
     [
-        Beat::new(0.0).translate(0.0, 0.0),
-        Beat::new(0.4).translate(step, 0.0).easing(STEP),
-        Beat::new(0.8).translate(step, step).easing(STEP),
-        Beat::new(1.2).translate(0.0, step).easing(STEP),
-        Beat::new(1.6).translate(0.0, 0.0).easing(STEP),
+        (0.0, 1.0),
+        (0.125, 1.0),
+        (0.125, off),
+        (0.875, off),
+        (0.875, 1.0),
+        (1.0, 1.0),
     ]
 }
 
-// Quadrants are (size - 1) / 2 points with a 1 point gap, as the web's 8 px square
-// (3.5 + 1 + 3.5): the lit one moves (size + 1) / 2 points a step.
-static QUAD_7: [Beat; 5] = quadrant_beats(4.0);
-static QUAD_8: [Beat; 5] = quadrant_beats(4.5);
-static QUAD_10: [Beat; 5] = quadrant_beats(5.5);
-static QUAD_12: [Beat; 5] = quadrant_beats(6.5);
+/// The lit dot of a quadrant: drawn in its step, not drawn in the 3 others (the quadrant under it
+/// shows).
+static STEP_STOPS: [(f32, f32); 6] = one_of_four(0.0);
 
-/// The sizes the stepping square comes in, with their beats.
-fn quadrant_table(size: f32) -> (f32, &'static [Beat]) {
-    if size < 7.5 {
-        (7.0, &QUAD_7)
-    } else if size < 9.0 {
-        (8.0, &QUAD_8)
-    } else if size < 11.0 {
-        (10.0, &QUAD_10)
-    } else {
-        (12.0, &QUAD_12)
+/// A dot that fills its element's box (`view` 1), lit in step `step` of 4 of a `period`.
+const fn step_dot(period: f32, step: u8, stops: &'static [(f32, f32)], fps: f32) -> DotCycleDot {
+    let still = if step == 0 { 1.0 } else { stops[2].1 };
+    DotCycleDot {
+        x: 0.0,
+        y: 0.0,
+        size: 1.0,
+        radius: 0.0,
+        still,
+        cycle: Some(Cycle {
+            period,
+            phase: step as f32 / 4.0,
+            stops,
+            still,
+            fps,
+        }),
     }
 }
 
-// The spinner lights 1 quadrant at a time by opacity, so each quadrant keeps the web's colour for
-// its place. Order from the first beat: top-right (the web's reduced-motion pose), bottom-right,
-// bottom-left, top-left.
-static SPIN_TR: [Beat; 3] = [
-    Beat::new(0.0).opacity(1.0),
-    Beat::new(0.2).opacity(0.0).easing(STEP),
-    Beat::new(0.8).opacity(1.0).easing(STEP),
+/// The square's quadrants in their order: top-left (the web's reduced-motion pose), top-right,
+/// bottom-right, bottom-left (clockwise). The web starts the same cycle 1 step earlier, on the
+/// bottom-left quadrant; nobody can see the difference.
+static QUADRANT_DOTS: [[DotCycleDot; 1]; 4] = [
+    [step_dot(1.6, 0, &STEP_STOPS, QUADRANT_FPS)],
+    [step_dot(1.6, 1, &STEP_STOPS, QUADRANT_FPS)],
+    [step_dot(1.6, 2, &STEP_STOPS, QUADRANT_FPS)],
+    [step_dot(1.6, 3, &STEP_STOPS, QUADRANT_FPS)],
 ];
-static SPIN_BR: [Beat; 4] = [
-    Beat::new(0.0).opacity(0.0),
-    Beat::new(0.2).opacity(1.0).easing(STEP),
-    Beat::new(0.4).opacity(0.0).easing(STEP),
-    Beat::new(0.8).opacity(0.0).easing(Easing::LINEAR),
+/// The spinner's quadrants from the first step: top-right (the web's reduced-motion pose),
+/// bottom-right, bottom-left, top-left.
+static SPINNER_DOTS: [[DotCycleDot; 1]; 4] = [
+    [step_dot(0.8, 0, &STEP_STOPS, SPINNER_FPS)],
+    [step_dot(0.8, 1, &STEP_STOPS, SPINNER_FPS)],
+    [step_dot(0.8, 2, &STEP_STOPS, SPINNER_FPS)],
+    [step_dot(0.8, 3, &STEP_STOPS, SPINNER_FPS)],
 ];
-static SPIN_BL: [Beat; 4] = [
-    Beat::new(0.0).opacity(0.0),
-    Beat::new(0.4).opacity(1.0).easing(STEP),
-    Beat::new(0.6).opacity(0.0).easing(STEP),
-    Beat::new(0.8).opacity(0.0).easing(Easing::LINEAR),
-];
-static SPIN_TL: [Beat; 3] = [
-    Beat::new(0.0).opacity(0.0),
-    Beat::new(0.6).opacity(1.0).easing(STEP),
-    Beat::new(0.8).opacity(0.0).easing(STEP),
-];
+
+/// The opacity of a pulse that goes from 1 to `low` and back with `ease` in `period` seconds,
+/// at each 1 / `PULSE_FPS` s sample.
+fn pulse_stops(period: f32, low: f32, ease: Easing) -> Vec<(f32, f32)> {
+    let n = (period * PULSE_FPS).round() as u32;
+    (0..=n)
+        .map(|k| {
+            let x = k as f32 / n as f32;
+            let v = if x <= 0.5 {
+                1.0 + (low - 1.0) * ease.eval(x * 2.0)
+            } else {
+                low + (1.0 - low) * ease.eval(x * 2.0 - 1.0)
+            };
+            (x, v)
+        })
+        .collect()
+}
+
+/// A round dot that fills its element's box and pulses its opacity on `stops`.
+fn pulse_dot_of(period: f32, stops: &'static [(f32, f32)]) -> [DotCycleDot; 1] {
+    [DotCycleDot {
+        x: 0.0,
+        y: 0.0,
+        size: 1.0,
+        radius: 0.5,
+        still: 1.0,
+        cycle: Some(Cycle {
+            period,
+            phase: 0.0,
+            stops,
+            still: 1.0,
+            fps: PULSE_FPS,
+        }),
+    }]
+}
 
 /// Web `@keyframes pulse { 50% { opacity: 0.35 } }` with the default `ease`, 1.4 s.
-static PULSE: [Beat; 3] = [
-    Beat::new(0.0).opacity(1.0),
-    Beat::new(0.7).opacity(0.35).easing(Easing::EASE),
-    Beat::new(1.4).opacity(1.0).easing(Easing::EASE),
-];
-
+static PULSE_STOPS: LazyLock<Vec<(f32, f32)>> =
+    LazyLock::new(|| pulse_stops(1.4, 0.35, Easing::EASE));
+static PULSE_DOTS: LazyLock<[DotCycleDot; 1]> = LazyLock::new(|| pulse_dot_of(1.4, &PULSE_STOPS));
 /// Web `@keyframes live-pulse { 50% { opacity: 0.58; scale: 0.88 } }`, `--ease-in-out`, 1.8 s.
-/// The opacity only: a scale beat makes Rune draw every display frame (`Runtime::animating`),
-/// while an opacity beat stays on the sequence's own 20 Hz timer. On the 8 pt dot the web's
-/// scale is 1 pt.
-static LIVE_PULSE: [Beat; 3] = [
-    Beat::new(0.0).opacity(1.0),
-    Beat::new(0.9).opacity(0.58).easing(WEB_EASE_IN_OUT),
-    Beat::new(1.8).opacity(1.0).easing(WEB_EASE_IN_OUT),
-];
+/// The opacity only: on the 8 pt dot the web's scale is 1 pt.
+static LIVE_PULSE_STOPS: LazyLock<Vec<(f32, f32)>> =
+    LazyLock::new(|| pulse_stops(1.8, 0.58, WEB_EASE_IN_OUT));
+static LIVE_PULSE_DOTS: LazyLock<[DotCycleDot; 1]> =
+    LazyLock::new(|| pulse_dot_of(1.8, &LIVE_PULSE_STOPS));
 
-/// `e` playing `beats` on repeat at `fps`, or holding the first beat in a still thread.
-fn animate(e: El, beats: &'static [Beat], fps: f32) -> El {
-    if STILL.get() {
-        e.opacity(beats[0].opacity)
-    } else {
-        e.sequence(Sequence::new(beats).repeating().fps(fps))
+/// The same dots, held at their first step (`still`), in a still thread.
+fn still_dots(dots: &'static [DotCycleDot; 1]) -> &'static [DotCycleDot] {
+    thread_local! {
+        static STILL_DOTS: std::cell::RefCell<Vec<(usize, &'static [DotCycleDot])>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
+    let id = dots.as_ptr() as usize;
+    STILL_DOTS.with_borrow_mut(|known| {
+        if let Some((_, still)) = known.iter().find(|(k, _)| *k == id) {
+            return *still;
+        }
+        let still: &'static [DotCycleDot] = Box::leak(Box::new([DotCycleDot {
+            cycle: None,
+            ..dots[0]
+        }]));
+        known.push((id, still));
+        still
+    })
 }
 
-/// The key of the moving part of a mark: the lit quadrant of [`WorkingKind::Quadrant`], the dot
-/// of a pulse. Tests read its presented rectangle and opacity.
+/// `e` drawing `dots` in `color` at `fps`, or held at their first step in a still thread.
+fn animate(e: El, dots: &'static [DotCycleDot; 1], color: Color, fps: f32) -> El {
+    let dots: &'static [DotCycleDot] = if STILL.get() { still_dots(dots) } else { dots };
+    e.dot_cycle(DotCycle {
+        view: 1.0,
+        color,
+        fps,
+        dots,
+        essential: false,
+    })
+}
+
+/// The key of the first moving part of a mark: the top-left lit quadrant of
+/// [`WorkingKind::Quadrant`], the dot of a pulse. The harness lists marks by it.
 pub fn lit_key(key: &str) -> String {
     format!("{key}-lit")
 }
 
-/// One of the web's animated working marks, `size` points square, keyed `key` (stable, so the
-/// animation keeps its phase while the view rebuilds). `color` is the square's or the pulse
-/// dot's colour: the desktop draws work in its accent (the web draws the square in the folder's
-/// colour); the spinner takes its colours from the theme. Hidden from assistive technology.
+/// One of the web's animated working marks, `size` points square, keyed `key`. `color` is the
+/// square's or the pulse dot's colour: the desktop draws work in its accent (the web draws the
+/// square in the folder's colour); the spinner takes its colours from the theme. Hidden from
+/// assistive technology.
 pub fn working_mark(kind: WorkingKind, size: f32, color: Color, key: &str, t: &PocketTokens) -> El {
     match kind {
         WorkingKind::Quadrant => quadrant(size, color, key),
         WorkingKind::Spinner => spinner(size, key, t),
-        WorkingKind::Pulse => pulse_dot(size, color, (size * 0.25).max(1.5), &PULSE, key),
-        WorkingKind::LivePulse => pulse_dot(size, color, 4.0, &LIVE_PULSE, key),
+        WorkingKind::Pulse => pulse_dot(size, color, (size * 0.25).max(1.5), &PULSE_DOTS, key),
+        WorkingKind::LivePulse => pulse_dot(size, color, 4.0, &LIVE_PULSE_DOTS, key),
+    }
+}
+
+/// The sizes the stepping square comes in.
+fn quadrant_size(size: f32) -> f32 {
+    if size < 7.5 {
+        7.0
+    } else if size < 9.0 {
+        8.0
+    } else if size < 11.0 {
+        10.0
+    } else {
+        12.0
+    }
+}
+
+/// The key of quadrant `step` (0 top-left, then clockwise) of a square.
+fn quadrant_key(key: &str, step: usize) -> String {
+    match step {
+        0 => lit_key(key),
+        _ => format!("{key}-lit-{step}"),
     }
 }
 
 fn quadrant(size: f32, color: Color, key: &str) -> El {
-    let (size, beats) = quadrant_table(size);
+    // Quadrants are (size - 1) / 2 points with a 1 point gap, as the web's 8 px square
+    // (3.5 + 1 + 3.5). Each dim quadrant holds its lit dot, which fills it in its step: the lit
+    // dot has the quadrant's pixels and stays inside its box.
+    let size = quadrant_size(size);
     let q = (size - 1.0) / 2.0;
-    // Web: `color-mix(in oklab, currentColor 28%, transparent)`.
-    let dim = color.alpha(color.a * 0.28);
-    let cell = || el().size(q, q).fill(dim);
-    // The top-left cell holds the lit quadrant, which moves over the others: its row and the
-    // cell paint last, so the lit quadrant is never under a dim one.
-    let lit = el().key(lit_key(key)).size(q, q).fill(color);
-    let lit = animate(lit, beats, QUADRANT_FPS);
+    let dim = color.alpha(color.a * DIM);
+    let cell = |step: usize| {
+        el().size(q, q).fill(dim).child(animate(
+            el().key(quadrant_key(key, step)).size(q, q),
+            &QUADRANT_DOTS[step],
+            color,
+            QUADRANT_FPS,
+        ))
+    };
     col()
         .key(key.to_string())
         .size(size, size)
         .gap(1.0)
         .clip_rounded(1.5)
         .a11y_hidden()
-        .child(
-            row()
-                .gap(1.0)
-                .paint_order(1)
-                .child(cell().paint_order(1).child(lit))
-                .child(cell()),
-        )
-        .child(row().gap(1.0).child(cell()).child(cell()))
+        .child(row().gap(1.0).child(cell(0)).child(cell(1)))
+        .child(row().gap(1.0).child(cell(3)).child(cell(2)))
 }
 
 fn spinner(size: f32, key: &str, t: &PocketTokens) -> El {
@@ -205,10 +283,11 @@ fn spinner(size: f32, key: &str, t: &PocketTokens) -> El {
     let size = size.max(11.0);
     let q = size / 2.0 - 1.0;
     let accent = t.brand;
-    let cell = |place: &str, beats: &'static [Beat], lit: Color| {
+    let cell = |place: &str, step: usize, lit: Color| {
         el().size(q, q).fill(t.hair_strong).child(animate(
-            el().key(format!("{key}-{place}")).size(q, q).fill(lit),
-            beats,
+            el().key(format!("{key}-{place}")).size(q, q),
+            &SPINNER_DOTS[step],
+            lit,
             SPINNER_FPS,
         ))
     };
@@ -220,23 +299,23 @@ fn spinner(size: f32, key: &str, t: &PocketTokens) -> El {
         .child(
             row()
                 .gap(2.0)
-                .child(cell("tl", &SPIN_TL, accent.mix(t.spark, 0.33)))
-                .child(cell("tr", &SPIN_TR, accent.mix(t.spark, 0.67))),
+                .child(cell("tl", 3, accent.mix(t.spark, 0.33)))
+                .child(cell("tr", 0, accent.mix(t.spark, 0.67))),
         )
         .child(
             row()
                 .gap(2.0)
-                .child(cell("bl", &SPIN_BL, accent))
-                .child(cell("br", &SPIN_BR, t.spark)),
+                .child(cell("bl", 2, accent))
+                .child(cell("br", 1, t.spark)),
         )
 }
 
-fn pulse_dot(size: f32, color: Color, ring: f32, beats: &'static [Beat], key: &str) -> El {
+fn pulse_dot(size: f32, color: Color, ring: f32, dots: &'static [DotCycleDot; 1], key: &str) -> El {
+    // The ring stays at its full strength while the dot pulses (the web fades both).
     let dot = el()
         .key(lit_key(key))
         .size(size, size)
         .radius(size / 2.0)
-        .fill(color)
         .box_shadow(Shadow {
             x: 0.0,
             y: 0.0,
@@ -249,11 +328,10 @@ fn pulse_dot(size: f32, color: Color, ring: f32, beats: &'static [Beat], key: &s
         .size(size, size)
         .center()
         .a11y_hidden()
-        .child(animate(dot, beats, PULSE_FPS))
+        .child(animate(dot, dots, color, PULSE_FPS))
 }
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rune::{Cx, Env, Runtime};
 
@@ -320,18 +398,31 @@ mod tests {
         }
     }
 
+    /// The strongest alpha drawn exactly on the box of the element `key`: a lit dot draws 1, the
+    /// dim quadrant under an unlit one its own alpha.
+    pub(crate) fn drawn_alpha<S: 'static>(rt: &Runtime<S>, key: &str) -> f32 {
+        let (r, _) = rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("expected a mark part `{key}`"));
+        rt.instances()
+            .iter()
+            .filter(|q| (0..4).all(|i| (q.rect[i] - r[i]).abs() < 0.6))
+            .map(|q| q.fill[3])
+            .fold(0.0, f32::max)
+    }
+
+    /// Which quadrant of the square `key` is lit: 0 top-left, 1 top-right, 2 bottom-right,
+    /// 3 bottom-left; `None` when none or more than 1 is.
+    pub(crate) fn lit_step<S: 'static>(rt: &Runtime<S>, key: &str) -> Option<usize> {
+        let lit: Vec<usize> = (0..4)
+            .filter(|step| drawn_alpha(rt, &quadrant_key(key, *step)) > 0.9)
+            .collect();
+        (lit.len() == 1).then(|| lit[0])
+    }
+
     /// Which quadrant is lit: 0 top-left, 1 top-right, 2 bottom-right, 3 bottom-left.
     fn lit_quadrant(rt: &Runtime<Probe>) -> usize {
-        let (root, _) = rt.presented("m").expect("mark");
-        let (lit, _) = rt.presented("m-lit").expect("lit quadrant");
-        let right = lit[0] - root[0] > 1.0;
-        let bottom = lit[1] - root[1] > 1.0;
-        match (right, bottom) {
-            (false, false) => 0,
-            (true, false) => 1,
-            (true, true) => 2,
-            (false, true) => 3,
-        }
+        lit_step(rt, "m").expect("1 lit quadrant")
     }
 
     #[test]
@@ -367,7 +458,7 @@ mod tests {
             let mut rt = runtime(Some(WorkingKind::Quadrant), size);
             run_to(&mut rt, 0.45);
             let (root, _) = rt.presented("m").unwrap();
-            let (lit, _) = rt.presented("m-lit").unwrap();
+            let (lit, _) = rt.presented(&quadrant_key("m", 1)).unwrap();
             let q = (size - 1.0) / 2.0;
             assert!(
                 (root[2] - size).abs() < 0.01,
@@ -381,6 +472,40 @@ mod tests {
                 (lit[0] + lit[2] - (root[0] + root[2])).abs() < 0.01,
                 "size {size}: at 0.4 s the lit quadrant fills the top-right corner"
             );
+            assert_eq!(lit_quadrant(&rt), 1);
+        }
+    }
+
+    /// OWN-1f (CC-01): every part of the square is laid out inside the box of its parent, in
+    /// every step (before, the lit quadrant was moved by a translate out of the top-left one).
+    #[test]
+    fn own1f_square_parts_stay_inside_their_parents() {
+        let mut rt = runtime(Some(WorkingKind::Quadrant), 10.0);
+        for at in [0.05, 0.45, 0.85, 1.25] {
+            run_to(&mut rt, at);
+            for e in rt.elements().iter().filter(|e| !e.exiting) {
+                let Some(parent) = rt
+                    .elements()
+                    .into_iter()
+                    .filter(|p| !p.exiting && e.path.starts_with(&format!("{}/", p.path)))
+                    .max_by_key(|p| p.path.len())
+                else {
+                    continue;
+                };
+                if !e.path.contains("/m") {
+                    continue;
+                }
+                let (c, p) = (e.rect, parent.rect);
+                assert!(
+                    c[0] >= p[0] - 0.01
+                        && c[1] >= p[1] - 0.01
+                        && c[0] + c[2] <= p[0] + p[2] + 0.01
+                        && c[1] + c[3] <= p[1] + p[3] + 0.01,
+                    "at {at} s `{}` {c:?} is outside `{}` {p:?}",
+                    e.path,
+                    parent.path
+                );
+            }
         }
     }
 
@@ -420,10 +545,7 @@ mod tests {
         let lit = |rt: &Runtime<Probe>| -> Vec<&'static str> {
             ["tl", "tr", "br", "bl"]
                 .into_iter()
-                .filter(|p| {
-                    rt.presented(&format!("m-{p}"))
-                        .is_some_and(|(_, o)| o > 0.5)
-                })
+                .filter(|p| drawn_alpha(rt, &format!("m-{p}")) > 0.9)
                 .collect()
         };
         let mut seen = Vec::new();
@@ -464,13 +586,13 @@ mod tests {
         ] {
             let mut rt = runtime(Some(kind), 8.0);
             run_to(&mut rt, period / 2.0);
-            let (_, mid) = rt.presented("m-lit").unwrap();
+            let mid = drawn_alpha(&rt, "m-lit");
             assert!(
                 (mid - low).abs() < 0.03,
                 "{kind:?}: opacity {low} at half the period, got {mid}"
             );
             run_to(&mut rt, period);
-            let (_, end) = rt.presented("m-lit").unwrap();
+            let end = drawn_alpha(&rt, "m-lit");
             assert!(
                 end > 0.97,
                 "{kind:?}: back to full opacity after {period} s, got {end}"
@@ -510,10 +632,8 @@ mod tests {
             .iter()
             .filter(|e| !e.exiting && e.fill.a > 0.0 && e.rect[2] < 4.0)
             .count();
-        assert!(
-            quads >= 5,
-            "the square has 4 dim quadrants and the lit one, got {quads}"
-        );
+        assert_eq!(quads, 4, "the square has 4 quadrants");
+        assert_eq!(lit_step(&rt, "m"), Some(0), "1 of them lit");
     }
 
     /// A square drawn as this thread draws it (no change to the thread's motion).
@@ -545,12 +665,7 @@ mod tests {
             let mut rt = Runtime::new((), still_view, (40.0, 40.0), Env::new(true, 1.0));
             rt.frame(0.0);
             rt.frame(0.45);
-            let (root, _) = rt.presented("m").unwrap();
-            let (lit, _) = rt.presented("m-lit").unwrap();
-            (
-                (lit[0] - root[0]).abs() < 0.5 && (lit[1] - root[1]).abs() < 0.5,
-                rt.next_wake(),
-            )
+            (lit_step(&rt, "m") == Some(0), rt.next_wake())
         })
         .join()
         .unwrap();
@@ -642,6 +757,94 @@ mod tests {
             "the animation stops when the mark goes away"
         );
         assert_eq!(rt.next_wake(), None, "no wake after the mark goes away");
+    }
+
+    /// Frames a window host draws in `secs` seconds of the runtime clock: it sleeps until each
+    /// `Runtime::next_wake` and draws 1 frame there.
+    pub(crate) fn redraws_per_s<S: 'static>(rt: &mut Runtime<S>, secs: f64) -> f64 {
+        let end = rt.clock() + secs;
+        let mut frames = 0u32;
+        while let Some(wake) = rt.next_wake() {
+            let dt = wake.as_secs_f64();
+            if rt.clock() + dt > end + 1e-9 || frames > 10_000 {
+                break;
+            }
+            rt.frame(dt.max(1e-6));
+            frames += 1;
+        }
+        f64::from(frames) / secs
+    }
+
+    /// Several marks in a row, `m0`, `m1`, ...
+    struct Many {
+        marks: Vec<WorkingKind>,
+    }
+
+    fn many_view(s: &Many, _: &mut Cx<Many>) -> El {
+        let t = tokens();
+        let mut marks = row().key("many").gap(4.0).px(4.0).py(4.0);
+        for (i, kind) in s.marks.iter().enumerate() {
+            marks = marks.child(working_mark(*kind, 8.0, t.brand, &format!("m{i}"), &t));
+        }
+        marks
+    }
+
+    /// The marks `kinds`, each shown `stagger` seconds after the one before (so each starts in
+    /// its own phase), then measured for 8 s.
+    fn redraw_rate(kinds: &[WorkingKind], stagger: f64) -> f64 {
+        let mut rt = Runtime::new(
+            Many { marks: Vec::new() },
+            many_view,
+            (120.0, 40.0),
+            Env::new(true, 1.0),
+        );
+        rt.check_live_only(false);
+        rt.frame(0.0);
+        for kind in kinds {
+            rt.update(|s, _| s.marks.push(*kind));
+            let at = rt.clock() + stagger;
+            while rt.clock() + 1e-9 < at {
+                rt.frame((at - rt.clock()).min(1.0 / 60.0));
+            }
+        }
+        redraws_per_s(&mut rt, 8.0)
+    }
+
+    /// OWN-1f (CC-02): a mark redraws only when its picture changes, and marks share 1 timer.
+    /// The square changes every 0.4 s (2.5 a second) and the spinner every 0.2 s (5 a second).
+    /// The pulses sample their curve 10 times a second: the 0.1 s grid holds the 0.4 s and the
+    /// 0.2 s steps, so a square or a spinner beside a pulse adds no frame.
+    #[test]
+    fn own1f_each_mark_redraws_only_when_its_picture_changes() {
+        use WorkingKind::*;
+        let cases: [(&str, &[WorkingKind], f64); 6] = [
+            ("1 square", &[Quadrant], 2.5),
+            (
+                "3 squares, shown at other times",
+                &[Quadrant, Quadrant, Quadrant],
+                2.5,
+            ),
+            ("1 spinner", &[Spinner], 5.0),
+            (
+                "a square and 3 spinners",
+                &[Quadrant, Spinner, Spinner, Spinner],
+                5.0,
+            ),
+            ("a square and a pulse", &[Quadrant, Pulse], 10.0),
+            (
+                "square, spinner, pulse, live pulse",
+                &[Quadrant, Spinner, Pulse, LivePulse],
+                10.0,
+            ),
+        ];
+        let mut got = Vec::new();
+        let mut ok = true;
+        for (what, kinds, want) in cases {
+            let rate = redraw_rate(kinds, 0.13);
+            ok &= (rate - want).abs() <= 0.15;
+            got.push(format!("{what}: {rate:.2}/s (want {want})"));
+        }
+        assert!(ok, "redraws a second: {got:#?}");
     }
 
     #[test]
