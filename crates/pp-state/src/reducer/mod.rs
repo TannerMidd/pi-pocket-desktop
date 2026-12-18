@@ -105,14 +105,16 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
         ServerEvent::Missing(missing) => {
             state.rooms.remove(&missing.conversation_id);
             if state.active_session == Some(missing.conversation_id) {
-                state.active_session = None;
+                let message = if missing.message.trim().is_empty() {
+                    "This session is gone".to_string()
+                } else {
+                    missing.message.trim().to_string()
+                };
+                let mut room = crate::state::RoomState::default();
+                room.header.id = missing.conversation_id;
+                room.missing = Some(message);
+                state.rooms.insert(missing.conversation_id, room);
             }
-            let message = if missing.message.trim().is_empty() {
-                format!("Session #{} is no longer available", missing.conversation_id)
-            } else {
-                missing.message
-            };
-            state.push_notice("warn", message);
         }
         ServerEvent::FsLoaded(fs) => {
             state.fs_browse = Some(fs);
@@ -1253,5 +1255,91 @@ mod b111c_tests {
             !st.worktree_previews.contains_key("/proj/second"),
             "late reply must not overwrite or populate the newly selected folder `/proj/second`"
         );
+    }
+
+    #[test]
+    fn t77_st23_missing_keeps_active_room_and_ignores_other() {
+        let mut st = AppState {
+            active_session: Some(7),
+            ..Default::default()
+        };
+        let mut r7 = RoomState {
+            header: ConversationHeader {
+                id: 7,
+                title: "Active".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        r7.order.push(1);
+        st.rooms.insert(7, r7);
+        st.rooms.insert(
+            9,
+            RoomState {
+                header: ConversationHeader {
+                    id: 9,
+                    title: "Other".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+
+        // Missing for another session drops its cached room silently.
+        apply_server_event(
+            &mut st,
+            ServerEvent::Missing(pp_protocol::types::MissingEvent {
+                conversation_id: 9,
+                message: "This session is no longer shared with you.".into(),
+            }),
+        );
+        assert_eq!(st.active_session, Some(7));
+        assert!(!st.rooms.contains_key(&9));
+        assert!(st.notices.is_empty());
+
+        // Missing for the active session keeps active_session, clears old content, sets room.missing, no toast.
+        apply_server_event(
+            &mut st,
+            ServerEvent::Missing(pp_protocol::types::MissingEvent {
+                conversation_id: 7,
+                message: "This session was removed.".into(),
+            }),
+        );
+        assert_eq!(st.active_session, Some(7));
+        assert!(st.notices.is_empty());
+        let room = st.rooms.get(&7).expect("missing room kept for active route");
+        assert_eq!(room.header.id, 7);
+        assert!(room.order.is_empty());
+        assert!(room.entries.is_empty());
+        assert_eq!(room.missing.as_deref(), Some("This session was removed."));
+
+        // Empty message falls back to "This session is gone".
+        apply_server_event(
+            &mut st,
+            ServerEvent::Missing(pp_protocol::types::MissingEvent {
+                conversation_id: 7,
+                message: "  ".into(),
+            }),
+        );
+        assert_eq!(
+            st.rooms[&7].missing.as_deref(),
+            Some("This session is gone")
+        );
+        assert!(st.notices.is_empty());
+
+        // A later View for the session clears `missing`.
+        apply_server_event(
+            &mut st,
+            ServerEvent::View(Box::new(pp_protocol::types::ViewPayload {
+                conversation: ConversationHeader {
+                    id: 7,
+                    title: "Restored".into(),
+                    ..Default::default()
+                },
+                full: true,
+                ..Default::default()
+            })),
+        );
+        assert_eq!(st.rooms[&7].missing, None);
     }
 }
