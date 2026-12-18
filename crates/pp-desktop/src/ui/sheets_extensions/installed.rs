@@ -1,11 +1,12 @@
 use pp_protocol::types::{
-    ExtensionModuleRow, ExtensionsResponse,
+    ExtensionModuleRow, ExtensionUiModuleInfo, ExtensionsResponse,
 };
 use pp_state::AppAction;
 use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 
@@ -160,11 +161,16 @@ fn render_module_list_pane(
         .collect();
 
     let selected_file = resolve_selected_file(s, ext);
+    let server_ui = &s.app.server_meta.ui;
 
-    let mut list_inner = col().w_full().padding(10.0).gap(12.0);
+    let mut list_inner = col().w_full().min_w(0.0).padding(10.0).gap(12.0);
+    if let Some(notice) = crate::ext_ui::unseen_unsupported_notice(server_ui) {
+        list_inner = list_inner.child(render_unsupported_ui_notice(notice, k, t));
+    }
+
     if filtered.is_empty() {
         list_inner = list_inner.child(
-            col().w_full().py(28.0).center().child(
+            col().key("ext-list-empty").w_full().py(28.0).center().child(
                 text(if ext.modules.is_empty() {
                     "No extensions reported by server"
                 } else {
@@ -176,7 +182,7 @@ fn render_module_list_pane(
         );
     } else {
         if !builtins.is_empty() {
-            let mut group = col().w_full().gap(3.0).child(
+            let mut group = col().key("ext-group-builtins").w_full().min_w(0.0).gap(3.0).child(
                 row()
                     .w_full()
                     .px(6.0)
@@ -196,12 +202,12 @@ fn render_module_list_pane(
             );
             for m in builtins {
                 let is_sel = selected_file.is_some_and(|sf| sf == m.file.as_str());
-                group = group.child(render_module_row(m, is_sel, k, t));
+                group = group.child(render_module_row(m, is_sel, server_ui, k, t));
             }
             list_inner = list_inner.child(group);
         }
 
-        let mut dropin_group = col().w_full().gap(3.0).child(
+        let mut dropin_group = col().key("ext-group-dropins").w_full().min_w(0.0).gap(3.0).child(
             row()
                 .w_full()
                 .px(6.0)
@@ -227,6 +233,7 @@ fn render_module_list_pane(
                 .unwrap_or_else(|| "No added drop-in extensions yet.".to_string());
             dropin_group = dropin_group.child(
                 col()
+                    .key("ext-dropins-empty")
                     .w_full()
                     .px(8.0)
                     .py(8.0)
@@ -238,7 +245,7 @@ fn render_module_list_pane(
         } else {
             for m in dropins {
                 let is_sel = selected_file.is_some_and(|sf| sf == m.file.as_str());
-                dropin_group = dropin_group.child(render_module_row(m, is_sel, k, t));
+                dropin_group = dropin_group.child(render_module_row(m, is_sel, server_ui, k, t));
             }
         }
         list_inner = list_inner.child(dropin_group);
@@ -263,9 +270,101 @@ fn render_module_list_pane(
         .child(scroll_list)
 }
 
+fn render_unsupported_ui_notice(
+    notice: crate::ext_ui::UnsupportedNotice,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let title = notice.title();
+    let body = notice.body();
+    let action_label = notice.action_label();
+    let dismiss_label = notice.dismiss_label();
+    let notice_for_dismiss = notice;
+
+    let open_btn = row()
+        .key("ext-unsupported-notice-open-web")
+        .min_h(26.0)
+        .px(10.0)
+        .py(4.0)
+        .gap(5.0)
+        .items_center()
+        .radius(t.r_control)
+        .fill(t.brand)
+        .cursor(Cursor::Pointer)
+        .hit()
+        .role("button")
+        .focusable(true)
+        .press_on_return()
+        .label(action_label)
+        .help("Open Pi Pocket in your browser to use extension screens")
+        .on_press(|st: &mut DesktopState| {
+            crate::ext_ui::open_in_web_app(st);
+        })
+        .child(icons::svg(&icons::EXTERNAL, 12.5, t.brand_ink))
+        .child(text(action_label).font(k.ty.small_medium).color(t.brand_ink));
+
+    let dismiss_btn = row()
+        .key("ext-unsupported-notice-dismiss")
+        .min_h(26.0)
+        .px(10.0)
+        .py(4.0)
+        .items_center()
+        .radius(t.r_control)
+        .fill(t.card)
+        .border(1.0, t.hair_strong)
+        .hover_fill(k.c.hover)
+        .cursor(Cursor::Pointer)
+        .hit()
+        .role("button")
+        .focusable(true)
+        .press_on_return()
+        .label(dismiss_label)
+        .help("Dismiss this notice for this session")
+        .on_press(move |_st: &mut DesktopState| {
+            crate::ext_ui::mark_unsupported_notice_seen(&notice_for_dismiss);
+        })
+        .child(text(dismiss_label).font(k.ty.small_medium).color(t.text));
+
+    col()
+        .key("ext-unsupported-ui-notice")
+        .w_full()
+        .min_w(0.0)
+        .padding(10.0)
+        .gap(6.0)
+        .radius(10.0)
+        .fill(t.warn_soft)
+        .border(1.0, t.warn.alpha(0.45))
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .gap(6.0)
+                .items_start()
+                .child(el().pt(2.0).child(icons::svg(&icons::EXTERNAL, 13.5, t.warn)))
+                .child(text(title).font(k.ty.small_medium).color(t.warn).grow(1.0).flow()),
+        )
+        .child(
+            col()
+                .w_full()
+                .min_w(0.0)
+                .child(text(body).font(k.ty.small).color(t.text).flow()),
+        )
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .gap(6.0)
+                .items_center()
+                .flex_wrap()
+                .child(open_btn)
+                .child(dismiss_btn),
+        )
+}
+
 fn render_module_row(
     m: &ExtensionModuleRow,
     selected: bool,
+    server_ui: &[ExtensionUiModuleInfo],
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
@@ -286,13 +385,55 @@ fn render_module_row(
     let file_cl = m.file.clone();
     let slug_cl = m.slug().to_string();
     let has_settings = m.has_settings();
+    let has_web_only_ui = crate::ext_ui::unsupported_module_for(server_ui, m.slug()).is_some();
 
     let mut trailing = row().gap(4.0).items_center();
     if m.error.is_some() {
-        trailing = trailing.child(icon_badge_pill(&icons::ALERT, 12.0, t.err, t.err_soft, t));
+        trailing = trailing.child(
+            icon_badge_pill(&icons::ALERT, 12.0, t.err, t.err_soft, t)
+                .key(format!("ext-row-err-{}", m.file)),
+        );
+    }
+    if has_web_only_ui {
+        trailing = trailing.child(
+            icon_badge_pill(&icons::EXTERNAL, 12.0, t.warn, t.warn_soft, t)
+                .key(format!("ext-row-web-badge-{}", m.file)),
+        );
     }
     if has_settings {
-        trailing = trailing.child(icon_badge_pill(&icons::SLIDERS, 12.5, t.link, t.card, t));
+        trailing = trailing.child(
+            icon_badge_pill(&icons::SLIDERS, 12.5, t.link, t.card, t)
+                .key(format!("ext-row-settings-{}", m.file)),
+        );
+    }
+
+    let mut labels = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(1.0)
+        .child(
+            text(display_title)
+                .key(format!("ext-row-title-{}", m.file))
+                .font(k.ty.ui_medium)
+                .color(if selected { t.text } else { t.body })
+                .truncate(),
+        )
+        .child(
+            text(&m.file)
+                .key(format!("ext-row-file-{}", m.file))
+                .font(k.ty.mono)
+                .color(t.faint)
+                .truncate(),
+        );
+
+    if has_web_only_ui {
+        labels = labels.child(
+            text(crate::ext_ui::BROWSER_PART_LINE)
+                .key(format!("ext-row-web-only-{}", m.file))
+                .font(k.ty.small)
+                .color(t.warn)
+                .truncate(),
+        );
     }
 
     row()
@@ -327,24 +468,220 @@ fn render_module_row(
             }
         })
         .child(el().size(8.0, 8.0).radius(t.r_pill).fill(dot_color))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(1.0)
-                .child(
-                    text(display_title)
-                        .font(k.ty.ui_medium)
-                        .color(if selected { t.text } else { t.body })
-                        .truncate(),
-                )
-                .child(
-                    text(&m.file)
-                        .font(k.ty.mono)
-                        .color(t.faint)
-                        .truncate(),
-                ),
-        )
+        .child(labels)
         .child(trailing)
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{ExtensionModuleRow, ExtensionUiModuleInfo, ExtensionsResponse};
+    use pp_state::ActiveModal;
+    use rune::{Env, Runtime};
+    use tokio::sync::mpsc as tokio_mpsc;
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::worker::BackendCommand;
+
+    fn run(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn module_row(file: &str, title: &str, source: &str) -> ExtensionModuleRow {
+        ExtensionModuleRow {
+            file: file.to_string(),
+            title: title.to_string(),
+            source: source.to_string(),
+            path: None,
+            summary: format!("{title} extension summary"),
+            enabled: true,
+            required: false,
+            pip: None,
+            extensions: Vec::new(),
+            web: None,
+            error: None,
+        }
+    }
+
+    fn extensions_state(
+        selected_file: &str,
+        role: &str,
+        active_session: Option<u64>,
+    ) -> (DesktopState, tokio_mpsc::UnboundedReceiver<BackendCommand>) {
+        let (cmd_tx, cmd_rx) = tokio_mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(cmd_tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.user.role = role.to_string();
+        st.app.active_session = active_session;
+        st.app.active_modal = Some(ActiveModal::Extensions);
+        st.ext_tab = 0;
+        st.app.selected_extension_file = Some(selected_file.to_string());
+        st.app.extensions = Some(ExtensionsResponse {
+            modules: vec![
+                module_row("design.ts", "Design", "built-in"),
+                module_row("change-atlas.ts", "Change Atlas", "drop-in"),
+            ],
+            drop_ins: None,
+            guard: Default::default(),
+        });
+        st.app.server_meta.ui = vec![
+            ExtensionUiModuleInfo {
+                module: "design".to_string(),
+                title: "Design".to_string(),
+                url: "/x/design/1/index.js".to_string(),
+                tools: Vec::new(),
+            },
+            ExtensionUiModuleInfo {
+                module: "change-atlas".to_string(),
+                title: "Change Atlas".to_string(),
+                url: "/x/change-atlas/1/index.js".to_string(),
+                tools: Vec::new(),
+            },
+        ];
+        (st, cmd_rx)
+    }
+
+    #[test]
+    fn b222b_extensions_sheet_marks_unsupported_ui_and_open_in_web_passes_a11y() {
+        crate::ext_ui::reset_seen_unsupported_for_test();
+
+        for vp in [(1280.0, 800.0), (900.0, 700.0)] {
+            let (st, mut cmd_rx) = extensions_state("change-atlas.ts", "owner", Some(101));
+            let mut rt = run(st, vp);
+
+            assert!(
+                rt.duplicate_keys().is_empty(),
+                "Extensions modal at {vp:?} must have no duplicate keys: {:?}",
+                rt.duplicate_keys()
+            );
+            assert_no_horizontal_overflow(
+                &rt,
+                "extensions-modal-card",
+                &format!("extensions sheet {vp:?}"),
+            );
+
+            // Both the list row and the inspector mark the unsupported module.
+            let texts: Vec<String> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| !e.exiting)
+                .filter_map(|e| e.text)
+                .collect();
+            assert!(
+                texts.iter().any(|t| t == crate::ext_ui::BROWSER_PART_LINE),
+                "expected `{}` marker at {vp:?}",
+                crate::ext_ui::BROWSER_PART_LINE
+            );
+            assert!(
+                texts.iter().any(|t| t == crate::ext_ui::OPEN_IN_WEB_LABEL),
+                "expected `{}` button label at {vp:?}",
+                crate::ext_ui::OPEN_IN_WEB_LABEL
+            );
+
+            let btn_keys = [
+                "ext-unsupported-notice-open-web",
+                "ext-unsupported-notice-dismiss",
+                "ext-inspector-open-web-change-atlas.ts",
+            ];
+            for key in btn_keys {
+                assert!(
+                    rt.elements()
+                        .iter()
+                        .any(|e| !e.exiting && e.key.as_deref() == Some(key)),
+                    "button `{key}` must exist at {vp:?}"
+                );
+            }
+
+            // A11y audit must report zero issues on the new buttons (name rule, role, target size).
+            let a11y_issues: Vec<_> = rt
+                .a11y_audit()
+                .into_iter()
+                .filter(|issue| {
+                    issue
+                        .key
+                        .as_deref()
+                        .is_some_and(|k| btn_keys.contains(&k))
+                })
+                .collect();
+            assert!(
+                a11y_issues.is_empty(),
+                "Open in web app controls failed a11y audit at {vp:?}: {a11y_issues:#?}"
+            );
+
+            // Clicking "Open in web app" in the inspector dispatches OpenInWebApp for /s/101.
+            rt.click("ext-inspector-open-web-change-atlas.ts");
+            rt.frame(2.5);
+            let cmd = cmd_rx
+                .try_recv()
+                .expect("Open in web app click must dispatch BackendCommand::OpenInWebApp");
+            assert!(
+                matches!(
+                    cmd,
+                    BackendCommand::OpenInWebApp { ref target, owner: true } if target == "/s/101"
+                ),
+                "unexpected command: {cmd:?}"
+            );
+        }
+
+        // Non-owner with no active session targets "/" with owner = false.
+        let (st, mut cmd_rx) = extensions_state("change-atlas.ts", "member", None);
+        let mut rt = run(st, (1280.0, 800.0));
+        rt.click("ext-unsupported-notice-open-web");
+        rt.frame(2.5);
+        let cmd = cmd_rx
+            .try_recv()
+            .expect("Notice Open in web app click must dispatch BackendCommand::OpenInWebApp");
+        assert!(
+            matches!(
+                cmd,
+                BackendCommand::OpenInWebApp { ref target, owner: false } if target == "/"
+            ),
+            "unexpected command for non-owner: {cmd:?}"
+        );
+
+        // Built-in with a native port ("design") has no unsupported card or Open in web app button.
+        let (st, _cmd_rx) = extensions_state("design.ts", "owner", Some(101));
+        let rt = run(st, (1280.0, 800.0));
+        assert!(
+            !rt.elements().iter().any(|e| {
+                !e.exiting && e.key.as_deref() == Some("ext-inspector-open-web-design.ts")
+            }),
+            "native-port module must not show Open in web app in inspector"
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("ext-row-web-only-design.ts")),
+            "native-port module must not show unsupported marker in list"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("ext-native-port-design.ts")),
+            "native-port module should show its desktop screen place"
+        );
+
+        // Dismissing the unsupported-UI notice hides it for the rest of this launch.
+        let (st, _cmd_rx) = extensions_state("change-atlas.ts", "owner", Some(101));
+        let mut rt = run(st, (1280.0, 800.0));
+        assert!(rt
+            .elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("ext-unsupported-ui-notice")));
+        rt.click("ext-unsupported-notice-dismiss");
+        rt.frame(2.5);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("ext-unsupported-ui-notice")),
+            "clicking Got it must dismiss the unsupported-UI notice for this launch"
+        );
+        crate::ext_ui::reset_seen_unsupported_for_test();
+    }
 }
 

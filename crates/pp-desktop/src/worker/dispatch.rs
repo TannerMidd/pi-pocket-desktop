@@ -232,6 +232,9 @@ async fn handle_command(
         // ── lane: extensions.ui ───────────────────────────────────────────
         //    extensions.ui: add new items at the end of this lane.
         // ── end of extensions.ui lane header ──
+        cmd @ BackendCommand::OpenInWebApp { .. } => {
+            cmd_extensions::handle(client, emit, emit_srv, cmd).await?;
+        }
         // ── lane: extensions.gallery ──────────────────────────────────────
         //    extensions.gallery: add new items at the end of this lane.
         // ── end of extensions.gallery lane header ──
