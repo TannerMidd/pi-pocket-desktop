@@ -33,6 +33,27 @@ jobs:
           for f in scripts/*.sh; do bash -n "$f"; done
           shellcheck scripts/*.sh
 
+  third-party-notices:
+    name: Third-party notices are current
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-10
+        with:
+          toolchain: stable
+
+      - name: Install cargo-about
+        run: cargo install cargo-about@0.9.3 --locked --features cli
+
+      # THIRD-PARTY-NOTICES ships in every release bundle; a new or updated dependency must
+      # regenerate it (scripts/notices.sh).
+      - name: THIRD-PARTY-NOTICES matches the dependencies
+        run: ./scripts/notices.sh --check
+
   check-and-test:
     name: ${{ matrix.name }}
     strategy:

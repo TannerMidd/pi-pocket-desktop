@@ -447,7 +447,19 @@ else
     echo "Warning: assets/pi-pocket-desktop.svg not found; skipping icon install" >&2
 fi
 
-# 5. Install XDG .desktop entry
+# 5. Install the licence texts beside the managed runtime (~/.local/share/pi-pocket-desktop/)
+LICENSE_DIR="$DATA_HOME/pi-pocket-desktop"
+for name in LICENSE THIRD-PARTY-NOTICES; do
+    for candidate in "${BUNDLE_DIR:+$BUNDLE_DIR/$name}" "${REPO_ROOT:+$REPO_ROOT/$name}"; do
+        if [[ -n "$candidate" && -f "$candidate" ]]; then
+            install -Dm644 "$candidate" "$LICENSE_DIR/$name"
+            echo "    Installed $name: $LICENSE_DIR/$name"
+            break
+        fi
+    done
+done
+
+# 6. Install XDG .desktop entry
 mkdir -p "$APP_DIR"
 DESKTOP_FILE="$APP_DIR/pi-pocket-desktop.desktop"
 cat >"$DESKTOP_FILE" <<EOF

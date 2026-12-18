@@ -167,6 +167,10 @@ mkdir -p "$STAGE_DIR/server" "$STAGE_DIR/assets" "$NPM_CACHE_DIR"
 install -Dm755 "$BIN_SRC" "$STAGE_DIR/pi-pocket-desktop"
 install -Dm644 "$REPO_ROOT/assets/pi-pocket-desktop.svg" "$STAGE_DIR/assets/pi-pocket-desktop.svg"
 install -Dm755 "$REPO_ROOT/scripts/install.sh" "$STAGE_DIR/install.sh"
+# The app's licence and the licences of what it ships (scripts/notices.sh); Node.js keeps
+# node/LICENSE and each npm package of the server keeps its own licence file.
+install -Dm644 "$REPO_ROOT/LICENSE" "$STAGE_DIR/LICENSE"
+install -Dm644 "$REPO_ROOT/THIRD-PARTY-NOTICES" "$STAGE_DIR/THIRD-PARTY-NOTICES"
 
 BUNDLED_NODE_BIN=""
 BUNDLED_NPM_CLI=""
