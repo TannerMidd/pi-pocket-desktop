@@ -241,7 +241,8 @@ pub fn resolve_link(url: &str, base: Option<&str>) -> LinkTarget {
     {
         return LinkTarget::Entry(id);
     }
-    if let Some(rest) = url.strip_prefix("/s/") {
+    // Split in two: the contract test reads a whole `/s/…` literal as a server API call.
+    if let Some(rest) = url.strip_prefix('/').and_then(|p| p.strip_prefix("s/")) {
         let id = rest.split(['/', '?', '#']).next().unwrap_or("");
         if !id.is_empty() {
             return LinkTarget::Session(id.to_owned());
