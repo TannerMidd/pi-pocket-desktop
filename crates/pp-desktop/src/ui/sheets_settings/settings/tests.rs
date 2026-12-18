@@ -327,12 +327,12 @@ fn t56_se04_guard_off_not_available_shows_pill_matching_status_line() {
     };
     let rt = run(st);
     assert!(
-        shows_text(&rt, "guard off"),
-        "SE-04: status line must show 'guard off' when guard is disabled and unavailable"
+        !shows_text(&rt, "guard off"),
+        "X-163: status line hides 'guard off' when guard is disabled and unavailable"
     );
     assert!(
         shows_text(&rt, "Lancet Guard off"),
-        "SE-04: Server Settings must show 'Lancet Guard off' pill whenever status line says 'guard off'"
+        "SE-04 / X-163: Server Settings keeps 'Lancet Guard off' pill when guard is disabled and unavailable"
     );
     assert!(
         !has_text_ci(&rt, "unknown"),

@@ -503,7 +503,7 @@ fn build_items(
         add(Slot::Jobs, background_jobs_pill(s, r, k, t, form));
         add(Slot::Schedules, schedules_pill(r, k, t, form));
     }
-    add(Slot::Guard, Some(guard_pill(s, k, t, form)));
+    add(Slot::Guard, guard_pill(s, k, t, form));
     add(Slot::Help, Some(shortcuts_button(t)));
     out
 }
@@ -1245,8 +1245,13 @@ fn schedules_pill(room: &RoomState, k: &Kit, t: &PocketTokens, form: Form) -> Op
     )
 }
 
-fn guard_pill(s: &DesktopState, k: &Kit, t: &PocketTokens, form: Form) -> Pill {
-    let (label, fg, bg, border) = match s.app.guard.display_state() {
+fn guard_pill(s: &DesktopState, k: &Kit, t: &PocketTokens, form: Form) -> Option<Pill> {
+    if !s.app.guard.enabled && !s.app.guard.available {
+        return None;
+    }
+
+    let state = s.app.guard.display_state();
+    let (label, fg, bg, border) = match state {
         GuardDisplayState::Active => ("guard active", t.ok, t.ok_soft, t.ok.alpha(0.35)),
         GuardDisplayState::WarmingUp => ("guard…", t.warn, t.warn_soft, t.warn.alpha(0.35)),
         GuardDisplayState::Off => (
@@ -1267,7 +1272,7 @@ fn guard_pill(s: &DesktopState, k: &Kit, t: &PocketTokens, form: Form) -> Pill {
         .gap(5.0)
         .radius(t.r_pill)
         .fill(bg)
-        .hover(if s.app.guard.enabled {
+        .hover(if matches!(state, GuardDisplayState::Active) {
             t.ok.alpha(0.20)
         } else {
             t.warn.alpha(0.16)
@@ -1277,7 +1282,7 @@ fn guard_pill(s: &DesktopState, k: &Kit, t: &PocketTokens, form: Form) -> Pill {
     if !form.short(Short::Guard) {
         pill = pill.part(Part::Text(label.into(), k.ty.small_medium, fg));
     }
-    pill
+    Some(pill)
 }
 
 fn shortcuts_button(t: &PocketTokens) -> Pill {
@@ -1389,6 +1394,7 @@ mod tests {
         st.app.connection = ConnectionStatus::Connected {
             url: format!("http://{HOST}"),
         };
+        st.app.guard.available = true;
         st.app.guard.enabled = false;
         st.app.usage_snapshot = Some(
             from_value(json!({
@@ -2408,5 +2414,131 @@ mod tests {
             saw_short,
             "X-238: narrow status line should take short 'Sandbox' form before dropping"
         );
+    }
+
+    #[inline(never)]
+    fn assert_guard_chip_hidden_when_not_installed() {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+        use pp_protocol::types::GuardStatus;
+
+        let mut st = busy_state();
+        st.app.guard = GuardStatus {
+            enabled: false,
+            available: false,
+            ready: false,
+            ..GuardStatus::default()
+        };
+        let mut rt = run(st, line_only, (1400.0, 120.0));
+        let shown = check_line(&rt, "X-163 guard not installed");
+        assert_no_horizontal_overflow(&rt, BAR_KEY, "X-163 guard not installed");
+        assert!(
+            !shown.contains(&Slot::Guard),
+            "X-163: status line must omit Slot::Guard when enabled == false && available == false"
+        );
+        assert!(
+            rect(&rt, "status-guard").is_none(),
+            "X-163: status-guard element must not be drawn when guard is not installed"
+        );
+        assert!(
+            !live(&rt)
+                .iter()
+                .any(|e| e.text.as_deref() == Some("guard off")),
+            "X-163: 'guard off' must not appear when guard is not installed"
+        );
+
+        // Becoming available (installed, still off) updates memo version and reveals 'guard off'.
+        let v_uninstalled =
+            crate::ui::memo_versions::status_version(&rt.state, rt.state.app.active_room());
+        rt.update(|s, _| s.app.guard.available = true);
+        let v_installed_off =
+            crate::ui::memo_versions::status_version(&rt.state, rt.state.app.active_room());
+        assert_ne!(
+            v_installed_off, v_uninstalled,
+            "X-163: status_version must change when guard becomes available"
+        );
+        rt.frame(3.0);
+        rt.frame(3.5);
+        let shown = check_line(&rt, "X-163 guard installed but off");
+        assert_no_horizontal_overflow(&rt, BAR_KEY, "X-163 guard installed but off");
+        assert!(
+            shown.contains(&Slot::Guard) && rect(&rt, "status-guard").is_some(),
+            "X-163: installed-but-off guard (available == true, enabled == false) must still show"
+        );
+        assert!(
+            live(&rt)
+                .iter()
+                .any(|e| e.text.as_deref() == Some("guard off")),
+            "X-163: installed-but-off guard must show 'guard off'"
+        );
+    }
+
+    #[inline(never)]
+    fn assert_failed_guard_still_shows() {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+        use pp_protocol::types::GuardStatus;
+
+        let mut st = busy_state();
+        st.app.guard = GuardStatus {
+            enabled: true,
+            available: false,
+            ready: false,
+            detail: Some("Lancet Guard is on but failed to load".into()),
+            ..GuardStatus::default()
+        };
+        let rt = run(st, line_only, (1400.0, 120.0));
+        let shown = check_line(&rt, "X-163 failed guard");
+        assert_no_horizontal_overflow(&rt, BAR_KEY, "X-163 failed guard");
+        assert!(
+            shown.contains(&Slot::Guard),
+            "X-163: failed guard (enabled == true && available == false) must keep Slot::Guard"
+        );
+        assert!(
+            rect(&rt, "status-guard").is_some(),
+            "X-163: failed guard must still render status-guard pill"
+        );
+        assert!(
+            live(&rt)
+                .iter()
+                .any(|e| e.text.as_deref() == Some("guard…")),
+            "X-163: failed guard pill must display its label"
+        );
+    }
+
+    #[inline(never)]
+    fn assert_active_guard_still_shows() {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+        use pp_protocol::types::GuardStatus;
+
+        let mut st = busy_state();
+        st.app.guard = GuardStatus {
+            enabled: true,
+            available: true,
+            ready: true,
+            ..GuardStatus::default()
+        };
+        let rt = run(st, line_only, (1400.0, 120.0));
+        let shown = check_line(&rt, "X-163 active guard");
+        assert_no_horizontal_overflow(&rt, BAR_KEY, "X-163 active guard");
+        assert!(
+            shown.contains(&Slot::Guard) && rect(&rt, "status-guard").is_some(),
+            "X-163: active guard must show status-guard pill"
+        );
+        assert!(
+            live(&rt)
+                .iter()
+                .any(|e| e.text.as_deref() == Some("guard active")),
+            "X-163: active guard must show 'guard active'"
+        );
+    }
+
+    #[test]
+    fn t136_x163_no_guard_chip_when_not_installed() {
+        assert_guard_chip_hidden_when_not_installed();
+    }
+
+    #[test]
+    fn t136_x163_failed_guard_still_shows() {
+        assert_failed_guard_still_shows();
+        assert_active_guard_still_shows();
     }
 }
