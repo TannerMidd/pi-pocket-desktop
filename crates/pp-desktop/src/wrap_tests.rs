@@ -1717,3 +1717,304 @@ fn b219d_p108_shell_500_char_line_no_overflow_at_390x844() {
         "P-108: Load everything must dispatch LoadFullEntry"
     );
 }
+
+// ---------------------------------------------------------------------------
+// B2-16a (L-027, P-090, P-091): tool step outcome text + "Allowed by" decision
+// ---------------------------------------------------------------------------
+
+fn b216a_room_state(
+    blocks: Vec<ClientBlock>,
+    results: Vec<ClientEntry>,
+    decisions: Vec<(&str, pp_protocol::types::ToolDecision)>,
+    subagents: Vec<pp_protocol::types::SubagentSummary>,
+) -> DesktopState {
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    st.apply_scene("chat");
+    st.app.fold_activity = false;
+
+    let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+    room.entries.clear();
+    room.entry_revs.clear();
+    room.live_blocks.clear();
+    room.live.busy = false;
+    room.live.tools.clear();
+    room.surfaces.clear();
+    room.approvals.clear();
+    room.decisions.clear();
+    room.subagents = subagents;
+
+    let mut order = vec![1u64];
+    room.entries.insert(
+        1,
+        ClientEntry::Assistant {
+            id: 1,
+            blocks,
+            stop_reason: Some("toolUse".into()),
+            error: None,
+            model: Some("faux-1".into()),
+            provider: Some("faux".into()),
+            at: None,
+            partial: None,
+        },
+    );
+    for res in results {
+        order.push(res.id());
+        room.entries.insert(res.id(), res);
+    }
+    for (call_id, dec) in decisions {
+        room.decisions.insert(call_id.to_string(), dec);
+    }
+    room.order = order;
+    room.entries_rev = room.entries_rev.wrapping_add(1);
+    st
+}
+
+#[test]
+fn b216a_l027_p090_tool_steps_show_outcome_text_and_duration() {
+    use crate::text_flow::check::rect_of;
+    use pp_protocol::types::SubagentSummary;
+
+    let session_ts_26_lines = (1..=26)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let diff = "--- a/src/session.ts\n+++ b/src/session.ts\n@@ -16,7 +16,8 @@\n         httpOnly: true,\n-        sameSite: \"strict\",\n+        sameSite: \"lax\",\n+        secure: true,\n         path: \"/\",";
+    let test_out = "✔ cookie is httpOnly (1.2ms)\n✔ redirectTarget blocks protocol-relative URLs (0.3ms)\nℹ tests 2\nℹ suites 0\nℹ pass 2\nℹ fail 0\nℹ duration_ms 95.4\n";
+
+    let call = |id: &str, name: &str, args: serde_json::Value| ClientBlock::ToolCall {
+        id: id.into(),
+        name: name.into(),
+        args,
+        clipped: None,
+        partial: None,
+    };
+    let res = |id: u64, call_id: &str, name: &str, text: &str, is_error: bool, details: Option<serde_json::Value>| {
+        ClientEntry::ToolResult {
+            id,
+            call_id: call_id.into(),
+            name: name.into(),
+            text: text.into(),
+            is_error,
+            at: None,
+            details,
+            clipped: None,
+            images: None,
+            partial: None,
+        }
+    };
+
+    let st = b216a_room_state(
+        vec![
+            call("c-read", "read", json!({ "path": "src/session.ts" })),
+            call("c-edit", "edit", json!({ "path": "src/session.ts" })),
+            call(
+                "c-test",
+                "bash",
+                json!({
+                    "command": "node --test test/session.test.ts && echo 'ALL_SESSION_TESTS_PASSED_VERIFIED_WITH_LONG_DIAGNOSTIC_LINE_FOR_WRAP_TESTING'"
+                }),
+            ),
+            call(
+                "c-fail",
+                "bash",
+                json!({ "command": "echo 'lint error' >&2; exit 1" }),
+            ),
+            call(
+                "c-art",
+                "artifact",
+                json!({ "id": "layout-metrics", "title": "Layout Metrics" }),
+            ),
+            call(
+                "c-sub",
+                "subagent",
+                json!({ "action": "spawn", "name": "desktop-app-review", "message": "Audit layout" }),
+            ),
+            call(
+                "c-bg",
+                "background",
+                json!({ "action": "start", "command": "echo hi" }),
+            ),
+        ],
+        vec![
+            res(
+                2,
+                "c-read",
+                "read",
+                &session_ts_26_lines,
+                false,
+                Some(json!({ "durationMs": 120 })),
+            ),
+            res(
+                3,
+                "c-edit",
+                "edit",
+                "Successfully replaced text.",
+                false,
+                Some(json!({ "diff": diff })),
+            ),
+            res(4, "c-test", "bash", test_out, false, None),
+            res(
+                5,
+                "c-fail",
+                "bash",
+                "Error: simulated lint violation\n\nCommand exited with code 1",
+                true,
+                None,
+            ),
+            res(
+                6,
+                "c-art",
+                "artifact",
+                "Published",
+                false,
+                Some(json!({ "id": "layout-metrics", "version": 1 })),
+            ),
+            res(7, "c-sub", "subagent", "Spawned", false, None),
+            res(8, "c-bg", "background", "Started 000001.", false, None),
+        ],
+        vec![],
+        vec![SubagentSummary {
+            conversation_id: 202,
+            name: "desktop-app-review".into(),
+            busy: false,
+            asked_at: Some(1_700_000_000_000),
+            answered_at: Some(1_700_000_014_000),
+            ..SubagentSummary::default()
+        }],
+    );
+
+    let rt = run(st, (1280.0, 1800.0));
+    for expected in [
+        "26 lines",
+        "120ms",
+        "+2",
+        "−1",
+        "2 passed · 0.1s",
+        "exit 1",
+        "v1",
+        "done 14s",
+        "done",
+    ] {
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(expected)),
+            "B2-16a: expected step line text `{expected}` to render"
+        );
+    }
+
+    // Long bash subject must NOT squish the outcome pill ("2 passed · 0.1s").
+    let test_pill = rect_of(&rt, "primary-tc-1-2-c-test-st");
+    assert!(
+        test_pill[2] >= 80.0,
+        "B2-16a: test outcome pill should keep its full width: {test_pill:?}"
+    );
+    assert_no_horizontal_overflow(&rt, "", "B2-16a tool step outcomes at 1280x1800");
+}
+
+#[test]
+fn b216a_p091_tool_step_decision_renders_allowed_and_denied_by_name() {
+    use pp_protocol::types::ToolDecision;
+
+    let call = |id: &str, name: &str, cmd: &str| ClientBlock::ToolCall {
+        id: id.into(),
+        name: name.into(),
+        args: json!({ "command": cmd }),
+        clipped: None,
+        partial: None,
+    };
+    let res = |id: u64, call_id: &str, text: &str, is_error: bool| ClientEntry::ToolResult {
+        id,
+        call_id: call_id.into(),
+        name: "bash".into(),
+        text: text.into(),
+        is_error,
+        at: None,
+        details: None,
+        clipped: None,
+        images: None,
+        partial: None,
+    };
+
+    let make_state = || {
+        b216a_room_state(
+            vec![
+                call("call-allow", "bash", "npm test"),
+                call("call-deny", "bash", "rm -rf /tmp/foo"),
+                call("call-long", "bash", &format!("echo {LONG_PATH}")),
+            ],
+            vec![
+                res(2, "call-allow", "ok\n", false),
+                res(3, "call-deny", "Denied by user", true),
+                res(
+                    4,
+                    "call-long",
+                    "fatal: a very long server error message that exceeds forty eight characters cleanly",
+                    true,
+                ),
+            ],
+            vec![
+                (
+                    "call-allow",
+                    ToolDecision {
+                        allow: true,
+                        by: "Tanner".into(),
+                        user_id: "u-owner".into(),
+                        at: 1_700_000_000_000,
+                        ask: false,
+                    },
+                ),
+                (
+                    "call-deny",
+                    ToolDecision {
+                        allow: false,
+                        by: "Alex".into(),
+                        user_id: "u-guest".into(),
+                        at: 1_700_000_001_000,
+                        ask: false,
+                    },
+                ),
+                (
+                    "call-long",
+                    ToolDecision {
+                        allow: true,
+                        by: format!("Tanner {LONG_PATH}"),
+                        user_id: "u-owner".into(),
+                        at: 1_700_000_002_000,
+                        ask: false,
+                    },
+                ),
+            ],
+            vec![],
+        )
+    };
+
+    let rt = run(make_state(), (1280.0, 1400.0));
+    assert!(
+        has_key(&rt, "primary-tc-1-0-call-allow-decision"),
+        "P-091: allowed step must render its decision row"
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some("Allowed by Tanner")),
+        "P-091: step with decision allow by Tanner must render `Allowed by Tanner`"
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some("Denied by Alex")),
+        "P-091: step with decision deny by Alex must render `Denied by Alex`"
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some("denied")),
+        "P-091: denied step status meta must show `denied`"
+    );
+    assert_no_horizontal_overflow(&rt, "", "B2-16a P-091 decisions at 1280x1400");
+
+    // Narrow viewport with long `by` and long error outcome must wrap/truncate without overflow.
+    let narrow = run(make_state(), (390.0, 1400.0));
+    assert_no_horizontal_overflow(&narrow, "primary-tc-", "B2-16a P-091 narrow 390x1400");
+}
