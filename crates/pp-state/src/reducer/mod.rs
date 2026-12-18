@@ -11,9 +11,9 @@ mod sessions;
 mod view;
 
 pub use connection::{
-    CANNOT_REACH_SERVER, CONNECTION_DROPPED, CONNECTION_FAILED, ConnectFailure,
-    INVALID_SERVER_ADDRESS, REQUEST_TIMED_OUT, SERVER_CLOSED_CONNECTION, SERVER_STOPPED_ANSWERING,
-    connect_failure, readable_connection_error, server_host_label,
+    CANNOT_REACH_SERVER, CONNECTION_DROPPED, CONNECTION_FAILED, CONNECTION_REFUSED, ConnectFailure,
+    INVALID_SERVER_ADDRESS, NO_SUCH_HOST, REQUEST_TIMED_OUT, SERVER_CLOSED_CONNECTION,
+    SERVER_STOPPED_ANSWERING, connect_failure, readable_connection_error, server_host_label,
 };
 pub use paging::{
     EARLIER_CONTEXT_ROWS, HISTORY_REQUEST_KEY, apply_context_page, apply_history_page,

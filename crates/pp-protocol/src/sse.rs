@@ -21,6 +21,108 @@ const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 /// Disconnect reason emitted when `/api/events` answers HTTP 401 or 403 (TR-07).
 pub const AUTH_REFUSED_REASON: &str = "The server refused this key";
 
+/// Classified cause of an SSE transport error (X-135).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SseErrorKind {
+    /// The host refused the TCP connection (`ECONNREFUSED`).
+    Refused,
+    /// Host name lookup failed (DNS).
+    Dns,
+    /// The connection or request timed out.
+    Timeout,
+    /// Another connection failure (unreachable network, TLS, reset, etc.).
+    Connect,
+    /// The open stream failed while reading chunks.
+    Stream,
+    /// Any other transport error.
+    Other,
+}
+
+impl SseErrorKind {
+    /// Short stable kind token (`"refused"`, `"dns"`, `"timeout"`, `"connect"`, `"stream"`, `"other"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Refused => "refused",
+            Self::Dns => "dns",
+            Self::Timeout => "timeout",
+            Self::Connect => "connect",
+            Self::Stream => "stream",
+            Self::Other => "other",
+        }
+    }
+
+    /// Short human-readable reason carried on `ServerEvent::Reconnecting` (never contains a URL).
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Refused => "connection refused",
+            Self::Dns => "no such host",
+            Self::Timeout => "timed out",
+            Self::Connect => "cannot reach the server",
+            Self::Stream => "stream error",
+            Self::Other => "connection failed",
+        }
+    }
+}
+
+/// Classifies a `reqwest::Error` by walking its `std::error::Error::source()` chain together with
+/// `is_connect()` and `is_timeout()`, preserving the failure kind without leaking any URL or
+/// query string (X-135).
+pub fn classify_reqwest_error(err: &reqwest::Error) -> SseErrorKind {
+    if err.is_timeout() {
+        return SseErrorKind::Timeout;
+    }
+
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
+    let mut saw_dns = false;
+    let mut saw_connect = err.is_connect();
+    while let Some(source) = cur {
+        if let Some(io_err) = source.downcast_ref::<std::io::Error>() {
+            match io_err.kind() {
+                std::io::ErrorKind::ConnectionRefused => return SseErrorKind::Refused,
+                std::io::ErrorKind::TimedOut => return SseErrorKind::Timeout,
+                std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::NotConnected
+                | std::io::ErrorKind::AddrNotAvailable => {
+                    saw_connect = true;
+                }
+                _ => {}
+            }
+        }
+        let lower = source.to_string().to_ascii_lowercase();
+        if lower.contains("connection refused") {
+            return SseErrorKind::Refused;
+        }
+        if lower.contains("timed out") || lower.contains("timeout") {
+            return SseErrorKind::Timeout;
+        }
+        if is_dns_error_text(&lower) {
+            saw_dns = true;
+        }
+        cur = source.source();
+    }
+
+    if saw_dns {
+        SseErrorKind::Dns
+    } else if saw_connect {
+        SseErrorKind::Connect
+    } else if err.is_body() || err.is_decode() {
+        SseErrorKind::Stream
+    } else {
+        SseErrorKind::Other
+    }
+}
+
+fn is_dns_error_text(lower: &str) -> bool {
+    lower.contains("dns error")
+        || lower.contains("failed to lookup")
+        || lower.contains("no such host")
+        || lower.contains("name or service not known")
+        || lower.contains("nodename nor servname")
+        || lower.contains("temporary failure in name resolution")
+        || lower.contains("lookup address")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseFrame {
     pub event: String,
@@ -393,9 +495,9 @@ pub async fn run_linked_sse_loop(
 
         let url = match client.build_url("/api/events", &query) {
             Ok(u) => u,
-            Err(err) => {
+            Err(_) => {
                 on_event(ServerEvent::Disconnected {
-                    reason: err.to_string(),
+                    reason: "Invalid server URL".to_string(),
                 });
                 return;
             }
@@ -465,7 +567,13 @@ pub async fn run_linked_sse_loop(
                             }
                         }
                         Ok(Some(Err(err))) => {
-                            break StreamEnd::Dropped(format!("stream error: {err}"));
+                            let kind = classify_reqwest_error(&err);
+                            let reason = if kind == SseErrorKind::Timeout {
+                                kind.reason()
+                            } else {
+                                SseErrorKind::Stream.reason()
+                            };
+                            break StreamEnd::Dropped(reason.to_string());
                         }
                         Ok(None) => {
                             break StreamEnd::Dropped("stream closed by server".to_string());
@@ -493,15 +601,12 @@ pub async fn run_linked_sse_loop(
             }
             Ok(resp) => {
                 let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
-                let trimmed = body.trim();
-                StreamEnd::Dropped(if trimmed.is_empty() {
-                    format!("HTTP {status}")
-                } else {
-                    format!("HTTP {status}: {trimmed}")
-                })
+                StreamEnd::Dropped(format!("HTTP {}", status.as_u16()))
             }
-            Err(err) => StreamEnd::Dropped(err.to_string()),
+            Err(err) => {
+                let kind = classify_reqwest_error(&err);
+                StreamEnd::Dropped(kind.reason().to_string())
+            }
         };
 
         if is_shutdown(&shutdown) {
@@ -1441,5 +1546,108 @@ mod tests {
                 other => panic!("{status_line}: expected Disconnected, got {other:?}"),
             }
         }
+    }
+
+    /// X-135: a refused SSE connection emits a classified reason ("connection refused") with no
+    /// internal URL or raw `reqwest` text.
+    #[tokio::test]
+    async fn t58_x135_refused_connection_emits_refused_reason_without_url() {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let client = PocketClient::new(format!("http://{addr}"), "test-tok").unwrap();
+        let (tx, rx) = watch::channel(false);
+        let reasons = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let reasons_cb = reasons.clone();
+
+        let loop_task = tokio::spawn(run_sse_loop(
+            client,
+            "tab-refused".to_string(),
+            None,
+            rx,
+            move |ev| {
+                if let ServerEvent::Reconnecting { reason, .. } = ev {
+                    reasons_cb.lock().unwrap().push(reason);
+                    let _ = tx.send(true);
+                }
+            },
+        ));
+
+        tokio::time::timeout(Duration::from_secs(5), loop_task)
+            .await
+            .expect("refused SSE connect must fail promptly and stop")
+            .unwrap();
+
+        let seen = reasons.lock().unwrap();
+        assert_eq!(seen.len(), 1, "expected 1 reconnecting event, got {seen:?}");
+        let reason = &seen[0];
+        assert!(
+            reason.to_ascii_lowercase().contains("refused"),
+            "X-135: refused connection must carry refused kind, got {reason:?}"
+        );
+        assert!(
+            !reason.contains("http://") && !reason.to_ascii_lowercase().contains("error sending request"),
+            "X-135: reason must not leak URL or reqwest text, got {reason:?}"
+        );
+    }
+
+    /// X-135: `classify_reqwest_error` reports `"refused"` for a closed port, `"timeout"` for a
+    /// timed-out request, and recognizes DNS error chains.
+    #[tokio::test]
+    async fn t58_x135_classify_reqwest_error_distinguishes_refused_timeout_and_dns() {
+        use tokio::net::TcpListener;
+
+        // 1) Refused: closed loopback port -> kind "refused".
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = listener.local_addr().unwrap();
+        drop(listener);
+        let err = reqwest::Client::new()
+            .get(format!("http://{closed_addr}/"))
+            .send()
+            .await
+            .expect_err("closed port must fail");
+        let kind = classify_reqwest_error(&err);
+        assert_eq!(kind, SseErrorKind::Refused);
+        assert_eq!(kind.as_str(), "refused");
+        assert_eq!(kind.reason(), "connection refused");
+
+        // 2) Timeout: listening socket that accepts and never responds -> kind "timeout".
+        let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let silent_addr = silent.local_addr().unwrap();
+        let hold = tokio::spawn(async move {
+            let (_sock, _) = silent.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let timeout_client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(80))
+            .build()
+            .unwrap();
+        let err = timeout_client
+            .get(format!("http://{silent_addr}/"))
+            .send()
+            .await
+            .expect_err("silent socket must time out");
+        hold.abort();
+        let kind = classify_reqwest_error(&err);
+        assert_eq!(kind, SseErrorKind::Timeout);
+        assert_eq!(kind.as_str(), "timeout");
+        assert_eq!(kind.reason(), "timed out");
+
+        // 3) DNS text matcher covers platform lookup messages.
+        for sample in [
+            "dns error: failed to lookup address information: Name or service not known",
+            "failed to lookup address information: nodename nor servname provided",
+            "no such host",
+        ] {
+            assert!(
+                is_dns_error_text(&sample.to_ascii_lowercase()),
+                "expected DNS match for {sample:?}"
+            );
+        }
+        assert_eq!(SseErrorKind::Dns.as_str(), "dns");
+        assert_eq!(SseErrorKind::Dns.reason(), "no such host");
     }
 }

@@ -10,5 +10,7 @@ pub use discovery::{
     read_owner_token, read_running_server, spawn_local_desktop_server,
     spawn_server_from_source_with_access,
 };
-pub use sse::{SseFrame, SseParser, parse_sse_event, run_sse_loop};
+pub use sse::{
+    SseErrorKind, SseFrame, SseParser, classify_reqwest_error, parse_sse_event, run_sse_loop,
+};
 pub use types::*;
