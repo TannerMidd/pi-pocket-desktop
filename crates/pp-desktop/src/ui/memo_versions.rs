@@ -151,6 +151,12 @@ pub(super) fn rail_version(s: &DesktopState) -> u64 {
 pub(super) fn status_version(s: &DesktopState, room: Option<&RoomState>) -> u64 {
     let mut h = DefaultHasher::new();
     format!("{:?}", s.app.connection).hash(&mut h);
+    (
+        s.app.connection_id.is_some(),
+        s.app.connect_trial.is_some(),
+        s.app.connect_keeps_current,
+    )
+        .hash(&mut h);
     s.app.demo_mode.hash(&mut h);
     (s.app.guard.enabled, s.app.guard.ready, s.app.guard.available).hash(&mut h);
     if let Some(snap) = &s.app.usage_snapshot {
