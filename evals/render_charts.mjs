@@ -6,9 +6,9 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const EVAL_DIR = "/mnt/games/Development/pi-pocket-rune/evals";
-const ARTIFACT_DIR = "/home/tanner/.gemini/antigravity-cli/brain/b35f0b9f-878b-48e5-b4e7-9670596c8ba5";
+const EVAL_DIR = path.dirname(fileURLToPath(import.meta.url));
 const r = JSON.parse(fs.readFileSync(path.join(EVAL_DIR, "results.json"), "utf8"));
 
 const rows = [
@@ -179,7 +179,6 @@ const svg = `<?xml version="1.0" encoding="UTF-8"?>
 const svgPath = path.join(EVAL_DIR, "benchmark-charts.svg");
 const htmlPath = path.join(EVAL_DIR, "benchmark-charts.html");
 const pngPath = path.join(EVAL_DIR, "benchmark-charts.png");
-const artifactPngPath = path.join(ARTIFACT_DIR, "benchmark-charts.png");
 
 fs.writeFileSync(svgPath, svg);
 fs.writeFileSync(
@@ -200,6 +199,4 @@ execFileSync(
   { stdio: "ignore" },
 );
 
-fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
-fs.copyFileSync(pngPath, artifactPngPath);
-console.log("Rendered chart PNG:", pngPath, "and copied to:", artifactPngPath);
+console.log("Rendered chart PNG:", pngPath);

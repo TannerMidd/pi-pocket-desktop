@@ -1,12 +1,15 @@
 # Pi Pocket: Web App vs. Native Rust + Rune Desktop — Final 5-Pass Hillclimb Eval
 
-![Pi Pocket Web vs Native Benchmark Charts](/home/tanner/.gemini/antigravity-cli/brain/b35f0b9f-878b-48e5-b4e7-9670596c8ba5/benchmark-charts.png)
+> [!NOTE]
+> These numbers come from one run on 2026-12-17 with the build of the first commit of this repository. They are not updated for later builds. `run_eval.mjs` measures a live local Pi Pocket server with the owner token from `~/.pi-pocket/config.json` and types into a real session: run it only against a server that you own.
+
+![Pi Pocket Web vs Native Benchmark Charts](benchmark-charts.png)
 
 ## Test Environment
-- **Live Server:** Existing `pi-pocket@0.36.1` (`http://127.0.0.1:8787`, Pi Durable untouched) with **226 live sessions** and **518 models**
+- **Live Server:** Existing `pi-pocket@0.36.1` (`http://127.0.0.1:8787`) with **226 live sessions** and **518 models**
 - **Hardware / OS:** Arch Linux (Omarchy / Hyprland Wayland) · NVIDIA RTX 5070 Ti · `1440×900`
 - **Web App:** Headless Chromium via CDP on live `http://127.0.0.1:8787` (`191` cold assets, `4.66 MB` decoded)
-- **Native Desktop:** `/mnt/games/Development/pi-pocket-rune/target/release/pi-pocket-desktop` (installed to `~/.local/bin/pi-pocket-desktop`)
+- **Native Desktop:** `target/release/pi-pocket-desktop` (installed to `~/.local/bin/pi-pocket-desktop`)
 
 ---
 
