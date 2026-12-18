@@ -1,12 +1,13 @@
 //! The Colors grid of Appearance, as the web `ThemeCard` (`web/sheets/appearance.js:46-90`) draws
 //! it: each card is a tiny desktop in the palette's own colors (`style.css:18499-18636`).
 
-use pp_state::{PALETTES, Palette, PaletteDef, palette_by_id};
+use pp_state::{PALETTES, Palette, PaletteDef, palette_by_id, server_palette, server_palette_ids};
 use rune::{Color, Cursor, El, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::{PocketTokens, color_u32};
+use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
 
 /// The narrowest card: the web grid is `repeat(auto-fill, minmax(130px, 1fr))` (`.theme-grid`,
@@ -248,6 +249,19 @@ pub(super) fn render_palette_grid(
         let previewed = s.app.preview_palette_index == Some(idx);
         cards = cards.child(render_palette_card(idx, pal, selected, previewed, k, t));
     }
+    // The server's theme folders add their palettes after the app's own (web `folderPaletteIds`,
+    // P-051). One the app has built in (Lantern) shows once.
+    if let Some(themes) = s.app.server_themes.as_deref() {
+        for id in server_palette_ids(themes) {
+            if palette_by_id(&id).is_some() {
+                continue;
+            }
+            if let Some(pal) = server_palette(themes, &id, false) {
+                let selected = s.theme_id == id;
+                cards = cards.child(render_server_palette_card(id, &pal, selected, k, t));
+            }
+        }
+    }
 
     col().w_full().gap(10.0).child(desktop_card).child(cards)
 }
@@ -279,6 +293,27 @@ fn render_palette_card(
         .child(mini_desk(c))
         .child(card_name(pal.name, pal.is_light, c, k))
         .child(dot_row(c.dots).key(format!("pal-dots-{}", pal.id)))
+}
+
+/// A card for a palette of a server theme folder (`<id>`, `<id>@dark`, or `<id>@light`).
+fn render_server_palette_card(
+    id: String,
+    pal: &Palette,
+    selected: bool,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let c = CardColors::from(pal);
+    let key = format!("pal-card-{id}");
+    let card = card_frame(key, selected, false, c, t)
+        .min_w(0.0)
+        .child(mini_desk(c))
+        .child(card_name(&pal.name, pal.is_light, c, k))
+        .child(dot_row(c.dots));
+    sheet_button(card, pal.name.clone(), false, k, move |st: &mut DesktopState| {
+        st.select_theme_id(id.clone());
+    })
+    .min_w(0.0)
 }
 
 /// The launcher's swatch of a palette (`.launcher-item .swatch`, `web/launcher.js:1368-1377`,

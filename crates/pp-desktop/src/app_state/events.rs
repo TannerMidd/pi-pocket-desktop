@@ -76,7 +76,11 @@ impl DesktopState {
                     );
                 let activity_jobs_before =
                     crate::ui::sidebar::capture_activity_jobs_before(&self.app, &sev);
+                let themes_listed = is_hello || matches!(sev, ServerEvent::Themes(_));
                 apply_server_event(&mut self.app, sev);
+                if themes_listed {
+                    self.request_theme_stylesheets();
+                }
                 if updates_status_arrived {
                     self.on_updates_status_updated();
                 }
@@ -1022,6 +1026,19 @@ impl DesktopState {
             // ── lane: appearance ──────────────────────────────────────────────
             //    appearance: add new items at the end of this lane.
             // ── end of appearance lane header ──
+            BackendEvent::ThemeStylesheetsLoaded { tokens } => {
+                self.apply_theme_stylesheet_tokens(tokens);
+            }
+            BackendEvent::ThemeMade { id, name, .. } => {
+                self.on_theme_made(id, name);
+            }
+            BackendEvent::ThemeEditOpened { conv_id, draft } => {
+                self.set_draft_for(conv_id, draft);
+                self.app.active_modal = None;
+            }
+            BackendEvent::ThemeNotice { message } => {
+                self.app.push_notice("info", message);
+            }
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──

@@ -1,4 +1,5 @@
 mod palettes;
+mod themes;
 mod toggles;
 
 use pp_state::{
@@ -111,6 +112,7 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                 .child(text("LOOK").font(k.ty.small_medium).color(t.faint))
                 .child(look_row),
         )
+        .children(self::themes::render_server_themes(s, k, t))
         .child(
             col()
                 .w_full()

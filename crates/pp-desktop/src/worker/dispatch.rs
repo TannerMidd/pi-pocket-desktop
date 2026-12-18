@@ -328,6 +328,15 @@ async fn handle_command(
         }
         // Handled in the worker loop (`spawn.rs`); it never reaches this dispatcher.
         BackendCommand::SetDesktopThemePolling { .. } => {}
+        cmd @ (BackendCommand::LoadServerThemes
+        | BackendCommand::LoadThemeStylesheets { .. }
+        | BackendCommand::SetThemeDefault { .. }
+        | BackendCommand::DuplicateTheme { .. }
+        | BackendCommand::SetThemeFonts { .. }
+        | BackendCommand::EditThemeWithPi { .. }
+        | BackendCommand::DeleteTheme { .. }) => {
+            super::cmd_themes::handle(client, emit, emit_srv, cmd).await?;
+        }
         // ── lane: extensions.ui ───────────────────────────────────────────
         //    extensions.ui: add new items at the end of this lane.
         // ── end of extensions.ui lane header ──
