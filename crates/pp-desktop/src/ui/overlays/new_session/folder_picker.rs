@@ -7,7 +7,7 @@ use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::sheet_button;
+use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
 use crate::worker::BackendCommand;
 
 use super::super::widgets::{
@@ -349,15 +349,33 @@ pub(super) fn append_folder_picker_sections(
                             t.hair
                         },
                     )
-                    .child(
-                        row()
-                            .key(format!("fav-dir-pick-{fav}"))
-                            .fluid()
-                            .gap(4.0)
-                            .items_center()
-                            .cursor(Cursor::Pointer)
-                            .hit()
-                            .on_press(move |st: &mut DesktopState| {
+                    .child({
+                        // X-243: named keyboard button with kit focus ring for picking a favorite.
+                        let pick_label = if short.trim().is_empty() {
+                            fav.as_str()
+                        } else {
+                            short
+                        };
+                        sheet_toggle(
+                            row()
+                                .key(format!("fav-dir-pick-{fav}"))
+                                .fluid()
+                                .gap(4.0)
+                                .items_center()
+                                .radius(4.0)
+                                .help(fav.clone())
+                                .child(icons::svg(&icons::STAR, 11.5, t.warn).a11y_hidden())
+                                .child(
+                                    text(short)
+                                        .font(k.ty.small_medium)
+                                        .color(if active { t.brand } else { t.text })
+                                        .truncate(),
+                                ),
+                            pick_label,
+                            None,
+                            active,
+                            k,
+                            move |st: &mut DesktopState| {
                                 st.app.new_session_cwd = fav_path.clone();
                                 st.new_session_cwd_edit.replace_text(&fav_path);
                                 st.dispatch(AppAction::BrowseFs {
@@ -365,15 +383,9 @@ pub(super) fn append_folder_picker_sections(
                                     hidden: false,
                                 });
                                 maybe_reload_worktree_preview(st, &fav_path);
-                            })
-                            .child(icons::svg(&icons::STAR, 11.5, t.warn))
-                            .child(
-                                text(short)
-                                    .font(k.ty.small_medium)
-                                    .color(if active { t.brand } else { t.text })
-                                    .truncate(),
-                            ),
-                    )
+                            },
+                        )
+                    })
                     .child({
                         // X-201: named keyboard button with kit focus ring for removing a favorite.
                         let rm_label = format!("Remove {short} from favorites");
@@ -787,6 +799,198 @@ mod tests {
         assert!(
             drain_previews(&mut rx).is_empty(),
             "change-folder mode must not request new-session worktree previews"
+        );
+    }
+
+    fn t105_color_close(a: rune::Color, b: rune::Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn t105_has_kit_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: rune::Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && t105_color_close(*color, ring_color)
+            )
+        })
+    }
+
+    #[test]
+    fn t105_x243_fav_pick_tab_stop() {
+        let (st, _rx) = modal_state(false);
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+
+        let issues = rt.a11y_audit();
+        let unnamed = issues
+            .iter()
+            .filter(|i| i.rule == rune::A11yAuditRule::UnnamedControl)
+            .count();
+        let focus_role = issues
+            .iter()
+            .filter(|i| i.rule == rune::A11yAuditRule::FocusRoleMismatch)
+            .count();
+        let label_in_name = issues
+            .iter()
+            .filter(|i| i.rule == rune::A11yAuditRule::LabelInNameMismatch)
+            .count();
+        let small_target = issues
+            .iter()
+            .filter(|i| i.rule == rune::A11yAuditRule::SmallTarget)
+            .count();
+        eprintln!(
+            "T105-A11Y [new-session]: total_audit={} unnamed={} focus_role={} label_in_name={} small_target={}",
+            issues.len(),
+            unnamed,
+            focus_role,
+            label_in_name,
+            small_target,
+        );
+        for i in &issues {
+            if matches!(
+                i.rule,
+                rune::A11yAuditRule::UnnamedControl
+                    | rune::A11yAuditRule::FocusRoleMismatch
+                    | rune::A11yAuditRule::LabelInNameMismatch
+            ) {
+                eprintln!("  T105-A11Y-ISSUE [new-session]: {i:?}");
+            }
+        }
+
+        for (key, short) in [
+            ("fav-dir-pick-/home/dev/shop-web", "shop-web"),
+            ("fav-dir-pick-/home/dev/rune-canvas", "rune-canvas"),
+        ] {
+            let el = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("X-243: `{key}` must render in New Session"));
+            assert_eq!(el.role, "button", "X-243: `{key}` must expose role button");
+            assert!(el.focusable, "X-243: `{key}` must be a Tab stop");
+            let name = el.accessible_name.or(el.label).unwrap_or_default();
+            assert!(
+                !name.trim().is_empty() && name.starts_with(short),
+                "X-243: `{key}` accessible name must start with {short:?}, got {name:?}"
+            );
+        }
+
+        let bad: Vec<String> = issues
+            .into_iter()
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("fav-dir-pick-")))
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    rune::A11yAuditRule::UnnamedControl
+                        | rune::A11yAuditRule::FocusRoleMismatch
+                        | rune::A11yAuditRule::LabelInNameMismatch
+                )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "X-243: fav-dir-pick-* must have zero a11y audit issues: {bad:#?}"
+        );
+
+        let target_key = "fav-dir-pick-/home/dev/rune-canvas";
+        let mut reached = false;
+        for _ in 0..40 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.25;
+            rt.frame(clock);
+            if rt.presented_focus_key() == Some(target_key) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(
+            reached,
+            "X-243: Tab must reach `{target_key}`; focus = {:?}",
+            rt.presented_focus_key()
+        );
+        clock += 0.25;
+        assert!(
+            t105_has_kit_focus_ring(&mut rt, clock, ring_color),
+            "X-243: focused `{target_key}` must paint the kit focus ring"
+        );
+
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert_eq!(
+            rt.state.app.new_session_cwd, "/home/dev/rune-canvas",
+            "X-243: Return on `{target_key}` must pick that favorite directory"
+        );
+        assert_eq!(
+            rt.state.new_session_cwd_edit.text, "/home/dev/rune-canvas",
+            "X-243: Return on `{target_key}` must update the cwd input"
+        );
+
+        // Space on the other favorite button switches back.
+        let other_key = "fav-dir-pick-/home/dev/shop-web";
+        let mut reached_other = false;
+        for _ in 0..40 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.25;
+            rt.frame(clock);
+            if rt.presented_focus_key() == Some(other_key) {
+                reached_other = true;
+                break;
+            }
+        }
+        assert!(
+            reached_other,
+            "X-243: Tab must reach `{other_key}`; focus = {:?}",
+            rt.presented_focus_key()
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(" ".into()),
+            mods: rune::Mods::NONE,
+        });
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert_eq!(
+            rt.state.app.new_session_cwd, "/home/dev/shop-web",
+            "X-243: Space on `{other_key}` must pick that favorite directory"
         );
     }
 }

@@ -362,7 +362,13 @@ fn send_mode_menu_without_focus_closes_with(pick_item: bool) {
     rig.frames(4);
     rig.blur();
 
-    rig.click("composer-send-mode-segment");
+    // X-242 made `composer-send-mode-segment` a focusable keyboard button (so clicking it focuses
+    // the opener and returns focus to it). Open the menu programmatically while blurred to exercise
+    // the X-202 no-focus composer fallback, mirroring `t89_x203_more_menu_without_focus_returns_to_composer`.
+    rig.rt.update(|s, _| {
+        crate::ui::composer::open_mode_menu_without_focus_for_test(s);
+    });
+    rig.frames(4);
     assert!(
         rig.live("composer-send-mode-menu").is_some(),
         "X-202: send-mode menu must open"

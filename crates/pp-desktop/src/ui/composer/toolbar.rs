@@ -635,10 +635,15 @@ fn render_model_chip(
     let full_label = full_model_label(room);
     let unavailable_label = if room.agent.available { "" } else { ", unavailable" };
     let unavailable_help = if room.agent.available { "" } else { " (unavailable)" };
-    let chip_label = if has_thinking {
-        format!("Model: {full_label}, thinking {thinking_lower}{unavailable_label}")
+    let model_suffix = if full_label == model_label {
+        "Model".to_string()
     } else {
-        format!("Model: {full_label}{unavailable_label}")
+        format!("Model: {full_label}")
+    };
+    let chip_label = if has_thinking {
+        format!("{model_label} · {thinking_lower} — {model_suffix}{unavailable_label}")
+    } else {
+        format!("{model_label} — {model_suffix}{unavailable_label}")
     };
     let chip_help = if has_thinking {
         format!(
@@ -765,6 +770,10 @@ mod tests {
             .or(chip.label.as_deref())
             .unwrap_or("");
         assert!(
+            acc.starts_with(expected_short),
+            "{label}: accessible name {acc:?} must start with visible short model {expected_short:?}"
+        );
+        assert!(
             acc.contains(expected_full_in_meta) && acc.contains(expected_thinking),
             "{label}: accessible name {acc:?} must contain {expected_full_in_meta:?} and {expected_thinking:?}"
         );
@@ -785,6 +794,14 @@ mod tests {
         let thinking_el = children
             .iter()
             .find(|e| e.text.as_deref() == Some(expected_thinking));
+
+        if thinking_el.is_some() {
+            let expected_vis = format!("{expected_short} · {expected_thinking}");
+            assert!(
+                acc.starts_with(&expected_vis),
+                "{label}: accessible name {acc:?} must start with visible text {expected_vis:?}"
+            );
+        }
 
         assert!(
             name_el.rect[2] >= 48.0,
@@ -1094,5 +1111,77 @@ mod tests {
             !find(&rt, "pending-att-remove-99").disabled,
             "attachment remove must re-enable after SubmitAccepted"
         );
+    }
+
+    #[inline(never)]
+    fn assert_chip_name_matches_visible(col_w: f32, thinking_off: bool, label: &str) {
+        let mut st = chat_state(false);
+        if thinking_off {
+            st.app
+                .rooms
+                .get_mut(&101)
+                .expect("demo room 101")
+                .agent
+                .thinking_level = "off".into();
+        }
+        let rt = run_composer(st, col_w);
+        let all = rt.elements();
+        let (chip_idx, chip) = all
+            .iter()
+            .enumerate()
+            .find(|(_, e)| !e.exiting && e.key.as_deref() == Some("composer-model-chip"))
+            .unwrap_or_else(|| panic!("X-231 {label}: composer-model-chip missing"));
+
+        let visible_texts: Vec<&str> = all
+            .iter()
+            .filter(|e| !e.exiting && e.parent == Some(chip_idx))
+            .filter_map(|e| e.text.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .collect();
+        let visible_joined = visible_texts.join(" ");
+        let acc = chip
+            .accessible_name
+            .as_deref()
+            .or(chip.label.as_deref())
+            .unwrap_or("");
+        assert!(
+            acc.starts_with(&visible_joined),
+            "X-231 {label}: accessible name {acc:?} must start with visible text {visible_joined:?}"
+        );
+        assert!(
+            acc.contains("Claude Sonnet 4.6"),
+            "X-231 {label}: accessible name {acc:?} must still identify the full model name"
+        );
+        if !thinking_off {
+            assert!(
+                acc.contains("medium"),
+                "X-231 {label}: accessible name {acc:?} must still include thinking level"
+            );
+        }
+
+        let mismatches: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("composer-model-chip"))
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    rune::A11yAuditRule::LabelInNameMismatch
+                        | rune::A11yAuditRule::UnnamedControl
+                        | rune::A11yAuditRule::FocusRoleMismatch
+                )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            mismatches.is_empty(),
+            "X-231 {label}: composer-model-chip must have zero LabelInNameMismatch/UnnamedControl/FocusRoleMismatch, got: {mismatches:#?}"
+        );
+    }
+
+    #[test]
+    fn t105_x231_chip_name_starts_with_visible_text() {
+        assert_chip_name_matches_visible(640.0, false, "wide 640 with thinking");
+        assert_chip_name_matches_visible(360.0, false, "narrow 360 thinking hidden");
+        assert_chip_name_matches_visible(640.0, true, "wide 640 thinking off");
     }
 }

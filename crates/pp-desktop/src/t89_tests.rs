@@ -231,8 +231,8 @@ fn t89_x199_model_chip_gets_focus_back() {
     assert!(chip.focusable, "X-199: model chip must be a Tab stop");
     let name = chip.accessible_name.or(chip.label).unwrap_or_default();
     assert!(
-        name.starts_with("Model: "),
-        "X-199: model chip must keep its accessible name, got {name:?}"
+        name.starts_with("claude-sonnet-4-6") && name.contains("Model"),
+        "X-199/X-231: model chip accessible name must start with visible model and name Model, got {name:?}"
     );
 
     // Tab to model chip, Return -> ModelPicker, Escape -> focus back on model chip.
@@ -514,9 +514,10 @@ fn assert_no_owned_audit_issues(rig: &Rig, label: &str) {
         .filter(|i| {
             matches!(
                 i.rule,
-                A11yAuditRule::UnnamedControl | A11yAuditRule::FocusRoleMismatch
-            ) || (i.rule == A11yAuditRule::LabelInNameMismatch
-                && i.key.as_deref() != Some("composer-model-chip"))
+                A11yAuditRule::UnnamedControl
+                    | A11yAuditRule::FocusRoleMismatch
+                    | A11yAuditRule::LabelInNameMismatch
+            )
         })
         .map(|i| format!("{i:?}"))
         .collect();
