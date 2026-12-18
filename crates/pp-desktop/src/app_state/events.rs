@@ -1438,6 +1438,7 @@ impl DesktopState {
                     draft.base_revision = (!sys.revision.is_empty()).then(|| sys.revision.clone());
                 }
                 self.design.system_by_room.insert(conv_id, response);
+                self.prune_design_system_fields(conv_id);
             }
             BackendEvent::DesignSystemFailed { conv_id, error } => {
                 if self.app.active_session == Some(conv_id) {

@@ -359,6 +359,18 @@ pub struct DesignStudioState {
     pub system_selected_mode: Option<String>,
     /// Unsaved design system edits and the save status, by conversation (P-226).
     pub system_drafts: HashMap<ConversationId, DesignSystemDraft>,
+    /// The value fields of the editor, by `(conversation, mode, token)` (P-226).
+    pub system_value_edits: HashMap<(ConversationId, String, String), TextEdit>,
+    /// The guidelines field of the editor, by conversation.
+    pub system_guidelines_edits: HashMap<ConversationId, TextEdit>,
+    /// The name field of a new mode.
+    pub system_mode_name_edit: TextEdit,
+    /// The Modes panel is open.
+    pub system_modes_open: bool,
+    /// The mode whose Remove asks "Delete its file".
+    pub system_mode_remove_asking: Option<String>,
+    /// Discard asked "Discard N?" for this count of changes.
+    pub system_discard_asked: Option<usize>,
     pub check_by_key: HashMap<(ConversationId, String), DesignCheckResponse>,
     pub check_loading: bool,
     pub check_error: Option<String>,
@@ -388,6 +400,12 @@ impl Default for DesignStudioState {
             system_error: None,
             system_selected_mode: None,
             system_drafts: HashMap::new(),
+            system_value_edits: HashMap::new(),
+            system_guidelines_edits: HashMap::new(),
+            system_mode_name_edit: TextEdit::default(),
+            system_modes_open: false,
+            system_mode_remove_asking: None,
+            system_discard_asked: None,
             check_by_key: HashMap::new(),
             check_loading: false,
             check_error: None,
@@ -402,6 +420,21 @@ impl Default for DesignStudioState {
 }
 
 impl DesktopState {
+    /// Drops the editor fields of `conv_id` that hold no edit, so they show the saved values.
+    pub(super) fn prune_design_system_fields(&mut self, conv_id: ConversationId) {
+        let (values, guidelines): (BTreeSet<(String, String)>, bool) =
+            match self.design.system_drafts.get(&conv_id) {
+                Some(d) => (d.values.keys().cloned().collect(), d.guidelines.is_some()),
+                None => (BTreeSet::new(), false),
+            };
+        self.design.system_value_edits.retain(|(c, m, tk), _| {
+            *c != conv_id || values.contains(&(m.clone(), tk.clone()))
+        });
+        if !guidelines {
+            self.design.system_guidelines_edits.remove(&conv_id);
+        }
+    }
+
     /// Only people who can steer edit the design system (web `canEdit`: the role is not viewer).
     pub fn design_system_can_edit(&self) -> bool {
         !self.app.user.role.eq_ignore_ascii_case("viewer")
@@ -492,6 +525,9 @@ impl DesktopState {
         };
         let overridden = design_token_has_override(sys, mode, token);
         let key = (mode.to_string(), token.to_string());
+        self.design
+            .system_value_edits
+            .remove(&(conv_id, key.0.clone(), key.1.clone()));
         let draft = self.design_system_draft_for_edit(conv_id);
         draft.values.remove(&key);
         if overridden {
@@ -556,6 +592,7 @@ impl DesktopState {
             draft.base_revision = None;
             draft.status = DesignSaveStatus::Idle;
         }
+        self.prune_design_system_fields(conv_id);
     }
 
     /// Load again (after a conflict): loads the system and keeps the edits, which then apply to
@@ -685,6 +722,7 @@ impl DesktopState {
                         if count == 1 { "" } else { "s" }
                     ),
                 };
+                self.prune_design_system_fields(conv_id);
                 return;
             }
             DesignSaveKind::AddMode(name) => (name, false),
@@ -711,6 +749,7 @@ impl DesktopState {
                 },
             };
         }
+        self.prune_design_system_fields(conv_id);
     }
 
     /// `DesignSystemSaveRefused` and `DesignSystemSaveConflict`: an edit save keeps the edits and
