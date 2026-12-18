@@ -626,6 +626,81 @@ impl DesktopState {
             // ── lane: tools.hooks_background ──────────────────────────────────
             //    tools.hooks_background: add new items at the end of this lane.
             // ── end of tools.hooks_background lane header ──
+            BackendEvent::HookCreated(hook) => {
+                self.hook_creating = false;
+                self.hook_name_edit.clear();
+                self.hook_instructions_edit.clear();
+                self.hook_create_anyone = false;
+                self.hook_fresh_id = Some(hook.id.clone());
+                self.hook_fresh_rotated = false;
+                let hooks_resp = self
+                    .app
+                    .hooks
+                    .get_or_insert_with(pp_protocol::types::HooksResponse::default);
+                if let Some(existing) = hooks_resp.hooks.iter_mut().find(|h| h.id == hook.id) {
+                    *existing = hook;
+                } else {
+                    hooks_resp.hooks.insert(0, hook);
+                }
+            }
+            BackendEvent::HookCreateFailed => {
+                self.hook_creating = false;
+            }
+            BackendEvent::HookUpdated(mut updated) => {
+                if self.hook_edit_saving_id.as_deref() == Some(updated.id.as_str()) {
+                    self.hook_edit_saving_id = None;
+                }
+                if self.hook_editing_id.as_deref() == Some(updated.id.as_str()) {
+                    self.hook_editing_id = None;
+                }
+                if let Some(hooks_resp) = self.app.hooks.as_mut()
+                    && let Some(existing) =
+                        hooks_resp.hooks.iter_mut().find(|h| h.id == updated.id)
+                {
+                    if updated.target_title.is_empty() {
+                        updated.target_title = existing.target_title.clone();
+                    }
+                    updated.pip = updated.pip || existing.pip;
+                    if updated.secret.is_none() {
+                        updated.secret = existing.secret.clone();
+                    }
+                    *existing = updated;
+                }
+            }
+            BackendEvent::HookUpdateFailed { hook_id } => {
+                if self.hook_edit_saving_id.as_deref() == Some(hook_id.as_str()) {
+                    self.hook_edit_saving_id = None;
+                }
+            }
+            BackendEvent::HookRotated(mut rotated) => {
+                if self.hook_rotating_id.as_deref() == Some(rotated.id.as_str()) {
+                    self.hook_rotating_id = None;
+                }
+                let signed = rotated.signed;
+                self.hook_fresh_id = Some(rotated.id.clone());
+                self.hook_fresh_rotated = true;
+                if let Some(hooks_resp) = self.app.hooks.as_mut()
+                    && let Some(existing) =
+                        hooks_resp.hooks.iter_mut().find(|h| h.id == rotated.id)
+                {
+                    if rotated.target_title.is_empty() {
+                        rotated.target_title = existing.target_title.clone();
+                    }
+                    rotated.pip = rotated.pip || existing.pip;
+                    *existing = rotated;
+                }
+                let notice = if signed {
+                    "New secret ready. Use Copy secret to paste it into GitHub."
+                } else {
+                    "New address ready. Use Copy address to update what posts to it."
+                };
+                self.app.push_notice("info", notice);
+            }
+            BackendEvent::HookRotateFailed { hook_id } => {
+                if self.hook_rotating_id.as_deref() == Some(hook_id.as_str()) {
+                    self.hook_rotating_id = None;
+                }
+            }
             // ── lane: boards.running ──────────────────────────────────────────
             //    boards.running: add new items at the end of this lane.
             // ── end of boards.running lane header ──
