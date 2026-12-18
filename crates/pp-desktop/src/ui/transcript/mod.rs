@@ -428,31 +428,42 @@ pub fn render_transcript_pane(
 
     let pane_for_far = pane_key.to_string();
     let pane_for_unmount = pane_key.to_string();
-    let viewport = col()
-        .key(format!("{pane_key}-scroll"))
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .items_center()
-        .scroll(ScrollSpec { stick_bottom: true })
-        .on_far_from_bottom_if(0.0, None, move |st: &mut DesktopState, far| {
-            let slot = st
-                .pane_scroll
-                .get_mut()
-                .entry(pane_for_far.clone())
-                .or_default();
-            let changed = slot.far_from_bottom != far || (!far && slot.new_while_away);
-            slot.far_from_bottom = far;
-            if !far {
-                slot.new_while_away = false;
-            }
-            changed
-        })
-        .on_unmount(move |st: &mut DesktopState, tx: &mut Tx| {
-            st.pane_scroll.get_mut().remove(&pane_for_unmount);
-            tx.live_only();
-        })
-        .child(content)
+    let fr = k
+        .metrics
+        .focus_ring
+        .unwrap_or_else(|| rune_kit::FocusRingMetrics::kit(k));
+    let viewport = k
+        .focus_ring(
+            col()
+                .key(format!("{pane_key}-scroll"))
+                .label("Transcript")
+                .focusable(true)
+                .grow(1.0)
+                .min_h(0.0)
+                .w_full()
+                .items_center()
+                .scroll(ScrollSpec { stick_bottom: true })
+                .on_far_from_bottom_if(0.0, None, move |st: &mut DesktopState, far| {
+                    let slot = st
+                        .pane_scroll
+                        .get_mut()
+                        .entry(pane_for_far.clone())
+                        .or_default();
+                    let changed = slot.far_from_bottom != far || (!far && slot.new_while_away);
+                    slot.far_from_bottom = far;
+                    if !far {
+                        slot.new_while_away = false;
+                    }
+                    changed
+                })
+                .on_unmount(move |st: &mut DesktopState, tx: &mut Tx| {
+                    st.pane_scroll.get_mut().remove(&pane_for_unmount);
+                    tx.live_only();
+                })
+                .child(content),
+            fr.width,
+            -fr.width,
+        )
         .pocket_scroll_bar(k);
 
     let mut root = col()

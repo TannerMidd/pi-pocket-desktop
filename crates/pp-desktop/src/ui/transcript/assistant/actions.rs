@@ -3,12 +3,12 @@ use pp_state::{
     AppAction, InspectorTab, PeopleTab, RoomState,
 };
 use rune::{Color, Cursor, El, Tx, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 
 use crate::app_state::{DesktopState, Overlay};
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::sheet_toggle;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
 
 use super::super::util::{format_clock_hm, truncate_chars};
 use super::reactions::append_reaction_controls;
@@ -142,6 +142,7 @@ pub(super) fn render_answer_actions(
             action_chip_icon(
                 format!("{pane_key}-act-{entry_id}-copy"),
                 "Copy reply as Markdown",
+                "Copy reply as Markdown",
                 &icons::COPY,
                 "Copy",
                 t.muted,
@@ -173,6 +174,7 @@ pub(super) fn render_answer_actions(
         bar = bar.child(
             action_chip_icon(
                 format!("{pane_key}-act-{entry_id}-ask-someone"),
+                "Ask someone, draft a question about this reply",
                 "Draft an Ask Someone question about this reply",
                 &icons::HELP,
                 "Ask someone",
@@ -194,6 +196,7 @@ pub(super) fn render_answer_actions(
     bar = bar.child(
         action_chip_icon(
             format!("{pane_key}-act-{entry_id}-more"),
+            "More message actions",
             "More message actions",
             &icons::MORE,
             "More",
@@ -268,26 +271,33 @@ pub(super) fn action_icon_btn(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    row()
-        .key(key)
-        .role("button")
+    let body = kit_focus_ring(
+        row()
+            .key(key)
+            .help(tooltip)
+            .h(24.0)
+            .min_w(24.0)
+            .px(6.0)
+            .center()
+            .radius(6.0)
+            .fill(bg)
+            .hover_fill(t.card_raised)
+            .press_fill(k.c.pressed)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .child(icons::svg(glyph, 13.5, fg).a11y_hidden()),
+        k,
+    );
+    headless::Button::new(body)
         .label(tooltip)
-        .help(tooltip)
-        .h(24.0)
-        .px(6.0)
-        .center()
-        .radius(6.0)
-        .fill(bg)
-        .hover_fill(t.card_raised)
-        .press_fill(k.c.pressed)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .child(icons::svg(glyph, 13.5, fg))
+        .press_on_return(true)
+        .build()
 }
 
 #[allow(clippy::too_many_arguments)]
 fn action_chip_icon(
     key: String,
+    accessible_name: &'static str,
     tooltip: &'static str,
     glyph: &'static rune::Icon,
     label: &str,
@@ -296,23 +306,29 @@ fn action_chip_icon(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(tooltip)
-        .help(tooltip)
-        .h(24.0)
-        .px(6.0)
-        .items_center()
-        .gap(4.5)
-        .radius(6.0)
-        .fill(bg)
-        .hover_fill(t.card_raised)
-        .press_fill(k.c.pressed)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .child(icons::svg(glyph, 13.5, fg))
-        .child(text(label).font(k.ty.small_medium).color(fg))
+    let body = kit_focus_ring(
+        row()
+            .key(key)
+            .help(tooltip)
+            .h(24.0)
+            .min_w(24.0)
+            .px(6.0)
+            .items_center()
+            .gap(4.5)
+            .radius(6.0)
+            .fill(bg)
+            .hover_fill(t.card_raised)
+            .press_fill(k.c.pressed)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .child(icons::svg(glyph, 13.5, fg).a11y_hidden())
+            .child(text(label).font(k.ty.small_medium).color(fg)),
+        k,
+    );
+    headless::Button::new(body)
+        .label(accessible_name)
+        .press_on_return(true)
+        .build()
 }
 
 #[cfg(test)]
@@ -603,6 +619,125 @@ mod tests {
     fn t128_x284_pin_action_label_in_name() {
         x284_check_pin_state(true, rune::Key::Enter, "pinned-Return");
         x284_check_pin_state(false, rune::Key::Text(" ".into()), "unpinned-Space");
+    }
+
+    #[inline(never)]
+    fn a11y5_check_action_bar(activate_key: rune::Key, label: &str) {
+        let mut st = make_ask_someone_state("Action bar accessibility test reply.");
+        if let Some(room) = st.app.rooms.get_mut(&101) {
+            let mut by_emoji = std::collections::HashMap::new();
+            by_emoji.insert("👍".to_string(), vec!["u-me".to_string()]);
+            room.reactions.insert("7".to_string(), by_emoji);
+        }
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run_ui(st);
+        let audit = rt.a11y_audit();
+
+        let keys = [
+            "primary-act-7-rx-0",
+            "primary-act-7-react",
+            "primary-act-7-discuss",
+            "primary-act-7-pin",
+            "primary-act-7-copy",
+            "primary-act-7-ask-someone",
+            "primary-act-7-more",
+        ];
+        for key in keys {
+            let el = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("AY-05 ({label}): expected action button `{key}`"));
+            assert_eq!(el.role, "button", "AY-05 ({label}): `{key}` must be role button");
+            assert!(el.focusable, "AY-05 ({label}): `{key}` must be a Tab stop");
+            assert!(
+                el.rect[2] >= 24.0 && el.rect[3] >= 24.0,
+                "AY-05 ({label}): `{key}` must be >= 24x24 pt, got {:.1}x{:.1}",
+                el.rect[2],
+                el.rect[3]
+            );
+            let issues: Vec<_> = audit
+                .iter()
+                .filter(|i| i.key.as_deref() == Some(key))
+                .collect();
+            assert!(
+                issues.is_empty(),
+                "AY-05 ({label}): `{key}` must have zero a11y_audit issues, got {issues:#?}"
+            );
+        }
+
+        // Tab to ask-someone and activate it via keyboard.
+        let mut clock = 0.5;
+        let mut reached = false;
+        for _ in 0..160 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.05;
+            rt.frame(clock);
+            if rt.presented_focus_key() == Some("primary-act-7-ask-someone") {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "AY-05 ({label}): Tab must reach primary-act-7-ask-someone");
+        clock += 0.05;
+        assert!(
+            x284_has_kit_focus_ring(&mut rt, clock, ring_color),
+            "AY-05 ({label}): focused primary-act-7-ask-someone must paint the kit focus ring"
+        );
+        rt.key(rune::KeyEvent {
+            key: activate_key.clone(),
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert!(
+            rt.state.composer_edit.text.contains("Use ask_someone"),
+            "AY-05 ({label}): activating primary-act-7-ask-someone must insert prompt"
+        );
+
+        // Open reaction picker via keyboard on primary-act-7-react and verify rxopt-0.
+        let mut reached_react = false;
+        for _ in 0..160 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.05;
+            rt.frame(clock);
+            if rt.presented_focus_key() == Some("primary-act-7-react") {
+                reached_react = true;
+                break;
+            }
+        }
+        assert!(reached_react, "AY-05 ({label}): Tab must reach primary-act-7-react");
+        rt.key(rune::KeyEvent {
+            key: activate_key,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        let rxopt = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("primary-act-7-rxopt-0"))
+            .expect("AY-05: activating primary-act-7-react must open quick reaction bar");
+        assert_eq!(rxopt.role, "button", "AY-05 ({label}): rxopt-0 must be role button");
+        assert!(rxopt.focusable, "AY-05 ({label}): rxopt-0 must be focusable");
+        assert!(
+            rxopt.rect[2] >= 24.0 && rxopt.rect[3] >= 24.0,
+            "AY-05 ({label}): rxopt-0 must be >= 24x24 pt, got {:.1}x{:.1}",
+            rxopt.rect[2],
+            rxopt.rect[3]
+        );
+    }
+
+    #[test]
+    fn a11y5_answer_actions_and_reactions_are_keyboard_buttons() {
+        a11y5_check_action_bar(rune::Key::Enter, "Return");
+        a11y5_check_action_bar(rune::Key::Text(" ".into()), "Space");
     }
 }
 

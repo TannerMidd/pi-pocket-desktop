@@ -5,12 +5,13 @@ mod thinking;
 use pp_protocol::types::ClientEntry;
 use pp_state::{ActivityItem, RoomState, ThinkingMode};
 use rune::{Cursor, El, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, mix};
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::kit_focus_ring;
 
 use super::{TranscriptMetrics, activity_group_is_live};
 use super::inline_artifact::{
@@ -75,17 +76,24 @@ pub(crate) fn render_activity_group(
             .size(7.0, 7.0)
             .radius(3.5)
             .fill(t.brand)
+            .a11y_hidden()
     } else if has_error {
         icons::svg(&icons::ALERT, 12.5, t.err)
             .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-icon"))
+            .a11y_hidden()
     } else {
         icons::svg(&icons::CHECK, 12.5, t.ok)
             .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-icon"))
+            .a11y_hidden()
     };
 
     let summary_text = format_activity_summary(items, total_tools, s.app.thinking_mode);
     let is_live = activity_group_is_live(items, has_running);
     let group_time = format_group_duration(s, room, items, is_live);
+    let hdr_label = match &group_time {
+        Some(dur) => format!("{summary_text} {dur}"),
+        None => summary_text.clone(),
+    };
     let chevron_icon = if is_expanded {
         &icons::CHEVRON_DOWN
     } else {
@@ -98,6 +106,7 @@ pub(crate) fn render_activity_group(
         .w_fit()
         .max_w_full()
         .min_w(0.0)
+        .min_h(26.0)
         .items_center()
         .gap(7.0)
         .px(11.0)
@@ -116,12 +125,6 @@ pub(crate) fn render_activity_group(
                 t.hair
             },
         )
-        .cursor(Cursor::Pointer)
-        .on_press(move |state: &mut DesktopState| {
-            if !state.app.expanded_groups.remove(&toggle_key_press) {
-                state.app.expanded_groups.insert(toggle_key_press.clone());
-            }
-        })
         .child(status_icon)
         .child(
             text(summary_text)
@@ -143,8 +146,23 @@ pub(crate) fn render_activity_group(
 
     header_pill = header_pill.child(
         icons::svg(chevron_icon, 12.0, t.faint)
-            .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-chev")),
+            .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-chev"))
+            .a11y_hidden(),
     );
+
+    let header_pill = headless::Button::new(kit_focus_ring(
+        header_pill.cursor(Cursor::Pointer).hit(),
+        k,
+    ))
+    .label(hdr_label)
+    .expanded(is_expanded)
+    .press_on_return(true)
+    .on_press(move |state: &mut DesktopState| {
+        if !state.app.expanded_groups.remove(&toggle_key_press) {
+            state.app.expanded_groups.insert(toggle_key_press.clone());
+        }
+    })
+    .build();
 
     // Render inline `ui` Pocket Surfaces and `artifact` (`inline: true`) cards directly at their
     // tool-call anchor (matching Web `InlineRow`), even when surrounding tool activity is folded.

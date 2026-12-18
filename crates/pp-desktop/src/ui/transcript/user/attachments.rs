@@ -1,5 +1,5 @@
 use pp_protocol::types::ConversationId;
-use rune::{Cursor, El, SurfaceFit, col, el, row, text};
+use rune::{El, SurfaceFit, col, el, row, text};
 use rune_kit::Kit;
 use serde_json::Value;
 
@@ -7,6 +7,7 @@ use crate::app_state::{DesktopState, Overlay};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_button;
 
 use super::super::util::folder_basename;
 
@@ -346,7 +347,7 @@ pub(crate) fn render_entry_images(
                             .radius(8.0)
                             .fill(t.well)
                             .border(1.0, t.hair)
-                            .child(icons::svg(&icons::ALERT, 12.5, t.muted))
+                            .child(icons::svg(&icons::ALERT, 12.5, t.muted).a11y_hidden())
                             .child(
                                 text(format!("Couldn't display {label}"))
                                     .font(k.ty.small)
@@ -362,22 +363,26 @@ pub(crate) fn render_entry_images(
                         }
                         _ => label.clone(),
                     };
-                    strip = strip.child(
+                    let btn_label = format!("Open {label}");
+                    strip = strip.child(sheet_button(
                         el().key(format!("{pane_key}-eimg-{entry_id}-{idx}"))
+                            .help(btn_label.clone())
                             .w(180.0)
                             .h(120.0)
                             .radius(8.0)
                             .clip_rounded(8.0)
                             .fill(t.well)
                             .border(1.0, t.hair)
-                            .cursor(Cursor::Pointer)
-                            .pixels_fit(img.pixels(), SurfaceFit::Fit)
-                            .on_press(move |st: &mut DesktopState| {
-                                st.lightbox_image_key = Some(key_press.clone());
-                                st.lightbox_title = title_press.clone();
-                                st.open_overlay(Overlay::ImageLightbox);
-                            }),
-                    );
+                            .pixels_fit(img.pixels(), SurfaceFit::Fit),
+                        btn_label,
+                        false,
+                        k,
+                        move |st: &mut DesktopState| {
+                            st.lightbox_image_key = Some(key_press.clone());
+                            st.lightbox_title = title_press.clone();
+                            st.open_overlay(Overlay::ImageLightbox);
+                        },
+                    ));
                 }
             } else if s.image_fetch_failed.contains(&key) {
                 strip = strip.child(
@@ -391,7 +396,7 @@ pub(crate) fn render_entry_images(
                         .radius(8.0)
                         .fill(t.well)
                         .border(1.0, t.hair)
-                        .child(icons::svg(&icons::ALERT, 12.5, t.muted))
+                        .child(icons::svg(&icons::ALERT, 12.5, t.muted).a11y_hidden())
                         .child(
                             text(format!("Couldn't load {label}"))
                                 .font(k.ty.small)
@@ -419,7 +424,7 @@ pub(crate) fn render_entry_images(
                         .radius(8.0)
                         .fill(t.well)
                         .border(1.0, t.hair)
-                        .child(icons::svg(&icons::EYE, 13.0, t.faint))
+                        .child(icons::svg(&icons::EYE, 13.0, t.faint).a11y_hidden())
                         .child(
                             text(format!("Loading {label}…"))
                                 .font(k.ty.small)
@@ -457,7 +462,7 @@ pub(crate) fn render_entry_images(
                 .radius(t.r_pill)
                 .fill(t.well)
                 .border(1.0, t.hair)
-                .child(icons::svg(&icons::CLIP, 11.5, t.muted))
+                .child(icons::svg(&icons::CLIP, 11.5, t.muted).a11y_hidden())
                 .child(
                     text(name)
                         .font(k.ty.small)
@@ -546,9 +551,11 @@ pub(crate) fn build_attachment_strip(
         .flex_wrap();
 
     for (idx, (fname, full_path)) in file_items.into_iter().enumerate() {
-        let mut chip = row()
+        let chip_body = row()
             .key(format!("{pane_key}-user-{entry_id}-file-{idx}"))
             .fluid()
+            .min_h(24.0)
+            .min_w(24.0)
             .items_center()
             .gap(4.0)
             .px(7.0)
@@ -556,7 +563,7 @@ pub(crate) fn build_attachment_strip(
             .radius(t.r_pill)
             .fill(t.well)
             .border(1.0, t.hair)
-            .child(icons::svg(&icons::FILE, 11.5, t.muted))
+            .child(icons::svg(&icons::FILE, 11.5, t.muted).a11y_hidden())
             .child(
                 text(fname.as_str())
                     .font(k.ty.small)
@@ -565,20 +572,24 @@ pub(crate) fn build_attachment_strip(
                     .truncate(),
             );
 
-        if let Some(open_path) = full_path {
-            chip = chip
-                .role("button")
-                .label(format!("Open {fname}"))
-                .hover_fill(k.c.hover)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .help(format!("Sent with the message: {open_path}"))
-                .on_press(move |st: &mut DesktopState| {
+        let chip = if let Some(open_path) = full_path {
+            let file_label = format!("{fname}, open file");
+            sheet_button(
+                chip_body
+                    .hover_fill(k.c.hover)
+                    .help(format!("Sent with the message: {open_path}")),
+                file_label,
+                false,
+                k,
+                move |st: &mut DesktopState| {
                     if let Some(cid) = st.app.active_session {
                         st.open_file_in_viewer(cid, &open_path, None);
                     }
-                });
-        }
+                },
+            )
+        } else {
+            chip_body
+        };
 
         strip = strip.child(chip);
     }

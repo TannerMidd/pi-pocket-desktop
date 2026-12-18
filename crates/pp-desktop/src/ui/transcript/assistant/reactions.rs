@@ -3,12 +3,13 @@ use pp_protocol::types::ConversationId;
 use pp_state::{
     AppAction, RoomState,
 };
-use rune::{Color, Cursor, El, el, row, text};
+use rune::{Color, El, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
 
 use super::actions::action_icon_btn;
 
@@ -38,9 +39,12 @@ pub(super) fn append_reaction_controls(
         for (r_idx, (emoji, users)) in pairs.into_iter().enumerate() {
             let mine = !my_uid.is_empty() && users.iter().any(|u| u == my_uid);
             let emoji_owned = emoji.clone();
-            bar = bar.child(
+            let rx_label = format!("{emoji} {}", users.len());
+            bar = bar.child(sheet_toggle(
                 row()
                     .key(format!("{pane_key}-act-{entry_id}-rx-{r_idx}"))
+                    .min_h(24.0)
+                    .min_w(24.0)
                     .items_center()
                     .gap(4.0)
                     .px(7.0)
@@ -49,21 +53,24 @@ pub(super) fn append_reaction_controls(
                     .fill(if mine { t.brand_soft } else { t.card })
                     .hover_fill(k.c.hover)
                     .border(1.0, if mine { t.brand } else { t.hair })
-                    .cursor(Cursor::Pointer)
-                    .on_press(move |state: &mut DesktopState| {
-                        state.dispatch(AppAction::ToggleReaction {
-                            id: conv_id,
-                            entry_id,
-                            emoji: emoji_owned.clone(),
-                        });
-                    })
                     .child(text(emoji.as_str()).font(k.ty.small).color(t.text))
                     .child(
                         text(users.len().to_string())
                             .font(k.ty.small_medium)
                             .color(if mine { t.brand } else { t.muted }),
                     ),
-            );
+                rx_label,
+                None,
+                mine,
+                k,
+                move |state: &mut DesktopState| {
+                    state.dispatch(AppAction::ToggleReaction {
+                        id: conv_id,
+                        entry_id,
+                        emoji: emoji_owned.clone(),
+                    });
+                },
+            ));
         }
     }
 
@@ -79,6 +86,7 @@ pub(super) fn append_reaction_controls(
             k,
             t,
         )
+        .expanded(rx_picker_open)
         .on_press(move |state: &mut DesktopState| {
             if !state.app.expanded_tools.remove(&rx_toggle_key) {
                 state.app.expanded_tools.insert(rx_toggle_key.clone());
@@ -111,23 +119,30 @@ pub(super) fn append_reaction_controls(
         for (p_idx, emoji) in defaults.into_iter().enumerate() {
             let emoji_owned = emoji.clone();
             let close_key = rx_picker_key.to_string();
-            picker_row = picker_row.child(
-                el().key(format!("{pane_key}-act-{entry_id}-rxopt-{p_idx}"))
+            let opt_label = format!("{emoji} reaction");
+            picker_row = picker_row.child(sheet_button(
+                row()
+                    .key(format!("{pane_key}-act-{entry_id}-rxopt-{p_idx}"))
+                    .min_h(24.0)
+                    .min_w(24.0)
+                    .center()
                     .px(5.0)
                     .py(1.0)
                     .radius(t.r_pill)
                     .hover_fill(k.c.hover)
-                    .cursor(Cursor::Pointer)
-                    .on_press(move |state: &mut DesktopState| {
-                        state.app.expanded_tools.remove(&close_key);
-                        state.dispatch(AppAction::ToggleReaction {
-                            id: conv_id,
-                            entry_id,
-                            emoji: emoji_owned.clone(),
-                        });
-                    })
                     .child(text(emoji).font(k.ty.small).color(t.text)),
-            );
+                opt_label,
+                false,
+                k,
+                move |state: &mut DesktopState| {
+                    state.app.expanded_tools.remove(&close_key);
+                    state.dispatch(AppAction::ToggleReaction {
+                        id: conv_id,
+                        entry_id,
+                        emoji: emoji_owned.clone(),
+                    });
+                },
+            ));
         }
         bar = bar.child(picker_row);
     }
