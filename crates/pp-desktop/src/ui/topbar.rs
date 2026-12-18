@@ -1,6 +1,3 @@
-use std::cell::Cell;
-use std::rc::Rc;
-
 use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::family::FamilyIndex;
 use pp_state::{InspectorTab, RoomState, folder_color_hex};
@@ -519,22 +516,11 @@ fn fit_buttons(
     fit
 }
 
-thread_local! {
-    /// The room whose "More" menu is open. The menu lives only in the top bar, so its state
-    /// lives here, with a generation that the top bar's memo reads.
-    static MORE_OPEN: Cell<Option<ConversationId>> = const { Cell::new(None) };
-    static MORE_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
-}
-
-fn more_open_for(room_id: ConversationId) -> bool {
-    MORE_GEN.with(rune::memo::track_generation);
-    MORE_OPEN.get() == Some(room_id)
-}
-
-fn set_more_open(open: Option<ConversationId>) {
-    if MORE_OPEN.replace(open) != open {
-        MORE_GEN.with(|g| g.set(g.get().wrapping_add(1)));
-    }
+/// Open state and anchor key of the top bar's "More" overflow menu (X-26).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TopbarMoreMenu {
+    pub room_id: ConversationId,
+    pub anchor_key: String,
 }
 
 /// Runs the action of a top bar button.
@@ -589,7 +575,9 @@ fn render_more_menu(
         .key(format!("topbar-more-menu-{room_id}"))
         .anchored(anchor, Side::Bottom, Align::End, 6.0)
         .raise()
-        .modal(true, |_: &mut DesktopState| set_more_open(None))
+        .modal(true, |s: &mut DesktopState| {
+            s.topbar_more_menu = None;
+        })
         .role("menu")
         .label("More session tools")
         .min_w(220.0)
@@ -625,7 +613,7 @@ fn render_more_menu(
             .role("menuitem")
             .label(item.name.clone())
             .on_press(move |s: &mut DesktopState| {
-                set_more_open(None);
+                s.topbar_more_menu = None;
                 press_slot(s, slot, room_id);
             })
             .child(icons::svg(
@@ -1372,10 +1360,19 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     }
 
     // The "More" button and its menu hold the buttons that do not fit.
-    let more_open = !fit.hidden.is_empty() && more_open_for(room_id);
+    let more_anchor = (!fit.hidden.is_empty())
+        .then(|| {
+            s.topbar_more_menu
+                .as_ref()
+                .filter(|m| m.room_id == room_id)
+                .map(|m| m.anchor_key.as_str())
+        })
+        .flatten();
+    let more_open = more_anchor.is_some();
     let mut more_menu = None;
     if !fit.hidden.is_empty() {
         let more_key = format!("topbar-more-{room_id}");
+        let more_key_click = more_key.clone();
         let hidden_rows: Vec<MoreRow> = more_rows
             .into_iter()
             .filter(|r| fit.hidden.contains(&r.slot))
@@ -1395,33 +1392,46 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 badge: None,
                 dot: attention.then_some(if waiting_subagents > 0 { t.warn } else { t.brand }),
             }
-            .render(&t, move |_: &mut DesktopState| {
-                let open = MORE_OPEN.get() == Some(room_id);
-                set_more_open((!open).then_some(room_id));
+            .render(&t, move |s: &mut DesktopState| {
+                let open = s
+                    .topbar_more_menu
+                    .as_ref()
+                    .is_some_and(|m| m.room_id == room_id);
+                s.topbar_more_menu = (!open).then(|| TopbarMoreMenu {
+                    room_id,
+                    anchor_key: more_key_click.clone(),
+                });
             }),
         );
-        if more_open {
-            more_menu = Some(render_more_menu(hidden_rows, room_id, &more_key, k, &t));
+        if let Some(anchor) = more_anchor {
+            let anchor = if anchor.is_empty() {
+                more_key.as_str()
+            } else {
+                anchor
+            };
+            more_menu = Some(render_more_menu(hidden_rows, room_id, anchor, k, &t));
         }
     }
 
     // Menu: always the last button, always in the bar.
-    let menu_btn = row()
-        .key(format!("topbar-menu-{room_id}"))
-        .h(28.0)
-        .px(8.0)
-        .gap(5.0)
-        .center()
-        .radius(7.0)
-        .fill(Color::TRANSPARENT)
-        .hover_fill(t.card_raised)
-        .cursor(Cursor::Pointer)
-        .role("button")
-        .label("Menu")
-        .help("Session & App Menu (Settings, Extensions, Memory, Schedules, Providers)")
-        .on_press(|s: &mut DesktopState| s.run_named_action("session-menu"))
-        .child(icons::svg(&icons::MENU, 15.0, t.muted))
-        .child(text("Menu").font(k.ty.small_medium).color(t.text));
+    let menu_btn = crate::ui::sheets_settings::widgets::sheet_button(
+        row()
+            .key(format!("topbar-menu-{room_id}"))
+            .h(28.0)
+            .px(8.0)
+            .gap(5.0)
+            .center()
+            .radius(7.0)
+            .fill(Color::TRANSPARENT)
+            .hover_fill(t.card_raised)
+            .help("Session & App Menu (Settings, Extensions, Memory, Schedules, Providers)")
+            .child(icons::svg(&icons::MENU, 15.0, t.muted).a11y_hidden())
+            .child(text("Menu").font(k.ty.small_medium).color(t.text)),
+        "Menu",
+        false,
+        k,
+        |s: &mut DesktopState| s.run_named_action("session-menu"),
+    );
 
     right = right.child(menu_btn);
 
@@ -2163,5 +2173,152 @@ mod tests {
             }
             assert!(!has(&rt, "topbar-more-menu-101"), "{label}: a pick closes the menu");
         }
+    }
+
+    fn key_press(rt: &mut rune::Runtime<DesktopState>, key: rune::Key, clock: &mut f64) {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: rune::Mods::NONE,
+        });
+        *clock += 0.1;
+        rt.frame(*clock);
+        *clock += 0.1;
+        rt.frame(*clock);
+    }
+
+    #[inline(never)]
+    fn full_root_topbar_runtime(width: f32, height: f32) -> rune::Runtime<DesktopState> {
+        let mut rt = rune::Runtime::new(
+            busy_state(),
+            crate::ui::render_root,
+            (width, height),
+            rune::Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    #[inline(never)]
+    fn fresh_root_has_more_menu_open() -> bool {
+        let rt = full_root_topbar_runtime(900.0, 700.0);
+        has(&rt, "topbar-more-menu-101")
+    }
+
+    #[test]
+    fn t26_x188_topbar_menu_button_is_focusable_and_return_opens_menu() {
+        let mut rt = full_root_topbar_runtime(1280.0, 800.0);
+        let menu_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("topbar-menu-101"))
+            .expect("topbar-menu-101 must render");
+        assert_eq!(menu_el.role, "button", "X-188: topbar menu button role");
+        assert!(
+            menu_el.focusable,
+            "X-188: topbar-menu-101 must be focusable"
+        );
+        assert_eq!(
+            menu_el
+                .accessible_name
+                .as_deref()
+                .or(menu_el.label.as_deref()),
+            Some("Menu"),
+            "X-188: topbar-menu-101 must keep accessible name Menu"
+        );
+
+        let mut clock = 2.0;
+        let mut reached = false;
+        for _ in 0..200 {
+            key_press(&mut rt, rune::Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some("topbar-menu-101") {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "X-188: Tab must reach topbar-menu-101");
+
+        key_press(&mut rt, rune::Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.app.active_modal,
+            Some(pp_state::ActiveModal::SessionMenu),
+            "X-188: Return on topbar-menu-101 must open SessionMenu"
+        );
+
+        key_press(&mut rt, rune::Key::Escape, &mut clock);
+        assert_eq!(
+            rt.state.app.active_modal, None,
+            "X-188: Escape must close SessionMenu"
+        );
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("topbar-menu-101"),
+            "X-188: closing SessionMenu with Escape must restore focus to topbar-menu-101"
+        );
+
+        key_press(&mut rt, rune::Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            rt.state.app.active_modal,
+            Some(pp_state::ActiveModal::SessionMenu),
+            "X-188: Space on topbar-menu-101 must open SessionMenu"
+        );
+    }
+
+    #[test]
+    fn t26_x26_more_menu_state_survives_a_redraw_without_thread_local() {
+        let mut rt = full_root_topbar_runtime(900.0, 700.0);
+        assert!(has(&rt, "topbar-more-101"), "narrow bar must show More");
+        assert!(!has(&rt, "topbar-more-menu-101"), "More starts closed");
+
+        rt.click("topbar-more-101");
+        for step in 4..8 {
+            rt.frame(step as f64 * 0.5);
+        }
+        assert!(
+            has(&rt, "topbar-more-menu-101"),
+            "clicking More must open topbar-more-menu-101"
+        );
+        assert_eq!(
+            rt.state.topbar_more_menu,
+            Some(TopbarMoreMenu {
+                room_id: 101,
+                anchor_key: "topbar-more-101".into(),
+            }),
+            "X-26: More-menu open state and anchor must be stored in DesktopState"
+        );
+
+        assert!(
+            !fresh_root_has_more_menu_open(),
+            "X-26: More-menu open state must live in DesktopState, not a thread_local shared across runtimes"
+        );
+
+        // Force a topbar redraw by mutating unrelated session state and advancing frames.
+        rt.update(|s, _| {
+            s.app.sessions_rev = s.app.sessions_rev.wrapping_add(1);
+        });
+        for step in 8..12 {
+            rt.frame(step as f64 * 0.5);
+        }
+        assert!(
+            has(&rt, "topbar-more-menu-101"),
+            "X-26: More-menu open state must survive a redraw"
+        );
+        assert_eq!(
+            rt.state.topbar_more_menu,
+            Some(TopbarMoreMenu {
+                room_id: 101,
+                anchor_key: "topbar-more-101".into(),
+            })
+        );
+
+        // Escape dismisses the modal More menu.
+        let mut clock = 6.0;
+        key_press(&mut rt, rune::Key::Escape, &mut clock);
+        assert!(
+            !has(&rt, "topbar-more-menu-101"),
+            "X-26: Escape must close the More menu"
+        );
+        assert_eq!(rt.state.topbar_more_menu, None);
     }
 }
