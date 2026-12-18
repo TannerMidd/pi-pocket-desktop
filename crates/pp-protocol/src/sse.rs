@@ -116,7 +116,7 @@ impl SseHave {
             || !self
                 .key
                 .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'z'))
+                .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
             || self.build.is_empty()
             || self.build.len() > 16
             || !self

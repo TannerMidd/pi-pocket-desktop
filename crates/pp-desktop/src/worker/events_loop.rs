@@ -434,7 +434,7 @@ event: closing\ndata: {{}}\n\n"
         let addr = listener.local_addr().unwrap();
         let sse_requests = Arc::new(Mutex::new(Vec::<String>::new()));
         let sse_requests_srv = sse_requests.clone();
-        let bodies = vec![stream1, stream2, stream3];
+        let bodies = [stream1, stream2, stream3];
 
         let server = tokio::spawn(async move {
             let mut idx = 0usize;
