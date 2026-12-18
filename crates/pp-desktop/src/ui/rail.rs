@@ -83,7 +83,8 @@ fn render_badge_pill(count: usize, fg: Color, bg: Color, t: &PocketTokens) -> El
         .child(
             text(label)
                 .font(TextStyle::new(8.5, 700.0).lh(10.0))
-                .color(fg),
+                .color(fg)
+                .a11y_hidden(),
         )
 }
 
@@ -138,7 +139,11 @@ fn render_nav_item(spec: NavItemSpec<'_>, on_click: impl Fn(&mut DesktopState) +
         .on_press(on_click)
         .child(icon_slot)
         .child(text(spec.label).font(label_style).color(fg).truncate());
-    button_body = rail_button(button_body, spec.label, spec.tooltip, spec.active);
+    let name = match spec.badge {
+        Some((count, ..)) => format!("{} ({count})", spec.label),
+        None => spec.label.to_string(),
+    };
+    button_body = rail_button(button_body, name, spec.tooltip, spec.active);
 
     if let Some((count, badge_fg, badge_bg)) = spec.badge {
         button_body =
@@ -182,7 +187,8 @@ fn render_account_button(s: &DesktopState, active: bool, t: &PocketTokens) -> El
         .child(
             text(initials)
                 .font(TextStyle::new(10.0, 640.0).lh(12.0))
-                .color(if active { t.brand } else { t.text }),
+                .color(if active { t.brand } else { t.text })
+                .a11y_hidden(),
         )
         .child(
             el().size(7.5, 7.5)
@@ -223,7 +229,12 @@ fn render_account_button(s: &DesktopState, active: bool, t: &PocketTokens) -> El
     } else {
         format!("{} · {}", s.app.user.name, s.app.connection.label())
     };
-    let button_body = rail_button(button_body, tip.clone(), tip, active);
+    let name = if s.app.user.name.is_empty() {
+        tip.clone()
+    } else {
+        format!("Account · {tip}")
+    };
+    let button_body = rail_button(button_body, name, tip, active);
 
     row()
         .key("rail-dest-Account")
@@ -287,8 +298,9 @@ fn render_folded_session_tile(
             t.muted
         }))
         .child(status_dot);
-    let name = format!("{} · {}", sess.display_title(), sess.folder_basename());
-    let tip = format!("[{slot}] {name}");
+    let place = format!("{} · {}", sess.display_title(), sess.folder_basename());
+    let name = format!("{slot} · {place}");
+    let tip = format!("[{slot}] {place}");
     rail_button(tile, name, tip, is_active)
 }
 
@@ -347,7 +359,8 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
         .child(
             text("π")
                 .font(TextStyle::new(22.0, 720.0).lh(24.0))
-                .color(t.brand_ink),
+                .color(t.brand_ink)
+                .a11y_hidden(),
         );
     let brand_btn = rail_button(
         brand_btn,
@@ -693,7 +706,23 @@ mod tests {
                     .or(b.label.clone())
                     .unwrap_or_default();
                 assert!(!name.trim().is_empty(), "{} has no accessible name", b.path);
+                let quoted = format!("\"{name}\"");
+                for issue in rt.a11y_audit() {
+                    assert!(
+                        !issue.detail.contains(&quoted),
+                        "rail button {name}: {:?} {}",
+                        issue.rule,
+                        issue.detail
+                    );
+                }
             }
+            let rail_issues: Vec<_> = rt
+                .a11y_audit()
+                .into_iter()
+                .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("rail")))
+                .map(|i| format!("{:?} {}", i.rule, i.detail))
+                .collect();
+            assert!(rail_issues.is_empty(), "folded={folded}: {rail_issues:?}");
         }
     }
 
