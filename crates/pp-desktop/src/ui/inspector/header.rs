@@ -10,6 +10,9 @@ use rune_kit::Kit;
 use crate::app_state::{ArtifactViewerState, DesktopState, Overlay};
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::server_compat::{ServerFeature, server_feature_available};
+use crate::ui::sheets_settings::widgets::sheet_button;
+use crate::ui::tab_list::{TabNav, tab_list};
 use crate::worker::BackendCommand;
 
 use super::InspectorFrame;
@@ -76,6 +79,9 @@ const STRIP_GAP: f32 = 2.0;
 const HEADER_PAD_X: f32 = 6.0;
 const HEADER_GAP: f32 = 3.0;
 const CLOSE_SIZE: f32 = 24.0;
+/// The smallest side of a tab: the 24 pt hit area of AY-06.
+const TAB_MIN: f32 = 24.0;
+const TABS_STRIP: &str = "inspector-tabs-strip";
 
 fn label_style(active: bool) -> TextStyle {
     TextStyle::new(10.5, if active { 600.0 } else { 500.0 }).lh(13.0)
@@ -133,7 +139,9 @@ pub(super) fn render_inspector_header(
 ) -> El {
     let artifacts_count = counts.artifacts;
 
-    let tab_pill = |tab: InspectorTab,
+    let tab_pill = |nav: &TabNav,
+                    index: usize,
+                    tab: InspectorTab,
                     icon: &'static Icon,
                     label: &str,
                     badge: Option<usize>,
@@ -156,32 +164,35 @@ pub(super) fn render_inspector_header(
             .key(format!("insp-tab-{label}"))
             .px(if show_label { TAB_PAD_X } else { ICON_TAB_PAD_X })
             .py(4.0)
+            .min_w(TAB_MIN)
+            .min_h(TAB_MIN)
             .gap(TAB_GAP)
             .items_center()
+            .justify_center()
             .radius(t.r_control)
             .fill(bg)
             .border(1.0, border)
             .hover_fill(if active { t.card_raised } else { k.c.hover })
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(move |st: &mut DesktopState| {
-                if st.app.inspector != tab {
-                    st.open_inspector(tab);
-                }
-            })
-            .child(icons::svg(icon, TAB_ICON, icon_color));
-        if show_label {
+            .child(icons::svg(icon, TAB_ICON, icon_color).a11y_hidden());
+        let count = badge.filter(|&n| n > 0);
+        // The name starts with the visible text: "Diff 3" with the label, "Diff (3)" as an icon.
+        let name = if show_label {
             pill = pill.child(text(label).font(label_style(active)).color(fg));
+            match count {
+                Some(n) => format!("{label} {n}"),
+                None => label.to_string(),
+            }
         } else {
-            let name = match badge.filter(|&n| n > 0) {
+            let name = match count {
                 Some(n) => format!("{label} ({n})"),
                 None => label.to_string(),
             };
-            pill = pill.label(name.clone()).help(name);
-        }
+            pill = pill.help(name.clone());
+            name
+        };
 
         // An icon-only tab keeps its count in its name and tooltip, not on the strip.
-        if let Some(n) = badge.filter(|&n| n > 0 && show_label) {
+        if let Some(n) = count.filter(|_| show_label) {
             pill = pill.child(
                 el().px(3.5)
                     .py(0.5)
@@ -194,49 +205,48 @@ pub(super) fn render_inspector_header(
                     ),
             );
         }
+        let pill = nav.tab(index, pill, name, active, k, move |st: &mut DesktopState| {
+            if st.app.inspector != tab {
+                st.open_inspector(tab);
+            }
+        });
 
-        if active {
-            col()
-                .key(format!("insp-tab-wrap-{label}"))
-                .items_center()
-                .gap(2.0)
-                .child(pill)
-                .child(
-                    el().w(16.0)
-                        .h(2.0)
-                        .radius(t.r_pill)
-                        .fill(t.brand),
-                )
+        let underline = if active {
+            el().w(16.0).h(2.0).radius(t.r_pill).fill(t.brand)
         } else {
-            col()
-                .key(format!("insp-tab-wrap-{label}"))
-                .items_center()
-                .gap(2.0)
-                .child(pill)
-                .child(el().w(16.0).h(2.0))
-        }
+            el().w(16.0).h(2.0)
+        };
+        col()
+            .key(format!("insp-tab-wrap-{label}"))
+            .items_center()
+            .gap(2.0)
+            .child(pill)
+            .child(underline.a11y_hidden())
     };
 
-    let close_btn = row()
-        .key("insp-close")
-        .size(CLOSE_SIZE, CLOSE_SIZE)
-        .center()
-        .radius(t.r_control)
-        .hover_fill(k.c.hover)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .help("Close inspector")
-        .on_press(|st: &mut DesktopState| {
+    let close_btn = sheet_button(
+        row()
+            .key("insp-close")
+            .size(CLOSE_SIZE, CLOSE_SIZE)
+            .center()
+            .radius(t.r_control)
+            .hover_fill(k.c.hover)
+            .help("Close inspector")
+            .child(icons::svg(&icons::CLOSE, 13.0, t.muted).a11y_hidden()),
+        "Close inspector",
+        false,
+        k,
+        |st: &mut DesktopState| {
             // The common close path ends what the tab subscribed to (PiP, subagents, peeks, browser).
             let open = st.app.inspector;
             if open != InspectorTab::None {
                 st.open_inspector(open);
             }
-        })
-        .child(icons::svg(&icons::CLOSE, 13.0, t.muted));
+        },
+    );
 
     let mut tabs_row = row()
-        .key("inspector-tabs-strip")
+        .key(TABS_STRIP)
         .w_full()
         .grow(1.0)
         .shrink()
@@ -248,24 +258,22 @@ pub(super) fn render_inspector_header(
         .scroll_fade(ScrollFade::strength(18.0))
         .gap(STRIP_GAP)
         .items_center();
-    for (tab, icon, label, badge) in tab_specs(counts) {
-        if tab == InspectorTab::Pip
-            && !crate::ui::server_compat::server_feature_available(
-                s,
-                crate::ui::server_compat::ServerFeature::AssistantMode,
-            )
-        {
-            continue;
-        }
-        if tab == InspectorTab::Design
-            && !crate::ui::server_compat::server_feature_available(
-                s,
-                crate::ui::server_compat::ServerFeature::DesignStudio,
-            )
-        {
-            continue;
-        }
+    tabs_row = tab_list(tabs_row, "Inspector");
+    let shown: Vec<_> = tab_specs(counts)
+        .into_iter()
+        .filter(|(tab, ..)| match tab {
+            InspectorTab::Pip => server_feature_available(s, ServerFeature::AssistantMode),
+            InspectorTab::Design => server_feature_available(s, ServerFeature::DesignStudio),
+            _ => true,
+        })
+        .collect();
+    let nav = TabNav::new(shown.iter().map(|(_, _, label, _)| format!("insp-tab-{label}")))
+        .scroll_in(TABS_STRIP)
+        .inset_ring();
+    for (index, (tab, icon, label, badge)) in shown.into_iter().enumerate() {
         tabs_row = tabs_row.child(tab_pill(
+            &nav,
+            index,
             tab,
             icon,
             label,
@@ -389,3 +397,253 @@ pub(super) fn online_presence_count(room: &RoomState) -> usize {
     }
 }
 
+#[cfg(test)]
+mod a11y6_tests {
+    use pp_state::InspectorTab;
+    use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
+    use serde_json::Value;
+
+    use crate::app_state::DesktopState;
+    use crate::ui::a11y_budget_tests::{View, measure_prefixes};
+
+    const VIEW: (f32, f32) = (1280.0, 800.0);
+
+    /// The 8 tabs in order: key, the tab it opens, and the name that its accessible name
+    /// starts with.
+    const TABS: [(&str, InspectorTab, &str); 8] = [
+        ("insp-tab-Files", InspectorTab::Files, "Files"),
+        ("insp-tab-Diff", InspectorTab::Changes, "Diff"),
+        ("insp-tab-People", InspectorTab::People, "People"),
+        ("insp-tab-Peeks", InspectorTab::Peeks, "Peeks"),
+        ("insp-tab-Agents", InspectorTab::Subagents, "Agents"),
+        ("insp-tab-Web", InspectorTab::Browser, "Web"),
+        ("insp-tab-PiP", InspectorTab::Pip, "PiP"),
+        ("insp-tab-Design", InspectorTab::Design, "Design"),
+    ];
+
+    struct Rig {
+        rt: Runtime<DesktopState>,
+        clock: f64,
+    }
+
+    impl Rig {
+        fn new(st: DesktopState, size: (f32, f32)) -> Self {
+            let rt = Runtime::new(st, crate::ui::render_root, size, Env::new(true, 1.0));
+            let mut rig = Rig { rt, clock: 0.0 };
+            rig.frames(4);
+            rig
+        }
+
+        fn frames(&mut self, n: usize) {
+            for _ in 0..n {
+                self.clock += 0.25;
+                self.rt.frame(self.clock);
+            }
+        }
+
+        fn key(&mut self, key: Key) {
+            self.rt.key(KeyEvent {
+                key,
+                mods: Mods::NONE,
+            });
+            self.frames(3);
+        }
+
+        fn focus(&self) -> Option<String> {
+            self.rt.presented_focus_key().map(str::to_owned)
+        }
+
+        fn live(&self, key: &str) -> ElementInfo {
+            self.rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("no live element `{key}`"))
+        }
+
+        /// Presses Tab until the focus is on `key`; fails after `max` presses.
+        fn tab_to(&mut self, key: &str, max: usize) {
+            let mut seen = Vec::new();
+            for _ in 0..max {
+                self.key(Key::Tab);
+                let now = self.focus();
+                if now.as_deref() == Some(key) {
+                    return;
+                }
+                seen.push(now.unwrap_or_else(|| "<none>".into()));
+            }
+            panic!(
+                "AY-06: {max} Tab presses never reach `{key}`; the focus went to: {}",
+                seen.join(", ")
+            );
+        }
+
+        /// The node of `key` in the accessibility tree.
+        fn node(&self, key: &str) -> Value {
+            fn find(node: &Value, key: &str) -> Option<Value> {
+                if node.get("key").and_then(Value::as_str) == Some(key) {
+                    return Some(node.clone());
+                }
+                node.get("children")
+                    .and_then(Value::as_array)
+                    .and_then(|kids| kids.iter().find_map(|c| find(c, key)))
+            }
+            let tree: Value = serde_json::from_str(&self.rt.accessibility_json().to_string())
+                .expect("valid accessibility json");
+            find(&tree, key).unwrap_or_else(|| panic!("`{key}` is not in the a11y tree"))
+        }
+
+        fn has_state(&self, key: &str, state: &str) -> bool {
+            self.node(key)
+                .get("states")
+                .and_then(Value::as_array)
+                .is_some_and(|s| s.iter().any(|v| v.as_str() == Some(state)))
+        }
+    }
+
+    /// The demo session with the inspector open on `tab` (all 8 tabs show in demo mode).
+    fn inspector_state(tab: InspectorTab) -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.open_inspector(tab);
+        st.app.inspector = tab;
+        st
+    }
+
+    #[inline(never)]
+    fn rig_on(tab: InspectorTab, size: (f32, f32)) -> Rig {
+        Rig::new(inspector_state(tab), size)
+    }
+
+    /// AY-06: Tab reaches each of the 8 tabs in order; Return and Space change the tab; the
+    /// focus stays on the tab; the open tab has the selected state; the arrow keys move along
+    /// the list.
+    #[test]
+    fn a11y6_inspector_tabs_change_by_keyboard() {
+        let mut rig = rig_on(InspectorTab::Files, VIEW);
+        rig.tab_to(TABS[0].0, 400);
+        for (i, &(key, tab, name)) in TABS.iter().enumerate() {
+            if i > 0 {
+                rig.key(Key::Tab);
+            }
+            assert_eq!(rig.focus().as_deref(), Some(key), "AY-06: Tab stop {} must be `{key}`", i + 1);
+            let el = rig.live(key);
+            assert_eq!(el.role, "tab", "AY-06: `{key}` must have role tab");
+            let acc = el.accessible_name.clone().unwrap_or_default();
+            assert!(acc.starts_with(name), "AY-06: `{key}` name {acc:?} must start with {name:?}");
+            assert!(
+                el.target[2] >= 24.0 && el.target[3] >= 24.0,
+                "AY-06: `{key}` hit area {:?} must be at least 24x24 pt",
+                el.target
+            );
+            rig.key(if i % 2 == 0 { Key::Enter } else { Key::Text(" ".into()) });
+            assert_eq!(rig.rt.state.app.inspector, tab, "AY-06: `{key}` by keyboard must open {tab:?}");
+            assert_eq!(
+                rig.focus().as_deref(),
+                Some(key),
+                "AY-06: the focus must stay on `{key}` after it opens its tab"
+            );
+            assert!(rig.has_state(key, "selected"), "AY-06: the open tab `{key}` must be selected");
+            let other = TABS[(i + 1) % TABS.len()].0;
+            assert!(
+                rig.has_state(other, "unselected"),
+                "AY-06: the closed tab `{other}` must be unselected"
+            );
+        }
+        // Arrow keys: from Design, Right wraps to Files, End goes to Design, Home to Files,
+        // Left wraps to Design.
+        for (key, want) in [
+            (Key::Right, TABS[0].0),
+            (Key::End, TABS[7].0),
+            (Key::Home, TABS[0].0),
+            (Key::Left, TABS[7].0),
+            (Key::Left, TABS[6].0),
+        ] {
+            rig.key(key.clone());
+            assert_eq!(rig.focus().as_deref(), Some(want), "AY-06: {key:?} must move the focus to `{want}`");
+        }
+        let list = rig.node("inspector-tabs-strip");
+        assert_eq!(list["role"], "tab-list", "AY-06: the strip must be a tab list");
+    }
+
+    #[inline(never)]
+    fn close_by(close_key: Key) {
+        let mut rig = rig_on(InspectorTab::Pip, VIEW);
+        rig.tab_to("insp-close", 400);
+        let el = rig.live("insp-close");
+        assert_eq!(el.role, "button", "AY-06: `insp-close` must have role button");
+        let acc = el.accessible_name.clone().unwrap_or_default();
+        assert!(
+            acc.starts_with("Close inspector"),
+            "AY-06: `insp-close` name {acc:?} must be \"Close inspector\""
+        );
+        assert!(
+            el.target[2] >= 24.0 && el.target[3] >= 24.0,
+            "AY-06: `insp-close` hit area {:?} must be at least 24x24 pt",
+            el.target
+        );
+        rig.key(close_key.clone());
+        assert_eq!(
+            rig.rt.state.app.inspector,
+            InspectorTab::None,
+            "AY-06: {close_key:?} on `insp-close` must close the inspector"
+        );
+    }
+
+    /// AY-06: Close is a Tab stop right after the last tab; Return and Space close the inspector.
+    #[test]
+    fn a11y6_inspector_close_is_tab_stop() {
+        let mut rig = rig_on(InspectorTab::Files, VIEW);
+        rig.tab_to(TABS[7].0, 400);
+        rig.key(Key::Tab);
+        assert_eq!(
+            rig.focus().as_deref(),
+            Some("insp-close"),
+            "AY-06: the Tab stop after the last tab must be `insp-close`"
+        );
+        drop(rig);
+        close_by(Key::Enter);
+        close_by(Key::Text(" ".into()));
+    }
+
+    /// AY-06: in a narrow inspector the closed tabs show their icon only; each one is still a
+    /// named tab of at least 24x24 pt, and no tab is cut by the strip.
+    #[test]
+    fn a11y6_icon_only_tabs_keep_name_and_size() {
+        let mut st = inspector_state(InspectorTab::Changes);
+        st.inspector_pane.set_width(280.0);
+        let rig = Rig::new(st, (1440.0, 900.0));
+        let strip = rig.live("inspector-tabs-strip").rect;
+        for &(key, _, name) in &TABS {
+            let el = rig.live(key);
+            assert_eq!(el.role, "tab", "AY-06: `{key}` must have role tab");
+            assert!(el.focusable, "AY-06: `{key}` must take focus");
+            let acc = el.accessible_name.clone().unwrap_or_default();
+            assert!(acc.starts_with(name), "AY-06: `{key}` name {acc:?} must start with {name:?}");
+            assert!(
+                el.target[2] >= 24.0 && el.target[3] >= 24.0,
+                "AY-06: `{key}` hit area {:?} must be at least 24x24 pt",
+                el.target
+            );
+            assert!(
+                el.rect[0] >= strip[0] - 0.5 && el.rect[0] + el.rect[2] <= strip[0] + strip[2] + 0.5,
+                "AY-06: `{key}` {:?} is cut by the strip {strip:?}",
+                el.rect
+            );
+        }
+    }
+
+    /// AY-06: the budget prefixes of A11Y-6 have no audit issue and no control that Tab
+    /// cannot reach, in each inspector view.
+    #[test]
+    fn a11y6_inspector_header_has_no_a11y_issue() {
+        for view in [View::InspectorFiles, View::InspectorChanges, View::InspectorDesign] {
+            let got = measure_prefixes(view, VIEW, &["insp-tab-", "insp-close"]);
+            assert_eq!(
+                got,
+                Default::default(),
+                "AY-06: the inspector header of {view:?} must have no a11y issue"
+            );
+        }
+    }
+}
