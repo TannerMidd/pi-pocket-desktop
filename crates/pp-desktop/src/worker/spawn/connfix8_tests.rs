@@ -100,7 +100,7 @@ async fn new_start_waits(stops: &ServerStops) {
 #[cfg(target_os = "linux")]
 fn switched(child: tokio::process::Child) -> AccessSwitch {
     AccessSwitch::Switched {
-        child,
+        child: Box::new(child),
         url: "http://127.0.0.1:39878".into(),
         token: "tok-switch".into(),
         mode: "lan".into(),
@@ -196,7 +196,7 @@ async fn connfix8_x226_new_start_waits_for_old_exit() {
 
     // The switch task did not run yet when the switch stops: its old server stops too.
     let (child, tree) = spawn_tree(Launcher::QuitsLate);
-    let old_server = OldServer::new(AnyManagedChild::Raw(child), stops.clone());
+    let old_server = OldServer::new(AnyManagedChild::Raw(Box::new(child)), stops.clone());
     run.next_run();
     let task = tokio::spawn(async move {
         let _old = old_server.take();

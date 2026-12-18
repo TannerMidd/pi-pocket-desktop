@@ -2185,7 +2185,7 @@ fn t22_sec05_connect_clears_token_on_origin_change_and_submits_empty() {
     rt.frame(2.5);
     rt.key(KeyEvent {
         key: Key::Command('a'),
-        mods: Mods::CTRL,
+        mods: Mods::CMD,
     });
     rt.key(KeyEvent {
         key: Key::Text("http://127.0.0.1:4002".into()),
@@ -2261,7 +2261,7 @@ fn t22_sec05_connect_keeps_token_for_same_origin_other_path() {
     rt.frame(2.5);
     rt.key(KeyEvent {
         key: Key::Command('a'),
-        mods: Mods::CTRL,
+        mods: Mods::CMD,
     });
     rt.key(KeyEvent {
         key: Key::Text("HTTP://127.0.0.1:4001/sub/path".into()),
@@ -2357,7 +2357,7 @@ fn t22_sec05_connect_click_submit_and_narrow_hint_layout() {
     rt2.frame(2.5);
     rt2.key(rune::KeyEvent {
         key: rune::Key::Command('a'),
-        mods: rune::Mods::CTRL,
+        mods: rune::Mods::CMD,
     });
     rt2.key(rune::KeyEvent {
         key: rune::Key::Text("http://127.0.0.1:4003".into()),

@@ -1828,7 +1828,7 @@ mod tests {
     /// internal URL or raw `reqwest` text.
     #[tokio::test]
     async fn t58_x135_refused_connection_emits_refused_reason_without_url() {
-        let (reserved, addr) = reserve_refused_loopback_port();
+        let (reserved, addr) = reserve_refused_loopback_port().await;
 
         let client = PocketClient::new(format!("http://{addr}"), "test-tok").unwrap();
         let (tx, rx) = watch::channel(false);
@@ -1867,14 +1867,59 @@ mod tests {
         );
     }
 
-    /// X-212: reserves an ephemeral loopback port without calling `listen()`. While the returned
-    /// socket stays alive, no parallel test can bind that port, and incoming connections fail
-    /// deterministically with `ECONNREFUSED`.
-    fn reserve_refused_loopback_port() -> (tokio::net::TcpSocket, std::net::SocketAddr) {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let addr = socket.local_addr().unwrap();
-        (socket, addr)
+    /// The sockets that hold a [`reserve_refused_loopback_port`] port. Drop it to free the port.
+    struct RefusedPort {
+        _client: tokio::net::TcpStream,
+        _server: tokio::net::TcpStream,
+        _listener: tokio::net::TcpListener,
+    }
+
+    /// Ports below the ephemeral range of Linux (32768-60999), macOS and Windows (49152-65535): the
+    /// system never gives one of them to a `bind("127.0.0.1:0")`, which is how every test gets a port.
+    const REFUSED_PORTS: std::ops::Range<u16> = 20_000..32_000;
+
+    /// X-212 / X-234, CIFIX-2, CIFIX-3: a loopback port that refuses connections on every system, and
+    /// that no parallel test can get while the returned value lives.
+    ///
+    /// - Refused: a client socket, bound to the port without `SO_REUSEADDR` and connected to a
+    ///   local listener, holds it, and nothing listens on it, so a connect gets a reset
+    ///   (`ECONNREFUSED`, `WSAECONNREFUSED`). A bound socket that does not listen is refused on Linux
+    ///   only: macOS drops the SYN (CI run 3).
+    /// - Reserved: a bind without `SO_REUSEADDR` fails with `AddrInUse` on every system. A bind with
+    ///   `SO_REUSEADDR` (tokio and std listeners on Unix) passes over a connected socket on macOS
+    ///   (BSD `in_pcbbind`, CI run 4), so the port is taken from [`REFUSED_PORTS`], where no
+    ///   OS-assigned port is.
+    async fn reserve_refused_loopback_port() -> (RefusedPort, std::net::SocketAddr) {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let span = u32::from(REFUSED_PORTS.end - REFUSED_PORTS.start);
+        let seed = std::process::id().wrapping_mul(2_654_435_761)
+            ^ std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos());
+        for _ in 0..512 {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let offset = seed.wrapping_add(n.wrapping_mul(7_919)) % span;
+            let port = REFUSED_PORTS.start + u16::try_from(offset).unwrap();
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            // In use, in a reserved range (Windows), or in TIME_WAIT: try the next port.
+            if socket.bind(std::net::SocketAddr::from(([127, 0, 0, 1], port))).is_err() {
+                continue;
+            }
+            let (client, accepted) =
+                tokio::join!(socket.connect(listener.local_addr().unwrap()), listener.accept());
+            let client = client.unwrap();
+            let addr = client.local_addr().unwrap();
+            let reserved = RefusedPort {
+                _client: client,
+                _server: accepted.unwrap().0,
+                _listener: listener,
+            };
+            return (reserved, addr);
+        }
+        panic!("no free loopback port in {REFUSED_PORTS:?}");
     }
 
     /// X-135: `classify_reqwest_error` reports `"refused"` for a closed port, `"timeout"` for a
@@ -1884,14 +1929,31 @@ mod tests {
         use tokio::net::TcpListener;
 
         // 1) Refused: bound non-listening loopback port -> kind "refused" without port-reuse races.
-        let (reserved, closed_addr) = reserve_refused_loopback_port();
+        let (reserved, closed_addr) = reserve_refused_loopback_port().await;
+        // The guard of the reservation, as strong as each system allows (CIFIX-3).
+        assert!(
+            REFUSED_PORTS.contains(&closed_addr.port()),
+            "X-212: the reserved port must lie outside every ephemeral range"
+        );
+        let plain = tokio::net::TcpSocket::new_v4().unwrap();
         assert_eq!(
-            TcpListener::bind(closed_addr)
-                .await
+            plain
+                .bind(closed_addr)
                 .expect_err("X-212: reserved refused port must not be reusable by parallel tests")
                 .kind(),
             std::io::ErrorKind::AddrInUse,
         );
+        // A listener sets `SO_REUSEADDR` on Unix (not on Windows). macOS lets it bind over a connected
+        // socket; Linux and Windows do not.
+        if !cfg!(target_os = "macos") {
+            assert_eq!(
+                tokio::net::TcpListener::bind(closed_addr)
+                    .await
+                    .expect_err("X-212: reserved refused port must not be reusable by a listener")
+                    .kind(),
+                std::io::ErrorKind::AddrInUse,
+            );
+        }
         let err = reqwest::Client::new()
             .get(format!("http://{closed_addr}/"))
             .send()

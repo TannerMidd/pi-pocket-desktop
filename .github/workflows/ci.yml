@@ -10,11 +10,15 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # CI builds need no debug information: tests report file and line without it, and it is a
+  # large share of the compile and link time on the Windows runner.
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   workflow-lint:
     name: Workflow and script lint
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -38,10 +42,13 @@ jobs:
           - name: Linux x64
             os: ubuntu-latest
           - name: macOS arm64
-            os: macos-14
+            os: macos-15
           - name: Windows x64
             os: windows-latest
     runs-on: ${{ matrix.os }}
+    # A cold Windows build of the test profile takes more than 30 minutes; a real hang must not
+    # run to the 6 hour default.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -61,6 +68,9 @@ jobs:
             libfontconfig1-dev libfreetype6-dev libdbus-1-dev libasound2-dev
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Save the build cache also when a later step fails, so the next run starts warm.
+          cache-on-failure: true
 
       - name: Verify release build excludes Rune dev tooling (SEC-03)
         shell: bash
