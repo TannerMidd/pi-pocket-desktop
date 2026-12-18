@@ -1034,28 +1034,38 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         if let Some(branch) = branch_label
             && !branch.is_empty()
         {
+            // AY-16: keep the 19 pt visual chip inside a 24 pt hit box so the 52 pt bar
+            // keeps its look while meeting the 24x24 pt target minimum.
+            let chip = row()
+                .h(19.0)
+                .px(6.5)
+                .gap(4.0)
+                .items_center()
+                .shrink()
+                .min_w(44.0)
+                .radius(t.r_pill)
+                .fill(t.card)
+                .border(1.0, t.hair)
+                .group_fill(t.card_raised)
+                .child(icons::svg(&icons::BRANCH, 12.0, t.muted).a11y_hidden())
+                .child(
+                    text(branch)
+                        .font(TextStyle::new(10.5, 500.0).mono().lh(13.0))
+                        .color(t.muted)
+                        .truncate()
+                        .fluid(),
+                );
             sub_line = sub_line.child(crate::ui::sheets_settings::widgets::sheet_button(
                 row()
                     .key(format!("topbar-branch-{room_id}"))
-                    .h(19.0)
-                    .px(6.5)
-                    .gap(4.0)
+                    .h(24.0)
                     .items_center()
                     .shrink_by(2.0)
                     .min_w(44.0)
                     .radius(t.r_pill)
-                    .fill(t.card)
-                    .border(1.0, t.hair)
-                    .hover_fill(t.card_raised)
+                    .hover_group()
                     .help(format!("{branch}\nSwitch Git branch"))
-                    .child(icons::svg(&icons::BRANCH, 12.0, t.muted).a11y_hidden())
-                    .child(
-                        text(branch)
-                            .font(TextStyle::new(10.5, 500.0).mono().lh(13.0))
-                            .color(t.muted)
-                            .truncate()
-                            .fluid(),
-                    ),
+                    .child(chip),
                 format!("{branch}: switch the Git branch"),
                 false,
                 k,
@@ -1068,21 +1078,30 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         if room.header.worktree.is_some() {
             let cwd_owned = cwd.to_string();
             let wt_label = if compact { "wt" } else { "worktree" };
+            // AY-16: keep the 19 pt visual chip inside a 24 pt hit box so the 52 pt bar
+            // keeps its look while meeting the 24x24 pt target minimum.
+            let chip = el()
+                .h(19.0)
+                .px(6.0)
+                .center()
+                .radius(t.r_pill)
+                .fill(t.ok_soft)
+                .border(1.0, t.ok.alpha(0.38))
+                .group_fill(t.ok.alpha(0.22))
+                .child(
+                    text(wt_label)
+                        .font(TextStyle::new(10.0, 560.0).lh(12.0))
+                        .color(t.ok),
+                );
             sub_line = sub_line.child(crate::ui::sheets_settings::widgets::sheet_button(
                 el().key(format!("topbar-worktree-{room_id}"))
-                    .h(19.0)
-                    .px(6.0)
+                    .min_w(24.0)
+                    .h(24.0)
                     .center()
                     .radius(t.r_pill)
-                    .fill(t.ok_soft)
-                    .border(1.0, t.ok.alpha(0.38))
-                    .hover_fill(t.ok.alpha(0.22))
+                    .hover_group()
                     .help("Inspect Git worktree")
-                    .child(
-                        text(wt_label)
-                            .font(TextStyle::new(10.0, 560.0).lh(12.0))
-                            .color(t.ok),
-                    ),
+                    .child(chip),
                 format!("{wt_label}: inspect the Git worktree"),
                 false,
                 k,
