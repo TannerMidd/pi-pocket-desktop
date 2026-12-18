@@ -81,6 +81,17 @@ fn is_session_working(sess: &SessionListItem) -> bool {
     sess.busy || sess.waiting || sess.background.unwrap_or(0) > 0 || subagents_working
 }
 
+/// Matches `web/home.js:207`: promote provider sign-in when the owner has no models yet.
+fn needs_provider_sign_in(s: &DesktopState) -> bool {
+    s.app.models.is_empty() && s.app.user.role.eq_ignore_ascii_case("owner")
+}
+
+/// Matches `web/home.js:139` (`canSteer() && !scoped()`): viewers and session-scoped guests
+/// cannot start new sessions.
+fn can_start_session(s: &DesktopState) -> bool {
+    !s.app.user.role.eq_ignore_ascii_case("viewer") && s.app.user.sessions.is_none()
+}
+
 /// Returns up to 9 non-archived sessions for the Home RECENT list, independent of
 /// `s.app.sidebar_search` (matching `workspaceOrder().slice(0, 9)` in `web/home.js`).
 fn home_recent_sessions(s: &DesktopState) -> Vec<&SessionListItem> {
@@ -406,7 +417,11 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .child(top_left)
         .child(menu_btn);
 
-    // 2. Top horizontal action strip: [+ New session] [Find a session or command] [Appearance]
+    // 2. Top horizontal action strip:
+    //    [Sign in to a provider (first-run)] [+ New session] [Launcher] [Appearance]
+    let needs_provider = needs_provider_sign_in(s);
+    let can_start = can_start_session(s);
+
     let default_folder = s
         .app
         .server_meta
@@ -424,49 +439,106 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .map(cwd_basename)
         .unwrap_or("workspace");
 
-    let new_session_pill = row()
-        .key("home-act-new")
-        .h(42.0)
-        .max_w_full()
-        .px(14.0)
-        .gap(8.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.brand)
-        .border(1.0, t.brand)
-        .hover_fill(t.brand.alpha(0.90))
-        .cursor(Cursor::Pointer)
-        .help("Start a new session (Alt+N)")
-        .on_press(|s: &mut DesktopState| {
-            s.run_named_action("new-session");
-        })
-        .child(icons::svg(&icons::PLUS, 15.0, t.brand_ink))
-        .child(
-            text("New session")
-                .font(TextStyle::new(13.5, 620.0).lh(18.0).tracking(-0.08))
-                .color(t.brand_ink),
-        )
-        .child(
-            el().max_w(110.0).fluid().child(
-                text(default_folder)
-                    .font(TextStyle::new(12.0, 480.0).mono().lh(16.0))
-                    .color(t.brand_ink.alpha(0.75))
-                    .truncate(),
-            ),
-        )
-        .child(
-            text("Alt N")
-                .font(TextStyle::new(11.0, 520.0).mono().lh(14.0))
-                .color(t.brand_ink.alpha(0.68)),
-        );
+    let sign_in_provider_btn = needs_provider.then(|| {
+        row()
+            .key("home-act-sign-in-provider")
+            .h(42.0)
+            .max_w_full()
+            .px(14.0)
+            .gap(8.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.brand)
+            .border(1.0, t.brand)
+            .hover_fill(t.brand.alpha(0.90))
+            .cursor(Cursor::Pointer)
+            .help("Sign in to an AI provider to unlock models")
+            .on_press(|s: &mut DesktopState| {
+                s.run_named_action("providers");
+            })
+            .child(icons::svg(&icons::KEY, 15.0, t.brand_ink))
+            .child(
+                text("Sign in to a provider")
+                    .font(TextStyle::new(13.5, 620.0).lh(18.0).tracking(-0.08))
+                    .color(t.brand_ink),
+            )
+    });
+
+    let new_session_pill = can_start.then(|| {
+        let is_primary = !needs_provider;
+        let (bg, border, hover_bg, hover_bdr, ink, folder_ink, key_ink, icon_ink) = if is_primary {
+            (
+                t.brand,
+                t.brand,
+                t.brand.alpha(0.90),
+                t.brand,
+                t.brand_ink,
+                t.brand_ink.alpha(0.75),
+                t.brand_ink.alpha(0.68),
+                t.brand_ink,
+            )
+        } else {
+            (
+                t.card,
+                t.hair,
+                t.card_raised,
+                t.hair_strong,
+                t.text,
+                t.muted,
+                t.faint,
+                t.muted,
+            )
+        };
+        row()
+            .key("home-act-new")
+            .h(42.0)
+            .max_w_full()
+            .px(14.0)
+            .gap(8.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(bg)
+            .border(1.0, border)
+            .hover_fill(hover_bg)
+            .hover_border(hover_bdr)
+            .cursor(Cursor::Pointer)
+            .help("Start a new session (Alt+N)")
+            .on_press(|s: &mut DesktopState| {
+                s.run_named_action("new-session");
+            })
+            .child(icons::svg(&icons::PLUS, 15.0, icon_ink))
+            .child(
+                text("New session")
+                    .font(TextStyle::new(13.5, if is_primary { 620.0 } else { 540.0 }).lh(18.0).tracking(-0.08))
+                    .color(ink),
+            )
+            .child(
+                el().max_w(110.0).fluid().child(
+                    text(default_folder)
+                        .font(TextStyle::new(12.0, 480.0).mono().lh(16.0))
+                        .color(folder_ink)
+                        .truncate(),
+                ),
+            )
+            .child(
+                text("Alt N")
+                    .font(TextStyle::new(11.0, 520.0).mono().lh(14.0))
+                    .color(key_ink),
+            )
+    });
 
     let cmd_chord = icons::mod_chord("K");
+    let launcher_label = if needs_provider {
+        "Launcher"
+    } else {
+        "Find a session or command"
+    };
     let search_bar = row()
         .key("home-act-launcher")
         .grow(1.0)
         .shrink()
-        .flex_basis(220.0)
-        .min_w(180.0)
+        .flex_basis(if needs_provider { 170.0 } else { 220.0 })
+        .min_w(if needs_provider { 140.0 } else { 180.0 })
         .max_w_full()
         .h(42.0)
         .px(14.0)
@@ -484,7 +556,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         })
         .child(icons::svg(&icons::SEARCH, 15.0, t.muted))
         .child(
-            text("Find a session or command")
+            text(launcher_label)
                 .font(TextStyle::new(13.5, 460.0).lh(18.0))
                 .color(t.body)
                 .grow(1.0)
@@ -521,15 +593,19 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .color(t.text),
         );
 
-    let action_strip = row()
+    let mut action_strip = row()
         .key("home-action-strip")
         .w_full()
         .flex_wrap()
         .gaps(8.0, 10.0)
-        .items_center()
-        .child(new_session_pill)
-        .child(search_bar)
-        .child(appearance_btn);
+        .items_center();
+    if let Some(btn) = sign_in_provider_btn {
+        action_strip = action_strip.child(btn);
+    }
+    if let Some(btn) = new_session_pill {
+        action_strip = action_strip.child(btn);
+    }
+    action_strip = action_strip.child(search_bar).child(appearance_btn);
 
     // 3. Clean borderless editorial Session Table (up to 9 sessions)
     let total_sessions = s.app.sessions.iter().filter(|x| !x.is_archived()).count();
