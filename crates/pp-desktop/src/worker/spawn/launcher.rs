@@ -1,18 +1,22 @@
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use pp_protocol::{
     NoticeEvent, PocketClient, ProtocolError, ServerEvent, UpdatesStatus, access_mode_label,
     compat,
     discovery::{
-        ServerInstallSource, discover_local_server, ensure_server_installed, is_pid_or_descendant,
-        locate_node_runtime, read_server_package_version, spawn_server_from_source_with_access,
+        ServerInstallSource, default_data_dir, discover_local_server, ensure_server_installed,
+        is_pid_or_descendant, locate_node_runtime, read_owner_token, read_server_package_version,
+        spawn_server_from_source_with_access,
     },
     is_valid_access_mode,
+    sse::AUTH_REFUSED_REASON,
 };
-use pp_state::ConnectionStatus;
+use pp_state::{ActiveModal, ConnectionStatus};
 use rune::AppHandle;
+use tokio::sync::{mpsc as tokio_mpsc, oneshot, watch};
 use tracing::{info, warn};
 
 use crate::app_state::DesktopState;
@@ -30,6 +34,241 @@ pub(super) async fn shutdown_managed_child(mut child: tokio::process::Child) {
     {
         let _ = child.kill().await;
         let _ = child.wait().await;
+    }
+}
+
+/// Notification that a watched Desktop-managed launcher exited on its own (TR-16).
+#[derive(Debug)]
+pub(super) struct LauncherExit {
+    pub(super) choice: u64,
+    pub(super) status: Option<std::process::ExitStatus>,
+}
+
+/// A Desktop-managed `pi-pocket --desktop` launcher process watched by a background task (TR-16).
+///
+/// The watch task keeps the child's `stdin` pipe open while awaiting exit (note: `Child::wait`
+/// drops `child.stdin` internally, so `stdin` is taken first and held separately). An unexpected
+/// exit sends [`LauncherExit`] to the worker loop; [`ManagedChild::shutdown`] closes `stdin` for
+/// a clean `--desktop` EOF stop without emitting an unexpected exit.
+pub(super) struct ManagedChild {
+    choice: u64,
+    stop_tx: Option<oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl ManagedChild {
+    pub(super) fn choice(&self) -> u64 {
+        self.choice
+    }
+
+    pub(super) async fn shutdown(mut self) {
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(());
+        }
+        let _ = self.task.await;
+    }
+}
+
+/// Spawns a background task watching `child` after it is ready (TR-16).
+pub(super) fn watch_managed_child(
+    mut child: tokio::process::Child,
+    choice: u64,
+    exit_tx: tokio_mpsc::UnboundedSender<LauncherExit>,
+) -> ManagedChild {
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        // Hold stdin outside `child` so `child.wait()` does not close it prematurely and trigger
+        // the `--desktop` EOF shutdown path.
+        let mut stdin = child.stdin.take();
+        tokio::select! {
+            biased;
+            _ = stop_rx => {
+                drop(stdin.take());
+                if tokio::time::timeout(Duration::from_secs(5), child.wait())
+                    .await
+                    .is_err()
+                {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                }
+            }
+            res = child.wait() => {
+                drop(stdin.take());
+                let _ = exit_tx.send(LauncherExit {
+                    choice,
+                    status: res.ok(),
+                });
+            }
+        }
+    });
+    ManagedChild {
+        choice,
+        stop_tx: Some(stop_tx),
+        task,
+    }
+}
+
+/// Either the actively watched managed launcher or a stale kept child process.
+pub(super) enum AnyManagedChild {
+    Watched(ManagedChild),
+    Raw(tokio::process::Child),
+}
+
+impl AnyManagedChild {
+    pub(super) async fn shutdown(self) {
+        match self {
+            Self::Watched(child) => child.shutdown().await,
+            Self::Raw(child) => shutdown_managed_child(child).await,
+        }
+    }
+}
+
+pub(super) fn take_any_child(
+    watched: &mut Option<ManagedChild>,
+    raw: &mut Option<tokio::process::Child>,
+) -> Option<AnyManagedChild> {
+    if let Some(w) = watched.take() {
+        Some(AnyManagedChild::Watched(w))
+    } else {
+        raw.take().map(AnyManagedChild::Raw)
+    }
+}
+
+pub(super) async fn shutdown_any_child(
+    watched: &mut Option<ManagedChild>,
+    raw: &mut Option<tokio::process::Child>,
+) {
+    if let Some(w) = watched.take() {
+        w.shutdown().await;
+    }
+    if let Some(r) = raw.take() {
+        shutdown_managed_child(r).await;
+    }
+}
+
+pub(super) fn format_launcher_stopped(status: Option<std::process::ExitStatus>) -> String {
+    let Some(status) = status else {
+        return "The local server stopped".to_string();
+    };
+    if let Some(code) = status.code() {
+        return format!("The local server stopped (exit {code})");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return format!("The local server stopped (signal {sig})");
+        }
+    }
+    format!("The local server stopped ({status})")
+}
+
+/// Opens the Connect modal (which shows the disconnect reason and offers "Start Local Pi Pocket
+/// Server") without clobbering edits if it is already open.
+pub(super) fn open_connect_sheet(ui: &AppHandle<DesktopState>, url: String) {
+    ui.update(move |st, _| {
+        if st.app.active_modal != Some(ActiveModal::Connect) {
+            if st.app.server_url.is_empty() && !url.is_empty() {
+                st.app.server_url = url;
+            }
+            st.run_named_action("connect");
+        }
+    });
+}
+
+/// Handles an unexpected exit of the active managed launcher (TR-16): stops the SSE loop so it
+/// does not spin on `Reconnecting`, clears `active_client`, emits `ServerEvent::Disconnected`
+/// with the exit status, and opens the Connect sheet so the user can start the server again.
+pub(super) fn on_launcher_stopped(
+    exit: LauncherExit,
+    sse_shutdown: &mut Option<watch::Sender<bool>>,
+    active_client: &mut Option<PocketClient>,
+    ui: Option<&AppHandle<DesktopState>>,
+    emit_srv: &Arc<dyn Fn(ServerEvent) + Send + Sync>,
+) {
+    if let Some(sd) = sse_shutdown.take() {
+        let _ = sd.send(true);
+    }
+    let url = active_client
+        .as_ref()
+        .map(|c| c.base_url().to_string())
+        .unwrap_or_default();
+    *active_client = None;
+    let reason = format_launcher_stopped(exit.status);
+    warn!("{reason}");
+    emit_srv(ServerEvent::Disconnected { reason });
+    if let Some(ui) = ui {
+        open_connect_sheet(ui, url);
+    }
+}
+
+/// Details of an SSE connection whose bearer token was refused (HTTP 401/403, TR-07).
+#[derive(Debug, Clone)]
+pub(super) struct AuthRefused {
+    pub(super) choice: u64,
+    pub(super) url: String,
+    pub(super) token: String,
+    pub(super) local: bool,
+}
+
+/// Next step after an SSE auth refusal (TR-07).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AuthRecovery {
+    /// Local server with a rotated `config.json` token: reconnect once with the new token.
+    Reconnect { url: String, token: String },
+    /// Remote server, unchanged/missing token, or second failure: surface `Disconnected` and open
+    /// the Connect sheet.
+    OpenConnect { url: String },
+}
+
+/// Wraps `emit_srv` for one SSE connection so an auth refusal (`AUTH_REFUSED_REASON`) is routed
+/// back to the worker loop for a single local-token retry before surfacing `Disconnected`.
+/// Receiving `ServerEvent::Hello` clears `auth_retry_done` so a later token rotation can recover
+/// once again.
+pub(super) fn intercept_auth_refusal(
+    emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync>,
+    info: AuthRefused,
+    tx: tokio_mpsc::UnboundedSender<AuthRefused>,
+    auth_retry_done: Arc<AtomicBool>,
+) -> Arc<dyn Fn(ServerEvent) + Send + Sync> {
+    Arc::new(move |ev: ServerEvent| {
+        if matches!(&ev, ServerEvent::Hello(_)) {
+            auth_retry_done.store(false, Ordering::SeqCst);
+        }
+        if matches!(
+            &ev,
+            ServerEvent::Disconnected { reason } if reason == AUTH_REFUSED_REASON
+        ) {
+            let _ = tx.send(info.clone());
+            return;
+        }
+        emit_srv(ev);
+    })
+}
+
+/// Decides whether an auth refusal can retry once with a fresh token from `config.json` (local
+/// server only) or should open the Connect sheet (TR-07).
+pub(super) fn resolve_auth_refusal(
+    refused: &AuthRefused,
+    data_dir: Option<&Path>,
+    auth_retry_done: &AtomicBool,
+) -> AuthRecovery {
+    if refused.local && !auth_retry_done.swap(true, Ordering::SeqCst) {
+        let dir = data_dir
+            .map(Path::to_path_buf)
+            .unwrap_or_else(default_data_dir);
+        if let Ok(new_token) = read_owner_token(&dir)
+            && new_token != refused.token
+        {
+            info!("Local server refused old token; reconnecting with updated token from config.json");
+            return AuthRecovery::Reconnect {
+                url: refused.url.clone(),
+                token: new_token,
+            };
+        }
+    }
+    AuthRecovery::OpenConnect {
+        url: refused.url.clone(),
     }
 }
 
@@ -497,5 +736,262 @@ mod tests {
             .expect("the child's own server is accepted");
         assert_eq!(found_url, url);
         server.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn t09_tr16_watched_launcher_emits_disconnected_when_script_exits_after_ready() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Mutex;
+
+        let dir = std::env::temp_dir().join(format!("ppd-t09-watch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-launcher.sh");
+        std::fs::write(&script, "#!/bin/sh\nsleep 0.08\nexit 42\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let child = tokio::process::Command::new(&script)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn fake launcher");
+
+        let (exit_tx, mut exit_rx) = tokio_mpsc::unbounded_channel();
+        let _watched = watch_managed_child(child, 7, exit_tx);
+
+        let exit = tokio::time::timeout(Duration::from_secs(5), exit_rx.recv())
+            .await
+            .expect("watcher must report child exit")
+            .expect("exit channel open");
+        assert_eq!(exit.choice, 7);
+        assert_eq!(exit.status.and_then(|s| s.code()), Some(42));
+
+        let (sd_tx, sd_rx) = watch::channel(false);
+        let mut sse_shutdown = Some(sd_tx);
+        let mut active_client =
+            Some(PocketClient::new("http://127.0.0.1:8787", "tok").unwrap());
+        let events: Arc<Mutex<Vec<ServerEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+            let events = events.clone();
+            Arc::new(move |ev| events.lock().unwrap().push(ev))
+        };
+
+        on_launcher_stopped(exit, &mut sse_shutdown, &mut active_client, None, &emit_srv);
+
+        assert!(sse_shutdown.is_none(), "SSE shutdown handle must be cleared");
+        assert!(*sd_rx.borrow(), "SSE loop must be told to stop");
+        assert!(active_client.is_none(), "active client must be cleared");
+        let seen = events.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        match &seen[0] {
+            ServerEvent::Disconnected { reason } => {
+                assert_eq!(reason, "The local server stopped (exit 42)");
+            }
+            other => panic!("expected Disconnected, got {other:?}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn t09_tr16_watched_launcher_keeps_stdin_open_and_shuts_down_quietly() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("ppd-t09-stdin-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("wait-stdin-eof.sh");
+        // Exits as soon as stdin hits EOF, mimicking `pi-pocket --desktop`.
+        std::fs::write(&script, "#!/bin/sh\ncat >/dev/null\nexit 7\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let child = tokio::process::Command::new(&script)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn stdin-watching launcher");
+
+        let (exit_tx, mut exit_rx) = tokio_mpsc::unbounded_channel();
+        let watched = watch_managed_child(child, 3, exit_tx);
+
+        // Stdin must remain open while watched, so the script does not exit on its own.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(120), exit_rx.recv())
+                .await
+                .is_err(),
+            "watch_managed_child must not close stdin prematurely"
+        );
+
+        // Intentional shutdown closes stdin and must NOT emit an unexpected LauncherExit.
+        tokio::time::timeout(Duration::from_secs(5), watched.shutdown())
+            .await
+            .expect("intentional shutdown finishes cleanly");
+        assert!(
+            exit_rx.try_recv().is_err(),
+            "intentional shutdown must not report unexpected exit"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t09_tr07_local_auth_refusal_rereads_config_once_then_opens_connect() {
+        let dir = std::env::temp_dir().join(format!("ppd-t09-auth-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.json"), r#"{"ownerToken":"rotated-tok"}"#).unwrap();
+
+        let retry_done = AtomicBool::new(false);
+        let local_refused = AuthRefused {
+            choice: 1,
+            url: "http://127.0.0.1:8787".into(),
+            token: "old-tok".into(),
+            local: true,
+        };
+
+        // First refusal for local server: reads config.json and reconnects with the new token.
+        assert_eq!(
+            resolve_auth_refusal(&local_refused, Some(&dir), &retry_done),
+            AuthRecovery::Reconnect {
+                url: "http://127.0.0.1:8787".into(),
+                token: "rotated-tok".into(),
+            }
+        );
+
+        // Second refusal before a successful Hello: must NOT retry again; open Connect sheet.
+        let second_refused = AuthRefused {
+            choice: 1,
+            url: "http://127.0.0.1:8787".into(),
+            token: "rotated-tok".into(),
+            local: true,
+        };
+        assert_eq!(
+            resolve_auth_refusal(&second_refused, Some(&dir), &retry_done),
+            AuthRecovery::OpenConnect {
+                url: "http://127.0.0.1:8787".into(),
+            }
+        );
+
+        // Fresh retry flag, but config.json still has the same refused token: open Connect sheet.
+        let fresh_same = AtomicBool::new(false);
+        assert_eq!(
+            resolve_auth_refusal(&second_refused, Some(&dir), &fresh_same),
+            AuthRecovery::OpenConnect {
+                url: "http://127.0.0.1:8787".into(),
+            }
+        );
+
+        // Remote server: never reads local config.json; opens Connect sheet directly.
+        let remote_retry = AtomicBool::new(false);
+        let remote_refused = AuthRefused {
+            choice: 2,
+            url: "https://remote.example.com".into(),
+            token: "old-tok".into(),
+            local: false,
+        };
+        assert_eq!(
+            resolve_auth_refusal(&remote_refused, Some(&dir), &remote_retry),
+            AuthRecovery::OpenConnect {
+                url: "https://remote.example.com".into(),
+            }
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t09_tr07_intercept_auth_refusal_routes_refusal_and_resets_retry_on_hello() {
+        use std::sync::Mutex;
+
+        let forwarded: Arc<Mutex<Vec<ServerEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+            let forwarded = forwarded.clone();
+            Arc::new(move |ev| forwarded.lock().unwrap().push(ev))
+        };
+        let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+        let retry_done = Arc::new(AtomicBool::new(true));
+        let wrapped = intercept_auth_refusal(
+            emit_srv,
+            AuthRefused {
+                choice: 5,
+                url: "http://127.0.0.1:8787".into(),
+                token: "tok-a".into(),
+                local: true,
+            },
+            tx,
+            retry_done.clone(),
+        );
+
+        // Normal Disconnect passes through untouched.
+        wrapped(ServerEvent::Disconnected {
+            reason: "Other reason".into(),
+        });
+        assert!(rx.try_recv().is_err());
+        assert_eq!(forwarded.lock().unwrap().len(), 1);
+
+        // Hello clears retry_done so future token rotations can retry once again.
+        let hello = pp_protocol::sse::parse_sse_event(
+            "hello",
+            r#"{"connection":"c1","user":{"id":"u1","name":"Owner","role":"owner"}}"#,
+        )
+        .expect("parse hello");
+        wrapped(hello);
+        assert!(!retry_done.load(Ordering::SeqCst));
+        assert_eq!(forwarded.lock().unwrap().len(), 2);
+
+        // AUTH_REFUSED_REASON is intercepted and routed to the worker loop instead of forwarded.
+        wrapped(ServerEvent::Disconnected {
+            reason: AUTH_REFUSED_REASON.to_string(),
+        });
+        assert_eq!(forwarded.lock().unwrap().len(), 2);
+        let caught = rx.try_recv().expect("auth refusal must be sent to worker");
+        assert_eq!(caught.choice, 5);
+        assert_eq!(caught.token, "tok-a");
+        assert!(caught.local);
+    }
+
+    #[test]
+    fn t09_connect_sheet_renders_disconnect_reason_and_start_button_without_overflow() {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+        use rune::{Env, Runtime};
+
+        for reason in [AUTH_REFUSED_REASON, "The local server stopped (exit 42)"] {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("chat");
+            st.apply_backend_event(crate::worker::BackendEvent::Server(
+                ServerEvent::Disconnected {
+                    reason: reason.to_string(),
+                },
+            ));
+            st.run_named_action("connect");
+            assert_eq!(st.app.active_modal, Some(ActiveModal::Connect));
+
+            let mut rt = Runtime::new(
+                st,
+                crate::ui::render_root,
+                (1280.0, 800.0),
+                Env::new(true, 1.0),
+            );
+            for step in 0..3 {
+                rt.frame(step as f64 * 0.5);
+            }
+
+            let elements = rt.elements();
+            let texts: Vec<&str> = elements
+                .iter()
+                .filter(|e| !e.exiting)
+                .filter_map(|e| e.text.as_deref())
+                .collect();
+            assert!(
+                texts.iter().any(|t| t.contains(reason)),
+                "Connect sheet must display {reason:?}, saw {texts:?}"
+            );
+            assert!(
+                texts.iter().any(|t| t.contains("Start Local Pi Pocket Server")),
+                "Connect sheet must offer Start Local Pi Pocket Server"
+            );
+            assert_no_horizontal_overflow(&rt, "connect", reason);
+        }
     }
 }

@@ -27,8 +27,10 @@ use config::initial_access_mode;
 pub(super) use connect::post_switch;
 use connect::{ServerChoice, StartedServer, set_aside, start_connection, switch_session};
 use launcher::{
-    SpawnedServer, blocked_app_owned_update, guard_app_owned_update_event, probe_local_server,
-    shutdown_managed_child, try_spawn_and_wait,
+    AuthRecovery, AuthRefused, LauncherExit, ManagedChild, SpawnedServer, blocked_app_owned_update,
+    guard_app_owned_update_event, intercept_auth_refusal, on_launcher_stopped, open_connect_sheet,
+    probe_local_server, resolve_auth_refusal, shutdown_any_child, take_any_child,
+    try_spawn_and_wait, watch_managed_child,
 };
 
 /// Spawns the background Tokio runtime thread that drives SSE streaming and HTTP actions.
@@ -98,6 +100,12 @@ pub fn spawn_backend_worker(
             let mut agy_poll_task: Option<(watch::Sender<bool>, tokio::task::JoinHandle<()>)> =
                 None;
             let mut spawned_child: Option<tokio::process::Child> = None;
+            let mut watched_launcher: Option<ManagedChild> = None;
+            let (launcher_exit_tx, mut launcher_exit_rx) =
+                tokio_mpsc::unbounded_channel::<LauncherExit>();
+            let (auth_refused_tx, mut auth_refused_rx) =
+                tokio_mpsc::unbounded_channel::<AuthRefused>();
+            let auth_retry_done = Arc::new(AtomicBool::new(false));
             let mut current_access_mode: String = initial_access_mode(&cfg);
             let (bootstrap_tx, mut bootstrap_rx) =
                 tokio_mpsc::unbounded_channel::<BootstrapResult>();
@@ -119,22 +127,37 @@ pub fn spawn_backend_worker(
             // Starts a connection to `$url`. The old connection's command tasks, queues and polls
             // can no longer emit; on another server, the next connection names no session (TR-02).
             macro_rules! connect_to {
-                ($url:expr, $token:expr) => {{
+                ($url:expr, $token:expr, $choice:expr, $local:expr, $reset_retry:expr) => {{
                     let url: String = $url;
+                    let token: String = $token;
                     if scope.begin(&url) {
                         sse_link.want(None);
                     }
+                    if $reset_retry {
+                        auth_retry_done.store(false, Ordering::SeqCst);
+                    }
                     ordered = order::OrderedQueues::default();
                     active_client = None;
+                    let wrapped = intercept_auth_refusal(
+                        scope.emit_server.clone(),
+                        AuthRefused {
+                            choice: $choice,
+                            url: url.clone(),
+                            token: token.clone(),
+                            local: $local,
+                        },
+                        auth_refused_tx.clone(),
+                        auth_retry_done.clone(),
+                    );
                     start_connection(
                         url,
-                        $token,
+                        token,
                         &tab_id,
                         &mut sse_shutdown,
                         &mut active_client,
                         &shared_connection_id,
                         &last_desktop_theme_stamp,
-                        &scope.emit_server,
+                        &wrapped,
                         &sse_link,
                     );
                 }};
@@ -189,7 +212,8 @@ pub fn spawn_backend_worker(
             // Initial connection / auto-discovery & seamless local server bootstrap
             if let Some(url) = cfg.url.clone() {
                 let token = cfg.token.clone().unwrap_or_default();
-                connect_to!(url, token);
+                let choice = server_choice.next();
+                connect_to!(url, token, choice, false, true);
             } else if let Some((url, token, detected_access)) =
                 probe_local_server(cfg.data_dir.as_deref()).await
             {
@@ -198,7 +222,8 @@ pub fn spawn_backend_worker(
                     emit(BackendEvent::DetectedServerAccess { mode, url: None });
                 }
                 info!(url = %url, access = %current_access_mode, "Connected directly to running local Pi Pocket server");
-                connect_to!(url, token);
+                let choice = server_choice.next();
+                connect_to!(url, token, choice, true, true);
             } else if cfg.auto_spawn {
                 launch_bootstrap(
                     &mut bootstrap_task,
@@ -226,7 +251,8 @@ pub fn spawn_backend_worker(
             loop {
                 tokio::select! {
                     Some((number, bootstrap_result)) = bootstrap_rx.recv() => {
-                        let place = server_choice.place(number, spawned_child.is_some());
+                        let place = server_choice
+                            .place(number, spawned_child.is_some() || watched_launcher.is_some());
                         if place != StartedServer::Connect {
                             // TR-18: the person chose another server after this start.
                             if let Some(stale) = bootstrap_result {
@@ -236,13 +262,20 @@ pub fn spawn_backend_worker(
                         }
                         bootstrap_task = None;
                         if let Some(SpawnedServer { child, url, token, app_owned }) = bootstrap_result {
-                            spawned_child = Some(child);
+                            if let Some(prev) = watched_launcher.replace(watch_managed_child(
+                                child,
+                                number,
+                                launcher_exit_tx.clone(),
+                            )) {
+                                tokio::spawn(prev.shutdown());
+                            }
                             server_app_owned.store(app_owned, Ordering::Relaxed);
-                            connect_to!(url, token);
+                            connect_to!(url, token, number, true, true);
                         }
                     }
                     Some((number, switch_outcome)) = access_switch_rx.recv() => {
-                        let place = server_choice.place(number, spawned_child.is_some());
+                        let place = server_choice
+                            .place(number, spawned_child.is_some() || watched_launcher.is_some());
                         if place != StartedServer::Connect {
                             // TR-18: the person chose another server after this switch started.
                             if let AccessSwitch::Switched { child, .. } = switch_outcome {
@@ -259,10 +292,16 @@ pub fn spawn_backend_worker(
                                 mode,
                                 app_owned,
                             } => {
-                                spawned_child = Some(child);
+                                if let Some(prev) = watched_launcher.replace(watch_managed_child(
+                                    child,
+                                    number,
+                                    launcher_exit_tx.clone(),
+                                )) {
+                                    tokio::spawn(prev.shutdown());
+                                }
                                 server_app_owned.store(app_owned, Ordering::Relaxed);
                                 current_access_mode = mode.clone();
-                                connect_to!(url.clone(), token);
+                                connect_to!(url.clone(), token, number, true, true);
                                 emit(BackendEvent::AccessModeSwitched {
                                     mode: mode.clone(),
                                     url: Some(url),
@@ -282,6 +321,47 @@ pub fn spawn_backend_worker(
                                     message,
                                     external_command,
                                 });
+                            }
+                        }
+                    }
+                    Some(exit) = launcher_exit_rx.recv() => {
+                        if watched_launcher
+                            .as_ref()
+                            .is_some_and(|w| w.choice() == exit.choice)
+                        {
+                            watched_launcher = None;
+                        }
+                        if server_choice.place(exit.choice, false) == StartedServer::Connect {
+                            on_launcher_stopped(
+                                exit,
+                                &mut sse_shutdown,
+                                &mut active_client,
+                                Some(&ui),
+                                &scope.emit_server,
+                            );
+                        }
+                    }
+                    Some(refused) = auth_refused_rx.recv() => {
+                        if server_choice.place(refused.choice, false) != StartedServer::Connect {
+                            continue;
+                        }
+                        match resolve_auth_refusal(
+                            &refused,
+                            cfg.data_dir.as_deref(),
+                            &auth_retry_done,
+                        ) {
+                            AuthRecovery::Reconnect { url, token } => {
+                                connect_to!(url, token, refused.choice, true, false);
+                            }
+                            AuthRecovery::OpenConnect { url } => {
+                                if let Some(sd) = sse_shutdown.take() {
+                                    let _ = sd.send(true);
+                                }
+                                active_client = None;
+                                (scope.emit_server)(ServerEvent::Disconnected {
+                                    reason: pp_protocol::sse::AUTH_REFUSED_REASON.to_string(),
+                                });
+                                open_connect_sheet(&ui, url);
                             }
                         }
                     }
@@ -319,11 +399,11 @@ pub fn spawn_backend_worker(
                             BackendCommand::App(AppAction::Connect { url, token }) => {
                                 cancel_bootstrap(&mut bootstrap_task);
                                 cancel_bootstrap(&mut access_switch_task);
-                                server_choice.next();
+                                let choice = server_choice.next();
                                 stop_browser_frames(&mut browser_frames_task);
                                 stop_agy_polling(&mut agy_poll_task);
                                 server_app_owned.store(false, Ordering::Relaxed);
-                                connect_to!(url, token);
+                                connect_to!(url, token, choice, false, true);
                             }
                             BackendCommand::App(AppAction::SpawnLocalServer) => {
                                 cancel_bootstrap(&mut access_switch_task);
@@ -340,9 +420,9 @@ pub fn spawn_backend_worker(
                                         });
                                     }
                                     cancel_bootstrap(&mut bootstrap_task);
-                                    server_choice.next();
+                                    let choice = server_choice.next();
                                     server_app_owned.store(false, Ordering::Relaxed);
-                                    connect_to!(url, token);
+                                    connect_to!(url, token, choice, true, true);
                                 } else if bootstrap_task
                                     .as_ref()
                                     .is_some_and(|handle| !handle.is_finished())
@@ -353,9 +433,8 @@ pub fn spawn_backend_worker(
                                             .into(),
                                     }));
                                 } else {
-                                    if let Some(old) = spawned_child.take() {
-                                        shutdown_managed_child(old).await;
-                                    }
+                                    shutdown_any_child(&mut watched_launcher, &mut spawned_child)
+                                        .await;
                                     launch_bootstrap(
                                         &mut bootstrap_task,
                                         cfg.repo_dir.clone(),
@@ -381,7 +460,9 @@ pub fn spawn_backend_worker(
                                 cancel_bootstrap(&mut bootstrap_task);
                                 cancel_bootstrap(&mut access_switch_task);
 
-                                if let Some(old_child) = spawned_child.take() {
+                                if let Some(old_child) =
+                                    take_any_child(&mut watched_launcher, &mut spawned_child)
+                                {
                                     stop_browser_frames(&mut browser_frames_task);
                                     stop_agy_polling(&mut agy_poll_task);
                                     if let Some(sd) = sse_shutdown.take() {
@@ -403,7 +484,7 @@ pub fn spawn_backend_worker(
                                                 access_mode_label(&mode)
                                             ),
                                         }));
-                                        shutdown_managed_child(old_child).await;
+                                        old_child.shutdown().await;
                                         match try_spawn_and_wait(
                                             &repo_dir,
                                             data_dir.as_deref(),
@@ -618,9 +699,7 @@ pub fn spawn_backend_worker(
             if let Some(sd) = sse_shutdown.take() {
                 let _ = sd.send(true);
             }
-            if let Some(child) = spawned_child.take() {
-                shutdown_managed_child(child).await;
-            }
+            shutdown_any_child(&mut watched_launcher, &mut spawned_child).await;
         });
     });
 }
