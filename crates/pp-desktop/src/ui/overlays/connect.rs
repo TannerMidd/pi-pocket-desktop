@@ -201,8 +201,14 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
         .child(actions)
         .child(hint);
 
-    // SH-02: when the dialog closes, focus goes back to the control that opens it.
-    let card = col().w_full().min_h(0.0).focus_return(CONNECT_OPENER).child(header).child(
+    // X-205: Connect follows the T-74 rule — return focus to its opener when one had focus, or
+    // to the composer when a session is open (`ui/mod.rs`). Only on Home with nothing focused
+    // (no composer) fall back to `status-connection-pill` (`connfix4_sh02_*`).
+    let mut card = col().w_full().min_h(0.0);
+    if !s.workspace_had_focus && s.app.active_session.is_none() {
+        card = card.focus_return(CONNECT_OPENER);
+    }
+    let card = card.child(header).child(
         col()
             .key("connect-scroll")
             .w_full()

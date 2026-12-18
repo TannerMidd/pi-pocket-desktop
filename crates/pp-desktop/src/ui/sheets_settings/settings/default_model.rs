@@ -495,7 +495,7 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
         .child(scroll_body)
         .child(footer);
 
-    let panel = card
+    let mut panel = card
         .key("settings-default-model-modal-panel")
         .role("dialog")
         .w_full()
@@ -512,6 +512,17 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
         )
         .clip_rounded(14.0)
         .modal(true, close_default_model_picker);
+    // X-202: when mounted inside Server Settings (`ActiveModal::Settings`), `settings-studio-stack`
+    // already carries the T-74 composer fallback from `ui/mod.rs` — putting `COMPOSER_FOCUS` on
+    // this inner modal would focus the workspace during `sync_requested_focus` while Settings stays
+    // open, flipping `workspace_had_focus` to `true` and breaking Settings' own close fallback.
+    // Attach the composer fallback here only when the picker is not nested inside Settings.
+    if !s.workspace_had_focus
+        && s.app.active_session.is_some()
+        && s.app.active_modal != Some(pp_state::ActiveModal::Settings)
+    {
+        panel = panel.focus_return(crate::ui::COMPOSER_FOCUS);
+    }
 
     let frame = col()
         .key("settings-default-model-modal-frame")
