@@ -513,6 +513,13 @@ pub struct DesktopState {
     /// Pending two-step revert confirmations keyed by `(conversation_id, file.path)`,
     /// storing the app clock (`now_secs`) of the first press (4 s confirm window).
     pub changes_revert_pending: HashMap<(ConversationId, String), f64>,
+    /// Last measured width of the Changes inspector tab (`changes-tab`) for `DiffLayout::Auto`.
+    pub changes_inspector_width: f32,
+    /// Collapsed directory paths in the Changes folder tree (`P-209`).
+    pub changes_folded_dirs: HashSet<String>,
+    /// Generation cell tracked inside `render_changes_tab` so layout/tree/viewed updates
+    /// invalidate the enclosing `inspector-window` memo immediately.
+    pub changes_ui_gen: std::rc::Rc<std::cell::Cell<u64>>,
     // ── lane: panels.files_browser ────────────────────────────────────
     //    panels.files_browser: add new items at the end of this lane.
     // ── end of panels.files_browser lane header ──
@@ -761,6 +768,9 @@ impl DesktopState {
             //    panels.changes: add new items at the end of this lane.
             // ── end of panels.changes lane header ──
             changes_revert_pending: HashMap::new(),
+            changes_inspector_width: 0.0,
+            changes_folded_dirs: HashSet::new(),
+            changes_ui_gen: std::rc::Rc::new(std::cell::Cell::new(0)),
             // ── lane: panels.files_browser ────────────────────────────────────
             //    panels.files_browser: add new items at the end of this lane.
             // ── end of panels.files_browser lane header ──

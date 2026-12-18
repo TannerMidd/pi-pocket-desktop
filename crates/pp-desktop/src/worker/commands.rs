@@ -232,6 +232,11 @@ pub enum BackendCommand {
     // ── lane: panels.changes ──────────────────────────────────────────
     //    panels.changes: add new items at the end of this lane.
     // ── end of panels.changes lane header ──
+    LoadDiffContext {
+        conv_id: ConversationId,
+        path: String,
+        file_idx: usize,
+    },
     // ── lane: panels.files_browser ────────────────────────────────────
     //    panels.files_browser: add new items at the end of this lane.
     // ── end of panels.files_browser lane header ──
@@ -719,6 +724,7 @@ impl BackendCommand {
             // ── lane: panels.changes ──────────────────────────────────────────
             //    panels.changes: add new items at the end of this lane.
             // ── end of panels.changes lane header ──
+            Self::LoadDiffContext { .. } => true,
             // ── lane: panels.files_browser ────────────────────────────────────
             //    panels.files_browser: add new items at the end of this lane.
             // ── end of panels.files_browser lane header ──
@@ -917,6 +923,12 @@ pub enum BackendEvent {
     // ── lane: panels.changes ──────────────────────────────────────────
     //    panels.changes: add new items at the end of this lane.
     // ── end of panels.changes lane header ──
+    DiffContextLoaded {
+        conv_id: ConversationId,
+        path: String,
+        file_idx: usize,
+        text: Option<String>,
+    },
     // ── lane: panels.files_browser ────────────────────────────────────
     //    panels.files_browser: add new items at the end of this lane.
     // ── end of panels.files_browser lane header ──

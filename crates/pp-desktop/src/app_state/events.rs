@@ -321,6 +321,14 @@ impl DesktopState {
             // ── lane: panels.changes ──────────────────────────────────────────
             //    panels.changes: add new items at the end of this lane.
             // ── end of panels.changes lane header ──
+            BackendEvent::DiffContextLoaded {
+                conv_id,
+                path,
+                file_idx,
+                text,
+            } => {
+                self.apply_diff_context_text(conv_id, &path, file_idx, text);
+            }
             // ── lane: panels.files_browser ────────────────────────────────────
             //    panels.files_browser: add new items at the end of this lane.
             // ── end of panels.files_browser lane header ──
