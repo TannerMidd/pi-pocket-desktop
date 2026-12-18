@@ -1,7 +1,7 @@
 
 use pp_state::InspectorTab;
 use rune::{Color, Cursor, El, Icon, ScrollSpec, TextStyle, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
@@ -40,8 +40,16 @@ pub(crate) fn render_tool_row(
     t: &PocketTokens,
     on_click: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    let is_active = matches!(trailing, ToolTrailing::Toggle { active: true, .. });
+    let toggle_state = match trailing {
+        ToolTrailing::Toggle { active, .. } => Some(active),
+        _ => None,
+    };
+    let is_active = toggle_state == Some(true);
     let icon_color = if is_active { t.brand } else { t.muted };
+    let shortcut = match &trailing {
+        ToolTrailing::Keycap(chord) => Some(chord.clone()),
+        _ => None,
+    };
 
     let mut r = row()
         .key(key)
@@ -59,8 +67,12 @@ pub(crate) fn render_tool_row(
         .hover_fill(t.card_raised)
         .cursor(Cursor::Pointer)
         .hit()
-        .on_press(on_click)
-        .child(el().w(18.0).center().child(icons::svg(icon, 15.0, icon_color)))
+        .focus_ring(2.0, 2.0, t.focus_ring)
+        .child(
+            el().w(18.0)
+                .center()
+                .child(icons::svg(icon, 15.0, icon_color).a11y_hidden()),
+        )
         .child(
             col()
                 .grow(1.0)
@@ -81,7 +93,8 @@ pub(crate) fn render_tool_row(
                         .color(t.muted)
                         .truncate()
                         .shrink()
-                        .min_w(0.0),
+                        .min_w(0.0)
+                        .a11y_hidden(),
                 ),
         );
 
@@ -93,6 +106,7 @@ pub(crate) fn render_tool_row(
                     .py(1.5)
                     .radius(t.r_pill)
                     .fill(t.well)
+                    .a11y_hidden()
                     .child(
                         text(count.to_string())
                             .font(TextStyle::new(10.5, 540.0).mono().lh(13.0))
@@ -107,6 +121,7 @@ pub(crate) fn render_tool_row(
                     .radius(5.0)
                     .fill(t.well)
                     .border(1.0, t.hair)
+                    .a11y_hidden()
                     .child(
                         text(chord)
                             .font(TextStyle::new(10.5, 540.0).mono().lh(13.0))
@@ -127,6 +142,7 @@ pub(crate) fn render_tool_row(
                         .items_center()
                         .radius(t.r_pill)
                         .fill(t.brand_soft)
+                        .a11y_hidden()
                         .child(el().size(5.5, 5.5).radius(t.r_pill).fill(t.brand))
                         .child(
                             text(active_label)
@@ -142,6 +158,7 @@ pub(crate) fn render_tool_row(
                     .py(2.0)
                     .radius(t.r_pill)
                     .fill(t.well)
+                    .a11y_hidden()
                     .child(
                         text(mode_label)
                             .font(TextStyle::new(10.5, 520.0).lh(13.0))
@@ -151,7 +168,20 @@ pub(crate) fn render_tool_row(
         }
     }
 
-    r
+    // X-199: Tools rows are keyboard buttons (Tab stop, focus ring, Return and Space) so any
+    // sheet they open returns focus to the row on close.
+    let mut btn = headless::Button::new(r)
+        .label(title)
+        .description(subtitle)
+        .press_on_return(true)
+        .on_press(on_click);
+    if let Some(pressed) = toggle_state {
+        btn = btn.pressed(pressed);
+    }
+    if let Some(chord) = shortcut {
+        btn = btn.shortcut(chord);
+    }
+    btn.build()
 }
 
 pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> El {
