@@ -538,6 +538,8 @@ pub struct DesktopState {
     // ── lane: protocol ────────────────────────────────────────────────
     //    protocol: add new items at the end of this lane.
     // ── end of protocol lane header ──
+    /// The server version whose compatibility warning the user dismissed (X-01).
+    pub server_compat_dismissed: Option<String>,
 }
 
 impl Default for DesktopState {
@@ -781,6 +783,7 @@ impl DesktopState {
             // ── lane: protocol ────────────────────────────────────────────────
             //    protocol: add new items at the end of this lane.
             // ── end of protocol lane header ──
+            server_compat_dismissed: None,
         };
 
         if !demo_mode && !cfg!(test) {
