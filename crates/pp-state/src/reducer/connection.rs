@@ -349,8 +349,10 @@ mod tests {
 
     #[test]
     fn connfix_sc01_worker_notice_without_a_stream_is_a_connection_notice() {
-        let mut st = AppState::default();
-        st.connection = ConnectionStatus::Discovering;
+        let mut st = AppState {
+            connection: ConnectionStatus::Discovering,
+            ..Default::default()
+        };
         apply_server_event(
             &mut st,
             ServerEvent::Notice(NoticeEvent {
