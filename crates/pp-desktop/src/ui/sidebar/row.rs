@@ -481,10 +481,8 @@ fn render_status_mark(mark: SessionMark, folder_color: Color, t: &PocketTokens) 
         ),
         SessionMark::Working => el()
             .size(16.0, 16.0)
-            .radius(t.r_pill)
-            .fill(t.brand_soft)
             .center()
-            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.brand)),
+            .child(crate::ui::topbar::working_quadrant_mark(8.0, folder_color)),
         SessionMark::Failed => el()
             .size(16.0, 16.0)
             .radius(t.r_pill)
@@ -752,9 +750,10 @@ pub(super) fn render_session_row(
     if is_unread && !is_active {
         title_row = title_row.child(
             el().key(format!("sess-unread-dot-{section_tag}-{sess_id}"))
-                .size(6.0, 6.0)
+                .size(7.0, 7.0)
                 .radius(t.r_pill)
-                .fill(t.brand),
+                .fill(t.brand)
+                .outline(2.0, 0.0, t.brand_soft),
         );
     }
 
@@ -3196,5 +3195,242 @@ mod a11y3_tests {
     #[test]
     fn swfix1_sm02_row_more_icon_visible_on_keyboard_focus() {
         check_sm02_row_more_icon_visible_on_focus();
+    }
+}
+
+#[cfg(test)]
+mod a11y17_ring_tests {
+    use std::collections::HashMap;
+
+    use pp_protocol::types::{SessionListItem, SurfaceView};
+    use pp_state::{SeenClock, SidebarTab, palette_by_id};
+    use rune::{Color, Cx, El, Env, PaintCommand, Runtime, col};
+    use serde_json::json;
+
+    use crate::app_state::DesktopState;
+    use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn is_descendant_of(all: &[rune::ElementInfo], mut idx: usize, anc: usize) -> bool {
+        if idx == anc {
+            return true;
+        }
+        while let Some(p) = all[idx].parent {
+            if p == anc {
+                return true;
+            }
+            idx = p;
+        }
+        false
+    }
+
+    fn find_idx(all: &[rune::ElementInfo], key: &str) -> usize {
+        all.iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("expected element keyed `{key}`"))
+    }
+
+    #[inline(never)]
+    fn check_unread_dot_ring(palette_id: &str) {
+        let mut st = DesktopState::default();
+        let (pal_idx, _) = palette_by_id(palette_id).expect("built-in palette");
+        st.app.palette_index = pal_idx;
+        st.theme_id = palette_id.into();
+        let t = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
+
+        let unread = SessionListItem {
+            id: 910,
+            title: Some("Unread work".into()),
+            cwd: "/work/pocket-app".into(),
+            ended_at: Some(NOW - 5_000),
+            updated_at: NOW - 5_000,
+            ..SessionListItem::default()
+        };
+        st.app.sessions = vec![unread];
+        st.app.seen_clock = SeenClock {
+            since: Some(NOW - 40_000),
+            offset_ms: Some(NOW as i64 - pp_state::priority::local_now_ms() as i64),
+            ..SeenClock::default()
+        };
+        st.app.active_session = None;
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.quiet_expanded = true;
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(!t.is_light, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        let all = rt.elements();
+        let dot_idx = find_idx(&all, "sess-unread-dot-ready-910");
+        let snap = rt.frame_snapshot(2.0);
+        let has_brand_fill = snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Fill {
+                    element_index: Some(idx),
+                    color,
+                    ..
+                } if *idx == dot_idx && color_close(*color, t.brand)
+            )
+        });
+        let has_soft_ring = snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    element_index: Some(idx),
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if *idx == dot_idx
+                    && (*width - 2.0).abs() < 0.05
+                    && offset.abs() < 0.05
+                    && color_close(*color, t.brand_soft)
+            )
+        });
+        assert!(
+            has_brand_fill,
+            "X-125 ({palette_id}): sess-unread-dot-ready-910 must fill with t.brand"
+        );
+        assert!(
+            has_soft_ring,
+            "X-125 ({palette_id}): sess-unread-dot-ready-910 must paint a 2 pt t.brand_soft ring"
+        );
+    }
+
+    #[inline(never)]
+    fn check_surface_dots_soft_ring(palette_id: &str) {
+        let mut st = DesktopState::default();
+        let (pal_idx, _) = palette_by_id(palette_id).expect("built-in palette");
+        st.app.palette_index = pal_idx;
+        st.theme_id = palette_id.into();
+        let t = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
+
+        let mut components = HashMap::new();
+        components.insert(
+            "root".into(),
+            json!({
+                "type": "Column",
+                "children": ["st1"]
+            }),
+        );
+        components.insert(
+            "st1".into(),
+            json!({
+                "type": "Status",
+                "state": "running",
+                "label": "Deploying"
+            }),
+        );
+        let surface = SurfaceView {
+            id: "surf-ring-1".into(),
+            title: "Deploy card".into(),
+            status: "open".into(),
+            waiting: true,
+            root: "root".into(),
+            components,
+            ..SurfaceView::default()
+        };
+        let mut room = pp_state::RoomState::default();
+        room.surfaces.insert("surf-ring-1".into(), surface);
+        st.app.rooms.insert(1, room);
+
+        fn surface_view(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
+            let k = build_kit_cached_for_state(s);
+            let surface = s
+                .app
+                .rooms
+                .get(&1)
+                .and_then(|r| r.surfaces.get("surf-ring-1"))
+                .expect("test surface");
+            col()
+                .w(600.0)
+                .padding(16.0)
+                .child(crate::ui::surfaces::render_surface_card(
+                    s,
+                    1,
+                    surface,
+                    "t",
+                    &k,
+                ))
+        }
+
+        let mut rt = Runtime::new(st, surface_view, (640.0, 480.0), Env::new(!t.is_light, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        let all = rt.elements();
+        let head_idx = find_idx(&all, "t-surf-surf-ring-1-head");
+        let status_idx = find_idx(&all, "t-surf-surf-ring-1-st1-status");
+        let snap = rt.frame_snapshot(2.0);
+
+        let waiting_ring = snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    element_index: Some(idx),
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if *idx < all.len()
+                    && !all[*idx].exiting
+                    && is_descendant_of(&all, *idx, head_idx)
+                    && (*width - 3.0).abs() < 0.05
+                    && offset.abs() < 0.05
+                    && color_close(*color, t.brand_soft)
+            )
+        });
+        assert!(
+            waiting_ring,
+            "X-125 ({palette_id}): surface waiting dot in header must paint a 3 pt t.brand_soft ring"
+        );
+
+        let running_ring = snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    element_index: Some(idx),
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if *idx < all.len()
+                    && !all[*idx].exiting
+                    && is_descendant_of(&all, *idx, status_idx)
+                    && (*width - 3.0).abs() < 0.05
+                    && offset.abs() < 0.05
+                    && color_close(*color, t.brand_soft)
+            )
+        });
+        assert!(
+            running_ring,
+            "X-125 ({palette_id}): surface running status dot must paint a 3 pt t.brand_soft ring"
+        );
+    }
+
+    #[test]
+    fn a11y17_x125_unread_dot_has_soft_ring() {
+        for palette_id in ["pocket-dark", "pocket-light"] {
+            check_unread_dot_ring(palette_id);
+            check_surface_dots_soft_ring(palette_id);
+        }
     }
 }
