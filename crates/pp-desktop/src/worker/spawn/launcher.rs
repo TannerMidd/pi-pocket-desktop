@@ -402,8 +402,8 @@ const SERVER_NOT_WRITABLE_BLOCKER: &str = "The server's user cannot write to ";
 /// The blocker that replaces [`SERVER_NOT_WRITABLE_BLOCKER`] for an app-owned server (REL-1).
 fn app_owned_not_writable_blocker() -> String {
     format!(
-        "This Pi Pocket server is part of Pi Pocket Desktop. Install a newer Pi Pocket Desktop \
-         to update it: {DESKTOP_RELEASES_URL}"
+        "This Pi Pocket server is part of Pi Pocket Desktop. Update Pi Pocket Desktop in the \
+         \"Pi Pocket Desktop\" section above to update it, or download it: {DESKTOP_RELEASES_URL}"
     )
 }
 

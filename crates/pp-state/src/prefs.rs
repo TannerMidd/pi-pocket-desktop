@@ -494,6 +494,9 @@ pub struct LocalPrefs {
     // ── lane: settings.server ─────────────────────────────────────────
     //    settings.server: add new items at the end of this lane.
     // ── end of settings.server lane header ──
+    /// Ask GitHub for a newer Pi Pocket Desktop at start and every 6 hours (UPD).
+    #[serde(default = "default_true")]
+    pub check_app_updates: bool,
     // ── lane: settings.usage ──────────────────────────────────────────
     //    settings.usage: add new items at the end of this lane.
     // ── end of settings.usage lane header ──
@@ -627,6 +630,7 @@ impl Default for LocalPrefs {
             // ── lane: settings.server ─────────────────────────────────────────
             //    settings.server: add new items at the end of this lane.
             // ── end of settings.server lane header ──
+            check_app_updates: true,
             // ── lane: settings.usage ──────────────────────────────────────────
             //    settings.usage: add new items at the end of this lane.
             // ── end of settings.usage lane header ──

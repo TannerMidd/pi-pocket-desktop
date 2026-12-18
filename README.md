@@ -54,6 +54,8 @@ cd pi-pocket-desktop-linux-x86_64
 
 macOS, Windows, unsigned-build warnings, and uninstall: [docs/install.md](docs/install.md).
 
+Updates: at start and every 6 hours, the app asks GitHub (`api.github.com`) for the newest release, with no token and no data about you; to turn it off, clear **Check for new versions automatically** in **Update Pi Pocket** (the **Pi Pocket Desktop** section).
+
 ## Connecting to a server
 
 At start, the app uses the server in `--url` or `PI_POCKET_URL` (token in `PI_POCKET_TOKEN`). Without one, it connects to a Pi Pocket server that runs for your user on this computer, and if there is none, it starts its own local server. To change servers later, run **Connect to Server** from the launcher. `--access lan|tailscale|tailscale-serve|cloudflare` opens the app's own server to other devices; anyone who can steer Pi can run commands as your user ([security model](https://github.com/TannerMidd/pi-pocket/blob/main/SECURITY.md)).

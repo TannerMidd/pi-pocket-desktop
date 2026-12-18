@@ -5,6 +5,7 @@
 mod apply_linux;
 mod apply_macos;
 mod apply_windows;
+mod wiring;
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -14,6 +15,8 @@ use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use serde_json::Value;
+
+pub(crate) use self::wiring::{AppUpdateState, ManualSteps, Worker};
 
 /// The version of this build.
 pub(crate) const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -65,7 +68,7 @@ impl Arch {
 
 /// One file of a release.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Asset {
+pub struct Asset {
     pub name: String,
     pub url: String,
     pub size: u64,
@@ -73,7 +76,7 @@ pub(crate) struct Asset {
 
 /// A release that is newer than this build.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Release {
+pub struct Release {
     /// The tag, `v<version>`.
     pub tag: String,
     /// The version, without the `v`.
@@ -86,7 +89,7 @@ pub(crate) struct Release {
 
 /// What failed, in words for a person.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum UpdateError {
+pub enum UpdateError {
     /// GitHub refused the check for now (HTTP 403 or 429): a quiet "could not check".
     RateLimited,
     /// No connection, a time-out, or an HTTP error.
@@ -128,19 +131,20 @@ impl fmt::Display for UpdateError {
 
 /// A program that the app starts, detached, just before it quits.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RestartCommand {
+pub struct RestartCommand {
     pub program: PathBuf,
     pub args: Vec<String>,
 }
 
 /// The result of an install.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ApplyOutcome {
+pub enum ApplyOutcome {
     /// The new app is in place: start `RestartCommand` detached (it waits for this process to
     /// end, then starts the new app), then quit through the normal path (it stops the server).
     RestartInto(RestartCommand),
-    /// The platform code already started a detached helper that waits for this process to end,
+    /// The platform code already started a detached helper (Windows, macOS: their workers). that waits for this process to end,
     /// installs the update and starts the app again: only quit through the normal path.
+    #[allow(dead_code)]
     QuitForHelper,
     /// The app cannot install it itself: show `reason`, the `command` to copy, and `url`.
     Manual {
@@ -152,7 +156,7 @@ pub(crate) enum ApplyOutcome {
 
 /// What an update that ran while the app was closed left behind, read at the next start.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct UpdateResult {
+pub struct UpdateResult {
     pub ok: bool,
     /// Words for a person.
     pub message: String,
@@ -514,7 +518,8 @@ pub(crate) fn asset_for<'a>(kind: &InstallKind, arch: Arch, release: &'a Release
     release.assets.iter().find(|a| a.name == name)
 }
 
-/// The SHA-256 of the file at `path`, in lower-case hex.
+/// The SHA-256 of the file at `path`, in lower-case hex (the Windows helper checks it again).
+#[allow(dead_code)]
 pub(crate) fn sha256_file(path: &Path) -> Result<String, UpdateError> {
     use std::io::Read as _;
     let mut file = std::fs::File::open(path).map_err(|e| UpdateError::Io(e.to_string()))?;

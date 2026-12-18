@@ -45,6 +45,8 @@ struct MenuAccess {
     relay_available: bool,
     relay_hint: Option<crate::ui::sheets_relay::RelayMenuHint>,
     sandbox_available: bool,
+    /// A newer Pi Pocket Desktop (UPD): its version.
+    app_update: Option<String>,
 }
 
 impl MenuAccess {
@@ -150,6 +152,9 @@ impl MenuAccess {
             relay_available,
             relay_hint,
             sandbox_available,
+            app_update: (!s.app_update.busy())
+                .then(|| s.app_update.latest.as_ref().map(|r| r.version.clone()))
+                .flatten(),
         }
     }
 }
@@ -431,6 +436,17 @@ fn build_app_rows(access: &MenuAccess) -> Vec<MenuRowSpec> {
         "Filter by Tags",
         "Filter sidebar sessions by shared tags",
     );
+    // UPD: this app's own update is for every person, not only the server's owner.
+    if !access.is_owner
+        && let Some(v) = access.app_update.as_ref()
+    {
+        push_act(
+            &mut rows,
+            "updates",
+            "Update Pi Pocket Desktop",
+            &format!("{v} is available"),
+        );
+    }
     if access.is_owner {
         if access.cleanup_available {
             push_act(
@@ -440,12 +456,11 @@ fn build_app_rows(access: &MenuAccess) -> Vec<MenuRowSpec> {
                 "Reclaim disk space & stale worktrees",
             );
         }
-        push_act(
-            &mut rows,
-            "updates",
-            "Update Pi Pocket",
-            "Check version, notes & restart server",
+        let desc = access.app_update.as_ref().map_or_else(
+            || "Check version, notes & restart server".to_string(),
+            |v| format!("Pi Pocket Desktop {v} is available"),
         );
+        push_act(&mut rows, "updates", "Update Pi Pocket", &desc);
         push_act(
             &mut rows,
             "settings",
