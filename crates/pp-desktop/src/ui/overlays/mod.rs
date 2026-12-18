@@ -367,6 +367,14 @@ pub(crate) fn run_parity_or_named_action(st: &mut DesktopState, action_id: &str)
         "running-board" => {
             st.open_workspace_board(WorkspaceBoard::Running);
         }
+        "watch-pr" => {
+            if let Some(id) = st.app.active_session {
+                st.watch_pr_from_action(id, None);
+            } else {
+                st.app
+                    .push_notice("info", "Open a session to watch its pull request");
+            }
+        }
         other => st.run_named_action(other),
     }
 }
