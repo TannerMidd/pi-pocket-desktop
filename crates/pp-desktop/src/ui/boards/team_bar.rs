@@ -9,6 +9,7 @@ use crate::app_state::{DesktopState, WorkspaceBoard};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
+use crate::ui::working_mark::{WorkingKind, working_mark};
 use crate::worker::BackendCommand;
 
 use super::{
@@ -604,19 +605,31 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         // Folded header (BarSummary): up to 6 clean 7px status dots + natural counts + lead snippet
         let mut dots = row().gap(4.0).items_center();
         for it in active_items.iter().take(6) {
-            let dot_col = if matches!(it.state, WorkState::Stopped | WorkState::Done)
+            let runs_jobs = matches!(it.state, WorkState::Stopped | WorkState::Done)
                 && it.kind == TeamKind::LinkedWorker
-            {
-                let jobs = worker_live_jobs(s, it.conv_id);
-                if worker_job_count(s, it.conv_id, &jobs) > 0 {
-                    t.brand
-                } else {
-                    it.state.dot_color(&t)
-                }
+                && {
+                    let jobs = worker_live_jobs(s, it.conv_id);
+                    worker_job_count(s, it.conv_id, &jobs) > 0
+                };
+            let dot_col = if runs_jobs {
+                t.brand
             } else {
                 it.state.dot_color(&t)
             };
-            dots = dots.child(el().size(7.0, 7.0).radius(t.r_pill).fill(dot_col));
+            // OWN-1c: working, waiting and job-running dots pulse, 1.4 s
+            // (`web/team-bar.js:835-842`, `web/style.css:24491-24494`, `:31304-31307`).
+            let pulses = runs_jobs || matches!(it.state, WorkState::Working | WorkState::Waiting);
+            dots = dots.child(if pulses {
+                working_mark(
+                    WorkingKind::Pulse,
+                    7.0,
+                    dot_col,
+                    &format!("team-dot-{conv_id}-{}", it.conv_id),
+                    &t,
+                )
+            } else {
+                el().size(7.0, 7.0).radius(t.r_pill).fill(dot_col)
+            });
         }
         if active_items.len() > 6 {
             dots = dots.child(
@@ -1100,11 +1113,18 @@ fn render_team_item_row(
         .items_center()
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut DesktopState| open_team_target(s, kind, item_id, item_id))
-        .child(
-            el().size(16.0, 16.0)
-                .center()
-                .child(work_state_icon(item.state, 14.0, t)),
-        );
+        .child(el().size(16.0, 16.0).center().child(if item.state == WorkState::Working {
+            // OWN-1c: a working row shows the spinner (`web/team-bar.js:540-546`).
+            working_mark(
+                WorkingKind::Spinner,
+                12.0,
+                t.brand,
+                &format!("team-row-spinner-{item_id}"),
+                t,
+            )
+        } else {
+            work_state_icon(item.state, 14.0, t)
+        }));
 
     if kind == TeamKind::LinkedWorker {
         title_click = title_click.child(icons::svg(&icons::FORK, 12.0, t.muted));

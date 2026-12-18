@@ -971,6 +971,36 @@ pub(crate) fn render_post_turn_footer(
     }
 }
 
+/// The live line's dot with its 4 pt soft ring (web `.live-dot`, `web/style.css:4600-4612`): it
+/// pulses, 1.8 s (OWN-1c), except while a call waits for a person
+/// (`.live-line.waiting .live-dot`, `web/style.css:4621-4625`).
+fn live_dot(pane_key: &str, color: Color, waiting: bool, t: &PocketTokens) -> El {
+    let key = format!("{pane_key}-liveline-dot");
+    if waiting {
+        el().key(key)
+            .size(8.0, 8.0)
+            .radius(t.r_pill)
+            .fill(color)
+            .box_shadow(rune::Shadow {
+                x: 0.0,
+                y: 0.0,
+                blur: 0.0,
+                spread: 4.0,
+                color: t.warn_soft,
+                inset: false,
+            })
+            .a11y_hidden()
+    } else {
+        crate::ui::working_mark::working_mark(
+            crate::ui::working_mark::WorkingKind::LivePulse,
+            8.0,
+            color,
+            &key,
+            t,
+        )
+    }
+}
+
 fn tone_color(tone: LiveTone, t: &PocketTokens) -> Color {
     match tone {
         LiveTone::Active => t.brand,
@@ -1067,12 +1097,7 @@ fn render_live_line(
         .items_center()
         .flex_wrap()
         .gap(8.0)
-        .child(
-            el().key(format!("{pane_key}-liveline-dot"))
-                .size(8.0, 8.0)
-                .radius(t.r_pill)
-                .fill(dot_color),
-        )
+        .child(live_dot(pane_key, dot_color, is_waiting, t))
         .child(
             text(&label.text)
                 .key(format!("{pane_key}-liveline-state"))

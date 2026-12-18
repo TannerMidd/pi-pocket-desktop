@@ -22,9 +22,12 @@ pub mod status_line;
 pub mod surfaces;
 pub(crate) mod tab_list;
 pub mod topbar;
+pub mod working_mark;
 pub mod transcript;
 #[cfg(test)]
 mod a11y_budget_tests;
+#[cfg(test)]
+mod own1c_tests;
 
 use rune::{Cursor, Cx, El, col, el, memo, row, text};
 use rune_kit::Kit;

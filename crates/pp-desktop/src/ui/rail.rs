@@ -283,7 +283,16 @@ fn render_folded_session_tile(
     let (dot_color, filled_dot) = session_tile_status_color(mark, folder_color, t);
     let sess_id = sess.id;
 
-    let status_dot = if mark == SessionMark::Limited {
+    let status_dot = if mark == SessionMark::Working {
+        // OWN-1c: the folded rail draws the web's working square (`web/style.css:8823-8859`).
+        crate::ui::working_mark::working_mark(
+            crate::ui::working_mark::WorkingKind::Quadrant,
+            7.0,
+            folder_color,
+            &format!("rail-working-{sess_id}"),
+            t,
+        )
+    } else if mark == SessionMark::Limited {
         el().size(7.0, 7.0)
             .radius(t.r_pill)
             .fill(Color::TRANSPARENT)
