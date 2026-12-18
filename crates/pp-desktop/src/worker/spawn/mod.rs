@@ -8,6 +8,8 @@ mod connfix7_tests;
 mod connfix7b_tests;
 #[cfg(test)]
 mod connfix8_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod connfix9_tests;
 mod launcher;
 mod order;
 mod quit;
@@ -153,6 +155,18 @@ where
         return StartPress::Found { url, token, access };
     }
     StartPress::Spawn
+}
+
+/// `true` while a start counts as running for a Start press. The start task runs (`task`), or
+/// the start of the person (`person_start`) ended and its result waits in the worker's queue
+/// (`result_waits`, X-251). A press that probes in that case finds the server of that start and
+/// connects to it; the queued result then counts as stale, and its server stops.
+fn start_runs(
+    task: Option<&tokio::task::JoinHandle<()>>,
+    person_start: Option<u64>,
+    result_waits: bool,
+) -> bool {
+    task.is_some_and(|handle| !handle.is_finished()) || (person_start.is_some() && result_waits)
 }
 
 /// The reason of a failed local start, in words for a person.
@@ -1067,9 +1081,12 @@ pub fn spawn_backend_worker(
                                     stop_browser_frames(&mut browser_frames_task);
                                     stop_agy_polling(&mut agy_poll_task);
                                 }
-                                let running = bootstrap_task
-                                    .as_ref()
-                                    .is_some_and(|handle| !handle.is_finished());
+                                // X-251: a start whose result waits still runs.
+                                let running = start_runs(
+                                    bootstrap_task.as_ref(),
+                                    local_running,
+                                    !local_start_rx.is_empty(),
+                                );
                                 // CONN-FIX-7: a server that this app stops now (also the server
                                 // of the switch that just stopped) is not one to connect to.
                                 let stopping = stops.running() > 0 || switch_stopped;
