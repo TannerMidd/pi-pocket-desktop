@@ -106,9 +106,58 @@ struct HistoryBrowseState {
 pub struct PromptHistoryStore {
     per_person: HashMap<PersonScope, Vec<HistoryRecord>>,
     browsing: Option<HistoryBrowseState>,
+    /// Counts the changes, so the prefs saver sees a new prompt (X-154).
+    rev: u64,
 }
 
 impl PromptHistoryStore {
+    /// Changes so far: it grows with each remembered prompt.
+    pub fn rev(&self) -> u64 {
+        self.rev
+    }
+
+    /// Every person's records, oldest first, for the prefs file (X-154).
+    pub fn export(&self) -> Vec<(PersonScope, Vec<pp_state::KeptPrompt>)> {
+        self.per_person
+            .iter()
+            .filter(|(_, list)| !list.is_empty())
+            .map(|(person, list)| {
+                let kept = list
+                    .iter()
+                    .map(|each| pp_state::KeptPrompt {
+                        conversation: each.conversation_id,
+                        text: each.text.clone(),
+                    })
+                    .collect();
+                (person.clone(), kept)
+            })
+            .collect()
+    }
+
+    /// Loads `person`'s records from the prefs file, oldest first. Prompts sent since the start
+    /// stay newest.
+    pub fn import(&mut self, person: PersonScope, records: Vec<pp_state::KeptPrompt>) {
+        let list = self.per_person.entry(person).or_default();
+        let mut loaded: Vec<HistoryRecord> = records
+            .into_iter()
+            .filter(|each| {
+                let text = each.text.trim();
+                !text.is_empty() && text.chars().count() <= REMEMBER_CHARS
+            })
+            .map(|each| HistoryRecord {
+                conversation_id: each.conversation,
+                text: each.text.trim().to_string(),
+            })
+            .filter(|each| !list.contains(each))
+            .collect();
+        loaded.append(list);
+        if loaded.len() > HISTORY_MAX {
+            let excess = loaded.len() - HISTORY_MAX;
+            loaded.drain(0..excess);
+        }
+        *list = loaded;
+    }
+
     /// Remembers `text` as the newest prompt in `scope`, deduplicating within that session and
     /// capping the `(server_origin, person_id)` list to [`HISTORY_MAX`].
     pub fn remember(&mut self, scope: &SessionScope, text: &str) {
@@ -116,6 +165,7 @@ impl PromptHistoryStore {
         if value.is_empty() || value.chars().count() > REMEMBER_CHARS {
             return;
         }
+        self.rev = self.rev.wrapping_add(1);
         let list = self.per_person.entry(scope.person_scope()).or_default();
         list.retain(|each| each.conversation_id != scope.conversation_id || each.text != value);
         list.push(HistoryRecord {

@@ -227,6 +227,26 @@ impl ScopedDrafts {
             .collect()
     }
 
+    /// Every scope's drafts, for the prefs file (X-154).
+    pub fn export(&self) -> HashMap<PersonScope, HashMap<ConversationId, String>> {
+        let mut out: HashMap<PersonScope, HashMap<ConversationId, String>> = HashMap::new();
+        for (scope, text) in &self.entries {
+            out.entry(scope.person_scope())
+                .or_default()
+                .insert(scope.conversation_id, text.clone());
+        }
+        out
+    }
+
+    /// Loads `person`'s drafts from the prefs file. A draft typed since the start wins.
+    pub fn import(&mut self, person: &PersonScope, drafts: HashMap<ConversationId, String>) {
+        for (conv_id, text) in drafts {
+            if !text.is_empty() {
+                self.entries.entry(person.session(conv_id)).or_insert(text);
+            }
+        }
+    }
+
     /// Returns unmigrated legacy drafts if migration has not run yet.
     pub fn unmigrated_legacy(&self) -> Option<&HashMap<ConversationId, String>> {
         (!self.legacy_migrated && !self.legacy_pending.is_empty()).then_some(&self.legacy_pending)
@@ -248,6 +268,14 @@ impl ComposerInputState {
     /// Loads unscoped legacy drafts from `LocalPrefs` for one-time migration.
     pub(crate) fn load_legacy_drafts(&mut self, drafts: HashMap<ConversationId, String>) {
         self.drafts.load_legacy(drafts);
+    }
+
+    pub(crate) fn drafts(&self) -> &ScopedDrafts {
+        &self.drafts
+    }
+
+    pub(crate) fn drafts_mut(&mut self) -> &mut ScopedDrafts {
+        &mut self.drafts
     }
 
     pub(crate) fn history(&self) -> &PromptHistoryStore {
@@ -344,6 +372,18 @@ impl SessionAttachments {
     /// Drops the recorded source path for `local_id`.
     pub fn remove_source_path(&mut self, local_id: u64) {
         self.source_paths.remove(&local_id);
+    }
+
+    /// The uploaded files of each session, for the prefs file (X-62). A file that still uploads
+    /// or failed is not kept (web `saveAttached`).
+    pub fn uploaded(
+        &self,
+    ) -> impl Iterator<Item = (ConversationId, &pp_protocol::types::UploadedAttachment)> {
+        self.lists.iter().flat_map(|(id, list)| {
+            list.iter()
+                .filter(|a| !a.uploading && a.error.is_none())
+                .filter_map(move |a| a.uploaded.as_ref().map(|u| (*id, u)))
+        })
     }
 }
 
@@ -663,18 +703,22 @@ impl DesktopState {
         }
     }
 
-    /// Draft map to write into `LocalPrefs::drafts` (current scope only, or unmigrated legacy
-    /// drafts if `Hello` has not yet claimed them).
+    /// Draft map to write into the unscoped `LocalPrefs::drafts`: the drafts typed before a
+    /// `hello` named the person, or the legacy drafts that no `hello` claimed yet. The drafts of a
+    /// known person go to `LocalPrefs::scopes` (X-154).
     pub(crate) fn drafts_for_prefs(&self) -> HashMap<ConversationId, String> {
         let person = self.current_person_scope();
-        let scoped = self.composer_input.drafts.for_person(&person);
-        if !scoped.is_empty() {
-            return scoped;
+        if person.person_id.is_empty() {
+            let scoped = self.composer_input.drafts.for_person(&person);
+            if !scoped.is_empty() {
+                return scoped;
+            }
         }
-        if let Some(legacy) = self.composer_input.drafts.unmigrated_legacy() {
-            return legacy.clone();
-        }
-        scoped
+        self.composer_input
+            .drafts
+            .unmigrated_legacy()
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Places a generated prompt or feedback message into the session composer for review before sending.

@@ -26,6 +26,7 @@ mod events;
 mod history;
 mod images;
 mod invite;
+mod kept_prefs;
 mod launcher;
 mod notices;
 mod prefs_saver;
@@ -727,6 +728,8 @@ pub struct DesktopState {
     pub awaiting_switch: bool,
     /// Debounced off-UI-thread preferences saver (ST-13); flushes on Drop/exit.
     prefs_saver: prefs_saver::PrefsSaver,
+    /// What the prefs keep per server and person (T-45).
+    kept: Box<kept_prefs::KeptScopes>,
     /// Normalized origin currently shown in `connect_url_edit` (SEC-05).
     pub connect_url_origin: Option<String>,
     /// Normalized origin that the current text in `connect_token_edit` belongs to (SEC-05).
@@ -1068,6 +1071,7 @@ impl DesktopState {
             } else {
                 prefs_saver::PrefsSaver::new_default()
             },
+            kept: Box::default(),
             connect_url_origin: None,
             connect_token_origin: None,
             connect_token_hint: false,
@@ -1083,6 +1087,7 @@ impl DesktopState {
 
     /// Hydrates desktop state from a loaded [`LocalPrefs`] snapshot.
     pub fn hydrate_from_prefs(&mut self, prefs: LocalPrefs) {
+        self.load_kept_prefs(&prefs);
         self.app.look = prefs.look;
         self.theme_id = prefs.theme_id;
         if self.theme_id != "desktop"
@@ -1227,12 +1232,7 @@ impl DesktopState {
         pinned_sessions.sort_unstable();
         let mut favorite_models: Vec<String> = self.app.favorite_models.iter().cloned().collect();
         favorite_models.sort();
-        let viewed_diff_files: HashMap<String, bool> = self
-            .app
-            .viewed_diffs
-            .iter()
-            .map(|p| (p.clone(), true))
-            .collect();
+        let viewed_diff_files = self.unscoped_viewed_for_prefs();
         LocalPrefs {
             look: self.app.look,
             theme_id: self.theme_id.clone(),
@@ -1245,13 +1245,18 @@ impl DesktopState {
             viewed_diff_files,
             work_cleared_at: self.app.work_cleared_at.clone(),
             drafts: self.drafts_for_prefs(),
-            sent_history: self.app.sent_history.clone(),
+            // X-154: the flat list names no conversation and no person, so no scope can
+            // recall it (web `person-storage.js` drops such records too); the scoped `history`
+            // replaces it.
+            sent_history: Vec::new(),
             tag_filter: self.app.tag_filter.clone(),
             sidebar_width: Some(self.sidebar_pane.width()),
             inspector_width: Some(self.inspector_pane.width()),
             presentation_mode: self.presentation_mode.clone(),
             // X-68 / SEC-01: access mode belongs to the running server and is never persisted.
             access_mode: None,
+            scopes: self.kept_scopes_for_prefs(),
+            diff_layout: Some(kept_prefs::diff_layout_name(self.app.diff_layout).to_string()),
             // Lanes: a package appends new items only at the end of its own lane.
             // ── lane: sessions.list ───────────────────────────────────────────
             //    sessions.list: add new items at the end of this lane.
@@ -1358,6 +1363,7 @@ impl DesktopState {
         if self.app.demo_mode || !self.prefs_saver.is_enabled() {
             return;
         }
+        self.note_kept_saved();
         self.prefs_saver.mark_dirty(self.to_local_prefs());
     }
 
@@ -1495,6 +1501,7 @@ impl DesktopState {
             changed = true;
         }
         self.sync_peeks_subscription();
+        self.save_prefs_if_kept_changed();
         changed
     }
 
@@ -1551,6 +1558,7 @@ impl DesktopState {
         if self.app.active_session.is_some() {
             self.save_current_draft();
         }
+        self.stash_kept_scope();
         pp_state::reset_server_scope(&mut self.app);
         self.forget_server_notices();
         self.composer_edit.replace_text("");

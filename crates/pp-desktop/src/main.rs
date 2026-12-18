@@ -225,7 +225,9 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
 
     app.on_key_capture(on_key_capture)
         .on_focus(on_focus)
-        .on_quit_cleanup(Duration::from_secs(2), |_, cleanup, _| {
+        .on_quit_cleanup(Duration::from_secs(2), |st, cleanup, _| {
+            // X-116: the newest snapshot goes to the one writer, which writes it once.
+            st.save_prefs();
             std::thread::spawn(move || {
                 prefs_writer::flush(Duration::from_secs(2));
                 cleanup.finish();
