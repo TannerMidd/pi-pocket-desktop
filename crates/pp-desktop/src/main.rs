@@ -1,3 +1,7 @@
+// The Windows release build is a GUI program: no console window opens behind the app
+// (PKG-WINDOWS). Debug builds and tests keep the console for their output.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app_state;
 mod ext_ui;
 mod file_dialogs;
@@ -11,6 +15,7 @@ mod quit_signals;
 mod text_flow;
 mod theme_kit;
 mod ui;
+mod win_console;
 mod worker;
 #[cfg(test)]
 mod b221b_tests;
@@ -386,6 +391,7 @@ fn version_line() -> String {
 }
 
 fn main() {
+    win_console::attach_parent_console();
     if std::env::args().skip(1).any(|arg| arg == "--version" || arg == "-V") {
         println!("{}", version_line());
 

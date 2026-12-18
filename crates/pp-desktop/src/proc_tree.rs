@@ -112,16 +112,13 @@ pub(crate) async fn kill_child_tree(child: &mut tokio::process::Child) {
 /// `taskkill /T /F /PID <pid>`, with no console window.
 #[cfg(windows)]
 fn taskkill_command(pid: u32) -> std::process::Command {
-    use std::os::windows::process::CommandExt;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut cmd = std::process::Command::new("taskkill");
     cmd.args(["/T", "/F", "/PID"])
         .arg(pid.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW);
+        .stderr(Stdio::null());
+    pp_protocol::proc_util::no_console(&mut cmd);
     cmd
 }
 

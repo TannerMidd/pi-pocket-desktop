@@ -1,5 +1,6 @@
 use crate::client::ProtocolError;
 use crate::compat;
+use crate::proc_util::{no_console, no_console_async};
 use crate::types::LauncherRunning;
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -523,7 +524,7 @@ fn locate_managed_node(managed_dir: &Path) -> Option<PathBuf> {
 }
 
 fn is_supported_node_binary(path: &Path) -> bool {
-    let output = match std::process::Command::new(path)
+    let output = match no_console(&mut std::process::Command::new(path))
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -918,7 +919,7 @@ async fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), Disco
     let (label, output) = {
         let escaped = escape_powershell_single_quoted(path);
         let script = format!("(Get-FileHash -LiteralPath '{escaped}' -Algorithm SHA256).Hash");
-        let out = tokio::process::Command::new("powershell")
+        let out = no_console_async(&mut tokio::process::Command::new("powershell"))
             .arg("-NoProfile")
             .arg("-NonInteractive")
             .arg("-Command")
@@ -1016,7 +1017,7 @@ async fn extract_node_archive(
 ) -> Result<(), DiscoveryError> {
     let (label, output) = match format {
         NodeArchiveFormat::TarXz => {
-            let out = tokio::process::Command::new("tar")
+            let out = no_console_async(&mut tokio::process::Command::new("tar"))
                 .arg("-xJf")
                 .arg(archive_path)
                 .arg("-C")
@@ -1032,7 +1033,7 @@ async fn extract_node_archive(
             ("tar -xJf", out)
         }
         NodeArchiveFormat::TarGz => {
-            let out = tokio::process::Command::new("tar")
+            let out = no_console_async(&mut tokio::process::Command::new("tar"))
                 .arg("-xzf")
                 .arg(archive_path)
                 .arg("-C")
@@ -1053,7 +1054,7 @@ async fn extract_node_archive(
             let script = format!(
                 "Expand-Archive -LiteralPath '{src}' -DestinationPath '{dst}' -Force"
             );
-            let out = tokio::process::Command::new("powershell")
+            let out = no_console_async(&mut tokio::process::Command::new("powershell"))
                 .arg("-NoProfile")
                 .arg("-NonInteractive")
                 .arg("-Command")
@@ -1146,6 +1147,7 @@ fn npm_command_for_node(node_bin: &Path) -> tokio::process::Command {
     cmd.env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
         .env_remove("PI_POCKET_TOKEN")
         .env_remove("PI_POCKET_URL");
+    no_console_async(&mut cmd);
     cmd
 }
 
@@ -1432,7 +1434,7 @@ where
         let clone_ok = if repo_dir.join("bin").join("pi-pocket.js").is_file() {
             true
         } else {
-            match tokio::process::Command::new("git")
+            match no_console_async(&mut tokio::process::Command::new("git"))
                 .args(pinned_git_clone_args(&repo_dir))
                 .env_remove("PI_POCKET_TOKEN")
                 .env_remove("PI_POCKET_URL")
@@ -1796,6 +1798,7 @@ pub fn spawn_server_from_source_with_access(
     // processes: the server reads its own `config.json` from `--data` (SEC-08).
     cmd.env_remove("PI_POCKET_TOKEN")
         .env_remove("PI_POCKET_URL");
+    no_console_async(&mut cmd);
 
     for arg in server_launch_extra_args(data_dir, port, access_mode) {
         cmd.arg(arg);

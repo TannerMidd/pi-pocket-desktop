@@ -260,6 +260,7 @@ fn npm_command_for_node(node_bin: &Path) -> tokio::process::Command {
         cmd.env("PATH", build_path_with_prefix(bin_dir));
     }
     cmd.env("NPM_CONFIG_UPDATE_NOTIFIER", "false");
+    pp_protocol::proc_util::no_console_async(&mut cmd);
     cmd
 }
 
