@@ -122,6 +122,9 @@ async fn handle_command(
         // ── lane: composer.queue ──────────────────────────────────────────
         //    composer.queue: add new items at the end of this lane.
         // ── end of composer.queue lane header ──
+        cmd @ (BackendCommand::EditQueued { .. } | BackendCommand::EditHeld { .. }) => {
+            super::cmd_queue::handle(client, emit, cmd).await?;
+        }
         // ── lane: composer.input ──────────────────────────────────────────
         //    composer.input: add new items at the end of this lane.
         // ── end of composer.input lane header ──

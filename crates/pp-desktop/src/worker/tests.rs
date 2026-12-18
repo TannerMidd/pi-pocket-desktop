@@ -1262,3 +1262,179 @@ fn t08_tr06_send_then_stop_share_one_queue() {
         Some(Lane::Global)
     );
 }
+
+// ── B1-07d: edit queued & edit held (P-144, P-145) ───────────────────────────
+
+/// Mock server that records `(method, route_without_api, body)` for queue/held edit routes and
+/// answers with the given JSON draft body.
+async fn spawn_mock_queue_edit_server(
+    draft_json: &'static str,
+) -> (
+    String,
+    Arc<Mutex<Vec<(String, String, serde_json::Value)>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_srv = seen.clone();
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let seen = seen_srv.clone();
+            tokio::spawn(async move {
+                let (head, body) = read_request(&mut sock).await;
+                let first_line = head.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("");
+                let route = path.strip_prefix("/api").unwrap_or(path).to_string();
+                let json_body: serde_json::Value =
+                    serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
+                seen.lock().unwrap().push((method, route.clone(), json_body));
+                let (status, resp_body) = if route.ends_with("/edit-queued")
+                    || route.ends_with("/held")
+                {
+                    ("200 OK", draft_json)
+                } else {
+                    ("404 Not Found", r#"{"error":"Not found"}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}"), seen, handle)
+}
+
+/// P-144: `EditQueued` posts `{ submissionId }` to `/api/c/:id/edit-queued` and puts the returned
+/// text (and attachments) back into the composer above any existing draft.
+#[tokio::test]
+async fn b107d_p144_edit_queued_posts_and_restores_into_composer() {
+    const DRAFT: &str = r#"{"text":"revised queued prompt","attachments":[{"path":"/u/log.txt","name":"log.txt","mime":"text/plain","size":42}]}"#;
+    let (base_url, seen, server_task) = spawn_mock_queue_edit_server(DRAFT).await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+
+    let cmd = BackendCommand::EditQueued {
+        conv_id: 2,
+        submission_id: 17,
+    };
+    assert!(!cmd.is_passive(), "EditQueued must be user-initiated");
+
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        "tab-1".into(),
+        1,
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(Mutex::new(HashMap::new())),
+        cmd,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    let reqs = seen.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 1, "{reqs:?}");
+    assert_eq!(reqs[0].0, "POST");
+    assert_eq!(reqs[0].1, "/c/2/edit-queued");
+    assert_eq!(reqs[0].2, serde_json::json!({ "submissionId": 17 }));
+
+    let mut st = crate::app_state::DesktopState::new_with_demo(None, None, false);
+    st.select_session(2);
+    st.composer_edit.replace_text("typed meanwhile");
+    st.app.set_active_draft("typed meanwhile".into());
+
+    let evs = events.lock().unwrap().clone();
+    assert!(
+        !evs.iter()
+            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
+        "unexpected ActionError: {evs:?}"
+    );
+    for ev in evs {
+        st.apply_backend_event(ev);
+    }
+
+    assert_eq!(
+        st.composer_edit.text,
+        "revised queued prompt\n\ntyped meanwhile"
+    );
+    assert_eq!(st.pending_attachments.of(2).len(), 1);
+    assert_eq!(st.pending_attachments.of(2)[0].filename, "log.txt");
+
+    server_task.abort();
+}
+
+/// P-145: `EditHeld` posts `{ action: "edit", key }` to `/api/c/:id/held` and puts the returned
+/// text back into the composer.
+#[tokio::test]
+async fn b107d_p145_edit_held_posts_and_restores_into_composer() {
+    const DRAFT: &str = r#"{"text":"held message text","attachments":[]}"#;
+    let (base_url, seen, server_task) = spawn_mock_queue_edit_server(DRAFT).await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+
+    let cmd = BackendCommand::EditHeld {
+        conv_id: 2,
+        key: "held-42".into(),
+    };
+    assert!(!cmd.is_passive(), "EditHeld must be user-initiated");
+
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        "tab-1".into(),
+        1,
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(Mutex::new(HashMap::new())),
+        cmd,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    let reqs = seen.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 1, "{reqs:?}");
+    assert_eq!(reqs[0].0, "POST");
+    assert_eq!(reqs[0].1, "/c/2/held");
+    assert_eq!(
+        reqs[0].2,
+        serde_json::json!({ "action": "edit", "key": "held-42" })
+    );
+
+    let mut st = crate::app_state::DesktopState::new_with_demo(None, None, false);
+    st.select_session(2);
+    for ev in events.lock().unwrap().clone() {
+        st.apply_backend_event(ev);
+    }
+    assert_eq!(st.composer_edit.text, "held message text");
+
+    server_task.abort();
+}
