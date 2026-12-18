@@ -84,14 +84,19 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         description: "Run a local shell command inside the session cwd",
     },
     SlashCommand {
+        name: "until",
+        args_hint: "<command>",
+        description: "Pi keeps going until a check passes, such as npm test (5 checks at most)",
+    },
+    SlashCommand {
         name: "goal",
-        args_hint: "<test-command>",
-        description: "Set a verification command goal for the agent loop",
+        args_hint: "[command]",
+        description: "Show the current goal, or keep going until a command passes",
     },
     SlashCommand {
         name: "watch",
-        args_hint: "<pr-number>",
-        description: "Watch a GitHub pull request's CI checks",
+        args_hint: "[PR number or URL]",
+        description: "Watch this session's pull request: Pi fixes failed checks and answers reviews until it is merged",
     },
     SlashCommand {
         name: "turns",
@@ -768,5 +773,27 @@ mod tests {
 
         let exact = filter_slash_commands("/cwd");
         assert_eq!(exact.first().map(|c| c.name), Some("cwd"));
+    }
+
+    #[test]
+    fn b223a_p130_p132_slash_commands_offer_until_goal_watch() {
+        let by_u = filter_slash_commands("/u");
+        let until = by_u
+            .iter()
+            .find(|c| c.name == "until")
+            .expect("/u autocomplete must include /until");
+        assert_eq!(until.args_hint, "<command>");
+
+        let goal = filter_slash_commands("/goal")
+            .into_iter()
+            .find(|c| c.name == "goal")
+            .expect("/goal must be in SLASH_COMMANDS");
+        assert_eq!(goal.args_hint, "[command]");
+
+        let watch = filter_slash_commands("/watch")
+            .into_iter()
+            .find(|c| c.name == "watch")
+            .expect("/watch must be in SLASH_COMMANDS");
+        assert_eq!(watch.args_hint, "[PR number or URL]");
     }
 }

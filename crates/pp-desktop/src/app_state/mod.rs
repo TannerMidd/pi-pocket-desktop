@@ -517,6 +517,8 @@ pub struct DesktopState {
     // ── lane: composer.slash ──────────────────────────────────────────
     //    composer.slash: add new items at the end of this lane.
     // ── end of composer.slash lane header ──
+    /// Set by a slash command when refused (offline or missing args) so the composer keeps its text.
+    pub(crate) slash_keep_text: bool,
     // ── lane: transcript.view ─────────────────────────────────────────
     //    transcript.view: add new items at the end of this lane.
     // ── end of transcript.view lane header ──
@@ -875,6 +877,7 @@ impl DesktopState {
             // ── lane: composer.slash ──────────────────────────────────────────
             //    composer.slash: add new items at the end of this lane.
             // ── end of composer.slash lane header ──
+            slash_keep_text: false,
             // ── lane: transcript.view ─────────────────────────────────────────
             //    transcript.view: add new items at the end of this lane.
             // ── end of transcript.view lane header ──

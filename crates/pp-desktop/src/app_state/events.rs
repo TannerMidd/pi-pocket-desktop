@@ -500,6 +500,19 @@ impl DesktopState {
             // ── lane: composer.slash ──────────────────────────────────────────
             //    composer.slash: add new items at the end of this lane.
             // ── end of composer.slash lane header ──
+            BackendEvent::SlashCommandAccepted {
+                conv_id,
+                request_id,
+            } => {
+                self.submit_accepted(conv_id, &request_id);
+            }
+            BackendEvent::SlashCommandFailed {
+                conv_id,
+                request_id,
+                error,
+            } => {
+                self.slash_command_failed(conv_id, &request_id, &error);
+            }
             // ── lane: transcript.view ─────────────────────────────────────────
             //    transcript.view: add new items at the end of this lane.
             // ── end of transcript.view lane header ──

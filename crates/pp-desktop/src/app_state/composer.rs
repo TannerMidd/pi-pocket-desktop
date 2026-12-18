@@ -417,6 +417,13 @@ fn quote_lines(quote: &str) -> String {
         .join("\n")
 }
 
+/// Result of starting an async composer slash command (`SetGoal`, `WatchPr`) through the send path.
+pub(super) enum SlashSendStart {
+    Live(String),
+    Demo,
+    Refused,
+}
+
 impl DesktopState {
     /// Queues a local file upload as a pending composer attachment of session `conv_id`.
     pub fn enqueue_attachment_upload(&mut self, conv_id: ConversationId, path: PathBuf) {
@@ -694,69 +701,30 @@ impl DesktopState {
         false
     }
 
-    fn is_unextended_goal_or_watch(&self, raw: &str) -> bool {
-        let Some(rest) = raw.trim().strip_prefix('/') else {
-            return false;
-        };
-        let mut parts = rest.splitn(2, char::is_whitespace);
-        let cmd = parts.next().unwrap_or("");
-        let arg = parts.next().unwrap_or("").trim();
-        if arg.is_empty() {
-            return false;
-        }
-        let is_goal_or_watch =
-            cmd.eq_ignore_ascii_case("goal") || cmd.eq_ignore_ascii_case("watch");
-        is_goal_or_watch
-            && !self
-                .app
-                .server_meta
-                .extension_commands
-                .iter()
-                .any(|c| c.name.eq_ignore_ascii_case(cmd))
-    }
-
-    /// Sends a plain text message through the composer send path (`SubmitWithAttachments` with a
-    /// `SendingMessage` record, offline refusal, and `SendMode::Interrupt` reset). Used by
-    /// `/goal` and `/watch` when invoked via `execute_slash_command` without a server extension.
-    pub(super) fn submit_text_via_send_path(
+    /// Prepares a composer slash command (`SetGoal`, `WatchPr`) to run through the send path:
+    /// refuses while offline (leaving the text in the box), or records a `SendingMessage` so a
+    /// server failure restores the text into the composer (T-39).
+    pub(super) fn begin_slash_send(
         &mut self,
         id: ConversationId,
         raw: String,
-        mode: SendMode,
-    ) -> bool {
+    ) -> SlashSendStart {
         if self.is_sending(id) {
-            return false;
+            self.slash_keep_text = true;
+            return SlashSendStart::Refused;
         }
         let live = !self.app.demo_mode && self.cmd_tx.is_some();
         if live && !self.app.connection.is_connected() {
+            self.slash_keep_text = true;
             self.app.push_notice(
                 "error",
-                "You appear to be offline. Your message is still in the box: send it again once the server is back.",
+                "You appear to be offline. Your command is still in the box: try again once the server is back.",
             );
-            return false;
+            return SlashSendStart::Refused;
         }
-
-        let room_busy = self.app.rooms.get(&id).is_some_and(|r| r.is_busy());
-        let effective_mode = if mode == SendMode::Interrupt && !room_busy {
-            SendMode::Steer
-        } else {
-            mode
-        };
-        if self.app.send_mode == SendMode::Interrupt {
-            self.app.send_mode = SendMode::Steer;
-        }
-        self.remember_sent_prompt(id, &raw);
-        self.reset_history_browsing();
-
         if !live {
-            self.dispatch(AppAction::Submit {
-                id,
-                text: raw,
-                mode: effective_mode,
-            });
-            return true;
+            return SlashSendStart::Demo;
         }
-
         let fingerprint = format!("{raw}\u{0}");
         let request_id = match self.retry_requests.remove(&id) {
             Some((kept_fingerprint, kept_id)) if kept_fingerprint == fingerprint => kept_id,
@@ -766,21 +734,13 @@ impl DesktopState {
             request_id.clone(),
             SendingMessage {
                 conv_id: id,
-                text: raw.clone(),
+                text: raw,
                 quote: None,
                 attachments: Vec::new(),
                 fingerprint,
             },
         );
-        self.send_command(BackendCommand::SubmitWithAttachments {
-            id,
-            text: raw,
-            mode: effective_mode,
-            attachments: Vec::new(),
-            request_id,
-            inline_files: false,
-        });
-        true
+        SlashSendStart::Live(request_id)
     }
 
     pub fn submit_composer(&mut self) {
@@ -842,20 +802,21 @@ impl DesktopState {
         }
 
         // Built-in client slash commands & server extension commands.
-        // `/goal <arg>` and `/watch <arg>` without a server extension fall through to the normal
-        // composer send path (X-72) so offline refusal and failure recovery apply.
-        if expanded.starts_with('/')
-            && !self.is_unextended_goal_or_watch(&expanded)
-            && self.execute_slash_command(&expanded)
-        {
-            self.remember_sent_prompt(id, &expanded);
-            self.reset_history_browsing();
-            self.composer_edit.clear();
-            self.composer_input.clear_pastes(id);
-            self.note_typing(id, None);
-            self.set_active_draft(String::new());
-            self.save_prefs();
-            return;
+        if expanded.starts_with('/') {
+            self.slash_keep_text = false;
+            if self.execute_slash_command(&expanded) {
+                if std::mem::take(&mut self.slash_keep_text) {
+                    return;
+                }
+                self.remember_sent_prompt(id, &expanded);
+                self.reset_history_browsing();
+                self.composer_edit.clear();
+                self.composer_input.clear_pastes(id);
+                self.note_typing(id, None);
+                self.set_active_draft(String::new());
+                self.save_prefs();
+                return;
+            }
         }
 
         // As web `composer.js`: refuse while offline, and keep the words in the box.
@@ -1023,6 +984,30 @@ impl DesktopState {
         };
         self.app
             .push_notice("error", format!("Message not sent: {error}. {place}"));
+    }
+
+    /// A composer slash command (`SetGoal` / `WatchPr`) did not succeed (T-39): restore its text
+    /// back into the composer of its session and show the error notice.
+    pub fn slash_command_failed(&mut self, conv_id: ConversationId, request_id: &str, error: &str) {
+        let Some(msg) = self.sending_messages.remove(request_id) else {
+            self.app.push_notice("error", error.to_string());
+            return;
+        };
+        self.retry_requests
+            .insert(conv_id, (msg.fingerprint, request_id.to_string()));
+        let on_screen = self.app.active_session == Some(conv_id);
+        if !msg.text.is_empty() {
+            self.restore_words(conv_id, on_screen, &msg.text);
+        }
+        self.save_prefs();
+        let place = if on_screen {
+            "Your command is back in the box."
+        } else {
+            "Your command is back in the draft of its session."
+        };
+        let err_clean = error.trim().trim_end_matches('.');
+        self.app
+            .push_notice("error", format!("{err_clean}. {place}"));
     }
 
     /// Puts `words` back in the composer of `conv_id`, above anything typed since.

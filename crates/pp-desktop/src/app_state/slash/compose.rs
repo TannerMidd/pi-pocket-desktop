@@ -1,9 +1,32 @@
 //! Slash commands that steer the agent turn: model, thinking, plan, shell, goal, watch, turns.
 
-use pp_protocol::types::{ConversationId, ModelRef};
+use pp_protocol::types::{ConversationId, GoalState, ModelRef, WatchState};
 use pp_state::AppAction;
 
+use crate::worker::BackendCommand;
+
 use super::super::DesktopState;
+use super::super::composer::SlashSendStart;
+
+fn format_goal_summary(g: &GoalState) -> String {
+    match g.status.as_str() {
+        "met" if g.max > 0 => format!(
+            "Goal done: {} passes (check {} of {}).",
+            g.command, g.tries, g.max
+        ),
+        "met" => format!("Goal done: {} passes.", g.command),
+        "gave-up" if g.max > 0 => format!(
+            "Goal stopped: {} still fails after {} checks.",
+            g.command, g.max
+        ),
+        "gave-up" => format!("Goal stopped: {} still fails.", g.command),
+        _ if g.tries > 0 && g.max > 0 => format!(
+            "Current goal: until {} passes (check {} of {} failed).",
+            g.command, g.tries, g.max
+        ),
+        _ => format!("Current goal: until {} passes.", g.command),
+    }
+}
 
 impl DesktopState {
     /// Runs `cmd` when it is a command of this group. Returns `None` for other commands.
@@ -117,57 +140,51 @@ impl DesktopState {
                 }
                 true
             }
+            "until" => {
+                if arg.is_empty() {
+                    self.slash_keep_text = true;
+                    self.app.push_notice(
+                        "error",
+                        "Say which command has to pass, such as /until npm test.",
+                    );
+                } else if let Some(id) = active_id {
+                    self.set_goal_from_slash(id, arg, format!("/until {arg}"));
+                } else {
+                    self.slash_keep_text = true;
+                    self.app.push_notice("info", "Open a session to set a goal.");
+                }
+                true
+            }
             "goal" => {
                 if let Some(id) = active_id {
-                    if let Some(ext_cmd) = self
-                        .app
-                        .server_meta
-                        .extension_commands
-                        .iter()
-                        .find(|c| c.name.eq_ignore_ascii_case("goal"))
-                        .cloned()
-                    {
-                        self.dispatch(AppAction::RunExtensionCommand {
-                            id,
-                            command_id: ext_cmd.id,
-                            args: arg.to_string(),
-                        });
-                    } else if !arg.is_empty() {
-                        self.submit_text_via_send_path(
-                            id,
-                            format!("/goal {arg}"),
-                            self.app.send_mode,
-                        );
+                    if arg.is_empty() {
+                        let msg = match self.app.rooms.get(&id).and_then(|r| r.goal.as_ref()) {
+                            Some(g) => format_goal_summary(g),
+                            None => "No goal is set for this session. Use /until <command> or /goal <command> to set one.".to_string(),
+                        };
+                        self.app.push_notice("info", msg);
                     } else {
-                        self.app.push_notice("info", "Usage: /goal <test-command>");
+                        self.set_goal_from_slash(id, arg, format!("/goal {arg}"));
                     }
+                } else {
+                    self.slash_keep_text = true;
+                    self.app.push_notice("info", "Open a session to set a goal.");
                 }
                 true
             }
             "watch" => {
                 if let Some(id) = active_id {
-                    if let Some(ext_cmd) = self
-                        .app
-                        .server_meta
-                        .extension_commands
-                        .iter()
-                        .find(|c| c.name.eq_ignore_ascii_case("watch"))
-                        .cloned()
-                    {
-                        self.dispatch(AppAction::RunExtensionCommand {
-                            id,
-                            command_id: ext_cmd.id,
-                            args: arg.to_string(),
-                        });
-                    } else if !arg.is_empty() {
-                        self.submit_text_via_send_path(
-                            id,
-                            format!("/watch {arg}"),
-                            self.app.send_mode,
-                        );
+                    let raw = if arg.is_empty() {
+                        "/watch".to_string()
                     } else {
-                        self.app.push_notice("info", "Usage: /watch <pr-number>");
-                    }
+                        format!("/watch {arg}")
+                    };
+                    let pr = (!arg.is_empty()).then(|| arg.to_string());
+                    self.watch_pr_from_slash(id, pr, raw);
+                } else {
+                    self.slash_keep_text = true;
+                    self.app
+                        .push_notice("info", "Open a session to watch a pull request.");
                 }
                 true
             }
@@ -183,5 +200,123 @@ impl DesktopState {
             }
             _ => return None,
         })
+    }
+
+    fn set_goal_from_slash(&mut self, id: ConversationId, command: &str, raw: String) {
+        match self.begin_slash_send(id, raw) {
+            SlashSendStart::Refused => {}
+            SlashSendStart::Live(request_id) => {
+                self.send_command(BackendCommand::SetGoal {
+                    id,
+                    command: command.to_string(),
+                    request_id: Some(request_id),
+                });
+            }
+            SlashSendStart::Demo => {
+                let by = (!self.app.user.name.is_empty()).then(|| self.app.user.name.clone());
+                self.app.rooms.entry(id).or_default().goal = Some(GoalState {
+                    command: command.to_string(),
+                    by,
+                    status: "working".into(),
+                    tries: 0,
+                    max: 5,
+                });
+                self.app.push_notice(
+                    "info",
+                    format!(
+                        "Pi keeps going until {command} passes, checked after each answer."
+                    ),
+                );
+            }
+        }
+    }
+
+    fn watch_pr_from_slash(&mut self, id: ConversationId, pr: Option<String>, raw: String) {
+        match self.begin_slash_send(id, raw) {
+            SlashSendStart::Refused => {}
+            SlashSendStart::Live(request_id) => {
+                self.send_command(BackendCommand::WatchPr {
+                    id,
+                    pr,
+                    request_id: Some(request_id),
+                });
+            }
+            SlashSendStart::Demo => {
+                self.apply_demo_watch(id, pr.as_deref());
+            }
+        }
+    }
+
+    /// Starts watching a pull request from a UI button such as the session menu (`P-132`).
+    pub(crate) fn watch_pr_from_action(&mut self, id: ConversationId, pr: Option<String>) {
+        let live = !self.app.demo_mode && self.cmd_tx.is_some();
+        if live && !self.app.connection.is_connected() {
+            self.app.push_notice(
+                "error",
+                "You appear to be offline. Try again once the server is back.",
+            );
+            return;
+        }
+        if live {
+            self.send_command(BackendCommand::WatchPr {
+                id,
+                pr,
+                request_id: None,
+            });
+        } else {
+            self.apply_demo_watch(id, pr.as_deref());
+        }
+    }
+
+    /// Drops or dismisses the active session's goal (`POST /api/c/:id/goal { clear: true }`, P-130).
+    pub(crate) fn clear_goal(&mut self, id: ConversationId) {
+        let live = !self.app.demo_mode && self.cmd_tx.is_some();
+        if live && !self.app.connection.is_connected() {
+            self.app.push_notice(
+                "error",
+                "You appear to be offline. Try again once the server is back.",
+            );
+            return;
+        }
+        if live {
+            self.send_command(BackendCommand::ClearGoal { id });
+        } else if let Some(room) = self.app.rooms.get_mut(&id) {
+            room.goal = None;
+        }
+    }
+
+    /// Stops or dismisses the active session's pull request watch (`POST /api/c/:id/watch { stop: true }`, P-132).
+    pub(crate) fn unwatch_pr(&mut self, id: ConversationId) {
+        let live = !self.app.demo_mode && self.cmd_tx.is_some();
+        if live && !self.app.connection.is_connected() {
+            self.app.push_notice(
+                "error",
+                "You appear to be offline. Try again once the server is back.",
+            );
+            return;
+        }
+        if live {
+            self.send_command(BackendCommand::UnwatchPr { id });
+        } else if let Some(room) = self.app.rooms.get_mut(&id) {
+            room.watch = None;
+        }
+    }
+
+    fn apply_demo_watch(&mut self, id: ConversationId, pr: Option<&str>) {
+        let number = pr
+            .and_then(|raw| raw.trim().trim_start_matches('#').parse::<u64>().ok())
+            .unwrap_or(1);
+        self.app.rooms.entry(id).or_default().watch = Some(WatchState {
+            number,
+            url: String::new(),
+            title: String::new(),
+            status: "watching".into(),
+        });
+        self.app.push_notice(
+            "info",
+            format!(
+                "Watching PR #{number}: Pi hears when its checks fail, it has conflicts, or reviewers comment, until it is merged."
+            ),
+        );
     }
 }
