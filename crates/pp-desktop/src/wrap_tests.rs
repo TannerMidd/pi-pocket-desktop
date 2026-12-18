@@ -1065,3 +1065,228 @@ fn t05_l037_long_tag_and_worktree_branch_never_overflow() {
         );
     }
 }
+
+/// Minimal valid 1x1 RGBA PNG for headless image-decode tests.
+const B118C_PNG_1X1: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x60, 0x60, 0xf8,
+    0x0f, 0x00, 0x01, 0x04, 0x01, 0x00, 0x5f, 0xe5, 0xc3, 0x4b, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+fn b118c_user_attachment_state(
+    body: &str,
+    images: u32,
+    files: Option<Vec<serde_json::Value>>,
+) -> (
+    DesktopState,
+    tokio::sync::mpsc::UnboundedReceiver<crate::worker::BackendCommand>,
+) {
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(cmd_tx), None, true);
+    st.apply_scene("chat");
+    st.app.demo_mode = false;
+    st.app.inspector = pp_state::InspectorTab::None;
+    let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+    room.entries.clear();
+    room.order.clear();
+    room.live_blocks.clear();
+    room.live.busy = false;
+    room.live.tools.clear();
+    room.surfaces.clear();
+    room.approvals.clear();
+    room.entries.insert(
+        77,
+        ClientEntry::User {
+            id: 77,
+            text: body.to_string(),
+            images,
+            from: None,
+            files,
+            at: None,
+            presentation: None,
+        },
+    );
+    room.order.push(77);
+    room.entries_rev = room.entries_rev.wrapping_add(1);
+    (st, cmd_rx)
+}
+
+#[test]
+fn b118c_p068_user_entry_attachments_hide_paths_autoload_images_and_show_chips() {
+    use crate::worker::{BackendCommand, BackendEvent};
+
+    let server_dir = "/mnt/games/secret-uploads/session-101";
+    let png_path = format!("{server_dir}/mockup.png");
+    let pdf_path = format!("{server_dir}/architecture-spec.pdf");
+    let body = format!(
+        "Please review these files\n\nAttached files (saved on the server):\n\
+         - {png_path} (mockup.png, image/png, 4096 bytes)\n\
+         - {pdf_path} (architecture-spec.pdf, application/pdf, 98765 bytes)"
+    );
+
+    let (st, mut cmd_rx) = b118c_user_attachment_state(&body, 1, None);
+    let mut rt = run(st, (1280.0, 800.0));
+
+    // No visible element may expose the server heading, server paths, manual Load button, or redundant 1 image badge.
+    for el in rt.elements().iter().filter(|e| !e.exiting) {
+        if let Some(txt) = el.text.as_deref() {
+            assert!(
+                !txt.contains("saved on the server"),
+                "attachment heading leaked into visible text: {txt:?}"
+            );
+            assert!(
+                !txt.contains(server_dir),
+                "raw server path leaked into visible text: {txt:?}"
+            );
+            assert!(
+                !txt.contains("Load image") && !txt.starts_with("Load "),
+                "manual Load button must not appear: {txt:?}"
+            );
+            assert!(
+                txt != "1 image",
+                "redundant '1 image' badge must not appear"
+            );
+        }
+    }
+
+    assert!(
+        has_text(&rt, "Please review these files"),
+        "written user message must still render"
+    );
+    assert!(
+        has_key(&rt, "primary-eimg-ph-77-0"),
+        "image attachment must render a quiet loading placeholder before bytes arrive"
+    );
+    assert!(
+        has_key(&rt, "primary-eatt-77-0"),
+        "non-image PDF attachment must render as a chip"
+    );
+    assert!(
+        has_text(&rt, "architecture-spec.pdf"),
+        "PDF attachment chip must show the file name"
+    );
+    assert!(
+        has_text(&rt, "96.5 KB"),
+        "PDF attachment chip must show the formatted file size"
+    );
+    assert_no_horizontal_overflow(&rt, "", "B1-18c user attachments loading");
+
+    // Building the row must automatically start fetching the image (deduplicated across frames).
+    let mut fetched = Vec::new();
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        if let BackendCommand::FetchFileImage { conv_id: 101, path } = cmd {
+            fetched.push(path);
+        }
+    }
+    assert_eq!(
+        fetched,
+        vec![png_path.clone()],
+        "row build must auto-fetch mockup.png exactly once"
+    );
+
+    // Fetch failure must replace the placeholder with a short error line without re-fetching.
+    let img_key = format!("file:101:{png_path}");
+    rt.state
+        .apply_backend_event(BackendEvent::ImageFetchFailed {
+            key: img_key.clone(),
+        });
+    rt.invalidate();
+    for step in 4..8 {
+        rt.frame(step as f64 * 0.5);
+    }
+    assert!(
+        has_key(&rt, "primary-eimg-err-77-0"),
+        "failed image fetch must show a short error line"
+    );
+    assert!(
+        !has_key(&rt, "primary-eimg-ph-77-0"),
+        "failed image fetch must clear the loading placeholder"
+    );
+    assert!(
+        cmd_rx.try_recv().is_err(),
+        "failed image must not re-fetch in a loop"
+    );
+    assert_no_horizontal_overflow(&rt, "", "B1-18c user attachments error");
+
+    // Delivering decoded bytes must display the image thumbnail cleanly.
+    rt.state
+        .apply_backend_event(BackendEvent::ImageBytesReady {
+            key: img_key,
+            bytes: B118C_PNG_1X1.to_vec(),
+        });
+    rt.invalidate();
+    for step in 8..12 {
+        rt.frame(step as f64 * 0.5);
+    }
+    assert!(
+        has_key(&rt, "primary-eimg-77-0"),
+        "loaded image must render the thumbnail element"
+    );
+    assert_no_horizontal_overflow(&rt, "", "B1-18c user attachments loaded");
+}
+
+#[test]
+fn b118c_p069_entry_files_chip_opens_file_viewer() {
+    let (st, _cmd_rx) = b118c_user_attachment_state(
+        "Check this file",
+        0,
+        Some(vec![json!("src/app.ts")]),
+    );
+    let mut rt = run(st, (1280.0, 800.0));
+
+    assert!(
+        has_key(&rt, "primary-user-77-file-0"),
+        "entry.files chip must render"
+    );
+    assert!(
+        has_text(&rt, "app.ts"),
+        "entry.files chip must display the file basename"
+    );
+    assert_eq!(rt.state.app.inspector, pp_state::InspectorTab::None);
+
+    rt.click("primary-user-77-file-0");
+    for step in 4..8 {
+        rt.frame(step as f64 * 0.5);
+    }
+
+    assert_eq!(
+        rt.state.app.inspector,
+        pp_state::InspectorTab::Files,
+        "pressing an entry.files chip must open the Files inspector"
+    );
+    assert_eq!(
+        rt.state.app.rooms[&101].selected_file_path.as_deref(),
+        Some("src/app.ts"),
+        "pressing an entry.files chip must select its full path in the viewer"
+    );
+}
+
+#[test]
+fn b118c_p068_long_attachment_names_never_overflow() {
+    let long_png = format!(
+        "very-long-screenshot-filename-without-any-spaces-{}.png",
+        "a".repeat(80)
+    );
+    let long_pdf = format!(
+        "very-long-architecture-report-filename-without-spaces-{}.pdf",
+        "b".repeat(80)
+    );
+    let body = format!(
+        "Attached files (saved on the server):\n\
+         - /mnt/games/uploads/{long_png} ({long_png}, image/png, 2048 bytes)\n\
+         - /mnt/games/uploads/{long_pdf} ({long_pdf}, application/pdf, 1048576 bytes)"
+    );
+    let (st, _cmd_rx) = b118c_user_attachment_state(
+        &body,
+        0,
+        Some(vec![json!(format!("crates/deep/{long_pdf}"))]),
+    );
+    let rt = run(st, (900.0, 700.0));
+    assert_no_horizontal_overflow(
+        &rt,
+        "primary-user-77",
+        "B1-18c long attachment names at 900x700",
+    );
+}

@@ -15,7 +15,7 @@ use super::util::format_clock_hm;
 use super::TranscriptMetrics;
 use super::agent_cards::{parse_agent_cards, render_agent_cards};
 pub(crate) use self::attachments::{parse_attached_image_lines, render_entry_images};
-use self::attachments::build_attachment_strip;
+use self::attachments::{build_attachment_strip, split_attachments};
 use self::body::render_user_look_body;
 
 // ---------------------------------------------------------------------------
@@ -146,7 +146,7 @@ pub(crate) fn render_user_entry(
         );
 
     render_user_look_body(
-        s, id, body, pane_key, metrics, show_author, resolved_author,
+        s, id, split_attachments(body).0, pane_key, metrics, show_author, resolved_author,
         entry_images_el, attachments, actions_row, k, t,
     )
 }

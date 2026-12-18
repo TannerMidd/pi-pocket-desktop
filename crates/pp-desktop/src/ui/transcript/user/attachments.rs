@@ -1,6 +1,5 @@
-
 use pp_protocol::types::ConversationId;
-use rune::{Cursor, El, SurfaceFit, el, row, text};
+use rune::{Cursor, El, SurfaceFit, col, el, row, text};
 use rune_kit::Kit;
 use serde_json::Value;
 
@@ -11,32 +10,280 @@ use crate::ui::icons;
 
 use super::super::util::folder_basename;
 
-/// Parses `- <path> (<name>, image/..., ...)` attachment lines embedded in user prompts.
-pub(crate) fn parse_attached_image_lines(body: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for line in body.lines() {
-        let trimmed = line.trim();
-        let Some(rest) = trimmed.strip_prefix("- ") else {
-            continue;
-        };
-        let Some((path_part, meta_part)) = rest.split_once(" (") else {
-            continue;
-        };
-        if !meta_part.contains("image/") {
-            continue;
+fn format_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+/// Separator the server appends between a user's written text and the attached-files list
+/// (`web/ui.js` `ATTACHMENTS_HEADING`).
+pub(crate) const ATTACHMENTS_HEADING: &str = "\n\nAttached files (saved on the server):\n";
+const ATTACHMENTS_HEADING_BARE: &str = "Attached files (saved on the server):\n";
+const LINKED_SESSION_END: &str = "\n</linked-session-message>";
+
+/// Attached MIME types the server can pass to a vision-capable model (`web/ui.js` `MODEL_IMAGE_TYPES`).
+const MODEL_IMAGE_MIMES: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/heic",
+    "image/heif",
+    "image/heic-sequence",
+];
+/// Photos browsers/desktop decoders do not show directly: the server stores a converted JPEG on the entry.
+const HEIC_MIMES: &[&str] = &["image/heic", "image/heif", "image/heic-sequence"];
+const MAX_MODEL_IMAGE: u64 = 5 * 1024 * 1024;
+const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"];
+
+/// One parsed line from the server's `Attached files (saved on the server):` block
+/// (`web/transcript-messages.js` `parseAttachments`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ParsedAttachment {
+    pub path: Option<String>,
+    pub name: String,
+    pub mime: String,
+    pub size: Option<u64>,
+    pub noted: bool,
+}
+
+/// Where an attached picture thumbnail loads from (`web/ui.js` `attachedPictureSrc`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AttachedPictureSource {
+    File(String),
+    Entry(usize),
+}
+
+/// Splits a user prompt into `(written_text, attachments_block)` (`web/ui.js` `splitAttachments`).
+///
+/// Only the last heading counts, and never one inside a `</linked-session-message>` fence.
+/// Pre-0.14.0 messages of files alone begin directly with `"Attached files (saved on the server):\n"`.
+pub(crate) fn split_attachments(text: &str) -> (&str, Option<&str>) {
+    let fence_end = text.rfind(LINKED_SESSION_END);
+
+    if let Some(at) = text.rfind(ATTACHMENTS_HEADING) {
+        if fence_end.is_some_and(|fence| at < fence) {
+            return (text, None);
         }
-        let path = path_part.trim();
-        let name = meta_part
-            .split(',')
-            .next()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| folder_basename(path));
-        if !path.is_empty() {
-            out.push((path.to_string(), name.to_string()));
+        return (&text[..at], Some(&text[at + ATTACHMENTS_HEADING.len()..]));
+    }
+
+    if let Some(rest) = text.strip_prefix(ATTACHMENTS_HEADING_BARE) {
+        if fence_end.is_some() {
+            return (text, None);
+        }
+        return ("", Some(rest));
+    }
+
+    (text, None)
+}
+
+/// Parses one line matching `web/transcript-messages.js` `ATTACHED`:
+/// `/^- (.*) \(([^,]*), ([^,]*), (\d+) bytes\)( \[Image: .*)?$/`.
+fn parse_attachment_line(line: &str) -> ParsedAttachment {
+    if let Some(rest) = line.strip_prefix("- ") {
+        // Greedy `(.*)` for path means the rightmost valid ` (name, mime, N bytes)` wins.
+        for (open_idx, _) in rest.rmatch_indices(" (") {
+            let path = &rest[..open_idx];
+            let after_open = &rest[open_idx + 2..];
+            let Some((name, after_name)) = after_open.split_once(", ") else {
+                continue;
+            };
+            if name.contains(',') {
+                continue;
+            }
+            let Some((mime, after_mime)) = after_name.split_once(", ") else {
+                continue;
+            };
+            if mime.contains(',') {
+                continue;
+            }
+            let digits_len = after_mime
+                .bytes()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            if digits_len == 0 {
+                continue;
+            }
+            let Some(tail) = after_mime[digits_len..].strip_prefix(" bytes)") else {
+                continue;
+            };
+            if !tail.is_empty() && !tail.starts_with(" [Image: ") {
+                continue;
+            }
+            let Ok(size) = after_mime[..digits_len].parse::<u64>() else {
+                continue;
+            };
+            return ParsedAttachment {
+                path: Some(path.to_string()),
+                name: name.to_string(),
+                mime: mime.to_string(),
+                size: Some(size),
+                noted: !tail.is_empty(),
+            };
         }
     }
-    out
+
+    ParsedAttachment {
+        path: None,
+        name: line.strip_prefix("- ").unwrap_or(line).to_string(),
+        mime: String::new(),
+        size: None,
+        noted: false,
+    }
+}
+
+/// Parses the server's attachment block into structured rows (`web/transcript-messages.js` `parseAttachments`).
+pub(crate) fn parse_attachments(block: &str) -> Vec<ParsedAttachment> {
+    block
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(parse_attachment_line)
+        .collect()
+}
+
+fn is_heic_mime(mime: &str) -> bool {
+    HEIC_MIMES.iter().any(|m| m.eq_ignore_ascii_case(mime))
+}
+
+fn is_model_image_mime(mime: &str) -> bool {
+    MODEL_IMAGE_MIMES
+        .iter()
+        .any(|m| m.eq_ignore_ascii_case(mime))
+}
+
+/// Mirrors `web/ui.js` `MENTIONED_IMAGE`:
+/// `/(?:^|[\s([{])@(?:"[^"\n]*|[^\s"]*)\.(?:png|jpe?g|gif|webp|heic|heif)\b/i`.
+fn has_mentioned_image(text: &str) -> bool {
+    for (idx, _) in text.match_indices('@') {
+        if idx > 0 {
+            let prev = text[..idx].chars().next_back().unwrap_or(' ');
+            if !(prev.is_whitespace() || matches!(prev, '(' | '[' | '{')) {
+                continue;
+            }
+        }
+        let after = &text[idx + 1..];
+        let token = if let Some(quoted) = after.strip_prefix('"') {
+            let end = quoted.find(['"', '\n']).unwrap_or(quoted.len());
+            &quoted[..end]
+        } else {
+            let end = after
+                .find(|c: char| c.is_whitespace() || c == '"')
+                .unwrap_or(after.len());
+            &after[..end]
+        };
+        let lower = token.to_ascii_lowercase();
+        for ext in IMAGE_EXTS {
+            let needle = format!(".{ext}");
+            if let Some(pos) = lower.find(&needle) {
+                let after_ext = &lower[pos + needle.len()..];
+                let boundary = after_ext
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+                if boundary {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Resolves whether `file` renders as a thumbnail (and from where) or as a file chip
+/// (`web/ui.js` `attachedPictureSrc`).
+fn attached_picture_source(
+    file_idx: usize,
+    files: &[ParsedAttachment],
+    full_text: &str,
+    images_count: u32,
+) -> Option<AttachedPictureSource> {
+    let file = files.get(file_idx)?;
+    let path = file.path.as_deref().filter(|p| !p.is_empty())?;
+    if !file.mime.starts_with("image/") {
+        return None;
+    }
+
+    if !is_heic_mime(&file.mime) {
+        return Some(AttachedPictureSource::File(path.to_string()));
+    }
+
+    let sent_indices: Vec<usize> = files
+        .iter()
+        .enumerate()
+        .filter_map(|(i, each)| {
+            (is_model_image_mime(&each.mime)
+                && each.size.is_some_and(|sz| sz <= MAX_MODEL_IMAGE))
+            .then_some(i)
+        })
+        .collect();
+    if !file.noted
+        || has_mentioned_image(full_text)
+        || (images_count as usize) != sent_indices.len()
+    {
+        return None;
+    }
+    let pos = sent_indices.iter().position(|&i| i == file_idx)?;
+    Some(AttachedPictureSource::Entry(pos))
+}
+
+fn display_attachment_name(att: &ParsedAttachment) -> String {
+    let trimmed = att.name.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    if let Some(ref p) = att.path {
+        let base = folder_basename(p);
+        if !base.is_empty() {
+            return base.to_string();
+        }
+    }
+    "attachment".to_string()
+}
+
+/// Splits parsed attachments into `(pictures, other_files)` matching `web/transcript-messages.js`
+/// `MessageExtras`.
+pub(crate) fn classify_attachments<'a>(
+    files: &'a [ParsedAttachment],
+    full_text: &str,
+    images_count: u32,
+) -> (Vec<(AttachedPictureSource, String)>, Vec<&'a ParsedAttachment>) {
+    let mut pictures = Vec::new();
+    let mut others = Vec::new();
+
+    for (idx, file) in files.iter().enumerate() {
+        if let Some(src) = attached_picture_source(idx, files, full_text, images_count) {
+            pictures.push((src, display_attachment_name(file)));
+        } else {
+            others.push(file);
+        }
+    }
+
+    (pictures, others)
+}
+
+/// Extracts `(path, name)` pairs for file-backed image attachments in `body` (used by transcript
+/// entry memo keys).
+pub(crate) fn parse_attached_image_lines(body: &str) -> Vec<(String, String)> {
+    let Some(block) = split_attachments(body).1 else {
+        return Vec::new();
+    };
+    parse_attachments(block)
+        .into_iter()
+        .filter_map(|att| {
+            let path = att.path.as_deref().filter(|p| !p.is_empty())?.to_string();
+            if !att.mime.starts_with("image/") || is_heic_mime(&att.mime) {
+                return None;
+            }
+            let name = display_attachment_name(&att);
+            Some((path, name))
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -50,127 +297,208 @@ pub(crate) fn render_entry_images(
     k: &Kit,
     t: &PocketTokens,
 ) -> Option<El> {
-    let attached_imgs = if images_count == 0 && !body_for_attached.is_empty() {
-        parse_attached_image_lines(body_for_attached)
-    } else {
-        Vec::new()
-    };
+    let (_, attachments_block) = split_attachments(body_for_attached);
+    let parsed = attachments_block.map(parse_attachments).unwrap_or_default();
 
-    if images_count == 0 && attached_imgs.is_empty() {
+    let (pictures, others): (Vec<(AttachedPictureSource, String)>, Vec<&ParsedAttachment>) =
+        if attachments_block.is_some() {
+            classify_attachments(&parsed, body_for_attached, images_count)
+        } else if images_count > 0 {
+            let pics = (0..(images_count as usize))
+                .map(|idx| (AttachedPictureSource::Entry(idx), format!("Image #{}", idx + 1)))
+                .collect();
+            (pics, Vec::new())
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
+    if pictures.is_empty() && others.is_empty() {
         return None;
     }
 
-    let mut strip = row()
-        .key(format!("{pane_key}-eimgs-{entry_id}"))
-        .w_full()
-        .min_w(0.0)
-        .items_center()
-        .gap(8.0)
-        .flex_wrap();
+    let thumbs_el = if !pictures.is_empty() {
+        let mut strip = row()
+            .key(format!("{pane_key}-eimgs-{entry_id}"))
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(8.0)
+            .flex_wrap();
 
-    if images_count > 0 {
-        for idx in 0..(images_count as usize) {
-            let key = format!("entry:{conv_id}:{entry_id}:{idx}");
-            let label = format!("Image #{}", idx + 1);
+        for (idx, (src, label)) in pictures.into_iter().enumerate() {
+            let key = match &src {
+                AttachedPictureSource::Entry(img_idx) => {
+                    format!("entry:{conv_id}:{entry_id}:{img_idx}")
+                }
+                AttachedPictureSource::File(path) => format!("file:{conv_id}:{path}"),
+            };
+
             if let Some(img) = s.decoded_images.get(&key) {
-                let key_press = key.clone();
-                let title_press = format!("Entry #{entry_id} · {label}");
+                if img.error().is_some() {
+                    strip = strip.child(
+                        row()
+                            .key(format!("{pane_key}-eimg-err-{entry_id}-{idx}"))
+                            .fluid()
+                            .items_center()
+                            .gap(5.0)
+                            .px(9.0)
+                            .py(5.0)
+                            .radius(8.0)
+                            .fill(t.well)
+                            .border(1.0, t.hair)
+                            .child(icons::svg(&icons::ALERT, 12.5, t.muted))
+                            .child(
+                                text(format!("Couldn't display {label}"))
+                                    .font(k.ty.small)
+                                    .color(t.muted)
+                                    .flow(),
+                            ),
+                    );
+                } else {
+                    let key_press = key.clone();
+                    let title_press = match &src {
+                        AttachedPictureSource::Entry(_) if attachments_block.is_none() => {
+                            format!("Entry #{entry_id} · {label}")
+                        }
+                        _ => label.clone(),
+                    };
+                    strip = strip.child(
+                        el().key(format!("{pane_key}-eimg-{entry_id}-{idx}"))
+                            .w(180.0)
+                            .h(120.0)
+                            .radius(8.0)
+                            .clip_rounded(8.0)
+                            .fill(t.well)
+                            .border(1.0, t.hair)
+                            .cursor(Cursor::Pointer)
+                            .pixels_fit(img.pixels(), SurfaceFit::Fit)
+                            .on_press(move |st: &mut DesktopState| {
+                                st.lightbox_image_key = Some(key_press.clone());
+                                st.lightbox_title = title_press.clone();
+                                st.open_overlay(Overlay::ImageLightbox);
+                            }),
+                    );
+                }
+            } else if s.image_fetch_failed.contains(&key) {
                 strip = strip.child(
-                    el().key(format!("{pane_key}-eimg-{entry_id}-{idx}"))
-                        .w(180.0)
-                        .h(120.0)
+                    row()
+                        .key(format!("{pane_key}-eimg-err-{entry_id}-{idx}"))
+                        .fluid()
+                        .items_center()
+                        .gap(5.0)
+                        .px(9.0)
+                        .py(5.0)
                         .radius(8.0)
-                        .clip_rounded(8.0)
                         .fill(t.well)
                         .border(1.0, t.hair)
-                        .cursor(Cursor::Pointer)
-                        .pixels_fit(img.pixels(), SurfaceFit::Fit)
-                        .on_press(move |st: &mut DesktopState| {
-                            st.lightbox_image_key = Some(key_press.clone());
-                            st.lightbox_title = title_press.clone();
-                            st.open_overlay(Overlay::ImageLightbox);
-                        }),
+                        .child(icons::svg(&icons::ALERT, 12.5, t.muted))
+                        .child(
+                            text(format!("Couldn't load {label}"))
+                                .font(k.ty.small)
+                                .color(t.muted)
+                                .flow(),
+                        ),
                 );
             } else {
-                let inflight = s.image_requests_inflight.contains(&key);
-                let btn_label = if inflight {
-                    format!("Loading image #{}…", idx + 1)
-                } else {
-                    format!("Load image #{}", idx + 1)
-                };
+                match &src {
+                    AttachedPictureSource::Entry(img_idx) => {
+                        s.request_entry_image(conv_id, entry_id, *img_idx);
+                    }
+                    AttachedPictureSource::File(path) => {
+                        s.request_file_image(conv_id, path);
+                    }
+                }
                 strip = strip.child(
                     row()
                         .key(format!("{pane_key}-eimg-ph-{entry_id}-{idx}"))
-                        .px(12.0)
-                        .py(9.0)
-                        .gap(6.0)
-                        .items_center()
-                        .radius(8.0)
-                        .fill(t.well)
-                        .hover_fill(k.c.hover)
-                        .border(1.0, t.hair_strong)
-                        .cursor(Cursor::Pointer)
-                        .on_press(move |st: &mut DesktopState| {
-                            st.ensure_entry_image(conv_id, entry_id, idx);
-                        })
-                        .child(icons::svg(&icons::EYE, 13.0, t.muted))
-                        .child(text(btn_label).font(k.ty.small_medium).color(t.muted)),
-                );
-            }
-        }
-    } else {
-        for (idx, (path, name)) in attached_imgs.into_iter().enumerate() {
-            let key = format!("file:{conv_id}:{path}");
-            if let Some(img) = s.decoded_images.get(&key) {
-                let key_press = key.clone();
-                let title_press = name.clone();
-                strip = strip.child(
-                    el().key(format!("{pane_key}-fimg-{entry_id}-{idx}"))
                         .w(180.0)
                         .h(120.0)
+                        .px(10.0)
+                        .center()
+                        .gap(6.0)
                         .radius(8.0)
-                        .clip_rounded(8.0)
                         .fill(t.well)
                         .border(1.0, t.hair)
-                        .cursor(Cursor::Pointer)
-                        .pixels_fit(img.pixels(), SurfaceFit::Fit)
-                        .on_press(move |st: &mut DesktopState| {
-                            st.lightbox_image_key = Some(key_press.clone());
-                            st.lightbox_title = title_press.clone();
-                            st.open_overlay(Overlay::ImageLightbox);
-                        }),
-                );
-            } else {
-                let inflight = s.image_requests_inflight.contains(&key);
-                let btn_label = if inflight {
-                    format!("Loading {name}…")
-                } else {
-                    format!("Load {name}")
-                };
-                let path_press = path.clone();
-                strip = strip.child(
-                    row()
-                        .key(format!("{pane_key}-fimg-ph-{entry_id}-{idx}"))
-                        .px(12.0)
-                        .py(9.0)
-                        .gap(6.0)
-                        .items_center()
-                        .radius(8.0)
-                        .fill(t.well)
-                        .hover_fill(k.c.hover)
-                        .border(1.0, t.hair_strong)
-                        .cursor(Cursor::Pointer)
-                        .on_press(move |st: &mut DesktopState| {
-                            st.ensure_file_image(conv_id, &path_press);
-                        })
-                        .child(icons::svg(&icons::EYE, 13.0, t.muted))
-                        .child(text(btn_label).font(k.ty.small_medium).color(t.muted)),
+                        .child(icons::svg(&icons::EYE, 13.0, t.faint))
+                        .child(
+                            text(format!("Loading {label}…"))
+                                .font(k.ty.small)
+                                .color(t.faint)
+                                .fluid()
+                                .truncate(),
+                        ),
                 );
             }
         }
-    }
 
-    Some(strip)
+        Some(strip)
+    } else {
+        None
+    };
+
+    let others_el = if !others.is_empty() {
+        let mut strip = row()
+            .key(format!("{pane_key}-eatt-{entry_id}"))
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(6.0)
+            .flex_wrap();
+
+        for (idx, att) in others.into_iter().enumerate() {
+            let name = display_attachment_name(att);
+            let mut chip = row()
+                .key(format!("{pane_key}-eatt-{entry_id}-{idx}"))
+                .fluid()
+                .items_center()
+                .gap(5.0)
+                .px(8.0)
+                .py(3.0)
+                .radius(t.r_pill)
+                .fill(t.well)
+                .border(1.0, t.hair)
+                .child(icons::svg(&icons::CLIP, 11.5, t.muted))
+                .child(
+                    text(name)
+                        .font(k.ty.small)
+                        .color(t.text)
+                        .fluid()
+                        .truncate(),
+                );
+            if let Some(bytes) = att.size {
+                chip = chip.child(
+                    text(format_bytes(bytes))
+                        .font(k.ty.small)
+                        .color(t.faint),
+                );
+            }
+            if let Some(ref p) = att.path
+                && !p.is_empty()
+            {
+                chip = chip.help(p.clone());
+            }
+            strip = strip.child(chip);
+        }
+
+        Some(strip)
+    } else {
+        None
+    };
+
+    match (thumbs_el, others_el) {
+        (Some(thumbs), Some(chips)) => Some(
+            col()
+                .key(format!("{pane_key}-eextras-{entry_id}"))
+                .w_full()
+                .min_w(0.0)
+                .gap(6.0)
+                .child(thumbs)
+                .child(chips),
+        ),
+        (Some(thumbs), None) => Some(thumbs),
+        (None, Some(chips)) => Some(chips),
+        (None, None) => None,
+    }
 }
 
 pub(crate) fn build_attachment_strip(
@@ -181,66 +509,212 @@ pub(crate) fn build_attachment_strip(
     k: &Kit,
     t: &PocketTokens,
 ) -> Option<El> {
-    let file_names: Vec<String> = files
+    let _ = images;
+
+    let file_items: Vec<(String, Option<String>)> = files
         .unwrap_or(&[])
         .iter()
         .filter_map(|v| {
-            v.get("name")
+            let full_path = v
+                .get("path")
                 .and_then(Value::as_str)
-                .or_else(|| v.get("path").and_then(Value::as_str))
                 .or_else(|| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let display_name = v
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
                 .map(|s| folder_basename(s).to_string())
+                .or_else(|| full_path.as_deref().map(|p| folder_basename(p).to_string()))?;
+            Some((display_name, full_path))
         })
         .collect();
 
-    if images == 0 && file_names.is_empty() {
+    if file_items.is_empty() {
         return None;
     }
 
+    let is_split = pane_key == "split";
     let mut strip = row()
         .key(format!("{pane_key}-user-{entry_id}-att"))
+        .w_full()
+        .min_w(0.0)
         .items_center()
         .gap(6.0)
         .flex_wrap();
 
-    if images > 0 {
-        let label = if images == 1 {
-            "1 image".to_string()
-        } else {
-            format!("{images} images")
-        };
-        strip = strip.child(
-            row()
-                .key(format!("{pane_key}-user-{entry_id}-imgs"))
-                .items_center()
-                .gap(4.0)
-                .px(7.0)
-                .py(2.0)
-                .radius(t.r_pill)
-                .fill(t.well)
-                .border(1.0, t.hair)
-                .child(icons::svg(&icons::EYE, 11.5, t.muted))
-                .child(text(label).font(k.ty.small).color(t.muted)),
-        );
-    }
+    for (idx, (fname, full_path)) in file_items.into_iter().enumerate() {
+        let mut chip = row()
+            .key(format!("{pane_key}-user-{entry_id}-file-{idx}"))
+            .fluid()
+            .items_center()
+            .gap(4.0)
+            .px(7.0)
+            .py(2.0)
+            .radius(t.r_pill)
+            .fill(t.well)
+            .border(1.0, t.hair)
+            .child(icons::svg(&icons::FILE, 11.5, t.muted))
+            .child(
+                text(fname.as_str())
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .fluid()
+                    .truncate(),
+            );
 
-    for (idx, fname) in file_names.iter().enumerate() {
-        strip = strip.child(
-            row()
-                .key(format!("{pane_key}-user-{entry_id}-file-{idx}"))
-                .fluid()
-                .items_center()
-                .gap(4.0)
-                .px(7.0)
-                .py(2.0)
-                .radius(t.r_pill)
-                .fill(t.well)
-                .border(1.0, t.hair)
-                .child(icons::svg(&icons::FILE, 11.5, t.muted))
-                .child(text(fname.as_str()).font(k.ty.small).color(t.muted).truncate()),
-        );
+        if let Some(open_path) = full_path {
+            chip = chip
+                .role("button")
+                .label(format!("Open {fname}"))
+                .hover_fill(k.c.hover)
+                .cursor(Cursor::Pointer)
+                .hit()
+                .help(format!("Sent with the message: {open_path}"))
+                .on_press(move |st: &mut DesktopState| {
+                    let target_conv = if is_split {
+                        st.app.split_session.or(st.app.active_session)
+                    } else {
+                        st.app.active_session
+                    };
+                    if let Some(cid) = target_conv {
+                        st.open_file_in_viewer(cid, &open_path, None);
+                    }
+                });
+        }
+
+        strip = strip.child(chip);
     }
 
     Some(strip)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn b118c_split_attachments_cases() {
+        // No heading.
+        assert_eq!(split_attachments("Hello world"), ("Hello world", None));
+
+        // Heading at end.
+        let with_heading = "Look at this\n\nAttached files (saved on the server):\n- /tmp/a.png (a.png, image/png, 42 bytes)";
+        assert_eq!(
+            split_attachments(with_heading),
+            ("Look at this", Some("- /tmp/a.png (a.png, image/png, 42 bytes)"))
+        );
+
+        // Pre-0.14.0 files-alone message (no leading blank line).
+        let bare = "Attached files (saved on the server):\n- /tmp/a.txt (a.txt, text/plain, 3 bytes)";
+        assert_eq!(
+            split_attachments(bare),
+            ("", Some("- /tmp/a.txt (a.txt, text/plain, 3 bytes)"))
+        );
+
+        // Heading inside a linked-session fence stays part of the text.
+        let fenced = "<linked-session-message>\nSee attached\n\nAttached files (saved on the server):\n- /tmp/a.txt (a.txt, text/plain, 3 bytes)\n</linked-session-message>";
+        assert_eq!(split_attachments(fenced), (fenced, None));
+
+        // Two headings: last one wins.
+        let two = "Quoted:\n\nAttached files (saved on the server):\n- /old (old, text/plain, 1 bytes)\n\nAttached files (saved on the server):\n- /new (new, text/plain, 2 bytes)";
+        assert_eq!(
+            split_attachments(two),
+            (
+                "Quoted:\n\nAttached files (saved on the server):\n- /old (old, text/plain, 1 bytes)",
+                Some("- /new (new, text/plain, 2 bytes)")
+            )
+        );
+
+        // Heading inside fence followed by a real trailing heading after the fence.
+        let fence_then_real = format!(
+            "{fenced}\n\nAttached files (saved on the server):\n- /real/b.pdf (b.pdf, application/pdf, 99 bytes)"
+        );
+        assert_eq!(
+            split_attachments(&fence_then_real),
+            (
+                fenced,
+                Some("- /real/b.pdf (b.pdf, application/pdf, 99 bytes)")
+            )
+        );
+    }
+
+    #[test]
+    fn b118c_parse_attachments_web_fixtures() {
+        let block = "\n\
+- /srv/uploads/shot.png (shot.png, image/png, 4096 bytes)\n\
+- /srv/uploads/photo.heic (photo.heic, image/heic, 12345 bytes) [Image: shown to you as JPEG.]\n\
+- /srv/dir (copy)/spec.pdf (spec.pdf, application/pdf, 98765 bytes)\n\
+   \n\
+- fallback note line\n";
+
+        let parsed = parse_attachments(block);
+        assert_eq!(
+            parsed,
+            vec![
+                ParsedAttachment {
+                    path: Some("/srv/uploads/shot.png".into()),
+                    name: "shot.png".into(),
+                    mime: "image/png".into(),
+                    size: Some(4096),
+                    noted: false,
+                },
+                ParsedAttachment {
+                    path: Some("/srv/uploads/photo.heic".into()),
+                    name: "photo.heic".into(),
+                    mime: "image/heic".into(),
+                    size: Some(12345),
+                    noted: true,
+                },
+                ParsedAttachment {
+                    path: Some("/srv/dir (copy)/spec.pdf".into()),
+                    name: "spec.pdf".into(),
+                    mime: "application/pdf".into(),
+                    size: Some(98765),
+                    noted: false,
+                },
+                ParsedAttachment {
+                    path: None,
+                    name: "fallback note line".into(),
+                    mime: String::new(),
+                    size: None,
+                    noted: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn b118c_classify_attachments_heic_and_images() {
+        let files = parse_attachments(
+            "- /srv/u/a.png (a.png, image/png, 4096 bytes)\n\
+             - /srv/u/b.heic (b.heic, image/heic, 12345 bytes) [Image: shown to you as JPEG.]\n\
+             - /srv/u/c.pdf (c.pdf, application/pdf, 98765 bytes)",
+        );
+
+        let (pics, others) = classify_attachments(&files, "look at these", 2);
+        assert_eq!(
+            pics,
+            vec![
+                (AttachedPictureSource::File("/srv/u/a.png".into()), "a.png".into()),
+                (AttachedPictureSource::Entry(1), "b.heic".into()),
+            ]
+        );
+        assert_eq!(others.len(), 1);
+        assert_eq!(others[0].name, "c.pdf");
+
+        // When an @mentioned image is present in the text, HEIC falls back to a chip (entry index unsure).
+        let (pics_mentioned, others_mentioned) =
+            classify_attachments(&files, "compare with @ref.png", 2);
+        assert_eq!(
+            pics_mentioned,
+            vec![(AttachedPictureSource::File("/srv/u/a.png".into()), "a.png".into())]
+        );
+        assert_eq!(others_mentioned.len(), 2);
+        assert_eq!(others_mentioned[0].name, "b.heic");
+        assert_eq!(others_mentioned[1].name, "c.pdf");
+    }
+}
