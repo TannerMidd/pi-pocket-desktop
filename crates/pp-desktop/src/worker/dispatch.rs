@@ -217,6 +217,10 @@ async fn handle_command(
         | BackendCommand::SetRepoWatchAnyone { .. }) => {
             super::cmd_hooks::handle(client, emit, emit_srv, cmd).await?;
         }
+        cmd @ (BackendCommand::PollBackgroundOutput { .. }
+        | BackendCommand::LoadBackgroundJobs { .. }) => {
+            super::cmd_background::handle(client, bg_attempt_ids, emit, emit_srv, cmd).await?;
+        }
         // ── lane: boards.running ──────────────────────────────────────────
         //    boards.running: add new items at the end of this lane.
         // ── end of boards.running lane header ──
