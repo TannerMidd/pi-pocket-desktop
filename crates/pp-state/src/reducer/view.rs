@@ -1,9 +1,13 @@
 use std::collections::HashSet;
 
 use pp_protocol::sse::is_entry_partial;
-use pp_protocol::types::{ClientBlock, LiveBlockItem, LiveMessagePayload, ViewPayload};
+use pp_protocol::types::{
+    ChatMessage, ClientBlock, ClientEntry, ConversationId, LiveBlockItem, LiveMessagePayload,
+    ViewPayload,
+};
 
-use crate::state::RoomState;
+use super::paging::{apply_context_page, earlier_anchor};
+use crate::state::{AppState, RoomState};
 
 /// Why a live message delta does not fit the blocks this window has (ST-08, web `live.js`).
 ///
@@ -437,6 +441,167 @@ pub(super) fn apply_view_payload(
     room.viewers = view.viewers;
     room.approvals = view.approvals;
     fit
+}
+
+/// Entries that a room the person left keeps: those of the newest rows of its order (ST-16, web
+/// `view-cache.js` `KEPT_PER_SESSION`).
+pub const KEPT_PER_ROOM: usize = 1500;
+
+/// What the rooms that the person left can keep in all, as the length of their entries in JSON
+/// (ST-16, web `view-cache.js` `KEPT_CHARS`, which counts UTF-16 units; this counts bytes).
+pub const KEPT_BYTES: usize = 16_000_000;
+
+/// Chat messages that a room keeps, the newest (ST-16, web `people-state.js` `CHAT_LIMIT`).
+pub const CHAT_LIMIT: usize = 500;
+
+/// Keeps the newest [`CHAT_LIMIT`] messages of `chat`.
+pub(super) fn cap_chat(chat: &mut Vec<ChatMessage>) {
+    if chat.len() > CHAT_LIMIT {
+        chat.drain(..chat.len() - CHAT_LIMIT);
+    }
+}
+
+/// Records that a view for room `shown` came (ST-16, web `view-cache.js` `keepView`, `trimKept`).
+///
+/// When another room showed last, the person switched rooms. Each room that the person left
+/// (not `shown` and not the active session) keeps the entries of its newest [`KEPT_PER_ROOM`]
+/// rows and loses its pre-compaction history (web `navigate`: `history: null`). While the left
+/// rooms keep more than [`KEPT_BYTES`] in all, the room that showed longest ago goes.
+pub(super) fn note_room_shown(state: &mut AppState, shown: ConversationId) {
+    let newest = state
+        .rooms
+        .values()
+        .map(|room| room.visited)
+        .max()
+        .unwrap_or(0);
+    let Some(room) = state.rooms.get_mut(&shown) else {
+        return;
+    };
+    if newest != 0 && room.visited == newest {
+        return;
+    }
+    room.visited = newest + 1;
+
+    let active = state.active_session;
+    let mut left: Vec<(u64, ConversationId, usize)> = Vec::new();
+    for (&id, room) in &mut state.rooms {
+        if id == shown || Some(id) == active {
+            continue;
+        }
+        keep_newest(room);
+        left.push((room.visited, id, kept_size(room)));
+    }
+    let mut total: usize = left.iter().map(|&(_, _, size)| size).sum();
+    if total <= KEPT_BYTES {
+        return;
+    }
+    left.sort_unstable();
+    for (_, id, size) in left {
+        if total <= KEPT_BYTES {
+            break;
+        }
+        if size == 0 {
+            continue;
+        }
+        state.rooms.remove(&id);
+        total -= size;
+    }
+}
+
+/// Drops the history of a left room, and its entries before its newest [`KEPT_PER_ROOM`] rows
+/// (web `view-cache.js` `newestOf`). The order stays: "Show earlier" loads the rows again.
+fn keep_newest(room: &mut RoomState) {
+    if !room.history_entries.is_empty()
+        || room.history_has_more
+        || room.history_next_before.is_some()
+    {
+        room.history_entries = Vec::new();
+        room.history_has_more = false;
+        room.history_next_before = None;
+    }
+    if room.entries.len() <= KEPT_PER_ROOM {
+        return;
+    }
+    let from = room.order.len().saturating_sub(KEPT_PER_ROOM);
+    let keep: HashSet<u64> = room.order[from..].iter().copied().collect();
+    room.entries.retain(|id, _| keep.contains(id));
+    room.entry_revs.retain(|id, _| keep.contains(id));
+    room.entries.shrink_to_fit();
+    room.entry_revs.shrink_to_fit();
+    room.entries_rev = room.entries_rev.wrapping_add(1);
+}
+
+/// Counts the bytes written to it, and keeps none.
+struct ByteCount(usize);
+
+impl std::io::Write for ByteCount {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The length of the room's entries in JSON (web `view-cache.js` `keptSize`). It is measured
+/// again only after the entries change (`entries_rev`).
+fn kept_size(room: &mut RoomState) -> usize {
+    if let Some((rev, size)) = room.kept_size
+        && rev == room.entries_rev
+    {
+        return size;
+    }
+    let mut count = ByteCount(0);
+    for entry in room.entries.values() {
+        // A write to `ByteCount` does not fail, and an entry always serializes.
+        let _ = serde_json::to_writer(&mut count, entry);
+    }
+    room.kept_size = Some((room.entries_rev, count.0));
+    count.0
+}
+
+/// Merges a page of earlier context entries asked `before` the anchor `before` into room
+/// `conv_id` (ST-16, web `actions.js` `loadEarlier`).
+///
+/// A page for a room that is not the active session (the person left it) changes nothing. Else
+/// [`apply_context_page`] rules apply, and a whole entry of the page replaces a light (`partial`)
+/// entry that the room holds. Returns `true` when the page was applied.
+pub fn merge_context_page(
+    state: &mut AppState,
+    conv_id: ConversationId,
+    before: u64,
+    entries: Vec<ClientEntry>,
+) -> bool {
+    if state.active_session != Some(conv_id) {
+        return false;
+    }
+    let Some(room) = state.rooms.get_mut(&conv_id) else {
+        return false;
+    };
+    if earlier_anchor(room) != Some(before) {
+        return false;
+    }
+    let (whole, rest): (Vec<ClientEntry>, Vec<ClientEntry>) =
+        entries.into_iter().partition(|entry| {
+            !is_entry_partial(entry)
+                && room
+                    .entries
+                    .get(&entry.id())
+                    .is_some_and(is_entry_partial)
+        });
+    let applied = apply_context_page(room, before, rest);
+    if !whole.is_empty() {
+        for entry in whole {
+            let eid = entry.id();
+            let rev = room.entry_revs.entry(eid).or_insert(0);
+            *rev = rev.wrapping_add(1);
+            room.entries.insert(eid, entry);
+        }
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+    }
+    applied
 }
 
 impl RoomState {
@@ -1027,5 +1192,163 @@ mod tests {
         assert!(state.resync_needed, "orderFrom gap must request a full resync");
         assert!(room(&state).order.is_empty());
         assert!(room(&state).entries.is_empty());
+    }
+
+    fn t15_view_of(conv: u64, value: serde_json::Value) -> ServerEvent {
+        let mut value = value;
+        value["conversation"] = json!({"id": conv, "title": "T", "cwd": "/w"});
+        let payload: ViewPayload = serde_json::from_value(value).expect("view payload");
+        ServerEvent::View(Box::new(payload))
+    }
+
+    /// Shows room `conv` as the person does: it becomes the active session, then its view comes.
+    fn t15_show(state: &mut AppState, conv: u64, value: serde_json::Value) {
+        state.active_session = Some(conv);
+        apply_server_event(state, t15_view_of(conv, value));
+    }
+
+    fn t15_ids(room: &RoomState) -> Vec<u64> {
+        let mut ids: Vec<u64> = room.entries.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// ST-16 (web `view-merge.js` `mergeView`): a full view of the same session, as after a
+    /// reconnect, brings only the newest entries. The entries loaded before with "Show earlier"
+    /// stay, and the anchor of the next earlier page does not move back.
+    #[test]
+    fn t15_st16_full_view_keeps_older_loaded_entries() {
+        let mut state = AppState::default();
+        let order: Vec<u64> = (1..=200).collect();
+        let newest: Vec<serde_json::Value> = (121..=200).map(user).collect();
+        t15_show(
+            &mut state,
+            ROOM,
+            json!({"full": true, "order": order, "entries": newest}),
+        );
+        let earlier = (61..=120)
+            .map(|id| serde_json::from_value::<ClientEntry>(user(id)).expect("entry"))
+            .collect();
+        let room_mut = state.rooms.get_mut(&ROOM).expect("room");
+        assert!(crate::apply_context_page(room_mut, 121, earlier));
+        assert_eq!(crate::loaded_from(room(&state)), 60);
+
+        // The reconnect: 5 new rows, and only the newest 65 entries come.
+        let order: Vec<u64> = (1..=205).collect();
+        let newest: Vec<serde_json::Value> = (141..=205).map(user).collect();
+        t15_show(
+            &mut state,
+            ROOM,
+            json!({"full": true, "order": order, "entries": newest}),
+        );
+        let room = room(&state);
+        assert_eq!(t15_ids(room), (61..=205).collect::<Vec<_>>());
+        assert_eq!(crate::loaded_from(room), 60);
+        assert_eq!(crate::earlier_anchor(room), Some(61));
+    }
+
+    fn t15_big_room(state: &mut AppState) {
+        let order: Vec<u64> = (1..=2000).collect();
+        let entries: Vec<serde_json::Value> = (1..=2000).map(user).collect();
+        t15_show(
+            state,
+            ROOM,
+            json!({"full": true, "order": order, "entries": entries}),
+        );
+    }
+
+    /// ST-16 (web `view-cache.js` `KEPT_PER_SESSION`): a room the person left keeps at most its
+    /// newest 1500 entries, and its pre-compaction history goes (web `navigate`: `history: null`).
+    /// The room that shows keeps all of its entries.
+    #[test]
+    fn t15_st16_room_prunes_over_limit() {
+        let mut state = AppState::default();
+        t15_big_room(&mut state);
+        with_history(&mut state);
+        t15_show(&mut state, ROOM, json!({"full": false}));
+        assert_eq!(room(&state).entries.len(), 2000, "the shown room keeps all");
+        assert_eq!(room(&state).history_entries.len(), 3);
+
+        t15_show(
+            &mut state,
+            8,
+            json!({"full": true, "order": [1], "entries": [user(1)]}),
+        );
+        let left = room(&state);
+        assert_eq!(left.entries.len(), 1500);
+        assert_eq!(t15_ids(left), (501..=2000).collect::<Vec<_>>());
+        assert_eq!(left.order.len(), 2000, "the order stays whole");
+        assert_eq!(crate::loaded_from(left), 500);
+        assert!(left.history_entries.is_empty());
+        assert!(!left.history_has_more);
+        assert_eq!(left.entry_revs.len(), 1500);
+    }
+
+    fn t15_huge_room(state: &mut AppState, conv: u64) {
+        let text = "x".repeat(6_000_000);
+        t15_show(
+            state,
+            conv,
+            json!({"full": true, "order": [1], "entries": [{"kind": "user", "id": 1, "text": text}]}),
+        );
+    }
+
+    /// ST-16 (web `view-cache.js` `trimKept`): the rooms the person left may keep about 16 M
+    /// characters in all. Over that, the room shown longest ago goes first. The room that shows
+    /// stays.
+    #[test]
+    fn t15_st16_rooms_over_budget_evict_least_recent() {
+        let mut state = AppState::default();
+        for conv in [1, 2, 3] {
+            t15_huge_room(&mut state, conv);
+        }
+        assert_eq!(state.rooms.len(), 3, "12 M characters left: all stay");
+        t15_show(
+            &mut state,
+            4,
+            json!({"full": true, "order": [1], "entries": [user(1)]}),
+        );
+        let mut kept: Vec<u64> = state.rooms.keys().copied().collect();
+        kept.sort_unstable();
+        assert_eq!(kept, vec![2, 3, 4], "18 M characters left: room 1 goes");
+
+        // Room 2 shows again: it stays, and the least recent left room now is 3.
+        t15_show(&mut state, 2, json!({"full": false}));
+        t15_huge_room(&mut state, 5);
+        assert_eq!(state.rooms.len(), 4, "rooms 3, 2 and 4 left: 12 M characters");
+        t15_huge_room(&mut state, 6);
+        let mut kept: Vec<u64> = state.rooms.keys().copied().collect();
+        kept.sort_unstable();
+        assert_eq!(kept, vec![2, 4, 5, 6]);
+    }
+
+    fn t15_chat(full: bool, ids: std::ops::RangeInclusive<u32>) -> ServerEvent {
+        let messages: Vec<serde_json::Value> = ids
+            .map(|n| json!({"id": format!("m{n}"), "name": "Ada", "text": format!("hi {n}"), "at": n}))
+            .collect();
+        let chat = serde_json::from_value(json!({
+            "conversationId": ROOM,
+            "full": full,
+            "messages": messages,
+        }))
+        .expect("chat event");
+        ServerEvent::Chat(chat)
+    }
+
+    /// ST-16 (web `people-state.js` `CHAT_LIMIT`): a room keeps its newest 500 chat messages.
+    #[test]
+    fn t15_st16_chat_is_capped() {
+        let mut state = AppState::default();
+        apply_server_event(&mut state, t15_chat(true, 1..=600));
+        let chat = &room(&state).chat;
+        assert_eq!(chat.len(), 500);
+        assert_eq!(chat[0].id, "m101");
+        assert_eq!(chat[499].id, "m600");
+
+        apply_server_event(&mut state, t15_chat(false, 601..=610));
+        let chat = &room(&state).chat;
+        assert_eq!(chat.len(), 500);
+        assert_eq!(chat[0].id, "m111");
+        assert_eq!(chat[499].id, "m610");
     }
 }

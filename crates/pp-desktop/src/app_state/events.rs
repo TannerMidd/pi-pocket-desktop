@@ -424,11 +424,7 @@ impl DesktopState {
                     .rooms
                     .get(&conv_id)
                     .and_then(pp_state::earlier_anchor);
-                let applied = self
-                    .app
-                    .rooms
-                    .get_mut(&conv_id)
-                    .is_some_and(|room| pp_state::apply_context_page(room, before, entries));
+                let applied = pp_state::merge_context_page(&mut self.app, conv_id, before, entries);
                 self.on_find_context_page_loaded(
                     conv_id,
                     before,
