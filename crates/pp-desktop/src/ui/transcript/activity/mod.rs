@@ -10,6 +10,7 @@ use rune::{Cursor, El, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, mix};
 use crate::ui::icons;
 
@@ -18,7 +19,7 @@ use super::inline_artifact::{
     InlineArtifactRef, published as published_inline_artifact, render_inline_artifact_card,
 };
 use super::tools::{is_clipped_value, render_standalone_tool_result, render_tool_card};
-use self::summary::format_activity_summary;
+use self::summary::{format_activity_summary, format_group_duration};
 pub(crate) use self::thinking::render_thinking_item;
 
 // ---------------------------------------------------------------------------
@@ -45,14 +46,24 @@ pub(crate) fn render_activity_group(
     let is_expanded = default_open ^ s.app.expanded_groups.contains(&toggle_key);
 
     let status_icon = if has_running {
-        el().size(7.0, 7.0).radius(3.5).fill(t.brand)
+        el().key(format!("{pane_key}-ag-{seg_idx}-{group_id}-icon"))
+            .size(7.0, 7.0)
+            .radius(3.5)
+            .fill(t.brand)
     } else if has_error {
         icons::svg(&icons::ALERT, 12.5, t.err)
+            .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-icon"))
     } else {
         icons::svg(&icons::CHECK, 12.5, t.ok)
+            .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-icon"))
     };
 
     let summary_text = format_activity_summary(items, total_tools, s.app.thinking_mode);
+    let is_live = has_running
+        || items
+            .iter()
+            .any(|item| matches!(item, ActivityItem::Thinking { partial: true, .. }));
+    let group_time = format_group_duration(s, room, items, is_live);
     let chevron_icon = if is_expanded {
         &icons::CHEVRON_DOWN
     } else {
@@ -60,9 +71,11 @@ pub(crate) fn render_activity_group(
     };
 
     let toggle_key_press = toggle_key.clone();
-    let header_pill = row()
+    let mut header_pill = row()
         .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-hdr"))
         .w_fit()
+        .max_w_full()
+        .min_w(0.0)
         .items_center()
         .gap(7.0)
         .px(11.0)
@@ -88,8 +101,28 @@ pub(crate) fn render_activity_group(
             }
         })
         .child(status_icon)
-        .child(text(summary_text).font(k.ty.small_medium).color(t.muted))
-        .child(icons::svg(chevron_icon, 12.0, t.faint));
+        .child(
+            text(summary_text)
+                .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-sum"))
+                .font(k.ty.small_medium)
+                .color(t.muted)
+                .fluid()
+                .truncate(),
+        );
+
+    if let Some(dur) = group_time {
+        header_pill = header_pill.child(
+            text(dur)
+                .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-time"))
+                .font(k.ty.small)
+                .color(if is_live { t.muted } else { t.faint }),
+        );
+    }
+
+    header_pill = header_pill.child(
+        icons::svg(chevron_icon, 12.0, t.faint)
+            .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-chev")),
+    );
 
     // Render inline `ui` Pocket Surfaces and `artifact` (`inline: true`) cards directly at their
     // tool-call anchor (matching Web `InlineRow`), even when surrounding tool activity is folded.
