@@ -650,6 +650,11 @@ pub struct DesktopState {
     /// Generation cell tracked inside `render_file_viewer` so wrap toggles and image fetch
     /// updates invalidate the enclosing `inspector-window` memo immediately (SC-04, SC-05).
     pub file_viewer_ui_gen: std::rc::Rc<std::cell::Cell<u64>>,
+    /// Per-conversation expanded folder paths in the Files panel tree (B3-35a, P-201).
+    pub files_tree_expanded: HashMap<ConversationId, HashSet<String>>,
+    /// Generation cell tracked inside `render_files_tab` so folder expand/collapse changes
+    /// invalidate the enclosing `inspector-window` memo immediately (B3-35a, P-201).
+    pub files_tree_ui_gen: std::rc::Rc<std::cell::Cell<u64>>,
     // ── lane: people ──────────────────────────────────────────────────
     //    people: add new items at the end of this lane.
     // ── end of people lane header ──
@@ -990,6 +995,8 @@ impl DesktopState {
             last_peeks_sent: None,
             file_viewer_wrap: HashMap::new(),
             file_viewer_ui_gen: std::rc::Rc::new(std::cell::Cell::new(0)),
+            files_tree_expanded: HashMap::new(),
+            files_tree_ui_gen: std::rc::Rc::new(std::cell::Cell::new(0)),
             // ── lane: people ──────────────────────────────────────────────────
             //    people: add new items at the end of this lane.
             // ── end of people lane header ──
