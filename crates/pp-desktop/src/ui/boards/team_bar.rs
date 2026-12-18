@@ -22,14 +22,14 @@ use super::{
 /// a call may be allowed inline only when its whole subject fits on one line.
 const TILE_ALLOW_MAX_CHARS: usize = 80;
 
-fn whole_on_tile(subject: &str) -> bool {
+pub(crate) fn whole_on_tile(subject: &str) -> bool {
     subject.chars().count() <= TILE_ALLOW_MAX_CHARS
         && !subject.contains('\n')
         && !subject.contains('\r')
 }
 
 /// Viewers read and chat; they never steer Pi (`canSteer` in `web/people-state.js`).
-fn can_steer(s: &DesktopState) -> bool {
+pub(crate) fn can_steer(s: &DesktopState) -> bool {
     !s.app.user.role.eq_ignore_ascii_case("viewer")
 }
 
@@ -140,11 +140,15 @@ fn lookup_team_approval(
 }
 
 /// Non-owners cannot allow a call triggered by their own message when `approvalRule === "others"`.
-fn is_own_approval(s: &DesktopState, approval: &TeamApproval) -> bool {
+pub(crate) fn is_own_call(s: &DesktopState, requested_by: Option<&str>) -> bool {
     s.app.server_meta.approval_rule.as_deref() == Some("others")
         && !s.app.user.role.eq_ignore_ascii_case("owner")
         && !s.app.user.id.is_empty()
-        && approval.requested_by.as_deref() == Some(s.app.user.id.as_str())
+        && requested_by == Some(s.app.user.id.as_str())
+}
+
+fn is_own_approval(s: &DesktopState, approval: &TeamApproval) -> bool {
+    is_own_call(s, approval.requested_by.as_deref())
 }
 
 fn is_owner_blocked(s: &DesktopState, approval: &TeamApproval) -> bool {
