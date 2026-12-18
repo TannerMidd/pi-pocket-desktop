@@ -793,6 +793,8 @@ impl DesktopState {
         event_rx: Option<mpsc::Receiver<BackendEvent>>,
         demo_mode: bool,
     ) -> Self {
+        #[cfg(test)]
+        crate::test_fonts::use_app_fonts();
         let mut app = AppState::new();
         app.server_url = "http://127.0.0.1:8787".to_string();
         app.demo_mode = demo_mode;
