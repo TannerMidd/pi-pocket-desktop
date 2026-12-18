@@ -609,3 +609,185 @@ async fn t01_tr13_fork_and_resend_switch_once() {
         server.abort();
     }
 }
+
+// ── B1-07a: send safety (P-121, P-129) ───────────────────────────────────────
+
+/// A mock server that keeps the JSON body of every `POST …/submit` and answers `status`.
+async fn spawn_mock_submit_server(
+    status: &'static str,
+) -> (
+    String,
+    Arc<Mutex<Vec<serde_json::Value>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let bodies_srv = bodies.clone();
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let bodies = bodies_srv.clone();
+            tokio::spawn(async move {
+                let (head, body) = read_request(&mut sock).await;
+                let first_line = head.lines().next().unwrap_or("").to_string();
+                let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                let json = if path.ends_with("/submit") {
+                    bodies
+                        .lock()
+                        .unwrap()
+                        .push(serde_json::from_str(&body).unwrap_or_default());
+                    if status.starts_with("200") {
+                        r#"{"submissionId":1,"requestId":"r"}"#
+                    } else {
+                        r#"{"error":"The server is busy."}"#
+                    }
+                } else {
+                    r#"{"error":"Not found"}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}"), bodies, handle)
+}
+
+/// Runs every command in `rx` as the worker does; returns the events it emitted.
+async fn b107a_run_queued(
+    client: &PocketClient,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<BackendCommand>,
+) -> Vec<BackendEvent> {
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+    while let Ok(cmd) = rx.try_recv() {
+        if !matches!(
+            cmd,
+            BackendCommand::App(AppAction::Submit { .. })
+                | BackendCommand::SubmitWithAttachments { .. }
+        ) {
+            continue;
+        }
+        execute_command(
+            client.clone(),
+            Some("conn-1".into()),
+            "tab-1".into(),
+            1,
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(Mutex::new(HashMap::new())),
+            cmd,
+            &emit,
+            &emit_srv,
+        )
+        .await;
+    }
+    events.lock().unwrap().clone()
+}
+
+fn b107a_composer(
+    text: &str,
+) -> (
+    crate::app_state::DesktopState,
+    tokio::sync::mpsc::UnboundedReceiver<BackendCommand>,
+) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = crate::app_state::DesktopState::new_with_demo(Some(tx), None, false);
+    st.app.connection = pp_state::ConnectionStatus::Connected {
+        url: "http://127.0.0.1:1".into(),
+    };
+    st.app.connection_id = Some("conn-1".into());
+    st.select_session(2);
+    st.composer_edit.replace_text(text);
+    (st, rx)
+}
+
+/// P-129: with "Send @files along" on, `inlineFiles: true` reaches the submit route.
+#[tokio::test]
+async fn b107a_p129_inline_files_reach_submit_when_on() {
+    let (base_url, bodies, server_task) = spawn_mock_submit_server("200 OK").await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+
+    let (mut st, mut rx) = b107a_composer("look at @src/a.rs");
+    st.composer_inline_files = true;
+    st.submit_composer();
+    b107a_run_queued(&client, &mut rx).await;
+
+    let (mut off, mut rx_off) = b107a_composer("look at @src/a.rs");
+    off.composer_inline_files = false;
+    off.submit_composer();
+    b107a_run_queued(&client, &mut rx_off).await;
+
+    let bodies = bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    assert_eq!(bodies[0]["text"], "look at @src/a.rs");
+    assert_eq!(bodies[0]["inlineFiles"], true, "{}", bodies[0]);
+    assert!(
+        bodies[0]["requestId"]
+            .as_str()
+            .is_some_and(|r| !r.is_empty())
+    );
+    assert!(bodies[1].get("inlineFiles").is_none(), "{}", bodies[1]);
+    server_task.abort();
+}
+
+/// P-121: through the worker, a refused send gives the text back and shows one notice (no
+/// second `ActionError` banner); an accepted send ends its sending record.
+#[tokio::test]
+async fn b107a_p121_worker_failure_gives_text_back_once() {
+    let (base_url, _bodies, server_task) =
+        spawn_mock_submit_server("503 Service Unavailable").await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+    let (mut st, mut rx) = b107a_composer("hello");
+    st.submit_composer();
+    assert_eq!(st.composer_edit.text, "");
+    let events = b107a_run_queued(&client, &mut rx).await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
+        "{events:?}"
+    );
+    let notices_before = st.app.notices.len();
+    for ev in events {
+        st.apply_backend_event(ev);
+    }
+    assert_eq!(st.composer_edit.text, "hello");
+    assert_eq!(st.app.notices.len(), notices_before + 1);
+    assert!(
+        st.app
+            .notices
+            .last()
+            .unwrap()
+            .message
+            .contains("The server is busy."),
+        "{}",
+        st.app.notices.last().unwrap().message
+    );
+    server_task.abort();
+
+    let (base_url, _bodies, server_task) = spawn_mock_submit_server("200 OK").await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+    st.submit_composer();
+    assert!(st.is_sending(2));
+    for ev in b107a_run_queued(&client, &mut rx).await {
+        st.apply_backend_event(ev);
+    }
+    assert!(!st.is_sending(2));
+    assert_eq!(st.composer_edit.text, "");
+    server_task.abort();
+}

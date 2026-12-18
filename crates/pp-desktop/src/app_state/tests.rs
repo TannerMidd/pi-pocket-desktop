@@ -618,3 +618,243 @@ fn t01_tr09_switched_echo_keeps_session_and_draft() {
     assert_eq!(st.composer_edit.text, "draft A");
     assert_eq!(st.app.switch_seq, 5);
 }
+
+// ── B1-07a: send safety (P-121, P-128, P-129) ────────────────────────────────
+
+/// A connected state with session `id` on screen, and the receiver of its commands.
+fn b107a_connected(
+    id: ConversationId,
+) -> (DesktopState, tokio_mpsc::UnboundedReceiver<BackendCommand>) {
+    let (tx, rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.app.connection = pp_state::ConnectionStatus::Connected {
+        url: "http://127.0.0.1:1".into(),
+    };
+    st.app.connection_id = Some("conn-1".into());
+    st.select_session(id);
+    (st, rx)
+}
+
+/// The sends in `rx`: `(session, text, attachment paths, request id)`. A send is the composer's
+/// `SubmitWithAttachments` or a plain `Submit`.
+fn b107a_sends(
+    rx: &mut tokio_mpsc::UnboundedReceiver<BackendCommand>,
+) -> Vec<(ConversationId, String, Vec<String>, Option<String>)> {
+    let mut sends = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        match cmd {
+            BackendCommand::App(AppAction::Submit { id, text, .. }) => {
+                sends.push((id, text, Vec::new(), None));
+            }
+            BackendCommand::SubmitWithAttachments {
+                id,
+                text,
+                attachments,
+                request_id,
+                ..
+            } => sends.push((
+                id,
+                text,
+                attachments.into_iter().map(|a| a.path).collect(),
+                Some(request_id),
+            )),
+            _ => {}
+        }
+    }
+    sends
+}
+
+fn b107a_upload_done(st: &mut DesktopState, conv_id: ConversationId, local_id: u64, path: &str) {
+    st.apply_backend_event(BackendEvent::AttachmentUploaded {
+        conv_id,
+        local_id,
+        result: Ok(pp_protocol::UploadedAttachment {
+            path: path.into(),
+            name: "a.txt".into(),
+            mime: "text/plain".into(),
+            size: 3,
+        }),
+        preview_bytes: None,
+    });
+}
+
+/// P-121: a send that the server refuses gives the text back to the composer, with a notice.
+#[test]
+fn b107a_p121_failed_send_gives_text_back() {
+    let (mut st, mut rx) = b107a_connected(1);
+    st.composer_edit.replace_text("hello");
+    st.submit_composer();
+    assert_eq!(
+        st.composer_edit.text, "",
+        "the box clears at once, as on the web"
+    );
+
+    let sends = b107a_sends(&mut rx);
+    assert_eq!(sends.len(), 1);
+    let request_id = sends[0]
+        .3
+        .clone()
+        .expect("the composer send has a request id");
+    let notices_before = st.app.notices.len();
+
+    st.apply_backend_event(BackendEvent::SubmitFailed {
+        conv_id: 1,
+        request_id: request_id.clone(),
+        error: "HTTP 500: boom".into(),
+    });
+
+    assert_eq!(st.composer_edit.text, "hello");
+    assert_eq!(st.app.active_draft(), "hello", "the draft keeps it too");
+    assert_eq!(st.app.notices.len(), notices_before + 1);
+    let notice = st.app.notices.last().unwrap();
+    assert_eq!(notice.level, "error");
+    assert!(
+        notice.message.contains("Message not sent"),
+        "{}",
+        notice.message
+    );
+    assert!(notice.message.contains("boom"), "{}", notice.message);
+    assert!(!st.is_sending(1));
+
+    // The same message sent again keeps its request id: a first send that did go is not posted twice.
+    st.submit_composer();
+    let again = b107a_sends(&mut rx);
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].3.as_deref(), Some(request_id.as_str()));
+    st.apply_backend_event(BackendEvent::SubmitAccepted {
+        conv_id: 1,
+        request_id,
+    });
+    assert!(!st.is_sending(1));
+    assert!(st.retry_requests.is_empty());
+}
+
+/// P-121: text typed while the send was on its way stays, below the text that comes back.
+#[test]
+fn b107a_p121_failed_send_keeps_text_typed_since() {
+    let (mut st, mut rx) = b107a_connected(1);
+    st.composer_edit.replace_text("hello");
+    st.submit_composer();
+    let request_id = b107a_sends(&mut rx)[0].3.clone().unwrap();
+
+    st.composer_edit.replace_text("second thought");
+    st.composer_edit.set_selection(6, 6);
+    st.save_current_draft();
+    st.apply_backend_event(BackendEvent::SubmitFailed {
+        conv_id: 1,
+        request_id,
+        error: "offline".into(),
+    });
+
+    assert_eq!(st.composer_edit.text, "hello\n\nsecond thought");
+    assert_eq!(
+        (st.composer_edit.anchor, st.composer_edit.focus),
+        (13, 13),
+        "the caret stays in the new text"
+    );
+    assert_eq!(st.app.active_draft(), "hello\n\nsecond thought");
+}
+
+/// P-121: a failure for a session that is not on screen goes back to that session's draft,
+/// with its quote and its attachments.
+#[test]
+fn b107a_p121_failed_send_of_other_session_goes_to_its_draft() {
+    let (mut st, mut rx) = b107a_connected(1);
+    st.enqueue_attachment_upload(1, std::path::PathBuf::from("/nonexistent/a.txt"));
+    b107a_upload_done(&mut st, 1, 1, "uploads/1/a.txt");
+    st.app.quoted_entry = Some((7, "quoted line".into()));
+    st.composer_edit.replace_text("hello");
+    st.submit_composer();
+    let sends = b107a_sends(&mut rx);
+    assert_eq!(sends[0].1, "> quoted line\n\nhello");
+    assert_eq!(sends[0].2, vec!["uploads/1/a.txt".to_string()]);
+    assert!(
+        st.pending_attachments.is_empty(),
+        "the sent file leaves the box"
+    );
+    let request_id = sends[0].3.clone().unwrap();
+
+    st.select_session(2);
+    st.apply_backend_event(BackendEvent::SubmitFailed {
+        conv_id: 1,
+        request_id,
+        error: "HTTP 502".into(),
+    });
+    assert_eq!(st.composer_edit.text, "", "session 2's box is not touched");
+    assert!(st.pending_attachments.is_empty());
+    assert_eq!(
+        st.app.drafts.get(&1).map(String::as_str),
+        Some("> quoted line\n\nhello")
+    );
+
+    st.select_session(1);
+    assert_eq!(st.composer_edit.text, "> quoted line\n\nhello");
+    assert_eq!(
+        st.pending_attachments.len(),
+        1,
+        "the file is back in session 1"
+    );
+    assert!(st.pending_attachments[0].uploaded.is_some());
+}
+
+/// P-128: an upload belongs to its session: session B shows none of A's files, and a send in
+/// B takes none of them.
+#[test]
+fn b107a_p128_attachments_stay_with_their_session() {
+    let (mut st, mut rx) = b107a_connected(1);
+    st.enqueue_attachment_upload(1, std::path::PathBuf::from("/nonexistent/a.txt"));
+    b107a_upload_done(&mut st, 1, 1, "uploads/1/a.txt");
+    assert_eq!(st.pending_attachments.len(), 1);
+
+    st.select_session(2);
+    assert!(st.pending_attachments.is_empty(), "B's list is empty");
+    st.composer_edit.replace_text("hi from B");
+    st.submit_composer();
+    let sends = b107a_sends(&mut rx);
+    assert_eq!(sends.len(), 1);
+    assert_eq!(sends[0].0, 2);
+    assert!(
+        sends[0].2.is_empty(),
+        "no file of A goes with B: {:?}",
+        sends[0].2
+    );
+
+    st.select_session(1);
+    assert_eq!(st.pending_attachments.len(), 1, "A still has its file");
+}
+
+/// P-128: an upload that ends after a switch to another session still reaches its chip.
+#[test]
+fn b107a_p128_upload_result_after_switch_reaches_its_session() {
+    let (mut st, _rx) = b107a_connected(1);
+    st.enqueue_attachment_upload(1, std::path::PathBuf::from("/nonexistent/a.txt"));
+    st.select_session(2);
+    b107a_upload_done(&mut st, 1, 1, "uploads/1/a.txt");
+    assert!(st.pending_attachments.is_empty());
+
+    st.select_session(1);
+    assert_eq!(st.pending_attachments.len(), 1);
+    assert!(!st.pending_attachments[0].uploading);
+    assert!(st.pending_attachments[0].uploaded.is_some());
+}
+
+/// P-121 (web `composer.js`): while offline, no send is queued and the text stays.
+#[test]
+fn b107a_p121_offline_send_is_refused_and_text_stays() {
+    let (mut st, mut rx) = b107a_connected(1);
+    st.app.connection = pp_state::ConnectionStatus::Reconnecting {
+        url: "http://127.0.0.1:1".into(),
+        attempt: 2,
+        reason: "stream closed".into(),
+    };
+    st.app.quoted_entry = Some((7, "quoted line".into()));
+    st.composer_edit.replace_text("hello");
+    st.submit_composer();
+
+    assert!(b107a_sends(&mut rx).is_empty(), "no Submit is queued");
+    assert_eq!(st.composer_edit.text, "hello");
+    assert!(st.app.quoted_entry.is_some(), "the quote stays");
+    let notice = st.app.notices.last().expect("a notice");
+    assert_eq!(notice.level, "error");
+    assert!(notice.message.contains("offline"), "{}", notice.message);
+}
