@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use pp_protocol::types::{
     BrowserConsoleEntry,
     ConversationId,
@@ -5,7 +8,7 @@ use pp_protocol::types::{
 use pp_state::{AppAction, RoomState};
 use rune::{
     Color, Cursor, Drag, El, Icon, Key, KeyEvent, Phase, PointerEvent, ScrollSpec, SurfaceFit,
-    SurfacePlace, TextEdit, Tx, col, el, row, text,
+    SurfacePlace, TextEdit, Tx, WheelEvent, col, el, row, text,
 };
 use rune_kit::{Kit, ScrollBar, TextInput};
 use serde_json::json;
@@ -480,10 +483,31 @@ fn is_browser_stage_app_shortcut(ev: &KeyEvent) -> bool {
     false
 }
 
+fn is_browser_stage_paste_chord(ev: &KeyEvent) -> bool {
+    let extra_mod = if cfg!(target_os = "macos") {
+        ev.mods.ctrl
+    } else {
+        ev.mods.logo
+    };
+    if !ev.mods.shift && !ev.mods.alt && !extra_mod && is_cmd_shortcut_char(ev, 'v') {
+        return true;
+    }
+    !cfg!(target_os = "macos")
+        && matches!(ev.key, Key::Insert)
+        && ev.mods.shift
+        && !ev.mods.ctrl
+        && !ev.mods.cmd
+        && !ev.mods.alt
+        && !ev.mods.logo
+}
+
 /// Maps a Rune `KeyEvent` on the focused browser stage into a `/browser/input` payload, or `None`
 /// when the key must stay with the app (Tab navigation, app shortcuts, paste chord, or unmapped).
 fn browser_stage_key_event(ev: &KeyEvent, alt_graph: bool) -> Option<serde_json::Value> {
-    if matches!(ev.key, Key::Tab) || is_browser_stage_app_shortcut(ev) {
+    if matches!(ev.key, Key::Tab)
+        || is_browser_stage_app_shortcut(ev)
+        || is_browser_stage_paste_chord(ev)
+    {
         return None;
     }
 
@@ -531,6 +555,79 @@ fn browser_stage_key_event(ev: &KeyEvent, alt_graph: bool) -> Option<serde_json:
         }
         _ => None,
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PendingBrowserWheel {
+    local_x: f32,
+    local_y: f32,
+    stage_size: Option<(f32, f32)>,
+    dx: f64,
+    dy: f64,
+}
+
+fn clean_wheel_delta(v: f64) -> f64 {
+    if !v.is_finite() || v == 0.0 {
+        0.0
+    } else {
+        v
+    }
+}
+
+fn flush_pending_browser_wheel(
+    st: &mut DesktopState,
+    cid: ConversationId,
+    pending: &Rc<RefCell<Option<PendingBrowserWheel>>>,
+) {
+    let Some(p) = pending.borrow_mut().take() else {
+        return;
+    };
+    let dx = clean_wheel_delta(p.dx);
+    let dy = clean_wheel_delta(p.dy);
+    if dx == 0.0 && dy == 0.0 {
+        return;
+    }
+    let (_, fw, fh) = st
+        .browser_frame_meta
+        .get(&cid)
+        .copied()
+        .unwrap_or((0, 1280, 800));
+    let (x, y) = p
+        .stage_size
+        .and_then(|(w, h)| map_browser_local_to_frame(p.local_x, p.local_y, w, h, fw, fh))
+        .unwrap_or(((fw / 2) as i32, (fh / 2) as i32));
+    st.send_command(BackendCommand::SendBrowserInput {
+        conv_id: cid,
+        events: vec![json!({
+            "type": "wheel",
+            "x": x,
+            "y": y,
+            "dx": dx,
+            "dy": dy
+        })],
+    });
+}
+
+/// Routes root paste events into the focused browser stage as `{ "type": "text", "text" }`
+/// (matching web `browser-panel.js:306-324` and `browser-paste.js`).
+pub(crate) fn handle_browser_stage_paste(st: &mut DesktopState, text: &str, tx: &mut Tx) {
+    tx.live_only();
+    if text.is_empty()
+        || tx.focused() != Some("browser-live-frame")
+        || st.app.inspector != pp_state::InspectorTab::Browser
+        || st.app.active_modal.is_some()
+        || st.overlay.is_some()
+        || st.app.launcher_open
+    {
+        return;
+    }
+    let Some(cid) = st.app.active_session else {
+        return;
+    };
+    st.send_command(BackendCommand::SendBrowserInput {
+        conv_id: cid,
+        events: vec![json!({ "type": "text", "text": text })],
+    });
 }
 
 fn render_browser_live_stage(
@@ -593,8 +690,8 @@ fn render_browser_live_stage(
                             "type": "wheel",
                             "x": cx,
                             "y": cy,
-                            "deltaX": 0,
-                            "deltaY": dy
+                            "dx": 0,
+                            "dy": dy
                         })],
                     });
                 })
@@ -652,6 +749,7 @@ fn render_browser_live_stage(
                 .w(frame_w.max(1) as f32)
                 .h(frame_h.max(1) as f32)
         };
+        let pending_wheel: Rc<RefCell<Option<PendingBrowserWheel>>> = Rc::new(RefCell::new(None));
         let interactive_stage = kit_focus_ring(
             base.role("region")
                 .label("Live browser page")
@@ -661,9 +759,65 @@ fn render_browser_live_stage(
                 .focusable(true)
                 .focus_on_press()
                 .hit()
-                .help("Click or drag on the page; once focused, keys go to the page (Tab leaves)"),
+                .help("Click, scroll, or drag on the page; once focused, keys and paste go to the page (Tab leaves)"),
             k,
         )
+        .on_wheel(move |_st: &mut DesktopState, ev: WheelEvent, tx: &mut Tx| -> bool {
+            tx.live_only();
+            if !ev.dx.is_finite() || !ev.dy.is_finite() {
+                return true;
+            }
+            // Rune wheel deltas move content (+dx right, +dy down); web/CDP wheel deltas move
+            // the viewport (+dx right, +dy down), so negate both axes.
+            let ddx = clean_wheel_delta(-f64::from(ev.dx));
+            let ddy = clean_wheel_delta(-f64::from(ev.dy));
+            if ddx == 0.0 && ddy == 0.0 {
+                return true;
+            }
+            let schedule_flush = {
+                let mut slot = pending_wheel.borrow_mut();
+                if let Some(p) = slot.as_mut() {
+                    p.local_x = ev.x;
+                    p.local_y = ev.y;
+                    p.dx += ddx;
+                    p.dy += ddy;
+                    false
+                } else {
+                    *slot = Some(PendingBrowserWheel {
+                        local_x: ev.x,
+                        local_y: ev.y,
+                        stage_size: None,
+                        dx: ddx,
+                        dy: ddy,
+                    });
+                    true
+                }
+            };
+            if schedule_flush {
+                let pending_for_layout = Rc::clone(&pending_wheel);
+                tx.read_layout(
+                    "browser-live-frame",
+                    move |_st: &mut DesktopState, rect, tx| {
+                        tx.live_only();
+                        if let Some(r) = rect
+                            && let Some(p) = pending_for_layout.borrow_mut().as_mut()
+                        {
+                            p.stage_size = Some((r[2], r[3]));
+                        }
+                    },
+                );
+                let pending_for_flush = Rc::clone(&pending_wheel);
+                tx.read_highlights_after_layout(
+                    "browser-stage-scroll",
+                    std::iter::empty::<&str>(),
+                    move |st: &mut DesktopState, _batch, tx| {
+                        tx.live_only();
+                        flush_pending_browser_wheel(st, cid, &pending_for_flush);
+                    },
+                );
+            }
+            true
+        })
         .on_drag(move |st: &mut DesktopState, d: &mut Drag, tx: &mut Tx| {
             let (_, fw, fh) = st
                 .browser_frame_meta
@@ -1227,7 +1381,7 @@ mod b213c_tests {
     }
 
     #[inline(never)]
-    fn build_browser_runtime(
+    pub(super) fn build_browser_runtime(
         inspector_width: f32,
         frame_dims: Option<(u32, u32)>,
         png_dims: Option<(u32, u32)>,
@@ -1273,7 +1427,7 @@ mod b213c_tests {
         (rt, rx)
     }
 
-    fn drain_browser_inputs(rx: &mut mpsc::UnboundedReceiver<BackendCommand>) -> Vec<Value> {
+    pub(super) fn drain_browser_inputs(rx: &mut mpsc::UnboundedReceiver<BackendCommand>) -> Vec<Value> {
         let mut out = Vec::new();
         while let Ok(cmd) = rx.try_recv() {
             if let BackendCommand::SendBrowserInput { conv_id: 101, events } = cmd {
@@ -1295,7 +1449,7 @@ mod b213c_tests {
         }
     }
 
-    fn find_el(rt: &Runtime<DesktopState>, key: &str) -> Option<rune::ElementInfo> {
+    pub(super) fn find_el(rt: &Runtime<DesktopState>, key: &str) -> Option<rune::ElementInfo> {
         rt.elements()
             .into_iter()
             .find(|e| !e.exiting && e.key.as_deref() == Some(key))
@@ -1648,6 +1802,286 @@ mod b213c_tests {
     fn b213c_x13_fit_scales_to_panel() {
         assert_fit_case(640.0, (1280, 800), (16, 10));
         assert_fit_case(460.0, (390, 844), (13, 28));
+    }
+}
+
+#[cfg(test)]
+mod t97_tests {
+    use rune::{ClipboardContent, Key, KeyEvent, Mods};
+
+    use super::b213c_tests::{build_browser_runtime, drain_browser_inputs, find_el};
+    use crate::text_flow::check::rect_of;
+
+    #[test]
+    fn t97_x219_scroll_buttons_send_dx_dy() {
+        let (mut rt, mut rx) = build_browser_runtime(460.0, Some((1280, 800)), Some((16, 10)));
+        let _ = drain_browser_inputs(&mut rx);
+
+        let up = rect_of(&rt, "browser-scroll-up");
+        let ux = up[0] + up[2] * 0.5;
+        let uy = up[1] + up[3] * 0.5;
+        rt.pointer_down(ux, uy);
+        rt.pointer_up(ux, uy);
+        rt.frame(2.0);
+
+        let up_events = drain_browser_inputs(&mut rx);
+        assert_eq!(
+            up_events.len(),
+            1,
+            "X-219: Scroll up must emit 1 wheel event; got {up_events:?}"
+        );
+        let ev_up = &up_events[0];
+        assert_eq!(ev_up["type"], "wheel", "expected wheel event: {ev_up:?}");
+        assert_eq!(
+            ev_up.get("dx").and_then(|v| v.as_f64()),
+            Some(0.0),
+            "X-219: Scroll up must send dx=0: {ev_up:?}"
+        );
+        assert_eq!(
+            ev_up.get("dy").and_then(|v| v.as_f64()),
+            Some(-360.0),
+            "X-219: Scroll up must send dy=-360: {ev_up:?}"
+        );
+        assert!(
+            ev_up.get("deltaX").is_none() && ev_up.get("deltaY").is_none(),
+            "X-219: wheel event must not use deltaX/deltaY: {ev_up:?}"
+        );
+        assert_eq!(ev_up["x"], 640);
+        assert_eq!(ev_up["y"], 400);
+
+        let down = rect_of(&rt, "browser-scroll-down");
+        let dx = down[0] + down[2] * 0.5;
+        let dy = down[1] + down[3] * 0.5;
+        rt.pointer_down(dx, dy);
+        rt.pointer_up(dx, dy);
+        rt.frame(2.1);
+
+        let down_events = drain_browser_inputs(&mut rx);
+        assert_eq!(
+            down_events.len(),
+            1,
+            "X-219: Scroll down must emit 1 wheel event; got {down_events:?}"
+        );
+        let ev_down = &down_events[0];
+        assert_eq!(ev_down["type"], "wheel", "expected wheel event: {ev_down:?}");
+        assert_eq!(
+            ev_down.get("dx").and_then(|v| v.as_f64()),
+            Some(0.0),
+            "X-219: Scroll down must send dx=0: {ev_down:?}"
+        );
+        assert_eq!(
+            ev_down.get("dy").and_then(|v| v.as_f64()),
+            Some(360.0),
+            "X-219: Scroll down must send dy=360: {ev_down:?}"
+        );
+        assert!(
+            ev_down.get("deltaX").is_none() && ev_down.get("deltaY").is_none(),
+            "X-219: wheel event must not use deltaX/deltaY: {ev_down:?}"
+        );
+        assert_eq!(ev_down["x"], 640);
+        assert_eq!(ev_down["y"], 400);
+    }
+
+    #[inline(never)]
+    fn assert_stage_wheel_joins_one_frame() {
+        let (mut rt, mut rx) = build_browser_runtime(460.0, Some((1280, 800)), Some((16, 10)));
+        let _ = drain_browser_inputs(&mut rx);
+
+        let frame = rect_of(&rt, "browser-live-frame");
+        let px1 = frame[0] + frame[2] * 0.25;
+        let py1 = frame[1] + frame[3] * 0.25;
+        let px2 = frame[0] + frame[2] * 0.75;
+        let py2 = frame[1] + frame[3] * 0.5;
+
+        // Three wheel events in one frame must merge into one wheel event with summed dx/dy.
+        // Rune wheel deltas are positive for content moving right/down (scroll left/up), so
+        // negative Rune deltas scroll the remote page right/down (positive DOM/CDP dx/dy).
+        rt.wheel_xy(px1, py1, -10.0, -40.0);
+        rt.wheel_xy(px1, py1, -5.0, -60.0);
+        rt.wheel_xy(px2, py2, 0.0, -20.0);
+        rt.frame(2.0);
+
+        let frame1 = drain_browser_inputs(&mut rx);
+        assert_eq!(
+            frame1.len(),
+            1,
+            "X-219: 3 wheel events in one frame must merge into 1 wheel event; got {frame1:?}"
+        );
+        let ev1 = &frame1[0];
+        assert_eq!(ev1["type"], "wheel", "expected wheel event: {ev1:?}");
+        assert!(
+            ev1.get("deltaX").is_none() && ev1.get("deltaY").is_none(),
+            "X-219: wheel event must not use deltaX/deltaY: {ev1:?}"
+        );
+        let got_dx = ev1.get("dx").and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
+        let got_dy = ev1.get("dy").and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
+        assert!(
+            (got_dx - 15.0).abs() < 0.01 && (got_dy - 120.0).abs() < 0.01,
+            "X-219: expected merged dx=15, dy=120; got {ev1:?}"
+        );
+        let got_x = ev1["x"].as_i64().unwrap_or(-1);
+        let got_y = ev1["y"].as_i64().unwrap_or(-1);
+        assert!(
+            (got_x - 960).abs() <= 4 && (got_y - 400).abs() <= 4,
+            "X-219: expected pointer position mapped near (960, 400); got ({got_x}, {got_y}) in {ev1:?}"
+        );
+
+        // A wheel event on the next frame sends a separate event (accumulator reset cleanly).
+        rt.wheel_xy(px1, py1, 0.0, 50.0);
+        rt.frame(2.016);
+
+        let frame2 = drain_browser_inputs(&mut rx);
+        assert_eq!(
+            frame2.len(),
+            1,
+            "X-219: next frame's wheel must emit 1 new wheel event; got {frame2:?}"
+        );
+        let ev2 = &frame2[0];
+        assert_eq!(ev2["type"], "wheel");
+        let got_dx2 = ev2.get("dx").and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
+        let got_dy2 = ev2.get("dy").and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
+        assert!(
+            got_dx2.abs() < 0.01 && (got_dy2 + 50.0).abs() < 0.01,
+            "X-219: expected dx=0, dy=-50 on scroll up; got {ev2:?}"
+        );
+        let got_x2 = ev2["x"].as_i64().unwrap_or(-1);
+        let got_y2 = ev2["y"].as_i64().unwrap_or(-1);
+        assert!(
+            (got_x2 - 320).abs() <= 4 && (got_y2 - 200).abs() <= 4,
+            "X-219: expected pointer position mapped near (320, 200); got ({got_x2}, {got_y2}) in {ev2:?}"
+        );
+    }
+
+    #[inline(never)]
+    fn assert_stage_wheel_consumes_without_scrolling_panel() {
+        let (mut rt, mut rx) = build_browser_runtime(460.0, Some((1280, 800)), Some((16, 10)));
+        // Toggle Fit off so `browser-stage-scroll` has real scroll range, proving the stage
+        // claims the wheel before the enclosing scroll viewport moves.
+        let toggle = rect_of(&rt, "browser-fit-toggle");
+        let tx = toggle[0] + toggle[2] * 0.5;
+        let ty = toggle[1] + toggle[3] * 0.5;
+        rt.pointer_down(tx, ty);
+        rt.pointer_up(tx, ty);
+        rt.frame(2.0);
+        let _ = drain_browser_inputs(&mut rx);
+
+        let scroll_box = rect_of(&rt, "browser-stage-scroll");
+        let sx = scroll_box[0] + scroll_box[2] * 0.5;
+        let sy = scroll_box[1] + scroll_box[3] * 0.5;
+        rt.wheel_xy(sx, sy, 0.0, -120.0);
+        rt.frame(2.05);
+
+        let sent = drain_browser_inputs(&mut rx);
+        assert_eq!(sent.len(), 1, "X-219: wheel over unscaled stage must send 1 event; got {sent:?}");
+        let off = rt.scroll_offset_f64("browser-stage-scroll").unwrap_or((0.0, 0.0));
+        assert!(
+            off.0.abs() < 0.5 && off.1.abs() < 0.5,
+            "X-219: wheel over stage must scroll the page, not browser-stage-scroll (offset={off:?})"
+        );
+    }
+
+    #[test]
+    fn t97_x219_wheel_on_stage_sends_one_event_per_frame() {
+        assert_stage_wheel_joins_one_frame();
+        assert_stage_wheel_consumes_without_scrolling_panel();
+    }
+
+    #[test]
+    fn t97_x220_paste_with_stage_focus_goes_to_page() {
+        let (mut rt, mut rx) = build_browser_runtime(460.0, Some((1280, 800)), Some((16, 10)));
+        let _ = drain_browser_inputs(&mut rx);
+
+        let frame = rect_of(&rt, "browser-live-frame");
+        let cx = frame[0] + frame[2] * 0.5;
+        let cy = frame[1] + frame[3] * 0.5;
+
+        // Click the stage so it takes keyboard focus.
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(2.0);
+        let _ = drain_browser_inputs(&mut rx);
+
+        let stage = find_el(&rt, "browser-live-frame").expect("stage must exist");
+        assert!(stage.focused, "X-220: clicking browser-live-frame must focus it");
+
+        // Pressing Cmd/Ctrl+V must trigger Rune's root paste flow instead of forwarding a raw 'v' key.
+        rt.key(KeyEvent {
+            key: Key::Command('v'),
+            mods: Mods::CMD,
+        });
+        rt.frame(2.1);
+
+        let key_events = drain_browser_inputs(&mut rx);
+        assert!(
+            key_events.is_empty(),
+            "X-220: Cmd/Ctrl+V must not forward raw 'v' key to the page; got {key_events:?}"
+        );
+        let paste_reqs = rt.take_paste_requests();
+        assert_eq!(
+            paste_reqs.len(),
+            1,
+            "X-220: Cmd/Ctrl+V with focused browser-live-frame must request a root paste; got {paste_reqs:?}"
+        );
+        assert_eq!(
+            paste_reqs[0].target, None,
+            "X-220: paste request for browser stage must target root on_paste"
+        );
+
+        assert!(
+            rt.complete_paste(
+                paste_reqs[0].id,
+                Some(ClipboardContent::from("pasted from clipboard")),
+            ),
+            "complete_paste must accept the pending request"
+        );
+        rt.frame(2.2);
+
+        let pasted = drain_browser_inputs(&mut rx);
+        assert_eq!(
+            pasted.len(),
+            1,
+            "X-220: completing paste with focused stage must send 1 text event; got {pasted:?}"
+        );
+        assert_eq!(pasted[0]["type"], "text", "X-220: web sends type=text: {:?}", pasted[0]);
+        assert_eq!(pasted[0]["text"], "pasted from clipboard");
+
+        // Direct paste while stage has focus also routes as type=text.
+        rt.paste("second paste");
+        rt.frame(2.3);
+        let pasted2 = drain_browser_inputs(&mut rx);
+        assert_eq!(pasted2.len(), 1, "expected 1 text event; got {pasted2:?}");
+        assert_eq!(pasted2[0]["type"], "text");
+        assert_eq!(pasted2[0]["text"], "second paste");
+
+        // Empty paste must send nothing.
+        rt.paste("");
+        rt.frame(2.35);
+        assert!(
+            drain_browser_inputs(&mut rx).is_empty(),
+            "X-220: empty paste must send no browser input"
+        );
+
+        // Once focus leaves the stage (Tab), root paste must NOT go to the page.
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods::NONE,
+        });
+        rt.frame(2.4);
+        assert!(
+            !find_el(&rt, "browser-live-frame")
+                .expect("stage must exist")
+                .focused,
+            "Tab must leave browser-live-frame focus"
+        );
+        let _ = drain_browser_inputs(&mut rx);
+
+        rt.paste("not for page");
+        rt.frame(2.5);
+        let after_blur = drain_browser_inputs(&mut rx);
+        assert!(
+            after_blur.is_empty(),
+            "X-220: paste without stage focus must not go to the page; got {after_blur:?}"
+        );
     }
 }
 
