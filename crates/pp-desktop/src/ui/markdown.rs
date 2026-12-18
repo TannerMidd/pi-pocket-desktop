@@ -1038,9 +1038,7 @@ fn code_frame(look: CodeLook, state: &CodeBarState, card: El, c: &CodeFrame<'_>)
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 svg_source.hash(&mut h);
                 let key = format!("md-svg-{:016x}", h.finish());
-                if !st.decoded_images.contains_key(&key) {
-                    st.cache_image_bytes(key.clone(), svg_source.as_bytes().to_vec());
-                }
+                st.preview_svg(key.clone(), &svg_source);
                 st.lightbox_image_key = Some(key);
                 st.lightbox_title = "SVG Preview".to_owned();
                 st.open_overlay(Overlay::ImageLightbox);
@@ -2614,6 +2612,197 @@ mod tests {
             &rt_app,
             "-md-1-0",
             "X-66 4-column table at 1100 pt with inspector open",
+        );
+    }
+
+    // ---- T-60: X-97 (tables print `paint keep (scroll)` while the transcript scrolls) ----
+
+    /// The reply of sweep SW-G (session 222): 3 Markdown tables, a 60-line code fence and an
+    /// SVG fence, as `evidence/SW-G/06e-t27-3tables-tree.json` shows it.
+    fn t60_sw_g_reply() -> String {
+        let code: String = (2..=59)
+            .map(|i| {
+                format!(
+                    "    let step_{i:02}: f32 = (viewport - column * 0.{}).max(120.0); // line {i} of 60\n",
+                    (i + 1) % 9 + 1
+                )
+            })
+            .collect();
+        format!(
+            "## T-27 Markdown Stress: 3 Tables, 60-line Code, SVG Preview\n\n\
+             ### Table 1: Four-Column Matrix (X-66 half-width check)\n\n\
+             | Component | Min Width | Scroll Behavior | Verification Target |\n\
+             |---|---|---|---|\n\
+             | Markdown Table | 550 pt | One keyed frame + H-scroll | Zero overflow at 1100pt w/ inspector |\n\
+             | Code Fence | 280 pt | Horizontal scroll + Copy | Folds past 30 lines cleanly |\n\
+             | SVG Preview | 240 pt | Lightbox modal preview | Renders vector artwork |\n\
+             | Tool Body | 320 pt | Syntax colours + fold | Read & write steps highlighted |\n\n\
+             ### Table 2: Wide Six-Column Horizontal Scroll Matrix\n\n\
+             | Column One | Column Two | Column Three | Column Four | Column Five | Column Six Extended Notes |\n\
+             |---|---|---|---|---|---|\n\
+             | alpha-value-01 | beta-configuration | gamma-metric-value | delta-threshold-99 | epsilon-layout-check | Long trailing description to guarantee horizontal scroll overflow inside the single keyed scroll frame |\n\
+             | alpha-value-02 | beta-configuration | gamma-metric-value | delta-threshold-42 | epsilon-layout-check | Second row verifying consistent column alignment and zero paint keep warnings |\n\n\
+             ### Table 3: Compact Summary\n\n\
+             | Metric | Status |\n\
+             |---|---|\n\
+             | Paint keep warnings | Expected 0 |\n\
+             | Copy button feedback | Copied (~1.2s) |\n\n\
+             ### 60-Line Rust Code Block\n\n\
+             ```rust\npub fn verify_layout_metrics(viewport: f32, column: f32) -> f32 {{\n{code}}}\n```\n\n\
+             ### SVG Fence Preview\n\n\
+             ```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 120\" width=\"240\" height=\"120\">\n  \
+             <rect x=\"4\" y=\"4\" width=\"232\" height=\"112\" rx=\"12\" fill=\"#1e293b\" stroke=\"#ff7455\" stroke-width=\"3\"/>\n  \
+             <circle cx=\"60\" cy=\"60\" r=\"28\" fill=\"#38bdf8\"/>\n  \
+             <text x=\"108\" y=\"66\" fill=\"#f8fafc\" font-family=\"sans-serif\" font-size=\"18\">SW-G SVG</text>\n</svg>\n```\n"
+        )
+    }
+
+    #[test]
+    fn t60_x97_scrolling_tables_print_no_paint_keep() {
+        let mut st = reply_state(&t60_sw_g_reply());
+        {
+            let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+            for eid in 2u64..=6 {
+                room.entries.insert(
+                    eid,
+                    ClientEntry::Assistant {
+                        id: eid,
+                        blocks: vec![ClientBlock::Text {
+                            text: format!(
+                                "Follow-up entry {eid}: an aligned table.\n\n\
+                                 | Left | Centre | Right | Notes |\n\
+                                 |:---|:---:|---:|---|\n\
+                                 | a-{eid} | centre value | 1{eid}.50 | Long notes that wrap inside the cell of an aligned table |\n\
+                                 | b-{eid} | c | 2{eid}.75 | Short |\n"
+                            ),
+                        }],
+                        stop_reason: Some("stop".into()),
+                        error: None,
+                        model: None,
+                        provider: None,
+                        at: None,
+                        partial: None,
+                    },
+                );
+                room.order.push(eid);
+            }
+            room.entries_rev = room.entries_rev.wrapping_add(1);
+        }
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        // Strict: a mismatch panics with the path of the cell (`RUNE_PAINT_KEEP_STRICT=1`).
+        rt.set_paint_keep_strict(true);
+        for font in rune_theme_opencode::FONTS {
+            rt.add_static_font(font);
+        }
+        let (sans, mono) = rune_theme_opencode::FAMILIES;
+        rt.set_font_families(sans, mono);
+        rt.frame(0.0);
+        rt.frame(0.5);
+        let dt = 1.0 / 60.0;
+        let step = |rt: &mut Runtime<DesktopState>, n: usize| {
+            for _ in 0..n {
+                rt.frame(dt);
+            }
+        };
+        rt.update(|_, tx| {
+            tx.release_stick_bottom("primary-scroll");
+            tx.scroll_to_instant("primary-scroll", 0.0, 0.0);
+        });
+        step(&mut rt, 10);
+        // A person scrolls the transcript with the wheel, the pointer over the tables: down
+        // through all 3 tables, then back up, in small and large steps.
+        let (x, y) = (700.0, 420.0);
+        rt.pointer_move(x, y);
+        step(&mut rt, 2);
+        for dy in [40.0, 40.0, 120.0, 40.0, 200.0, 40.0, 40.0, 120.0] {
+            rt.wheel(x, y, dy);
+            step(&mut rt, 6);
+        }
+        for dy in [-40.0, -120.0, -40.0, -200.0, -40.0, -120.0, -40.0, -400.0] {
+            rt.wheel(x, y, dy);
+            step(&mut rt, 6);
+        }
+        // Mouse-wheel notches that glide over frames (fractional scroll offsets), as a real wheel.
+        for n in [1.0f32, 1.0, 1.0, -1.0, -1.0, -1.0, 1.0, 1.0] {
+            let mut ev = rune::WheelEvent::new(0.0, n * 120.0).at(x, y);
+            ev.notch = true;
+            ev.ticks = Some(n);
+            rt.wheel_event(ev);
+            step(&mut rt, 9);
+        }
+        // Sideways on each table, then the transcript again.
+        let tables: Vec<[f32; 4]> = rt
+            .elements()
+            .iter()
+            .filter(|e| !e.exiting && e.key.as_deref() == Some("scroll") && e.path.contains("-md-"))
+            .map(|e| e.rect)
+            .collect();
+        for r in tables {
+            let (cx, cy) = (r[0] + r[2] * 0.5, (r[1] + r[3] * 0.5).clamp(80.0, 640.0));
+            rt.pointer_move(cx, cy);
+            for dx in [-60.0, -200.0, 60.0, 200.0] {
+                rt.wheel_xy(cx, cy, dx, 0.0);
+                step(&mut rt, 4);
+            }
+        }
+        for dy in [60.0, 60.0, -60.0, -60.0] {
+            rt.wheel(x, y, dy);
+            step(&mut rt, 6);
+        }
+        assert_eq!(
+            rt.paint_keep_mismatches(),
+            0,
+            "scrolling a reply with 3 Markdown tables must print no `paint keep` warning"
+        );
+    }
+
+    // ---- T-60: SG-02 (the SVG Preview draws `<text>`) ----
+
+    #[test]
+    fn t60_sg02_svg_preview_swaps_in_the_drawing_with_text() {
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"40\"><text x=\"8\" y=\"28\" font-family=\"sans-serif\" font-size=\"20\">Label</text></svg>";
+        let mut rt = run_app(
+            reply_state(&format!("```svg\n{svg}\n```\n")),
+            (1280.0, 800.0),
+        );
+        press_element_by_label(&mut rt, "Preview SVG");
+        let key = rt
+            .state
+            .lightbox_image_key
+            .clone()
+            .expect("lightbox_image_key must be set");
+        // The shapes show at once (T-27); the drawing with the app fonts comes from a job.
+        assert!(rt.state.decoded_images.contains_key(&key));
+        let mut polls = 0;
+        while !rt.state.svg_raster_drawn(&key) {
+            polls += 1;
+            assert!(polls < 2000, "the SVG text job must finish");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            rt.update(|st, _| {
+                st.finish_svg_rasters();
+            });
+        }
+        let img = rt
+            .state
+            .decoded_images
+            .get(&key)
+            .expect("the drawing with text");
+        assert_eq!(img.wait().ok(), Some([240, 80]));
+        let drawn = img.id();
+        // Preview again: no second job, and the drawing with text stays.
+        rt.update(|st, _| st.overlay = None);
+        rt.frame(0.5);
+        press_element_by_label(&mut rt, "Preview SVG");
+        assert!(rt.state.svg_raster_drawn(&key));
+        assert!(!rt.state.finish_svg_rasters(), "no second job");
+        assert_eq!(
+            rt.state.decoded_images.get(&key).map(|i| i.id()),
+            Some(drawn)
         );
     }
 }
