@@ -2530,3 +2530,133 @@ async fn t50_x108_composer_errors_are_readable() {
         "the upload error must not show raw error text: {upload_error}"
     );
 }
+
+#[tokio::test]
+async fn b224a_p049_send_typing_posts_and_swallows_errors() {
+    use pp_protocol::types::TypingPlace;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback typing mock");
+    let addr = listener.local_addr().unwrap();
+    let seen: Arc<Mutex<Vec<(String, String, serde_json::Value)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let fail_next = Arc::new(AtomicBool::new(false));
+    let seen_srv = seen.clone();
+    let fail_srv = fail_next.clone();
+    let server_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let seen = seen_srv.clone();
+            let fail = fail_srv.clone();
+            tokio::spawn(async move {
+                let (head, body) = read_request(&mut sock).await;
+                let first_line = head.lines().next().unwrap_or("").to_string();
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let raw_path = parts.next().unwrap_or("");
+                let route = raw_path.strip_prefix("/api").unwrap_or(raw_path).to_string();
+                let parsed: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                seen.lock().unwrap().push((method, route, parsed));
+                let (status, resp_body) = if fail.load(Ordering::SeqCst) {
+                    ("500 Internal Server Error", r#"{"error":"boom"}"#)
+                } else {
+                    ("200 OK", r#"{"ok":true}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+
+    let client = PocketClient::new(&format!("http://{addr}"), "test-token").unwrap();
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let events_ev = events.clone();
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> =
+        Arc::new(move |ev| events_ev.lock().unwrap().push(ev));
+    let events_srv = events.clone();
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> =
+        Arc::new(move |ev| events_srv.lock().unwrap().push(BackendEvent::Server(ev)));
+    let bg_map: Arc<Mutex<HashMap<(u64, u64), String>>> = Arc::new(Mutex::new(HashMap::new()));
+
+    let cmd_start = BackendCommand::SendTyping {
+        id: 42,
+        place: Some(TypingPlace::Pi),
+    };
+    assert!(cmd_start.is_passive(), "SendTyping must be passive");
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        1,
+        bg_map.clone(),
+        cmd_start,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        2,
+        bg_map.clone(),
+        BackendCommand::SendTyping {
+            id: 42,
+            place: None,
+        },
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    // Server error must be silent (no ActionError banner).
+    fail_next.store(true, Ordering::SeqCst);
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        3,
+        bg_map,
+        BackendCommand::SendTyping {
+            id: 42,
+            place: Some(TypingPlace::Chat),
+        },
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    server_task.abort();
+
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![
+            (
+                "POST".to_string(),
+                "/c/42/typing".to_string(),
+                serde_json::json!({"where": "pi"}),
+            ),
+            (
+                "POST".to_string(),
+                "/c/42/typing".to_string(),
+                serde_json::json!({"where": null}),
+            ),
+            (
+                "POST".to_string(),
+                "/c/42/typing".to_string(),
+                serde_json::json!({"where": "chat"}),
+            ),
+        ],
+        "P-049: SendTyping must POST conversation typing with place"
+    );
+    assert!(
+        events.lock().unwrap().is_empty(),
+        "P-049: SendTyping errors must be silent and emit no events"
+    );
+}

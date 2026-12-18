@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use pp_protocol::{
     AgyRunSummary, AgyStepsResponse, Attachment, CleanupJobResponse, CleanupPlanResponse,
     ClientEntry, ConversationId, DesignArtifactSummary, DesignCheckResponse, DesignDetailResponse,
-    DesignExportResponse, DesignSystemResponse, ServerEvent, UploadedAttachment,
+    DesignExportResponse, DesignSystemResponse, ServerEvent, TypingPlace, UploadedAttachment,
 };
 use pp_state::{AppAction, SendMode};
 use serde_json::Value;
@@ -135,6 +135,11 @@ pub enum BackendCommand {
         conv_id: ConversationId,
         local_id: u64,
         path: PathBuf,
+    },
+    /// Tells others in `id` where this person is typing, or `None` when stopped (P-049).
+    SendTyping {
+        id: ConversationId,
+        place: Option<TypingPlace>,
     },
     // ── lane: composer.slash ──────────────────────────────────────────
     //    composer.slash: add new items at the end of this lane.
@@ -693,6 +698,7 @@ impl BackendCommand {
             //    composer.input: add new items at the end of this lane.
             // ── end of composer.input lane header ──
             Self::UploadAttachment { .. } => false,
+            Self::SendTyping { .. } => true,
             // ── lane: composer.slash ──────────────────────────────────────────
             //    composer.slash: add new items at the end of this lane.
             // ── end of composer.slash lane header ──

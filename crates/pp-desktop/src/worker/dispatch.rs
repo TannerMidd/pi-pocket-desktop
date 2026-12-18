@@ -128,6 +128,9 @@ async fn handle_command(
         cmd @ BackendCommand::UploadAttachment { .. } => {
             cmd_composer::handle(client, conn_id, seq, emit, emit_srv, cmd).await?;
         }
+        cmd @ BackendCommand::SendTyping { .. } => {
+            super::cmd_typing::handle(client, cmd).await?;
+        }
         // ── lane: composer.slash ──────────────────────────────────────────
         //    composer.slash: add new items at the end of this lane.
         // ── end of composer.slash lane header ──
