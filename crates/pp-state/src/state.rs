@@ -536,7 +536,7 @@ pub struct RoomState {
 impl RoomState {
     pub fn display_title(&self) -> &str {
         if self.header.title.trim().is_empty() {
-            "Untitled session"
+            "New session"
         } else {
             &self.header.title
         }
@@ -1689,4 +1689,21 @@ pub enum AppAction {
         token: String,
     },
     SpawnLocalServer,
+}
+
+#[cfg(test)]
+mod t56_tests {
+    use super::*;
+
+    #[test]
+    fn t56_sd04_empty_room_display_title_is_new_session() {
+        let mut room = RoomState::default();
+        assert_eq!(room.display_title(), "New session");
+
+        room.header.title = "   \t ".to_string();
+        assert_eq!(room.display_title(), "New session");
+
+        room.header.title = "Fix auth bug".to_string();
+        assert_eq!(room.display_title(), "Fix auth bug");
+    }
 }

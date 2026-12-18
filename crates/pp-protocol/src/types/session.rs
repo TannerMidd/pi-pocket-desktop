@@ -86,6 +86,29 @@ pub struct GuardStatus {
     pub extra: HashMap<String, Value>,
 }
 
+/// Unified Lancet Guard display state shared by the status line and Server Settings (SE-04).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardDisplayState {
+    Active,
+    WarmingUp,
+    Off,
+}
+
+impl GuardStatus {
+    /// Classifies guard status consistently across the status line and Server Settings.
+    pub fn display_state(&self) -> GuardDisplayState {
+        if self.enabled {
+            if self.ready || self.available {
+                GuardDisplayState::Active
+            } else {
+                GuardDisplayState::WarmingUp
+            }
+        } else {
+            GuardDisplayState::Off
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerAccessInfo {
@@ -464,7 +487,7 @@ impl SessionListItem {
         self.title
             .as_deref()
             .filter(|t| !t.trim().is_empty())
-            .unwrap_or("Untitled session")
+            .unwrap_or("New session")
     }
 
     pub fn is_archived(&self) -> bool {
@@ -617,4 +640,42 @@ pub struct PiSessionPreview {
     pub last: Vec<PiTailMessage>,
     #[serde(default)]
     pub pocket: Option<PiSessionContinued>,
+}
+
+#[cfg(test)]
+mod t56_tests {
+    use super::*;
+
+    #[test]
+    fn t56_sd04_empty_session_list_item_display_title_is_new_session() {
+        let mut item = SessionListItem::default();
+        assert_eq!(item.display_title(), "New session");
+
+        item.title = Some("   ".to_string());
+        assert_eq!(item.display_title(), "New session");
+
+        item.title = Some("Refactor parser".to_string());
+        assert_eq!(item.display_title(), "Refactor parser");
+    }
+
+    #[test]
+    fn t56_se04_guard_display_state_covers_all_combinations() {
+        let mut g = GuardStatus::default();
+        assert_eq!(g.display_state(), GuardDisplayState::Off);
+
+        g.available = true;
+        assert_eq!(g.display_state(), GuardDisplayState::Off);
+
+        g.enabled = true;
+        g.available = false;
+        g.ready = false;
+        assert_eq!(g.display_state(), GuardDisplayState::WarmingUp);
+
+        g.available = true;
+        assert_eq!(g.display_state(), GuardDisplayState::Active);
+
+        g.available = false;
+        g.ready = true;
+        assert_eq!(g.display_state(), GuardDisplayState::Active);
+    }
 }

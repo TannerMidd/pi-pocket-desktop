@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use pp_protocol::types::{DefaultModelSpec, ModelSummary};
+use pp_protocol::types::{DefaultModelSpec, GuardDisplayState, ModelSummary};
 use pp_state::{AppAction, format_token_count};
 use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text};
 use rune_kit::{Kit, ScrollBar, TextInput};
@@ -330,30 +330,26 @@ pub fn render_settings_modal(s: &DesktopState, k: &Kit) -> El {
         ));
     }
 
-    let guard_badge = if s.app.guard.enabled {
-        if s.app.guard.ready || s.app.guard.available {
-            Some(badge_pill_icon(
-                &icons::SHIELD,
-                12.5,
-                "Lancet Guard on",
-                t.ok,
-                t.ok_soft,
-                k,
-                &t,
-            ))
-        } else {
-            Some(badge_pill_icon(
-                &icons::SHIELD,
-                12.5,
-                "Lancet Guard warming up",
-                t.warn,
-                t.warn_soft,
-                k,
-                &t,
-            ))
-        }
-    } else if s.app.guard.available {
-        Some(badge_pill_icon(
+    let guard_badge = match s.app.guard.display_state() {
+        GuardDisplayState::Active => badge_pill_icon(
+            &icons::SHIELD,
+            12.5,
+            "Lancet Guard on",
+            t.ok,
+            t.ok_soft,
+            k,
+            &t,
+        ),
+        GuardDisplayState::WarmingUp => badge_pill_icon(
+            &icons::SHIELD,
+            12.5,
+            "Lancet Guard warming up",
+            t.warn,
+            t.warn_soft,
+            k,
+            &t,
+        ),
+        GuardDisplayState::Off => badge_pill_icon(
             &icons::SHIELD,
             12.5,
             "Lancet Guard off",
@@ -361,12 +357,10 @@ pub fn render_settings_modal(s: &DesktopState, k: &Kit) -> El {
             t.well,
             k,
             &t,
-        ))
-    } else {
-        None
+        ),
     };
 
-    let mut guard_body = col()
+    let guard_body = col()
         .w_full()
         .min_w(0.0)
         .gap(8.0)
@@ -389,10 +383,8 @@ pub fn render_settings_modal(s: &DesktopState, k: &Kit) -> El {
                         ),
                 )
                 .child(approval_seg),
-        );
-    if let Some(badge) = guard_badge {
-        guard_body = guard_body.child(row().w_full().items_center().gap(8.0).child(badge));
-    }
+        )
+        .child(row().w_full().items_center().gap(8.0).child(guard_badge));
 
     content = content.child(section_card(
         &icons::SHIELD,
@@ -1373,7 +1365,7 @@ mod b112d_tests {
         );
         assert_no_horizontal_overflow(&rt, "settings-studio-panel", "Settings guard off");
 
-        // {available: false, enabled: false} -> no badge / no "unknown" text
+        // {available: false, enabled: false} -> "Lancet Guard off" (SE-04: matches status line `guard off`)
         let (mut st, _rx) = settings_state();
         st.app.guard = GuardStatus {
             available: false,
@@ -1387,10 +1379,8 @@ mod b112d_tests {
             "L-023: !available && !enabled must show no 'unknown' text"
         );
         assert!(
-            !shows_text(&rt, "Lancet Guard off")
-                && !shows_text(&rt, "Lancet Guard on")
-                && !shows_text(&rt, "Lancet Guard warming up"),
-            "L-023: !available && !enabled must show nothing for the guard badge"
+            shows_text(&rt, "Lancet Guard off"),
+            "SE-04: !available && !enabled must show 'Lancet Guard off' to match status line"
         );
 
         // {available: true, enabled: true, ready: false} -> "Lancet Guard on"
@@ -1559,6 +1549,36 @@ mod b112d_tests {
         );
         rt.click("settings-default-model-done");
         settle(&mut rt, 6.0);
+    }
+
+    #[test]
+    fn t56_se04_guard_off_not_available_shows_pill_matching_status_line() {
+        // PI_POCKET_GUARD=off: enabled == false, available == false, ready == false.
+        let (mut st, _rx) = settings_state();
+        st.app.guard = GuardStatus {
+            available: false,
+            enabled: false,
+            ready: false,
+            ..GuardStatus::default()
+        };
+        let rt = run(st);
+        assert!(
+            shows_text(&rt, "guard off"),
+            "SE-04: status line must show 'guard off' when guard is disabled and unavailable"
+        );
+        assert!(
+            shows_text(&rt, "Lancet Guard off"),
+            "SE-04: Server Settings must show 'Lancet Guard off' pill whenever status line says 'guard off'"
+        );
+        assert!(
+            !has_text_ci(&rt, "unknown"),
+            "SE-04: must never show 'unknown' guard text"
+        );
+        assert_no_horizontal_overflow(
+            &rt,
+            "settings-studio-panel",
+            "SE-04 Settings guard off (not available)",
+        );
     }
 }
 
