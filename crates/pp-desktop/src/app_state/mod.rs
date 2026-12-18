@@ -593,6 +593,13 @@ pub struct DesktopState {
     pub leaving_server: Option<String>,
     /// Debounced off-UI-thread preferences saver (ST-13); flushes on Drop/exit.
     prefs_saver: prefs_saver::PrefsSaver,
+    /// Normalized origin currently shown in `connect_url_edit` (SEC-05).
+    pub connect_url_origin: Option<String>,
+    /// Normalized origin that the current text in `connect_token_edit` belongs to (SEC-05).
+    pub connect_token_origin: Option<String>,
+    /// True after the Connect URL's origin changed to one with no saved token, so the dialog
+    /// displays "Enter the key for this server" (SEC-05).
+    pub connect_token_hint: bool,
 }
 
 impl Default for DesktopState {
@@ -861,7 +868,11 @@ impl DesktopState {
             } else {
                 prefs_saver::PrefsSaver::new_default()
             },
+            connect_url_origin: None,
+            connect_token_origin: None,
+            connect_token_hint: false,
         };
+        st.connect_url_origin = pp_state::normalize_origin(&st.connect_url_edit.text);
 
         if !demo_mode && !cfg!(test) {
             st.hydrate_from_prefs(LocalPrefs::load());
@@ -1382,11 +1393,15 @@ impl DesktopState {
                 }
                 self.app.server_url = url.clone();
                 self.app.server_token = token.clone();
+                self.app.pending_connect_token =
+                    pp_state::normalize_origin(url).map(|origin| (origin, token.clone()));
                 self.app.connection = ConnectionStatus::Connecting { url: url.clone() };
             }
             AppAction::SpawnLocalServer => {
                 // The local server can be the one that was left: its events are its own.
                 self.leaving_server = None;
+                self.app.pending_connect_token = None;
+                self.app.server_token.clear();
                 self.app.connection = ConnectionStatus::Discovering;
                 self.app.push_notice("info", "Starting local Pi Pocket server…");
             }
@@ -1657,6 +1672,7 @@ impl DesktopState {
             AppAction::Connect { url, token } => {
                 self.app.server_url = url.clone();
                 self.app.server_token = token.clone();
+                self.app.pending_connect_token = None;
                 self.app.push_notice("warning", "Network worker inactive in demo mode");
             }
             _ => {}

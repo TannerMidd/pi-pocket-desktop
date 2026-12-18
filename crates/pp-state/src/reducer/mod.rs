@@ -482,6 +482,29 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             if starts_other_server(state, &url) {
                 reset_server_scope(state);
             }
+            let origin = normalize_origin(&url);
+            if let Some((pending_origin, token)) = state.pending_connect_token.take() {
+                if origin.as_deref() == Some(pending_origin.as_str()) {
+                    if token.is_empty() {
+                        state.server_tokens.remove(&pending_origin);
+                    } else {
+                        state.server_tokens.insert(pending_origin, token.clone());
+                    }
+                    state.server_token = token;
+                } else {
+                    state.server_token = origin
+                        .as_deref()
+                        .and_then(|o| state.server_tokens.get(o))
+                        .cloned()
+                        .unwrap_or_default();
+                }
+            } else if origin != normalize_origin(&state.server_url) {
+                state.server_token = origin
+                    .as_deref()
+                    .and_then(|o| state.server_tokens.get(o))
+                    .cloned()
+                    .unwrap_or_default();
+            }
             state.server_url = url.clone();
             state.connection = ConnectionStatus::Connected { url };
         }
@@ -550,6 +573,75 @@ pub fn normalize_server_url(url: &str) -> String {
         }
         None => url.to_ascii_lowercase(),
     }
+}
+
+/// Normalized origin (`scheme://host:port`, lower case) for an `http` or `https` server URL.
+///
+/// Default ports (`80` for `http`, `443` for `https`) are made explicit so equivalent spellings
+/// share one key, and paths, queries, fragments, and userinfo are stripped (SEC-05).
+pub fn normalize_origin(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let (scheme_raw, rest) = trimmed.split_once("://")?;
+    let scheme = scheme_raw.to_ascii_lowercase();
+    let default_port: u16 = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+
+    let auth_end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    let host_port = match authority.rsplit_once('@') {
+        Some((_, hp)) => hp,
+        None => authority,
+    };
+    if host_port.is_empty() {
+        return None;
+    }
+
+    let (host, port) = if let Some(after_open) = host_port.strip_prefix('[') {
+        let close = after_open.find(']')?;
+        let inner = &after_open[..close];
+        if inner.is_empty() || inner.bytes().any(|b| b.is_ascii_whitespace() || b < 0x20) {
+            return None;
+        }
+        let after_close = &after_open[close + 1..];
+        let port = if after_close.is_empty() {
+            default_port
+        } else {
+            let port_str = after_close.strip_prefix(':')?;
+            if port_str.is_empty() {
+                default_port
+            } else {
+                port_str.parse::<u16>().ok()?
+            }
+        };
+        (format!("[{}]", inner.to_ascii_lowercase()), port)
+    } else {
+        let (h, port) = match host_port.split_once(':') {
+            Some((h, port_str)) => {
+                if port_str.contains(':') {
+                    return None;
+                }
+                let port = if port_str.is_empty() {
+                    default_port
+                } else {
+                    port_str.parse::<u16>().ok()?
+                };
+                (h, port)
+            }
+            None => (host_port, default_port),
+        };
+        if h.is_empty()
+            || h.bytes()
+                .any(|b| b.is_ascii_whitespace() || b < 0x20 || b == b'[' || b == b']')
+        {
+            return None;
+        }
+        (h.to_ascii_lowercase(), port)
+    };
+
+    Some(format!("{scheme}://{host}:{port}"))
 }
 
 /// `true` when a new connection to `url` goes to another server than the one whose state this
@@ -766,6 +858,97 @@ mod t18_tests {
         assert_eq!(
             normalize_server_url("https://Pocket.Example/base/Path/"),
             "https://pocket.example/base/Path"
+        );
+    }
+
+    #[test]
+    fn t22_sec05_normalize_origin_handles_ports_case_paths_ipv6_and_invalid() {
+        assert_eq!(
+            normalize_origin("http://127.0.0.1:4001"),
+            Some("http://127.0.0.1:4001".into())
+        );
+        assert_eq!(
+            normalize_origin(" HTTP://127.0.0.1:4001/some/path?q=1#frag "),
+            Some("http://127.0.0.1:4001".into())
+        );
+        assert_eq!(
+            normalize_origin("http://Example.COM/a/b"),
+            Some("http://example.com:80".into())
+        );
+        assert_eq!(
+            normalize_origin("http://example.com:80/other"),
+            Some("http://example.com:80".into())
+        );
+        assert_eq!(
+            normalize_origin("HTTPS://Example.COM"),
+            Some("https://example.com:443".into())
+        );
+        assert_eq!(
+            normalize_origin("https://example.com:443/x"),
+            Some("https://example.com:443".into())
+        );
+        assert_eq!(
+            normalize_origin("https://good.com\\.evil.com/"),
+            Some("https://good.com:443".into())
+        );
+        assert_eq!(
+            normalize_origin("http://user:pass@Example.COM:8787/api"),
+            Some("http://example.com:8787".into())
+        );
+        assert_eq!(
+            normalize_origin("http://[::1]:8787/foo"),
+            Some("http://[::1]:8787".into())
+        );
+        assert_eq!(
+            normalize_origin("http://[::1]/foo"),
+            Some("http://[::1]:80".into())
+        );
+        assert_eq!(normalize_origin(""), None);
+        assert_eq!(normalize_origin("http://"), None);
+        assert_eq!(normalize_origin("http://:8787"), None);
+        assert_eq!(normalize_origin("ftp://example.com"), None);
+        assert_eq!(normalize_origin("not-a-url"), None);
+        assert_eq!(normalize_origin("http://127.0.0.1:99999"), None);
+        assert_eq!(normalize_origin("http://127.0.0.1:abc"), None);
+    }
+
+    #[test]
+    fn t22_sec05_connected_stores_pending_token_only_for_matching_origin() {
+        let mut st = AppState {
+            server_url: "http://127.0.0.1:4001".into(),
+            server_token: "ta".into(),
+            pending_connect_token: Some(("http://127.0.0.1:4001".into(), "ta".into())),
+            ..Default::default()
+        };
+
+        // Matching origin confirms and stores token.
+        apply_server_event(
+            &mut st,
+            ServerEvent::Connected {
+                url: "http://127.0.0.1:4001/".into(),
+            },
+        );
+        assert_eq!(
+            st.server_tokens.get("http://127.0.0.1:4001").map(String::as_str),
+            Some("ta")
+        );
+        assert_eq!(st.pending_connect_token, None);
+
+        // Pending token for B must not be copied onto C when C connects instead.
+        st.pending_connect_token = Some(("http://127.0.0.1:4002".into(), "tb".into()));
+        apply_server_event(
+            &mut st,
+            ServerEvent::Connected {
+                url: "http://127.0.0.1:4003".into(),
+            },
+        );
+        assert!(!st.server_tokens.contains_key("http://127.0.0.1:4002"));
+        assert!(!st.server_tokens.contains_key("http://127.0.0.1:4003"));
+        assert_eq!(st.server_token, "");
+        assert_eq!(
+            st.server_tokens.get("http://127.0.0.1:4001").map(String::as_str),
+            Some("ta"),
+            "previous origin's token remains remembered for its own origin"
         );
     }
 }

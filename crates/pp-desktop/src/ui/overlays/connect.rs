@@ -79,13 +79,16 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 .width(None)
                 .autofocus()
                 .on_edit(|st: &mut DesktopState| &mut st.connect_url_edit)
+                .on_change(|st: &mut DesktopState, _tx: &mut Tx| {
+                    st.sync_connect_url_origin();
+                })
                 .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
                     submit_connect(st);
                 })
                 .build(k),
         );
 
-    let token_field = col()
+    let mut token_field = col()
         .w_full()
         .gap(4.0)
         .child(
@@ -99,18 +102,36 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 .placeholder("Paste server access token…")
                 .width(None)
                 .on_edit(|st: &mut DesktopState| &mut st.connect_token_edit)
+                .on_change(|st: &mut DesktopState, _tx: &mut Tx| {
+                    st.on_connect_token_changed();
+                })
                 .on_submit(|st: &mut DesktopState, _tx: &mut Tx| {
                     submit_connect(st);
                 })
                 .build(k),
         );
 
+    if s.connect_token_hint && s.connect_token_edit.text.trim().is_empty() {
+        token_field = token_field.child(
+            col()
+                .key("connect-token-origin-hint")
+                .w_full()
+                .min_w(0.0)
+                .child(
+                    text("Enter the key for this server")
+                        .font(k.ty.small)
+                        .color(t.warn)
+                        .wrap(),
+                ),
+        );
+    }
+
     let actions = row()
         .w_full()
         .gap(8.0)
         .flex_wrap()
         .items_center()
-        .child(primary_button("Connect", k, t, submit_connect))
+        .child(primary_button("Connect", k, t, submit_connect).key("connect-submit"))
         .child(secondary_button(
             "Start Local Pi Pocket Server",
             k,
@@ -199,12 +220,21 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
 }
 
 fn submit_connect(st: &mut DesktopState) {
+    st.sync_connect_url_origin();
     let url = st.connect_url_edit.text.trim().to_string();
     if url.is_empty() {
         st.app.push_notice("warning", "Enter a server URL");
         return;
     }
-    let token = st.connect_token_edit.text.trim().to_string();
+    let target_origin = pp_state::normalize_origin(&url);
+    let token = if st.connect_token_origin.is_some() && st.connect_token_origin != target_origin {
+        st.connect_token_edit.clear();
+        st.connect_token_origin = None;
+        st.connect_token_hint = true;
+        String::new()
+    } else {
+        st.connect_token_edit.text.trim().to_string()
+    };
     st.dispatch(AppAction::Connect { url, token });
     st.app.active_modal = None;
 }

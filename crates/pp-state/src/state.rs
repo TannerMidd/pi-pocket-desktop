@@ -791,6 +791,12 @@ pub struct AppState {
     // ── lane: protocol ────────────────────────────────────────────────
     //    protocol: add new items at the end of this lane.
     // ── end of protocol lane header ──
+    /// Bearer tokens remembered in memory per normalized origin (`scheme://host:port`, lower case).
+    /// Never written to `prefs.json` (SEC-05).
+    pub server_tokens: HashMap<String, String>,
+    /// In-flight Connect token `(normalized_origin, token)`, stored in `server_tokens` only when
+    /// `ServerEvent::Connected` confirms that origin (SEC-05).
+    pub pending_connect_token: Option<(String, String)>,
 }
 
 impl Default for AppState {
@@ -998,6 +1004,8 @@ impl Default for AppState {
             // ── lane: protocol ────────────────────────────────────────────────
             //    protocol: add new items at the end of this lane.
             // ── end of protocol lane header ──
+            server_tokens: HashMap::new(),
+            pending_connect_token: None,
         }
     }
 }
