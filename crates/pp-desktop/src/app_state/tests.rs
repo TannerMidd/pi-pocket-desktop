@@ -2131,3 +2131,101 @@ fn t22_sec05_spawn_local_server_never_inherits_remote_token() {
     assert_eq!(st.connect_url_edit.text, "http://127.0.0.1:8787");
     assert_eq!(st.connect_token_edit.text, "");
 }
+
+#[test]
+fn b108e_x107_peeks_resubscribes_only_when_tile_ids_change() {
+    let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    let session_item = |id: pp_protocol::ConversationId| pp_protocol::SessionListItem {
+        id,
+        ..Default::default()
+    };
+    st.app.sessions = vec![session_item(10), session_item(1), session_item(2)];
+    st.app.active_session = Some(10);
+    st.apply_backend_event(t19_hello("conn-1", Vec::new()));
+    t19_drain(&mut rx);
+
+    let peek_cmds = |rx: &mut tokio_mpsc::UnboundedReceiver<BackendCommand>| {
+        t19_drain(rx)
+            .into_iter()
+            .filter_map(|c| match c {
+                BackendCommand::App(AppAction::SubscribePeeks(ids)) => Some(ids),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // Opening Peeks subscribes to [1, 2].
+    st.open_inspector(InspectorTab::Peeks);
+    assert_eq!(peek_cmds(&mut rx), vec![vec![1, 2]]);
+
+    // Same tile ids again -> nothing sent.
+    st.apply_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
+        session_item(10),
+        session_item(1),
+        session_item(2),
+    ])));
+    assert!(
+        peek_cmds(&mut rx).is_empty(),
+        "unchanged tile ids [1, 2] must not resend SubscribePeeks"
+    );
+
+    // Same tile set in a different order -> nothing sent.
+    st.apply_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
+        session_item(10),
+        session_item(2),
+        session_item(1),
+    ])));
+    assert!(
+        peek_cmds(&mut rx).is_empty(),
+        "reordered same tile set [2, 1] must not resend SubscribePeeks"
+    );
+
+    // Tile ids change from [1, 2] to [1, 2, 3] -> one SubscribePeeks([1, 2, 3]).
+    st.apply_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
+        session_item(10),
+        session_item(1),
+        session_item(2),
+        session_item(3),
+    ])));
+    assert_eq!(
+        peek_cmds(&mut rx),
+        vec![vec![1, 2, 3]],
+        "changing tiles from [1, 2] to [1, 2, 3] must send one SubscribePeeks([1, 2, 3])"
+    );
+
+    // Same tile ids [1, 2, 3] again -> nothing sent.
+    st.apply_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
+        session_item(10),
+        session_item(1),
+        session_item(2),
+        session_item(3),
+    ])));
+    assert!(
+        peek_cmds(&mut rx).is_empty(),
+        "repeating [1, 2, 3] must not send another SubscribePeeks"
+    );
+
+    // Switching active session from 10 to 1 changes tiles from [1, 2, 3] to [10, 2, 3].
+    st.select_session(1);
+    assert_eq!(
+        peek_cmds(&mut rx),
+        vec![vec![10, 2, 3]],
+        "switching active session while Peeks is open must resubscribe the new tile ids"
+    );
+
+    // Closing Peeks ends the subscription, and subsequent session updates send nothing.
+    st.open_inspector(InspectorTab::Peeks);
+    assert_eq!(peek_cmds(&mut rx), vec![Vec::<pp_protocol::ConversationId>::new()]);
+
+    st.apply_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
+        session_item(1),
+        session_item(2),
+        session_item(3),
+        session_item(4),
+    ])));
+    assert!(
+        peek_cmds(&mut rx).is_empty(),
+        "closed Peeks tab must not send SubscribePeeks on session changes"
+    );
+}

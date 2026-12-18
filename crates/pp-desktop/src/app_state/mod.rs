@@ -39,6 +39,13 @@ pub(crate) use composer::mentions_files;
 use agy::format_agy_diff_value;
 pub use design::{DesignBackdrop, DesignStudioState, DesignTab, DesignViewport};
 
+fn normalized_peek_ids(ids: &[ConversationId]) -> Vec<ConversationId> {
+    let mut out = ids.to_vec();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// Matches a server extension name against `base` (e.g. `"antigravity"` matches
 /// `"antigravity"`, `"pocket-antigravity"`, `"antigravity.ts"`, or `"*-antigravity"`).
 pub fn has_extension_named(extensions: &[String], base: &str) -> bool {
@@ -552,6 +559,9 @@ pub struct DesktopState {
     // ── lane: panels.files_browser ────────────────────────────────────
     //    panels.files_browser: add new items at the end of this lane.
     // ── end of panels.files_browser lane header ──
+    /// Normalized (sorted, deduped) set of peek tile ids last sent via `SubscribePeeks`
+    /// while the Peeks tab is open (X-107).
+    pub last_peeks_sent: Option<Vec<ConversationId>>,
     // ── lane: people ──────────────────────────────────────────────────
     //    people: add new items at the end of this lane.
     // ── end of people lane header ──
@@ -828,6 +838,7 @@ impl DesktopState {
             // ── lane: panels.files_browser ────────────────────────────────────
             //    panels.files_browser: add new items at the end of this lane.
             // ── end of panels.files_browser lane header ──
+            last_peeks_sent: None,
             // ── lane: people ──────────────────────────────────────────────────
             //    people: add new items at the end of this lane.
             // ── end of people lane header ──
@@ -1267,6 +1278,7 @@ impl DesktopState {
             self.take_backend_event(ev);
             changed = true;
         }
+        self.sync_peeks_subscription();
         changed
     }
 
@@ -1367,6 +1379,7 @@ impl DesktopState {
         self.sending_messages.clear();
         self.retry_requests.clear();
         self.changes_revert_pending.clear();
+        self.last_peeks_sent = None;
         self.queue_interrupt_pending = None;
         self.autocomplete_idx = 0;
         self.autocomplete_hide_slash = false;
@@ -1448,12 +1461,46 @@ impl DesktopState {
                     if *allow { "Approval allowed" } else { "Approval denied" },
                 );
             }
+            AppAction::SubscribePeeks(ids) => {
+                self.last_peeks_sent = if ids.is_empty()
+                    && self.app.inspector != pp_state::InspectorTab::Peeks
+                {
+                    None
+                } else {
+                    Some(normalized_peek_ids(ids))
+                };
+            }
             _ => {}
         }
 
+        let is_switch = matches!(&action, AppAction::SwitchSession(_));
         if let Some(tx) = &self.cmd_tx {
             let _ = tx.send(BackendCommand::App(action));
         }
+        if is_switch {
+            self.sync_peeks_subscription();
+        }
+    }
+
+    /// Sends `AppAction::SubscribePeeks` when the Peeks tab is open and the set of visible tile
+    /// ids changed since the last send (X-107).
+    pub fn sync_peeks_subscription(&mut self) {
+        if self.app.inspector != pp_state::InspectorTab::Peeks
+            || self.app.demo_mode
+            || self.cmd_tx.is_none()
+        {
+            return;
+        }
+        let ids = crate::ui::inspector::peek_candidate_ids(self);
+        let key = normalized_peek_ids(&ids);
+        if self.last_peeks_sent.as_ref() == Some(&key) {
+            return;
+        }
+        if self.last_peeks_sent.is_none() && key.is_empty() {
+            self.last_peeks_sent = Some(key);
+            return;
+        }
+        self.dispatch(AppAction::SubscribePeeks(ids));
     }
 
     fn apply_local_fallback(&mut self, action: &AppAction) {

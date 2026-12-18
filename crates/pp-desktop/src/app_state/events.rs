@@ -96,6 +96,7 @@ impl DesktopState {
                     if self.app.connection_id.is_some()
                         && self.app.connection_id != prev_connection_id
                     {
+                        self.last_peeks_sent = None;
                         self.resubscribe_open_panels();
                     }
                     // Once per launch: the extension screens that only the web app can show (X-80).
@@ -156,6 +157,7 @@ impl DesktopState {
                 if clear_surface_pending {
                     self.surface_pending.clear();
                 }
+                self.sync_peeks_subscription();
             }
             // Lanes: a package appends new items only at the end of its own lane.
             // ── lane: sessions.list ───────────────────────────────────────────

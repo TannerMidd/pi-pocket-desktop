@@ -1,21 +1,33 @@
-use pp_protocol::types::{
-    ConversationId, SessionListItem,
-};
+use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::AppAction;
-use rune::{
-    Cursor, El, ScrollSpec, col, el, row, text,
-};
+use rune::{Color, Cursor, El, Icon, ScrollSpec, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
+use crate::ui::boards::{can_steer, is_own_call, whole_on_tile};
 use crate::ui::icons;
 
-use super::widgets::{session_status_visual, empty_state, badge_pill, icon_small_button, strip_markdown_preview, truncate_chars, extract_json_line_preview};
+use super::widgets::{
+    badge_pill, empty_state, extract_json_line_preview, icon_small_button, session_status_visual,
+    strip_markdown_preview, truncate_chars,
+};
 
 // ---------------------------------------------------------------------------
 // Peeks Tab
 // ---------------------------------------------------------------------------
+
+/// The sessions that the Peeks tab shows: up to 12 non-archived sessions other than the active one.
+pub(crate) fn peek_candidate_ids(s: &DesktopState) -> Vec<ConversationId> {
+    s.app
+        .sessions
+        .iter()
+        .filter(|sess| !sess.is_archived() && Some(sess.id) != s.app.active_session)
+        .take(12)
+        .map(|sess| sess.id)
+        .collect()
+}
 
 pub(super) fn render_peeks_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
     let candidates: Vec<&SessionListItem> = s
@@ -30,7 +42,12 @@ pub(super) fn render_peeks_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) -> E
     let refresh_btn =
         icon_small_button(&icons::RELOAD, "Refresh", k, t, move |st: &mut DesktopState| {
             st.dispatch(AppAction::SubscribePeeks(peek_ids.clone()));
-        });
+        })
+        .key("peeks-refresh")
+        .role("button")
+        .focusable(true)
+        .press_on_return()
+        .label("Refresh");
 
     let header = row()
         .key("peeks-toolbar")
@@ -44,11 +61,14 @@ pub(super) fn render_peeks_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) -> E
             row()
                 .gap(5.5)
                 .items_center()
+                .fluid()
                 .child(icons::svg(&icons::GRID, 13.0, t.muted))
                 .child(
                     text(format!("Live Peeks ({})", candidates.len()))
                         .font(k.ty.small_medium)
-                        .color(t.muted),
+                        .color(t.muted)
+                        .fluid()
+                        .truncate(),
                 ),
         )
         .child(refresh_btn);
@@ -60,15 +80,18 @@ pub(super) fn render_peeks_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) -> E
             .grow(1.0)
             .min_h(0.0)
             .child(header)
-            .child(empty_state(
-                "No other active sessions",
-                "Open or create another session to glance at its live progress here.",
-                k,
-                t,
-            ));
+            .child(
+                empty_state(
+                    "No other active sessions",
+                    "Open or create another session to glance at its live progress here.",
+                    k,
+                    t,
+                )
+                .key("peeks-empty"),
+            );
     }
 
-    let mut list = col().w_full().padding(10.0).gap(8.0);
+    let mut list = col().key("peeks-list").w_full().padding(10.0).gap(8.0);
     for sess in candidates {
         list = list.child(render_peek_card(s, sess, k, t));
     }
@@ -91,6 +114,44 @@ pub(super) fn render_peeks_tab(s: &DesktopState, k: &Kit, t: &PocketTokens) -> E
         )
 }
 
+#[allow(clippy::too_many_arguments)]
+fn peek_approval_button(
+    key: String,
+    icon: &'static Icon,
+    icon_size: f32,
+    label: &'static str,
+    fg: Color,
+    bg: Color,
+    hover_bg: Color,
+    border: Option<Color>,
+    k: &Kit,
+    t: &PocketTokens,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let mut btn = row()
+        .key(key)
+        .px(9.0)
+        .py(4.0)
+        .gap(4.0)
+        .items_center()
+        .radius(t.r_control)
+        .fill(bg)
+        .hover_fill(hover_bg)
+        .cursor(Cursor::Pointer)
+        .hit()
+        .role("button")
+        .focusable(true)
+        .press_on_return()
+        .label(label)
+        .on_press(on_press)
+        .child(icons::svg(icon, icon_size, fg))
+        .child(text(label).font(k.ty.small_medium).color(fg));
+    if let Some(bc) = border {
+        btn = btn.border(1.0, bc);
+    }
+    btn
+}
+
 fn render_peek_card(
     s: &DesktopState,
     sess: &SessionListItem,
@@ -100,6 +161,10 @@ fn render_peek_card(
     let sid = sess.id;
     let peek = s.app.peeks.get(&sid);
     let (dot_color, status_label) = session_status_visual(sess, t);
+    let approval = sess
+        .approval
+        .as_ref()
+        .or_else(|| peek.and_then(|pk| pk.approvals.first()));
 
     let mut card = col()
         .key(format!("peek-card-{sid}"))
@@ -110,7 +175,7 @@ fn render_peek_card(
         .fill(t.card)
         .border(
             1.0,
-            if sess.approval.is_some() {
+            if approval.is_some() {
                 t.warn.alpha(0.50)
             } else {
                 t.hair
@@ -118,6 +183,7 @@ fn render_peek_card(
         )
         .child(
             row()
+                .key(format!("peek-head-{sid}"))
                 .w_full()
                 .gap(6.0)
                 .items_center()
@@ -127,22 +193,41 @@ fn render_peek_card(
                         .font(k.ty.ui_medium)
                         .color(t.text)
                         .grow(1.0)
-                        .min_w(0.0)
+                        .fluid()
                         .truncate(),
                 )
                 .child(badge_pill(status_label, dot_color, t.card_raised, k, t)),
         );
 
-    let mut meta = row().w_full().gap(6.0).items_center().child(
-        text(sess.folder_basename())
-            .font(k.ty.small)
-            .color(t.muted)
-            .truncate(),
-    );
+    let mut meta = row()
+        .key(format!("peek-meta-{sid}"))
+        .w_full()
+        .gap(6.0)
+        .items_center()
+        .child(
+            text(sess.folder_basename())
+                .key(format!("peek-folder-{sid}"))
+                .font(k.ty.small)
+                .color(t.muted)
+                .fluid()
+                .truncate(),
+        );
     if let Some(model) = sess.model.as_deref().filter(|m| !m.is_empty()) {
         meta = meta
-            .child(text("·").font(k.ty.small).color(t.faint))
-            .child(text(model).font(k.ty.small).color(t.faint).truncate());
+            .child(
+                text("·")
+                    .key(format!("peek-model-sep-{sid}"))
+                    .font(k.ty.small)
+                    .color(t.faint),
+            )
+            .child(
+                text(model)
+                    .key(format!("peek-model-{sid}"))
+                    .font(k.ty.small)
+                    .color(t.faint)
+                    .fluid()
+                    .truncate(),
+            );
     }
     card = card.child(meta);
 
@@ -151,13 +236,14 @@ fn render_peek_card(
         if !preview.is_empty() {
             card = card.child(
                 col()
+                    .key(format!("peek-preview-{sid}"))
                     .w_full()
                     .min_w(0.0)
                     .child(
                         text(truncate_chars(&preview, 120))
                             .font(k.ty.small)
                             .color(t.body)
-                            .wrap(),
+                            .flow(),
                     ),
             );
         }
@@ -168,33 +254,239 @@ fn render_peek_card(
         if !preview.is_empty() {
             card = card.child(
                 col()
+                    .key(format!("peek-preview-{sid}"))
                     .w_full()
                     .min_w(0.0)
                     .child(
                         text(truncate_chars(&preview, 120))
                             .font(k.ty.small)
                             .color(t.muted)
-                            .wrap(),
+                            .flow(),
                     ),
             );
         }
     }
 
-    // Inline approval prompt (from SessionListItem or PeekSummary)
-    let approval = sess
-        .approval
-        .as_ref()
-        .or_else(|| peek.and_then(|pk| pk.approvals.first()));
+    let mut showed_approval_open = false;
+
+    // Inline approval prompt (from SessionListItem or PeekSummary; rules match web `peeks.js`).
     if let Some(appr) = approval {
-        let allow_id = appr.id.clone();
-        let deny_id = appr.id.clone();
-        let summary = if appr.subject.is_empty() {
-            appr.tool.clone()
+        let target_sid = if appr.conversation_id != 0 {
+            appr.conversation_id
         } else {
-            format!("{}: {}", appr.tool, appr.subject)
+            sid
         };
+        let room_appr = s
+            .app
+            .rooms
+            .get(&target_sid)
+            .and_then(|r| r.approvals.iter().find(|a| a.id == appr.id));
+        let is_form = appr.form == Some(true)
+            || room_appr.is_some_and(|a| {
+                a.form
+                    .as_ref()
+                    .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
+            });
+        let owner_blocked = room_appr.is_some_and(|a| a.owner_only == Some(true))
+            && !s.app.user.role.eq_ignore_ascii_case("owner");
+        let steer = can_steer(s);
+        let whole = whole_on_tile(&appr.subject);
+        let own_call = is_own_call(s, appr.requested_by.as_deref());
+
+        let tool_label = if appr.tool.trim().is_empty() {
+            "approval"
+        } else {
+            appr.tool.as_str()
+        };
+
+        let mut body = col()
+            .key(format!("peek-approval-body-{sid}"))
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .child(
+                row()
+                    .key(format!("peek-approval-tool-{sid}"))
+                    .w_full()
+                    .gap(5.0)
+                    .items_center()
+                    .child(icons::svg(&icons::ALERT, 13.0, t.warn))
+                    .child(
+                        text(tool_label)
+                            .font(k.ty.mono)
+                            .color(t.warn)
+                            .fluid()
+                            .truncate(),
+                    ),
+            );
+
+        if !appr.subject.trim().is_empty() {
+            let subject_text = if whole {
+                appr.subject.clone()
+            } else {
+                truncate_chars(&appr.subject, 110)
+            };
+            body = body.child(
+                text(subject_text)
+                    .key(format!("peek-approval-subject-{sid}"))
+                    .font(k.ty.mono)
+                    .color(t.text)
+                    .flow(),
+            );
+        }
+
+        if !appr.reason.trim().is_empty() {
+            body = body.child(
+                text(truncate_chars(&appr.reason, 160))
+                    .key(format!("peek-approval-reason-{sid}"))
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .flow(),
+            );
+        }
+
+        let mut appr_actions = row()
+            .key(format!("peek-approval-actions-{sid}"))
+            .w_full()
+            .gap(6.0)
+            .items_center();
+
+        if !steer || owner_blocked {
+            appr_actions = appr_actions.child(peek_approval_button(
+                format!("peek-approval-open-{sid}"),
+                &icons::ARROW_UP_RIGHT,
+                12.0,
+                "Open",
+                t.ink_on(t.brand),
+                t.brand,
+                t.brand.alpha(0.88),
+                None,
+                k,
+                t,
+                move |st: &mut DesktopState| {
+                    st.select_session(target_sid);
+                },
+            ));
+            showed_approval_open = true;
+        } else if is_form {
+            let decline_id = appr.id.clone();
+            appr_actions = appr_actions
+                .child(peek_approval_button(
+                    format!("peek-decline-{sid}"),
+                    &icons::CLOSE,
+                    11.5,
+                    "Decline",
+                    t.err,
+                    t.err_soft,
+                    t.err.alpha(0.22),
+                    Some(t.err.alpha(0.45)),
+                    k,
+                    t,
+                    move |st: &mut DesktopState| {
+                        st.dispatch(AppAction::RespondApproval {
+                            approval_id: decline_id.clone(),
+                            allow: false,
+                        });
+                    },
+                ))
+                .child(peek_approval_button(
+                    format!("peek-approval-open-{sid}"),
+                    &icons::ARROW_UP_RIGHT,
+                    12.0,
+                    "Open",
+                    t.ink_on(t.brand),
+                    t.brand,
+                    t.brand.alpha(0.88),
+                    None,
+                    k,
+                    t,
+                    move |st: &mut DesktopState| {
+                        st.select_session(target_sid);
+                    },
+                ));
+            showed_approval_open = true;
+        } else if !whole || own_call {
+            let deny_id = appr.id.clone();
+            appr_actions = appr_actions
+                .child(peek_approval_button(
+                    format!("peek-deny-{sid}"),
+                    &icons::CLOSE,
+                    11.5,
+                    "Deny",
+                    t.err,
+                    t.err_soft,
+                    t.err.alpha(0.22),
+                    Some(t.err.alpha(0.45)),
+                    k,
+                    t,
+                    move |st: &mut DesktopState| {
+                        st.dispatch(AppAction::RespondApproval {
+                            approval_id: deny_id.clone(),
+                            allow: false,
+                        });
+                    },
+                ))
+                .child(peek_approval_button(
+                    format!("peek-approval-open-{sid}"),
+                    &icons::ARROW_UP_RIGHT,
+                    12.0,
+                    "Open",
+                    t.ink_on(t.brand),
+                    t.brand,
+                    t.brand.alpha(0.88),
+                    None,
+                    k,
+                    t,
+                    move |st: &mut DesktopState| {
+                        st.select_session(target_sid);
+                    },
+                ));
+            showed_approval_open = true;
+        } else {
+            let allow_id = appr.id.clone();
+            let deny_id = appr.id.clone();
+            appr_actions = appr_actions
+                .child(peek_approval_button(
+                    format!("peek-allow-{sid}"),
+                    &icons::CHECK,
+                    12.0,
+                    "Allow",
+                    t.ink_on(t.ok),
+                    t.ok,
+                    t.ok.alpha(0.88),
+                    None,
+                    k,
+                    t,
+                    move |st: &mut DesktopState| {
+                        st.dispatch(AppAction::RespondApproval {
+                            approval_id: allow_id.clone(),
+                            allow: true,
+                        });
+                    },
+                ))
+                .child(peek_approval_button(
+                    format!("peek-deny-{sid}"),
+                    &icons::CLOSE,
+                    11.5,
+                    "Deny",
+                    t.err,
+                    t.err_soft,
+                    t.err.alpha(0.22),
+                    Some(t.err.alpha(0.45)),
+                    k,
+                    t,
+                    move |st: &mut DesktopState| {
+                        st.dispatch(AppAction::RespondApproval {
+                            approval_id: deny_id.clone(),
+                            allow: false,
+                        });
+                    },
+                ));
+        }
+
         card = card.child(
             col()
+                .key(format!("peek-approval-{sid}"))
                 .w_full()
                 .min_w(0.0)
                 .padding(8.0)
@@ -202,91 +494,445 @@ fn render_peek_card(
                 .radius(t.r_row)
                 .fill(t.warn_soft)
                 .border(1.0, t.warn.alpha(0.35))
-                .child(
-                    row()
-                        .w_full()
-                        .gap(5.0)
-                        .items_start()
-                        .child(icons::svg(&icons::ALERT, 13.0, t.warn))
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .child(
-                                    text(truncate_chars(&summary, 110))
-                                        .font(k.ty.mono)
-                                        .color(t.text)
-                                        .wrap(),
-                                ),
-                        ),
-                )
-                .child(
-                    row()
-                        .gap(6.0)
-                        .items_center()
-                        .child(
-                            row()
-                                .key(format!("peek-allow-{sid}"))
-                                .px(9.0)
-                                .py(4.0)
-                                .gap(4.0)
-                                .items_center()
-                                .radius(t.r_control)
-                                .fill(t.ok)
-                                .cursor(Cursor::Pointer)
-                                .hit()
-                                .on_press(move |st: &mut DesktopState| {
-                                    st.dispatch(AppAction::RespondApproval {
-                                        approval_id: allow_id.clone(),
-                                        allow: true,
-                                    });
-                                })
-                                .child(icons::svg(&icons::CHECK, 12.0, t.ink_on(t.ok)))
-                                .child(
-                                    text("Allow")
-                                        .font(k.ty.small_medium)
-                                        .color(t.ink_on(t.ok)),
-                                ),
-                        )
-                        .child(
-                            row()
-                                .key(format!("peek-deny-{sid}"))
-                                .px(9.0)
-                                .py(4.0)
-                                .gap(4.0)
-                                .items_center()
-                                .radius(t.r_control)
-                                .fill(t.err_soft)
-                                .border(1.0, t.err.alpha(0.45))
-                                .cursor(Cursor::Pointer)
-                                .hit()
-                                .on_press(move |st: &mut DesktopState| {
-                                    st.dispatch(AppAction::RespondApproval {
-                                        approval_id: deny_id.clone(),
-                                        allow: false,
-                                    });
-                                })
-                                .child(icons::svg(&icons::CLOSE, 11.5, t.err))
-                                .child(text("Deny").font(k.ty.small_medium).color(t.err)),
-                        ),
-                ),
+                .child(body)
+                .child(appr_actions),
         );
     }
 
-    let actions = row()
-        .w_full()
-        .gap(6.0)
-        .items_center()
-        .child(icon_small_button(
-            &icons::ARROW_UP_RIGHT,
-            "Open",
-            k,
-            t,
-            move |st: &mut DesktopState| {
-                st.select_session(sid);
-            },
-        ));
+    if !showed_approval_open {
+        let actions = row()
+            .key(format!("peek-actions-{sid}"))
+            .w_full()
+            .gap(6.0)
+            .items_center()
+            .child(
+                icon_small_button(
+                    &icons::ARROW_UP_RIGHT,
+                    "Open",
+                    k,
+                    t,
+                    move |st: &mut DesktopState| {
+                        st.select_session(sid);
+                    },
+                )
+                .key(format!("peek-open-{sid}"))
+                .role("button")
+                .focusable(true)
+                .press_on_return()
+                .label("Open"),
+            );
+        card = card.child(actions);
+    }
 
-    card.child(actions)
+    card
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{ConversationId, PeekSummary, SessionApprovalBrief, SessionListItem};
+    use pp_state::{AppAction, InspectorTab, RoomState};
+    use rune::{Env, Runtime};
+    use serde_json::json;
+    use tokio::sync::mpsc;
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::worker::BackendCommand;
+
+    const ACTIVE_ID: ConversationId = 100;
+    const PEEK_ID: ConversationId = 201;
+
+    fn run_app(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.016);
+        }
+        rt
+    }
+
+    fn drain_cmds(rx: &mut mpsc::UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
+        let mut out = Vec::new();
+        while let Ok(c) = rx.try_recv() {
+            out.push(c);
+        }
+        out
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn has_named_in_card(rt: &Runtime<DesktopState>, card_key: &str, name: &str) -> bool {
+        let all = rt.elements();
+        let Some(root_idx) = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(card_key))
+        else {
+            return false;
+        };
+        for (idx, e) in all.iter().enumerate() {
+            if e.exiting {
+                continue;
+            }
+            let mut cur = Some(idx);
+            let mut inside = false;
+            while let Some(i) = cur {
+                if i == root_idx {
+                    inside = true;
+                    break;
+                }
+                cur = all[i].parent;
+            }
+            if inside
+                && (e.label.as_deref() == Some(name) || e.text.as_deref() == Some(name))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn peeks_state(
+        approval: Option<SessionApprovalBrief>,
+    ) -> (DesktopState, mpsc::UnboundedReceiver<BackendCommand>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.active_session = Some(ACTIVE_ID);
+        st.app.inspector = InspectorTab::Peeks;
+        st.app.user.id = "u-owner".into();
+        st.app.user.role = "owner".into();
+
+        let mut active_room = RoomState::default();
+        active_room.header.id = ACTIVE_ID;
+        active_room.header.title = "Active".into();
+        st.app.rooms.insert(ACTIVE_ID, active_room);
+
+        st.app.sessions.push(SessionListItem {
+            id: ACTIVE_ID,
+            title: Some("Active".into()),
+            cwd: "/tmp/work".into(),
+            updated_at: 1_765_970_000_000,
+            ..Default::default()
+        });
+
+        let waiting = approval.is_some();
+        st.app.sessions.push(SessionListItem {
+            id: PEEK_ID,
+            title: Some("Worker session".into()),
+            cwd: "/tmp/work".into(),
+            model: Some("claude-sonnet-4-6".into()),
+            waiting,
+            busy: waiting,
+            approval,
+            updated_at: 1_765_970_000_000,
+            ..Default::default()
+        });
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        (st, rx)
+    }
+
+    fn brief(
+        id: &str,
+        conv_id: ConversationId,
+        tool: &str,
+        subject: &str,
+        form: Option<bool>,
+        requested_by: Option<&str>,
+    ) -> SessionApprovalBrief {
+        SessionApprovalBrief {
+            id: id.into(),
+            conversation_id: conv_id,
+            tool: tool.into(),
+            subject: subject.into(),
+            reason: "Needs confirmation".into(),
+            requested_by: requested_by.map(str::to_string),
+            form,
+            at: 1_765_970_000_000,
+            count: 1,
+        }
+    }
+
+    #[test]
+    fn b108e_p115_form_approval_shows_decline_and_open_never_allow() {
+        let appr = brief("appr-form", 305, "ask", "Pick target", Some(true), None);
+        let (st, mut rx) = peeks_state(Some(appr));
+        let mut rt = run_app(st, (1280.0, 900.0));
+        drain_cmds(&mut rx);
+
+        let card_key = format!("peek-card-{PEEK_ID}");
+        assert!(
+            !has_named_in_card(&rt, &card_key, "Allow"),
+            "form approval on a peek tile must never show Allow"
+        );
+        assert!(
+            !has_key(&rt, &format!("peek-allow-{PEEK_ID}")),
+            "form approval must not create peek-allow key"
+        );
+        assert!(
+            has_named_in_card(&rt, &card_key, "Decline"),
+            "form approval must show Decline"
+        );
+        assert!(
+            has_named_in_card(&rt, &card_key, "Open"),
+            "form approval must show Open"
+        );
+        assert_no_horizontal_overflow(&rt, "peeks-tab", "peek form approval");
+
+        // Clicking Open navigates to approval.conversation_id (subagent or session).
+        rt.click(&format!("peek-approval-open-{PEEK_ID}"));
+        rt.frame(0.08);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(305),
+            "clicking Open on a form approval must open approval.conversation_id"
+        );
+
+        // Fresh render to verify Decline sends allow: false.
+        let appr2 = brief("appr-form-2", PEEK_ID, "ask", "Pick target", Some(true), None);
+        let (st2, mut rx2) = peeks_state(Some(appr2));
+        let mut rt2 = run_app(st2, (1280.0, 900.0));
+        drain_cmds(&mut rx2);
+        rt2.click(&format!("peek-decline-{PEEK_ID}"));
+        rt2.frame(0.1);
+        let cmds = drain_cmds(&mut rx2);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::RespondApproval {
+                    approval_id,
+                    allow: false,
+                }) if approval_id == "appr-form-2"
+            )),
+            "clicking Decline must send allow: false; got {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn b108e_p115_call_approval_whole_on_tile_rule() {
+        // 300-character command -> no Allow; Deny and Open exist.
+        let long_cmd = "x".repeat(300);
+        let (st_long, _rx1) = peeks_state(Some(brief(
+            "appr-long",
+            PEEK_ID,
+            "bash",
+            &long_cmd,
+            None,
+            None,
+        )));
+        let rt_long = run_app(st_long, (1280.0, 900.0));
+        let card_key = format!("peek-card-{PEEK_ID}");
+        assert!(
+            !has_named_in_card(&rt_long, &card_key, "Allow"),
+            "300-char command must NOT show Allow on a peek tile"
+        );
+        assert!(
+            has_named_in_card(&rt_long, &card_key, "Deny"),
+            "300-char command must show Deny"
+        );
+        assert!(
+            has_named_in_card(&rt_long, &card_key, "Open"),
+            "300-char command must show Open"
+        );
+        assert_no_horizontal_overflow(&rt_long, "peeks-tab", "peek long call approval");
+
+        // Multi-line short command -> no Allow; Deny and Open exist.
+        let (st_multi, _rx2) = peeks_state(Some(brief(
+            "appr-multi",
+            PEEK_ID,
+            "bash",
+            "echo one\necho two",
+            None,
+            None,
+        )));
+        let rt_multi = run_app(st_multi, (1280.0, 900.0));
+        assert!(
+            !has_named_in_card(&rt_multi, &card_key, "Allow"),
+            "multi-line command must NOT show Allow"
+        );
+        assert!(has_named_in_card(&rt_multi, &card_key, "Deny"));
+        assert!(has_named_in_card(&rt_multi, &card_key, "Open"));
+
+        // 20-character one-line command -> Allow and Deny exist.
+        let short_cmd = "cargo test -p state!";
+        assert_eq!(short_cmd.chars().count(), 20);
+        let (st_short, mut rx3) = peeks_state(Some(brief(
+            "appr-short",
+            PEEK_ID,
+            "bash",
+            short_cmd,
+            None,
+            None,
+        )));
+        let mut rt_short = run_app(st_short, (1280.0, 900.0));
+        drain_cmds(&mut rx3);
+        assert!(
+            has_named_in_card(&rt_short, &card_key, "Allow"),
+            "20-char one-line command must show Allow"
+        );
+        assert!(has_named_in_card(&rt_short, &card_key, "Deny"));
+        assert_no_horizontal_overflow(&rt_short, "peeks-tab", "peek short call approval");
+
+        rt_short.click(&format!("peek-allow-{PEEK_ID}"));
+        rt_short.frame(0.1);
+        let cmds = drain_cmds(&mut rx3);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::RespondApproval {
+                    approval_id,
+                    allow: true,
+                }) if approval_id == "appr-short"
+            )),
+            "clicking Allow must send allow: true; got {cmds:?}"
+        );
+
+        // Exact 80-char boundary -> Allow; 81 chars -> no Allow, Deny + Open.
+        let exact_80 = "a".repeat(80);
+        let (st_80, _rx4) = peeks_state(Some(brief("appr-80", PEEK_ID, "bash", &exact_80, None, None)));
+        let rt_80 = run_app(st_80, (1280.0, 900.0));
+        assert!(has_named_in_card(&rt_80, &card_key, "Allow"));
+
+        let over_81 = "a".repeat(81);
+        let (st_81, _rx5) = peeks_state(Some(brief("appr-81", PEEK_ID, "bash", &over_81, None, None)));
+        let rt_81 = run_app(st_81, (1280.0, 900.0));
+        assert!(!has_named_in_card(&rt_81, &card_key, "Allow"));
+        assert!(has_named_in_card(&rt_81, &card_key, "Deny"));
+        assert!(has_named_in_card(&rt_81, &card_key, "Open"));
+    }
+
+    #[test]
+    fn b108e_p115_own_call_with_rule_on_hides_allow() {
+        let card_key = format!("peek-card-{PEEK_ID}");
+
+        // Non-owner with approval_rule = "others" and own requested_by -> no Allow, Deny + Open exist.
+        let (mut st, _rx) = peeks_state(Some(brief(
+            "appr-own",
+            PEEK_ID,
+            "bash",
+            "ls -la",
+            None,
+            Some("u-alice"),
+        )));
+        st.app.server_meta.approval_rule = Some("others".into());
+        st.app.user.id = "u-alice".into();
+        st.app.user.role = "member".into();
+        let rt = run_app(st, (1280.0, 900.0));
+        assert!(
+            !has_named_in_card(&rt, &card_key, "Allow"),
+            "non-owner must NOT get Allow on own call when approval_rule = others"
+        );
+        assert!(has_named_in_card(&rt, &card_key, "Deny"));
+        assert!(has_named_in_card(&rt, &card_key, "Open"));
+
+        // Owner with approval_rule = "others" and own requested_by -> Allow exists.
+        let (mut st_owner, _rx2) = peeks_state(Some(brief(
+            "appr-own",
+            PEEK_ID,
+            "bash",
+            "ls -la",
+            None,
+            Some("u-alice"),
+        )));
+        st_owner.app.server_meta.approval_rule = Some("others".into());
+        st_owner.app.user.id = "u-alice".into();
+        st_owner.app.user.role = "owner".into();
+        let rt_owner = run_app(st_owner, (1280.0, 900.0));
+        assert!(
+            has_named_in_card(&rt_owner, &card_key, "Allow"),
+            "owner may still Allow own call even when approval_rule = others"
+        );
+
+        // Viewer -> no Allow, no Deny; Open exists.
+        let (mut st_viewer, _rx3) = peeks_state(Some(brief(
+            "appr-v",
+            PEEK_ID,
+            "bash",
+            "ls -la",
+            None,
+            None,
+        )));
+        st_viewer.app.user.id = "u-bob".into();
+        st_viewer.app.user.role = "viewer".into();
+        let rt_viewer = run_app(st_viewer, (1280.0, 900.0));
+        assert!(!has_named_in_card(&rt_viewer, &card_key, "Allow"));
+        assert!(!has_named_in_card(&rt_viewer, &card_key, "Deny"));
+        assert!(has_named_in_card(&rt_viewer, &card_key, "Open"));
+    }
+
+    #[test]
+    fn b108e_x50_peek_card_children_are_keyed_across_data_loads() {
+        let (st, _rx) = peeks_state(None);
+        let mut rt = run_app(st, (1280.0, 900.0));
+
+        // Load live peek lines into the card (the exact transition that triggered X-50).
+        rt.state.app.peeks.insert(
+            PEEK_ID,
+            PeekSummary {
+                conversation_id: PEEK_ID,
+                lines: vec![json!({ "text": "Running cargo test" })],
+                agents: Vec::new(),
+                approvals: vec![brief(
+                    "appr-live",
+                    PEEK_ID,
+                    "bash",
+                    "cargo test",
+                    None,
+                    None,
+                )],
+            },
+        );
+        rt.state.app.sessions_rev = rt.state.app.sessions_rev.wrapping_add(1);
+        rt.invalidate();
+        rt.frame(0.2);
+        rt.frame(0.25);
+
+        let card_key = format!("peek-card-{PEEK_ID}");
+        let all = rt.elements();
+        let card_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(card_key.as_str()))
+            .expect("peek card element");
+        let direct_children: Vec<_> = all
+            .iter()
+            .filter(|e| !e.exiting && e.parent == Some(card_idx))
+            .collect();
+        assert!(
+            direct_children.len() >= 4,
+            "expected header, meta, preview, approval (+ actions) under peek card"
+        );
+        for child in &direct_children {
+            assert!(
+                child.key.is_some(),
+                "every direct child of {card_key} must carry a .key(..) to avoid unkeyed sibling shift; found unkeyed child at {}",
+                child.path
+            );
+        }
+        for parent_key in [
+            format!("peek-meta-{PEEK_ID}"),
+            format!("peek-approval-{PEEK_ID}"),
+            format!("peek-approval-body-{PEEK_ID}"),
+            format!("peek-approval-actions-{PEEK_ID}"),
+            format!("peek-actions-{PEEK_ID}"),
+        ] {
+            let p_idx = all
+                .iter()
+                .position(|e| !e.exiting && e.key.as_deref() == Some(parent_key.as_str()))
+                .unwrap_or_else(|| panic!("missing keyed container {parent_key}"));
+            for child in all.iter().filter(|e| !e.exiting && e.parent == Some(p_idx)) {
+                assert!(
+                    child.key.is_some(),
+                    "every direct child of {parent_key} must carry a .key(..); found unkeyed child at {}",
+                    child.path
+                );
+            }
+        }
+        assert!(
+            has_key(&rt, "peeks-list"),
+            "peeks list container must be keyed"
+        );
+        assert_no_horizontal_overflow(&rt, "peeks-tab", "peek card after live peek load");
+    }
 }
 
