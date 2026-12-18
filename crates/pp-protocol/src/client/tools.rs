@@ -1,5 +1,8 @@
 use super::*;
 
+/// The largest browser frame JPEG read into memory (X-237).
+pub const MAX_BROWSER_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BrowserInputBody<'a> {
@@ -363,7 +366,7 @@ impl PocketClient {
         let seq = parse_u64("x-seq");
         let width = parse_u64("x-width") as u32;
         let height = parse_u64("x-height") as u32;
-        let jpeg = resp.bytes().await?.to_vec();
+        let jpeg = read_body_capped(resp, MAX_BROWSER_FRAME_BYTES).await?;
         Ok(BrowserFramePoll::Frame(BrowserFrameResult {
             seq,
             width,
@@ -680,5 +683,43 @@ mod tests {
             "/api/repo-watches/w1/anyone",
             Some(json!({"anyone": true})),
         );
+    }
+
+    #[tokio::test]
+    async fn t106_x237_oversized_browser_frame_is_refused() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
+            let resp = b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nx-seq: 1\r\nx-width: 1280\r\nx-height: 720\r\nContent-Length: 20000000\r\nConnection: close\r\n\r\n\xff\xd8\xff";
+            let _ = stream.write_all(resp).await;
+            let _ = stream.shutdown().await;
+        });
+
+        let client = PocketClient::new(format!("http://{addr}"), "tok").unwrap();
+        let err = client
+            .fetch_browser_frame(5, 0)
+            .await
+            .expect_err("20 MB browser frame must be refused");
+        match &err {
+            ProtocolError::TooLarge { limit } => assert_eq!(*limit, 16 * 1024 * 1024),
+            other => panic!("expected TooLarge(16 MB), got {other:?}"),
+        }
+        assert!(err.to_string().contains("larger than 16 MB"), "got {err}");
+        let _ = server.await;
     }
 }

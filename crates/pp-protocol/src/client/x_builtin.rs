@@ -1,5 +1,13 @@
 use super::*;
 
+/// The largest Pippen speech PCM body read into memory (X-237).
+pub const MAX_PCM_BODY_BYTES: usize = 64 * 1024 * 1024;
+
+/// The total time limit of `POST /api/x/updates/apply` (X-248): above the server's
+/// 20-minute `NPM_TIMEOUT_MS` (plus git fetch overhead) so a long `npm` install finishes
+/// before the client times out.
+pub const UPDATE_APPLY_TIMEOUT: Duration = Duration::from_secs(25 * 60);
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateSessionTagsBody<'a> {
@@ -234,11 +242,26 @@ impl PocketClient {
         self.post_json_long("/api/x/updates/check", &EmptyBody {}).await
     }
 
+    async fn post_json_with_timeout<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+        timeout: Duration,
+    ) -> Result<T, ProtocolError> {
+        let url = self.build_url(path, &[])?;
+        let payload = serde_json::to_string(body)?;
+        let resp = self
+            .send_request_within(Method::POST, url, true, true, Some(payload), Some(timeout))
+            .await?;
+        read_json(resp).await
+    }
+
     /// POST `/api/x/updates/apply`
     pub async fn apply_updates(&self, confirm_warning: bool) -> Result<Value, ProtocolError> {
-        self.post_json_long(
+        self.post_json_with_timeout(
             "/api/x/updates/apply",
             &ApplyUpdatesBody { confirm_warning },
+            UPDATE_APPLY_TIMEOUT,
         )
         .await
     }
@@ -348,12 +371,13 @@ impl PocketClient {
         confirm_warning: bool,
         allow_busy: bool,
     ) -> Result<UpdatesApplyResponse, ProtocolError> {
-        self.post_json_long(
+        self.post_json_with_timeout(
             "/api/x/updates/apply",
             &ApplyUpdatesWithBusyBody {
                 confirm_warning,
                 allow_busy,
             },
+            UPDATE_APPLY_TIMEOUT,
         )
         .await
     }
@@ -507,7 +531,7 @@ impl PocketClient {
             .send_request(Method::POST, url, true, true, Some(payload))
             .await?;
         let headers = resp.headers().clone();
-        let pcm = resp.bytes().await?.to_vec();
+        let pcm = read_body_capped(resp, MAX_PCM_BODY_BYTES).await?;
         Ok(PippenSpeech {
             sample_rate: header_text(&headers, "x-sample-rate").and_then(|v| v.parse().ok()),
             channels: header_text(&headers, "x-channels").and_then(|v| v.parse().ok()),
@@ -872,5 +896,120 @@ mod tests {
         assert_eq!(activity.recent[0].elapsed_ms, 812);
         assert_eq!(activity.recent[0].verdicts, vec!["question".to_string()]);
         assert!(activity.classifier_model.is_none());
+    }
+
+    async fn spawn_raw_server(
+        answer: Vec<u8>,
+        delay: Duration,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                let _ = stream.write_all(&answer).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn t106_x237_oversized_pippen_pcm_is_refused() {
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 70000000\r\nConnection: close\r\n\r\n\x01\x00\x02\x00".to_vec();
+        let (base, server) = spawn_raw_server(answer, Duration::ZERO).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+
+        let err = client
+            .pippen_voice_speak("Hello.", false)
+            .await
+            .expect_err("70 MB PCM body must be refused");
+        match &err {
+            ProtocolError::TooLarge { limit } => assert_eq!(*limit, 64 * 1024 * 1024),
+            other => panic!("expected TooLarge(64 MB), got {other:?}"),
+        }
+        assert!(err.to_string().contains("larger than 64 MB"), "got {err}");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn t106_x248_apply_updates_limit_above_npm_timeout() {
+        const SERVER_NPM_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+        assert!(
+            UPDATE_APPLY_TIMEOUT > SERVER_NPM_TIMEOUT,
+            "UPDATE_APPLY_TIMEOUT ({UPDATE_APPLY_TIMEOUT:?}) must exceed server NPM_TIMEOUT_MS (20 min)"
+        );
+        assert_eq!(UPDATE_APPLY_TIMEOUT, Duration::from_secs(25 * 60));
+
+        let body = r#"{"restarting":true,"version":"0.37.0"}"#;
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .into_bytes();
+        let (base, server) = spawn_raw_server(answer, Duration::from_millis(250)).await;
+        let client = PocketClient::new(base, "tok")
+            .unwrap()
+            .with_request_timeout(Duration::from_millis(50))
+            .with_long_request_timeout(Duration::from_millis(50));
+
+        // Other slow routes still use LONG_REQUEST_TIMEOUT and time out at 50 ms.
+        let check_err = client
+            .check_updates()
+            .await
+            .expect_err("check_updates must time out at long_request_timeout");
+        assert!(
+            matches!(check_err, ProtocolError::Http(ref err) if err.is_timeout()),
+            "expected timeout on check_updates, got {check_err:?}"
+        );
+
+        // apply_updates and apply_updates_with use UPDATE_APPLY_TIMEOUT (25 min),
+        // not LONG_REQUEST_TIMEOUT (10 min).
+        client
+            .apply_updates(false)
+            .await
+            .expect("apply_updates must not be cut off by long_request_timeout");
+        let applied = client
+            .apply_updates_with(false, true)
+            .await
+            .expect("apply_updates_with must not be cut off by long_request_timeout");
+        assert!(applied.restarting);
+        assert_eq!(applied.version, "0.37.0");
+
+        // And the helper still enforces a finite timeout when the server stalls.
+        let stall_err: ProtocolError = tokio::time::timeout(
+            Duration::from_secs(20),
+            client.post_json_with_timeout::<_, Value>(
+                "/api/x/updates/apply",
+                &EmptyBody {},
+                Duration::from_millis(50),
+            ),
+        )
+        .await
+        .expect("post_json_with_timeout must enforce its timeout")
+        .expect_err("stalled server must time out");
+        assert!(
+            matches!(stall_err, ProtocolError::Http(ref err) if err.is_timeout()),
+            "expected timeout, got {stall_err:?}"
+        );
+        server.abort();
     }
 }
