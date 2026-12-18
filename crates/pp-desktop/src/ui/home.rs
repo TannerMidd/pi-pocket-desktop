@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 
 use pp_protocol::types::{ConversationId, SessionListItem};
-use pp_state::{ConnectionStatus, RailDestination, SidebarTab, folder_color_hex};
+use pp_state::{
+    ConnectionStatus, PaletteDef, RailDestination, SidebarTab, ThemeLook, folder_color_hex,
+};
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 
@@ -79,6 +81,154 @@ fn is_session_working(sess: &SessionListItem) -> bool {
         .unwrap_or(0)
         > 0;
     sess.busy || sess.waiting || sess.background.unwrap_or(0) > 0 || subagents_working
+}
+
+/// Summary counts of non-archived sessions matching `web/home.js:98-126`.
+struct HomeSessionCounts {
+    total: usize,
+    working: usize,
+    waiting: usize,
+    pinned_or_working: usize,
+    needs_attention: usize,
+}
+
+fn home_session_counts(s: &DesktopState) -> HomeSessionCounts {
+    let mut counts = HomeSessionCounts {
+        total: 0,
+        working: 0,
+        waiting: 0,
+        pinned_or_working: 0,
+        needs_attention: 0,
+    };
+
+    for sess in &s.app.sessions {
+        if sess.is_archived() {
+            continue;
+        }
+        counts.total += 1;
+
+        let subagents_working = sess
+            .subagents
+            .as_ref()
+            .and_then(|m| m.get("working"))
+            .copied()
+            .unwrap_or(0)
+            > 0;
+        let has_bg = sess.background.unwrap_or(0) > 0;
+        let is_waiting = sess.approval.is_some() || sess.waiting || sess.limited.is_some();
+        let is_working = sess.busy || has_bg || subagents_working;
+
+        if s.app.pinned_sessions.contains(&sess.id) || is_working || is_waiting {
+            counts.pinned_or_working += 1;
+        }
+        if sess.approval.is_some()
+            || sess.is_failed()
+            || sess.has_failed_agents()
+            || sess.limited.is_some()
+        {
+            counts.needs_attention += 1;
+        }
+        if is_waiting {
+            counts.waiting += 1;
+        } else if is_working {
+            counts.working += 1;
+        }
+    }
+
+    counts
+}
+
+fn format_user_handle(s: &DesktopState) -> String {
+    let name = s.app.user.name.trim();
+    if name.is_empty() {
+        return "you".to_string();
+    }
+    name.split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// Matches `web/home.js:180`: `"<name> (<role>)"`.
+fn format_you_fact(s: &DesktopState) -> String {
+    let name = s.app.user.name.trim();
+    let role = s.app.user.role.trim();
+    let name_part = if name.is_empty() { "?" } else { name };
+    let role_part = if role.is_empty() { "?" } else { role };
+    format!("{name_part} ({role_part})")
+}
+
+/// Matches `web/home.js:182-188`: distinguishes `off`, `failed to load`, and `Lancet Guard on`.
+fn format_guard_fact(s: &DesktopState, t: &PocketTokens) -> (String, Color) {
+    if !s.app.guard.enabled {
+        return ("off".to_string(), t.muted);
+    }
+    if !s.app.guard.available {
+        return ("failed to load".to_string(), t.err);
+    }
+    if let Some(mode) = s
+        .app
+        .guard
+        .mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        (format!("Lancet Guard on ({mode})"), t.ok)
+    } else {
+        ("Lancet Guard on".to_string(), t.ok)
+    }
+}
+
+/// Matches `web/home.js:128-134, 189`: `"<total> · <N> working · <M> waiting"` or `"Loading…"`.
+fn format_sessions_fact(s: &DesktopState, counts: &HomeSessionCounts) -> String {
+    if counts.total == 0
+        && matches!(
+            s.app.connection,
+            ConnectionStatus::Discovering | ConnectionStatus::Connecting { .. }
+        )
+    {
+        return "Loading…".to_string();
+    }
+    let mut parts = vec![counts.total.to_string()];
+    if counts.working > 0 {
+        parts.push(format!("{} working", counts.working));
+    }
+    if counts.waiting > 0 {
+        parts.push(format!("{} waiting", counts.waiting));
+    }
+    parts.join(" · ")
+}
+
+/// Matches `web/theme.js:578-588` (`lookLabel()`) for the Home `theme` fact.
+fn format_theme_fact(s: &DesktopState, pal: &PaletteDef) -> String {
+    let look = s.app.look.label();
+    if s.theme_id == "desktop" {
+        if let Some(dt) = s.app.desktop_theme.as_ref() {
+            let name = dt.name.trim();
+            if !name.is_empty() {
+                return format!("{look} · {name} (desktop)");
+            }
+        }
+        return format!("{look} · Desktop");
+    }
+    if s.app.look == ThemeLook::Pocket && pal.id == "pocket-dark" {
+        look.to_string()
+    } else if pal.name.eq_ignore_ascii_case(look) {
+        look.to_string()
+    } else {
+        format!("{look} · {}", pal.name)
+    }
+}
+
+/// Matches `web/home.js:193-195`: `"tiled windows, sidebar <open|folded>"`.
+fn format_layout_fact(s: &DesktopState) -> String {
+    let sidebar = if s.app.sidebar_folded {
+        "folded"
+    } else {
+        "open"
+    };
+    format!("tiled windows, sidebar {sidebar}")
 }
 
 /// Matches `web/home.js:207`: promote provider sign-in when the owner has no models yet.
@@ -608,14 +758,10 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
     action_strip = action_strip.child(search_bar).child(appearance_btn);
 
     // 3. Clean borderless editorial Session Table (up to 9 sessions)
-    let total_sessions = s.app.sessions.iter().filter(|x| !x.is_archived()).count();
-    let working_sessions = s.app.working_count();
-    let pinned_or_working = s
-        .app
-        .sessions
-        .iter()
-        .filter(|x| !x.is_archived() && (s.app.pinned_sessions.contains(&x.id) || is_session_working(x)))
-        .count();
+    let counts = home_session_counts(s);
+    let total_sessions = counts.total;
+    let pinned_or_working = counts.pinned_or_working;
+    let needs_attention = counts.needs_attention;
 
     let ref_ts = s
         .app
@@ -628,6 +774,35 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
     let top_sessions = home_recent_sessions(s);
 
     let mut header_right = row().flex_wrap().gaps(4.0, 12.0).items_center();
+    if needs_attention > 0 {
+        header_right = header_right.child(
+            row()
+                .key("home-needs-attention-link")
+                .gap(5.0)
+                .px(6.0)
+                .py(2.0)
+                .radius(t.r_row)
+                .items_center()
+                .hover_fill(t.card)
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut DesktopState| {
+                    s.app.rail_dest = RailDestination::Sessions;
+                    s.app.sidebar_tab = SidebarTab::Priority;
+                    s.app.sidebar_folded = false;
+                })
+                .child(
+                    text("Needs attention")
+                        .font(TextStyle::new(12.0, 520.0).lh(16.0))
+                        .color(t.warn),
+                )
+                .child(
+                    text(needs_attention.to_string())
+                        .font(TextStyle::new(11.5, 560.0).mono().lh(15.0))
+                        .color(t.warn),
+                )
+                .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.warn)),
+        );
+    }
     if pinned_or_working > 0 {
         header_right = header_right.child(
             row()
@@ -656,7 +831,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 )
                 .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint)),
         );
-    } else {
+    } else if needs_attention == 0 {
         header_right = header_right.child(
             text("Jump back in")
                 .font(TextStyle::new(12.0, 460.0).lh(16.0))
@@ -818,16 +993,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .child(sub_links);
 
     // 4. Clean borderless π Neofetch Footer (no card box, directly on pane surface)
-    let user_handle = if s.app.user.name.trim().is_empty() {
-        "operator".to_string()
-    } else {
-        s.app
-            .user
-            .name
-            .trim()
-            .to_ascii_lowercase()
-            .replace(' ', "-")
-    };
+    let user_handle = format_user_handle(s);
+    let you_str = format_you_fact(s);
 
     let version_str = s
         .app
@@ -839,22 +1006,10 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .unwrap_or_else(|| "desktop".to_string());
 
     let host_str = clean_server_host(s);
-
-    let guard_str = if s.app.guard.enabled {
-        if let Some(mode) = s.app.guard.mode.as_deref().filter(|m| !m.is_empty()) {
-            format!("active ({mode})")
-        } else {
-            "active".to_string()
-        }
-    } else {
-        "off".to_string()
-    };
-
-    let sessions_summary = if working_sessions > 0 {
-        format!("{total_sessions} · {working_sessions} working")
-    } else {
-        format!("{total_sessions}")
-    };
+    let (guard_str, guard_color) = format_guard_fact(s, &t);
+    let sessions_summary = format_sessions_fact(s, &counts);
+    let theme_str = format_theme_fact(s, pal);
+    let layout_str = format_layout_fact(s);
 
     let default_model_str = s
         .app
@@ -932,20 +1087,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .w_full()
         .auto_fill_columns(216.0)
         .gaps(5.0, 16.0)
-        .child(render_meta_kv(
-            "server",
-            host_str,
-            t.body,
-            Some(conn_color),
-            &t,
-        ))
-        .child(render_meta_kv(
-            "models",
-            format!("{} models", s.app.models.len()),
-            t.body,
-            None,
-            &t,
-        ))
+        .child(render_meta_kv("you", you_str, t.body, None, &t))
+        .child(render_meta_kv("guard", guard_str, guard_color, None, &t))
         .child(render_meta_kv(
             "sessions",
             sessions_summary,
@@ -954,24 +1097,19 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             &t,
         ))
         .child(render_meta_kv(
-            "look",
-            s.app.look.label().to_string(),
+            "models",
+            s.app.models.len().to_string(),
             t.body,
             None,
             &t,
         ))
+        .child(render_meta_kv("theme", theme_str, t.body, None, &t))
+        .child(render_meta_kv("layout", layout_str, t.body, None, &t))
         .child(render_meta_kv(
-            "palette",
-            pal.name.to_string(),
+            "server",
+            host_str,
             t.body,
-            None,
-            &t,
-        ))
-        .child(render_meta_kv(
-            "guard",
-            guard_str,
-            if s.app.guard.enabled { t.ok } else { t.muted },
-            None,
+            Some(conn_color),
             &t,
         ))
         .child(render_meta_kv(
@@ -987,17 +1125,6 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             t.body,
             None,
             &t,
-        ))
-        .child(render_meta_kv(
-            "layout",
-            if s.app.sidebar_folded {
-                "sidebar folded".to_string()
-            } else {
-                "sidebar open".to_string()
-            },
-            t.muted,
-            None,
-            &t,
         ));
 
     let swatches = [
@@ -1008,7 +1135,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         ("blue", pal.blue),
         ("magenta", pal.magenta),
         ("brand", pal.brand),
-        ("accent", pal.accent),
+        ("fg", pal.fg),
     ];
 
     let mut swatch_strip = row()
