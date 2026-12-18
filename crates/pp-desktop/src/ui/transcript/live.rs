@@ -5,7 +5,7 @@ use pp_protocol::types::{
     SurfaceView, UserInfo,
 };
 use pp_state::{AppAction, RoomState, SendMode};
-use rune::{Color, Cursor, El, TextStyle, Tx, WakeKey, col, el, row, text};
+use rune::{Align, Color, Cursor, El, TextStyle, Tx, WakeKey, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, Overlay};
@@ -608,9 +608,22 @@ fn demo_reference_now_ms(s: &DesktopState, room: &RoomState) -> u64 {
 }
 
 /// Frame-time-driven epoch timestamp in ms for elapsed/countdown rendering.
+///
+/// Quantized to whole seconds (`now_secs.floor()`) to match `tick_live_line`'s 1-second redraw
+/// boundary so mid-second `Tx::live_only` checks never see elapsed/countdown drift (SD-02).
 pub(crate) fn live_now_ms(s: &DesktopState, room: &RoomState) -> u64 {
+    let tick_secs = if s.now_secs.is_finite() {
+        s.now_secs.floor()
+    } else {
+        0.0
+    };
     if let Some((base_ms, base_secs)) = s.live_clock_anchor.get() {
-        let delta_ms = ((s.now_secs - base_secs).max(0.0) * 1000.0).round() as u64;
+        let base_tick = if base_secs.is_finite() {
+            base_secs.floor()
+        } else {
+            0.0
+        };
+        let delta_ms = ((tick_secs - base_tick).max(0.0) * 1000.0).round() as u64;
         return base_ms.saturating_add(delta_ms);
     }
     let base_ms = if s.app.demo_mode {
@@ -618,7 +631,7 @@ pub(crate) fn live_now_ms(s: &DesktopState, room: &RoomState) -> u64 {
     } else {
         crate::notify::now_ms()
     };
-    s.live_clock_anchor.set(Some((base_ms, s.now_secs)));
+    s.live_clock_anchor.set(Some((base_ms, tick_secs)));
     base_ms
 }
 
@@ -641,25 +654,61 @@ pub(crate) fn live_needs_second_tick(room: &RoomState, now_ms: u64) -> bool {
         .is_some_and(|r| r.at > now_ms)
 }
 
-/// Returns `true` when the latest run was stopped before Pi produced any assistant reply (P-082,
-/// matching `stoppedEarly` in `pi-pocket/web/transcript.js:1880-1885`).
+/// Returns `true` when the latest run was stopped before Pi produced a final assistant answer
+/// (P-082, SE-02): true when `session.stopped.at` is at or after the start of the last run and
+/// the last run has no final assistant answer (an assistant entry with non-empty text whose
+/// `stopReason` is not `"toolUse"`), and no assistant entry that already renders its own
+/// aborted/error footer.
 pub(crate) fn is_stopped_early(s: &DesktopState, room: &RoomState) -> bool {
     if room.live.busy || !room.live.compactions.is_empty() {
         return false;
     }
-    let Some(newest_id) = room.order.last() else {
-        return false;
-    };
-    let Some(ClientEntry::User {
-        at: Some(user_at), ..
-    }) = room.entries.get(newest_id)
+    let Some(stopped_at) = s
+        .app
+        .session_by_id(room.header.id)
+        .and_then(|sess| sess.stopped.as_ref())
+        .map(|stopped| stopped.at)
     else {
         return false;
     };
-    s.app
-        .session_by_id(room.header.id)
-        .and_then(|sess| sess.stopped.as_ref())
-        .is_some_and(|stopped| stopped.at >= *user_at)
+    let Some((last_user_pos, Some(user_at))) =
+        room.order
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(idx, id)| match room.entries.get(id) {
+                Some(ClientEntry::User { at, .. }) => Some((idx, *at)),
+                _ => None,
+            })
+    else {
+        return false;
+    };
+    if stopped_at < user_at {
+        return false;
+    }
+    for id in &room.order[last_user_pos + 1..] {
+        match room.entries.get(id) {
+            Some(ClientEntry::Assistant {
+                blocks,
+                stop_reason,
+                error,
+                ..
+            }) => {
+                let has_text = blocks
+                    .iter()
+                    .any(|b| matches!(b, ClientBlock::Text { text } if !text.trim().is_empty()));
+                let is_tool_use = stop_reason.as_deref() == Some("toolUse");
+                let has_own_end = matches!(stop_reason.as_deref(), Some("aborted" | "error"))
+                    || error.as_deref().is_some_and(|e| !e.trim().is_empty());
+                if (has_text && !is_tool_use) || has_own_end {
+                    return false;
+                }
+            }
+            Some(ClientEntry::Reset { .. }) => return false,
+            _ => {}
+        }
+    }
+    true
 }
 
 fn active_failure_present(s: &DesktopState, room: &RoomState) -> bool {
@@ -1012,11 +1061,22 @@ fn render_live_line(
     }
 
     if let Some(elapsed) = &elapsed_text {
+        // Fixed width sized to hold "88m 88s" / "88h 88m" (or "run time 88m 88s" during rate-limit
+        // waits) with tabular figures and right alignment so ticking seconds never shift the live
+        // line's layout rect (SD-02).
+        let elapsed_font = k.ty.small.features("'tnum' 1");
+        let elapsed_w = if is_limit {
+            (elapsed_font.size * 9.5).ceil()
+        } else {
+            (elapsed_font.size * 5.0).ceil()
+        };
         top = top.child(
             text(elapsed)
                 .key(format!("{pane_key}-liveline-elapsed"))
-                .font(k.ty.small)
-                .color(t.faint),
+                .font(elapsed_font)
+                .color(t.faint)
+                .min_w(elapsed_w)
+                .align(Align::End),
         );
     }
 
@@ -1752,6 +1812,580 @@ mod tests {
             vec![(101, "Continue".to_string(), SendMode::FollowUp)],
             "P-082: Continue must submit FollowUp `Continue`"
         );
+    }
+
+    #[test]
+    fn t54_stop_after_tool_call_shows_stopped_footer() {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+        use crate::worker::BackendCommand;
+        use pp_state::{AppAction, InspectorTab, SendMode};
+        use rune::{Env, Runtime};
+
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(cmd_tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.inspector = InspectorTab::None;
+        st.now_secs = 1.0;
+
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.live.busy = false;
+        room.live.limit = None;
+        room.live.compactions.clear();
+        room.live.tools.clear();
+        room.live_blocks.clear();
+        room.approvals.clear();
+        room.surfaces.clear();
+        room.entries.clear();
+        room.order = vec![9300, 9301, 9302];
+        room.entries.insert(
+            9300,
+            ClientEntry::User {
+                id: 9300,
+                text: "run bash check".into(),
+                images: 0,
+                from: None,
+                files: None,
+                at: Some(NOW - 5_000),
+                presentation: None,
+            },
+        );
+        room.entries.insert(
+            9301,
+            ClientEntry::Assistant {
+                id: 9301,
+                blocks: vec![ClientBlock::ToolCall {
+                    id: "call-bash-1".into(),
+                    name: "bash".into(),
+                    args: json!({ "command": "sleep 5" }),
+                    clipped: None,
+                    partial: None,
+                }],
+                stop_reason: Some("toolUse".into()),
+                error: None,
+                model: Some("claude-sonnet-4-6".into()),
+                provider: Some("anthropic".into()),
+                at: Some(NOW - 4_000),
+                partial: None,
+            },
+        );
+        room.entries.insert(
+            9302,
+            ClientEntry::ToolResult {
+                id: 9302,
+                call_id: "call-bash-1".into(),
+                name: "bash".into(),
+                text: "Command aborted".into(),
+                is_error: true,
+                at: Some(NOW - 1_500),
+                details: None,
+                clipped: None,
+                images: None,
+                partial: None,
+            },
+        );
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+
+        if let Some(sess) = st.app.sessions.iter_mut().find(|s| s.id == 101) {
+            sess.stopped = Some(SessionStopped {
+                by: "user".into(),
+                who: None,
+                note: None,
+                at: NOW - 1_000,
+            });
+            sess.failed = None;
+            sess.failure = None;
+        }
+
+        // Pure predicate must hold after tool calls with no final assistant text.
+        assert!(
+            is_stopped_early(&st, st.app.rooms.get(&101).unwrap()),
+            "SE-02: stop after tool calls before a final answer must set is_stopped_early"
+        );
+
+        // False cases still hold: busy, compacting, stopped.at < user.at.
+        {
+            let mut busy_room = st.app.rooms.get(&101).unwrap().clone();
+            busy_room.live.busy = true;
+            assert!(
+                !is_stopped_early(&st, &busy_room),
+                "busy hides stopped footer"
+            );
+
+            let mut compact_room = st.app.rooms.get(&101).unwrap().clone();
+            compact_room.live.compactions.push(LiveCompaction {
+                reason: "threshold".into(),
+                blocking: true,
+                attempt: 0,
+                retry: None,
+            });
+            assert!(
+                !is_stopped_early(&st, &compact_room),
+                "compacting hides stopped footer"
+            );
+
+            // Intermediate text with stopReason = toolUse is not a final answer.
+            let mut mid_text_room = st.app.rooms.get(&101).unwrap().clone();
+            if let Some(ClientEntry::Assistant { blocks, .. }) =
+                mid_text_room.entries.get_mut(&9301)
+            {
+                blocks.insert(
+                    0,
+                    ClientBlock::Text {
+                        text: "Let me run that command.".into(),
+                    },
+                );
+            }
+            assert!(
+                is_stopped_early(&st, &mid_text_room),
+                "SE-02: assistant text with stopReason=toolUse is not a final answer"
+            );
+
+            // Assistant with stopReason=aborted already renders its own Stopped. + Continue.
+            let mut aborted_room = st.app.rooms.get(&101).unwrap().clone();
+            aborted_room.order.push(9303);
+            aborted_room.entries.insert(
+                9303,
+                ClientEntry::Assistant {
+                    id: 9303,
+                    blocks: vec![],
+                    stop_reason: Some("aborted".into()),
+                    error: None,
+                    model: None,
+                    provider: None,
+                    at: Some(NOW - 1_000),
+                    partial: None,
+                },
+            );
+            assert!(
+                !is_stopped_early(&st, &aborted_room),
+                "SE-02: assistant entry with stopReason=aborted already renders its own footer"
+            );
+        }
+
+        // Full headless render_root must show Stopped. and working Continue button.
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 900.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        let has_key = |rt: &Runtime<DesktopState>, key: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+        };
+        let has_text = |rt: &Runtime<DesktopState>, txt: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(txt))
+        };
+
+        assert!(
+            has_text(&rt, "Stopped."),
+            "SE-02: Stopped. label must render after tool call stop"
+        );
+        assert!(
+            has_key(&rt, "primary-stopped-early-continue"),
+            "SE-02: Continue button must render after tool call stop"
+        );
+        assert_no_horizontal_overflow(
+            &rt,
+            "primary-stopped-early",
+            "T-54 SE-02 stopped-early footer after tool call",
+        );
+
+        while cmd_rx.try_recv().is_ok() {}
+        rt.click("primary-stopped-early-continue");
+        let mut continues = Vec::new();
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            if let BackendCommand::App(AppAction::Submit { id, text, mode }) = cmd {
+                continues.push((id, text, mode));
+            }
+        }
+        assert_eq!(
+            continues,
+            vec![(101, "Continue".to_string(), SendMode::FollowUp)],
+            "SE-02: Continue must submit FollowUp `Continue`"
+        );
+    }
+
+    #[test]
+    fn t54_answer_after_stop_hides_footer() {
+        use pp_state::InspectorTab;
+        use rune::{Env, Runtime};
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.inspector = InspectorTab::None;
+        st.now_secs = 1.0;
+
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.live.busy = false;
+        room.live.limit = None;
+        room.live.compactions.clear();
+        room.live.tools.clear();
+        room.live_blocks.clear();
+        room.approvals.clear();
+        room.surfaces.clear();
+        room.entries.clear();
+        room.order = vec![9400, 9401, 9402, 9403];
+        room.entries.insert(
+            9400,
+            ClientEntry::User {
+                id: 9400,
+                text: "run bash check".into(),
+                images: 0,
+                from: None,
+                files: None,
+                at: Some(NOW - 6_000),
+                presentation: None,
+            },
+        );
+        room.entries.insert(
+            9401,
+            ClientEntry::Assistant {
+                id: 9401,
+                blocks: vec![ClientBlock::ToolCall {
+                    id: "call-bash-2".into(),
+                    name: "bash".into(),
+                    args: json!({ "command": "echo hi" }),
+                    clipped: None,
+                    partial: None,
+                }],
+                stop_reason: Some("toolUse".into()),
+                error: None,
+                model: Some("claude-sonnet-4-6".into()),
+                provider: Some("anthropic".into()),
+                at: Some(NOW - 5_000),
+                partial: None,
+            },
+        );
+        room.entries.insert(
+            9402,
+            ClientEntry::ToolResult {
+                id: 9402,
+                call_id: "call-bash-2".into(),
+                name: "bash".into(),
+                text: "hi".into(),
+                is_error: false,
+                at: Some(NOW - 4_000),
+                details: None,
+                clipped: None,
+                images: None,
+                partial: None,
+            },
+        );
+        room.entries.insert(
+            9403,
+            ClientEntry::Assistant {
+                id: 9403,
+                blocks: vec![ClientBlock::Text {
+                    text: "All checks completed cleanly.".into(),
+                }],
+                stop_reason: Some("stop".into()),
+                error: None,
+                model: Some("claude-sonnet-4-6".into()),
+                provider: Some("anthropic".into()),
+                at: Some(NOW - 1_000),
+                partial: None,
+            },
+        );
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+
+        if let Some(sess) = st.app.sessions.iter_mut().find(|s| s.id == 101) {
+            sess.stopped = Some(SessionStopped {
+                by: "user".into(),
+                who: None,
+                note: None,
+                at: NOW - 3_000,
+            });
+            sess.failed = None;
+            sess.failure = None;
+        }
+
+        assert!(
+            !is_stopped_early(&st, st.app.rooms.get(&101).unwrap()),
+            "SE-02: final assistant answer after stop must hide stopped-early footer"
+        );
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 900.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        let has_key = |rt: &Runtime<DesktopState>, key: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+        };
+        assert!(
+            !has_key(&rt, "primary-stopped-early"),
+            "SE-02: stopped-early footer must not render after a final answer"
+        );
+        assert!(
+            !has_key(&rt, "primary-stopped-early-continue"),
+            "SE-02: Continue button must not render after a final answer"
+        );
+    }
+
+    #[test]
+    fn t54_elapsed_rect_is_stable() {
+        use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+        use pp_state::InspectorTab;
+        use rune::{Env, Runtime};
+
+        let render_width = |elapsed_secs: u64, viewport: (f32, f32)| -> (f32, String) {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("chat");
+            st.app.demo_mode = false;
+            st.app.inspector = InspectorTab::None;
+            st.now_secs = 0.0;
+            st.live_clock_anchor.set(Some((NOW, 0.0)));
+
+            let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+            room.live.busy = true;
+            room.live.limit = None;
+            room.live.compactions.clear();
+            room.live.tools.clear();
+            room.live_blocks.clear();
+            room.approvals.clear();
+            room.surfaces.clear();
+            room.entries.clear();
+            room.order = vec![9500];
+            room.entries.insert(
+                9500,
+                ClientEntry::User {
+                    id: 9500,
+                    text: "run".into(),
+                    images: 0,
+                    from: None,
+                    files: None,
+                    at: Some(NOW - elapsed_secs * 1_000),
+                    presentation: None,
+                },
+            );
+            room.entries_rev = room.entries_rev.wrapping_add(1);
+
+            let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+            for step in 0..3 {
+                rt.frame(step as f64 * 0.1);
+            }
+            assert_no_horizontal_overflow(
+                &rt,
+                "primary-liveline",
+                &format!(
+                    "T-54 SD-02 live line at {elapsed_secs}s ({}x{})",
+                    viewport.0, viewport.1
+                ),
+            );
+            let rect = rect_of(&rt, "primary-liveline-elapsed");
+            let txt = rt
+                .elements()
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("primary-liveline-elapsed"))
+                .and_then(|e| e.text.clone())
+                .expect("primary-liveline-elapsed text");
+            (rect[2], txt)
+        };
+
+        let (w_9s, t_9s) = render_width(9, (1280.0, 900.0));
+        let (w_10s, t_10s) = render_width(10, (1280.0, 900.0));
+        let (w_1m5s, t_1m5s) = render_width(65, (1280.0, 900.0));
+        let (w_59m59s, t_59m59s) = render_width(3_599, (1280.0, 900.0));
+
+        assert_eq!(t_9s, "9s");
+        assert_eq!(t_10s, "10s");
+        assert_eq!(t_1m5s, "1m 05s");
+        assert_eq!(t_59m59s, "59m 59s");
+
+        assert!(
+            (w_9s - w_10s).abs() < 0.01,
+            "SD-02: width must not change between 9s ({w_9s}) and 10s ({w_10s})"
+        );
+        assert!(
+            (w_9s - w_1m5s).abs() < 0.01,
+            "SD-02: width must not change between 9s ({w_9s}) and 1m 05s ({w_1m5s})"
+        );
+        assert!(
+            (w_9s - w_59m59s).abs() < 0.01,
+            "SD-02: width must not change between 9s ({w_9s}) and 59m 59s ({w_59m59s})"
+        );
+
+        // Also check narrow viewport (390x844) does not overflow or shift width.
+        let (w_narrow_9s, _) = render_width(9, (390.0, 844.0));
+        let (w_narrow_1m5s, _) = render_width(65, (390.0, 844.0));
+        assert!(
+            (w_narrow_9s - w_narrow_1m5s).abs() < 0.01,
+            "SD-02: narrow width must stay stable ({w_narrow_9s} vs {w_narrow_1m5s})"
+        );
+
+        // Rate-limit variant ("run time 9s" vs "run time 10s" vs "run time 1m 05s") also stays stable.
+        let render_limit_width = |elapsed_secs: u64| -> (f32, String) {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("chat");
+            st.app.demo_mode = false;
+            st.app.inspector = InspectorTab::None;
+            st.now_secs = 0.0;
+            st.live_clock_anchor.set(Some((NOW, 0.0)));
+
+            let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+            room.approvals.clear();
+            room.surfaces.clear();
+            room.live.compactions.clear();
+            room.live.tools.clear();
+            room.live_blocks.clear();
+            room.live.busy = true;
+            room.live.limit = Some(LiveLimit {
+                provider: "anthropic".into(),
+                model_id: Some("claude-sonnet-4-6".into()),
+                kind: "rate".into(),
+                until: NOW + 75_000,
+                reset_at: None,
+                reason: "Rate limit".into(),
+                tries: 1,
+                probing: false,
+            });
+            room.entries.clear();
+            room.order = vec![9501];
+            room.entries.insert(
+                9501,
+                ClientEntry::User {
+                    id: 9501,
+                    text: "run".into(),
+                    images: 0,
+                    from: None,
+                    files: None,
+                    at: Some(NOW - elapsed_secs * 1_000),
+                    presentation: None,
+                },
+            );
+            room.entries_rev = room.entries_rev.wrapping_add(1);
+
+            let mut rt = Runtime::new(
+                st,
+                crate::ui::render_root,
+                (1280.0, 900.0),
+                Env::new(true, 1.0),
+            );
+            for step in 0..3 {
+                rt.frame(step as f64 * 0.1);
+            }
+            assert_no_horizontal_overflow(
+                &rt,
+                "primary-liveline",
+                &format!("T-54 SD-02 rate-limit live line at {elapsed_secs}s"),
+            );
+            let rect = rect_of(&rt, "primary-liveline-elapsed");
+            let txt = rt
+                .elements()
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("primary-liveline-elapsed"))
+                .and_then(|e| e.text.clone())
+                .expect("primary-liveline-elapsed text");
+            (rect[2], txt)
+        };
+        let (wl_9s, tl_9s) = render_limit_width(9);
+        let (wl_10s, tl_10s) = render_limit_width(10);
+        let (wl_1m5s, tl_1m5s) = render_limit_width(65);
+        assert_eq!(tl_9s, "run time 9s");
+        assert_eq!(tl_10s, "run time 10s");
+        assert_eq!(tl_1m5s, "run time 1m 05s");
+        assert!(
+            (wl_9s - wl_10s).abs() < 0.01 && (wl_9s - wl_1m5s).abs() < 0.01,
+            "SD-02: rate-limit elapsed width must stay stable ({wl_9s}, {wl_10s}, {wl_1m5s})"
+        );
+    }
+
+    #[test]
+    fn t54_sd02_live_only_pointer_move_during_run_emits_no_warning() {
+        use crate::text_flow::check::rect_of;
+        use crate::worker::LaunchConfig;
+        use rune::Env;
+
+        let mut rt = crate::build_app(LaunchConfig {
+            url: None,
+            token: None,
+            data_dir: None,
+            repo_dir: None,
+            auto_spawn: false,
+            access_mode: None,
+            demo_scene: Some("chat".into()),
+        })
+        .headless_runtime((1280.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        rt.update(|st, _| {
+            st.app.demo_mode = false;
+            st.live_clock_anchor.set(Some((NOW, st.now_secs)));
+            let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+            room.entries.clear();
+            room.order = vec![9600];
+            room.entries.insert(
+                9600,
+                ClientEntry::User {
+                    id: 9600,
+                    text: "run multi-second check".into(),
+                    images: 0,
+                    from: None,
+                    files: None,
+                    at: Some(NOW - 9_000),
+                    presentation: None,
+                },
+            );
+            room.live.busy = true;
+            room.entries_rev = room.entries_rev.wrapping_add(1);
+        });
+        rt.frame(0.05);
+
+        // Move pointer across primary-scroll-scroll-area across mid-second and whole-second steps.
+        let scroll_rect = rect_of(&rt, "primary-scroll-scroll-area");
+        let cx = scroll_rect[0] + scroll_rect[2] * 0.5;
+        let cy = scroll_rect[1] + scroll_rect[3] * 0.5;
+        for step in 0..12 {
+            rt.frame(0.3);
+            rt.pointer_move(cx + (step as f32) * 3.0, cy + (step as f32) * 2.0);
+        }
+
+        assert!(
+            rt.live_only_warnings().is_empty(),
+            "SD-02: pointer move over transcript during a run must emit zero Tx::live_only warnings, got: {:?}",
+            rt.live_only_warnings()
+        );
+    }
+
+    #[test]
+    fn t54_sd02_live_now_ms_stable_within_whole_second() {
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        let mut room = RoomState::default();
+        room.header.id = 7;
+        room.live.busy = true;
+
+        st.now_secs = 5.10;
+        st.live_clock_anchor.set(Some((NOW, 5.10)));
+        let at_5_10 = super::live_now_ms(&st, &room);
+
+        // Mid-second advance (same whole second 5, before tick_live_line commits):
+        // live_now_ms must stay unchanged so Tx::live_only checks never see drift.
+        st.now_secs = 5.85;
+        let at_5_85 = super::live_now_ms(&st, &room);
+        assert_eq!(
+            at_5_10, at_5_85,
+            "SD-02: live_now_ms must not drift mid-second before tick_live_line ticks"
+        );
+
+        // Next whole second (6.0): advances by 1000 ms.
+        st.now_secs = 6.0;
+        let at_6_00 = super::live_now_ms(&st, &room);
+        assert_eq!(at_6_00, at_5_10 + 1_000);
     }
 }
 
