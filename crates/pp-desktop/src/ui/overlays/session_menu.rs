@@ -39,6 +39,7 @@ struct MenuAccess {
     watch_pr_available: bool,
     relay_available: bool,
     relay_hint: Option<crate::ui::sheets_relay::RelayMenuHint>,
+    sandbox_available: bool,
 }
 
 impl MenuAccess {
@@ -109,6 +110,7 @@ impl MenuAccess {
         let watch_pr_available = watch_pr_menu_available(s);
         let relay_available = crate::ui::sheets_relay::relay_available(s);
         let relay_hint = s.relay_ui.menu_hint();
+        let sandbox_available = crate::ui::sheets_sandbox::sandbox_available(s);
 
         Self {
             has_session,
@@ -133,6 +135,7 @@ impl MenuAccess {
             watch_pr_available,
             relay_available,
             relay_hint,
+            sandbox_available,
         }
     }
 }
@@ -478,6 +481,14 @@ fn build_app_rows(access: &MenuAccess) -> Vec<MenuRowSpec> {
         rows.push(MenuRowSpec::Relay {
             hint: access.relay_hint.clone(),
         });
+    }
+    if access.sandbox_available {
+        push_act(
+            &mut rows,
+            "sandbox",
+            "Sandbox (Gondolin)",
+            "Isolated micro-VM sandboxes",
+        );
     }
     if access.is_owner {
         push_act(

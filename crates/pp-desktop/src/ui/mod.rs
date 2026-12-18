@@ -13,6 +13,7 @@ pub mod rail;
 pub mod server_compat;
 pub mod sheets_extensions;
 pub mod sheets_relay;
+pub mod sheets_sandbox;
 pub mod sheets_settings;
 pub mod sheets_tools;
 pub mod sidebar;
@@ -59,6 +60,7 @@ pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
             sidebar::activity_boards_memo_key(s),
             account::account_memo_key(s),
             sheets_relay::relay_sidebar_memo_key(s),
+            sheets_sandbox::sandbox_sidebar_memo_key(s),
         ),
     )
         .hash(&mut h);

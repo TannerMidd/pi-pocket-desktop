@@ -1002,6 +1002,24 @@ fn launcher_action_entries(state: &AppState) -> Vec<DynamicAction> {
         );
     }
 
+    let sandbox_available = is_owner
+        && (state
+            .server_meta
+            .ui
+            .iter()
+            .any(|m| m.module == "gondolin")
+            || (!state.server_meta.extensions.is_empty() && has_extension(state, "gondolin")));
+    if sandbox_available {
+        push_action(
+            &mut out,
+            "sandbox",
+            "Sandbox (Gondolin)",
+            "Create or manage isolated Gondolin micro-VM sandboxes",
+            "sandbox gondolin vm isolated diff",
+            "",
+        );
+    }
+
     if is_owner {
         push_action(
             &mut out,

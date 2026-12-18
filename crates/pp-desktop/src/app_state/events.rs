@@ -64,6 +64,12 @@ impl DesktopState {
                     }
                     _ => None,
                 };
+                let sandbox_ext_event = match &sev {
+                    ServerEvent::ExtEvent(e) if e.module == "gondolin" => {
+                        Some((e.event.clone(), e.data.clone()))
+                    }
+                    _ => None,
+                };
                 let prev_detected_access = if is_hello {
                     self.app.server_meta.access.clone()
                 } else {
@@ -146,6 +152,9 @@ impl DesktopState {
                     if crate::ui::sheets_relay::relay_available(self) && !self.app.demo_mode {
                         self.send_command(BackendCommand::LoadRelayConnectors);
                     }
+                    if crate::ui::sheets_sandbox::sandbox_available(self) && !self.app.demo_mode {
+                        self.send_command(BackendCommand::LoadSandboxStatus);
+                    }
                     if let Some(cid) = self.app.active_session {
                         self.maybe_load_room_extensions(cid, true);
                         self.maybe_load_trust(cid, false);
@@ -214,6 +223,9 @@ impl DesktopState {
                 }
                 if let Some((ev_name, data)) = relay_ext_event {
                     crate::ui::sheets_relay::handle_relay_ext_event(self, &ev_name, &data);
+                }
+                if let Some((ev_name, data)) = sandbox_ext_event {
+                    crate::ui::sheets_sandbox::handle_sandbox_ext_event(self, &ev_name, &data);
                 }
                 if clear_surface_pending {
                     self.surface_pending.clear();
@@ -1126,6 +1138,57 @@ impl DesktopState {
             // ── lane: extensions.sandbox ──────────────────────────────────────
             //    extensions.sandbox: add new items at the end of this lane.
             // ── end of extensions.sandbox lane header ──
+            BackendEvent::SandboxStatusLoaded(status) => {
+                self.sandbox_ui.data = Some(*status);
+                self.sandbox_ui.loading = false;
+                self.sandbox_ui.load_error = None;
+                self.sandbox_ui.prune_confirm();
+                self.sandbox_ui.init_form_defaults(self.app.active_session);
+            }
+            BackendEvent::SandboxStatusFailed { error } => {
+                self.sandbox_ui.loading = false;
+                self.sandbox_ui.load_error = Some(error);
+            }
+            BackendEvent::SandboxSetupStarted(setup) => {
+                self.sandbox_ui.apply_setup_started(setup);
+                self.send_command(BackendCommand::LoadSandboxStatus);
+            }
+            BackendEvent::SandboxSetupFailed { error } => {
+                self.sandbox_ui.setting_up = false;
+                self.sandbox_ui.setup_error = Some(error);
+            }
+            BackendEvent::SandboxCreated(resp) => {
+                self.sandbox_ui.creating = false;
+                self.sandbox_ui.create_error = None;
+                self.sandbox_ui.title_edit.clear();
+                self.send_command(BackendCommand::LoadSandboxStatus);
+                if self.app.active_modal == Some(ActiveModal::Sandbox) {
+                    self.app.active_modal = None;
+                }
+                if resp.conversation_id != 0 {
+                    self.select_session(resp.conversation_id);
+                }
+            }
+            BackendEvent::SandboxCreateFailed { error } => {
+                self.sandbox_ui.creating = false;
+                self.sandbox_ui.create_error = Some(error);
+            }
+            BackendEvent::SandboxStopped { id } => {
+                self.sandbox_ui.mark_stopped(&id);
+                self.send_command(BackendCommand::LoadSandboxStatus);
+            }
+            BackendEvent::SandboxReset { id } => {
+                self.sandbox_ui.mark_reset(&id);
+                self.send_command(BackendCommand::LoadSandboxStatus);
+            }
+            BackendEvent::SandboxDeleted { id } => {
+                self.sandbox_ui.drop_sandbox(&id);
+                self.send_command(BackendCommand::LoadSandboxStatus);
+            }
+            BackendEvent::SandboxActionFailed { id, error } => {
+                self.sandbox_ui.row_busy.remove(&id);
+                self.sandbox_ui.row_errors.insert(id, error);
+            }
             // ── lane: design ──────────────────────────────────────────────────
             //    design: add new items at the end of this lane.
             // ── end of design lane header ──

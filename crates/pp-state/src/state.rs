@@ -242,6 +242,7 @@ pub enum ActiveModal {
     Artifacts,
     Hooks,
     Relay,
+    Sandbox,
     PiSessions,
     SessionInstructions,
     CompactCustom,
