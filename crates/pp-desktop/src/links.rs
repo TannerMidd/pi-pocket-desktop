@@ -12,11 +12,23 @@ pub(crate) fn safe_web_url(raw: &str) -> Option<url::Url> {
     parse_http_url(raw, false, false)
 }
 
-/// Parses `raw` for Markdown web links: `http`, `https`, or `mailto`, using `url::Url`.
+/// Result of checking a Markdown web link (`http`, `https`, or `mailto`) (T-29, X-235).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MarkdownWebUrl {
+    /// Safe to hand to the system browser.
+    Allowed(url::Url),
+    /// Valid `http(s)` URL carrying a user name or password (`user:pass@`): refused so credentials
+    /// never reach `xdg-open` and phishing links (`good.com@evil.com`) do not open (X-235).
+    RefusedUserInfo,
+    /// Not an allowed Markdown web link: stays plain text.
+    Refused,
+}
+
+/// Classifies `raw` for Markdown web links: `http`, `https`, or `mailto`, using `url::Url`.
 ///
 /// Rejects characters that Rune's `Tx::open_url` refuses (`\`, `"`, `<`, `>`, `` ` ``, `^`,
-/// `{`, `|`, `}`) and invalid `%` escapes so accepted links always open cleanly.
-pub(crate) fn parse_markdown_web_url(raw: &str) -> Option<url::Url> {
+/// `{`, `|`, `}`), invalid `%` escapes, and `http(s)` user info (`user:pass@`, X-235).
+pub(crate) fn classify_markdown_web_url(raw: &str) -> MarkdownWebUrl {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.len() > URL_LIMIT
@@ -25,24 +37,48 @@ pub(crate) fn parse_markdown_web_url(raw: &str) -> Option<url::Url> {
             .any(|c| c.is_whitespace() || c.is_control() || is_disallowed_raw_char(c))
         || bad_percent(trimmed)
     {
-        return None;
+        return MarkdownWebUrl::Refused;
     }
-    let (scheme, _) = trimmed.split_once(':')?;
+    let Some((scheme, _)) = trimmed.split_once(':') else {
+        return MarkdownWebUrl::Refused;
+    };
     if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
-        return parse_http_url(trimmed, true, true);
+        if let Some(parsed) = parse_http_url(trimmed, false, true) {
+            return MarkdownWebUrl::Allowed(parsed);
+        }
+        if parse_http_url(trimmed, true, true)
+            .is_some_and(|u| !u.username().is_empty() || u.password().is_some())
+        {
+            return MarkdownWebUrl::RefusedUserInfo;
+        }
+        return MarkdownWebUrl::Refused;
     }
     if scheme.eq_ignore_ascii_case("mailto") {
-        let parsed = url::Url::parse(trimmed).ok()?;
+        let Ok(parsed) = url::Url::parse(trimmed) else {
+            return MarkdownWebUrl::Refused;
+        };
         if parsed.scheme() != "mailto" || !parsed.cannot_be_a_base() {
-            return None;
+            return MarkdownWebUrl::Refused;
         }
         let to = parsed.path();
         if to.is_empty() || !to.contains('@') {
-            return None;
+            return MarkdownWebUrl::Refused;
         }
-        return Some(parsed);
+        return MarkdownWebUrl::Allowed(parsed);
     }
-    None
+    MarkdownWebUrl::Refused
+}
+
+/// Parses `raw` for Markdown web links: `http`, `https`, or `mailto`, using `url::Url`.
+///
+/// Rejects characters that Rune's `Tx::open_url` refuses (`\`, `"`, `<`, `>`, `` ` ``, `^`,
+/// `{`, `|`, `}`), invalid `%` escapes, and `http(s)` user info (`user:pass@`, X-235).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn parse_markdown_web_url(raw: &str) -> Option<url::Url> {
+    match classify_markdown_web_url(raw) {
+        MarkdownWebUrl::Allowed(parsed) => Some(parsed),
+        MarkdownWebUrl::RefusedUserInfo | MarkdownWebUrl::Refused => None,
+    }
 }
 
 /// Formats `url`'s host (and non-default port, if any) in ASCII punycode for display,
@@ -173,6 +209,56 @@ mod tests {
             "https://a..b.example/",
         ] {
             assert_eq!(safe_web_url(bad), None, "must refuse {bad:?}");
+        }
+    }
+
+    #[test]
+    fn t100_x235_classify_markdown_web_url_refuses_userinfo() {
+        for userinfo in [
+            "https://user:pass@example.com/x",
+            "http://user:pass@example.com/x",
+            "https://user@example.com/",
+            "https://:pass@example.com/",
+            "https://good.com@evil.com/login",
+            "HTTPS://User:Secret@Example.COM/path?q=1",
+        ] {
+            assert_eq!(
+                classify_markdown_web_url(userinfo),
+                MarkdownWebUrl::RefusedUserInfo,
+                "must classify as RefusedUserInfo: {userinfo:?}"
+            );
+            assert_eq!(
+                parse_markdown_web_url(userinfo),
+                None,
+                "parse_markdown_web_url must refuse {userinfo:?}"
+            );
+        }
+
+        for refused in [
+            "javascript:alert(1)",
+            "https://@example.com/",
+            "https://:@example.com/",
+            "https://user:pass@example.com:99999/",
+            "https://user:pass@example.com/%zz",
+            "https://user:pass@.example.com/",
+            "https://a@b@example.com/",
+        ] {
+            assert_eq!(
+                classify_markdown_web_url(refused),
+                MarkdownWebUrl::Refused,
+                "must stay Refused (plain text): {refused:?}"
+            );
+        }
+
+        for allowed in [
+            "https://example.com/x",
+            "https://example.com/u/@alice",
+            "mailto:alice@example.com",
+        ] {
+            assert!(
+                matches!(classify_markdown_web_url(allowed), MarkdownWebUrl::Allowed(_)),
+                "must allow {allowed:?}"
+            );
         }
     }
 }

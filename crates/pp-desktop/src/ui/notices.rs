@@ -302,6 +302,36 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
                 })
                 .build(),
         );
+    } else if let Some(UiNoticeAction::CopyText { text: copy_text }) = notice_action {
+        let body = kit_focus_ring(
+            row()
+                .key(format!("notice-copy-{notice_id}"))
+                .min_w(24.0)
+                .min_h(24.0)
+                .items_center()
+                .px(8.0)
+                .py(2.0)
+                .radius(t.r_pill)
+                .fill(t.brand_soft)
+                .border(1.0, t.brand.alpha(0.48))
+                .hover_fill(t.brand.alpha(0.24))
+                .cursor(Cursor::Pointer)
+                .hit()
+                .help("Copy link to clipboard")
+                .child(text("Copy").font(k.ty.small_medium).color(t.brand)),
+            k,
+        );
+        top_row = top_row.child(
+            headless::Button::new(body)
+                .label("Copy")
+                .press_on_return(true)
+                .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+                    tx.copy(copy_text.clone());
+                    st.dismiss_notice_by_id(notice_id);
+                    st.app.push_notice("info", "Copied link");
+                })
+                .build(),
+        );
     } else if is_undo {
         top_row = top_row.child(
             el().key("notice-undo-archive")
