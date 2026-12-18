@@ -40,7 +40,12 @@ pub(super) fn render_studio_header(
             st.design.artifacts_loading = true;
             st.design.system_loading = true;
             st.send_command(BackendCommand::LoadDesignArtifacts { conv_id });
-            st.send_command(BackendCommand::LoadDesignSystem { conv_id });
+            if crate::ui::server_compat::server_feature_available(
+                st,
+                crate::ui::server_compat::ServerFeature::DesignSystem,
+            ) {
+                st.send_command(BackendCommand::LoadDesignSystem { conv_id });
+            }
             if let Some(aid) = st.design.selected_artifact.clone() {
                 let ver_num = st.design.selected_version.unwrap_or(0);
                 let vp = st.design.viewport.as_api_str();
@@ -241,6 +246,7 @@ pub(super) fn render_mode_tabs(
     version_count: usize,
     open_comments: usize,
     has_system: bool,
+    design_system_available: bool,
     check_errors: u32,
     check_warnings: u32,
     k: &Kit,
@@ -312,10 +318,14 @@ pub(super) fn render_mode_tabs(
             "Comments".into(),
             (open_comments > 0).then(|| (open_comments.to_string(), t.brand, t.brand_soft)),
         ))
-        .child(tab_btn(
-            DesignTab::System,
-            "System".into(),
-            has_system.then(|| ("DS".into(), t.ok, t.ok_soft)),
-        ))
-        .child(tab_btn(DesignTab::Check, "Check".into(), check_badge))
+        .children(design_system_available.then(|| {
+            tab_btn(
+                DesignTab::System,
+                "System".into(),
+                has_system.then(|| ("DS".into(), t.ok, t.ok_soft)),
+            )
+        }))
+        .children(
+            design_system_available.then(|| tab_btn(DesignTab::Check, "Check".into(), check_badge)),
+        )
 }

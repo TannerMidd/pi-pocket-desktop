@@ -404,7 +404,12 @@ pub(crate) fn is_sandbox_owner(s: &DesktopState) -> bool {
 ///
 /// Matches `gondolin.ts:198`: `web.client("gondolin", { access: "owner" })`.
 pub(crate) fn sandbox_available(s: &DesktopState) -> bool {
-    if !is_sandbox_owner(s) {
+    if !is_sandbox_owner(s)
+        || !crate::ui::server_compat::server_feature_available(
+            s,
+            crate::ui::server_compat::ServerFeature::Gondolin,
+        )
+    {
         return false;
     }
     s.app

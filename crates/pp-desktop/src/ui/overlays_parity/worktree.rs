@@ -83,7 +83,12 @@ pub(super) fn push_worktree(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         .child(header_icon_badge(&icons::BRANCH, t.brand, t))
         .child(title_col);
 
-    if let Some(id) = cid {
+    if let Some(id) = cid
+        && crate::ui::server_compat::server_feature_available(
+            s,
+            crate::ui::server_compat::ServerFeature::WorktreePreview,
+        )
+    {
         header = header.child(
             row()
                 .key("wt-refresh-preview")

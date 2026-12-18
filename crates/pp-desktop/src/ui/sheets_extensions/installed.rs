@@ -165,7 +165,11 @@ fn render_module_list_pane(
 
     let mut list_inner = col().w_full().min_w(0.0).padding(10.0).gap(12.0);
     if let Some(notice) = crate::ext_ui::unseen_unsupported_notice(s) {
-        list_inner = list_inner.child(render_unsupported_ui_notice(notice, k, t));
+        let show_open_web = crate::ui::server_compat::server_feature_available(
+            s,
+            crate::ui::server_compat::ServerFeature::SignInLink,
+        );
+        list_inner = list_inner.child(render_unsupported_ui_notice(notice, show_open_web, k, t));
     }
 
     if filtered.is_empty() {
@@ -272,6 +276,7 @@ fn render_module_list_pane(
 
 fn render_unsupported_ui_notice(
     notice: crate::ext_ui::UnsupportedNotice,
+    show_open_web: bool,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
@@ -356,7 +361,7 @@ fn render_unsupported_ui_notice(
                 .gap(6.0)
                 .items_center()
                 .flex_wrap()
-                .child(open_btn)
+                .children(show_open_web.then_some(open_btn))
                 .child(dismiss_btn),
         )
 }

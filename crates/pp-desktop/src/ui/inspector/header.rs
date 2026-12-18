@@ -249,6 +249,22 @@ pub(super) fn render_inspector_header(
         .gap(STRIP_GAP)
         .items_center();
     for (tab, icon, label, badge) in tab_specs(counts) {
+        if tab == InspectorTab::Pip
+            && !crate::ui::server_compat::server_feature_available(
+                s,
+                crate::ui::server_compat::ServerFeature::AssistantMode,
+            )
+        {
+            continue;
+        }
+        if tab == InspectorTab::Design
+            && !crate::ui::server_compat::server_feature_available(
+                s,
+                crate::ui::server_compat::ServerFeature::DesignStudio,
+            )
+        {
+            continue;
+        }
         tabs_row = tabs_row.child(tab_pill(
             tab,
             icon,

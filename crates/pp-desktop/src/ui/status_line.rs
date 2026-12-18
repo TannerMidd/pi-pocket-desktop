@@ -472,7 +472,15 @@ fn build_items(
     add(Slot::Reconnect, reconnect_pill(s, k, t));
     if let Some(r) = room {
         add(Slot::Context, context_pill(r, k, t, form));
-        add(Slot::Agy, agy_pill(r.header.id, &r.agy_runs, k, t));
+        add(
+            Slot::Agy,
+            crate::ui::server_compat::server_feature_available(
+                s,
+                crate::ui::server_compat::ServerFeature::Antigravity,
+            )
+            .then(|| agy_pill(r.header.id, &r.agy_runs, k, t))
+            .flatten(),
+        );
         add(
             Slot::Ask,
             ask_someone_pill(r.header.id, &r.ask_someone_questions, k, t),

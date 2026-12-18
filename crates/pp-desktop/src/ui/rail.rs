@@ -501,33 +501,39 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
                 s.app.sidebar_folded = false;
             },
         ))
-        .child({
-            let design_active = s.app.inspector == InspectorTab::Design;
-            let design_count = s
-                .app
-                .active_session
-                .map(|cid| s.design_artifacts_for(cid).len())
-                .unwrap_or(0);
-            let design_badge = if design_count > 0 && !design_active {
-                Some((design_count, t.count_ink, t.count_fill))
-            } else {
-                None
-            };
-            render_nav_item(
-                NavItemSpec {
-                    key: "rail-dest-Design".to_string(),
-                    label: "Design",
-                    icon: &icons::ARTIFACT,
-                    active: design_active,
-                    badge: design_badge,
-                    tooltip: "Design Studio".into(),
-                    t: &t,
-                },
-                |s: &mut DesktopState| {
-                    s.run_named_action("design");
-                },
+        .children(
+            crate::ui::server_compat::server_feature_available(
+                s,
+                crate::ui::server_compat::ServerFeature::DesignStudio,
             )
-        });
+            .then(|| {
+                let design_active = s.app.inspector == InspectorTab::Design;
+                let design_count = s
+                    .app
+                    .active_session
+                    .map(|cid| s.design_artifacts_for(cid).len())
+                    .unwrap_or(0);
+                let design_badge = if design_count > 0 && !design_active {
+                    Some((design_count, t.count_ink, t.count_fill))
+                } else {
+                    None
+                };
+                render_nav_item(
+                    NavItemSpec {
+                        key: "rail-dest-Design".to_string(),
+                        label: "Design",
+                        icon: &icons::ARTIFACT,
+                        active: design_active,
+                        badge: design_badge,
+                        tooltip: "Design Studio".into(),
+                        t: &t,
+                    },
+                    |s: &mut DesktopState| {
+                        s.run_named_action("design");
+                    },
+                )
+            }),
+        );
 
     // Middle area: flexible spacer, or compact 1..9 session tiles when sidebar is folded
     let middle = if s.app.sidebar_folded {

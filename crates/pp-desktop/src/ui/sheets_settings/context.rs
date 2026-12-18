@@ -119,13 +119,19 @@ pub fn render_context_info_enhanced(s: &DesktopState, k: &Kit) -> El {
             .as_ref()
             .map(|m| format!("{}/{}", m.provider, m.model_id));
 
-        let auto_compact_card = render_active_model_auto_compact_box(
-            "ctx-ac",
-            active_model_key.as_deref(),
+        let auto_compact_card = crate::ui::server_compat::server_feature_available(
             s,
-            k,
-            &t,
-        );
+            crate::ui::server_compat::ServerFeature::ModelAutoCompact,
+        )
+        .then(|| {
+            render_active_model_auto_compact_box(
+                "ctx-ac",
+                active_model_key.as_deref(),
+                s,
+                k,
+                &t,
+            )
+        });
 
         let primary_actions = row()
             .w_full()
@@ -199,7 +205,7 @@ pub fn render_context_info_enhanced(s: &DesktopState, k: &Kit) -> El {
             .gap(12.0)
             .child(usage_box)
             .child(metrics)
-            .child(auto_compact_card)
+            .children(auto_compact_card)
             .child(primary_actions)
             .child(secondary_actions)
     } else {

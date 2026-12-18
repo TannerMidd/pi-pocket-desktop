@@ -750,11 +750,17 @@ pub(crate) fn push_model_picker(
         .child(refresh_btn)
         .child(close_btn);
 
-    let usage_row = s.app.usage_snapshot.as_ref().and_then(|snap| {
+    let usage_row = crate::ui::server_compat::server_feature_available(
+        s,
+        crate::ui::server_compat::ServerFeature::Usage,
+    )
+    .then(|| {
+        let snap = s.app.usage_snapshot.as_ref()?;
         let cm = current_model?;
         let view = resolve_provider_usage(snap, &cm.provider, Some(&cm.model_id))?;
         Some(render_usage_row(&view, k, t))
-    });
+    })
+    .flatten();
 
     let list = build_picker_list(s);
     let active_idx = if list.entries.is_empty() {

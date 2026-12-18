@@ -143,6 +143,17 @@ impl<'a> SurfaceRenderCtx<'a> {
     /// Whether this person may use a control now, and the reason when the role is why not.
     /// The `disabled` expression of the component turns it off too, but with no reason.
     fn control(&self, comp_id: &str, comp: &Value) -> ControlState {
+        if !crate::ui::server_compat::server_feature_available(
+            self.state,
+            crate::ui::server_compat::ServerFeature::Surfaces,
+        ) {
+            return ControlState {
+                enabled: false,
+                why: crate::ui::server_compat::feature_needs_version(
+                    crate::ui::server_compat::ServerFeature::Surfaces,
+                ),
+            };
+        }
         let mut state = control_state(self.surface, comp_id);
         if state.enabled
             && let Some(disabled_expr) = comp.get("disabled")
@@ -732,7 +743,7 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
         });
 
     if !why.is_empty() {
-        btn = btn.description(why.clone());
+        btn = btn.description(why.clone()).help(why.clone());
     }
 
     if let Some((_, _, asked_pv, msg)) = asking {

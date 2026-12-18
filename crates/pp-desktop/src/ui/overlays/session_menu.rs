@@ -5,6 +5,7 @@ use crate::app_state::{DesktopState, has_extension_named, is_worktree_released};
 use crate::theme_kit::PocketTokens;
 use crate::ui::boards::can_steer;
 use crate::ui::icons;
+use crate::ui::server_compat::{ServerFeature, server_feature_available};
 use crate::ui::sheets_settings::widgets::{
     kit_focus_ring, modal_header, secondary_btn, sheet_button, sheet_toggle,
 };
@@ -36,6 +37,10 @@ struct MenuAccess {
     browser_available: bool,
     triggers_available: bool,
     pip_available: bool,
+    design_available: bool,
+    agy_available: bool,
+    cleanup_available: bool,
+    usage_available: bool,
     watch_pr_available: bool,
     relay_available: bool,
     relay_hint: Option<crate::ui::sheets_relay::RelayMenuHint>,
@@ -106,7 +111,12 @@ impl MenuAccess {
             && (extension_available(s, "browser")
                 || room.is_some_and(|r| r.browser.as_ref().is_some_and(|b| b.available)));
         let triggers_available = extension_available(s, "triggers");
-        let pip_available = s.app.server_meta.pip;
+        let pip_available =
+            s.app.server_meta.pip && server_feature_available(s, ServerFeature::AssistantMode);
+        let design_available = server_feature_available(s, ServerFeature::DesignStudio);
+        let agy_available = server_feature_available(s, ServerFeature::Antigravity);
+        let cleanup_available = server_feature_available(s, ServerFeature::SessionCleanup);
+        let usage_available = server_feature_available(s, ServerFeature::Usage);
         let watch_pr_available = watch_pr_menu_available(s);
         let relay_available = crate::ui::sheets_relay::relay_available(s);
         let relay_hint = s.relay_ui.menu_hint();
@@ -132,6 +142,10 @@ impl MenuAccess {
             browser_available,
             triggers_available,
             pip_available,
+            design_available,
+            agy_available,
+            cleanup_available,
+            usage_available,
             watch_pr_available,
             relay_available,
             relay_hint,
@@ -215,12 +229,14 @@ fn build_session_rows(access: &MenuAccess) -> Vec<MenuRowSpec> {
         });
     }
 
-    push_act(
-        &mut rows,
-        "design",
-        "Design Studio".to_string(),
-        "HTML designs, comments, tweaks & design system",
-    );
+    if access.design_available {
+        push_act(
+            &mut rows,
+            "design",
+            "Design Studio".to_string(),
+            "HTML designs, comments, tweaks & design system",
+        );
+    }
     push_act(
         &mut rows,
         "find",
@@ -242,7 +258,7 @@ fn build_session_rows(access: &MenuAccess) -> Vec<MenuRowSpec> {
             "Add or remove session tags",
         );
     }
-    if access.is_session && access.is_owner {
+    if access.is_session && access.is_owner && access.agy_available {
         push_act(
             &mut rows,
             "agy-runs",
@@ -416,12 +432,14 @@ fn build_app_rows(access: &MenuAccess) -> Vec<MenuRowSpec> {
         "Filter sidebar sessions by shared tags",
     );
     if access.is_owner {
-        push_act(
-            &mut rows,
-            "cleanup",
-            "Clean up Archived Sessions",
-            "Reclaim disk space & stale worktrees",
-        );
+        if access.cleanup_available {
+            push_act(
+                &mut rows,
+                "cleanup",
+                "Clean up Archived Sessions",
+                "Reclaim disk space & stale worktrees",
+            );
+        }
         push_act(
             &mut rows,
             "updates",
@@ -453,16 +471,18 @@ fn build_app_rows(access: &MenuAccess) -> Vec<MenuRowSpec> {
             "API keys, OAuth & custom endpoints",
         );
     }
-    push_act(
-        &mut rows,
-        "usage-spend",
-        "Usage & Spend",
-        if access.is_owner {
-            "Rate windows, quotas & budgets"
-        } else {
-            "Your usage & spend"
-        },
-    );
+    if access.usage_available {
+        push_act(
+            &mut rows,
+            "usage-spend",
+            "Usage & Spend",
+            if access.is_owner {
+                "Rate windows, quotas & budgets"
+            } else {
+                "Your usage & spend"
+            },
+        );
+    }
     push_act(
         &mut rows,
         "artifacts",

@@ -378,7 +378,12 @@ pub(crate) fn run_parity_or_named_action(st: &mut DesktopState, action_id: &str)
         }
         "worktree-info" => {
             st.open_overlay(Overlay::Worktree);
-            if let Some(id) = st.app.active_session {
+            if let Some(id) = st.app.active_session
+                && crate::ui::server_compat::server_feature_available(
+                    st,
+                    crate::ui::server_compat::ServerFeature::WorktreePreview,
+                )
+            {
                 st.send_command(BackendCommand::LoadWorktreePreview {
                     conv_id: Some(id),
                     cwd: None,

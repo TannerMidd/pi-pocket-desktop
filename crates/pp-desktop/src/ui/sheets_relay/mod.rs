@@ -186,7 +186,12 @@ impl RelaySheetState {
 ///
 /// Matches `pocket-relay.ts:159`: `web.client("pocket-relay", { access: "owner" })`.
 pub(crate) fn relay_available(s: &DesktopState) -> bool {
-    if !s.app.user.role.eq_ignore_ascii_case("owner") {
+    if !s.app.user.role.eq_ignore_ascii_case("owner")
+        || !crate::ui::server_compat::server_feature_available(
+            s,
+            crate::ui::server_compat::ServerFeature::PocketRelay,
+        )
+    {
         return false;
     }
     s.app

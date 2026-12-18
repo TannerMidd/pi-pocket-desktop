@@ -331,13 +331,19 @@ fn render_module_inspector(
                                 .flow(),
                         ),
                 )
-                .child(
-                    row()
-                        .w_full()
-                        .min_w(0.0)
-                        .items_center()
-                        .flex_wrap()
-                        .child(open_btn),
+                .children(
+                    crate::ui::server_compat::server_feature_available(
+                        s,
+                        crate::ui::server_compat::ServerFeature::SignInLink,
+                    )
+                    .then(|| {
+                        row()
+                            .w_full()
+                            .min_w(0.0)
+                            .items_center()
+                            .flex_wrap()
+                            .child(open_btn)
+                    }),
                 ),
         );
     } else if let Some(port) = crate::ext_ui::native_port_for(&s.app.server_meta.ui, m.slug()) {

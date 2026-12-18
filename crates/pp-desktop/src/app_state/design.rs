@@ -264,7 +264,12 @@ impl DesktopState {
         let sig = self.design_artifacts_signature(conv_id);
         self.design.artifacts_signature_by_room.insert(conv_id, sig);
         self.send_command(BackendCommand::LoadDesignArtifacts { conv_id });
-        self.send_command(BackendCommand::LoadDesignSystem { conv_id });
+        if crate::ui::server_compat::server_feature_available(
+            self,
+            crate::ui::server_compat::ServerFeature::DesignSystem,
+        ) {
+            self.send_command(BackendCommand::LoadDesignSystem { conv_id });
+        }
 
         let available = self.design_artifacts_for(conv_id);
         let chosen = self
@@ -401,6 +406,10 @@ impl DesktopState {
                 if self.app.inspector == InspectorTab::Design
                     && let Some(cid) = conv_id
                     && self.app.active_session == Some(cid)
+                    && crate::ui::server_compat::server_feature_available(
+                        self,
+                        crate::ui::server_compat::ServerFeature::DesignSystem,
+                    )
                 {
                     self.send_command(BackendCommand::LoadDesignSystem { conv_id: cid });
                 }

@@ -7,6 +7,7 @@ use rune_kit::{Kit, ScrollBar, TextInput};
 use crate::app_state::{DesktopState, WorkspaceBoard};
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::server_compat::{ServerFeature, server_feature_available};
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
 
 use super::widgets::{badge_pill, push_modal};
@@ -66,8 +67,23 @@ fn is_session_only_parity_action(id: &str) -> bool {
     )
 }
 
+fn launcher_action_supported(s: &DesktopState, id: &str) -> bool {
+    match id {
+        "design" => server_feature_available(s, ServerFeature::DesignStudio),
+        "agy-runs" => server_feature_available(s, ServerFeature::Antigravity),
+        "toggle-pip" => server_feature_available(s, ServerFeature::AssistantMode),
+        "usage-spend" => server_feature_available(s, ServerFeature::Usage),
+        "cleanup" => server_feature_available(s, ServerFeature::SessionCleanup),
+        _ => true,
+    }
+}
+
 pub(super) fn query_launcher_augmented(s: &DesktopState, query: &str) -> Vec<LauncherItem> {
     let mut base = query_launcher(&s.app, query);
+    base.retain(|it| match it.kind {
+        LauncherItemKind::Action(id) => launcher_action_supported(s, id),
+        _ => true,
+    });
     let subagents_open = s.workspace_board == Some(WorkspaceBoard::Subagents);
     for it in &mut base {
         if subagents_open && matches!(it.kind, LauncherItemKind::Action("subagents-board")) {
@@ -96,6 +112,9 @@ pub(super) fn query_launcher_augmented(s: &DesktopState, query: &str) -> Vec<Lau
             continue;
         }
         if !has_session && is_session_only_parity_action(spec.id) {
+            continue;
+        }
+        if !launcher_action_supported(s, spec.id) {
             continue;
         }
         let already = base.iter().any(|it| it.id == format!("action:{}", spec.id));

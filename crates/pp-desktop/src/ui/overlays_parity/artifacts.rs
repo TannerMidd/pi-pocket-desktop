@@ -258,7 +258,12 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
     let mut header_actions = vec![
         badge_pill(kind_badge, t.brand, t.brand_soft, k, t).key("artifact-kind-badge"),
     ];
-    if is_html_artifact {
+    if is_html_artifact
+        && crate::ui::server_compat::server_feature_available(
+            s,
+            crate::ui::server_compat::ServerFeature::DesignStudio,
+        )
+    {
         let art_id_design = art_id.clone();
         header_actions.push(
             icon_primary_button(
@@ -274,7 +279,12 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
             .key("artifact-open-design"),
         );
     }
-    header_actions.push(download_btn);
+    if crate::ui::server_compat::server_feature_available(
+        s,
+        crate::ui::server_compat::ServerFeature::ArtifactDownload,
+    ) {
+        header_actions.push(download_btn);
+    }
     header_actions.push(reload_btn);
     header_actions.push(share_btn);
 

@@ -64,6 +64,7 @@ pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
             account::account_memo_key(s),
             sheets_relay::relay_sidebar_memo_key(s),
             sheets_sandbox::sandbox_sidebar_memo_key(s),
+            server_compat::feature_mask(s),
         ),
     )
         .hash(&mut h);

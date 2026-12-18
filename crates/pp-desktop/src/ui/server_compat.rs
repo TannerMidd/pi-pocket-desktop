@@ -215,7 +215,6 @@ pub const SERVER_FEATURES: &[FeatureRequirement] = &[
 ];
 
 /// Looks up the [`FeatureRequirement`] entry for `feature`.
-#[allow(dead_code)] // Exported for follow-up UI gating packages (X-42).
 pub fn feature_requirement(feature: ServerFeature) -> &'static FeatureRequirement {
     SERVER_FEATURES
         .iter()
@@ -223,12 +222,19 @@ pub fn feature_requirement(feature: ServerFeature) -> &'static FeatureRequiremen
         .expect("every ServerFeature variant must be listed in SERVER_FEATURES")
 }
 
+/// Tooltip / reason text for a control gated by `feature`.
+pub fn feature_needs_version(feature: ServerFeature) -> String {
+    format!(
+        "Needs Pi Pocket {} or newer",
+        feature_requirement(feature).short_version()
+    )
+}
+
 /// Returns `true` when a server reporting `server_version` supports `feature`.
 ///
 /// When `server_version` is `None`, blank, or not valid SemVer (for example in demo mode, before
 /// `hello` arrives, or on an unversioned dev build), this returns `true` so controls are only
 /// hidden when the server is known to be older than the feature's minimum version.
-#[allow(dead_code)] // Exported for follow-up UI gating packages (X-42).
 pub fn feature_available(feature: ServerFeature, server_version: Option<&str>) -> bool {
     let raw = server_version.map(str::trim).filter(|s| !s.is_empty());
     let Some(raw) = raw else {
@@ -243,7 +249,6 @@ pub fn feature_available(feature: ServerFeature, server_version: Option<&str>) -
 /// Convenience wrapper around [`feature_available`] for the currently connected server.
 ///
 /// Returns `true` in demo mode, while disconnected, or before `hello` arrives.
-#[allow(dead_code)] // Exported for follow-up UI gating packages (X-42).
 pub fn server_feature_available(s: &DesktopState, feature: ServerFeature) -> bool {
     if s.app.demo_mode
         || s.app.connection_id.is_none()
@@ -252,6 +257,17 @@ pub fn server_feature_available(s: &DesktopState, feature: ServerFeature) -> boo
         return true;
     }
     feature_available(feature, s.app.server_meta.pocket_version.as_deref())
+}
+
+/// Compact bitmask of [`SERVER_FEATURES`] availability for memo keys (`ui/memo_versions.rs`).
+pub fn feature_mask(s: &DesktopState) -> u32 {
+    let mut mask = 0u32;
+    for (idx, entry) in SERVER_FEATURES.iter().enumerate() {
+        if server_feature_available(s, entry.feature) {
+            mask |= 1u32 << idx;
+        }
+    }
+    mask
 }
 
 /// All features in [`SERVER_FEATURES`] whose minimum server version is newer than `server_version`.
@@ -732,5 +748,644 @@ mod tests {
         // overflow at both desktop and narrow widths.
         assert_banner_layout_fits("0.34.0", (1280.0, 800.0), "older-banner-0.34-1280");
         assert_banner_layout_fits("0.25.0", (760.0, 640.0), "older-banner-0.25-760");
+    }
+
+    // -----------------------------------------------------------------------
+    // T-109 (X-247): Older server hides or disables controls for each feature
+    // -----------------------------------------------------------------------
+
+    #[inline(never)]
+    fn connected_owner_with_room(version: &str) -> DesktopState {
+        let mut s = DesktopState::new_with_demo(None, None, false);
+        s.app.demo_mode = false;
+        s.app.connection_id = Some("conn-1".into());
+        s.app.connection = ConnectionStatus::Connected {
+            url: "http://127.0.0.1:8787".into(),
+        };
+        let mut room = pp_state::RoomState::default();
+        room.header.id = 101;
+        room.header.title = "Compat test session".into();
+        room.header.cwd = "/tmp/repo".into();
+        room.agent.cwd = "/tmp/repo".into();
+        room.agent.model = Some(pp_protocol::types::ModelRef {
+            provider: "anthropic".into(),
+            model_id: "claude-sonnet-4".into(),
+        });
+        s.app.rooms.insert(101, room);
+        s.app.sessions.push(pp_protocol::types::SessionListItem {
+            id: 101,
+            title: Some("Compat test session".into()),
+            cwd: "/tmp/repo".into(),
+            updated_at: 10_000,
+            ..Default::default()
+        });
+        s.app.active_session = Some(101);
+        s.app.user.role = "owner".into();
+        s.app.server_meta.pocket_version = Some(version.to_string());
+        s.app.server_meta.pip = true;
+        s.app.server_meta.extensions = vec![
+            "pocket-design.ts".into(),
+            "antigravity.ts".into(),
+            "pocket-relay.ts".into(),
+            "gondolin.ts".into(),
+        ];
+        s.app.server_meta.ui = vec![
+            pp_protocol::types::ExtensionUiModuleInfo {
+                module: "pocket-relay".into(),
+                title: "Pocket Relay".into(),
+                url: "/x/pocket-relay".into(),
+                tools: Vec::new(),
+            },
+            pp_protocol::types::ExtensionUiModuleInfo {
+                module: "gondolin".into(),
+                title: "Gondolin".into(),
+                url: "/x/gondolin".into(),
+                tools: Vec::new(),
+            },
+            pp_protocol::types::ExtensionUiModuleInfo {
+                module: "custom-web".into(),
+                title: "Custom Web".into(),
+                url: "/x/custom-web".into(),
+                tools: Vec::new(),
+            },
+        ];
+        s
+    }
+
+    #[inline(never)]
+    fn run_frames(s: DesktopState) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(s, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .into_iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn has_key_prefix(rt: &Runtime<DesktopState>, prefix: &str) -> bool {
+        rt.elements()
+            .into_iter()
+            .any(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with(prefix)))
+    }
+
+    fn has_key_suffix(rt: &Runtime<DesktopState>, suffix: &str) -> bool {
+        rt.elements()
+            .into_iter()
+            .any(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with(suffix)))
+    }
+
+    #[inline(never)]
+    fn cleanup_sections_at(version: &str) -> (bool, bool, bool) {
+        let mut s = connected_owner_with_room(version);
+        s.cleanup_plan = Some(pp_protocol::types::CleanupPlanResponse {
+            sessions: vec![serde_json::json!({
+                "id": 42,
+                "title": "Archived chat",
+                "bytes": 1024,
+            })],
+            storage: serde_json::json!({
+                "fileBytes": 4096,
+                "pendingPurge": 2,
+            }),
+            job: None,
+            auto_cleanup: None,
+        });
+        s.open_overlay(crate::app_state::Overlay::SessionCleanup);
+        let rt = run_frames(s);
+        assert_no_horizontal_overflow(&rt, "cleanup-scroll", &format!("cleanup-{version}"));
+        (
+            has_key(&rt, "cleanup-worktree-inventory"),
+            has_key(&rt, "cleanup-auto-section"),
+            has_key(&rt, "cleanup-database-section"),
+        )
+    }
+
+    #[test]
+    fn t109_x247_old_server_hides_worktree_cleanup() {
+        // 0.34.0 (< 0.35.0): hides Worktree inventory and Automatic worktree cleanup,
+        // while keeping Database purge scheduling (0.31.0).
+        assert_eq!(
+            cleanup_sections_at("0.34.0"),
+            (false, false, true),
+            "0.34.0 must hide WorktreeCleanup sections while keeping ScheduledSessionPurge"
+        );
+        // 0.35.0: shows both WorktreeCleanup sections and ScheduledSessionPurge.
+        assert_eq!(
+            cleanup_sections_at("0.35.0"),
+            (true, true, true),
+            "0.35.0 must show WorktreeCleanup sections"
+        );
+        // 0.30.0 (< 0.31.0): hides ScheduledSessionPurge as well.
+        assert_eq!(
+            cleanup_sections_at("0.30.0"),
+            (false, false, false),
+            "0.30.0 must hide ScheduledSessionPurge and WorktreeCleanup"
+        );
+    }
+
+    #[inline(never)]
+    fn settings_controls_at(version: &str) -> (bool, bool, bool) {
+        let mut s = connected_owner_with_room(version);
+        s.app.active_modal = Some(pp_state::ActiveModal::Settings);
+        let rt = run_frames(s);
+        (
+            has_key(&rt, "settings-wt-enabled"),
+            has_key(&rt, "settings-ac-save"),
+            has_key(&rt, "settings-clf-none"),
+        )
+    }
+
+    #[inline(never)]
+    fn context_auto_compact_at(version: &str) -> bool {
+        let mut s = connected_owner_with_room(version);
+        s.app.active_modal = Some(pp_state::ActiveModal::ContextInfo);
+        let rt = run_frames(s);
+        has_key(&rt, "ctx-ac-save")
+    }
+
+    #[inline(never)]
+    fn worktree_preview_controls_at(version: &str) -> (bool, bool, bool) {
+        let mut s = connected_owner_with_room(version);
+        s.open_overlay(crate::app_state::Overlay::Worktree);
+        let rt = run_frames(s);
+        let has_refresh = has_key(&rt, "wt-refresh-preview");
+        drop(rt);
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut s2 = connected_owner_with_room(version);
+        s2.cmd_tx = Some(tx);
+        s2.app.new_session_cwd = "/tmp/repo".into();
+        s2.new_session_cwd_edit.replace_text("/tmp/repo");
+        s2.app.new_session_worktree = true;
+        s2.app.active_modal = Some(pp_state::ActiveModal::NewSession);
+        let rt2 = run_frames(s2);
+        let start_disabled = rt2
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("new-session-start-btn"))
+            .is_some_and(|e| e.disabled);
+        let mut sent_preview = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(cmd, crate::worker::BackendCommand::LoadWorktreePreview { .. }) {
+                sent_preview = true;
+            }
+        }
+        (has_refresh, start_disabled, sent_preview)
+    }
+
+    #[inline(never)]
+    fn artifact_viewer_controls_at(version: &str) -> (bool, bool) {
+        let mut s = connected_owner_with_room(version);
+        let cid = s.app.active_session.unwrap_or(1);
+        s.artifact_viewer = Some(crate::app_state::ArtifactViewerState {
+            conv_id: cid,
+            artifact_id: "hero.html".into(),
+            title: "Hero".into(),
+            artifact_type: "html".into(),
+            version: 1,
+            versions: 1,
+            content: Some("<h1>Hi</h1>".into()),
+            loading: false,
+            share_open: false,
+            share_hours: Some(24),
+            share_follow_newest: true,
+        });
+        s.open_overlay(crate::app_state::Overlay::ArtifactViewer);
+        let rt = run_frames(s);
+        (
+            has_key(&rt, "artifact-download-btn"),
+            has_key(&rt, "artifact-open-design"),
+        )
+    }
+
+    #[inline(never)]
+    fn cross_device_seen_emits_at(version: &str) -> bool {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut s = connected_owner_with_room(version);
+        s.cmd_tx = Some(tx);
+        let cid = s.app.active_session.unwrap_or(1);
+        s.maybe_mark_seen(cid);
+        let mut sent = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(cmd, crate::worker::BackendCommand::MarkSeen { .. }) {
+                sent = true;
+            }
+        }
+        sent
+    }
+
+    #[inline(never)]
+    fn session_menu_controls_at(version: &str) -> (bool, bool, bool, bool, bool, bool, bool) {
+        let mut s = connected_owner_with_room(version);
+        s.app.active_modal = Some(pp_state::ActiveModal::SessionMenu);
+        let rt = run_frames(s);
+        (
+            has_key(&rt, "smenu-act-toggle-pip"),
+            has_key(&rt, "smenu-act-agy-runs"),
+            has_key(&rt, "smenu-act-usage-spend"),
+            has_key(&rt, "smenu-act-sandbox"),
+            has_key(&rt, "smenu-act-cleanup"),
+            has_key(&rt, "smenu-act-relay"),
+            has_key(&rt, "smenu-act-design"),
+        )
+    }
+
+    #[inline(never)]
+    fn inspector_tabs_at(version: &str) -> (bool, bool) {
+        let mut s = connected_owner_with_room(version);
+        s.app.inspector = pp_state::InspectorTab::Files;
+        let rt = run_frames(s);
+        (has_key(&rt, "insp-tab-PiP"), has_key(&rt, "insp-tab-Design"))
+    }
+
+    #[inline(never)]
+    fn launcher_action_present_at(version: &str, query: &str, action_id: &str) -> bool {
+        let mut s = connected_owner_with_room(version);
+        s.app.launcher_open = true;
+        s.app.launcher_query = query.to_string();
+        let rt = run_frames(s);
+        has_key_suffix(&rt, &format!("-action:{action_id}"))
+    }
+
+    #[inline(never)]
+    fn status_line_agy_at(version: &str) -> bool {
+        let mut s = connected_owner_with_room(version);
+        if let Some(room) = s.app.active_room_mut() {
+            room.agy_runs = serde_json::from_value(serde_json::json!([
+                {"id": "run-1", "status": "running"}
+            ]))
+            .expect("valid agy run");
+        }
+        let rt = run_frames(s);
+        has_key(&rt, "status-agy-pill")
+    }
+
+    #[inline(never)]
+    fn sidebar_tools_usage_at(version: &str) -> bool {
+        let mut s = connected_owner_with_room(version);
+        s.app.rail_dest = pp_state::RailDestination::Tools;
+        s.app.sidebar_folded = false;
+        let rt = run_frames(s);
+        has_key(&rt, "tool-usage-spend")
+    }
+
+    #[inline(never)]
+    fn surface_button_state_at(version: &str) -> (bool, bool) {
+        let mut s = connected_owner_with_room(version);
+        let mut components = std::collections::HashMap::new();
+        components.insert(
+            "root".to_string(),
+            serde_json::json!({ "type": "Column", "children": ["go"] }),
+        );
+        components.insert(
+            "go".to_string(),
+            serde_json::json!({
+                "type": "Button",
+                "label": "Approve",
+                "action": { "event": { "name": "approve" } }
+            }),
+        );
+        let mut can = std::collections::HashMap::new();
+        can.insert("go".to_string(), true);
+        let surface = pp_protocol::types::SurfaceView {
+            id: "s-compat".into(),
+            title: "Check".into(),
+            status: "open".into(),
+            who: "owner".into(),
+            by: String::new(),
+            call_id: "c1".into(),
+            rev: 1,
+            pv: 1,
+            root: "root".into(),
+            components,
+            data: serde_json::json!({}),
+            computed: None,
+            waiting: true,
+            final_note: None,
+            fallbacks: std::collections::HashMap::new(),
+            can,
+        };
+        if let Some(room) = s.app.active_room_mut() {
+            room.surfaces.insert("s-compat".into(), surface);
+        }
+        fn render_surface_view(st: &DesktopState, _cx: &mut rune::Cx<DesktopState>) -> El {
+            let k = crate::theme_kit::build_kit_cached_for_state(st);
+            let cid = st.app.active_session.unwrap_or(1);
+            let surf = st
+                .app
+                .rooms
+                .get(&cid)
+                .and_then(|r| r.surfaces.get("s-compat"))
+                .expect("surface present");
+            crate::ui::surfaces::render_surface_card(st, cid, surf, "primary", &k)
+        }
+        let mut rt = Runtime::new(
+            s,
+            render_surface_view,
+            (720.0, 520.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..3 {
+            rt.frame(step as f64 * 0.5);
+        }
+        let disabled = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                !e.exiting
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.ends_with("-go-btn"))
+            })
+            .is_some_and(|e| e.disabled);
+        let has_reason = rt
+            .elements()
+            .into_iter()
+            .any(|e| {
+                !e.exiting
+                    && e.text
+                        .as_deref()
+                        .is_some_and(|txt| txt.contains("Needs Pi Pocket 0.31 or newer"))
+            });
+        (disabled, has_reason)
+    }
+
+    #[inline(never)]
+    fn background_jobs_toggle_at(version: &str) -> bool {
+        let mut s = connected_owner_with_room(version);
+        s.app.active_modal = Some(pp_state::ActiveModal::Background);
+        let rt = run_frames(s);
+        has_key(&rt, "bg-jobs-toggle")
+    }
+
+    #[inline(never)]
+    fn hidden_sessions_emits_at(version: &str) -> bool {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut s = connected_owner_with_room(version);
+        s.cmd_tx = Some(tx);
+        s.app.subagents_board.push(pp_protocol::types::SubagentBoardEntry {
+            id: 777,
+            conversation_id: 777,
+            hidden: true,
+            ..Default::default()
+        });
+        s.open_subagent(777);
+        let mut sent = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(cmd, crate::worker::BackendCommand::SetSubagentHidden { .. }) {
+                sent = true;
+            }
+        }
+        sent
+    }
+
+    #[inline(never)]
+    fn sign_in_link_notice_button_at(version: &str) -> (bool, bool) {
+        let mut s = connected_owner_with_room(version);
+        s.app.notices.push(pp_state::UiNotice {
+            id: 99,
+            level: "info".into(),
+            message: "Custom Web adds screens that the desktop app cannot show.".into(),
+            label: Some(crate::ext_ui::OPEN_IN_WEB_LABEL.into()),
+            action: Some(pp_state::UiNoticeAction::OpenInWebApp {
+                server_origin: Some("http://127.0.0.1:8787".into()),
+                modules: vec!["custom-web".into()],
+            }),
+            link: None,
+            user_action: false,
+            connection: false,
+            life_secs: 8.0,
+            remaining_secs: 8.0,
+            created_at: Some(0.0),
+        });
+        let rt = run_frames(s);
+        let has_notice_btn = has_key_prefix(&rt, "notice-open-web-");
+        drop(rt);
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut s2 = connected_owner_with_room(version);
+        s2.cmd_tx = Some(tx);
+        crate::ext_ui::open_in_web_app(&mut s2);
+        let mut requested_owner_link = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if let crate::worker::BackendCommand::OpenInWebApp { owner, .. } = cmd {
+                requested_owner_link = owner;
+            }
+        }
+        (has_notice_btn, requested_owner_link)
+    }
+
+    #[inline(never)]
+    fn artifact_delete_button_at(version: &str) -> bool {
+        let mut s = connected_owner_with_room(version);
+        s.app.artifacts = vec![pp_protocol::types::ArtifactOverviewEntry {
+            session: 1,
+            session_title: "Demo".into(),
+            id: "chart".into(),
+            title: "Chart".into(),
+            kind_type: "html".into(),
+            current: 1,
+            versions: 1,
+            size: 512,
+            updated_at: 1000,
+        }];
+        s.app.active_modal = Some(pp_state::ActiveModal::Artifacts);
+        let rt = run_frames(s);
+        has_key_prefix(&rt, "art-del-")
+    }
+
+    #[inline(never)]
+    fn design_system_tabs_at(version: &str) -> (bool, bool) {
+        let mut s = connected_owner_with_room(version);
+        s.app.inspector = pp_state::InspectorTab::Design;
+        let rt = run_frames(s);
+        (
+            has_key(&rt, "design-tab-System"),
+            has_key(&rt, "design-tab-Check"),
+        )
+    }
+
+    #[inline(never)]
+    fn design_studio_chrome_at(version: &str) -> (bool, bool) {
+        let s = connected_owner_with_room(version);
+        let rt = run_frames(s);
+        (
+            has_key(&rt, "rail-dest-Design"),
+            has_key_prefix(&rt, "topbar-design-"),
+        )
+    }
+
+    #[test]
+    fn t109_x247_old_server_feature_table_gates_every_control() {
+        // Every ServerFeature in SERVER_FEATURES is covered here.
+        let mut covered = HashSet::new();
+
+        // 1. WorktreePreview (0.36.0)
+        covered.insert(ServerFeature::WorktreePreview);
+        assert!(!settings_controls_at("0.35.0").0, "0.35.0 hides worktree settings");
+        assert!(settings_controls_at("0.36.0").0, "0.36.0 shows worktree settings");
+        assert_eq!(
+            worktree_preview_controls_at("0.35.0"),
+            (false, false, false),
+            "0.35.0 hides preview refresh, does not block Create Session, and sends no preview"
+        );
+        assert!(
+            worktree_preview_controls_at("0.36.0").0,
+            "0.36.0 shows preview refresh"
+        );
+
+        // 2. WorktreeCleanup (0.35.0) — also tested in t109_x247_old_server_hides_worktree_cleanup
+        covered.insert(ServerFeature::WorktreeCleanup);
+        assert!(!cleanup_sections_at("0.34.0").0);
+        assert!(cleanup_sections_at("0.35.0").0);
+
+        // 3. ModelAutoCompact (0.33.2)
+        covered.insert(ServerFeature::ModelAutoCompact);
+        assert!(!settings_controls_at("0.33.1").1, "0.33.1 hides settings auto-compact");
+        assert!(settings_controls_at("0.33.2").1, "0.33.2 shows settings auto-compact");
+        assert!(!context_auto_compact_at("0.33.1"), "0.33.1 hides context auto-compact");
+        assert!(context_auto_compact_at("0.33.2"), "0.33.2 shows context auto-compact");
+
+        // 4. ArtifactDownload (0.33.2)
+        covered.insert(ServerFeature::ArtifactDownload);
+        assert!(!artifact_viewer_controls_at("0.33.1").0, "0.33.1 hides artifact Download");
+        assert!(artifact_viewer_controls_at("0.33.2").0, "0.33.2 shows artifact Download");
+
+        // 5. CrossDeviceSeen (0.33.0)
+        covered.insert(ServerFeature::CrossDeviceSeen);
+        assert!(!cross_device_seen_emits_at("0.32.0"), "0.32.0 skips POST /api/seen");
+        assert!(cross_device_seen_emits_at("0.33.0"), "0.33.0 sends POST /api/seen");
+
+        // 6. AssistantMode (0.32.0)
+        covered.insert(ServerFeature::AssistantMode);
+        assert!(!session_menu_controls_at("0.31.0").0, "0.31.0 hides PiP in menu");
+        assert!(session_menu_controls_at("0.32.0").0, "0.32.0 shows PiP in menu");
+        assert!(!inspector_tabs_at("0.31.0").0, "0.31.0 hides PiP inspector tab");
+        assert!(inspector_tabs_at("0.32.0").0, "0.32.0 shows PiP inspector tab");
+        assert!(!launcher_action_present_at("0.31.0", ">pip", "toggle-pip"));
+        assert!(launcher_action_present_at("0.32.0", ">pip", "toggle-pip"));
+
+        // 7. Antigravity (0.32.0)
+        covered.insert(ServerFeature::Antigravity);
+        assert!(!session_menu_controls_at("0.31.0").1, "0.31.0 hides Agy in menu");
+        assert!(session_menu_controls_at("0.32.0").1, "0.32.0 shows Agy in menu");
+        assert!(!status_line_agy_at("0.31.0"), "0.31.0 hides Agy status pill");
+        assert!(status_line_agy_at("0.32.0"), "0.32.0 shows Agy status pill");
+        assert!(!launcher_action_present_at("0.31.0", ">antigravity", "agy-runs"));
+        assert!(launcher_action_present_at("0.32.0", ">antigravity", "agy-runs"));
+
+        // 8 & 9. VoiceDictation / VoiceReadAloud (0.32.0) — no desktop UI controls yet (B3-37a..e)
+        covered.insert(ServerFeature::VoiceDictation);
+        covered.insert(ServerFeature::VoiceReadAloud);
+        assert!(!feature_available(ServerFeature::VoiceDictation, Some("0.31.9")));
+        assert!(feature_available(ServerFeature::VoiceDictation, Some("0.32.0")));
+        assert!(!feature_available(ServerFeature::VoiceReadAloud, Some("0.31.9")));
+        assert!(feature_available(ServerFeature::VoiceReadAloud, Some("0.32.0")));
+
+        // 10. Usage (0.31.0)
+        covered.insert(ServerFeature::Usage);
+        assert!(!session_menu_controls_at("0.30.0").2, "0.30.0 hides Usage in menu");
+        assert!(session_menu_controls_at("0.31.0").2, "0.31.0 shows Usage in menu");
+        assert!(!sidebar_tools_usage_at("0.30.0"), "0.30.0 hides Usage in Tools");
+        assert!(sidebar_tools_usage_at("0.31.0"), "0.31.0 shows Usage in Tools");
+        assert!(!launcher_action_present_at("0.30.0", ">usage", "usage-spend"));
+        assert!(launcher_action_present_at("0.31.0", ">usage", "usage-spend"));
+
+        // 11. ClassifierHub (0.31.0)
+        covered.insert(ServerFeature::ClassifierHub);
+        assert!(!settings_controls_at("0.30.0").2, "0.30.0 hides Classifier Model settings");
+        assert!(settings_controls_at("0.31.0").2, "0.31.0 shows Classifier Model settings");
+
+        // 12. Gondolin (0.31.0)
+        covered.insert(ServerFeature::Gondolin);
+        assert!(!session_menu_controls_at("0.30.0").3, "0.30.0 hides Sandbox in menu");
+        assert!(session_menu_controls_at("0.31.0").3, "0.31.0 shows Sandbox in menu");
+
+        // 13. Surfaces (0.31.0)
+        covered.insert(ServerFeature::Surfaces);
+        assert_eq!(
+            surface_button_state_at("0.30.0"),
+            (true, true),
+            "0.30.0 disables surface button with 'Needs Pi Pocket 0.31 or newer'"
+        );
+        assert_eq!(
+            surface_button_state_at("0.31.0"),
+            (false, false),
+            "0.31.0 enables surface button"
+        );
+
+        // 14. BackgroundJobs (0.31.0)
+        covered.insert(ServerFeature::BackgroundJobs);
+        assert!(!background_jobs_toggle_at("0.30.0"), "0.30.0 hides Background jobs toggle");
+        assert!(background_jobs_toggle_at("0.31.0"), "0.31.0 shows Background jobs toggle");
+
+        // 15. HiddenSessions (0.31.0)
+        covered.insert(ServerFeature::HiddenSessions);
+        assert!(!hidden_sessions_emits_at("0.30.0"), "0.30.0 skips SetSubagentHidden");
+        assert!(hidden_sessions_emits_at("0.31.0"), "0.31.0 sends SetSubagentHidden");
+
+        // 16. ScheduledSessionPurge (0.31.0)
+        covered.insert(ServerFeature::ScheduledSessionPurge);
+        assert!(!cleanup_sections_at("0.30.0").2, "0.30.0 hides DB purge section");
+        assert!(cleanup_sections_at("0.31.0").2, "0.31.0 shows DB purge section");
+
+        // 17. SignInLink (0.30.0)
+        covered.insert(ServerFeature::SignInLink);
+        assert_eq!(
+            sign_in_link_notice_button_at("0.29.0"),
+            (false, false),
+            "0.29.0 hides Open in web app button and skips sign-in-link"
+        );
+        assert_eq!(
+            sign_in_link_notice_button_at("0.30.0"),
+            (true, true),
+            "0.30.0 shows Open in web app button and uses sign-in-link"
+        );
+
+        // 18. SessionCleanup (0.30.0)
+        covered.insert(ServerFeature::SessionCleanup);
+        assert!(!session_menu_controls_at("0.29.0").4, "0.29.0 hides Cleanup in menu");
+        assert!(session_menu_controls_at("0.30.0").4, "0.30.0 shows Cleanup in menu");
+        assert!(!launcher_action_present_at("0.29.0", ">cleanup", "cleanup"));
+        assert!(launcher_action_present_at("0.30.0", ">cleanup", "cleanup"));
+
+        // 19. ArtifactDelete (0.30.0)
+        covered.insert(ServerFeature::ArtifactDelete);
+        assert!(!artifact_delete_button_at("0.29.0"), "0.29.0 hides artifact Delete");
+        assert!(artifact_delete_button_at("0.30.0"), "0.30.0 shows artifact Delete");
+
+        // 20. PocketRelay (0.29.0)
+        covered.insert(ServerFeature::PocketRelay);
+        assert!(!session_menu_controls_at("0.28.0").5, "0.28.0 hides Relay in menu");
+        assert!(session_menu_controls_at("0.29.0").5, "0.29.0 shows Relay in menu");
+
+        // 21. DesignSystem (0.27.0)
+        covered.insert(ServerFeature::DesignSystem);
+        assert_eq!(design_system_tabs_at("0.26.0"), (false, false), "0.26.0 hides System/Check tabs");
+        assert_eq!(design_system_tabs_at("0.27.0"), (true, true), "0.27.0 shows System/Check tabs");
+
+        // 22. DesignStudio (0.26.0)
+        covered.insert(ServerFeature::DesignStudio);
+        assert!(!session_menu_controls_at("0.25.0").6, "0.25.0 hides Design in menu");
+        assert!(session_menu_controls_at("0.26.0").6, "0.26.0 shows Design in menu");
+        assert_eq!(design_studio_chrome_at("0.25.0"), (false, false), "0.25.0 hides rail/topbar Design");
+        assert_eq!(design_studio_chrome_at("0.26.0"), (true, true), "0.26.0 shows rail/topbar Design");
+        assert!(!inspector_tabs_at("0.25.0").1, "0.25.0 hides Design inspector tab");
+        assert!(inspector_tabs_at("0.26.0").1, "0.26.0 shows Design inspector tab");
+        assert!(!artifact_viewer_controls_at("0.25.0").1, "0.25.0 hides Open in Design button");
+        assert!(artifact_viewer_controls_at("0.26.0").1, "0.26.0 shows Open in Design button");
+
+        for entry in SERVER_FEATURES {
+            assert!(
+                covered.contains(&entry.feature),
+                "SERVER_FEATURES entry {:?} is missing from T-109 gating table test",
+                entry.feature
+            );
+        }
     }
 }
