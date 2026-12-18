@@ -5,7 +5,7 @@ use pp_protocol::types::{
     SurfaceView, UserInfo,
 };
 use pp_state::{AppAction, RoomState, SendMode};
-use rune::{Align, Color, Cursor, El, TextStyle, Tx, WakeKey, col, el, row, text};
+use rune::{Align, Color, El, TextStyle, Tx, WakeKey, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, Overlay};
@@ -13,6 +13,7 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, mix};
 use crate::ui::icons;
 use crate::ui::markdown::reply_md;
+use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
 
 use super::TranscriptMetrics;
@@ -902,29 +903,35 @@ pub(crate) fn render_stopped_early_line(
         );
 
     if can_steer(s) {
-        line = line.child(
-            row()
-                .key(format!("{pane_key}-stopped-early-continue"))
-                .items_center()
-                .gap(5.0)
-                .px(10.0)
-                .py(4.0)
-                .radius(t.r_control)
-                .fill(t.card_raised)
-                .hover_fill(k.c.hover)
-                .press_fill(k.c.pressed)
-                .border(1.0, t.hair_strong)
-                .cursor(Cursor::Pointer)
-                .on_press(move |st: &mut DesktopState| {
-                    st.dispatch(AppAction::Submit {
-                        id: conv_id,
-                        text: "Continue".to_string(),
-                        mode: SendMode::FollowUp,
-                    });
-                })
-                .child(text("Continue").font(k.ty.small_medium).color(t.text))
-                .child(icons::svg(&icons::ARROW_RIGHT, 12.0, t.text)),
-        );
+        let continue_visual = row()
+            .key(format!("{pane_key}-stopped-early-continue"))
+            .min_w(24.0)
+            .min_h(24.0)
+            .items_center()
+            .justify_center()
+            .gap(5.0)
+            .px(10.0)
+            .py(4.0)
+            .radius(t.r_control)
+            .fill(t.card_raised)
+            .hover_fill(k.c.hover)
+            .press_fill(k.c.pressed)
+            .border(1.0, t.hair_strong)
+            .child(text("Continue").font(k.ty.small_medium).color(t.text))
+            .child(icons::svg(&icons::ARROW_RIGHT, 12.0, t.text).a11y_hidden());
+        line = line.child(sheet_button(
+            continue_visual,
+            "Continue",
+            false,
+            k,
+            move |st: &mut DesktopState| {
+                st.dispatch(AppAction::Submit {
+                    id: conv_id,
+                    text: "Continue".to_string(),
+                    mode: SendMode::FollowUp,
+                });
+            },
+        ));
     }
 
     line
@@ -995,20 +1002,23 @@ fn live_action_button(
 ) -> El {
     let mut btn = row()
         .key(key)
+        .min_w(24.0)
+        .min_h(24.0)
         .items_center()
+        .justify_center()
         .gap(5.0)
         .px(9.0)
         .py(4.0)
         .radius(t.r_control)
         .fill(style.bg)
         .hover_fill(style.hover_bg)
-        .border(1.0, style.border)
-        .cursor(Cursor::Pointer)
-        .on_press(on_press);
+        .press_fill(k.c.pressed)
+        .border(1.0, style.border);
     if let Some(glyph) = icon {
-        btn = btn.child(icons::svg(glyph, 11.5, style.fg));
+        btn = btn.child(icons::svg(glyph, 11.5, style.fg).a11y_hidden());
     }
-    btn.child(text(label).font(k.ty.small_medium).color(style.fg))
+    let body = btn.child(text(label).font(k.ty.small_medium).color(style.fg));
+    sheet_button(body, label, false, k, on_press)
 }
 
 fn render_live_line(
@@ -1145,7 +1155,7 @@ fn render_live_line(
         .min_w(0.0)
         .gap(6.0)
         .px(12.0)
-        .py(7.0)
+        .py(6.0)
         .radius(t.r_card)
         .fill(t.card)
         .border(1.0, mix(t.hair, dot_color, 0.32))
@@ -1175,13 +1185,20 @@ fn render_live_line(
                 .color(t.muted)
                 .truncate()
         };
+        let why_visual = col()
+            .key(format!("{pane_key}-liveline-why"))
+            .w_full()
+            .min_w(0.0)
+            .min_h(24.0)
+            .justify_center()
+            .child(detail_text_el);
         card = card.child(
-            col()
-                .key(format!("{pane_key}-liveline-why"))
-                .w_full()
-                .min_w(0.0)
-                .cursor(Cursor::Pointer)
-                .on_press(move |st: &mut DesktopState| {
+            sheet_button(
+                why_visual,
+                detail.as_str(),
+                false,
+                k,
+                move |st: &mut DesktopState| {
                     if st
                         .live_why_expanded
                         .get(&conv_id)
@@ -1192,8 +1209,9 @@ fn render_live_line(
                         st.live_why_expanded
                             .insert(conv_id, detail_for_toggle.clone());
                     }
-                })
-                .child(detail_text_el),
+                },
+            )
+            .expanded(why_open),
         );
     }
 
@@ -2412,6 +2430,357 @@ mod tests {
         st.now_secs = 6.0;
         let at_6_00 = super::live_now_ms(&st, &room);
         assert_eq!(at_6_00, at_5_10 + 1_000);
+    }
+
+    fn a11y4_run(st: DesktopState, size: (f32, f32)) -> rune::Runtime<DesktopState> {
+        let mut rt = rune::Runtime::new(st, crate::ui::render_root, size, rune::Env::new(true, 1.0));
+        for step in 1..=6 {
+            rt.frame(f64::from(step) * 0.25);
+        }
+        rt
+    }
+
+    fn a11y4_key_press(
+        rt: &mut rune::Runtime<DesktopState>,
+        key: rune::Key,
+        clock: &mut f64,
+    ) {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: rune::Mods::NONE,
+        });
+        *clock += 0.05;
+        rt.frame(*clock);
+    }
+
+    fn a11y4_find_el(rt: &rune::Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("expected element with key `{key}`"))
+    }
+
+    fn a11y4_has_focus_ring(
+        rt: &mut rune::Runtime<DesktopState>,
+        clock: f64,
+        ring_color: rune::Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && (color.r - ring_color.r).abs() < 1e-3
+                    && (color.g - ring_color.g).abs() < 1e-3
+                    && (color.b - ring_color.b).abs() < 1e-3
+                    && (color.a - ring_color.a).abs() < 1e-3
+            )
+        })
+    }
+
+    fn a11y4_busy_state() -> (
+        DesktopState,
+        tokio::sync::mpsc::UnboundedReceiver<crate::worker::BackendCommand>,
+    ) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.inspector = pp_state::InspectorTab::None;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = pp_state::ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.user.id = "u-me".into();
+        st.app.user.role = "owner".into();
+        (st, rx)
+    }
+
+    #[inline(never)]
+    fn a11y4_check_stop_tab_focus_ring_24pt_and_space() {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+        use crate::theme_kit::build_kit_cached_for_state;
+        use crate::worker::BackendCommand;
+        use pp_state::AppAction;
+        use rune::Key;
+
+        let (st, mut rx) = a11y4_busy_state();
+        let focus_ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = a11y4_run(st, (1280.0, 800.0));
+        while rx.try_recv().is_ok() {}
+
+        let stop_key = "primary-liveline-stop";
+        let info = a11y4_find_el(&rt, stop_key);
+        assert_eq!(info.role, "button", "AY-04: Stop must have role button");
+        assert!(info.focusable, "AY-04: Stop must be a Tab stop");
+        assert!(!info.disabled, "AY-04: Stop must be enabled");
+        let name = info
+            .accessible_name
+            .as_deref()
+            .or(info.label.as_deref())
+            .unwrap_or("");
+        assert!(
+            name.starts_with("Stop"),
+            "AY-04: Stop accessible name `{name}` must start with `Stop`"
+        );
+        assert!(
+            info.target[2] >= 24.0 && info.target[3] >= 24.0,
+            "AY-04: Stop hit target {:?} must be at least 24x24 pt",
+            info.target
+        );
+
+        let issues: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some(stop_key))
+            .map(|i| format!("{:?}: {}", i.rule, i.detail))
+            .collect();
+        assert!(
+            issues.is_empty(),
+            "AY-04: Stop must have zero a11y_audit issues: {issues:?}"
+        );
+        assert_no_horizontal_overflow(&rt, "primary-liveline", "AY-04 live line at 1280x800");
+
+        let mut clock = 2.0;
+        let mut reached = false;
+        for _ in 0..160 {
+            a11y4_key_press(&mut rt, Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some(stop_key) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "AY-04: Tab must reach `{stop_key}`");
+        assert!(
+            a11y4_has_focus_ring(&mut rt, clock, focus_ring_color),
+            "AY-04: focused Stop must paint kit focus ring"
+        );
+
+        // Space activates Stop -> AppAction::Abort(101).
+        while rx.try_recv().is_ok() {}
+        a11y4_key_press(&mut rt, Key::Text(" ".into()), &mut clock);
+        let mut aborted = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(cmd, BackendCommand::App(AppAction::Abort(101))) {
+                aborted = true;
+            }
+        }
+        assert!(aborted, "AY-04: Space on Stop must dispatch AppAction::Abort(101)");
+    }
+
+    #[inline(never)]
+    fn a11y4_check_stop_return_and_rate_limit_buttons() {
+        use crate::worker::BackendCommand;
+        use pp_state::AppAction;
+        use rune::Key;
+
+        let (mut st, mut rx) = a11y4_busy_state();
+        if let Some(room) = st.app.rooms.get_mut(&101) {
+            room.approvals.clear();
+            room.live.busy = true;
+            room.live.limit = Some(LiveLimit {
+                provider: "anthropic".into(),
+                model_id: Some("claude-sonnet-4-6".into()),
+                kind: "rate".into(),
+                until: NOW + 75_000,
+                reset_at: None,
+                reason: "Rate limit exceeded".into(),
+                tries: 1,
+                probing: false,
+            });
+        }
+        let mut rt = a11y4_run(st, (800.0, 600.0));
+        while rx.try_recv().is_ok() {}
+
+        for (key, prefix) in [
+            ("primary-liveline-why", "Rate limit exceeded"),
+            ("primary-liveline-retry-now", "Retry now"),
+            ("primary-liveline-switch-model", "Switch model"),
+            ("primary-liveline-stop", "Stop"),
+        ] {
+            let info = a11y4_find_el(&rt, key);
+            assert_eq!(info.role, "button", "AY-04: `{key}` must have role button");
+            assert!(info.focusable, "AY-04: `{key}` must be a Tab stop");
+            assert!(
+                info.target[2] >= 24.0 && info.target[3] >= 24.0,
+                "AY-04: `{key}` hit target {:?} must be at least 24x24 pt",
+                info.target
+            );
+            let name = info
+                .accessible_name
+                .as_deref()
+                .or(info.label.as_deref())
+                .unwrap_or("");
+            assert!(
+                name.starts_with(prefix),
+                "AY-04: `{key}` name `{name}` must start with `{prefix}`"
+            );
+        }
+
+        let issues: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("primary-liveline-"))
+            })
+            .map(|i| format!("{:?} ({:?}): {}", i.rule, i.key, i.detail))
+            .collect();
+        assert!(
+            issues.is_empty(),
+            "AY-04: rate-limit live-line buttons must have zero a11y_audit issues: {issues:?}"
+        );
+
+        let mut clock = 2.0;
+        let mut reached = false;
+        for _ in 0..160 {
+            a11y4_key_press(&mut rt, Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some("primary-liveline-stop") {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "AY-04: Tab must reach rate-limit Stop button");
+
+        // Return activates Stop -> AppAction::Abort(101).
+        while rx.try_recv().is_ok() {}
+        a11y4_key_press(&mut rt, Key::Enter, &mut clock);
+        let mut aborted = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(cmd, BackendCommand::App(AppAction::Abort(101))) {
+                aborted = true;
+            }
+        }
+        assert!(aborted, "AY-04: Return on Stop must dispatch AppAction::Abort(101)");
+    }
+
+    #[inline(never)]
+    fn a11y4_check_stopped_early_continue_is_tab_stop() {
+        use crate::worker::BackendCommand;
+        use pp_state::{AppAction, SendMode};
+        use rune::Key;
+
+        let (mut st, mut rx) = a11y4_busy_state();
+        if let Some(room) = st.app.rooms.get_mut(&101) {
+            room.live.busy = false;
+            room.live.limit = None;
+            room.live.compactions.clear();
+            room.live.tools.clear();
+            room.live_blocks.clear();
+            room.approvals.clear();
+            room.surfaces.clear();
+            room.entries.clear();
+            room.order = vec![9700];
+            room.entries.insert(
+                9700,
+                ClientEntry::User {
+                    id: 9700,
+                    text: "check".into(),
+                    images: 0,
+                    from: None,
+                    files: None,
+                    at: Some(NOW - 5_000),
+                    presentation: None,
+                },
+            );
+            room.entries_rev = room.entries_rev.wrapping_add(1);
+        }
+        if let Some(sess) = st.app.sessions.iter_mut().find(|s| s.id == 101) {
+            sess.stopped = Some(SessionStopped {
+                by: "user".into(),
+                who: None,
+                note: None,
+                at: NOW - 1_000,
+            });
+            sess.failed = None;
+            sess.failure = None;
+        }
+        let mut rt = a11y4_run(st, (1280.0, 800.0));
+        while rx.try_recv().is_ok() {}
+
+        let key = "primary-stopped-early-continue";
+        let info = a11y4_find_el(&rt, key);
+        assert_eq!(info.role, "button", "AY-04: Continue must have role button");
+        assert!(info.focusable, "AY-04: Continue must be a Tab stop");
+        assert!(
+            info.target[2] >= 24.0 && info.target[3] >= 24.0,
+            "AY-04: Continue hit target {:?} must be at least 24x24 pt",
+            info.target
+        );
+        let name = info
+            .accessible_name
+            .as_deref()
+            .or(info.label.as_deref())
+            .unwrap_or("");
+        assert!(
+            name.starts_with("Continue"),
+            "AY-04: Continue name `{name}` must start with `Continue`"
+        );
+
+        let mut clock = 2.0;
+        let mut reached = false;
+        for _ in 0..160 {
+            a11y4_key_press(&mut rt, Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some(key) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "AY-04: Tab must reach `{key}`");
+
+        while rx.try_recv().is_ok() {}
+        a11y4_key_press(&mut rt, Key::Enter, &mut clock);
+        let mut submitted = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(
+                cmd,
+                BackendCommand::App(AppAction::Submit {
+                    id: 101,
+                    ref text,
+                    mode: SendMode::FollowUp,
+                }) if text == "Continue"
+            ) {
+                submitted = true;
+            }
+        }
+        assert!(
+            submitted,
+            "AY-04: Return on Continue must submit FollowUp `Continue`"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y4_check_budget_prefixes_zero() {
+        use crate::ui::a11y_budget_tests::{Counts, View, measure_prefixes};
+
+        let prefixes = &["primary-appr-", "primary-ask-", "primary-liveline-"];
+        for (view, size) in [
+            (View::Session, (1280.0, 800.0)),
+            (View::Session, (800.0, 600.0)),
+            (View::TeamBar, (1280.0, 800.0)),
+        ] {
+            let got = measure_prefixes(view, size, prefixes);
+            assert_eq!(
+                got,
+                Counts::default(),
+                "AY-04: expected zero a11y issues/raw hits for A11Y-4 prefixes in {view:?} {size:?}, got {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a11y4_liveline_stop_is_tab_stop_24pt() {
+        a11y4_check_stop_tab_focus_ring_24pt_and_space();
+        a11y4_check_stop_return_and_rate_limit_buttons();
+        a11y4_check_stopped_early_continue_is_tab_stop();
+        a11y4_check_budget_prefixes_zero();
     }
 }
 
