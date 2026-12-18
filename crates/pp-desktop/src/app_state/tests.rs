@@ -1351,6 +1351,41 @@ fn t19_tr14_closing_peeks_sends_an_empty_list() {
     );
 }
 
+/// X-80: a module with no native port shows one notice per launch, with "Open in web app".
+#[test]
+fn t19_x80_unsupported_extension_ui_notice_once_per_launch() {
+    crate::ext_ui::reset_seen_unsupported_for_test();
+    let ui = vec![pp_protocol::types::ExtensionUiModuleInfo {
+        module: "t19-no-port".into(),
+        title: "Fancy Board".into(),
+        url: String::new(),
+        tools: Vec::new(),
+    }];
+    let (tx, _rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.apply_backend_event(t19_hello("conn-1", ui.clone()));
+    let labeled: Vec<_> = st
+        .app
+        .notices
+        .iter()
+        .filter(|n| n.label.as_deref() == Some(crate::ext_ui::OPEN_IN_WEB_LABEL))
+        .collect();
+    assert_eq!(labeled.len(), 1, "{:?}", st.app.notices);
+    assert!(labeled[0].message.contains("Fancy Board"));
+
+    st.apply_backend_event(t19_hello("conn-2", ui));
+    assert_eq!(
+        st.app
+            .notices
+            .iter()
+            .filter(|n| n.label.as_deref() == Some(crate::ext_ui::OPEN_IN_WEB_LABEL))
+            .count(),
+        1,
+        "no second notice in the same launch"
+    );
+    crate::ext_ui::reset_seen_unsupported_for_test();
+}
+
 /// TR-04 (+ST-09): the Subagents tab and board share one subscription; it ends only when
 /// neither shows.
 #[test]

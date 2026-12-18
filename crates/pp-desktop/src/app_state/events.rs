@@ -90,6 +90,17 @@ impl DesktopState {
                     {
                         self.resubscribe_open_panels();
                     }
+                    // Once per launch: the extension screens that only the web app can show (X-80).
+                    if let Some(notice) =
+                        crate::ext_ui::unseen_unsupported_notice(&self.app.server_meta.ui)
+                    {
+                        crate::ext_ui::mark_unsupported_notice_seen(&notice);
+                        self.app.push_action_notice(
+                            "info",
+                            notice.body(),
+                            notice.action_label(),
+                        );
+                    }
                 }
                 if is_invite_created {
                     self.sync_invite_qr();
