@@ -1724,9 +1724,47 @@ pub fn spawn_server_from_source_with_access(
 
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(open_launcher_stderr(data_dir));
 
     Ok(cmd.spawn()?)
+}
+
+/// Opens `<data_dir>/launcher.log` for the managed launcher's stderr (TR-16), rotating a prior
+/// log to `launcher.old.log`. Falls back to `Stdio::null()` if the log cannot be opened.
+fn open_launcher_stderr(data_dir: Option<&Path>) -> Stdio {
+    let dir = data_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_data_dir);
+    if let Err(err) = std::fs::create_dir_all(&dir) {
+        tracing::warn!(
+            path = %dir.display(),
+            error = %err,
+            "Failed to create data folder for launcher.log"
+        );
+        return Stdio::null();
+    }
+    let log_path = dir.join("launcher.log");
+    if log_path.exists() {
+        let _ = std::fs::rename(&log_path, dir.join("launcher.old.log"));
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    match opts.open(&log_path) {
+        Ok(file) => Stdio::from(file),
+        Err(err) => {
+            tracing::warn!(
+                path = %log_path.display(),
+                error = %err,
+                "Failed to open launcher.log"
+            );
+            Stdio::null()
+        }
+    }
 }
 
 /// Spawns `node <repo_dir>/bin/pi-pocket.js --desktop` with piped stdin (so the server stops
@@ -2672,5 +2710,34 @@ mod tests {
                 .join("pi-pocket.js");
             assert!(!managed_install_is_stale(&link, &link_entry));
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn t09_tr16_spawn_writes_stderr_to_launcher_log() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new();
+        let data_dir = dir.0.join("data");
+        let script = dir.0.join("fake-launcher.sh");
+        fs::write(&script, "#!/bin/sh\necho 'launcher diagnostic line' >&2\nexit 1\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut child = spawn_server_from_source_with_access(
+            &ServerInstallSource::GlobalBin(script),
+            Some(&data_dir),
+            None,
+            None,
+        )
+        .expect("spawn fake launcher");
+        let status = child.wait().await.expect("wait for fake launcher");
+        assert_eq!(status.code(), Some(1));
+
+        let log = fs::read_to_string(data_dir.join("launcher.log"))
+            .expect("launcher.log should be created in the data folder");
+        assert!(
+            log.contains("launcher diagnostic line"),
+            "launcher.log did not capture stderr: {log:?}"
+        );
     }
 }
