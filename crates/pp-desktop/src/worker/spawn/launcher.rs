@@ -244,8 +244,6 @@ pub(super) async fn try_spawn_and_wait(
         }
     };
 
-    // Poll up to 30 seconds (120 × 250ms) for the freshly started server (and any Cloudflare
-    // Quick Tunnel / Tailscale Serve setup) to write config.json and answer /api/pocket/info.
     let Some(child_pid) = child.id() else {
         let msg = format!(
             "Pi Pocket server ({}, {mode_label}) exited before becoming ready",
@@ -256,6 +254,8 @@ pub(super) async fn try_spawn_and_wait(
         emit(ServerEvent::Disconnected { reason: msg });
         return None;
     };
+    // Poll up to 30 seconds (120 × 250ms) for the freshly started server (and any Cloudflare
+    // Quick Tunnel / Tailscale Serve setup) to name itself in launcher-running.json and answer.
     for _ in 0..120 {
         tokio::time::sleep(Duration::from_millis(250)).await;
 

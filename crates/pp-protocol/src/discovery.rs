@@ -89,7 +89,8 @@ impl ServerInstallSource {
 pub struct LocalDiscovery {
     pub url: String,
     pub token: String,
-    /// The launcher process that wrote `launcher-running.json`. It is alive and runs as this user.
+    /// The launcher process that wrote `launcher-running.json`. It is alive (and on Linux, it
+    /// runs as this user).
     pub pid: u32,
     /// The console launcher's access mode, to show it. `None` for a server that a desktop app
     /// started (`desktop: true`): the console's choice does not apply to it.
