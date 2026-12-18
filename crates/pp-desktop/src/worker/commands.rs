@@ -203,6 +203,9 @@ pub enum BackendCommand {
     RetryLimit {
         conv_id: ConversationId,
     },
+    /// A live message delta did not fit (ST-08): connect the event stream again for a full view.
+    /// The worker loop runs it (`spawn/connect.rs` `resync`).
+    Resync,
     // ── lane: settings.providers ──────────────────────────────────────
     //    settings.providers: add new items at the end of this lane.
     // ── end of settings.providers lane header ──
@@ -712,6 +715,7 @@ impl BackendCommand {
             //    transcript.live: add new items at the end of this lane.
             // ── end of transcript.live lane header ──
             Self::RetryLimit { .. } => false,
+            Self::Resync => true,
             // ── lane: settings.providers ──────────────────────────────────────
             //    settings.providers: add new items at the end of this lane.
             // ── end of settings.providers lane header ──

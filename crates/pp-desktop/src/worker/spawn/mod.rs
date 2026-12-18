@@ -643,6 +643,13 @@ pub fn spawn_backend_worker(
                                     &shared_connection_id,
                                 );
                             }
+                            BackendCommand::Resync => {
+                                connect::resync(
+                                    active_client.is_some(),
+                                    &sse_link,
+                                    &shared_connection_id,
+                                );
+                            }
                             other => {
                                 let Some(client) = active_client.clone() else {
                                     if !other.is_passive() {

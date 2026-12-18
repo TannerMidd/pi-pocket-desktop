@@ -56,6 +56,14 @@ impl DesktopState {
                 };
                 let clear_surface_pending = matches!(sev, ServerEvent::View(_));
                 apply_server_event(&mut self.app, sev);
+                // A live delta that did not fit asks once for a full view (ST-08).
+                if is_hello {
+                    self.live_resync_asked = false;
+                }
+                if std::mem::take(&mut self.app.resync_needed) && !self.live_resync_asked {
+                    self.live_resync_asked = true;
+                    self.send_command(BackendCommand::Resync);
+                }
                 if is_hello {
                     if self.app.server_meta.access.is_none() && prev_detected_access.is_some() {
                         self.app.server_meta.access = prev_detected_access;

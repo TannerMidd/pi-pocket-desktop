@@ -127,6 +127,24 @@ pub(super) fn switch_session(
     }))
 }
 
+/// Runs `Resync` for the worker loop (ST-08, web `view-merge.js` `mergeLive`).
+///
+/// A live message delta did not fit what the window has. The event loop of the current
+/// connection ends its stream and connects again at once, naming the same session: the server
+/// then sends a full view. The connection id of the old stream is cleared, as its stream is
+/// closed. This is a reconnect inside the current connection scope (T-18): it starts no new
+/// event loop and changes no command queue. With no server, there is nothing to resync.
+pub(super) fn resync(connected: bool, link: &SseLink, shared_conn_id: &Arc<Mutex<Option<String>>>) {
+    if !connected {
+        return;
+    }
+    warn!("A live message update did not fit; connecting again for a full view");
+    if let Ok(mut guard) = shared_conn_id.lock() {
+        *guard = None;
+    }
+    link.reconnect();
+}
+
 /// Numbers the server choices of the person (TR-18). Each Connect, local start, and access
 /// switch starts a new choice, and each start task carries the number of its choice. A task
 /// result with another number comes from a choice that the person left.
@@ -326,5 +344,125 @@ mod tests {
         let access_switch = choice.next();
         assert_eq!(choice.place(access_switch, true), StartedServer::Connect);
         assert_eq!(choice.place(bootstrap, true), StartedServer::Stop);
+    }
+
+    /// A mock event server: it keeps each `/api/events` stream open and sends each request line.
+    async fn event_server() -> (
+        String,
+        tokio::sync::mpsc::UnboundedReceiver<String>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            let mut open = Vec::new();
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 2048];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = sock.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let line = String::from_utf8_lossy(&buf)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                let _ = sock
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: ping\ndata: {}\n\n",
+                    )
+                    .await;
+                open.push(sock);
+                let _ = tx.send(line);
+            }
+        });
+        (format!("http://{addr}"), rx, task)
+    }
+
+    async fn next_request(requests: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> String {
+        tokio::time::timeout(std::time::Duration::from_secs(5), requests.recv())
+            .await
+            .expect("an /api/events request in time")
+            .expect("the mock server runs")
+    }
+
+    /// ST-08: `Resync` (the worker loop arm calls `resync`) ends the open stream of the current
+    /// connection and makes a second `/api/events` request for the same session at once: the
+    /// server sends a full view to a new connection. No `Reconnecting` shows, no new event loop
+    /// starts, and the closed connection id is cleared.
+    #[tokio::test]
+    async fn t13_st08_resync_makes_a_second_events_request() {
+        let (base, mut requests, server) = event_server().await;
+        let link = SseLink::new(Some(7));
+        let conn = Arc::new(Mutex::new(None));
+        let stamp = Arc::new(Mutex::new(None));
+        let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+            let events = events.clone();
+            Arc::new(move |ev: ServerEvent| {
+                let label = match ev {
+                    ServerEvent::Connected { .. } => "connected",
+                    ServerEvent::Reconnecting { .. } => "reconnecting",
+                    ServerEvent::Disconnected { .. } => "disconnected",
+                    _ => "other",
+                };
+                events.lock().unwrap().push(label);
+            })
+        };
+        let mut sse_shutdown = None;
+        let mut active_client = None;
+        start_connection(
+            base,
+            "test-token".into(),
+            "tab-1",
+            &mut sse_shutdown,
+            &mut active_client,
+            &conn,
+            &stamp,
+            &emit_srv,
+            &link,
+        );
+        let first = next_request(&mut requests).await;
+        *conn.lock().unwrap() = Some("conn-1".to_string());
+
+        resync(active_client.is_some(), &link, &conn);
+        let second = next_request(&mut requests).await;
+        if let Some(shutdown) = sse_shutdown.take() {
+            let _ = shutdown.send(true);
+        }
+        server.abort();
+
+        for line in [&first, &second] {
+            assert!(
+                line.starts_with("GET /api/events?") && line.contains("c=7"),
+                "each request names the session: {line}"
+            );
+        }
+        assert!(requests.try_recv().is_err(), "exactly two requests");
+        assert_eq!(
+            *conn.lock().unwrap(),
+            None,
+            "the closed connection id is cleared"
+        );
+        let events = events.lock().unwrap().clone();
+        assert!(
+            !events.contains(&"reconnecting") && !events.contains(&"disconnected"),
+            "a resync shows no reconnect: {events:?}"
+        );
+    }
+
+    /// ST-08: with no server there is no stream to resync: nothing is asked.
+    #[test]
+    fn t13_st08_resync_without_a_server_asks_nothing() {
+        let link = SseLink::new(Some(7));
+        let conn = Arc::new(Mutex::new(Some("conn-1".to_string())));
+        resync(false, &link, &conn);
+        assert!(!link.take_reconnect());
+        assert_eq!(conn.lock().unwrap().as_deref(), Some("conn-1"));
     }
 }

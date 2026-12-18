@@ -1595,3 +1595,63 @@ fn t39_x73_shared_mentions_files_detects_pills_and_paths() {
     pill_edit.replace_with_pill(0..2, "file:README.md", "@README.md");
     assert!(crate::app_state::mentions_files(&pill_edit));
 }
+
+// ── T-13: live deltas that do not fit (ST-08) ─────────────────────────────────
+
+fn t13_live_view(message: serde_json::Value) -> BackendEvent {
+    let payload: pp_protocol::types::ViewPayload = serde_json::from_value(serde_json::json!({
+        "full": false,
+        "conversation": {"id": 5, "title": "T", "cwd": "/w"},
+        "live": {"busy": true, "generation": {"attempt": 1, "message": message}},
+    }))
+    .expect("view payload");
+    BackendEvent::Server(ServerEvent::View(Box::new(payload)))
+}
+
+fn t13_resyncs(rx: &mut tokio_mpsc::UnboundedReceiver<BackendCommand>) -> usize {
+    let mut count = 0;
+    while let Ok(cmd) = rx.try_recv() {
+        if matches!(cmd, BackendCommand::Resync) {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// ST-08: a live delta that does not fit sends one `Resync`; more misfits of the old stream send
+/// no second one; after the new connection's `hello`, a misfit asks again.
+#[test]
+fn t13_st08_misfit_sends_one_resync_per_connection() {
+    let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    let misfit = || {
+        t13_live_view(serde_json::json!({
+            "keep": 0, "blocks": [{"type": "text", "from": 40, "text": "!"}],
+        }))
+    };
+
+    st.apply_backend_event(t13_live_view(serde_json::json!({
+        "blocks": [{"type": "text", "text": "Hello"}],
+    })));
+    st.apply_backend_event(t13_live_view(serde_json::json!({
+        "keep": 0, "blocks": [{"type": "text", "from": 5, "text": " there"}],
+    })));
+    assert_eq!(t13_resyncs(&mut rx), 0, "a delta that fits needs no resync");
+
+    st.apply_backend_event(misfit());
+    st.apply_backend_event(misfit());
+    assert_eq!(t13_resyncs(&mut rx), 1, "one resync for the old stream");
+    assert!(!st.app.resync_needed);
+    assert_eq!(
+        st.app.rooms[&5].live_blocks,
+        vec![ClientBlock::Text {
+            text: "Hello there".into()
+        }],
+        "the blocks stay as they were"
+    );
+
+    st.apply_backend_event(t19_hello("conn-2", Vec::new()));
+    t13_resyncs(&mut rx);
+    st.apply_backend_event(misfit());
+    assert_eq!(t13_resyncs(&mut rx), 1, "a new connection can ask again");
+}

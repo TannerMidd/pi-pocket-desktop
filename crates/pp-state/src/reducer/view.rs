@@ -2,27 +2,57 @@ use pp_protocol::types::{ClientBlock, LiveBlockItem, LiveMessagePayload, ViewPay
 
 use crate::state::RoomState;
 
-/// Converts a UTF-16 code unit offset (as emitted by JS/Node servers) into a valid
-/// UTF-8 byte boundary inside `s`, clamping cleanly to `s.len()`.
-fn utf16_offset_to_byte_index(s: &str, utf16_offset: usize) -> usize {
-    if s.is_ascii() {
-        return utf16_offset.min(s.len());
-    }
-    let mut utf16_seen = 0usize;
-    for (byte_idx, ch) in s.char_indices() {
-        if utf16_seen >= utf16_offset {
-            return byte_idx;
-        }
-        utf16_seen += ch.len_utf16();
-    }
-    s.len()
+/// Why a live message delta does not fit the blocks this window has (ST-08, web `live.js`).
+///
+/// The server sends what changed since its last update to this connection. A delta that does not
+/// fit means that an update was lost: the blocks stay as they were and the window connects again
+/// for a full view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveMisfit {
+    /// `keep` is more than the number of blocks.
+    KeepPastEnd { keep: usize, had: usize },
+    /// The first block adds text to a block of another type, or to no block.
+    TypeChanged { index: usize },
+    /// The first block adds text at `from`, but the block has `len` UTF-16 units.
+    WrongFrom {
+        index: usize,
+        from: usize,
+        len: usize,
+    },
+    /// A block after the first one adds text (`from`): only the first block can.
+    PartialAfterFirst { index: usize },
 }
 
-/// Replaces the tail of `existing` starting at offset `from` with `delta`.
-fn splice_text(existing: &mut String, from: usize, delta: &str) {
-    let byte_idx = utf16_offset_to_byte_index(existing, from);
-    existing.truncate(byte_idx);
-    existing.push_str(delta);
+impl std::fmt::Display for LiveMisfit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::KeepPastEnd { keep, had } => write!(f, "keep {keep} is past {had} blocks"),
+            Self::TypeChanged { index } => write!(f, "block {index} changes its type"),
+            Self::WrongFrom { index, from, len } => {
+                write!(f, "block {index} has {len} UTF-16 units, not {from}")
+            }
+            Self::PartialAfterFirst { index } => {
+                write!(f, "block {index} adds text but is not the first block")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LiveMisfit {}
+
+/// The length of `s` in UTF-16 code units, as the server (JavaScript) counts it.
+fn utf16_len(s: &str) -> usize {
+    if s.is_ascii() {
+        return s.len();
+    }
+    s.chars().map(char::len_utf16).sum()
+}
+
+fn partial_from(item: &LiveBlockItem) -> Option<usize> {
+    match item {
+        LiveBlockItem::Text { from, .. } | LiveBlockItem::Thinking { from, .. } => *from,
+        LiveBlockItem::ToolCall { .. } | LiveBlockItem::Unknown => None,
+    }
 }
 
 fn live_item_to_client_block(item: &LiveBlockItem) -> ClientBlock {
@@ -55,83 +85,98 @@ fn live_item_to_client_block(item: &LiveBlockItem) -> ClientBlock {
     }
 }
 
-/// Applies either a full block replacement (`keep: None`) or an incremental delta
-/// (`keep: Some(k)`, splicing `from`-offset `Text` / `Thinking` updates) to `blocks`.
-pub fn apply_live_message_delta(blocks: &mut Vec<ClientBlock>, payload: &LiveMessagePayload) {
+/// Applies a live message to `blocks`: a whole message (`keep: None`), or what changed
+/// (`keep: Some(k)`, web `live.js` `liveMessage`).
+///
+/// A delta keeps the first `keep` blocks and puts its blocks after them. Its first block can add
+/// text to block `keep` (`from` is the length of that block in UTF-16 units). A delta that does not
+/// fit returns [`LiveMisfit`] and changes nothing.
+pub fn apply_live_message_delta(
+    blocks: &mut Vec<ClientBlock>,
+    payload: &LiveMessagePayload,
+) -> Result<(), LiveMisfit> {
     let Some(keep) = payload.keep else {
         blocks.clear();
-        blocks.reserve(payload.blocks.len());
-        for item in &payload.blocks {
-            blocks.push(live_item_to_client_block(item));
-        }
-        return;
+        blocks.extend(payload.blocks.iter().map(live_item_to_client_block));
+        return Ok(());
     };
 
-    let base = keep.min(blocks.len());
-    for (offset, item) in payload.blocks.iter().enumerate() {
-        let idx = base + offset;
-        match item {
-            LiveBlockItem::Text {
-                from: Some(from),
-                text,
-            } => {
-                if let Some(ClientBlock::Text { text: existing }) = blocks.get_mut(idx) {
-                    splice_text(existing, *from, text);
-                } else {
-                    let block = ClientBlock::Text { text: text.clone() };
-                    if idx < blocks.len() {
-                        blocks[idx] = block;
-                    } else {
-                        blocks.push(block);
-                    }
-                }
-            }
-            LiveBlockItem::Thinking {
-                from: Some(from),
-                text,
-                redacted,
-                partial,
-            } => {
-                if let Some(ClientBlock::Thinking {
-                    text: existing,
-                    redacted: existing_redacted,
-                    partial: existing_partial,
-                }) = blocks.get_mut(idx)
-                {
-                    splice_text(existing, *from, text);
-                    *existing_redacted = *redacted;
-                    *existing_partial = *partial;
-                } else {
-                    let block = ClientBlock::Thinking {
-                        text: text.clone(),
-                        redacted: *redacted,
-                        partial: *partial,
-                    };
-                    if idx < blocks.len() {
-                        blocks[idx] = block;
-                    } else {
-                        blocks.push(block);
-                    }
-                }
-            }
-            other => {
-                let block = live_item_to_client_block(other);
-                if idx < blocks.len() {
-                    blocks[idx] = block;
-                } else {
-                    blocks.push(block);
-                }
-            }
+    if keep > blocks.len() {
+        return Err(LiveMisfit::KeepPastEnd {
+            keep,
+            had: blocks.len(),
+        });
+    }
+    let (first_from, rest) = match payload.blocks.split_first() {
+        Some((first, rest)) => (partial_from(first), rest),
+        None => (None, &[][..]),
+    };
+    if let Some(offset) = rest.iter().position(|item| partial_from(item).is_some()) {
+        return Err(LiveMisfit::PartialAfterFirst {
+            index: keep + 1 + offset,
+        });
+    }
+    if let Some(from) = first_from {
+        let had = match (&payload.blocks[0], blocks.get(keep)) {
+            (LiveBlockItem::Text { .. }, Some(ClientBlock::Text { text }))
+            | (LiveBlockItem::Thinking { .. }, Some(ClientBlock::Thinking { text, .. })) => text,
+            _ => return Err(LiveMisfit::TypeChanged { index: keep }),
+        };
+        let len = utf16_len(had);
+        if len != from {
+            return Err(LiveMisfit::WrongFrom {
+                index: keep,
+                from,
+                len,
+            });
         }
     }
 
-    let final_len = base + payload.blocks.len();
-    if blocks.len() > final_len {
-        blocks.truncate(final_len);
-    }
+    let whole = if first_from.is_some() {
+        blocks.truncate(keep + 1);
+        match (payload.blocks.first(), blocks.get_mut(keep)) {
+            (Some(LiveBlockItem::Text { text: added, .. }), Some(ClientBlock::Text { text })) => {
+                text.push_str(added)
+            }
+            (
+                Some(LiveBlockItem::Thinking {
+                    text: added,
+                    redacted,
+                    partial,
+                    ..
+                }),
+                Some(ClientBlock::Thinking {
+                    text,
+                    redacted: had_redacted,
+                    partial: had_partial,
+                }),
+            ) => {
+                text.push_str(added);
+                // The server sends neither with an added text: the block keeps its own.
+                if redacted.is_some() {
+                    *had_redacted = *redacted;
+                }
+                if partial.is_some() {
+                    *had_partial = *partial;
+                }
+            }
+            _ => {}
+        }
+        rest
+    } else {
+        blocks.truncate(keep);
+        &payload.blocks[..]
+    };
+    blocks.extend(whole.iter().map(live_item_to_client_block));
+    Ok(())
 }
 
-pub(super) fn apply_view_payload(room: &mut RoomState, view: ViewPayload) {
+/// Applies a view to `room`. A live message delta that does not fit returns [`LiveMisfit`]: the
+/// rest of the view is applied, and the caller asks for a full view (ST-08).
+pub(super) fn apply_view_payload(
+    room: &mut RoomState,
+    view: ViewPayload,
+) -> Result<(), LiveMisfit> {
     room.header = view.conversation;
     let first_before = room.order.first().copied();
 
@@ -272,13 +317,19 @@ pub(super) fn apply_view_payload(room: &mut RoomState, view: ViewPayload) {
         room.history_next_before = None;
     }
 
-    if let Some(generation) = &view.live.generation {
-        if let Some(msg) = &generation.message {
-            apply_live_message_delta(&mut room.live_blocks, msg);
+    // A run with no message yet (a new attempt) has no blocks: the next message comes whole.
+    let fit = match view
+        .live
+        .generation
+        .as_ref()
+        .and_then(|g| g.message.as_ref())
+    {
+        Some(msg) => apply_live_message_delta(&mut room.live_blocks, msg),
+        None => {
+            room.live_blocks.clear();
+            Ok(())
         }
-    } else {
-        room.live_blocks.clear();
-    }
+    };
 
     room.live = view.live;
     room.agent = view.agent;
@@ -286,6 +337,7 @@ pub(super) fn apply_view_payload(room: &mut RoomState, view: ViewPayload) {
     room.clients = view.clients;
     room.viewers = view.viewers;
     room.approvals = view.approvals;
+    fit
 }
 
 impl RoomState {
@@ -541,5 +593,170 @@ mod tests {
                 .as_ref()
                 .is_some_and(|w| w.is_released())
         );
+    }
+
+    fn text(text: &str) -> ClientBlock {
+        ClientBlock::Text { text: text.into() }
+    }
+
+    fn delta(value: serde_json::Value) -> LiveMessagePayload {
+        serde_json::from_value(value).expect("live message")
+    }
+
+    fn live_view(message: serde_json::Value) -> ServerEvent {
+        view(
+            json!({"full": false, "live": {"busy": true, "generation": {"attempt": 1, "message": message}}}),
+        )
+    }
+
+    /// ST-08: the proof of the issue. A delta that adds at 12 to a 5-character block made
+    /// `"Hello world"`; it is refused and the block stays.
+    #[test]
+    fn t13_st08_delta_with_a_wrong_from_is_refused() {
+        let mut blocks = vec![text("Hello")];
+        let result = apply_live_message_delta(
+            &mut blocks,
+            &delta(json!({"keep": 0, "blocks": [{"type": "text", "from": 12, "text": " world"}]})),
+        );
+        assert_eq!(
+            result,
+            Err(LiveMisfit::WrongFrom {
+                index: 0,
+                from: 12,
+                len: 5
+            })
+        );
+        assert_eq!(blocks, vec![text("Hello")]);
+    }
+
+    #[test]
+    fn t13_st08_delta_with_keep_past_the_blocks_is_refused() {
+        let mut blocks = vec![text("Hello")];
+        let result = apply_live_message_delta(
+            &mut blocks,
+            &delta(json!({"keep": 3, "blocks": [{"type": "text", "text": "late"}]})),
+        );
+        assert_eq!(result, Err(LiveMisfit::KeepPastEnd { keep: 3, had: 1 }));
+        assert_eq!(blocks, vec![text("Hello")]);
+    }
+
+    #[test]
+    fn t13_st08_delta_that_changes_the_block_type_is_refused() {
+        let thinking = ClientBlock::Thinking {
+            text: "Plan".into(),
+            redacted: None,
+            partial: None,
+        };
+        let mut blocks = vec![thinking.clone(), text("Hi")];
+        let result = apply_live_message_delta(
+            &mut blocks,
+            &delta(json!({"keep": 0, "blocks": [{"type": "text", "from": 4, "text": "!"}]})),
+        );
+        assert_eq!(result, Err(LiveMisfit::TypeChanged { index: 0 }));
+        assert_eq!(blocks, vec![thinking.clone(), text("Hi")]);
+
+        // Text added to a block that is not there.
+        let result = apply_live_message_delta(
+            &mut blocks,
+            &delta(json!({"keep": 2, "blocks": [{"type": "text", "from": 0, "text": "new"}]})),
+        );
+        assert_eq!(result, Err(LiveMisfit::TypeChanged { index: 2 }));
+
+        // Only the first block can add text.
+        let result = apply_live_message_delta(
+            &mut blocks,
+            &delta(json!({"keep": 1, "blocks": [
+                {"type": "text", "from": 2, "text": "!"},
+                {"type": "text", "from": 0, "text": "?"},
+            ]})),
+        );
+        assert_eq!(result, Err(LiveMisfit::PartialAfterFirst { index: 2 }));
+        assert_eq!(blocks, vec![thinking, text("Hi")]);
+    }
+
+    /// ST-08: the server counts in UTF-16 units. An emoji is 2 units (a surrogate pair) and 4
+    /// UTF-8 bytes; a count in characters (4) or bytes (7) does not fit.
+    #[test]
+    fn t13_st08_emoji_delta_in_utf16_units_applies() {
+        let mut blocks = vec![text("Hi 👋")];
+        for wrong in [4, 7] {
+            let result = apply_live_message_delta(
+                &mut blocks,
+                &delta(
+                    json!({"keep": 0, "blocks": [{"type": "text", "from": wrong, "text": "!"}]}),
+                ),
+            );
+            assert!(result.is_err(), "from {wrong} must not fit");
+        }
+        apply_live_message_delta(
+            &mut blocks,
+            &delta(json!({"keep": 0, "blocks": [
+                {"type": "text", "from": 5, "text": " 🎉 ok"},
+                {"type": "toolCall", "id": "c1", "name": "bash", "args": {}},
+            ]})),
+        )
+        .expect("the delta fits");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0], text("Hi 👋 🎉 ok"));
+        assert!(matches!(&blocks[1], ClientBlock::ToolCall { id, .. } if id == "c1"));
+
+        // Whole blocks after `keep` replace the ones the window had.
+        apply_live_message_delta(
+            &mut blocks,
+            &delta(json!({"keep": 1, "blocks": [{"type": "text", "text": "done"}]})),
+        )
+        .expect("the delta fits");
+        assert_eq!(blocks, vec![text("Hi 👋 🎉 ok"), text("done")]);
+    }
+
+    /// ST-08: a misfit in a view keeps the blocks and asks for a full view; a fit does not.
+    #[test]
+    fn t13_st08_misfit_view_keeps_the_blocks_and_asks_for_a_resync() {
+        let mut state = AppState::default();
+        apply_server_event(
+            &mut state,
+            live_view(json!({"blocks": [{"type": "text", "text": "Hello"}]})),
+        );
+        apply_server_event(
+            &mut state,
+            live_view(
+                json!({"keep": 0, "blocks": [{"type": "text", "from": 5, "text": " there"}]}),
+            ),
+        );
+        assert!(!state.resync_needed);
+        assert_eq!(room(&state).live_blocks, vec![text("Hello there")]);
+
+        apply_server_event(
+            &mut state,
+            live_view(json!({"keep": 0, "blocks": [{"type": "text", "from": 30, "text": "!"}]})),
+        );
+        assert!(state.resync_needed, "a misfit asks for a full view");
+        assert_eq!(room(&state).live_blocks, vec![text("Hello there")]);
+        assert!(room(&state).live.busy, "the rest of the view is applied");
+    }
+
+    /// ST-08: a run whose attempt has no message yet (a retry) shows no blocks of the attempt
+    /// before; the next message comes whole.
+    #[test]
+    fn t13_st08_generation_without_a_message_clears_the_blocks() {
+        let mut state = AppState::default();
+        apply_server_event(
+            &mut state,
+            live_view(json!({"blocks": [{"type": "text", "text": "First try"}]})),
+        );
+        assert_eq!(room(&state).live_blocks, vec![text("First try")]);
+
+        apply_server_event(
+            &mut state,
+            view(json!({"full": false, "live": {"busy": true, "generation": {"attempt": 2}}})),
+        );
+        assert!(room(&state).live_blocks.is_empty());
+        assert!(!state.resync_needed);
+
+        apply_server_event(
+            &mut state,
+            live_view(json!({"blocks": [{"type": "text", "text": "Second"}]})),
+        );
+        assert_eq!(room(&state).live_blocks, vec![text("Second")]);
     }
 }

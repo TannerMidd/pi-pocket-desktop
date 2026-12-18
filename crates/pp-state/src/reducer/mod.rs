@@ -18,8 +18,8 @@ pub use segments::{
     build_transcript_segments,
 };
 pub use sessions::{PriorityBuckets, filter_sessions, group_sessions_priority};
-pub use view::apply_live_message_delta;
 use view::apply_view_payload;
+pub use view::{LiveMisfit, apply_live_message_delta};
 
 fn format_usage_value(val: &Value) -> Option<String> {
     if val.is_null() {
@@ -128,7 +128,9 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             let view = *view;
             let conv_id = view.conversation.id;
             let room = state.rooms.entry(conv_id).or_default();
-            apply_view_payload(room, view);
+            if apply_view_payload(room, view).is_err() {
+                state.resync_needed = true;
+            }
         }
         ServerEvent::BranchesLoaded {
             conversation_id,
@@ -441,7 +443,9 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
         }
         ServerEvent::PipView(view) => {
             let pip_room = state.pip_room.get_or_insert_with(RoomState::default);
-            apply_view_payload(pip_room, *view);
+            if apply_view_payload(pip_room, *view).is_err() {
+                state.resync_needed = true;
+            }
         }
         // ── lane: notify ──────────────────────────────────────────────────
         //    notify: add new items at the end of this lane.

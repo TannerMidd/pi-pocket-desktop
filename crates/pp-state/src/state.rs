@@ -717,6 +717,9 @@ pub struct AppState {
     // ── lane: transcript.live ─────────────────────────────────────────
     //    transcript.live: add new items at the end of this lane.
     // ── end of transcript.live lane header ──
+    /// A live message delta did not fit (ST-08): the window must connect again for a full view.
+    /// The desktop app takes it and sends `BackendCommand::Resync`.
+    pub resync_needed: bool,
     // ── lane: settings.providers ──────────────────────────────────────
     //    settings.providers: add new items at the end of this lane.
     // ── end of settings.providers lane header ──
@@ -927,6 +930,7 @@ impl Default for AppState {
             // ── lane: transcript.live ─────────────────────────────────────────
             //    transcript.live: add new items at the end of this lane.
             // ── end of transcript.live lane header ──
+            resync_needed: false,
             // ── lane: settings.providers ──────────────────────────────────────
             //    settings.providers: add new items at the end of this lane.
             // ── end of settings.providers lane header ──
