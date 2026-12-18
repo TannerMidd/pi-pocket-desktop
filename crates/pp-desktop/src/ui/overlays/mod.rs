@@ -626,13 +626,19 @@ mod scroll_tests {
         let before = rt.scroll_offset_f64(scroll_key).map_or(0.0, |(_, y)| y);
         let cx = scroll_rect[0] + scroll_rect[2] * 0.5;
         let cy = scroll_rect[1] + scroll_rect[3] * 0.5;
-        rt.wheel(cx, cy, -160.0);
+        let scroll_up = before > max_y * 0.5;
+        rt.wheel(cx, cy, if scroll_up { 160.0 } else { -160.0 });
         for step in 1..=6 {
             rt.frame(step as f64 * 0.016);
         }
         let after = rt.scroll_offset_f64(scroll_key).map_or(0.0, |(_, y)| y);
+        let moved = if scroll_up {
+            before - after
+        } else {
+            after - before
+        };
         assert!(
-            after > before + 1.0,
+            moved > 1.0,
             "{label} ({viewport:?}): wheel at ({cx:.1}, {cy:.1}) did NOT scroll `{scroll_key}` (before={before:.1}, after={after:.1}, max_y={max_y:.1})"
         );
     }

@@ -760,6 +760,42 @@ impl DesktopState {
                     self.hook_rotating_id = None;
                 }
             }
+            BackendEvent::BackgroundOutputPolled {
+                conv_id,
+                task_id,
+                attempt_id,
+                requested_from,
+                output,
+            } => {
+                self.apply_background_output_polled(
+                    conv_id,
+                    task_id,
+                    attempt_id,
+                    requested_from,
+                    output,
+                );
+            }
+            BackendEvent::BackgroundOutputFailed {
+                conv_id,
+                task_id,
+                error,
+            } => {
+                self.apply_background_output_failed(conv_id, task_id, error);
+            }
+            BackendEvent::BackgroundJobsLoaded {
+                conv_id,
+                after,
+                page,
+            } => {
+                self.apply_background_jobs_loaded(conv_id, after, page);
+            }
+            BackendEvent::BackgroundJobsFailed {
+                conv_id,
+                after,
+                error,
+            } => {
+                self.apply_background_jobs_failed(conv_id, after, error);
+            }
             // ── lane: boards.running ──────────────────────────────────────────
             //    boards.running: add new items at the end of this lane.
             // ── end of boards.running lane header ──

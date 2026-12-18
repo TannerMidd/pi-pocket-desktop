@@ -313,6 +313,19 @@ pub enum BackendCommand {
         watch_id: String,
         anyone: bool,
     },
+    /// Polls a background task's output slice from byte offset `from` for live tailing (P-197).
+    PollBackgroundOutput {
+        conv_id: ConversationId,
+        task_id: u64,
+        attempt_id: Option<String>,
+        from: Option<u64>,
+        chars: usize,
+    },
+    /// Loads a page of job status and recent adverse outcomes (`GET /background/jobs`, P-198).
+    LoadBackgroundJobs {
+        conv_id: ConversationId,
+        after: Option<String>,
+    },
     // ── lane: boards.running ──────────────────────────────────────────
     //    boards.running: add new items at the end of this lane.
     // ── end of boards.running lane header ──
@@ -854,6 +867,7 @@ impl BackendCommand {
             | Self::UpdateHookInstructions { .. }
             | Self::RotateHookSecret { .. }
             | Self::SetRepoWatchAnyone { .. } => false,
+            Self::PollBackgroundOutput { .. } | Self::LoadBackgroundJobs { .. } => true,
             // ── lane: boards.running ──────────────────────────────────────────
             //    boards.running: add new items at the end of this lane.
             // ── end of boards.running lane header ──
@@ -1199,6 +1213,32 @@ pub enum BackendEvent {
     HookRotated(pp_protocol::types::HookView),
     HookRotateFailed {
         hook_id: String,
+    },
+    /// Incremental or initial output slice for a background task (P-197).
+    BackgroundOutputPolled {
+        conv_id: ConversationId,
+        task_id: u64,
+        attempt_id: String,
+        requested_from: Option<u64>,
+        output: pp_protocol::types::BackgroundOutputResponse,
+    },
+    /// Passive output fetch failed; clears in-flight state and shows inline message (P-197).
+    BackgroundOutputFailed {
+        conv_id: ConversationId,
+        task_id: u64,
+        error: String,
+    },
+    /// Loaded one page of job status and recent outcomes (P-198).
+    BackgroundJobsLoaded {
+        conv_id: ConversationId,
+        after: Option<String>,
+        page: pp_protocol::types::JobSupervision,
+    },
+    /// Passive job status load failed; shown inline in the Job status section (P-198).
+    BackgroundJobsFailed {
+        conv_id: ConversationId,
+        after: Option<String>,
+        error: String,
     },
     // ── lane: boards.running ──────────────────────────────────────────
     //    boards.running: add new items at the end of this lane.

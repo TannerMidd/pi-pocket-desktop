@@ -12,8 +12,6 @@
 
 GET_/api/artifacts [].group                               X-03 NEW: artifacts overview groups and kinds (web/sheets/all-artifacts.js) have no ISSUES row
 GET_/api/artifacts [].kind                                X-03 NEW: artifacts overview groups and kinds (web/sheets/all-artifacts.js) have no ISSUES row
-GET_/api/c/*/background/*/output item                     P-197 background output live tail (task state)
-GET_/api/c/*/background/*/output skipped                  P-197 background output live tail (skipped characters)
 GET_/api/c/*/branches (decode)                            X-03 NEW: BranchesResponse.changed is a bool, the server sends a count of changed files: the branch picker cannot load (fix in P:types, WP-03)
 GET_/api/c/*/browser viewport                             X-13 browser viewport fit
 GET_/api/c/*/memory limits                                X-11 memory per-scope limits

@@ -44,6 +44,9 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
     if s.tick_updates_poll(now, tx) {
         changed = true;
     }
+    if s.tick_background_poll(now, tx) {
+        changed = true;
+    }
     crate::ui::transcript::observe_turn_exit(s);
     if s.tick_live_line(now, tx) {
         changed = true;
