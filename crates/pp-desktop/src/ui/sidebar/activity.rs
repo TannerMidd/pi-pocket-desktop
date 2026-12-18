@@ -1,8 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
-use pp_protocol::types::{ConversationId, RunningBoard, RunningBoardTask, SessionListItem};
+use pp_protocol::types::{
+    ClientEntry, ConversationId, RunningBoard, RunningBoardTask, ServerEvent, SessionListItem,
+};
 use pp_state::family::FamilyIndex;
-use pp_state::group_sessions_priority;
+use pp_state::{AppState, RailDestination, RoomState, group_sessions_priority};
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 
@@ -89,6 +91,298 @@ fn running_board_subtitle(board: Option<&RunningBoard>) -> String {
         None => "…".to_string(),
         Some(1) => "1 active run or scheduled job".to_string(),
         Some(n) => format!("{n} active runs & scheduled jobs"),
+    }
+}
+
+/// Whether the Activity sidebar page is currently visible to the user (SG-01).
+pub(crate) fn is_activity_page_open(s: &DesktopState) -> bool {
+    !s.app.sidebar_folded && s.app.rail_dest == RailDestination::Activity
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SessionJobKey {
+    id: ConversationId,
+    busy: bool,
+    waiting: bool,
+    limited: bool,
+    background: u32,
+    background_queued: u32,
+    sub_working: u32,
+    sub_waiting: u32,
+    /// Tracks `updated_at` only for sessions that currently have a visible non-busy task
+    /// (such as `pocket.shell`) on `running_board`, so when that shell commits its finished
+    /// entry in a non-active room and bumps `updated_at`, Activity refreshes automatically.
+    board_task_updated_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RoomViewJobKey {
+    busy: bool,
+    live_shells: Vec<(Option<u64>, String)>,
+    shell_entries: Vec<(u64, String)>,
+    active_subagents: Vec<ConversationId>,
+}
+
+/// Snapshot of active job state captured right before [`pp_state::apply_server_event`] so
+/// [`activity_jobs_changed`] can detect job starts/ends while the Activity page is open (SG-01).
+pub(crate) struct ActivityJobsBefore(ActivityJobsBeforeInner);
+
+enum ActivityJobsBeforeInner {
+    None,
+    Sessions(Vec<SessionJobKey>),
+    View {
+        conv_id: ConversationId,
+        prev_room: Option<RoomViewJobKey>,
+        finishes_board_shell: bool,
+    },
+    Background {
+        conv_id: ConversationId,
+        active_task_ids: Vec<u64>,
+    },
+    SubagentsBoard(Vec<ConversationId>),
+}
+
+fn sessions_job_snapshot(app: &AppState) -> Vec<SessionJobKey> {
+    let board_task_sessions: HashSet<ConversationId> = app
+        .running_board
+        .as_ref()
+        .map(|rb| {
+            rb.sessions
+                .iter()
+                .filter(|rs| rs.tasks.iter().any(is_visible_board_task))
+                .map(|rs| rs.id)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut keys: Vec<SessionJobKey> = app
+        .sessions
+        .iter()
+        .filter_map(|sess| {
+            let (sub_working, sub_waiting) = sess.subagents.as_ref().map_or((0, 0), |counts| {
+                (
+                    counts.get("working").copied().unwrap_or(0),
+                    counts.get("waiting").copied().unwrap_or(0),
+                )
+            });
+            let background = sess.background.unwrap_or(0);
+            let background_queued = sess.background_queued.unwrap_or(0);
+            let limited = sess.limited.is_some();
+            let board_task_updated_at = board_task_sessions
+                .contains(&sess.id)
+                .then_some(sess.updated_at);
+            if sess.busy
+                || sess.waiting
+                || limited
+                || background > 0
+                || background_queued > 0
+                || sub_working > 0
+                || sub_waiting > 0
+                || board_task_updated_at.is_some()
+            {
+                Some(SessionJobKey {
+                    id: sess.id,
+                    busy: sess.busy,
+                    waiting: sess.waiting,
+                    limited,
+                    background,
+                    background_queued,
+                    sub_working,
+                    sub_waiting,
+                    board_task_updated_at,
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+    keys.sort_by_key(|k| k.id);
+    keys
+}
+
+fn is_terminal_shell_slot_status(status: &str) -> bool {
+    matches!(
+        status.to_ascii_lowercase().as_str(),
+        "done" | "completed" | "failed" | "error" | "stopped" | "aborted" | "timeout" | "timed_out"
+    )
+}
+
+fn room_view_job_key(room: &RoomState) -> RoomViewJobKey {
+    let mut live_shells: Vec<(Option<u64>, String)> = room
+        .live
+        .tools
+        .iter()
+        .filter(|slot| {
+            (slot.name.eq_ignore_ascii_case("pocket.shell")
+                || slot.name.eq_ignore_ascii_case("shell"))
+                && !is_terminal_shell_slot_status(&slot.status)
+        })
+        .map(|slot| (slot.task_id, slot.status.clone()))
+        .collect();
+    live_shells.sort();
+
+    let mut shell_entries: Vec<(u64, String)> = room
+        .entries
+        .values()
+        .filter_map(|entry| match entry {
+            ClientEntry::Shell { id, status, .. } => Some((*id, status.clone())),
+            _ => None,
+        })
+        .collect();
+    shell_entries.sort();
+
+    let mut active_subagents: Vec<ConversationId> = room
+        .subagents
+        .iter()
+        .filter(|sub| sub.busy || sub.waiting.unwrap_or(false))
+        .map(|sub| sub.conversation_id)
+        .collect();
+    active_subagents.sort();
+
+    RoomViewJobKey {
+        busy: room.live.busy,
+        live_shells,
+        shell_entries,
+        active_subagents,
+    }
+}
+
+fn active_background_task_ids(room: Option<&RoomState>) -> Vec<u64> {
+    let mut ids: Vec<u64> = room
+        .map(|r| {
+            r.background
+                .iter()
+                .filter(|t| matches!(t.status.as_str(), "running" | "starting" | "queued"))
+                .map(|t| t.task_id)
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort();
+    ids
+}
+
+fn active_subagents_board_ids(app: &AppState) -> Vec<ConversationId> {
+    let mut ids: Vec<ConversationId> = app
+        .subagents_board
+        .iter()
+        .filter(|sub| matches!(sub.derived_state(), "working" | "waiting"))
+        .map(|sub| sub.id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Captures the pre-event job snapshot for [`activity_jobs_changed`]. Returns an empty
+/// snapshot immediately when the Activity page is closed.
+pub(crate) fn capture_activity_jobs_before(
+    app: &AppState,
+    sev: &ServerEvent,
+) -> ActivityJobsBefore {
+    if app.sidebar_folded || app.rail_dest != RailDestination::Activity {
+        return ActivityJobsBefore(ActivityJobsBeforeInner::None);
+    }
+    let inner = match sev {
+        ServerEvent::Sessions(_) => {
+            ActivityJobsBeforeInner::Sessions(sessions_job_snapshot(app))
+        }
+        ServerEvent::View(view) => {
+            let conv_id = view.conversation.id;
+            let prev_room_ref = app.rooms.get(&conv_id);
+            let finishes_board_shell = app.running_board.as_ref().is_some_and(|board| {
+                view.entries.iter().any(|entry| {
+                    let ClientEntry::Shell {
+                        id: eid,
+                        task_id: Some(tid),
+                        ..
+                    } = entry
+                    else {
+                        return false;
+                    };
+                    if prev_room_ref.is_some_and(|r| r.entries.contains_key(eid)) {
+                        return false;
+                    }
+                    board.sessions.iter().any(|bs| {
+                        bs.id == conv_id
+                            && bs
+                                .tasks
+                                .iter()
+                                .any(|task| task.kind == "pocket.shell" && task.id == *tid)
+                    })
+                })
+            });
+            ActivityJobsBeforeInner::View {
+                conv_id,
+                prev_room: prev_room_ref.map(room_view_job_key),
+                finishes_board_shell,
+            }
+        }
+        ServerEvent::BackgroundLoaded {
+            conversation_id, ..
+        } => ActivityJobsBeforeInner::Background {
+            conv_id: *conversation_id,
+            active_task_ids: active_background_task_ids(app.rooms.get(conversation_id)),
+        },
+        ServerEvent::SubagentsBoardLoaded(_) => {
+            ActivityJobsBeforeInner::SubagentsBoard(active_subagents_board_ids(app))
+        }
+        _ => ActivityJobsBeforeInner::None,
+    };
+    ActivityJobsBefore(inner)
+}
+
+/// Returns `true` when the Activity page is open and the server event changed active job
+/// state (or reconnected with a new `connection_id`), so the caller should dispatch one
+/// `BackendCommand::LoadRunningBoard` refresh (SG-01).
+pub(crate) fn activity_jobs_changed(
+    s: &DesktopState,
+    before: ActivityJobsBefore,
+    is_hello: bool,
+    prev_connection_id: Option<&str>,
+) -> bool {
+    if !is_activity_page_open(s) {
+        return false;
+    }
+    if is_hello
+        && s.app.connection_id.is_some()
+        && s.app.connection_id.as_deref() != prev_connection_id
+    {
+        return true;
+    }
+    match before.0 {
+        ActivityJobsBeforeInner::None => false,
+        ActivityJobsBeforeInner::Sessions(prev) => prev != sessions_job_snapshot(&s.app),
+        ActivityJobsBeforeInner::View {
+            conv_id,
+            prev_room,
+            finishes_board_shell,
+        } => {
+            if finishes_board_shell {
+                return true;
+            }
+            let (Some(prev), Some(after)) = (
+                prev_room,
+                s.app.rooms.get(&conv_id).map(room_view_job_key),
+            ) else {
+                return false;
+            };
+            if prev.shell_entries != after.shell_entries
+                || prev.live_shells != after.live_shells
+                || prev.active_subagents != after.active_subagents
+            {
+                return true;
+            }
+            prev.busy != after.busy
+                && !s
+                    .app
+                    .sessions
+                    .iter()
+                    .any(|sess| sess.id == conv_id && sess.busy == after.busy)
+        }
+        ActivityJobsBeforeInner::Background {
+            conv_id,
+            active_task_ids,
+        } => active_task_ids != active_background_task_ids(s.app.rooms.get(&conv_id)),
+        ActivityJobsBeforeInner::SubagentsBoard(prev) => prev != active_subagents_board_ids(&s.app),
     }
 }
 
@@ -416,9 +710,14 @@ pub(super) fn render_activity_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
         .grow(1.0)
         .min_h(0.0)
         .on_mount(|st: &mut DesktopState, tx: &mut Tx| {
-            if st.app.running_board.is_none() {
+            if !st.activity_running_board_loaded_visit {
+                st.activity_running_board_loaded_visit = true;
                 st.send_command(BackendCommand::LoadRunningBoard);
             }
+            tx.live_only();
+        })
+        .on_unmount(|st: &mut DesktopState, tx: &mut Tx| {
+            st.activity_running_board_loaded_visit = false;
             tx.live_only();
         })
         .child(header)
@@ -642,17 +941,30 @@ mod tests {
             "after RunningBoardLoaded, tile must show '2 active runs & scheduled jobs', got: {loaded_texts:?}"
         );
 
-        // Leaving and reopening Activity with the board already loaded must not re-fetch.
+        // Leaving and reopening Activity re-fetches RunningBoard once for the new visit (SG-01),
+        // and staying on Activity across redraws sends no further requests.
         rt.click("rail-dest-Sessions");
         rt.frame(4.0);
         rt.click("rail-dest-Activity");
         rt.frame(5.0);
         let reopen_cmds = drain_cmds(&mut rx);
+        let reopen_loads = reopen_cmds
+            .iter()
+            .filter(|c| matches!(c, BackendCommand::LoadRunningBoard))
+            .count();
+        assert_eq!(
+            reopen_loads, 1,
+            "reopening Activity must dispatch LoadRunningBoard once per visit (SG-01), got: {reopen_cmds:?}"
+        );
+        for step in 0..4 {
+            rt.frame(6.0 + step as f64 * 0.016);
+        }
+        let after_reopen_redraws = drain_cmds(&mut rx);
         assert!(
-            !reopen_cmds
+            !after_reopen_redraws
                 .iter()
                 .any(|c| matches!(c, BackendCommand::LoadRunningBoard)),
-            "reopening Activity with board already loaded must not dispatch LoadRunningBoard: {reopen_cmds:?}"
+            "redraws after reopening Activity must not re-dispatch LoadRunningBoard: {after_reopen_redraws:?}"
         );
     }
 
@@ -982,6 +1294,714 @@ mod tests {
                 .iter()
                 .any(|t| t == "4 active runs & scheduled jobs"),
             "expected '4 active runs & scheduled jobs', got: {mix_texts:?}"
+        );
+    }
+
+    fn load_running_board_count(rx: &mut mpsc::UnboundedReceiver<BackendCommand>) -> usize {
+        drain_cmds(rx)
+            .into_iter()
+            .filter(|c| matches!(c, BackendCommand::LoadRunningBoard))
+            .count()
+    }
+
+    fn make_session_item(
+        id: u64,
+        title: &str,
+        busy: bool,
+        background: Option<u32>,
+        updated_at: u64,
+    ) -> pp_protocol::types::SessionListItem {
+        pp_protocol::types::SessionListItem {
+            id,
+            title: Some(title.into()),
+            cwd: "/repo/app".into(),
+            busy,
+            background,
+            updated_at,
+            ..Default::default()
+        }
+    }
+
+    fn make_board_with_shell(task_id: u64, cmd: &str) -> RunningBoard {
+        RunningBoard {
+            now: 1_760_000_000_000,
+            sessions: vec![RunningBoardSession {
+                id: 153,
+                title: "Shell room".into(),
+                busy: false,
+                approvals: 0,
+                cwd: "/repo/app".into(),
+                model: None,
+                spent: 0.0,
+                tasks: vec![RunningBoardTask {
+                    id: task_id,
+                    kind: "pocket.shell".into(),
+                    label: format!("running {cmd}"),
+                    status: "running".into(),
+                    conversation_id: Some(153),
+                    subagent: None,
+                }],
+            }],
+            schedules: vec![],
+        }
+    }
+
+    #[test]
+    fn t61_sg01_activity_revisit_refetches_running_board_once_per_visit_no_redraw_storm() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.rail_dest = RailDestination::Sessions;
+        st.app.sidebar_folded = false;
+
+        let mut rt = run_activity(st, (1280.0, 800.0));
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            0,
+            "Sessions page must not dispatch LoadRunningBoard"
+        );
+
+        // Visit 1: open Activity -> 1 LoadRunningBoard.
+        rt.click("rail-dest-Activity");
+        for step in 0..4 {
+            rt.frame(1.0 + step as f64 * 0.016);
+        }
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            1,
+            "visit 1 to Activity must dispatch LoadRunningBoard exactly once"
+        );
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::RunningBoardLoaded(
+                RunningBoard {
+                    now: 1_760_000_000_000,
+                    sessions: vec![],
+                    schedules: vec![],
+                },
+            )));
+        });
+        for step in 0..5 {
+            rt.frame(2.0 + step as f64 * 0.016);
+        }
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            0,
+            "staying on Activity across redraws must not re-dispatch LoadRunningBoard"
+        );
+        assert!(
+            texts_inside(&rt, "activity-board-running")
+                .iter()
+                .any(|t| t == "0 active runs & scheduled jobs")
+        );
+
+        // Leave Activity, then Visit 2 -> 1 more LoadRunningBoard (2 total across 2 visits).
+        rt.click("rail-dest-Sessions");
+        for step in 0..3 {
+            rt.frame(3.0 + step as f64 * 0.016);
+        }
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            0,
+            "leaving Activity to Sessions must not dispatch LoadRunningBoard"
+        );
+
+        rt.click("rail-dest-Activity");
+        for step in 0..4 {
+            rt.frame(4.0 + step as f64 * 0.016);
+        }
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            1,
+            "visit 2 to Activity (after board was already loaded) must dispatch LoadRunningBoard once"
+        );
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::RunningBoardLoaded(
+                make_board_with_shell(42, "sleep 15 && echo test"),
+            )));
+        });
+        for step in 0..5 {
+            rt.frame(5.0 + step as f64 * 0.016);
+        }
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            0,
+            "redraws on visit 2 without changes must not dispatch LoadRunningBoard"
+        );
+        assert!(
+            texts_inside(&rt, "activity-board-running")
+                .iter()
+                .any(|t| t == "1 active run or scheduled job"),
+            "visit 2 tile must reflect the freshly fetched running board"
+        );
+
+        // Fold sidebar and unfold while on Activity -> Visit 3 -> 1 more LoadRunningBoard.
+        rt.update(|s, _tx| {
+            s.app.sidebar_folded = true;
+        });
+        for step in 0..3 {
+            rt.frame(6.0 + step as f64 * 0.016);
+        }
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            0,
+            "folding sidebar must not dispatch LoadRunningBoard"
+        );
+
+        rt.update(|s, _tx| {
+            s.app.sidebar_folded = false;
+        });
+        for step in 0..4 {
+            rt.frame(7.0 + step as f64 * 0.016);
+        }
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            1,
+            "unfolding sidebar back onto Activity must dispatch LoadRunningBoard once"
+        );
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::RunningBoardLoaded(
+                RunningBoard {
+                    now: 1_760_000_020_000,
+                    sessions: vec![],
+                    schedules: vec![],
+                },
+            )));
+        });
+        for step in 0..4 {
+            rt.frame(8.0 + step as f64 * 0.016);
+        }
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            0,
+            "redraws after visit 3 must not dispatch LoadRunningBoard"
+        );
+        assert!(
+            texts_inside(&rt, "activity-board-running")
+                .iter()
+                .any(|t| t == "0 active runs & scheduled jobs")
+        );
+
+        // Clicking Activity in the rail while already on Activity also refreshes once (SG-01).
+        rt.click("rail-dest-Activity");
+        for step in 0..4 {
+            rt.frame(9.0 + step as f64 * 0.016);
+        }
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            1,
+            "clicking Activity rail button while already on Activity must refresh once"
+        );
+        for step in 0..4 {
+            rt.frame(10.0 + step as f64 * 0.016);
+        }
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            0,
+            "redraws after clicking Activity must send 0 LoadRunningBoard"
+        );
+        assert_no_horizontal_overflow(&rt, "sidebar-activity-page", "t61-sg01-revisit");
+    }
+
+    #[test]
+    fn t61_sg01_activity_open_refetches_on_job_start_and_end_without_storm() {
+        use pp_protocol::types::{
+            BackgroundTaskItem, ClientEntry, ClientLiveUpdate, ConversationHeader,
+            SubagentBoardEntry, ViewPayload,
+        };
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.rail_dest = RailDestination::Activity;
+        st.app.sidebar_folded = false;
+
+        let mut rt = run_activity(st, (1280.0, 800.0));
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            1,
+            "initial mount of Activity must dispatch LoadRunningBoard once"
+        );
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::RunningBoardLoaded(
+                RunningBoard {
+                    now: 1_760_000_000_000,
+                    sessions: vec![],
+                    schedules: vec![],
+                },
+            )));
+        });
+        rt.frame(1.0);
+
+        // Idle sessions & metadata-only updates must NOT trigger any LoadRunningBoard.
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
+                make_session_item(153, "Idle room", false, None, 1000),
+            ])));
+            s.take_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
+                make_session_item(153, "Renamed idle room", false, None, 2000),
+            ])));
+        });
+        rt.frame(2.0);
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            0,
+            "metadata-only Sessions updates with no job change must send 0 LoadRunningBoard"
+        );
+
+        // Background job starts -> 1 LoadRunningBoard; identical Sessions -> 0.
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
+                make_session_item(153, "Renamed idle room", false, Some(1), 3000),
+            ])));
+        });
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            1,
+            "background job start while Activity is open must dispatch LoadRunningBoard once"
+        );
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
+                make_session_item(153, "Renamed idle room", false, Some(1), 4000),
+            ])));
+        });
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            0,
+            "unchanged active background count must send 0 LoadRunningBoard"
+        );
+
+        // Background job ends -> 1 LoadRunningBoard.
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
+                make_session_item(153, "Renamed idle room", false, None, 5000),
+            ])));
+        });
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            1,
+            "background job end while Activity is open must dispatch LoadRunningBoard once"
+        );
+
+        // Agent run starts (`busy: false -> true`) -> 1 LoadRunningBoard; streaming View frames -> 0.
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
+                make_session_item(153, "Renamed idle room", true, None, 6000),
+            ])));
+        });
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            1,
+            "agent run start while Activity is open must dispatch LoadRunningBoard once"
+        );
+        rt.update(|s, _tx| {
+            let mut v = ViewPayload {
+                full: true,
+                conversation: ConversationHeader {
+                    id: 153,
+                    title: "Renamed idle room".into(),
+                    ..Default::default()
+                },
+                live: ClientLiveUpdate {
+                    busy: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            s.take_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(v.clone()))));
+            v.full = false;
+            s.take_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(v.clone()))));
+            s.take_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(v))));
+        });
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            0,
+            "streaming View updates while busy stays true must not storm LoadRunningBoard"
+        );
+
+        // Agent run ends (`busy: true -> false`) -> 1 LoadRunningBoard.
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
+                make_session_item(153, "Renamed idle room", false, None, 7000),
+            ])));
+        });
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            1,
+            "agent run end while Activity is open must dispatch LoadRunningBoard once"
+        );
+
+        // Shell command starts (`ShellStarted`) -> 1 LoadRunningBoard; duplicate -> 0.
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::ShellStarted {
+                conv_id: 153,
+                task_id: 77,
+                command: "sleep 15 && echo test".into(),
+            });
+        });
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            1,
+            "ShellStarted while Activity is open must dispatch LoadRunningBoard once"
+        );
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::ShellStarted {
+                conv_id: 153,
+                task_id: 77,
+                command: "sleep 15 && echo test".into(),
+            });
+        });
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            0,
+            "duplicate ShellStarted for same task must send 0 LoadRunningBoard"
+        );
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::RunningBoardLoaded(
+                make_board_with_shell(77, "sleep 15 && echo test"),
+            )));
+        });
+        rt.frame(3.0);
+        assert!(
+            texts_inside(&rt, "activity-board-running")
+                .iter()
+                .any(|t| t == "1 active run or scheduled job")
+        );
+
+        // Shell command finishes (`ClientEntry::Shell` in View) -> 1 LoadRunningBoard; repeat View -> 0.
+        rt.update(|s, _tx| {
+            let finish_view = ViewPayload {
+                full: false,
+                conversation: ConversationHeader {
+                    id: 153,
+                    title: "Renamed idle room".into(),
+                    ..Default::default()
+                },
+                entries: vec![ClientEntry::Shell {
+                    id: 500,
+                    command: "sleep 15 && echo test".into(),
+                    output: "test\n".into(),
+                    status: "done".into(),
+                    code: Some(0),
+                    by: None,
+                    name: None,
+                    context: Some(true),
+                    task_id: Some(77),
+                    truncated: None,
+                }],
+                order: Some(vec![500]),
+                ..Default::default()
+            };
+            s.take_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(
+                finish_view,
+            ))));
+        });
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            1,
+            "finished ClientEntry::Shell in View while Activity is open must dispatch LoadRunningBoard once"
+        );
+        rt.update(|s, _tx| {
+            let noop_view = ViewPayload {
+                full: false,
+                conversation: ConversationHeader {
+                    id: 153,
+                    title: "Renamed idle room".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            s.take_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(noop_view))));
+        });
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            0,
+            "subsequent View with no new shell entry must send 0 LoadRunningBoard"
+        );
+
+        // BackgroundLoaded & SubagentsBoardLoaded transitions -> 1 each; unchanged -> 0.
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::BackgroundLoaded {
+                conversation_id: 153,
+                tasks: vec![BackgroundTaskItem {
+                    task_id: 91,
+                    command: "cargo test".into(),
+                    status: "running".into(),
+                    ..Default::default()
+                }],
+            }));
+        });
+        assert_eq!(load_running_board_count(&mut rx), 1);
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::BackgroundLoaded {
+                conversation_id: 153,
+                tasks: vec![BackgroundTaskItem {
+                    task_id: 91,
+                    command: "cargo test".into(),
+                    status: "running".into(),
+                    ..Default::default()
+                }],
+            }));
+        });
+        assert_eq!(load_running_board_count(&mut rx), 0);
+
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::SubagentsBoardLoaded(
+                vec![SubagentBoardEntry {
+                    id: 601,
+                    name: "worker".into(),
+                    conversation_id: 153,
+                    busy: true,
+                    ..Default::default()
+                }],
+            )));
+        });
+        assert_eq!(load_running_board_count(&mut rx), 1);
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::SubagentsBoardLoaded(
+                vec![SubagentBoardEntry {
+                    id: 601,
+                    name: "worker".into(),
+                    conversation_id: 153,
+                    busy: true,
+                    ..Default::default()
+                }],
+            )));
+        });
+        assert_eq!(load_running_board_count(&mut rx), 0);
+    }
+
+    #[test]
+    fn t61_sg01_no_requests_when_activity_not_entered_or_folded() {
+        use pp_protocol::types::{
+            BackgroundTaskItem, ClientEntry, ConversationHeader, SubagentBoardEntry, ViewPayload,
+        };
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.rail_dest = RailDestination::Sessions;
+        st.app.sidebar_folded = false;
+
+        let mut rt = run_activity(st, (1280.0, 800.0));
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
+                make_session_item(153, "Work", true, Some(1), 1000),
+            ])));
+            s.take_backend_event(BackendEvent::ShellStarted {
+                conv_id: 153,
+                task_id: 88,
+                command: "sleep 10".into(),
+            });
+            s.take_backend_event(BackendEvent::Server(ServerEvent::BackgroundLoaded {
+                conversation_id: 153,
+                tasks: vec![BackgroundTaskItem {
+                    task_id: 92,
+                    command: "cargo check".into(),
+                    status: "running".into(),
+                    ..Default::default()
+                }],
+            }));
+            s.take_backend_event(BackendEvent::Server(ServerEvent::SubagentsBoardLoaded(
+                vec![SubagentBoardEntry {
+                    id: 602,
+                    name: "worker".into(),
+                    conversation_id: 153,
+                    busy: true,
+                    ..Default::default()
+                }],
+            )));
+            s.take_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(
+                ViewPayload {
+                    full: false,
+                    conversation: ConversationHeader {
+                        id: 153,
+                        title: "Work".into(),
+                        ..Default::default()
+                    },
+                    entries: vec![ClientEntry::Shell {
+                        id: 501,
+                        command: "sleep 10".into(),
+                        output: "done".into(),
+                        status: "done".into(),
+                        code: Some(0),
+                        by: None,
+                        name: None,
+                        context: Some(true),
+                        task_id: Some(88),
+                        truncated: None,
+                    }],
+                    order: Some(vec![501]),
+                    ..Default::default()
+                },
+            ))));
+            s.take_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
+                make_session_item(153, "Work", false, None, 2000),
+            ])));
+        });
+        for step in 0..4 {
+            rt.frame(1.0 + step as f64 * 0.016);
+        }
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            0,
+            "job starts/ends while on Sessions must send 0 LoadRunningBoard"
+        );
+
+        // Even with rail_dest == Activity, if sidebar is folded, Activity is not open -> 0 requests.
+        rt.update(|s, _tx| {
+            s.app.rail_dest = RailDestination::Activity;
+            s.app.sidebar_folded = true;
+        });
+        rt.frame(2.0);
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
+                make_session_item(153, "Work", true, Some(2), 3000),
+            ])));
+        });
+        rt.frame(3.0);
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            0,
+            "folded Activity sidebar must send 0 LoadRunningBoard"
+        );
+    }
+
+    #[test]
+    fn t61_sg01_reconnect_and_view_busy_fallback_refresh_when_activity_open() {
+        use pp_protocol::types::{
+            ClientLiveUpdate, ConversationHeader, HelloPayload, ServerMeta, UserInfo, ViewPayload,
+        };
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.rail_dest = RailDestination::Activity;
+        st.app.sidebar_folded = false;
+
+        let mut rt = run_activity(st, (1280.0, 800.0));
+        assert_eq!(load_running_board_count(&mut rx), 1);
+
+        // View-only live.busy flip (before Sessions updates) triggers 1 LoadRunningBoard;
+        // subsequent frames with same busy state trigger 0.
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(
+                ViewPayload {
+                    full: true,
+                    conversation: ConversationHeader {
+                        id: 404,
+                        title: "Direct view room".into(),
+                        ..Default::default()
+                    },
+                    live: ClientLiveUpdate {
+                        busy: false,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ))));
+        });
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            0,
+            "initial idle room view must not dispatch LoadRunningBoard"
+        );
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(
+                ViewPayload {
+                    full: false,
+                    conversation: ConversationHeader {
+                        id: 404,
+                        title: "Direct view room".into(),
+                        ..Default::default()
+                    },
+                    live: ClientLiveUpdate {
+                        busy: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ))));
+        });
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            1,
+            "View-only live.busy start while Activity is open must dispatch 1 LoadRunningBoard"
+        );
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::View(Box::new(
+                ViewPayload {
+                    full: false,
+                    conversation: ConversationHeader {
+                        id: 404,
+                        title: "Direct view room".into(),
+                        ..Default::default()
+                    },
+                    live: ClientLiveUpdate {
+                        busy: false,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ))));
+        });
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            1,
+            "View-only live.busy end while Activity is open must dispatch 1 LoadRunningBoard"
+        );
+
+        // Reconnect (ServerEvent::Hello with new connection_id) while Activity is open -> 1 LoadRunningBoard.
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::Hello(Box::new(
+                HelloPayload {
+                    connection: "conn-2".into(),
+                    user: UserInfo {
+                        id: "u1".into(),
+                        name: "Owner".into(),
+                        role: "owner".into(),
+                        sessions: None,
+                    },
+                    users: vec![],
+                    models: vec![],
+                    guard: Default::default(),
+                    server: ServerMeta::default(),
+                    folder_favorites: vec![],
+                    themes: vec![],
+                },
+            ))));
+        });
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            1,
+            "reconnect Hello while Activity is open must dispatch 1 LoadRunningBoard"
+        );
+
+        // Non-active session with a live pocket.shell on running_board: when it finishes and
+        // bumps updated_at in Sessions, Activity refreshes once (and 0 on identical updated_at).
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
+                make_session_item(153, "Other room", false, None, 10_000),
+            ])));
+            s.take_backend_event(BackendEvent::Server(ServerEvent::RunningBoardLoaded(
+                make_board_with_shell(99, "sleep 15"),
+            )));
+        });
+        assert_eq!(load_running_board_count(&mut rx), 0);
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
+                make_session_item(153, "Other room", false, None, 10_000),
+            ])));
+        });
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            0,
+            "unchanged updated_at for session with shell task must send 0 LoadRunningBoard"
+        );
+        rt.update(|s, _tx| {
+            s.take_backend_event(BackendEvent::Server(ServerEvent::Sessions(vec![
+                make_session_item(153, "Other room", false, None, 25_000),
+            ])));
+        });
+        assert_eq!(
+            load_running_board_count(&mut rx),
+            1,
+            "bumped updated_at for non-active session with live shell task must refresh RunningBoard once"
         );
     }
 }

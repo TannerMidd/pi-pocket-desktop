@@ -432,8 +432,12 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
                 t: &t,
             },
             |s: &mut DesktopState| {
+                let already_open = crate::ui::sidebar::is_activity_page_open(s);
                 s.app.rail_dest = RailDestination::Activity;
                 s.app.sidebar_folded = false;
+                if already_open {
+                    s.send_command(crate::worker::BackendCommand::LoadRunningBoard);
+                }
             },
         ))
         .child(render_nav_item(

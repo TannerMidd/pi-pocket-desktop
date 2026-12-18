@@ -609,6 +609,9 @@ pub struct DesktopState {
     // ── lane: boards.running ──────────────────────────────────────────
     //    boards.running: add new items at the end of this lane.
     // ── end of boards.running lane header ──
+    /// Whether the current open visit to the Activity sidebar page has already sent its
+    /// visit-entry `LoadRunningBoard` request (SG-01). Cleared when Activity unmounts.
+    pub activity_running_board_loaded_visit: bool,
     // ── lane: boards.team ─────────────────────────────────────────────
     //    boards.team: add new items at the end of this lane.
     // ── end of boards.team lane header ──
@@ -936,6 +939,7 @@ impl DesktopState {
             // ── lane: boards.running ──────────────────────────────────────────
             //    boards.running: add new items at the end of this lane.
             // ── end of boards.running lane header ──
+            activity_running_board_loaded_visit: false,
             // ── lane: boards.team ─────────────────────────────────────────────
             //    boards.team: add new items at the end of this lane.
             // ── end of boards.team lane header ──
