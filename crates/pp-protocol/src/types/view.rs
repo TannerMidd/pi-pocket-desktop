@@ -349,7 +349,7 @@ pub struct GoalState {
     pub max: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchState {
     pub number: u64,
@@ -359,6 +359,20 @@ pub struct WatchState {
     pub title: String,
     #[serde(default)]
     pub status: String,
+    #[serde(default)]
+    pub checks: Option<String>,
+    #[serde(default)]
+    pub sent: u32,
+    #[serde(default)]
+    pub max: u32,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub errors: u32,
+    #[serde(default)]
+    pub by: Option<String>,
+    #[serde(default)]
+    pub unchecked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -946,5 +960,75 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(pip.session_link(), None);
+    }
+
+    #[test]
+    fn t67_x158_watch_state_parses_all_fields() {
+        // Server payload shape from `pi-pocket/src/server/room.ts:970-984`.
+        let raw = r#"{
+            "number": 42,
+            "url": "https://github.com/octo/repo/pull/42",
+            "title": "Fix PR watch bar",
+            "status": "watching",
+            "checks": "passed",
+            "sent": 2,
+            "max": 5,
+            "note": "Someone else is driving",
+            "errors": 1,
+            "by": "u-owner",
+            "unchecked": true
+        }"#;
+        let parsed: WatchState = serde_json::from_str(raw).expect("parse full WatchState");
+        assert_eq!(
+            parsed,
+            WatchState {
+                number: 42,
+                url: "https://github.com/octo/repo/pull/42".into(),
+                title: "Fix PR watch bar".into(),
+                status: "watching".into(),
+                checks: Some("passed".into()),
+                sent: 2,
+                max: 5,
+                note: Some("Someone else is driving".into()),
+                errors: 1,
+                by: Some("u-owner".into()),
+                unchecked: true,
+            }
+        );
+
+        // Server payload with nullable checks/note and omitted `unchecked`.
+        let nullable = r#"{
+            "number": 7,
+            "url": "https://github.com/octo/repo/pull/7",
+            "title": "Nullable fields",
+            "status": "watching",
+            "checks": null,
+            "sent": 0,
+            "max": 5,
+            "note": null,
+            "errors": 0,
+            "by": "u-1"
+        }"#;
+        let parsed_null: WatchState =
+            serde_json::from_str(nullable).expect("parse nullable WatchState");
+        assert_eq!(parsed_null.checks, None);
+        assert_eq!(parsed_null.note, None);
+        assert_eq!(parsed_null.sent, 0);
+        assert_eq!(parsed_null.max, 5);
+        assert_eq!(parsed_null.errors, 0);
+        assert_eq!(parsed_null.by.as_deref(), Some("u-1"));
+        assert!(!parsed_null.unchecked);
+
+        // Minimal legacy payload omits all new fields and still parses via `#[serde(default)]`.
+        let minimal: WatchState =
+            serde_json::from_str(r#"{"number":3,"status":"merged"}"#).expect("parse minimal");
+        assert_eq!(
+            minimal,
+            WatchState {
+                number: 3,
+                status: "merged".into(),
+                ..Default::default()
+            }
+        );
     }
 }
