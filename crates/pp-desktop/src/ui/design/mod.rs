@@ -2,6 +2,8 @@ mod canvas;
 mod check;
 mod comments;
 mod header;
+#[cfg(test)]
+mod layout_tests;
 mod system;
 mod versions;
 mod widgets;
@@ -10,10 +12,11 @@ use pp_protocol::types::{
     DesignArtifactSummary, DesignCheckFinding, DesignCheckResponse, DesignComment,
     DesignDetailResponse, DesignSystemResponse,
 };
-use rune::{Color, El, TextStyle, col, text};
+use rune::{Align, Color, El, TextStyle, col, text};
 use rune_kit::Kit;
 
 use crate::app_state::{DesignTab, DesktopState};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::icons;
 
@@ -161,6 +164,7 @@ pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
             .w_full()
             .h_full()
             .min_h(0.0)
+            .fluid()
             .center()
             .padding(24.0)
             .gap(10.0)
@@ -168,13 +172,18 @@ pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
             .child(
                 text("Design Studio")
                     .font(TextStyle::new(15.0, 640.0).lh(20.0))
-                    .color(t.text),
+                    .color(t.text)
+                    .w_full()
+                    .align(Align::Center)
+                    .flow(),
             )
             .child(
                 text("Select or start a session to inspect HTML designs, slide decks, comments, and design systems.")
                     .font(k.ty.small)
                     .color(t.muted)
-                    .wrap(),
+                    .w_full()
+                    .align(Align::Center)
+                    .flow(),
             );
     };
 
@@ -253,6 +262,7 @@ pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
+        .fluid()
         .fill(t.panel)
         .child(header)
         .child(mode_tabs)
