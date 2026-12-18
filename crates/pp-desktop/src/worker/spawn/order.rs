@@ -127,7 +127,9 @@ fn conversation_of(cmd: &BackendCommand) -> Option<ConversationId> {
         | B::FixDesignExact { conv_id, .. }
         | B::StopAgyRun { conv_id, .. }
         | B::SteerAgyRun { conv_id, .. }
-        | B::StopShell { conv_id, .. } => Some(*conv_id),
+        | B::StopShell { conv_id, .. }
+        | B::EditQueued { conv_id, .. }
+        | B::EditHeld { conv_id, .. } => Some(*conv_id),
         B::CreateInvite { session, .. } => *session,
         _ => None,
     }
@@ -365,5 +367,25 @@ mod tests {
                 .expect("queue ends when its sender drops")
                 .expect("queue task does not panic");
         }
+    }
+
+    #[test]
+    fn t39_b107d_edit_queued_and_edit_held_use_conversation_lane() {
+        assert_eq!(
+            lane_of(&BackendCommand::EditQueued {
+                conv_id: 9,
+                submission_id: 1,
+            }),
+            Some(Lane::Conversation(9)),
+            "EditQueued must run in its conversation queue, not Global"
+        );
+        assert_eq!(
+            lane_of(&BackendCommand::EditHeld {
+                conv_id: 9,
+                key: "held-1".into(),
+            }),
+            Some(Lane::Conversation(9)),
+            "EditHeld must run in its conversation queue, not Global"
+        );
     }
 }
