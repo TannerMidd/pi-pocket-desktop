@@ -139,7 +139,9 @@ fn conversation_of(cmd: &BackendCommand) -> Option<ConversationId> {
         | B::EditHeld { conv_id, .. }
         | B::RetryLimit { conv_id }
         | B::StopWorkerBackgroundJobs { conv_id }
-        | B::EditMemory { conv_id, .. } => Some(*conv_id),
+        | B::EditMemory { conv_id, .. }
+        | B::AddSchedule { conv_id, .. }
+        | B::UpdateSchedule { conv_id, .. } => Some(*conv_id),
         B::CreateInvite { session, .. } => *session,
         _ => None,
     }
@@ -479,6 +481,44 @@ mod tests {
             }),
             None,
             "DownloadSessionFile runs alongside so downloads do not block conversation queues"
+        );
+    }
+
+    #[test]
+    fn t66_x156_schedule_commands_use_conversation_lane() {
+        let add = BackendCommand::AddSchedule {
+            conv_id: 19,
+            schedule: pp_protocol::types::NewSchedule::default(),
+        };
+        let update = BackendCommand::UpdateSchedule {
+            conv_id: 19,
+            schedule_id: "sched-1".into(),
+            change: pp_protocol::types::ScheduleChange::default(),
+        };
+        let cancel = BackendCommand::App(AppAction::CancelSchedule {
+            id: 19,
+            schedule_id: "sched-1".into(),
+        });
+
+        assert_eq!(
+            lane_of(&add),
+            Some(Lane::Conversation(19)),
+            "AddSchedule must run in its conversation queue, not Global"
+        );
+        assert_eq!(
+            lane_of(&update),
+            Some(Lane::Conversation(19)),
+            "UpdateSchedule must run in its conversation queue, not Global"
+        );
+        assert_eq!(
+            lane_of(&add),
+            lane_of(&cancel),
+            "AddSchedule and CancelSchedule for the same conversation must share one queue"
+        );
+        assert_eq!(
+            lane_of(&update),
+            lane_of(&cancel),
+            "UpdateSchedule and CancelSchedule for the same conversation must share one queue"
         );
     }
 }
