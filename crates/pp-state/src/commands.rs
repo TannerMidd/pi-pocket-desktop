@@ -1471,14 +1471,28 @@ mod tests {
         };
         use serde_json::json;
 
-        let mut st = AppState::default();
-        st.connection_id = Some("conn-test".into());
-        st.server_url = "http://127.0.0.1:4242".into();
-        st.user = UserInfo {
-            id: "u-owner".into(),
-            name: "Owner".into(),
-            role: "owner".into(),
-            sessions: None,
+        let mut st = AppState {
+            connection_id: Some("conn-test".into()),
+            server_url: "http://127.0.0.1:4242".into(),
+            user: UserInfo {
+                id: "u-owner".into(),
+                name: "Owner".into(),
+                role: "owner".into(),
+                sessions: None,
+            },
+            folder_favorites: vec![
+                "/home/owner/code/app".into(),
+                "/home/owner/work/app".into(),
+                "/home/owner/notes".into(),
+            ],
+            sessions: vec![SessionListItem {
+                id: 42,
+                title: Some("Fix launcher".into()),
+                cwd: "/home/owner/code/app".into(),
+                ..Default::default()
+            }],
+            active_session: Some(42),
+            ..Default::default()
         };
         st.server_meta.home = Some("/home/owner".into());
         st.server_meta.supervised = true;
@@ -1498,19 +1512,6 @@ mod tests {
         st.server_meta
             .extra
             .insert("refreshModels".into(), json!(true));
-        st.folder_favorites = vec![
-            "/home/owner/code/app".into(),
-            "/home/owner/work/app".into(),
-            "/home/owner/notes".into(),
-        ];
-
-        st.sessions = vec![SessionListItem {
-            id: 42,
-            title: Some("Fix launcher".into()),
-            cwd: "/home/owner/code/app".into(),
-            ..Default::default()
-        }];
-        st.active_session = Some(42);
         st.rooms.insert(
             42,
             RoomState {
