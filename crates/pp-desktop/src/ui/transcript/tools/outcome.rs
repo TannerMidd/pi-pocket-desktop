@@ -855,10 +855,10 @@ fn find_number_before_word(
                 after_sp.starts_with(target)
             }
         };
-        if matches_target(word) || alt_word.is_some_and(matches_target) {
-            if let Ok(n) = haystack[start..i].parse::<u64>() {
-                return Some(n);
-            }
+        if (matches_target(word) || alt_word.is_some_and(matches_target))
+            && let Ok(n) = haystack[start..i].parse::<u64>()
+        {
+            return Some(n);
         }
     }
     None
