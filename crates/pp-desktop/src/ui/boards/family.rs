@@ -51,6 +51,12 @@ pub(crate) enum IndexMenu {
     Sort,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuOpenState {
+    Closed,
+    Open { fallback_to_composer: bool },
+}
+
 /// Per-visit UI state for the Session Index / Linked Sessions board, boxed on `DesktopState`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SessionIndexState {
@@ -63,6 +69,10 @@ pub(crate) struct SessionIndexState {
     pub sort: Option<IndexSort>,
     /// Currently open select dropdown menu, if any.
     pub open_menu: Option<IndexMenu>,
+    /// Open menu that opened while nothing in the workspace had focus (X-204).
+    /// Kept here because these menus sit inside `root-workspace`, whose `on_focus_within_change`
+    /// sets `DesktopState::workspace_had_focus = true` as soon as focus enters the menu.
+    pub menu_fallback_for: Option<IndexMenu>,
     /// Search input text inside the index page (titles, folders, models, tags, id, ancestors).
     pub search: TextEdit,
     #[cfg(test)]
@@ -125,6 +135,7 @@ impl SessionIndexState {
         self.scope = Some(scope);
         self.sort = Some(scope.default_sort());
         self.open_menu = None;
+        self.menu_fallback_for = None;
     }
 
     /// Clears transient per-visit state when leaving the Session Index board.
@@ -133,6 +144,7 @@ impl SessionIndexState {
         self.origin_root_id = None;
         self.sort = None;
         self.open_menu = None;
+        self.menu_fallback_for = None;
         self.search.clear();
     }
 }
@@ -328,7 +340,7 @@ pub(super) fn render_family_board(
         .key("family-scope-bar")
         .w_full()
         .min_w(0.0)
-        .wrap()
+        .flex_wrap()
         .px(20.0)
         .py(9.0)
         .gap(6.0)
@@ -440,11 +452,30 @@ pub(super) fn render_family_board(
                 });
     }
 
+    let filter_menu_state = if idx.open_menu == Some(IndexMenu::Filter) {
+        MenuOpenState::Open {
+            fallback_to_composer: (!s.workspace_had_focus
+                || idx.menu_fallback_for == Some(IndexMenu::Filter))
+                && s.app.active_session.is_some(),
+        }
+    } else {
+        MenuOpenState::Closed
+    };
+    let sort_menu_state = if idx.open_menu == Some(IndexMenu::Sort) {
+        MenuOpenState::Open {
+            fallback_to_composer: (!s.workspace_had_focus
+                || idx.menu_fallback_for == Some(IndexMenu::Sort))
+                && s.app.active_session.is_some(),
+        }
+    } else {
+        MenuOpenState::Closed
+    };
+
     let filter_select = render_filter_select(
         root_id,
         active_filter,
         page_data.filter_counts,
-        idx.open_menu == Some(IndexMenu::Filter),
+        filter_menu_state,
         &t,
         k,
     );
@@ -453,7 +484,7 @@ pub(super) fn render_family_board(
         scope,
         active_filter,
         active_sort,
-        idx.open_menu == Some(IndexMenu::Sort),
+        sort_menu_state,
         &t,
         k,
     );
@@ -490,7 +521,7 @@ pub(super) fn render_family_board(
                 .key("family-selects-row")
                 .w_full()
                 .min_w(0.0)
-                .wrap()
+                .flex_wrap()
                 .gap(8.0)
                 .items_center()
                 .child(filter_select)
@@ -582,7 +613,9 @@ pub(super) fn render_family_board(
         k,
         move |st: &mut DesktopState| {
             if can_prev {
-                session_index_mut(st).open_menu = None;
+                let idx = session_index_mut(st);
+                idx.open_menu = None;
+                idx.menu_fallback_for = None;
                 set_board_state(st, root_id, active_filter, cur_page - 1);
             }
         },
@@ -617,7 +650,9 @@ pub(super) fn render_family_board(
         k,
         move |st: &mut DesktopState| {
             if can_next {
-                session_index_mut(st).open_menu = None;
+                let idx = session_index_mut(st);
+                idx.open_menu = None;
+                idx.menu_fallback_for = None;
                 set_board_state(st, root_id, active_filter, cur_page + 1);
             }
         },
@@ -679,10 +714,11 @@ fn render_filter_select(
     root_id: ConversationId,
     active_filter: IndexFilter,
     counts: pp_state::family::IndexFilterCounts,
-    open: bool,
+    menu_state: MenuOpenState,
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
+    let open = matches!(menu_state, MenuOpenState::Open { .. });
     let trigger_text = format!("Filter: {}", active_filter.label());
     let trigger = sheet_button(
         row()
@@ -706,12 +742,15 @@ fn render_filter_select(
         false,
         k,
         |st: &mut DesktopState| {
+            let had_focus = st.workspace_had_focus;
             let idx = session_index_mut(st);
-            idx.open_menu = if idx.open_menu == Some(IndexMenu::Filter) {
-                None
+            if idx.open_menu == Some(IndexMenu::Filter) {
+                idx.open_menu = None;
+                idx.menu_fallback_for = None;
             } else {
-                Some(IndexMenu::Filter)
-            };
+                idx.open_menu = Some(IndexMenu::Filter);
+                idx.menu_fallback_for = (!had_focus).then_some(IndexMenu::Filter);
+            }
         },
     );
 
@@ -720,13 +759,29 @@ fn render_filter_select(
         .items_center()
         .child(trigger);
 
-    if open {
+    if let MenuOpenState::Open {
+        fallback_to_composer,
+    } = menu_state
+    {
         let mut menu = col()
             .key("family-filter-menu")
             .anchored("family-filter-select", Side::Bottom, Align::Start, 6.0)
             .raise()
             .modal(true, |st: &mut DesktopState| {
-                session_index_mut(st).open_menu = None;
+                let idx = session_index_mut(st);
+                idx.open_menu = None;
+                idx.menu_fallback_for = None;
+            })
+            .on_focus_within_change(|st: &mut DesktopState, within: bool, _tx: &mut Tx| {
+                if within {
+                    if !st.workspace_had_focus {
+                        session_index_mut(st).menu_fallback_for = Some(IndexMenu::Filter);
+                    }
+                } else if let Some(idx) = st.session_index.as_deref_mut()
+                    && idx.menu_fallback_for == Some(IndexMenu::Filter)
+                {
+                    idx.menu_fallback_for = None;
+                }
             })
             .role("menu")
             .label("Filter sessions")
@@ -741,6 +796,10 @@ fn render_filter_select(
                 24.0,
                 Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
             );
+        // X-204: match the T-74 overlay rule on the Session Index filter menu's own modal root.
+        if fallback_to_composer {
+            menu = menu.focus_return(super::super::COMPOSER_FOCUS);
+        }
 
         for &opt in IndexFilter::ALL {
             let is_active = opt == active_filter;
@@ -795,7 +854,9 @@ fn render_filter_select(
                 is_active,
                 k,
                 move |st: &mut DesktopState| {
-                    session_index_mut(st).open_menu = None;
+                    let idx = session_index_mut(st);
+                    idx.open_menu = None;
+                    idx.menu_fallback_for = None;
                     set_board_state(st, root_id, opt, 0);
                 },
             ));
@@ -812,10 +873,11 @@ fn render_sort_select(
     scope: IndexScope,
     active_filter: IndexFilter,
     active_sort: IndexSort,
-    open: bool,
+    menu_state: MenuOpenState,
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
+    let open = matches!(menu_state, MenuOpenState::Open { .. });
     let trigger_text = format!("Sort: {}", active_sort.label());
     let trigger = sheet_button(
         row()
@@ -839,12 +901,15 @@ fn render_sort_select(
         false,
         k,
         |st: &mut DesktopState| {
+            let had_focus = st.workspace_had_focus;
             let idx = session_index_mut(st);
-            idx.open_menu = if idx.open_menu == Some(IndexMenu::Sort) {
-                None
+            if idx.open_menu == Some(IndexMenu::Sort) {
+                idx.open_menu = None;
+                idx.menu_fallback_for = None;
             } else {
-                Some(IndexMenu::Sort)
-            };
+                idx.open_menu = Some(IndexMenu::Sort);
+                idx.menu_fallback_for = (!had_focus).then_some(IndexMenu::Sort);
+            }
         },
     );
 
@@ -853,13 +918,29 @@ fn render_sort_select(
         .items_center()
         .child(trigger);
 
-    if open {
+    if let MenuOpenState::Open {
+        fallback_to_composer,
+    } = menu_state
+    {
         let mut menu = col()
             .key("family-sort-menu")
             .anchored("family-sort-select", Side::Bottom, Align::Start, 6.0)
             .raise()
             .modal(true, |st: &mut DesktopState| {
-                session_index_mut(st).open_menu = None;
+                let idx = session_index_mut(st);
+                idx.open_menu = None;
+                idx.menu_fallback_for = None;
+            })
+            .on_focus_within_change(|st: &mut DesktopState, within: bool, _tx: &mut Tx| {
+                if within {
+                    if !st.workspace_had_focus {
+                        session_index_mut(st).menu_fallback_for = Some(IndexMenu::Sort);
+                    }
+                } else if let Some(idx) = st.session_index.as_deref_mut()
+                    && idx.menu_fallback_for == Some(IndexMenu::Sort)
+                {
+                    idx.menu_fallback_for = None;
+                }
             })
             .role("menu")
             .label("Order sessions")
@@ -874,6 +955,10 @@ fn render_sort_select(
                 24.0,
                 Color::BLACK.alpha(if t.is_light { 0.14 } else { 0.44 }),
             );
+        // X-204: match the T-74 overlay rule on the Session Index sort menu's own modal root.
+        if fallback_to_composer {
+            menu = menu.focus_return(super::super::COMPOSER_FOCUS);
+        }
 
         for &opt in IndexSort::available_for(scope) {
             let is_active = opt == active_sort;
@@ -925,6 +1010,7 @@ fn render_sort_select(
                     let idx = session_index_mut(st);
                     idx.sort = Some(opt);
                     idx.open_menu = None;
+                    idx.menu_fallback_for = None;
                     set_board_state(st, root_id, active_filter, 0);
                 },
             ));
@@ -1406,5 +1492,293 @@ mod tests {
                 "missing sort option {key}"
             );
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // T-92: X-213 (no `.wrap()` debug warnings) & X-204 (T-74 modal fallback)
+    // -----------------------------------------------------------------------
+
+    const T92_CHILD_ENV: &str = "PPD_T92_X213_CHILD";
+    const T92_CHILD_DONE: &str = "t92-x213-done";
+
+    fn live_el(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn type_letters_in(rt: &mut Runtime<DesktopState>, clock: &mut f64) -> &'static str {
+        const TYPED: &str = "abc";
+        let before_search = rt.state.sidebar_search_edit.text.clone();
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(TYPED.into()),
+            mods: rune::Mods::NONE,
+        });
+        *clock += 0.25;
+        rt.frame(*clock);
+        *clock += 0.25;
+        rt.frame(*clock);
+        if rt.state.composer_edit.text.contains(TYPED) {
+            "composer"
+        } else if rt.state.sidebar_search_edit.text != before_search {
+            "sidebar search"
+        } else {
+            "nowhere"
+        }
+    }
+
+    #[inline(never)]
+    fn chat_index_runtime() -> (Runtime<DesktopState>, f64) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        assert!(
+            st.app.active_session.is_some(),
+            "chat scene must have an active session"
+        );
+        session_index_mut(&mut st).test_tz = Some(TzData::from_fixed_offset(-6 * 3600));
+        session_index_mut(&mut st).set_scope(IndexScope::All, 0);
+        st.workspace_board = Some(WorkspaceBoard::Family {
+            root_id: 0,
+            filter: IndexFilter::All.as_str().into(),
+            page: 0,
+        });
+        let rt = run(st, (1280.0, 800.0));
+        (rt, 2.0)
+    }
+
+    #[inline(never)]
+    fn run_x213_child_scene() {
+        let mut st = make_scopes_state();
+        session_index_mut(&mut st).set_scope(IndexScope::All, 0);
+        st.workspace_board = Some(WorkspaceBoard::Family {
+            root_id: 0,
+            filter: IndexFilter::All.as_str().into(),
+            page: 0,
+        });
+        let mut rt = run(st, (800.0, 600.0));
+        assert_no_horizontal_overflow(&rt, "workspace-board-family-0", "session-index-x213-800");
+        click_key(&mut rt, "family-filter-select", 4.0);
+        click_key(&mut rt, "family-filter-opt-all", 6.0);
+        click_key(&mut rt, "family-sort-select", 8.0);
+        click_key(&mut rt, "family-sort-opt-new", 10.0);
+    }
+
+    #[test]
+    fn t92_x213_session_index_child() {
+        if std::env::var(T92_CHILD_ENV).as_deref() != Ok("1") {
+            return;
+        }
+        run_x213_child_scene();
+        eprintln!("{T92_CHILD_DONE}");
+    }
+
+    #[test]
+    fn t92_x213_session_index_prints_no_wrap_warning() {
+        let child = concat!(module_path!(), "::t92_x213_session_index_child");
+        let child = child.split_once("::").map_or(child, |(_, rest)| rest);
+        let exe = std::env::current_exe().expect("test binary path");
+        let out = std::process::Command::new(exe)
+            .args(["--exact", child, "--nocapture", "--test-threads=1"])
+            .env(T92_CHILD_ENV, "1")
+            .env_remove("RUNE_PERF_WARN")
+            .output()
+            .expect("spawn child test");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "X-213 child failed ({}):\n{stderr}",
+            out.status
+        );
+        assert!(
+            stderr.lines().any(|l| l.trim() == T92_CHILD_DONE),
+            "X-213 child did not finish:\n{stderr}"
+        );
+
+        let wrap_warnings: Vec<&str> = stderr
+            .lines()
+            .filter(|l| {
+                l.starts_with("rune: ")
+                    && (l.contains("was ignored because this element has no text")
+                        || l.contains(".wrap()"))
+            })
+            .collect();
+        assert!(
+            wrap_warnings.is_empty(),
+            "X-213: Session Index printed {} Rune `.wrap()` warning(s):\n{}",
+            wrap_warnings.len(),
+            wrap_warnings.join("\n")
+        );
+    }
+
+    #[inline(never)]
+    fn assert_index_menu_without_focus_returns_to_composer(
+        menu: super::IndexMenu,
+        menu_key: &str,
+    ) {
+        let (mut rt, mut clock) = chat_index_runtime();
+        rt.update(|_, tx| tx.blur());
+        settle(&mut rt, clock);
+        clock += 2.0;
+        assert_eq!(
+            rt.presented_focus_key(),
+            None,
+            "X-204: nothing has focus before opening `{menu_key}`"
+        );
+        assert!(
+            !rt.state.workspace_had_focus,
+            "X-204: workspace_had_focus must be false after blur"
+        );
+
+        // Open the index menu programmatically while nothing has focus, then settle several
+        // frames so `render_family_board` rebuilds after focus enters the menu.
+        rt.update(move |s, _| {
+            session_index_mut(s).open_menu = Some(menu);
+        });
+        settle(&mut rt, clock);
+        clock += 2.0;
+        settle(&mut rt, clock);
+        clock += 2.0;
+        assert!(
+            live_el(&rt, menu_key),
+            "X-204: `{menu_key}` must be open"
+        );
+
+        // Close the Session Index board while the menu is open so the active session's composer
+        // mounts as the menu unmounts: T-74 fallback must place focus in the composer.
+        rt.update(|s, _| {
+            super::reset_session_index(s);
+            s.close_workspace_board();
+        });
+        settle(&mut rt, clock);
+        clock += 2.0;
+        assert!(
+            rt.state.workspace_board.is_none() && !live_el(&rt, menu_key),
+            "X-204: `{menu_key}` and the index board must be closed"
+        );
+        assert!(
+            rt.state.composer_edit.focused,
+            "X-204: closing `{menu_key}` opened without focus must return focus to the composer; focus = {:?}",
+            rt.presented_focus_key()
+        );
+        assert_eq!(
+            type_letters_in(&mut rt, &mut clock),
+            "composer",
+            "X-204: typing after closing `{menu_key}` must go into the composer"
+        );
+    }
+
+    #[inline(never)]
+    fn assert_index_menu_from_opener_returns_to_opener(trigger_key: &str, menu_key: &str) {
+        let (mut rt, mut clock) = chat_index_runtime();
+
+        // Pointer open -> Escape returns focus to the trigger button.
+        click_key(&mut rt, trigger_key, clock);
+        clock += 2.0;
+        assert!(
+            live_el(&rt, menu_key),
+            "X-204: clicking `{trigger_key}` must open `{menu_key}`"
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: rune::Mods::NONE,
+        });
+        settle(&mut rt, clock);
+        clock += 2.0;
+        assert!(
+            !live_el(&rt, menu_key),
+            "X-204: Escape must close `{menu_key}`"
+        );
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some(trigger_key),
+            "X-204: Escape must return focus to `{trigger_key}`"
+        );
+
+        // Keyboard Return on the trigger -> Escape also returns focus to the trigger button.
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        settle(&mut rt, clock);
+        clock += 2.0;
+        assert!(
+            live_el(&rt, menu_key),
+            "X-204: Return on `{trigger_key}` must open `{menu_key}`"
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: rune::Mods::NONE,
+        });
+        settle(&mut rt, clock);
+        clock += 2.0;
+        assert!(!live_el(&rt, menu_key));
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some(trigger_key),
+            "X-204: Escape after Return must return focus to `{trigger_key}`"
+        );
+        assert_ne!(
+            type_letters_in(&mut rt, &mut clock),
+            "sidebar search",
+            "X-204: typed text must not fall into sidebar search"
+        );
+    }
+
+    #[inline(never)]
+    fn assert_index_menu_without_focus_escape_stays_off_sidebar_search(
+        menu: super::IndexMenu,
+        menu_key: &str,
+    ) {
+        let (mut rt, mut clock) = chat_index_runtime();
+        rt.update(|_, tx| tx.blur());
+        settle(&mut rt, clock);
+        clock += 2.0;
+        rt.update(move |s, _| {
+            session_index_mut(s).open_menu = Some(menu);
+        });
+        settle(&mut rt, clock);
+        clock += 2.0;
+        assert!(live_el(&rt, menu_key));
+
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: rune::Mods::NONE,
+        });
+        settle(&mut rt, clock);
+        clock += 2.0;
+        assert!(!live_el(&rt, menu_key));
+        assert_ne!(
+            type_letters_in(&mut rt, &mut clock),
+            "sidebar search",
+            "X-204: Escape on `{menu_key}` must not send typed text into sidebar search"
+        );
+    }
+
+    #[test]
+    fn t92_x204_index_dialog_without_focus_returns_to_composer() {
+        assert_index_menu_without_focus_returns_to_composer(
+            super::IndexMenu::Filter,
+            "family-filter-menu",
+        );
+        assert_index_menu_without_focus_returns_to_composer(
+            super::IndexMenu::Sort,
+            "family-sort-menu",
+        );
+        assert_index_menu_from_opener_returns_to_opener(
+            "family-filter-select",
+            "family-filter-menu",
+        );
+        assert_index_menu_from_opener_returns_to_opener(
+            "family-sort-select",
+            "family-sort-menu",
+        );
+        assert_index_menu_without_focus_escape_stays_off_sidebar_search(
+            super::IndexMenu::Filter,
+            "family-filter-menu",
+        );
+        assert_index_menu_without_focus_escape_stays_off_sidebar_search(
+            super::IndexMenu::Sort,
+            "family-sort-menu",
+        );
     }
 }
