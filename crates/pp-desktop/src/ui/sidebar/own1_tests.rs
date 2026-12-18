@@ -148,7 +148,7 @@ fn own1a_lead_in_another_group_heads_its_sessions_with_a_lead_row() {
     }
     assert_eq!(
         name_of(&rt, "sess-lead-main-working-900"),
-        "Pi Pocket (Bot Boogaloo)"
+        "Storefront (cart rework)"
     );
 
     rt.click("sess-lead-main-working-900");
@@ -194,7 +194,7 @@ fn own1a_more_than_five_linked_sessions_fold_into_more() {
     // OWN-1d (CO-01): the name starts with the visible "+3 more" (label-in-name).
     assert_eq!(
         name_of(&rt, "sess-fam-more-working-900"),
-        "+3 more linked sessions of Pi Pocket (Bot Boogaloo)"
+        "+3 more linked sessions of Storefront (cart rework)"
     );
 
     rt.click("sess-fam-more-working-900");
@@ -462,7 +462,7 @@ fn own1d_co01_more_button_name_starts_with_its_text() {
 
     assert_eq!(
         name_of(&rt, "sess-fam-more-working-900"),
-        "+3 more linked sessions of Pi Pocket (Bot Boogaloo)"
+        "+3 more linked sessions of Storefront (cart rework)"
     );
     let issues: Vec<String> = rt
         .a11y_audit()

@@ -1,7 +1,7 @@
 [
     {
         "id": 900,
-        "title": "Pi Pocket (Bot Boogaloo)",
+        "title": "Storefront (cart rework)",
         "cwd": "/work/pi-pocket",
         "createdAt": 1699990000000,
         "updatedAt": 1699999990000,
@@ -10,11 +10,11 @@
         "endedAt": 1699999990000,
         "subagents": { "done": 44 },
         "background": 20,
-        "spend": 1137.3
+        "spend": 846.25
     },
     {
         "id": 901,
-        "title": "PPD CIFIX-1: macOS CI failures (PR #1)",
+        "title": "Cart discounts: flaky price tests (#12)",
         "cwd": "/work/pi-pocket",
         "createdAt": 1699990100000,
         "updatedAt": 1699999980000,
@@ -27,7 +27,7 @@
     },
     {
         "id": 902,
-        "title": "Promo · Opus composer (teaser score)",
+        "title": "Retry backoff for webhooks (load test)",
         "cwd": "/work/promo",
         "createdAt": 1699990200000,
         "updatedAt": 1699999970000,
@@ -39,7 +39,7 @@
     },
     {
         "id": 903,
-        "title": "Promo · Rune awakening (director)",
+        "title": "Session cookie hardening (review)",
         "cwd": "/work/promo",
         "createdAt": 1699990300000,
         "updatedAt": 1699999960000,

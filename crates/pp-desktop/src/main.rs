@@ -994,7 +994,7 @@ mod tests {
         rt.update(|s, _tx| {
             s.app.sessions.push(SessionListItem {
                 id: 100,
-                title: Some("Pi Pocket (Bot Boogaloo)".into()),
+                title: Some("Storefront (cart rework)".into()),
                 ..Default::default()
             });
             s.app.sessions.push(SessionListItem {
@@ -1011,7 +1011,7 @@ mod tests {
             sub_room.header.title = "desktop-app-review".into();
             sub_room.header.parent = Some(ParentRef {
                 id: 100,
-                title: "Pi Pocket (Bot Boogaloo)".into(),
+                title: "Storefront (cart rework)".into(),
             });
             s.app.rooms.insert(500, sub_room);
             s.app.active_session = Some(500);
@@ -1028,7 +1028,7 @@ mod tests {
             els.iter().any(|e| {
                 e.text
                     .as_deref()
-                    .is_some_and(|t| t == "subagent of Pi Pocket (Bot Boogaloo)")
+                    .is_some_and(|t| t == "subagent of Storefront (cart rework)")
             }),
             "subagent topbar must display `subagent of <parent>`"
         );
