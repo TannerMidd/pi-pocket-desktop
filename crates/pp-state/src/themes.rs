@@ -1175,11 +1175,15 @@ impl ServerTheme {
         }
     }
 
-    /// The stylesheets to read for `--o-*` tokens: only the server's own theme files (`/themes/…`).
+    /// The stylesheets to read for `--o-*` tokens: only the server's own theme files (the `themes/` path).
     pub fn stylesheet_paths(&self) -> Vec<String> {
         self.css
             .iter()
-            .filter(|path| path.starts_with("/themes/") && !path.contains(".."))
+            .filter(|path| {
+                path.strip_prefix('/')
+                    .is_some_and(|rest| rest.starts_with("themes/"))
+                    && !path.contains("..")
+            })
             .cloned()
             .collect()
     }
