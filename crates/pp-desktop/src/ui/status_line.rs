@@ -502,9 +502,14 @@ fn connection_pill(s: &DesktopState, k: &Kit, t: &PocketTokens, form: Form) -> P
         label.clone()
     };
 
+    let name = if shown.is_empty() {
+        format!("Server connection: {label}")
+    } else {
+        format!("{shown}: server connection")
+    };
     let mut pill = Pill::new("status-connection-pill", t)
         .button(
-            format!("Server connection: {label}"),
+            name,
             "Configure Pi Pocket server connection",
             |s: &mut DesktopState| s.run_named_action("connect"),
         )
@@ -538,7 +543,11 @@ fn context_pill(r: &RoomState, k: &Kit, t: &PocketTokens, form: Form) -> Option<
 
         let mut pill = Pill::new("status-context-meter", t)
             .button(
-                format!("Context window {:.0}% used", clamped.round()),
+                if form.short(Short::Context) {
+                    format!("{:.0}% of the context window used", clamped.round())
+                } else {
+                    format!("context {:.0}% used", clamped.round())
+                },
                 "Inspect context window, auto-compact & token breakdown",
                 open_context,
             )
@@ -572,7 +581,7 @@ fn context_pill(r: &RoomState, k: &Kit, t: &PocketTokens, form: Form) -> Option<
     Some(
         Pill::new("status-context-tokens", t)
             .button(
-                "Inspect context usage",
+                format!("{label}: inspect context usage"),
                 "Inspect context window & token breakdown",
                 open_context,
             )
@@ -711,7 +720,7 @@ fn ask_someone_pill(
     Some(
         Pill::new("status-ask-someone-pill", t)
             .button(
-                format!("Ask someone: {label}"),
+                format!("{label}: Ask Someone questions"),
                 "Open Ask Someone questions & answers",
                 move |s: &mut DesktopState| {
                     s.open_overlay(Overlay::AskSomeone);
@@ -745,7 +754,11 @@ fn people_pill(r: &RoomState, k: &Kit, t: &PocketTokens, form: Form) -> Option<P
     Some(
         Pill::new("status-people", t)
             .button(
-                format!("{count} people in session"),
+                if form.short(Short::Here) {
+                    format!("{count} people in session")
+                } else {
+                    format!("{count} here: people in session")
+                },
                 "Open People & side chat",
                 |s: &mut DesktopState| s.open_inspector(InspectorTab::People),
             )
@@ -831,7 +844,7 @@ fn usage_tightest_pill(
     Some(
         Pill::new("status-usage-pill", t)
             .button(
-                format!("Provider usage ({prov_name}): {label}"),
+                format!("{shown}: provider usage ({prov_name}, {label})"),
                 "Inspect provider rate-limit windows & spend",
                 |s: &mut DesktopState| s.run_named_action("usage-spend"),
             )
@@ -872,7 +885,7 @@ fn spend_pill(s: &DesktopState, r: &RoomState, k: &Kit, t: &PocketTokens) -> Opt
     Some(
         Pill::new("status-spend", t)
             .button(
-                format!("Session spend: {spend_text}"),
+                format!("{spend_text}: session spend"),
                 "View session spend, budgets & provider usage",
                 |s: &mut DesktopState| s.run_named_action("usage-spend"),
             )
@@ -933,7 +946,7 @@ fn background_jobs_pill(
     Some(
         Pill::new("status-jobs-pill", t)
             .button(
-                format!("Background jobs: {label}"),
+                format!("{label} in the background"),
                 "Inspect and control background jobs",
                 |s: &mut DesktopState| s.run_named_action("background"),
             )
@@ -976,10 +989,15 @@ fn schedules_pill(room: &RoomState, k: &Kit, t: &PocketTokens, form: Form) -> Op
     } else {
         format!("{active_count} sched")
     };
+    let name = if form.short(Short::Words) {
+        format!("{active_count} active scheduled message(s)")
+    } else {
+        format!("{shown}: active scheduled messages")
+    };
     Some(
         Pill::new("status-schedules-pill", t)
             .button(
-                format!("{active_count} active scheduled message(s)"),
+                name,
                 "Manage scheduled prompts for this session",
                 |s: &mut DesktopState| s.run_named_action("schedules"),
             )
@@ -1012,7 +1030,7 @@ fn guard_pill(s: &DesktopState, k: &Kit, t: &PocketTokens, form: Form) -> Pill {
 
     let mut pill = Pill::new("status-guard", t)
         .button(
-            format!("Guard status: {label}"),
+            format!("{label}: guard status"),
             "Configure safety guard & extensions",
             |s: &mut DesktopState| s.run_named_action("extensions"),
         )
@@ -1237,6 +1255,26 @@ mod tests {
                 r,
                 bar
             );
+            // The accessible name starts with the visible text (WCAG 2.5.3, label in name).
+            let visible: Vec<&str> = item
+                .parts
+                .iter()
+                .filter_map(|p| match p {
+                    Part::Text(s, ..) => Some(s.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if let Some(action) = &item.action
+                && !visible.is_empty()
+            {
+                let visible = visible.join(" ");
+                assert!(
+                    action.label.starts_with(&visible),
+                    "{label}: name {:?} of {} does not start with {visible:?}",
+                    action.label,
+                    item.key
+                );
+            }
             slots.push(*slot);
         }
 
