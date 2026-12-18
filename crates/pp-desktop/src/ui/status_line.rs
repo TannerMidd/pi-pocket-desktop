@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
 use pp_protocol::types::{
-    AgyRunSummary, AskSomeoneQuestion, ConversationId, GuardDisplayState, UsageSnapshot,
+    AgyRunSummary, AskSomeoneQuestion, ConversationId, GondolinSandbox, GuardDisplayState,
+    UsageSnapshot,
 };
 use pp_state::{ActiveModal, ConnectionStatus, InspectorTab, RoomState};
 use rune::{Color, Cursor, El, Icon, TextStyle, col, el, row, spacer, text};
@@ -13,8 +14,8 @@ use crate::ui::icons;
 use crate::worker::BackendCommand;
 
 /// Renders the single-line status footer: connection, context window, Antigravity runs,
-/// Ask-Someone, people here, reply speed, cache, provider usage, session spend, background
-/// jobs, schedules, guard, and shortcuts.
+/// Ask-Someone, Gondolin sandbox, people here, reply speed, cache, provider usage, session spend,
+/// background jobs, schedules, guard, and shortcuts.
 ///
 /// The line never cuts an item. When the items do not fit the width of the bar, the line
 /// takes shorter forms and then drops whole items in the order of [`MOVES`] (as the web
@@ -120,6 +121,7 @@ enum Slot {
     Context,
     Agy,
     Ask,
+    Sandbox,
     People,
     Perf,
     Cache,
@@ -140,6 +142,7 @@ impl Slot {
                 | Self::Context
                 | Self::Agy
                 | Self::Ask
+                | Self::Sandbox
                 | Self::People
         )
     }
@@ -156,6 +159,8 @@ enum Short {
     Words,
     /// People: the count, without "here".
     Here,
+    /// Sandbox: "Sandbox", without the state suffix (`gondolin/index.js:124`).
+    Sandbox,
     /// Provider usage: the percentage, without the window tag.
     Window,
     /// Context: the meter and the percentage, without the word.
@@ -188,6 +193,7 @@ const MOVES: &[Move] = &[
     Move::Short(Short::Here),
     Move::Drop(Slot::Cache),
     Move::Drop(Slot::Perf),
+    Move::Short(Short::Sandbox),
     Move::Short(Short::Window),
     Move::Short(Short::Context),
     Move::Short(Short::Host),
@@ -200,6 +206,7 @@ const MOVES: &[Move] = &[
     Move::Drop(Slot::Guard),
     Move::Drop(Slot::Agy),
     Move::Drop(Slot::Ask),
+    Move::Drop(Slot::Sandbox),
     Move::Short(Short::Bare),
 ];
 
@@ -470,6 +477,7 @@ fn build_items(
             Slot::Ask,
             ask_someone_pill(r.header.id, &r.ask_someone_questions, k, t),
         );
+        add(Slot::Sandbox, sandbox_pill(s, r, k, t, form));
         add(Slot::People, people_pill(r, k, t, form));
         add(
             Slot::Perf,
@@ -882,6 +890,79 @@ fn ask_someone_pill(
             })
             .border(border)
             .part(Part::Text(label, style, fg)),
+    )
+}
+
+/// The Gondolin sandbox that owns `room`, if the current user can access Sandbox and
+/// `sandbox_ui.data` maps `room.header.id` to a known sandbox (`gondolin/index.js:94-114`).
+pub(super) fn active_room_sandbox<'a>(
+    s: &'a DesktopState,
+    room: &RoomState,
+) -> Option<&'a GondolinSandbox> {
+    if !crate::ui::sheets_sandbox::sandbox_available(s) {
+        return None;
+    }
+    let data = s.sandbox_ui.data.as_ref()?;
+    let cid = room.header.id.to_string();
+    let sandbox_id = data.sandbox_by_conversation.get(&cid)?;
+    data.sandboxes.iter().find(|sb| sb.id == *sandbox_id)
+}
+
+fn sandbox_pill(
+    s: &DesktopState,
+    room: &RoomState,
+    k: &Kit,
+    t: &PocketTokens,
+    form: Form,
+) -> Option<Pill> {
+    let sb = active_room_sandbox(s, room)?;
+    let state = sb.state.trim();
+    let full = if state.is_empty() {
+        "Sandbox".to_string()
+    } else {
+        format!("Sandbox · {state}")
+    };
+    let shown = if form.short(Short::Sandbox) {
+        "Sandbox".to_string()
+    } else {
+        full
+    };
+    let name = if form.short(Short::Sandbox) && !state.is_empty() {
+        format!("Sandbox: Gondolin sandbox ({state})")
+    } else {
+        format!("{shown}: Gondolin sandbox")
+    };
+    let help = format!("Gondolin sandbox {}. Review or apply changes.", sb.id);
+    let (fg, bg, hover, border) = match state {
+        "running" => (t.ok, t.ok_soft, t.ok.alpha(0.20), Some(t.ok.alpha(0.38))),
+        "starting" => (
+            t.brand,
+            t.brand_soft,
+            t.brand.alpha(0.22),
+            Some(t.brand.alpha(0.38)),
+        ),
+        _ => (t.muted, t.card, k.c.hover, Some(t.hair_strong)),
+    };
+    let sandbox_id = sb.id.clone();
+
+    Some(
+        Pill::new("status-sandbox-pill", t)
+            .button(name, help, move |st: &mut DesktopState| {
+                crate::ui::sheets_sandbox::open_sandbox_diff(st, sandbox_id.clone());
+            })
+            .keyboard_button()
+            .px(7.0)
+            .gap(5.0)
+            .radius(t.r_pill)
+            .fill(bg)
+            .hover(hover)
+            .border(border)
+            .part(Part::Icon(
+                &crate::ui::sheets_sandbox::SANDBOX_ICON,
+                11.5,
+                fg,
+            ))
+            .part(Part::Text(shown, k.ty.small_medium, fg)),
     )
 }
 
@@ -1330,6 +1411,8 @@ mod tests {
         room.agy_runs = from_value(json!([{"id": "r1", "status": "running"}])).expect("agy");
         room.ask_someone_questions =
             from_value(json!([{"id": "q1", "status": "answered", "answer": "yes"}])).expect("ask");
+        st.app.user.role = "owner".into();
+        st.sandbox_ui.data = Some(sandbox_status_for(101, "sb-busy", "running"));
         st.app.active_session = Some(101);
         st
     }
@@ -1984,5 +2067,338 @@ mod tests {
             );
             assert_no_horizontal_overflow(&rt, BAR_KEY, label);
         }
+    }
+
+    #[inline(never)]
+    fn sandbox_status_for(conv_id: ConversationId, sandbox_id: &str, state: &str) -> pp_protocol::types::GondolinStatus {
+        let mut status = pp_protocol::types::GondolinStatus::default();
+        status.sandboxes.push(pp_protocol::types::GondolinSandbox {
+            id: sandbox_id.into(),
+            name: "Feature Sandbox".into(),
+            state: state.into(),
+            ..Default::default()
+        });
+        status
+            .sandbox_by_conversation
+            .insert(conv_id.to_string(), sandbox_id.into());
+        status
+    }
+
+    #[inline(never)]
+    fn press_key_and_settle(rt: &mut Runtime<DesktopState>, key: rune::Key, clock: &mut f64) {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: rune::Mods::NONE,
+        });
+        *clock += 0.1;
+        rt.frame(*clock);
+        *clock += 0.1;
+        rt.frame(*clock);
+    }
+
+    #[inline(never)]
+    fn assert_sandbox_pill_opens_diff_and_updates_memo() {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+        use rune::Key;
+        use tokio::sync::mpsc::unbounded_channel;
+
+        let (tx, mut rx) = unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.connection = ConnectionStatus::Connected {
+            url: format!("http://{HOST}"),
+        };
+        st.app.user.role = "owner".into();
+        let room_id = st.app.active_session.expect("demo chat active session");
+        st.sandbox_ui.data = Some(sandbox_status_for(room_id, "sb-a1b2", "running"));
+
+        let v_running = crate::ui::memo_versions::status_version(&st, st.app.active_room());
+        let mut rt = run(st, crate::ui::render_root, (1280.0, 800.0));
+        check_line(&rt, "X-238 running");
+        assert_no_horizontal_overflow(&rt, BAR_KEY, "X-238 running");
+
+        let els = live(&rt);
+        let pill = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some("status-sandbox-pill"))
+            .expect("X-238: sandboxed session must show status-sandbox-pill");
+        assert_eq!(pill.role, "button", "X-238: sandbox pill must have button role");
+        assert!(pill.focusable, "X-238: sandbox pill must be Tab focusable");
+        assert!(
+            pill.label
+                .as_deref()
+                .is_some_and(|l| l.starts_with("Sandbox · running")),
+            "X-238: accessible name must start with visible text, got {:?}",
+            pill.label
+        );
+        assert!(
+            els.iter().any(|e| e.text.as_deref() == Some("Sandbox · running")),
+            "X-238: visible pill text must be 'Sandbox · running'"
+        );
+        let a11y_issues: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("status-sandbox-pill"))
+            .collect();
+        assert!(
+            a11y_issues.is_empty(),
+            "X-238: sandbox pill must pass a11y_audit, got {a11y_issues:?}"
+        );
+
+        // Memo update: changing sandbox state repaints the memoized status line.
+        rt.update(|s, _| {
+            if let Some(sb) = s
+                .sandbox_ui
+                .data
+                .as_mut()
+                .and_then(|d| d.sandboxes.first_mut())
+            {
+                sb.state = "stopped".into();
+            }
+        });
+        let v_stopped =
+            crate::ui::memo_versions::status_version(&rt.state, rt.state.app.active_room());
+        assert_ne!(
+            v_stopped, v_running,
+            "X-238: status_version must change when sandbox state changes"
+        );
+        rt.frame(2.5);
+        rt.frame(3.0);
+        let els = live(&rt);
+        assert!(
+            els.iter().any(|e| e.text.as_deref() == Some("Sandbox · stopped")),
+            "X-238: memoized status line must update to 'Sandbox · stopped'"
+        );
+
+        // Empty state shows plain "Sandbox" without a dangling separator.
+        rt.update(|s, _| {
+            if let Some(sb) = s
+                .sandbox_ui
+                .data
+                .as_mut()
+                .and_then(|d| d.sandboxes.first_mut())
+            {
+                sb.state.clear();
+            }
+        });
+        let v_empty =
+            crate::ui::memo_versions::status_version(&rt.state, rt.state.app.active_room());
+        assert_ne!(
+            v_empty, v_stopped,
+            "X-238: status_version must change when sandbox state clears"
+        );
+        rt.frame(3.5);
+        rt.frame(4.0);
+        let els = live(&rt);
+        assert!(
+            els.iter().any(|e| e.text.as_deref() == Some("Sandbox")),
+            "X-238: empty sandbox state must show 'Sandbox'"
+        );
+
+        // Pointer press opens that sandbox's diff review and fetches its diff.
+        while rx.try_recv().is_ok() {}
+        rt.click("status-sandbox-pill");
+        rt.frame(4.5);
+        rt.frame(5.0);
+        assert_eq!(
+            rt.state.app.active_modal,
+            Some(ActiveModal::Sandbox),
+            "X-238: clicking sandbox pill must open Sandbox modal"
+        );
+        assert_eq!(
+            rt.state.sandbox_ui.review_id.as_deref(),
+            Some("sb-a1b2"),
+            "X-238: clicking sandbox pill must open diff review for sb-a1b2"
+        );
+        let mut sent = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            sent.push(cmd);
+        }
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, BackendCommand::LoadSandboxDiff { id } if id == "sb-a1b2")),
+            "X-238: clicking sandbox pill must request LoadSandboxDiff for sb-a1b2, got {sent:?}"
+        );
+
+        // Escape closes the diff modal and returns focus to the sandbox pill (X-195 / SH-02).
+        let mut clock = 5.5;
+        press_key_and_settle(&mut rt, Key::Escape, &mut clock);
+        assert_eq!(rt.state.app.active_modal, None);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("status-sandbox-pill"),
+            "X-238 / X-195: Escape must give focus back to status-sandbox-pill"
+        );
+
+        // Keyboard Return and Space on the focused pill open the diff review too.
+        for (label, key) in [
+            ("Return", Key::Enter),
+            ("Space", Key::Text(" ".into())),
+        ] {
+            while rx.try_recv().is_ok() {}
+            press_key_and_settle(&mut rt, key, &mut clock);
+            assert_eq!(
+                rt.state.app.active_modal,
+                Some(ActiveModal::Sandbox),
+                "X-238: {label} on sandbox pill must open Sandbox modal"
+            );
+            assert_eq!(
+                rt.state.sandbox_ui.review_id.as_deref(),
+                Some("sb-a1b2"),
+                "X-238: {label} must target sb-a1b2"
+            );
+            let mut ksent = Vec::new();
+            while let Ok(cmd) = rx.try_recv() {
+                ksent.push(cmd);
+            }
+            assert!(
+                ksent
+                    .iter()
+                    .any(|c| matches!(c, BackendCommand::LoadSandboxDiff { id } if id == "sb-a1b2")),
+                "X-238: {label} must request LoadSandboxDiff, got {ksent:?}"
+            );
+            press_key_and_settle(&mut rt, Key::Escape, &mut clock);
+            assert_eq!(rt.state.app.active_modal, None);
+        }
+    }
+
+    #[inline(never)]
+    fn assert_sandbox_pill_hidden_when_unmapped_or_non_owner() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.user.role = "owner".into();
+        let room_id = st.app.active_session.expect("demo chat active session");
+        // Mapped to a different session: active room has no sandbox pill.
+        st.sandbox_ui.data = Some(sandbox_status_for(room_id + 999, "sb-other", "running"));
+
+        let mut rt = run(st, crate::ui::render_root, (1280.0, 800.0));
+        assert!(
+            !live(&rt)
+                .iter()
+                .any(|e| e.key.as_deref() == Some("status-sandbox-pill")),
+            "X-238: non-sandboxed session must not show status-sandbox-pill"
+        );
+
+        // Mapped to the active room, but user is not owner: pill stays hidden.
+        rt.update(|s, _| {
+            s.app.user.role = "member".into();
+            s.sandbox_ui.data = Some(sandbox_status_for(room_id, "sb-a1b2", "running"));
+        });
+        rt.frame(2.5);
+        rt.frame(3.0);
+        assert!(
+            !live(&rt)
+                .iter()
+                .any(|e| e.key.as_deref() == Some("status-sandbox-pill")),
+            "X-238: non-owner must not see status-sandbox-pill"
+        );
+
+        // Switching back to owner repaints via status_version and reveals the pill.
+        let v_member =
+            crate::ui::memo_versions::status_version(&rt.state, rt.state.app.active_room());
+        rt.update(|s, _| s.app.user.role = "owner".into());
+        let v_owner =
+            crate::ui::memo_versions::status_version(&rt.state, rt.state.app.active_room());
+        assert_ne!(
+            v_owner, v_member,
+            "X-238: status_version must update when owner role makes sandbox pill visible"
+        );
+        rt.frame(3.5);
+        rt.frame(4.0);
+        assert!(
+            live(&rt)
+                .iter()
+                .any(|e| e.key.as_deref() == Some("status-sandbox-pill")),
+            "X-238: owner role must reveal status-sandbox-pill"
+        );
+    }
+
+    #[inline(never)]
+    fn assert_sandbox_pill_tab_ring_and_narrow_fit() {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+        use rune::{Key, PaintCommand};
+
+        let mut st = busy_state();
+        st.app.user.role = "owner".into();
+        let room_id = st.app.active_session.expect("busy_state room");
+        st.sandbox_ui.data = Some(sandbox_status_for(room_id, "sb-fit1", "starting"));
+
+        let kit_ring = crate::theme_kit::build_kit_cached_for_state(&st)
+            .c
+            .border_focus;
+        let mut rt = run(st, line_only, (1400.0, 120.0));
+        check_line(&rt, "X-238 busy 1400");
+        assert_no_horizontal_overflow(&rt, BAR_KEY, "X-238 busy 1400");
+        assert!(
+            live(&rt)
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Sandbox · starting")),
+            "X-238: wide busy line must show 'Sandbox · starting'"
+        );
+
+        // Tab reaches status-sandbox-pill and draws the kit focus ring.
+        let mut clock = 3.0;
+        let mut reached = false;
+        for _ in 0..20 {
+            press_key_and_settle(&mut rt, Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some("status-sandbox-pill") {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "X-238: Tab must reach status-sandbox-pill");
+        let snap = rt.frame_snapshot(clock);
+        let has_ring = snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && (color.r - kit_ring.r).abs() < 0.02
+                    && (color.g - kit_ring.g).abs() < 0.02
+                    && (color.b - kit_ring.b).abs() < 0.02
+            )
+        });
+        assert!(
+            has_ring,
+            "X-238: focused status-sandbox-pill must draw kit focus ring"
+        );
+    }
+
+    #[inline(never)]
+    fn check_sandbox_narrow_width(room_id: ConversationId, width: f32) -> bool {
+        use crate::text_flow::check::assert_no_horizontal_overflow;
+
+        let mut st = busy_state();
+        st.app.user.role = "owner".into();
+        st.sandbox_ui.data = Some(sandbox_status_for(room_id, "sb-fit1", "running"));
+        let rt = run(st, line_only, (width, 120.0));
+        let label = format!("X-238 busy {width} pt");
+        check_line(&rt, &label);
+        assert_no_horizontal_overflow(&rt, BAR_KEY, &label);
+        live(&rt).iter().any(|e| e.text.as_deref() == Some("Sandbox"))
+    }
+
+    #[test]
+    fn t108_x238_sandbox_pill_shows_and_opens_diff() {
+        assert_sandbox_pill_opens_diff_and_updates_memo();
+        assert_sandbox_pill_hidden_when_unmapped_or_non_owner();
+        assert_sandbox_pill_tab_ring_and_narrow_fit();
+
+        let mut saw_short = false;
+        for width in [900.0_f32, 640.0, 480.0, 320.0] {
+            if check_sandbox_narrow_width(101, width) {
+                saw_short = true;
+            }
+        }
+        assert!(
+            saw_short,
+            "X-238: narrow status line should take short 'Sandbox' form before dropping"
+        );
     }
 }
