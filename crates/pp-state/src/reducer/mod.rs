@@ -59,10 +59,13 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             state.sessions = sessions;
             state.sessions_rev = state.sessions_rev.wrapping_add(1);
         }
+        // `switched` only acknowledges a switch that this tab asked for (TR-09, as web
+        // `store.js`): the server sends it only as the answer to `/api/switch`. The session on
+        // screen stays the person's choice, set by `select_session`, which also swaps the drafts
+        // and loads the panels. A late echo for an older click must not move it back.
         ServerEvent::Switched(switched) => {
             if switched.seq >= state.switch_seq {
                 state.switch_seq = switched.seq;
-                state.active_session = switched.conversation_id;
                 if let Some(id) = switched.conversation_id {
                     state.mark_session_seen(id);
                 }
