@@ -46,6 +46,11 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
+    if crate::ui::transcript::primary_session_switched(s) && s.scroll_to_entry_id.is_none() {
+        tx.scroll_to_bottom_instant("primary-scroll");
+        changed = true;
+    }
+
     if let Some(eid) = s.scroll_to_entry_id.take() {
         let mut target_key = format!("primary-entry-{eid}");
         if let Some(room) = s.app.active_room() {
