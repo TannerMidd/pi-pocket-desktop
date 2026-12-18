@@ -50,11 +50,20 @@ pub enum ProtocolError {
     Disconnected,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PocketClient {
     http: reqwest::Client,
     base_url: String,
     token: String,
+}
+
+impl std::fmt::Debug for PocketClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PocketClient")
+            .field("base_url", &self.base_url)
+            .field("token", &"***")
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Deserialize)]
@@ -1128,5 +1137,24 @@ mod tests {
         assert_eq!(old_name.final_note, Some(serde_json::json!("Done")));
         let out = serde_json::to_value(&surface).unwrap();
         assert_eq!(out["final"]["text"], "Chose Yes");
+    }
+
+    #[test]
+    fn t23_sec08_debug_redacts_token() {
+        let secret = "t23-client-secret-token";
+        let client = PocketClient::new("http://127.0.0.1:8787", secret).unwrap();
+        let dbg = format!("{client:?}");
+        assert!(
+            !dbg.contains(secret),
+            "PocketClient Debug leaked token: {dbg}"
+        );
+        assert!(
+            dbg.contains("***"),
+            "PocketClient Debug should print redacted marker: {dbg}"
+        );
+        assert!(
+            dbg.contains("http://127.0.0.1:8787"),
+            "PocketClient Debug should preserve base_url: {dbg}"
+        );
     }
 }
