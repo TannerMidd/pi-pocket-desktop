@@ -502,6 +502,9 @@ pub struct DesktopState {
     // ── lane: panels.changes ──────────────────────────────────────────
     //    panels.changes: add new items at the end of this lane.
     // ── end of panels.changes lane header ──
+    /// Pending two-step revert confirmations keyed by `(conversation_id, file.path)`,
+    /// storing the app clock (`now_secs`) of the first press (4 s confirm window).
+    pub changes_revert_pending: HashMap<(ConversationId, String), f64>,
     // ── lane: panels.files_browser ────────────────────────────────────
     //    panels.files_browser: add new items at the end of this lane.
     // ── end of panels.files_browser lane header ──
@@ -747,6 +750,7 @@ impl DesktopState {
             // ── lane: panels.changes ──────────────────────────────────────────
             //    panels.changes: add new items at the end of this lane.
             // ── end of panels.changes lane header ──
+            changes_revert_pending: HashMap::new(),
             // ── lane: panels.files_browser ────────────────────────────────────
             //    panels.files_browser: add new items at the end of this lane.
             // ── end of panels.files_browser lane header ──
