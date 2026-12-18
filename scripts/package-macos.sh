@@ -19,7 +19,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 APP_NAME="Pi Pocket Desktop"
-BUNDLE_ID="net.middmail.pi-pocket-desktop"
+BUNDLE_ID="io.github.tannermidd.pi-pocket-desktop"
 EXE_NAME="pi-pocket-desktop"
 # Node.js v26 needs macOS 13.5 (its minos); the Rust binary needs 11.0 (arm64) or 10.12 (x64).
 # check_min_os fails the job when a binary needs a newer macOS than this.

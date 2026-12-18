@@ -1081,10 +1081,11 @@ async fn extract_node_archive(
 
 fn build_path_with_prefix_dirs(prefix_dirs: &[&Path]) -> OsString {
     let mut paths: Vec<PathBuf> = prefix_dirs.iter().map(|p| p.to_path_buf()).collect();
-    if let Some(existing) = std::env::var_os("PATH") {
-        paths.extend(std::env::split_paths(&existing));
+    let inherited = crate::login_env::inherited_path();
+    if let Some(existing) = &inherited {
+        paths.extend(std::env::split_paths(existing));
     }
-    std::env::join_paths(paths).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
+    std::env::join_paths(paths).unwrap_or_else(|_| inherited.unwrap_or_default())
 }
 
 fn npm_command_for_node(node_bin: &Path) -> tokio::process::Command {
@@ -1774,6 +1775,10 @@ pub fn spawn_server_from_source_with_access(
             c
         }
     };
+
+    // macOS: the login shell's environment (Homebrew's PATH); the lines below still win.
+    #[cfg(target_os = "macos")]
+    cmd.envs(crate::login_env::login_env().iter().cloned());
 
     if !path_prefixes.is_empty() {
         let prefix_refs: Vec<&Path> = path_prefixes.iter().map(PathBuf::as_path).collect();

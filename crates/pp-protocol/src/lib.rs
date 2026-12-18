@@ -1,6 +1,7 @@
 pub mod client;
 pub mod compat;
 pub mod discovery;
+pub mod login_env;
 pub mod sse;
 pub mod types;
 
