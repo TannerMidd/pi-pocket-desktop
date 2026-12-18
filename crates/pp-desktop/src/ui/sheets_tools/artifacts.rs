@@ -129,9 +129,13 @@ pub fn render_artifacts_modal(s: &DesktopState, k: &Kit) -> El {
         );
     } else {
         let home = s.app.server_meta.home.as_deref();
+        let can_delete = crate::ui::server_compat::server_feature_available(
+            s,
+            crate::ui::server_compat::ServerFeature::ArtifactDelete,
+        );
         let groups = group_artifacts_by_session(&s.app.artifacts, &s.app.sessions);
         for group in groups {
-            list_inner = list_inner.child(render_session_group(&group, home, k, &t));
+            list_inner = list_inner.child(render_session_group(&group, home, can_delete, k, &t));
         }
     }
 
@@ -157,6 +161,7 @@ pub fn render_artifacts_modal(s: &DesktopState, k: &Kit) -> El {
 fn render_session_group(
     group: &ArtifactSessionGroup<'_>,
     home: Option<&str>,
+    can_delete: bool,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
@@ -213,7 +218,7 @@ fn render_session_group(
         .padding(8.0)
         .gap(6.0);
     for (idx, art) in group.entries.iter().enumerate() {
-        rows_col = rows_col.child(render_artifact_row(idx, art, k, t));
+        rows_col = rows_col.child(render_artifact_row(idx, art, can_delete, k, t));
     }
 
     col()
@@ -260,7 +265,13 @@ fn open_artifact_overview_in_viewer(st: &mut DesktopState, art: &ArtifactOvervie
     st.open_overlay(Overlay::ArtifactViewer);
 }
 
-fn render_artifact_row(idx: usize, art: &ArtifactOverviewEntry, k: &Kit, t: &PocketTokens) -> El {
+fn render_artifact_row(
+    idx: usize,
+    art: &ArtifactOverviewEntry,
+    can_delete: bool,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
     let title = if art.title.trim().is_empty() {
         art.id.as_str()
     } else {
@@ -386,6 +397,6 @@ fn render_artifact_row(idx: usize, art: &ArtifactOverviewEntry, k: &Kit, t: &Poc
                 .items_center()
                 .child(view_btn)
                 .child(open_btn)
-                .child(del_btn),
+                .children(can_delete.then_some(del_btn)),
         )
 }

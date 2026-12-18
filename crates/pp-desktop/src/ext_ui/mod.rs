@@ -291,7 +291,11 @@ pub fn dismiss_unsupported_modules(
 /// Dispatches `BackendCommand::OpenInWebApp` for the active session (or `/` when none is open).
 pub fn open_in_web_app(s: &mut DesktopState) {
     let target = web_app_path(s.app.active_session);
-    let owner = s.app.user.role.eq_ignore_ascii_case("owner");
+    let owner = s.app.user.role.eq_ignore_ascii_case("owner")
+        && crate::ui::server_compat::server_feature_available(
+            s,
+            crate::ui::server_compat::ServerFeature::SignInLink,
+        );
     s.send_command(BackendCommand::OpenInWebApp { target, owner });
 }
 

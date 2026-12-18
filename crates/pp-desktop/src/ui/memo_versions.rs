@@ -128,6 +128,7 @@ pub(super) fn topbar_version(s: &DesktopState, room: &RoomState, rid: Conversati
     (room.presence.len(), room.viewers.len(), room.clients).hash(&mut h);
     s.app.seen_at.get(&rid).hash(&mut h);
     s.topbar_more_menu.hash(&mut h);
+    super::server_compat::feature_mask(s).hash(&mut h);
     h.finish()
 }
 
@@ -149,6 +150,7 @@ pub(super) fn rail_version(s: &DesktopState) -> u64 {
         unordered(s.app.seen_at.iter()).hash(&mut h);
         s.app.pinned_sessions.hash(&mut h);
     }
+    super::server_compat::feature_mask(s).hash(&mut h);
     h.finish()
 }
 
@@ -164,6 +166,7 @@ pub(super) fn status_version(s: &DesktopState, room: Option<&RoomState>) -> u64 
     )
         .hash(&mut h);
     s.app.demo_mode.hash(&mut h);
+    super::server_compat::feature_mask(s).hash(&mut h);
     (s.app.guard.enabled, s.app.guard.ready, s.app.guard.available).hash(&mut h);
     if let Some(snap) = &s.app.usage_snapshot {
         for prov in &snap.providers {

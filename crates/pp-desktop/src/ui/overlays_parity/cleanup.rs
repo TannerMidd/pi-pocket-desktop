@@ -2245,21 +2245,32 @@ pub(super) fn push_session_cleanup(
     }
 
     // Extras (P-018): Worktree inventory, Automatic worktree cleanup, and Database purge scheduling.
-    // Hidden while the plan load failed (or before the initial plan loads without preloaded data, X-221).
+    // Hidden while the plan load failed (or before the initial plan loads without preloaded data, X-221),
+    // and gated by server version (X-247).
     if plan_error.is_none() {
-        if s.cleanup_plan.is_some()
-            || s.cleanup_ui.inventory.is_some()
-            || s.cleanup_ui.inventory_error.is_some()
+        let can_worktree_cleanup = crate::ui::server_compat::server_feature_available(
+            s,
+            crate::ui::server_compat::ServerFeature::WorktreeCleanup,
+        );
+        if can_worktree_cleanup
+            && (s.cleanup_plan.is_some()
+                || s.cleanup_ui.inventory.is_some()
+                || s.cleanup_ui.inventory_error.is_some())
         {
             body = body.child(render_worktree_inventory_section(s, now_ms, k, t));
         }
-        if s.cleanup_plan.is_some()
-            || s.cleanup_ui.auto_status.is_some()
-            || s.cleanup_ui.auto_error.is_some()
+        if can_worktree_cleanup
+            && (s.cleanup_plan.is_some()
+                || s.cleanup_ui.auto_status.is_some()
+                || s.cleanup_ui.auto_error.is_some())
         {
             body = body.child(render_auto_cleanup_section(s, now_ms, k, t));
         }
-        if let Some(db_section) = render_database_purge_section(s, now_ms, k, t) {
+        if crate::ui::server_compat::server_feature_available(
+            s,
+            crate::ui::server_compat::ServerFeature::ScheduledSessionPurge,
+        ) && let Some(db_section) = render_database_purge_section(s, now_ms, k, t)
+        {
             body = body.child(db_section);
         }
     }

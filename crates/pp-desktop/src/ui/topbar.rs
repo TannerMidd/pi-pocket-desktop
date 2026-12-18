@@ -1178,9 +1178,12 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
 
     // 2b. Design Studio (when pocket-design is on or the room has HTML artifacts)
     let design_artifacts_count = s.design_artifacts_for(room_id).len();
-    let design_enabled = has_extension(s, "pocket-design")
+    let design_enabled = crate::ui::server_compat::server_feature_available(
+        s,
+        crate::ui::server_compat::ServerFeature::DesignStudio,
+    ) && (has_extension(s, "pocket-design")
         || has_extension(s, "design")
-        || design_artifacts_count > 0;
+        || design_artifacts_count > 0);
     if design_enabled {
         let active = s.app.inspector == InspectorTab::Design;
         let count = (design_artifacts_count > 0).then(|| design_artifacts_count.to_string());

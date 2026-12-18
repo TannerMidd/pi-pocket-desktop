@@ -33,12 +33,27 @@ pub(super) fn worktree_preview_for<'a>(
 
 /// Whether `cwd` has a ready worktree preview (matching web `worktree-preview.js`:
 /// `preview.ok === true && preview.status === "ready"`).
+///
+/// On servers older than 0.36.0 (without `ServerFeature::WorktreePreview`), returns `true` so
+/// session creation is not blocked waiting for a preview route that does not exist.
 pub(super) fn worktree_preview_ready(s: &DesktopState, cwd: &str) -> bool {
+    if !crate::ui::server_compat::server_feature_available(
+        s,
+        crate::ui::server_compat::ServerFeature::WorktreePreview,
+    ) {
+        return true;
+    }
     worktree_preview_for(s, cwd).is_some_and(|p| p.ok && p.status == "ready")
 }
 
-/// Requests a folder-keyed worktree preview when `target` is non-empty.
+/// Requests a folder-keyed worktree preview when `target` is non-empty and the server supports it.
 pub(super) fn request_worktree_preview(st: &mut DesktopState, target: &str) {
+    if !crate::ui::server_compat::server_feature_available(
+        st,
+        crate::ui::server_compat::ServerFeature::WorktreePreview,
+    ) {
+        return;
+    }
     let trimmed = target.trim();
     if trimmed.is_empty() {
         return;
@@ -71,7 +86,12 @@ pub(super) fn append_worktree_section(
         .fill(t.card)
         .border(
             1.0,
-            if worktree_on {
+            if worktree_on
+        && crate::ui::server_compat::server_feature_available(
+            s,
+            crate::ui::server_compat::ServerFeature::WorktreePreview,
+        )
+    {
                 t.brand.alpha(0.45)
             } else {
                 t.hair
@@ -112,7 +132,12 @@ pub(super) fn append_worktree_section(
         );
     form_body = form_body.child(worktree_toggle);
 
-    if worktree_on {
+    if worktree_on
+        && crate::ui::server_compat::server_feature_available(
+            s,
+            crate::ui::server_compat::ServerFeature::WorktreePreview,
+        )
+    {
         let preview = worktree_preview_for(s, current_cwd);
         let (dot_col, bg_col, status_line, detail_line, low_space_warn) =
             if let Some(prev) = preview {

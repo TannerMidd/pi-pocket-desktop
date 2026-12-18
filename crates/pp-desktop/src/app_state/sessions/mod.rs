@@ -57,7 +57,12 @@ impl DesktopState {
             return;
         }
         let prev = self.last_seen_sent.get(&conv_id).copied().unwrap_or(0);
-        if watermark > prev {
+        if watermark > prev
+            && crate::ui::server_compat::server_feature_available(
+                self,
+                crate::ui::server_compat::ServerFeature::CrossDeviceSeen,
+            )
+        {
             self.last_seen_sent.insert(conv_id, watermark);
             self.send_command(BackendCommand::MarkSeen {
                 items: vec![(conv_id, watermark)],
@@ -98,7 +103,12 @@ impl DesktopState {
                 self.design.artifacts_loading = true;
                 self.design.system_loading = true;
                 self.send_command(BackendCommand::LoadDesignArtifacts { conv_id: id });
-                self.send_command(BackendCommand::LoadDesignSystem { conv_id: id });
+                if crate::ui::server_compat::server_feature_available(
+                    self,
+                    crate::ui::server_compat::ServerFeature::DesignSystem,
+                ) {
+                    self.send_command(BackendCommand::LoadDesignSystem { conv_id: id });
+                }
             }
             self.prefetch_visible_entry_images(id);
         }
@@ -148,7 +158,11 @@ impl DesktopState {
         if !self.is_ordinary_session(conv_id) {
             return;
         }
-        let has_agy = has_extension_named(&self.app.server_meta.extensions, "antigravity");
+        let has_agy = has_extension_named(&self.app.server_meta.extensions, "antigravity")
+            && crate::ui::server_compat::server_feature_available(
+                self,
+                crate::ui::server_compat::ServerFeature::Antigravity,
+            );
         let has_ask_someone = has_extension_named(&self.app.server_meta.extensions, "ask-someone");
         if has_agy && (force || !self.agy_runs_requested.contains(&conv_id)) {
             self.agy_runs_requested.insert(conv_id);
@@ -191,7 +205,12 @@ impl DesktopState {
             }
         }
 
-        if is_hidden {
+        if is_hidden
+            && crate::ui::server_compat::server_feature_available(
+                self,
+                crate::ui::server_compat::ServerFeature::HiddenSessions,
+            )
+        {
             self.send_command(BackendCommand::SetSubagentHidden {
                 conv_id: subagent_conv_id,
                 hidden: false,

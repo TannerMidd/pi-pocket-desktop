@@ -233,12 +233,25 @@ pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
         &t,
     );
 
+    let design_system_available = crate::ui::server_compat::server_feature_available(
+        s,
+        crate::ui::server_compat::ServerFeature::DesignSystem,
+    );
+    let active_tab = if !design_system_available
+        && matches!(s.design.tab, DesignTab::System | DesignTab::Check)
+    {
+        DesignTab::Canvas
+    } else {
+        s.design.tab
+    };
+
     // 2. Mode tabs bar
     let mode_tabs = render_mode_tabs(
-        s.design.tab,
+        active_tab,
         selected_art.map_or(0, |a| a.versions.len()),
         open_comments_count,
         system_resp.is_some_and(DesignSystemResponse::exists),
+        design_system_available,
         check_errors,
         check_warnings,
         k,
@@ -246,7 +259,7 @@ pub fn render_design_studio(s: &DesktopState, k: &Kit) -> El {
     );
 
     // 3. Active tab body
-    let body = match s.design.tab {
+    let body = match active_tab {
         DesignTab::Canvas => {
             render_canvas_tab(s, conv_id, &artifacts, selected_art, active_version, k, &t)
         }

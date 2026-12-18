@@ -16,6 +16,7 @@ use rune_kit::{Kit, ScrollBar};
 use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::server_compat::{ServerFeature, server_feature_available};
 
 pub(crate) use self::default_model::apply_default_model;
 pub(crate) use self::default_model::set_default_model_picker_open;
@@ -52,12 +53,18 @@ pub fn render_settings_modal(s: &DesktopState, k: &Kit) -> El {
         .min_w(0.0)
         .padding(16.0)
         .gap(14.0)
-        .child(auto_compact::render_auto_compact(s, k, &t))
+        .children(auto_compact::render_auto_compact(s, k, &t))
         .child(guard::render_guard(s, k, &t))
         .child(rate_limit::render_rate_limit(s, k, &t))
-        .child(worktrees::render_worktrees(s, k, &t))
+        .children(
+            server_feature_available(s, ServerFeature::WorktreePreview)
+                .then(|| worktrees::render_worktrees(s, k, &t)),
+        )
         .child(default_model::render_default_model(s, k, &t))
-        .child(classifier::render_classifier(s, k, &t))
+        .children(
+            server_feature_available(s, ServerFeature::ClassifierHub)
+                .then(|| classifier::render_classifier(s, k, &t)),
+        )
         .child(subagents::render_subagents(s, k, &t));
 
     let scroll_body = col()

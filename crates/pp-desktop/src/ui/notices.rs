@@ -446,7 +446,12 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
                 })
                 .build(),
         );
-    } else if is_open_in_web {
+    } else if is_open_in_web
+        && crate::ui::server_compat::server_feature_available(
+            s,
+            crate::ui::server_compat::ServerFeature::SignInLink,
+        )
+    {
         let label = crate::ext_ui::OPEN_IN_WEB_LABEL;
         let body = kit_focus_ring(
             row()

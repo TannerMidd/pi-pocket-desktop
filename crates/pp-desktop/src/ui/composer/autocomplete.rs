@@ -349,7 +349,11 @@ pub(super) fn resolve_autocomplete_for_state(
         &s.app.server_meta.extension_commands,
     )?;
     if let AutocompleteKind::Slash(ref mut items) = ac
-        && !s.app.user.role.eq_ignore_ascii_case("owner")
+        && (!s.app.user.role.eq_ignore_ascii_case("owner")
+            || !crate::ui::server_compat::server_feature_available(
+                s,
+                crate::ui::server_compat::ServerFeature::SessionCleanup,
+            ))
     {
         items.retain(|item| item.name != "cleanup");
         if items.is_empty() {

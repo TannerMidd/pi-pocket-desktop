@@ -247,15 +247,23 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
             t,
             |st: &mut DesktopState| st.run_named_action("providers"),
         ))
-        .child(render_tool_row(
-            "tool-usage-spend",
-            &icons::DOLLAR,
-            "Usage & Spend",
-            "Provider rate limits & session budgets",
-            ToolTrailing::None,
-            t,
-            |st: &mut DesktopState| st.run_named_action("usage-spend"),
-        ))
+        .children(
+            crate::ui::server_compat::server_feature_available(
+                s,
+                crate::ui::server_compat::ServerFeature::Usage,
+            )
+            .then(|| {
+                render_tool_row(
+                    "tool-usage-spend",
+                    &icons::DOLLAR,
+                    "Usage & Spend",
+                    "Provider rate limits & session budgets",
+                    ToolTrailing::None,
+                    t,
+                    |st: &mut DesktopState| st.run_named_action("usage-spend"),
+                )
+            }),
+        )
         .child(render_tool_row(
             "tool-memory",
             &icons::BOOK,

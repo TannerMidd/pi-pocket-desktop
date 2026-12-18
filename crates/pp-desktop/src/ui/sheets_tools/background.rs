@@ -519,7 +519,12 @@ impl DesktopState {
         }
 
         // 3. Job status refresh (every 3 s while the Job status disclosure is open).
-        if self.background_ui.jobs_open {
+        if self.background_ui.jobs_open
+            && crate::ui::server_compat::server_feature_available(
+                self,
+                crate::ui::server_compat::ServerFeature::BackgroundJobs,
+            )
+        {
             if self.background_ui.jobs_inflight {
                 schedule(now + LIST_POLL_INTERVAL_SECS);
             } else {
@@ -652,7 +657,13 @@ pub fn render_background_modal(s: &DesktopState, k: &Kit) -> El {
                     chars: BACKGROUND_OUTPUT_CHARS,
                 });
             }
-            if st.background_ui.jobs_open && !st.background_ui.jobs_inflight {
+            if st.background_ui.jobs_open
+                && !st.background_ui.jobs_inflight
+                && crate::ui::server_compat::server_feature_available(
+                    st,
+                    crate::ui::server_compat::ServerFeature::BackgroundJobs,
+                )
+            {
                 st.background_ui.jobs_inflight = true;
                 st.background_ui.last_jobs_poll_secs = Some(st.now_secs);
                 st.send_command(BackendCommand::LoadBackgroundJobs {
@@ -680,7 +691,11 @@ pub fn render_background_modal(s: &DesktopState, k: &Kit) -> El {
         )
         .child(refresh_btn);
 
-    let jobs_section = render_job_status_section(s, cid, k, &t);
+    let jobs_section = crate::ui::server_compat::server_feature_available(
+        s,
+        crate::ui::server_compat::ServerFeature::BackgroundJobs,
+    )
+    .then(|| render_job_status_section(s, cid, k, &t));
 
     // Task list (bounded scroll that shrinks cleanly at short viewports)
     let mut tasks_inner = col().w_full().padding(12.0).gap(6.0);
@@ -879,7 +894,7 @@ pub fn render_background_modal(s: &DesktopState, k: &Kit) -> El {
         })
         .child(header)
         .child(toolbar)
-        .child(jobs_section)
+        .children(jobs_section)
         .child(task_scroll)
         .child(output_section)
 }
