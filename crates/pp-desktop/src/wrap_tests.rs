@@ -2018,3 +2018,128 @@ fn b216a_p091_tool_step_decision_renders_allowed_and_denied_by_name() {
     let narrow = run(make_state(), (390.0, 1400.0));
     assert_no_horizontal_overflow(&narrow, "primary-tc-", "B2-16a P-091 narrow 390x1400");
 }
+
+#[test]
+fn b219b_p087_rate_limit_300_char_reason_fits_390x844() {
+    use crate::text_flow::check::rect_of;
+    use crate::worker::BackendCommand;
+    use pp_protocol::types::LiveLimit;
+    use pp_state::{ActiveModal, AppAction};
+
+    const NOW_MS: u64 = 1_760_000_100_000;
+    let reason_300 = format!(
+        "Rate limit exceeded for anthropic/claude-sonnet-4-6: {}",
+        "a".repeat(250)
+    );
+    assert!(reason_300.len() >= 300);
+
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(cmd_tx), None, true);
+    st.apply_scene("chat");
+    st.app.demo_mode = false;
+    st.app.sidebar_folded = true;
+    st.live_clock_anchor.set(Some((NOW_MS, 0.0)));
+
+    let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+    room.approvals.clear();
+    room.surfaces.clear();
+    room.live.busy = true;
+    room.live.limit = Some(LiveLimit {
+        provider: "anthropic".into(),
+        model_id: Some("claude-sonnet-4-6".into()),
+        kind: "rate".into(),
+        until: NOW_MS + 75_000,
+        reason: reason_300.clone(),
+        tries: 2,
+        probing: false,
+    });
+    room.order = vec![9100];
+    room.entries.clear();
+    room.entries.insert(
+        9100,
+        ClientEntry::User {
+            id: 9100,
+            text: "continue".into(),
+            images: 0,
+            from: None,
+            files: None,
+            at: Some(NOW_MS - 18_000),
+            presentation: None,
+        },
+    );
+
+    let mut rt = run(st, (390.0, 844.0));
+
+    assert!(has_key(&rt, "primary-liveline"), "live line must render");
+    assert!(has_text(&rt, "Waiting to retry"), "rate-limit state text");
+    assert!(has_text(&rt, "next try in "), "next-try countdown");
+    assert!(has_text(&rt, "run time "), "elapsed run time");
+    assert!(has_key(&rt, "primary-liveline-retry-now"), "Retry now button");
+    assert!(
+        has_key(&rt, "primary-liveline-switch-model"),
+        "Switch model button"
+    );
+    assert!(has_key(&rt, "primary-liveline-stop"), "Stop button");
+
+    let card = rect_of(&rt, "primary-liveline");
+    let card_left = card[0];
+    let card_right = card[0] + card[2];
+    for btn_key in [
+        "primary-liveline-retry-now",
+        "primary-liveline-switch-model",
+        "primary-liveline-stop",
+    ] {
+        let r = rect_of(&rt, btn_key);
+        assert!(
+            r[0] >= card_left - 1.0 && r[0] + r[2] <= card_right + 1.0,
+            "button `{btn_key}` ({r:?}) must stay inside live line column ({card:?})"
+        );
+    }
+
+    assert_no_horizontal_overflow(
+        &rt,
+        "primary-liveline",
+        "B2-19b P-087 rate-limit 300-char reason collapsed at 390x844",
+    );
+
+    // Expand the 300-char reason and re-check horizontal overflow!
+    rt.click("primary-liveline-why");
+    for step in 4..7 {
+        rt.frame(step as f64 * 0.5);
+    }
+    assert_no_horizontal_overflow(
+        &rt,
+        "primary-liveline",
+        "B2-19b P-087 rate-limit 300-char reason expanded at 390x844",
+    );
+
+    // Click Retry now → dispatches RetryLimit { conv_id: 101 }
+    while cmd_rx.try_recv().is_ok() {}
+    rt.click("primary-liveline-retry-now");
+    let mut retried = Vec::new();
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        if let BackendCommand::RetryLimit { conv_id } = cmd {
+            retried.push(conv_id);
+        }
+    }
+    assert_eq!(retried, vec![101], "Retry now must send RetryLimit");
+
+    // Click Stop → dispatches AppAction::Abort(101)
+    rt.click("primary-liveline-stop");
+    let mut aborted = Vec::new();
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        if let BackendCommand::App(AppAction::Abort(cid)) = cmd {
+            aborted.push(cid);
+        }
+    }
+    assert_eq!(aborted, vec![101], "Stop must send Abort");
+
+    // Click Switch model → opens ModelPicker modal
+    rt.click("primary-liveline-switch-model");
+    rt.frame(4.0);
+    assert!(
+        matches!(rt.state.app.active_modal, Some(ActiveModal::ModelPicker)),
+        "Switch model must open ModelPicker, got {:?}",
+        rt.state.app.active_modal
+    );
+}
