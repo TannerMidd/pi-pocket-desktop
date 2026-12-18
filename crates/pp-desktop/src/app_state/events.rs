@@ -537,6 +537,15 @@ impl DesktopState {
             // ── end of transcript.cards lane header ──
             BackendEvent::ArtifactContentLoaded { key, content } => {
                 self.artifact_contents.insert(key.clone(), content.clone());
+                let img_key = format!("artifact:{key}");
+                self.image_fetch_failed.remove(&img_key);
+                self.image_auto_requested
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&img_key);
+                if is_svg_artifact_payload(&self.app, &key, &content) {
+                    self.preview_svg(img_key, &content);
+                }
                 if let Some(viewer) = &mut self.artifact_viewer {
                     let expected_ver = format!(
                         "{}:{}:{}",
@@ -551,6 +560,7 @@ impl DesktopState {
                 }
             }
             BackendEvent::ArtifactContentFailed { key } => {
+                self.mark_image_fetch_failed(&format!("artifact:{key}"));
                 if let Some(viewer) = &mut self.artifact_viewer {
                     let expected_ver = format!(
                         "{}:{}:{}",
@@ -1083,4 +1093,34 @@ impl DesktopState {
             }
         }
     }
+}
+
+fn is_svg_artifact_payload(app: &pp_state::AppState, key: &str, content: &str) -> bool {
+    let mut parts = key.splitn(3, ':');
+    if let (Some(cid_s), Some(art_id), _) = (parts.next(), parts.next(), parts.next())
+        && let Ok(cid) = cid_s.parse::<pp_protocol::types::ConversationId>()
+        && let Some(room) = app.rooms.get(&cid)
+        && let Some(art) = room.artifacts.iter().find(|a| a.id == art_id)
+        && art.r#type.to_ascii_lowercase().contains("svg")
+    {
+        return true;
+    }
+
+    let trimmed = content.trim_start();
+    let head: String = trimmed.chars().take(32).collect();
+    let head_lower = head.to_ascii_lowercase();
+    if head_lower.starts_with("<!doctype") || head_lower.starts_with("<html") {
+        return false;
+    }
+    if head_lower.starts_with("<svg") {
+        return true;
+    }
+    if head_lower.starts_with("<?xml") {
+        let probe: String = trimmed.chars().take(512).collect();
+        let lower = probe.to_ascii_lowercase();
+        if let Some(svg_pos) = lower.find("<svg") {
+            return lower.find("<html").is_none_or(|html_pos| svg_pos < html_pos);
+        }
+    }
+    false
 }

@@ -216,6 +216,7 @@ pub fn render_transcript_pane(
                     .sum(),
             );
             let artifacts_sig = artifacts_state_sig(room);
+            let extras_sig = step_extras_sig(s, room);
             let outside_sig = (
                 linked_sessions_sig(s, room),
                 s.image_fetch_failed.len(),
@@ -224,6 +225,7 @@ pub fn render_transcript_pane(
                 room.files.len(),
                 room.prompts.len(),
                 live_memo_second(s, room),
+                extras_sig,
             );
             let segments_ver = (
                 (
@@ -639,6 +641,7 @@ fn render_transcript_segments_col(
     let room_busy = room.is_busy();
     let live_second = live_memo_second(s, room);
     let artifacts_sig = artifacts_state_sig(room);
+    let extras_sig = step_extras_sig(s, room);
     let linked_sig = linked_sessions_sig(s, room);
 
     let mut first_reply_idx: HashMap<u64, usize> = HashMap::new();
@@ -890,6 +893,7 @@ fn render_transcript_segments_col(
                             room.subagents.len(),
                             img_sig,
                             artifacts_sig,
+                            extras_sig,
                             theme_key,
                             group_second,
                         ),
@@ -1092,6 +1096,39 @@ fn artifacts_state_sig(room: &RoomState) -> (usize, usize, u64) {
         room.artifacts_ended.len(),
         art_acc ^ ended_acc.rotate_left(17),
     )
+}
+
+fn step_extras_sig(s: &DesktopState, room: &RoomState) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (s.app.inspector == pp_state::InspectorTab::Browser).hash(&mut h);
+    room.browser.as_ref().map(|b| b.available).hash(&mut h);
+    s.app.user.role.hash(&mut h);
+    s.app.server_meta.extensions.len().hash(&mut h);
+    s.artifact_contents.len().hash(&mut h);
+    s.svg_rasters_drawn_count().hash(&mut h);
+    if let Some(mem) = &room.memory {
+        true.hash(&mut h);
+        mem.owner.hash(&mut h);
+        mem.pending_all.hash(&mut h);
+        mem.lessons.len().hash(&mut h);
+        for lesson in &mem.lessons {
+            lesson.id.hash(&mut h);
+            lesson.text.hash(&mut h);
+            lesson.scope.hash(&mut h);
+            lesson.project_name.hash(&mut h);
+            lesson.pending.hash(&mut h);
+            if let Some(prop) = &lesson.proposal {
+                true.hash(&mut h);
+                prop.text.hash(&mut h);
+                prop.forget.hash(&mut h);
+            } else {
+                false.hash(&mut h);
+            }
+        }
+    } else {
+        false.hash(&mut h);
+    }
+    h.finish()
 }
 
 fn pending_approval_label(approvals: &[ApprovalRequest]) -> &'static str {
@@ -1314,7 +1351,42 @@ fn activity_group_image_sig(
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for item in items {
         let result_entry = match item {
-            ActivityItem::Tool { result, .. } => *result,
+            ActivityItem::Tool {
+                name,
+                result,
+                live_slot,
+                ..
+            } => {
+                if name.eq_ignore_ascii_case("artifact")
+                    || name.eq_ignore_ascii_case("artifact_inline")
+                {
+                    let details = result
+                        .and_then(|r| match r {
+                            ClientEntry::ToolResult { details, .. } => details.as_ref(),
+                            _ => None,
+                        })
+                        .or_else(|| live_slot.and_then(|slot| slot.details.as_ref()));
+                    if let Some(id) = details
+                        .and_then(|d| d.get("id"))
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let ver = details
+                            .and_then(|d| d.get("version"))
+                            .and_then(|v| {
+                                v.as_u64()
+                                    .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                            })
+                            .unwrap_or(1)
+                            .max(1);
+                        let img_key = format!("artifact:{conv_id}:{id}:{ver}");
+                        s.decoded_images.contains_key(&img_key).hash(&mut hasher);
+                        s.svg_raster_drawn(&img_key).hash(&mut hasher);
+                        s.image_fetch_failed.contains(&img_key).hash(&mut hasher);
+                    }
+                }
+                *result
+            }
             ActivityItem::OrphanToolResult { entry } => Some(*entry),
             ActivityItem::Thinking { .. } => None,
         };
