@@ -124,7 +124,7 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                 .color(t.muted),
         )
         .child(el().grow(1.0))
-        .child(
+        .child(sheet_button(
             row()
                 .key("sidebar-new-session")
                 .h(26.0)
@@ -134,15 +134,16 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                 .radius(t.r_control)
                 .fill(t.brand_fill)
                 .hover_fill(t.brand_fill_hover)
-                .cursor(Cursor::Pointer)
-                .hit()
                 .help("Start a new session")
-                .on_press(|st: &mut DesktopState| {
-                    st.run_named_action("new-session");
-                })
-                .child(icons::svg(&icons::PLUS, 12.5, t.brand_fill_ink))
+                .child(icons::svg(&icons::PLUS, 12.5, t.brand_fill_ink).a11y_hidden())
                 .child(text("New").font(k.ty.small_medium).color(t.brand_fill_ink)),
-        );
+            "New session",
+            false,
+            k,
+            |st: &mut DesktopState| {
+                st.run_named_action("new-session");
+            },
+        ));
 
     let (list_inner, first_visible) =
         render_grouped_sessions_list(s, family, by_id, ref_now_ms, t, k);
