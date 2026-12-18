@@ -64,7 +64,14 @@ pub(super) fn format_timestamp_short(ms: u64) -> String {
     format!("{hours:02}:{mins:02} UTC")
 }
 
-pub(super) fn pill_badge(label: impl Into<String>, fg: Color, bg: Color, border: Color, k: &Kit, t: &PocketTokens) -> El {
+pub(super) fn pill_badge(
+    label: impl Into<String>,
+    fg: Color,
+    bg: Color,
+    border: Color,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
     el().px(6.0)
         .py(1.5)
         .radius(t.r_pill)
@@ -75,7 +82,8 @@ pub(super) fn pill_badge(label: impl Into<String>, fg: Color, bg: Color, border:
             text(label.into())
                 .font(TextStyle::new(10.0, 600.0).lh(12.0))
                 .color(fg)
-                .truncate(),
+                .truncate()
+                .fluid(),
         )
         .font(k.ty.small)
 }
@@ -100,6 +108,7 @@ pub(super) fn small_action_btn(
         .px(8.5)
         .gap(5.0)
         .items_center()
+        .fluid()
         .radius(t.r_control)
         .fill(fill)
         .border(1.0, border)
@@ -108,7 +117,7 @@ pub(super) fn small_action_btn(
         .hit()
         .on_press(on_click)
         .child(icons::svg(icon, 12.5, icon_fg))
-        .child(text(label).font(k.ty.small_medium).color(fg))
+        .child(text(label).font(k.ty.small_medium).color(fg).truncate().fluid())
 }
 
 pub(super) fn seg_btn(

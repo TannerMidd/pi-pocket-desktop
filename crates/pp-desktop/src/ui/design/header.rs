@@ -4,6 +4,7 @@ use rune::{Color, Cursor, El, TextStyle, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::{DesignTab, DesktopState};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -60,6 +61,7 @@ pub(super) fn render_studio_header(
         .px(8.5)
         .gap(5.0)
         .items_center()
+        .fluid()
         .radius(t.r_control)
         .fill(t.card)
         .border(1.0, t.hair_strong)
@@ -74,7 +76,13 @@ pub(super) fn render_studio_header(
             }
         })
         .child(icons::svg(&icons::EXTERNAL, 12.5, t.muted))
-        .child(text("Open in Browser").font(k.ty.small_medium).color(t.text));
+        .child(
+            text("Open in Browser")
+                .font(k.ty.small_medium)
+                .color(t.text)
+                .truncate()
+                .fluid(),
+        );
 
     let close_btn = el()
         .key("design-hdr-close")
@@ -91,17 +99,18 @@ pub(super) fn render_studio_header(
         })
         .child(icons::svg(&icons::CLOSE, 14.0, t.muted));
 
-    let title_row = row()
-        .key("design-hdr-top")
-        .w_full()
-        .min_w(0.0)
-        .gap(8.0)
+    let title_group = row()
+        .key("design-hdr-title")
+        .gap(6.0)
         .items_center()
+        .fluid()
         .child(icons::svg(&icons::SPARKLE, 15.0, t.brand))
         .child(
             text("Design Studio")
                 .font(TextStyle::new(13.0, 640.0).lh(16.0))
-                .color(t.text),
+                .color(t.text)
+                .truncate()
+                .fluid(),
         )
         .child(pill_badge(
             format!("{}", artifacts.len()),
@@ -110,15 +119,33 @@ pub(super) fn render_studio_header(
             t.hair,
             k,
             t,
-        ))
-        .child(el().grow(1.0))
+        ));
+
+    let actions_group = row()
+        .key("design-hdr-actions")
+        .gap(4.0)
+        .items_center()
+        .flex_wrap()
+        .min_w(0.0)
         .child(refresh_btn)
         .child(open_browser_btn)
         .child(close_btn);
 
+    let title_row = row()
+        .key("design-hdr-top")
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .child(title_group)
+        .child(actions_group);
+
     let mut header = col()
         .key("design-studio-header")
         .w_full()
+        .min_w(0.0)
         .px(12.0)
         .py(9.0)
         .gap(7.0)
@@ -131,6 +158,7 @@ pub(super) fn render_studio_header(
         let mut picker = row()
             .key("design-artifact-picker")
             .w_full()
+            .min_w(0.0)
             .gap(5.0)
             .flex_wrap()
             .items_center();
@@ -150,6 +178,7 @@ pub(super) fn render_studio_header(
                 .px(8.0)
                 .gap(5.0)
                 .items_center()
+                .fluid()
                 .radius(t.r_pill)
                 .fill(if is_sel { t.brand_soft } else { t.card })
                 .border(
@@ -171,6 +200,7 @@ pub(super) fn render_studio_header(
                         .font(if is_sel { k.ty.small_medium } else { k.ty.small })
                         .color(if is_sel { t.brand } else { t.text })
                         .truncate()
+                        .fluid()
                         .max_w(160.0),
                 )
                 .child(pill_badge(
@@ -183,14 +213,9 @@ pub(super) fn render_studio_header(
                 ));
 
             if let Some(grp) = art.group.as_deref().filter(|g| !g.trim().is_empty()) {
-                pill = pill.child(pill_badge(
-                    grp,
-                    t.link,
-                    t.well,
-                    t.link.alpha(0.35),
-                    k,
-                    t,
-                ));
+                pill = pill.child(
+                    pill_badge(grp, t.link, t.well, t.link.alpha(0.35), k, t).max_w(96.0),
+                );
             }
 
             pill = pill.child(
@@ -266,9 +291,11 @@ pub(super) fn render_mode_tabs(
     row()
         .key("design-mode-tabs")
         .w_full()
+        .min_w(0.0)
         .px(12.0)
         .py(6.0)
         .gap(4.0)
+        .flex_wrap()
         .items_center()
         .fill(t.well)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)

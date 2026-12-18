@@ -1,9 +1,10 @@
 use pp_protocol::types::{ConversationId, DesignArtifactSummary};
 use pp_state::format_bytes;
-use rune::{Cursor, El, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text};
+use rune::{Align, Cursor, El, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 
 use crate::app_state::{DesignBackdrop, DesignTab, DesignViewport, DesktopState};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -25,8 +26,10 @@ pub(super) fn render_canvas_tab(
     // 1. Canvas toolbar: Viewport switcher, Backdrop toggle, Render Preview, Export actions
     let mut vp_group = row()
         .key("design-vp-group")
+        .min_w(0.0)
         .gap(2.0)
         .padding(2.0)
+        .flex_wrap()
         .radius(t.r_control)
         .fill(t.well)
         .border(1.0, t.hair);
@@ -36,25 +39,30 @@ pub(super) fn render_canvas_tab(
         DesignViewport::Mobile,
     ] {
         let active = s.design.viewport == vp;
-        vp_group = vp_group.child(seg_btn(
-            format!("design-vp-{vp:?}"),
-            &format!("{} {}", vp.label(), vp.dimensions_label()),
-            active,
-            k,
-            t,
-            move |st: &mut DesktopState| {
-                if st.design.viewport != vp {
-                    st.design.viewport = vp;
-                    st.render_active_design_preview();
-                }
-            },
-        ));
+        vp_group = vp_group.child(
+            seg_btn(
+                format!("design-vp-{vp:?}"),
+                vp.label(),
+                active,
+                k,
+                t,
+                move |st: &mut DesktopState| {
+                    if st.design.viewport != vp {
+                        st.design.viewport = vp;
+                        st.render_active_design_preview();
+                    }
+                },
+            )
+            .help(format!("{} ({})", vp.label(), vp.dimensions_label())),
+        );
     }
 
     let mut bd_group = row()
         .key("design-backdrop-group")
+        .min_w(0.0)
         .gap(2.0)
         .padding(2.0)
+        .flex_wrap()
         .radius(t.r_control)
         .fill(t.well)
         .border(1.0, t.hair);
@@ -79,7 +87,8 @@ pub(super) fn render_canvas_tab(
     let mut toolbar = row()
         .key("design-canvas-toolbar")
         .w_full()
-        .gap(8.0)
+        .min_w(0.0)
+        .gap(6.0)
         .flex_wrap()
         .items_center()
         .child(vp_group)
@@ -92,33 +101,41 @@ pub(super) fn render_canvas_tab(
 
         let aid_render = aid.clone();
         let vp_render = vp_str.clone();
-        toolbar = toolbar.child(small_action_btn(
-            "design-render-btn",
-            &icons::EYE,
-            if s.design.preview_loading {
-                "Rendering…"
-            } else {
-                "Render Preview"
-            },
-            true,
-            k,
-            t,
-            move |st: &mut DesktopState| {
-                let key = format!("design:{conv_id}:{aid_render}:{ver}:{vp_render}");
-                st.decoded_images.remove(&key);
-                st.design.preview_loading = true;
-                st.design.preview_error = None;
-                st.send_command(BackendCommand::RenderDesignPreview {
-                    conv_id,
-                    artifact_id: aid_render.clone(),
-                    version: Some(ver),
-                    viewport: vp_render.clone(),
-                });
-            },
-        ));
+        toolbar = toolbar.child(
+            small_action_btn(
+                "design-render-btn",
+                &icons::EYE,
+                if s.design.preview_loading {
+                    "Rendering…"
+                } else {
+                    "Render"
+                },
+                true,
+                k,
+                t,
+                move |st: &mut DesktopState| {
+                    let key = format!("design:{conv_id}:{aid_render}:{ver}:{vp_render}");
+                    st.decoded_images.remove(&key);
+                    st.design.preview_loading = true;
+                    st.design.preview_error = None;
+                    st.send_command(BackendCommand::RenderDesignPreview {
+                        conv_id,
+                        artifact_id: aid_render.clone(),
+                        version: Some(ver),
+                        viewport: vp_render.clone(),
+                    });
+                },
+            )
+            .help("Render Chromium preview on server"),
+        );
 
         // Export quick actions
-        let mut export_row = row().key("design-export-bar").gap(4.0).items_center();
+        let mut export_row = row()
+            .key("design-export-bar")
+            .min_w(0.0)
+            .gap(4.0)
+            .flex_wrap()
+            .items_center();
         let formats: &[(&str, &str)] = if art.is_deck() {
             &[
                 ("png", "PNG"),
@@ -163,9 +180,11 @@ pub(super) fn render_canvas_tab(
             row()
                 .key("design-last-export")
                 .w_full()
+                .min_w(0.0)
                 .px(10.0)
                 .py(7.0)
                 .gap(8.0)
+                .flex_wrap()
                 .items_center()
                 .radius(t.r_row)
                 .fill(t.ok_soft)
@@ -174,7 +193,7 @@ pub(super) fn render_canvas_tab(
                 .child(
                     col()
                         .grow(1.0)
-                        .min_w(0.0)
+                        .fluid()
                         .gap(1.0)
                         .child(
                             text(format!(
@@ -183,13 +202,15 @@ pub(super) fn render_canvas_tab(
                                 format_bytes(exp.size as f64)
                             ))
                             .font(k.ty.small_medium)
-                            .color(t.text),
+                            .color(t.text)
+                            .flow(),
                         )
                         .child(
                             text(&exp.path)
                                 .font(TextStyle::new(10.0, 480.0).mono().lh(13.0))
                                 .color(t.muted)
-                                .truncate(),
+                                .truncate()
+                                .fluid(),
                         ),
                 )
                 .child(
@@ -199,6 +220,7 @@ pub(super) fn render_canvas_tab(
                         .py(3.5)
                         .gap(4.0)
                         .items_center()
+                        .fluid()
                         .radius(t.r_control)
                         .fill(t.card)
                         .border(1.0, t.hair_strong)
@@ -243,6 +265,7 @@ pub(super) fn render_canvas_tab(
 
         let bezel_chrome = row()
             .w_full()
+            .min_w(0.0)
             .px(10.0)
             .py(6.0)
             .gap(8.0)
@@ -272,7 +295,7 @@ pub(super) fn render_canvas_tab(
                 .color(t.muted)
                 .truncate()
                 .grow(1.0)
-                .min_w(0.0),
+                .fluid(),
             );
 
         let frame_h = match vp {
@@ -298,7 +321,9 @@ pub(super) fn render_canvas_tab(
             col()
                 .key("design-preview-loading")
                 .w_full()
+                .min_w(0.0)
                 .h(340.0)
+                .padding(20.0)
                 .center()
                 .gap(8.0)
                 .fill(canvas_bg)
@@ -306,7 +331,10 @@ pub(super) fn render_canvas_tab(
                 .child(
                     text("Rendering Chromium preview…")
                         .font(k.ty.ui_medium)
-                        .color(t.text),
+                        .color(t.text)
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
                 )
                 .child(
                     text(format!(
@@ -315,7 +343,10 @@ pub(super) fn render_canvas_tab(
                         vp.dimensions_label()
                     ))
                     .font(k.ty.small)
-                    .color(canvas_fg),
+                    .color(canvas_fg)
+                    .w_full()
+                    .align(Align::Center)
+                    .flow(),
                 )
         } else if let Some(err) = s.design.preview_error.as_deref() {
             let aid_retry = art.id.clone();
@@ -323,6 +354,7 @@ pub(super) fn render_canvas_tab(
             col()
                 .key("design-preview-error")
                 .w_full()
+                .min_w(0.0)
                 .h(300.0)
                 .padding(20.0)
                 .center()
@@ -332,9 +364,19 @@ pub(super) fn render_canvas_tab(
                 .child(
                     text("Preview unavailable")
                         .font(k.ty.ui_medium)
-                        .color(t.text),
+                        .color(t.text)
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
                 )
-                .child(text(err).font(k.ty.small).color(canvas_fg).wrap())
+                .child(
+                    text(err)
+                        .font(k.ty.small)
+                        .color(canvas_fg)
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
+                )
                 .child(small_action_btn(
                     "design-preview-retry",
                     &icons::RELOAD,
@@ -359,6 +401,7 @@ pub(super) fn render_canvas_tab(
             col()
                 .key("design-preview-idle")
                 .w_full()
+                .min_w(0.0)
                 .h(300.0)
                 .padding(20.0)
                 .center()
@@ -368,7 +411,10 @@ pub(super) fn render_canvas_tab(
                 .child(
                     text("Ready to capture preview")
                         .font(k.ty.ui_medium)
-                        .color(t.text),
+                        .color(t.text)
+                        .w_full()
+                        .align(Align::Center)
+                        .flow(),
                 )
                 .child(small_action_btn(
                     "design-preview-capture",
@@ -394,6 +440,7 @@ pub(super) fn render_canvas_tab(
             col()
                 .key("design-device-bezel")
                 .w_full()
+                .min_w(0.0)
                 .radius(t.r_card)
                 .border(1.0, t.hair_strong)
                 .clip_rounded(t.r_card)
@@ -411,6 +458,7 @@ pub(super) fn render_canvas_tab(
                 let mut strip = row()
                     .key("design-variation-cards")
                     .w_full()
+                    .min_w(0.0)
                     .gap(8.0)
                     .flex_wrap();
                 for sib in &siblings {
@@ -433,8 +481,9 @@ pub(super) fn render_canvas_tab(
                     strip = strip.child(
                         col()
                             .key(format!("design-var-{}", sib.id))
-                            .min_w(165.0)
+                            .flex_basis(175.0)
                             .grow(1.0)
+                            .fluid()
                             .padding(10.0)
                             .gap(6.0)
                             .radius(t.r_card)
@@ -450,6 +499,7 @@ pub(super) fn render_canvas_tab(
                             .child(
                                 row()
                                     .w_full()
+                                    .min_w(0.0)
                                     .gap(6.0)
                                     .items_center()
                                     .justify_between()
@@ -457,7 +507,8 @@ pub(super) fn render_canvas_tab(
                                         text(&sib_title)
                                             .font(k.ty.small_medium)
                                             .color(t.text)
-                                            .truncate(),
+                                            .truncate()
+                                            .fluid(),
                                     )
                                     .child(
                                         text(format!("v{}", sib.latest_version()))
@@ -468,7 +519,9 @@ pub(super) fn render_canvas_tab(
                             .child(
                                 row()
                                     .w_full()
+                                    .min_w(0.0)
                                     .gap(6.0)
+                                    .flex_wrap()
                                     .child(small_action_btn(
                                         format!("design-var-sel-{}", sib.id),
                                         &icons::EYE,
@@ -511,6 +564,7 @@ pub(super) fn render_canvas_tab(
                     col()
                         .key("design-variations-section")
                         .w_full()
+                        .min_w(0.0)
                         .gap(6.0)
                         .child(
                             text(format!(
@@ -518,7 +572,9 @@ pub(super) fn render_canvas_tab(
                                 siblings.len()
                             ))
                             .font(k.ty.small_medium)
-                            .color(t.muted),
+                            .color(t.muted)
+                            .w_full()
+                            .flow(),
                         )
                         .child(strip),
                 );
@@ -529,6 +585,7 @@ pub(super) fn render_canvas_tab(
         let starter_card = col()
             .key("design-canvas-empty")
             .w_full()
+            .min_w(0.0)
             .padding(24.0)
             .gap(12.0)
             .center()
@@ -539,16 +596,23 @@ pub(super) fn render_canvas_tab(
             .child(
                 text("No HTML designs in this session yet")
                     .font(TextStyle::new(14.0, 620.0).lh(18.0))
-                    .color(t.text),
+                    .color(t.text)
+                    .w_full()
+                    .align(Align::Center)
+                    .flow(),
             )
             .child(
                 text("Ask Pi to design a page, prototype, or slide deck — or pick an HTML artifact above.")
                     .font(k.ty.small)
                     .color(t.muted)
-                    .wrap(),
+                    .w_full()
+                    .align(Align::Center)
+                    .flow(),
             )
             .child(
                 row()
+                    .w_full()
+                    .min_w(0.0)
                     .gap(8.0)
                     .flex_wrap()
                     .center()
@@ -599,6 +663,7 @@ pub(super) fn render_canvas_tab(
     col()
         .key("design-canvas-scroll")
         .w_full()
+        .min_w(0.0)
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
