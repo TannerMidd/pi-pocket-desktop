@@ -33,8 +33,24 @@ pub use spawn::{LaunchConfig, spawn_backend_worker};
 fn user_facing_error(err: &pp_protocol::ProtocolError) -> String {
     match err {
         pp_protocol::ProtocolError::Api { message, .. } if !message.trim().is_empty() => {
-            message.clone()
+            message.trim().to_string()
         }
+        pp_protocol::ProtocolError::Api {
+            status: 401 | 403, ..
+        } => pp_protocol::sse::AUTH_REFUSED_REASON.to_string(),
+        pp_protocol::ProtocolError::Api { status, .. } => {
+            format!("Request failed (HTTP {status})")
+        }
+        pp_protocol::ProtocolError::Http(req_err) => {
+            if req_err.is_connect() {
+                "Cannot reach the server".to_string()
+            } else if req_err.is_timeout() {
+                "Request timed out".to_string()
+            } else {
+                "Connection to the server failed".to_string()
+            }
+        }
+        pp_protocol::ProtocolError::Json(_) => "Unexpected response from the server".to_string(),
         other => other.to_string(),
     }
 }

@@ -1755,3 +1755,126 @@ async fn t19_tr04_no_connection_sends_no_subscription() {
     assert!(log.lock().unwrap().is_empty(), "{:?}", log.lock().unwrap());
     server.abort();
 }
+
+// ── T-09: readable user-facing errors (TR-17) ────────────────────────────────
+
+/// Finds a loopback port that refuses TCP connections right now.
+async fn closed_loopback_url() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn t09_tr17_user_facing_error_maps_api_and_http_connect_errors() {
+    use super::user_facing_error;
+    use pp_protocol::ProtocolError;
+
+    assert_eq!(
+        user_facing_error(&ProtocolError::Api {
+            status: 409,
+            message: "  Already running  ".into(),
+        }),
+        "Already running"
+    );
+    assert_eq!(
+        user_facing_error(&ProtocolError::Api {
+            status: 500,
+            message: "   ".into(),
+        }),
+        "Request failed (HTTP 500)"
+    );
+    assert_eq!(
+        user_facing_error(&ProtocolError::Api {
+            status: 401,
+            message: String::new(),
+        }),
+        "The server refused this key"
+    );
+    assert_eq!(
+        user_facing_error(&ProtocolError::Api {
+            status: 403,
+            message: String::new(),
+        }),
+        "The server refused this key"
+    );
+
+    let unreachable = closed_loopback_url().await;
+    let client = PocketClient::new(&unreachable, "test-token").unwrap();
+    let err = client.abort(77).await.expect_err("closed port must fail");
+    assert!(
+        matches!(err, ProtocolError::Http(ref e) if e.is_connect()),
+        "expected HTTP connect error, got {err:?}"
+    );
+    assert_eq!(user_facing_error(&err), "Cannot reach the server");
+}
+
+#[tokio::test]
+async fn t09_tr17_execute_command_emits_readable_action_error() {
+    let (base_url, server_task) = spawn_mock_404_server().await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        1,
+        Arc::new(Mutex::new(HashMap::new())),
+        BackendCommand::App(AppAction::Abort(77)),
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    server_task.abort();
+
+    let api_errs: Vec<String> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e {
+            BackendEvent::Server(ServerEvent::ActionError(msg)) => Some(msg.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        api_errs,
+        vec!["Not found".to_string()],
+        "execute_command must emit the server error message, not raw HTTP status text"
+    );
+
+    // Connect error must emit "Cannot reach the server", not raw reqwest URL text.
+    events.lock().unwrap().clear();
+    let unreachable = closed_loopback_url().await;
+    let dead_client = PocketClient::new(&unreachable, "test-token").expect("client");
+    execute_command(
+        dead_client,
+        Some("conn-1".into()),
+        1,
+        Arc::new(Mutex::new(HashMap::new())),
+        BackendCommand::App(AppAction::Abort(77)),
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    let net_errs: Vec<String> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e {
+            BackendEvent::Server(ServerEvent::ActionError(msg)) => Some(msg.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(net_errs, vec!["Cannot reach the server".to_string()]);
+}
