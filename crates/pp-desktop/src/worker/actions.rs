@@ -327,6 +327,11 @@ pub(super) async fn handle_action(
         // ── end of settings.server lane header ──
         AppAction::RestartServer => {
             client.restart_server().await?;
+            emit(ServerEvent::Notice(pp_protocol::types::NoticeEvent {
+                level: "info".into(),
+                message: "Restarting… Running work continues after the restart.".into(),
+                link: None,
+            }));
         }
         AppAction::SetModelAutoCompact { model, tokens } => {
             let map = client.set_model_auto_compact(&model, tokens).await?;

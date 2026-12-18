@@ -658,6 +658,18 @@ pub struct DesktopState {
     // ── lane: people ──────────────────────────────────────────────────
     //    people: add new items at the end of this lane.
     // ── end of people lane header ──
+    /// Account card "Your name" text field (P-041).
+    pub account_name_edit: TextEdit,
+    /// Last `app.user.name` synced into `account_name_edit` so server updates do not clobber local typing (P-041).
+    pub account_name_synced: String,
+    /// True while `POST /api/me { name }` is in flight (P-041).
+    pub account_name_saving: bool,
+    /// Previous name before an optimistic save, restored if the server rejects it (P-041).
+    pub account_name_prev: Option<String>,
+    /// True while uploading or removing the user's profile photo (P-048).
+    pub account_avatar_busy: bool,
+    /// Previous avatar version before an optimistic removal, restored if the server rejects it (P-048).
+    pub account_avatar_prev: Option<u64>,
     // ── lane: appearance ──────────────────────────────────────────────
     //    appearance: add new items at the end of this lane.
     // ── end of appearance lane header ──
@@ -1000,6 +1012,12 @@ impl DesktopState {
             // ── lane: people ──────────────────────────────────────────────────
             //    people: add new items at the end of this lane.
             // ── end of people lane header ──
+            account_name_edit: TextEdit::default(),
+            account_name_synced: String::new(),
+            account_name_saving: false,
+            account_name_prev: None,
+            account_avatar_busy: false,
+            account_avatar_prev: None,
             // ── lane: appearance ──────────────────────────────────────────────
             //    appearance: add new items at the end of this lane.
             // ── end of appearance lane header ──

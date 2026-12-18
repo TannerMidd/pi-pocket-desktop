@@ -56,6 +56,7 @@ pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
             s.app.guard.ready,
             s.app.guard.available,
             sidebar::activity_boards_memo_key(s),
+            account::account_memo_key(s),
         ),
     )
         .hash(&mut h);

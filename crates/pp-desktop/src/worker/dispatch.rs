@@ -301,6 +301,13 @@ async fn handle_command(
         }
         // Handled in the worker loop (`spawn.rs`); it never reaches this dispatcher.
         BackendCommand::SwitchAccessMode { .. } => {}
+        cmd @ (BackendCommand::SetMyName { .. }
+        | BackendCommand::UploadAvatar { .. }
+        | BackendCommand::RemoveAvatar
+        | BackendCommand::FetchAvatar { .. }
+        | BackendCommand::SignOut) => {
+            super::cmd_account::handle(client, emit, emit_srv, cmd).await?;
+        }
         // ── lane: appearance ──────────────────────────────────────────────
         //    appearance: add new items at the end of this lane.
         // ── end of appearance lane header ──

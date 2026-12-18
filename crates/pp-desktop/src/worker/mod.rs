@@ -8,6 +8,7 @@ use pp_protocol::ConversationId;
 use serde_json::Value;
 
 mod actions;
+pub(crate) mod cmd_account;
 mod cmd_agy;
 mod cmd_artifacts;
 mod cmd_background;
@@ -32,7 +33,7 @@ mod cmd_trust;
 mod cmd_typing;
 mod cmd_updates;
 mod commands;
-mod dispatch;
+pub(crate) mod dispatch;
 mod events_loop;
 mod spawn;
 #[cfg(test)]

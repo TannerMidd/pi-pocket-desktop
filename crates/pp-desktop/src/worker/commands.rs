@@ -419,6 +419,23 @@ pub enum BackendCommand {
     RemoveUser {
         user_id: String,
     },
+    /// Updates this person's display name (`POST /api/me { name }`, P-041).
+    SetMyName {
+        name: String,
+    },
+    /// Uploads a new profile photo from `path` (`POST /api/me/avatar`, P-048).
+    UploadAvatar {
+        path: PathBuf,
+    },
+    /// Removes this person's profile photo (`DELETE /api/me/avatar`, P-048).
+    RemoveAvatar,
+    /// Fetches a person's profile photo (`GET /api/avatar/:id?v=<version>`, P-048).
+    FetchAvatar {
+        user_id: String,
+        version: u64,
+    },
+    /// Ends this sign-in (`POST /api/logout`) and disconnects this server (P-042).
+    SignOut,
     // ── lane: appearance ──────────────────────────────────────────────
     //    appearance: add new items at the end of this lane.
     // ── end of appearance lane header ──
@@ -916,12 +933,16 @@ impl BackendCommand {
             // ── lane: people ──────────────────────────────────────────────────
             //    people: add new items at the end of this lane.
             // ── end of people lane header ──
-            Self::ListUsers => true,
+            Self::ListUsers | Self::FetchAvatar { .. } => true,
             Self::CreateInvite { .. }
             | Self::CancelInvite { .. }
             | Self::SwitchAccessMode { .. }
             | Self::UpdateUser { .. }
-            | Self::RemoveUser { .. } => false,
+            | Self::RemoveUser { .. }
+            | Self::SetMyName { .. }
+            | Self::UploadAvatar { .. }
+            | Self::RemoveAvatar
+            | Self::SignOut => false,
             // ── lane: appearance ──────────────────────────────────────────────
             //    appearance: add new items at the end of this lane.
             // ── end of appearance lane header ──
@@ -1324,6 +1345,20 @@ pub enum BackendEvent {
         message: String,
         external_command: Option<String>,
     },
+    /// `POST /api/me { name }` succeeded (P-041).
+    MyNameSaved {
+        name: String,
+    },
+    /// `POST /api/me { name }` failed; restores the optimistic name (P-041).
+    MyNameSaveFailed,
+    /// `POST /api/me/avatar` succeeded (P-048).
+    AvatarUpdated,
+    /// `DELETE /api/me/avatar` succeeded (P-048).
+    AvatarRemoved,
+    /// Uploading or removing a profile photo failed (P-048).
+    AvatarActionFailed,
+    /// `POST /api/logout` finished and the active server connection ended (P-042).
+    SignedOut,
     // ── lane: appearance ──────────────────────────────────────────────
     //    appearance: add new items at the end of this lane.
     // ── end of appearance lane header ──

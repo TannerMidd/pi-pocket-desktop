@@ -435,6 +435,13 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             room.presence = pres_ev.people;
         }
         ServerEvent::Users(users) => {
+            if !state.user.id.is_empty()
+                && let Some(me) = users.iter().find(|u| u.id == state.user.id)
+            {
+                state.user.name = me.name.clone();
+                state.user.role = me.role.clone();
+                state.user.sessions = me.sessions.clone();
+            }
             state.users = users;
         }
         ServerEvent::InviteCreated(invite) => {
