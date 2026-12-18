@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::family::{FamilyIndex, relative_age};
 use pp_state::{AppAction, Need, Priority, Slot, folder_color_hex};
-use rune::{Color, Cursor, El, Mods, TextStyle, col, el, row, text};
+use rune::{Color, Cursor, El, Key, KeyEvent, Mods, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Kit, headless};
 
 use crate::app_state::{DesktopState, Overlay, WorkspaceBoard};
@@ -351,23 +351,23 @@ pub(super) fn render_session_row(
     };
 
     // Title row
+    let title_font = if is_active || is_unread || status == RowStatus::Approval {
+        k.ty.ui_medium
+    } else {
+        k.ty.ui
+    };
+    let title_color = if is_active { t.text } else { t.body };
     let mut title_row = row()
         .w_full()
         .gap(5.0)
         .items_center()
-        .child(
-            text(sess.display_title())
-                .font(if is_active || is_unread || status == RowStatus::Approval {
-                    k.ty.ui_medium
-                } else {
-                    k.ty.ui
-                })
-                .color(if is_active { t.text } else { t.body })
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .truncate(),
-        );
+        .child(super::search::render_highlighted_title(
+            sess.display_title(),
+            &s.app.sidebar_search,
+            title_font,
+            title_color,
+            t,
+        ));
 
     if is_pinned {
         title_row = title_row.child(
@@ -697,23 +697,46 @@ pub(super) fn render_session_row(
     }
 
     // Main clickable session row header
-    let mut main_row = row()
-        .key(format!("sess-main-{section_tag}-{sess_id}"))
-        .w_full()
-        .gap(7.0)
-        .items_center()
-        .cursor(Cursor::Pointer)
-        .on_press(move |st: &mut DesktopState| {
-            st.select_session(sess_id);
-        })
-        .on_press_with(Mods::CMD, move |st: &mut DesktopState| {
-            toggle_multi_select(st, sess_id);
-        })
-        .on_secondary_press(move |st: &mut DesktopState, _pt, _tx| {
-            st.open_overlay(Overlay::SessionActions {
-                session_id: sess_id,
-            });
-        });
+    let mut main_row = kit_focus_ring(
+        row()
+            .key(format!("sess-main-{section_tag}-{sess_id}"))
+            .w_full()
+            .gap(7.0)
+            .items_center()
+            .radius(6.0)
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .role("button")
+            .label(sess.display_title())
+            .on_press(move |st: &mut DesktopState| {
+                st.select_session(sess_id);
+            })
+            .on_press_with(Mods::CMD, move |st: &mut DesktopState| {
+                toggle_multi_select(st, sess_id);
+            })
+            .on_secondary_press(move |st: &mut DesktopState, _pt, _tx| {
+                st.open_overlay(Overlay::SessionActions {
+                    session_id: sess_id,
+                });
+            })
+            .on_key(move |st: &mut DesktopState, ev: &KeyEvent, _tx: &mut Tx| {
+                if ev.mods.alt || ev.mods.ctrl || ev.mods.cmd {
+                    return false;
+                }
+                match &ev.key {
+                    Key::Enter => {
+                        st.select_session(sess_id);
+                        true
+                    }
+                    Key::Text(ch) if ch == " " => {
+                        st.select_session(sess_id);
+                        true
+                    }
+                    _ => false,
+                }
+            }),
+        k,
+    );
 
     if is_multi_mode {
         main_row = main_row.child(

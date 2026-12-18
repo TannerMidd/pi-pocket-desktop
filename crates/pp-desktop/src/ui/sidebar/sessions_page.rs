@@ -144,7 +144,9 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                 .child(text("New").font(k.ty.small_medium).color(t.brand_fill_ink)),
         );
 
-    let (search_row, active_tag_pills) = render_search_and_filters(s, t, k);
+    let (list_inner, first_visible) =
+        render_grouped_sessions_list(s, family, by_id, ref_now_ms, t, k);
+    let (search_row, active_tag_pills) = render_search_and_filters(s, first_visible, t, k);
 
     // 4 grouping tabs in a sleek segmented control
     let mut tabs_bar = row()
@@ -326,8 +328,6 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
     } else {
         None
     };
-
-    let list_inner = render_grouped_sessions_list(s, family, by_id, ref_now_ms, t, k);
 
     let list_scroll = col()
         .key("sidebar-sessions-scroll")
