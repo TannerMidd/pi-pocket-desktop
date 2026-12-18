@@ -19,6 +19,7 @@ pub(super) async fn handle(
             if resp.get("newer").and_then(Value::as_bool) == Some(true) {
                 emit_srv(ServerEvent::Notice(pp_protocol::types::NoticeEvent {
                     level: "info".into(),
+                    link: None,
                     message: "Not dismissed: subagent failed again since.".into(),
                 }));
             }

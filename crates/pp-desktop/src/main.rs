@@ -9,12 +9,14 @@ mod theme_kit;
 mod ui;
 mod worker;
 #[cfg(test)]
+mod t43_wire_tests;
+#[cfg(test)]
 mod wrap_tests;
 
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use pp_state::{ActivityItem, TranscriptSegment, build_transcript_segments};
+use pp_state::{ActivityItem, TranscriptPart, TranscriptSegment};
 use rune::{App, AppHandle, AppSpec, Tx, Waker};
 use tokio::sync::mpsc as tokio_mpsc;
 
@@ -34,40 +36,51 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
     if s.tick_queue_interrupt(now, tx) {
         changed = true;
     }
+    if s.tick_running_schedule_confirm(now, tx) {
+        changed = true;
+    }
+    crate::ui::transcript::observe_turn_exit(s);
+    if s.tick_live_line(now, tx) {
+        changed = true;
+    }
 
     if let Some(eid) = s.scroll_to_entry_id.take() {
         let mut target_key = format!("primary-entry-{eid}");
         if let Some(room) = s.app.active_room() {
-            let segments = build_transcript_segments(room);
-            let total_segments = segments.len();
-            if let Some(seg_idx) = segments.iter().position(|seg| match seg {
-                TranscriptSegment::Entry(entry) => entry.id() == eid,
-                TranscriptSegment::ActivityGroup { .. } => false,
-            }) {
-                let from_end = total_segments - seg_idx;
-                if from_end > s.transcript_limit {
-                    s.transcript_limit = from_end.saturating_add(10);
-                }
-            } else if let Some((seg_idx, group_id)) =
-                segments.iter().enumerate().find_map(|(idx, seg)| {
-                    let TranscriptSegment::ActivityGroup { id, items, .. } = seg else {
-                        return None;
-                    };
-                    let contains = items.iter().any(|item| match item {
-                        ActivityItem::Thinking { entry_id, .. } => *entry_id == eid,
-                        ActivityItem::Tool {
-                            entry_id, result, ..
-                        } => *entry_id == eid || result.is_some_and(|r| r.id() == eid),
-                        ActivityItem::OrphanToolResult { entry } => entry.id() == eid,
-                    });
-                    contains.then(|| (idx, id.clone()))
+            // The renderer's own list: runs of words and activity groups in block order (T-11).
+            let parts = crate::ui::transcript::loaded_parts(room);
+            let total_parts = parts.len();
+            let in_group = |item: &ActivityItem<'_>| match item {
+                ActivityItem::Thinking { entry_id, .. } => *entry_id == eid,
+                ActivityItem::Tool {
+                    entry_id, result, ..
+                } => *entry_id == eid || result.is_some_and(|r| r.id() == eid),
+                ActivityItem::OrphanToolResult { entry } => entry.id() == eid,
+            };
+            let found = parts
+                .iter()
+                .position(|part| match part {
+                    TranscriptPart::Reply { entry, .. }
+                    | TranscriptPart::Segment(TranscriptSegment::Entry(entry)) => entry.id() == eid,
+                    TranscriptPart::Segment(TranscriptSegment::ActivityGroup { .. }) => false,
                 })
-            {
-                let from_end = total_segments - seg_idx;
+                .map(|idx| (idx, None))
+                .or_else(|| {
+                    parts.iter().enumerate().find_map(|(idx, part)| match part {
+                        TranscriptPart::Segment(TranscriptSegment::ActivityGroup {
+                            id, items, ..
+                        }) if items.iter().any(in_group) => Some((idx, Some(id.clone()))),
+                        _ => None,
+                    })
+                });
+            if let Some((part_idx, group_id)) = found {
+                let from_end = total_parts - part_idx;
                 if from_end > s.transcript_limit {
                     s.transcript_limit = from_end.saturating_add(10);
                 }
-                target_key = format!("primary-seg-grp-{group_id}");
+                if let Some(group_id) = group_id {
+                    target_key = format!("primary-seg-grp-{group_id}");
+                }
             } else if let Some(order_idx) = room.order.iter().position(|&id| id == eid) {
                 let from_end = room.order.len() - order_idx;
                 if from_end > s.transcript_limit {
@@ -212,6 +225,7 @@ fn main() {
 mod tests {
     use super::*;
     use crate::app_state::Overlay;
+    use pp_state::build_transcript_segments;
     use pp_state::InspectorTab;
     use rune::Env;
     use rune::{Key, KeyEvent};

@@ -40,6 +40,7 @@ pub(crate) fn render_assistant_entry(
     model: Option<&str>,
     at: Option<u64>,
     is_latest: bool,
+    answer_end: bool,
     room_busy: bool,
     has_ask_someone: bool,
     pane_key: &str,
@@ -196,8 +197,9 @@ pub(crate) fn render_assistant_entry(
         return None;
     }
 
-    let full_md = full_entry_markdown(entry);
-    if has_reply_body {
+    // Only the last run of an answer's words carries its actions (web `item.end`).
+    if has_reply_body && answer_end {
+        let full_md = full_entry_markdown(entry);
         body_col = body_col.child(render_answer_actions(
             s,
             room,

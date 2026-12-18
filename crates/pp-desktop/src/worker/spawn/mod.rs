@@ -429,6 +429,7 @@ pub fn spawn_backend_worker(
                                 {
                                     emit_server(ServerEvent::Notice(NoticeEvent {
                                         level: "info".into(),
+                                        link: None,
                                         message: "Local Pi Pocket server is already starting…"
                                             .into(),
                                     }));
@@ -479,6 +480,7 @@ pub fn spawn_backend_worker(
                                     access_switch_task = Some(tokio::spawn(async move {
                                         emit_srv(ServerEvent::Notice(NoticeEvent {
                                             level: "info".into(),
+                                            link: None,
                                             message: format!(
                                                 "Restarting Pi Pocket server in {} mode…",
                                                 access_mode_label(&mode)

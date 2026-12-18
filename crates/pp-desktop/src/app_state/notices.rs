@@ -5,6 +5,7 @@ use pp_state::{InspectorTab, PeopleTab};
 use rune::{Tx, WakeKey};
 
 use super::DesktopState;
+use crate::ui::topbar::notices::is_mark_read_notice;
 
 impl DesktopState {
     /// Keyed wake handle for auto-dismissing the active floating toast notice.
@@ -51,15 +52,17 @@ impl DesktopState {
 
     /// Dismisses a single notice by ID and cleans up any associated Undo or timer state.
     pub fn dismiss_notice_by_id(&mut self, id: u64) {
-        let was_undo = self
+        let undo_of_mark_read = self
             .app
             .notices
             .iter()
-            .find(|n| n.id == id)
-            .is_some_and(|n| n.label.as_deref() == Some("Undo"));
+            .find(|n| n.id == id && n.label.as_deref() == Some("Undo"))
+            .map(|n| is_mark_read_notice(&n.message));
         self.app.dismiss_notice(id);
-        if was_undo {
-            self.undo_archive_ids.clear();
+        match undo_of_mark_read {
+            Some(true) => crate::ui::sidebar::clear_undo_mark_read(),
+            Some(false) => self.undo_archive_ids.clear(),
+            None => {}
         }
         if self.notice_hovered_id == Some(id) {
             self.notice_hovered_id = None;
@@ -74,6 +77,7 @@ impl DesktopState {
     pub fn clear_all_notices(&mut self) {
         self.app.clear_notices();
         self.undo_archive_ids.clear();
+        crate::ui::sidebar::clear_undo_mark_read();
         self.notice_hovered_id = None;
         self.notice_active_id = None;
         self.notice_active_deadline = None;

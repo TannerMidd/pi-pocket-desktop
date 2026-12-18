@@ -148,7 +148,28 @@ pub(super) async fn handle_action(
             command,
             context,
         } => {
-            let _ = client.run_shell(id, &command, context).await?;
+            let task_id = client.run_shell(id, &command, context).await?;
+            // The pending `!` row (with Stop) reads the Running board: reload it at once, and
+            // list the new task when the board was read before the task showed (P-088).
+            match client.get_running_board().await {
+                Ok(mut board) => {
+                    if let Some(session) = board.sessions.iter_mut().find(|s| s.id == id)
+                        && !session.tasks.iter().any(|t| t.id == task_id)
+                    {
+                        session.tasks.push(pp_protocol::types::RunningBoardTask {
+                            id: task_id,
+                            kind: "pocket.shell".into(),
+                            label: format!("running {command}"),
+                            status: "running".into(),
+                            subagent: None,
+                        });
+                    }
+                    emit(ServerEvent::RunningBoardLoaded(board));
+                }
+                Err(err) => {
+                    tracing::warn!("Running board reload after RunShell failed: {err}");
+                }
+            }
         }
         // ── lane: composer.queue ──────────────────────────────────────────
         //    composer.queue: add new items at the end of this lane.
@@ -635,6 +656,7 @@ pub(super) async fn handle_action(
             emit(ServerEvent::ExtensionSettingsLoaded { slug, schema });
             emit(ServerEvent::Notice(pp_protocol::types::NoticeEvent {
                 level: "info".into(),
+                link: None,
                 message: "Extension settings saved".into(),
             }));
         }
@@ -652,6 +674,7 @@ pub(super) async fn handle_action(
             {
                 emit(ServerEvent::Notice(pp_protocol::types::NoticeEvent {
                     level: receipt.level.unwrap_or_else(|| "info".into()),
+                    link: None,
                     message: msg,
                 }));
             }

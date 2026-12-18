@@ -92,6 +92,17 @@ pub(crate) struct ParsedAgentCard {
 }
 
 pub(crate) fn parse_agent_cards(body: &str, from: Option<&str>) -> Option<Vec<ParsedAgentCard>> {
+    parse_agent_cards_authored(body, from, false)
+}
+
+/// [`parse_agent_cards`] for a message whose author the room knows: `authored` (a person typed it,
+/// `room.authors`) makes it theirs whatever it starts with, a schedule's own words aside
+/// (`web/agent-messages.js` `parseAgentMessage`).
+pub(crate) fn parse_agent_cards_authored(
+    body: &str,
+    from: Option<&str>,
+    authored: bool,
+) -> Option<Vec<ParsedAgentCard>> {
     let trimmed = body.trim();
     if trimmed.is_empty() {
         return None;
@@ -110,7 +121,7 @@ pub(crate) fn parse_agent_cards(body: &str, from: Option<&str>) -> Option<Vec<Pa
     // with `[from: Owner]` on multi-user servers).
     let named = from.is_some_and(|f| !f.trim().is_empty());
 
-    if !named {
+    if !named && !authored {
         if trimmed.starts_with("[background] Task ")
             || trimmed.starts_with("[Background task")
             || trimmed.starts_with("TASK ENDED")
@@ -162,12 +173,13 @@ pub(crate) fn parse_agent_cards(body: &str, from: Option<&str>) -> Option<Vec<Pa
         }
     }
 
-    if trimmed.starts_with("[via ") {
+    if !authored && trimmed.starts_with("[via ") {
         return parse_via_card(trimmed, false, body).map(|card| vec![card]);
     }
 
     if let Some(rest) = trimmed.strip_prefix("[scheduled] ") {
-        if rest.starts_with("[via ")
+        if !authored
+            && rest.starts_with("[via ")
             && let Some(card) = parse_via_card(rest, true, body)
         {
             return Some(vec![card]);

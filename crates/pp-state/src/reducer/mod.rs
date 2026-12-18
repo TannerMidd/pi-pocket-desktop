@@ -457,9 +457,7 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
                 notice.level
             };
             if !notice.message.trim().is_empty() {
-                // ST-22 follow-up: pass `notice.link` once `NoticeEvent.link` is added with the
-                // worker struct initializers (see issues/INBOX.md).
-                state.push_server_notice(level, notice.message, None);
+                state.push_server_notice(level, notice.message, notice.link);
             }
         }
         ServerEvent::Notify(notify) => {

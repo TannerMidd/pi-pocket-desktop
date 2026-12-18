@@ -651,6 +651,9 @@ pub struct NoticeEvent {
     pub level: String,
     #[serde(default)]
     pub message: String,
+    /// Where the notice leads (a chat mention: the session and its Chat sheet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<NoticeLink>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

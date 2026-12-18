@@ -177,6 +177,11 @@ pub fn render_transcript_pane(
                     .sum(),
             );
             let artifacts_sig = artifacts_state_sig(room);
+            let outside_sig = (
+                linked_sessions_sig(s, room),
+                s.image_fetch_failed.len(),
+                room.authors.len(),
+            );
             let segments_ver = (
                 (
                     conv_id,
@@ -209,6 +214,7 @@ pub fn render_transcript_pane(
                     artifacts_sig,
                     theme_key,
                 ),
+                outside_sig,
             );
             rune::memo(format!("{pane_key}-segments-col"), segments_ver, || {
                 render_transcript_segments_col(
@@ -349,6 +355,12 @@ pub fn render_transcript_pane(
 
     if let Some(failure) = active_run_failure(s, room) {
         content = content.child(render_run_failure_box(failure, pane_key, k, &t));
+    }
+
+    // "Stopped." with Continue (P-082) or the turn-exit dot (P-083). While busy it only notes the
+    // newest message, so the hand-off can start when `busy` drops.
+    if let Some(footer) = live::render_post_turn_footer(s, room, pane_key, k, &t) {
+        content = content.child(footer);
     }
 
     // Gentle bottom breathing room above the composer.
@@ -512,12 +524,19 @@ fn render_transcript_segments_col(
             let eid = hist_entry.id();
             let is_highlighted = s.highlighted_entry_id == Some(eid);
             let img_sig = entry_image_state_sig(s, conv_id, hist_entry);
+            let user_sig = matches!(hist_entry, ClientEntry::User { .. }).then(|| {
+                (
+                    linked_sessions_sig(s, room),
+                    room.authors.contains_key(&eid.to_string()),
+                )
+            });
             let memo_ver = (
                 conv_id,
                 eid,
                 is_highlighted,
                 s.app.expanded_tools.len(),
                 img_sig,
+                user_sig,
                 theme_key,
             );
             seg_col = seg_col.child(rune::memo(
@@ -573,6 +592,7 @@ fn render_transcript_segments_col(
         });
     let room_busy = room.is_busy();
     let artifacts_sig = artifacts_state_sig(room);
+    let linked_sig = linked_sessions_sig(s, room);
 
     let mut first_reply_idx: HashMap<u64, usize> = HashMap::new();
     let mut last_reply_idx: HashMap<u64, usize> = HashMap::new();
@@ -601,19 +621,28 @@ fn render_transcript_segments_col(
                 let latest_busy = is_latest && room_busy;
                 let img_sig = entry_image_state_sig(s, conv_id, entry);
                 let subagents_len = room.subagents.len();
+                // What a person's row draws from outside the entry: linked session titles and
+                // whether a person typed it (`authors`).
+                let user_sig = matches!(entry, ClientEntry::User { .. })
+                    .then(|| (linked_sig, room.authors.contains_key(&eid.to_string())));
                 let memo_ver = (
-                    conv_id,
-                    entry_rev,
-                    is_pinned,
-                    react_count,
-                    expanded_count,
-                    is_highlighted,
-                    is_latest,
-                    latest_busy,
-                    img_sig,
-                    has_ask_someone,
-                    subagents_len,
-                    theme_key,
+                    (
+                        conv_id,
+                        entry_rev,
+                        is_pinned,
+                        react_count,
+                        expanded_count,
+                        is_highlighted,
+                        is_latest,
+                    ),
+                    (
+                        latest_busy,
+                        img_sig,
+                        has_ask_someone,
+                        subagents_len,
+                        user_sig,
+                        theme_key,
+                    ),
                 );
                 seg_col = seg_col.child(rune::memo(
                     format!("{pane_key}-memo-entry-{eid}"),
@@ -734,6 +763,7 @@ fn render_transcript_segments_col(
                         model.as_deref(),
                         *at,
                         is_latest,
+                        is_last_run,
                         room_busy,
                         has_ask_someone,
                         &run_pane_key,
@@ -845,7 +875,7 @@ fn item_entry_id(item: &ActivityItem<'_>) -> u64 {
 
 /// The transcript parts of the loaded tail `order[loaded_from..]` only, matching `loaded_segments`
 /// while preserving block order (`TranscriptPart::Reply` runs interleaved with activity groups).
-fn loaded_parts(room: &RoomState) -> Vec<TranscriptPart<'_>> {
+pub(crate) fn loaded_parts(room: &RoomState) -> Vec<TranscriptPart<'_>> {
     let parts = build_transcript_parts(room);
     let start = loaded_from(room);
     let stray: HashSet<u64> = room.order[..start]
@@ -910,6 +940,31 @@ fn loaded_parts(room: &RoomState) -> Vec<TranscriptPart<'_>> {
             }
         })
         .collect()
+}
+
+/// The linked sessions a row can name: each linked address, its session, and that session's title
+/// and visibility in the sessions list (P-071 cards resolve them when they draw).
+fn linked_sessions_sig(s: &DesktopState, room: &RoomState) -> (usize, u64) {
+    let mut acc = 0u64;
+    for (address, peer_id) in &room.linked_peers {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        address.hash(&mut h);
+        peer_id.hash(&mut h);
+        s.app
+            .session_by_id(*peer_id)
+            .map(|peer| peer.title.as_deref())
+            .hash(&mut h);
+        acc ^= h.finish();
+    }
+    (room.linked_peers.len(), acc)
+}
+
+/// Notes the active room's busy-to-idle hand-off before the view runs, so `tick_live_line` can
+/// wake the end of the turn-exit dot (P-083). Called from `poll`.
+pub(crate) fn observe_turn_exit(s: &DesktopState) {
+    if let Some(room) = s.app.active_room() {
+        live::turn_exit_dot_active(s, room);
+    }
 }
 
 fn artifacts_state_sig(room: &RoomState) -> (usize, usize, u64) {
@@ -1127,28 +1182,26 @@ pub(crate) fn has_ask_someone_extension(s: &DesktopState) -> bool {
 
 fn entry_image_state_sig(s: &DesktopState, conv_id: ConversationId, entry: &ClientEntry) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut key_state = |key: &str| {
+        s.decoded_images.contains_key(key).hash(&mut hasher);
+        s.image_requests_inflight.contains(key).hash(&mut hasher);
+        s.image_fetch_failed.contains(key).hash(&mut hasher);
+    };
     match entry {
         ClientEntry::User {
             id, text, images, ..
         } => {
             for idx in 0..(*images as usize) {
-                let key = format!("entry:{conv_id}:{id}:{idx}");
-                s.decoded_images.contains_key(&key).hash(&mut hasher);
-                s.image_requests_inflight.contains(&key).hash(&mut hasher);
+                key_state(&format!("entry:{conv_id}:{id}:{idx}"));
             }
-            if *images == 0 {
-                for (path, _) in parse_attached_image_lines(text) {
-                    let key = format!("file:{conv_id}:{path}");
-                    s.decoded_images.contains_key(&key).hash(&mut hasher);
-                    s.image_requests_inflight.contains(&key).hash(&mut hasher);
-                }
+            // A row with an attachment list shows its pictures by path, also when `images > 0`.
+            for (path, _) in parse_attached_image_lines(text) {
+                key_state(&format!("file:{conv_id}:{path}"));
             }
         }
         ClientEntry::ToolResult { id, images, .. } => {
             for idx in 0..(images.unwrap_or(0) as usize) {
-                let key = format!("entry:{conv_id}:{id}:{idx}");
-                s.decoded_images.contains_key(&key).hash(&mut hasher);
-                s.image_requests_inflight.contains(&key).hash(&mut hasher);
+                key_state(&format!("entry:{conv_id}:{id}:{idx}"));
             }
         }
         _ => {}

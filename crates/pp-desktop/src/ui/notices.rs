@@ -11,6 +11,12 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
+/// Whether `message` is the "Marked N read." notice of the sidebar's "Mark all read" (P-005),
+/// whose Undo puts the read marks back instead of unarchiving sessions.
+pub(crate) fn is_mark_read_notice(message: &str) -> bool {
+    message.starts_with("Marked ") && message.ends_with(" read.")
+}
+
 /// Minimum compact width of a floating toast card (pt).
 const TOAST_MIN_W: f32 = 240.0;
 /// Maximum width of a floating toast card (pt).
@@ -99,7 +105,9 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
             n.id,
             n.message.clone(),
             n.level.to_ascii_lowercase(),
-            n.label.as_deref() == Some("Undo") && has_undo_ids,
+            n.label.as_deref() == Some("Undo")
+                && has_undo_ids
+                && !is_mark_read_notice(&n.message),
             n.link.clone(),
         )
     } else {
@@ -112,6 +120,9 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
         (0u64, msg, "info".to_string(), true, None)
     };
 
+    let is_mark_read_undo = front.is_some_and(|n| {
+        n.label.as_deref() == Some("Undo") && is_mark_read_notice(&n.message)
+    }) && crate::ui::sidebar::has_undo_mark_read();
     let is_open_in_web =
         front.is_some_and(|n| n.label.as_deref() == Some(crate::ext_ui::OPEN_IN_WEB_LABEL));
     let stacked_count = s.app.notices.len();
@@ -220,6 +231,26 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
                             },
                         );
                     }
+                })
+                .child(text("Undo").font(k.ty.small_medium).color(t.brand)),
+        );
+    } else if is_mark_read_undo {
+        top_row = top_row.child(
+            el().key("notice-undo-mark-read")
+                .px(8.0)
+                .py(2.0)
+                .radius(t.r_pill)
+                .fill(t.brand_soft)
+                .border(1.0, t.brand.alpha(0.48))
+                .hover_fill(t.brand.alpha(0.24))
+                .cursor(Cursor::Pointer)
+                .hit()
+                .role("button")
+                .label("Undo")
+                .help("Mark these sessions unread again")
+                .on_press(move |st: &mut DesktopState| {
+                    crate::ui::sidebar::undo_mark_all_read(st);
+                    st.dismiss_notice_by_id(notice_id);
                 })
                 .child(text("Undo").font(k.ty.small_medium).color(t.brand)),
         );

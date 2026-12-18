@@ -2167,3 +2167,138 @@ fn b112d_p162_model_refresh_notice_text() {
         "Models refreshed: 1 added, 0 removed. 10 models available. Some providers could not refresh. See Providers for details."
     );
 }
+
+// ── T-43: `!` RunShell keeps its task and shows the pending row at once (P-088) ─────────────
+
+/// A mock server: `POST /c/101/shell` answers task 77; the Running board lists session 101 without
+/// that task yet (a board read before the task shows).
+async fn t43_spawn_mock_shell_server()
+-> (String, Arc<Mutex<Vec<(String, String)>>>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_srv = seen.clone();
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let seen = seen_srv.clone();
+            tokio::spawn(async move {
+                let (head, _body) = read_request(&mut sock).await;
+                let first_line = head.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("");
+                let route = path.strip_prefix("/api").unwrap_or(path).to_string();
+                seen.lock().unwrap().push((method.clone(), route.clone()));
+                let (status, json) = if method == "POST" && route == "/c/101/shell" {
+                    ("200 OK", r#"{"taskId":77}"#)
+                } else if method == "GET" && route == "/running/board" {
+                    (
+                        "200 OK",
+                        r#"{"now":1760000000000,"sessions":[{"id":101,"title":"Demo","busy":false,"tasks":[]}],"schedules":[]}"#,
+                    )
+                } else {
+                    ("404 Not Found", r#"{"error":"Not found"}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}"), seen, handle)
+}
+
+#[tokio::test]
+async fn t43_p088_run_shell_reloads_board_and_shows_pending_row_with_stop() {
+    let (base_url, seen, server_task) = t43_spawn_mock_shell_server().await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        1,
+        Arc::new(Mutex::new(HashMap::new())),
+        BackendCommand::App(AppAction::RunShell {
+            id: 101,
+            command: "cargo check".into(),
+            context: true,
+        }),
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    server_task.abort();
+
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![
+            ("POST".to_string(), "/c/101/shell".to_string()),
+            ("GET".to_string(), "/running/board".to_string()),
+        ],
+        "P-088: RunShell must reload the Running board after it starts the command"
+    );
+    let evs = events.lock().unwrap().clone();
+    let board = evs
+        .iter()
+        .find_map(|e| match e {
+            BackendEvent::Server(ServerEvent::RunningBoardLoaded(b)) => Some(b.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("P-088: RunShell must emit RunningBoardLoaded, got {evs:?}"));
+    let tasks: Vec<_> = board
+        .sessions
+        .iter()
+        .filter(|s| s.id == 101)
+        .flat_map(|s| s.tasks.iter())
+        .filter(|t| t.id == 77)
+        .collect();
+    assert_eq!(tasks.len(), 1, "P-088: the started task is tracked once: {board:?}");
+    assert_eq!(tasks[0].kind, "pocket.shell");
+
+    // The real window draws the pending `!` row with Stop from that event.
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut st = crate::app_state::DesktopState::new_with_demo(Some(tx), None, true);
+    st.apply_scene("chat");
+    st.app.demo_mode = false;
+    st.app.inspector = pp_state::InspectorTab::None;
+    for ev in evs {
+        st.apply_backend_event(ev);
+    }
+    let mut rt = rune::Runtime::new(
+        st,
+        crate::ui::render_root,
+        (1280.0, 900.0),
+        rune::Env::new(true, 1.0),
+    );
+    for step in 0..4 {
+        rt.frame(step as f64 * 0.5);
+    }
+    let has = |key: &str| {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    };
+    assert!(
+        has("primary-sh-pend-77-stop"),
+        "P-088: the pending `!` row with Stop must show at once"
+    );
+    assert!(rt.elements().iter().any(|e| !e.exiting
+        && e.text.as_deref() == Some("Running cargo check…")));
+}
