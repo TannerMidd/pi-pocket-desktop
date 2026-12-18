@@ -121,15 +121,17 @@ pub(super) fn render_studio_header(
             t,
         ));
 
-    let actions_group = row()
+    let mut actions_group = row()
         .key("design-hdr-actions")
         .gap(4.0)
         .items_center()
         .flex_wrap()
         .min_w(0.0)
         .child(refresh_btn)
-        .child(open_browser_btn)
-        .child(close_btn);
+        .child(open_browser_btn);
+    if s.app.inspector != InspectorTab::Design {
+        actions_group = actions_group.child(close_btn);
+    }
 
     let title_row = row()
         .key("design-hdr-top")

@@ -277,8 +277,10 @@ fn design_studio_all_tabs_fit_420pt_pane_for_empty_and_seeded_states() {
         assert_fits_pane(&rt, PANE_KEY, &format!("seeded {tab:?} at 420pt"));
 
         // Verify header actions stay inside the 420 pt pane with non-zero width.
+        // Inside the inspector, `design-hdr-close` is omitted (SC-06) because the inspector
+        // header already provides `insp-close`.
         let pane = rect_of(&rt, PANE_KEY);
-        for key in ["design-hdr-refresh", "design-hdr-browser", "design-hdr-close"] {
+        for key in ["design-hdr-refresh", "design-hdr-browser"] {
             let r = rect_of(&rt, key);
             assert!(r[2] > 0.0, "{tab:?}: {key} must have positive width");
             assert!(
@@ -286,6 +288,12 @@ fn design_studio_all_tabs_fit_420pt_pane_for_empty_and_seeded_states() {
                 "{tab:?}: {key} {r:?} leaves pane {pane:?}"
             );
         }
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("design-hdr-close")),
+            "{tab:?}: SC-06 `design-hdr-close` must be hidden inside the inspector"
+        );
 
         if tab == DesignTab::Canvas {
             let render_btn = rect_of(&rt, "design-render-btn");
@@ -542,16 +550,85 @@ fn design_studio_in_full_1280x800_window_with_420pt_inspector_has_no_overflow() 
         assert_fits_pane(&rt, &studio_key, &format!("1280x800 full {tab:?}"));
         assert_no_horizontal_overflow(&rt, "inspector-slot", &format!("1280x800 insp {tab:?}"));
 
-        // Inspector close button and Design Studio close button both stay on-screen (<= 1280).
+        // Inspector close button stays on-screen (<= 1280); Design Studio's own close button is
+        // omitted while embedded in the inspector (SC-06).
         let insp_close = rect_of(&rt, "insp-close");
         assert!(
             insp_close[0] + insp_close[2] <= 1280.0 + TOL,
             "{tab:?}: inspector close button {insp_close:?} clipped off 1280 viewport"
         );
-        let design_close = rect_of(&rt, "design-hdr-close");
         assert!(
-            design_close[0] + design_close[2] <= 1280.0 + TOL,
-            "{tab:?}: design close button {design_close:?} clipped off 1280 viewport"
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("design-hdr-close")),
+            "{tab:?}: SC-06 `design-hdr-close` must not duplicate `insp-close`"
         );
     }
+}
+
+#[test]
+fn t56_sc06_design_studio_in_inspector_has_one_close_button_and_keeps_close_fullscreen() {
+    fn find_by_key<'a>(node: &'a serde_json::Value, wanted: &str) -> Option<&'a serde_json::Value> {
+        if node.get("key").and_then(|v| v.as_str()) == Some(wanted) {
+            return Some(node);
+        }
+        node.get("children")
+            .and_then(|v| v.as_array())
+            .and_then(|kids| kids.iter().find_map(|c| find_by_key(c, wanted)))
+    }
+
+    fn collect_named_close(node: &serde_json::Value, out: &mut Vec<(String, String)>) {
+        let key = node
+            .get("key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let name = node
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if name.to_ascii_lowercase().contains("close") {
+            out.push((key, name));
+        }
+        if let Some(kids) = node.get("children").and_then(|v| v.as_array()) {
+            for kid in kids {
+                collect_named_close(kid, out);
+            }
+        }
+    }
+
+    // 1. Inside the inspector: only one element named "Close" (`insp-close`); no `design-hdr-close`.
+    let s = seeded_design_state(false);
+    let rt = run_full_window(s, (1280.0, 800.0));
+    let a11y: serde_json::Value =
+        serde_json::from_str(&rt.accessibility_json().to_string()).expect("a11y json");
+    let insp = find_by_key(&a11y, "inspector-window").expect("inspector-window in a11y tree");
+    let mut close_nodes = Vec::new();
+    collect_named_close(insp, &mut close_nodes);
+    assert_eq!(
+        close_nodes.len(),
+        1,
+        "SC-06: Design Studio in inspector must expose exactly one Close button, got {close_nodes:?}"
+    );
+    assert_eq!(
+        close_nodes[0].0, "insp-close",
+        "SC-06: the sole Close button must be the inspector header's `insp-close`"
+    );
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("design-hdr-close")),
+        "SC-06: `design-hdr-close` must not render when Design Studio is inside the inspector"
+    );
+
+    // 2. Full screen / standalone (not inside the inspector): `design-hdr-close` stays visible.
+    let mut standalone = seeded_design_state(false);
+    standalone.app.inspector = InspectorTab::None;
+    let rt_full = run_studio_at(standalone, 720.0, 800.0);
+    let full_close = rect_of(&rt_full, "design-hdr-close");
+    assert!(
+        full_close[2] > 0.0 && full_close[3] > 0.0,
+        "SC-06: standalone/full-screen Design Studio must keep `design-hdr-close`"
+    );
 }
