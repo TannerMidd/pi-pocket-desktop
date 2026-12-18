@@ -8,7 +8,12 @@ mod apply_windows;
 
 use std::cmp::Ordering;
 use std::fmt;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use futures_util::StreamExt as _;
+use serde_json::Value;
 
 /// The version of this build.
 pub(crate) const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -183,6 +188,37 @@ pub(crate) fn detect_install_kind() -> InstallKind {
             None => InstallKind::Other,
         };
     }
+    linux_install_kind(
+        &exe,
+        std::env::var_os("APPIMAGE").map(PathBuf::from),
+        dirs::home_dir(),
+        dirs::data_local_dir(),
+    )
+}
+
+/// The Linux install of `exe`: an AppImage (`$APPIMAGE`), the `.deb` (`/opt/pi-pocket-desktop`),
+/// the archive's `install.sh` (`~/.local/bin` and `~/.local/share/pi-pocket-desktop`), else `Other`.
+pub(crate) fn linux_install_kind(
+    exe: &Path,
+    appimage: Option<PathBuf>,
+    home: Option<PathBuf>,
+    data: Option<PathBuf>,
+) -> InstallKind {
+    if let Some(path) = appimage.filter(|p| p.is_file()) {
+        return InstallKind::AppImage { path };
+    }
+    let exe = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    if exe.starts_with("/opt/pi-pocket-desktop") {
+        return InstallKind::Deb;
+    }
+    if let (Some(home), Some(data)) = (home, data) {
+        let dir = data.join("pi-pocket-desktop");
+        let bin = home.join(".local").join("bin").join("pi-pocket-desktop");
+        let bin = std::fs::canonicalize(&bin).unwrap_or(bin);
+        if exe == bin && dir.is_dir() {
+            return InstallKind::LinuxArchive { dir };
+        }
+    }
     InstallKind::Other
 }
 
@@ -198,42 +234,6 @@ pub(crate) fn after_start(kind: &InstallKind, cache: &Path) -> Option<UpdateResu
         return apply_windows::take_last_result(cache);
     }
     None
-}
-
-/// The releases URL: the dev-only override `PI_POCKET_DESKTOP_UPDATE_URL` with the `dev-tooling`
-/// feature, else GitHub. A release build never reads the variable.
-pub(crate) fn releases_api_url() -> String {
-    #[cfg(feature = "dev-tooling")]
-    if let Ok(url) = std::env::var("PI_POCKET_DESKTOP_UPDATE_URL")
-        && !url.trim().is_empty()
-    {
-        return url;
-    }
-    RELEASES_API_URL.to_string()
-}
-
-/// The newest release that is newer than `current`, if any.
-pub(crate) async fn check_latest(current: &str) -> Result<Option<Release>, UpdateError> {
-    let _ = current;
-    Err(UpdateError::Network("not built yet".to_string()))
-}
-
-/// The file of `release` for an install of `kind` on `arch`.
-pub(crate) fn asset_for<'a>(kind: &InstallKind, arch: Arch, release: &'a Release) -> Option<&'a Asset> {
-    let _ = (kind, arch);
-    release.assets.first().filter(|_| false)
-}
-
-/// Downloads `asset` into `dest_dir` and checks it against `SHA256SUMS` of the same `release`.
-/// `progress(done, total)` reports the bytes. On any failure the file is gone.
-pub(crate) async fn download_verified(
-    asset: &Asset,
-    release: &Release,
-    dest_dir: &Path,
-    progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
-) -> Result<PathBuf, UpdateError> {
-    let _ = (asset, release, dest_dir, progress);
-    Err(UpdateError::Network("not built yet".to_string()))
 }
 
 /// The app's own folder for update files (`<cache>/pi-pocket-desktop/updates`, mode 0700 on
@@ -258,6 +258,427 @@ pub(crate) fn make_private_dir(dir: &Path) -> Result<(), UpdateError> {
     Ok(())
 }
 
+/// The hosts that a request may go to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hosts {
+    /// `https://` on [`ALLOWED_HOSTS`] only (every release build).
+    GitHub,
+    /// A stand-in server on this computer (`127.0.0.1`, `localhost`): tests, and the dev-only
+    /// override with the `dev-tooling` feature.
+    Loopback,
+}
+
+impl Hosts {
+    /// Whether a request to `url` is allowed; else the host (or the URL) that is refused.
+    pub(crate) fn check(self, url: &str) -> Result<(), UpdateError> {
+        let parsed = url::Url::parse(url).map_err(|_| UpdateError::ForeignHost(url.to_string()))?;
+        let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+        let ok = match self {
+            Self::GitHub => parsed.scheme() == "https" && ALLOWED_HOSTS.contains(&host.as_str()),
+            Self::Loopback => {
+                matches!(parsed.scheme(), "http" | "https")
+                    && matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]")
+            }
+        };
+        if ok {
+            Ok(())
+        } else if host.is_empty() {
+            Err(UpdateError::ForeignHost(url.to_string()))
+        } else {
+            Err(UpdateError::ForeignHost(host))
+        }
+    }
+}
+
+/// Where the app asks for releases.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Source {
+    pub api_url: String,
+    pub hosts: Hosts,
+}
+
+impl Source {
+    /// GitHub, or the dev-only override (`dev-tooling` builds only).
+    pub(crate) fn current() -> Self {
+        Self::from_override(override_url())
+    }
+
+    /// The source for an override URL. A release build ignores `url`.
+    pub(crate) fn from_override(url: Option<String>) -> Self {
+        let url = url.filter(|u| !u.trim().is_empty() && cfg!(feature = "dev-tooling"));
+        match url {
+            Some(api_url) => {
+                let hosts = if Hosts::Loopback.check(&api_url).is_ok() {
+                    Hosts::Loopback
+                } else {
+                    Hosts::GitHub
+                };
+                Self { api_url, hosts }
+            }
+            None => Self {
+                api_url: RELEASES_API_URL.to_string(),
+                hosts: Hosts::GitHub,
+            },
+        }
+    }
+}
+
+/// `PI_POCKET_DESKTOP_UPDATE_URL`, read ONLY by a `dev-tooling` build.
+fn override_url() -> Option<String> {
+    #[cfg(feature = "dev-tooling")]
+    {
+        std::env::var("PI_POCKET_DESKTOP_UPDATE_URL").ok()
+    }
+    #[cfg(not(feature = "dev-tooling"))]
+    {
+        None
+    }
+}
+
+fn user_agent() -> String {
+    format!("pi-pocket-desktop/{CURRENT_VERSION}")
+}
+
+/// An HTTP client that follows a redirect only to an allowed host.
+fn client(hosts: Hosts, total: Option<Duration>) -> Result<reqwest::Client, UpdateError> {
+    let policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() > 10 {
+            return attempt.error("too many redirects");
+        }
+        match hosts.check(attempt.url().as_str()) {
+            Ok(()) => attempt.follow(),
+            Err(err) => attempt.error(err.to_string()),
+        }
+    });
+    let mut builder = reqwest::Client::builder()
+        .user_agent(user_agent())
+        .redirect(policy)
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(30));
+    if let Some(total) = total {
+        builder = builder.timeout(total);
+    }
+    builder
+        .build()
+        .map_err(|e| UpdateError::Network(e.to_string()))
+}
+
+/// A `reqwest` error in words; a refused redirect is [`UpdateError::ForeignHost`].
+fn network_error(err: &reqwest::Error) -> UpdateError {
+    if err.is_redirect() {
+        let mut why = String::new();
+        let mut cur: Option<&dyn std::error::Error> = std::error::Error::source(err);
+        while let Some(e) = cur {
+            why = e.to_string();
+            cur = e.source();
+        }
+        let host = why
+            .strip_prefix("The download moved to ")
+            .and_then(|rest| rest.split(',').next())
+            .unwrap_or("another host")
+            .to_string();
+        return UpdateError::ForeignHost(host);
+    }
+    if err.is_timeout() {
+        return UpdateError::Network("the request timed out".to_string());
+    }
+    if err.is_connect() {
+        return UpdateError::Network("no connection".to_string());
+    }
+    UpdateError::Network("the request failed".to_string())
+}
+
+/// The newest release that is newer than `current`, if any (from [`Source::current`]).
+pub(crate) async fn check_latest(current: &str) -> Result<Option<Release>, UpdateError> {
+    check_latest_from(&Source::current(), current).await
+}
+
+/// [`check_latest`] against `source`.
+pub(crate) async fn check_latest_from(
+    source: &Source,
+    current: &str,
+) -> Result<Option<Release>, UpdateError> {
+    source.hosts.check(&source.api_url)?;
+    let resp = client(source.hosts, Some(Duration::from_secs(10)))?
+        .get(&source.api_url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| network_error(&e))?;
+    let status = resp.status().as_u16();
+    if status == 403 || status == 429 {
+        return Err(UpdateError::RateLimited);
+    }
+    if !(200..300).contains(&status) {
+        return Err(UpdateError::Network(format!("GitHub answered HTTP {status}")));
+    }
+    let body = read_limited(resp, 4 * 1024 * 1024).await?;
+    let json: Value = serde_json::from_slice(&body)
+        .map_err(|_| UpdateError::BadAnswer("the release list is not JSON".to_string()))?;
+    let releases = parse_releases(&json)?;
+    Ok(newest_release(releases, current))
+}
+
+/// Reads a whole small body, at most `limit` bytes.
+async fn read_limited(resp: reqwest::Response, limit: usize) -> Result<Vec<u8>, UpdateError> {
+    let mut out = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| network_error(&e))?;
+        if out.len() + chunk.len() > limit {
+            return Err(UpdateError::TooLarge);
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// The releases of a GitHub release list, without drafts and without tags that are no version.
+pub(crate) fn parse_releases(json: &Value) -> Result<Vec<Release>, UpdateError> {
+    let list = json
+        .as_array()
+        .ok_or_else(|| UpdateError::BadAnswer("the release list is not a list".to_string()))?;
+    let mut out = Vec::new();
+    for item in list {
+        if item.get("draft").and_then(Value::as_bool) != Some(false) {
+            continue;
+        }
+        let Some(tag) = item.get("tag_name").and_then(Value::as_str) else {
+            continue;
+        };
+        let version = tag.strip_prefix('v').unwrap_or(tag).to_string();
+        if parse_version(&version).is_none() {
+            continue;
+        }
+        let assets = item
+            .get("assets")
+            .and_then(Value::as_array)
+            .map(|assets| {
+                assets
+                    .iter()
+                    .filter_map(|a| {
+                        Some(Asset {
+                            name: a.get("name")?.as_str()?.to_string(),
+                            url: a.get("browser_download_url")?.as_str()?.to_string(),
+                            size: a.get("size").and_then(Value::as_u64).unwrap_or(0),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.push(Release {
+            tag: tag.to_string(),
+            version,
+            notes_url: item
+                .get("html_url")
+                .and_then(Value::as_str)
+                .unwrap_or(RELEASES_PAGE_URL)
+                .to_string(),
+            prerelease: item.get("prerelease").and_then(Value::as_bool).unwrap_or(false),
+            assets,
+        });
+    }
+    Ok(out)
+}
+
+/// The highest release that is newer than `current`. A build that is a full release ignores
+/// pre-releases; a pre-release build takes both.
+pub(crate) fn newest_release(releases: Vec<Release>, current: &str) -> Option<Release> {
+    let current_is_pre = parse_version(current).is_some_and(|v| !v.pre.is_empty());
+    releases
+        .into_iter()
+        .filter(|r| current_is_pre || !r.prerelease)
+        .filter(|r| compare_versions(&r.version, current) == Ordering::Greater)
+        .max_by(|a, b| compare_versions(&a.version, &b.version))
+}
+
+/// The file of `release` for an install of `kind` on `arch`.
+pub(crate) fn asset_for<'a>(kind: &InstallKind, arch: Arch, release: &'a Release) -> Option<&'a Asset> {
+    let name = match (kind, arch) {
+        (InstallKind::AppImage { .. }, Arch::X86_64) => {
+            "pi-pocket-desktop-x86_64.AppImage".to_string()
+        }
+        (InstallKind::Deb, Arch::X86_64) => {
+            format!("pi-pocket-desktop_{}_amd64.deb", release.version)
+        }
+        (InstallKind::LinuxArchive { .. }, Arch::X86_64) => {
+            "pi-pocket-desktop-linux-x86_64.tar.gz".to_string()
+        }
+        (InstallKind::MacApp { .. }, Arch::Aarch64) => "pi-pocket-desktop-macos-arm64.dmg".to_string(),
+        (InstallKind::MacApp { .. }, Arch::X86_64) => "pi-pocket-desktop-macos-x64.dmg".to_string(),
+        (InstallKind::WindowsInstaller { .. }, Arch::X86_64) => {
+            "pi-pocket-desktop-windows-x64-setup.exe".to_string()
+        }
+        _ => return None,
+    };
+    release.assets.iter().find(|a| a.name == name)
+}
+
+/// The SHA-256 of the file at `path`, in lower-case hex.
+pub(crate) fn sha256_file(path: &Path) -> Result<String, UpdateError> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).map_err(|e| UpdateError::Io(e.to_string()))?;
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| UpdateError::Io(e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        ctx.update(&buf[..n]);
+    }
+    Ok(hex(ctx.finish().as_ref()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The sum of `name` in a `SHA256SUMS` text (`<sha256>  <name>`, or `<sha256> *<name>`).
+pub(crate) fn sum_for(sums: &str, name: &str) -> Option<String> {
+    sums.lines().find_map(|line| {
+        let (sum, rest) = line.trim().split_once(char::is_whitespace)?;
+        let file = rest.trim_start().trim_start_matches('*');
+        (file == name && sum.len() == 64 && sum.chars().all(|c| c.is_ascii_hexdigit()))
+            .then(|| sum.to_ascii_lowercase())
+    })
+}
+
+/// A file that is deleted when it is dropped, unless it was kept.
+struct Partial {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Downloads `asset` into `dest_dir` and checks it against `SHA256SUMS` of the same `release`.
+/// `progress(done, total)` reports the bytes. On any failure the file is gone.
+pub(crate) async fn download_verified(
+    asset: &Asset,
+    release: &Release,
+    dest_dir: &Path,
+    progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+) -> Result<PathBuf, UpdateError> {
+    download_verified_with(Source::current().hosts, asset, release, dest_dir, progress).await
+}
+
+/// [`download_verified`] with the hosts that `hosts` allows.
+pub(crate) async fn download_verified_with(
+    hosts: Hosts,
+    asset: &Asset,
+    release: &Release,
+    dest_dir: &Path,
+    progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+) -> Result<PathBuf, UpdateError> {
+    if asset.name.is_empty()
+        || asset.name.contains(['/', '\\'])
+        || asset.name.starts_with('.')
+    {
+        return Err(UpdateError::BadAnswer(format!("the file name {:?} is not safe", asset.name)));
+    }
+    hosts.check(&asset.url)?;
+    if asset.size > MAX_DOWNLOAD_BYTES {
+        return Err(UpdateError::TooLarge);
+    }
+    let sums_asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == "SHA256SUMS")
+        .ok_or_else(|| UpdateError::Checksum("the release has no SHA256SUMS".to_string()))?;
+    hosts.check(&sums_asset.url)?;
+    let http = client(hosts, None)?;
+
+    let sums_resp = http
+        .get(&sums_asset.url)
+        .send()
+        .await
+        .map_err(|e| network_error(&e))?;
+    if !sums_resp.status().is_success() {
+        return Err(UpdateError::Network(format!(
+            "SHA256SUMS: HTTP {}",
+            sums_resp.status().as_u16()
+        )));
+    }
+    let sums = read_limited(sums_resp, 64 * 1024).await?;
+    let sums = String::from_utf8_lossy(&sums);
+    let expected = sum_for(&sums, &asset.name)
+        .ok_or_else(|| UpdateError::Checksum(format!("no line for {}", asset.name)))?;
+
+    make_private_dir(dest_dir)?;
+    let final_path = dest_dir.join(&asset.name);
+    let part_path = dest_dir.join(format!("{}.part", asset.name));
+    let mut part = Partial {
+        path: part_path.clone(),
+        keep: false,
+    };
+    let mut file = open_private(&part_path)?;
+
+    let resp = http
+        .get(&asset.url)
+        .send()
+        .await
+        .map_err(|e| network_error(&e))?;
+    if !resp.status().is_success() {
+        return Err(UpdateError::Network(format!(
+            "{}: HTTP {}",
+            asset.name,
+            resp.status().as_u16()
+        )));
+    }
+    let limit = if asset.size > 0 {
+        asset.size.min(MAX_DOWNLOAD_BYTES)
+    } else {
+        MAX_DOWNLOAD_BYTES
+    };
+    let total = resp.content_length();
+    if total.is_some_and(|t| t > limit) {
+        return Err(UpdateError::TooLarge);
+    }
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut done: u64 = 0;
+    let mut stream = resp.bytes_stream();
+    progress(0, total.or((asset.size > 0).then_some(asset.size)));
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| network_error(&e))?;
+        done += chunk.len() as u64;
+        if done > limit {
+            return Err(UpdateError::TooLarge);
+        }
+        ctx.update(&chunk);
+        file.write_all(&chunk)
+            .map_err(|e| UpdateError::Io(e.to_string()))?;
+        progress(done, total.or((asset.size > 0).then_some(asset.size)));
+    }
+    file.sync_all().map_err(|e| UpdateError::Io(e.to_string()))?;
+    drop(file);
+    let got = hex(ctx.finish().as_ref());
+    if got != expected {
+        return Err(UpdateError::Checksum("the SHA-256 differs".to_string()));
+    }
+    std::fs::rename(&part_path, &final_path).map_err(|e| UpdateError::Io(e.to_string()))?;
+    part.keep = true;
+    Ok(final_path)
+}
+
+/// A new file that only this user can read and write (0600 on Unix).
+fn open_private(path: &Path) -> Result<std::fs::File, UpdateError> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    opts.open(path).map_err(|e| UpdateError::Io(e.to_string()))
+}
+
 /// Installs the verified `file` for an install of `kind`. It blocks: call it off the UI thread.
 /// An error leaves the installed app as it was.
 pub(crate) fn apply(
@@ -280,8 +701,74 @@ pub(crate) fn apply(
     }
 }
 
+/// A parsed version: the numbers and the pre-release identifiers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Version {
+    pub nums: [u64; 3],
+    pub pre: Vec<String>,
+}
+
+/// `MAJOR.MINOR.PATCH[-pre][+build]`; else `None`.
+pub(crate) fn parse_version(s: &str) -> Option<Version> {
+    let s = s.trim();
+    let s = s.split_once('+').map_or(s, |(v, _)| v);
+    let (core, pre) = match s.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (s, None),
+    };
+    let mut parts = core.split('.');
+    let mut nums = [0u64; 3];
+    for n in &mut nums {
+        let part = parts.next()?;
+        if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        *n = part.parse().ok()?;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    let pre = match pre {
+        Some(pre) => {
+            let ids: Vec<String> = pre.split('.').map(str::to_string).collect();
+            if ids.iter().any(String::is_empty) {
+                return None;
+            }
+            ids
+        }
+        None => Vec::new(),
+    };
+    Some(Version { nums, pre })
+}
+
 /// Semver order with pre-release order: `0.1.0-alpha.2 < 0.1.0-alpha.10 < 0.1.0-beta.1 < 0.1.0`.
+/// A version that cannot be read is lower than every version.
 pub(crate) fn compare_versions(a: &str, b: &str) -> Ordering {
-    let _ = (a, b);
-    Ordering::Equal
+    match (parse_version(a), parse_version(b)) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(a), Some(b)) => a.nums.cmp(&b.nums).then_with(|| compare_pre(&a.pre, &b.pre)),
+    }
+}
+
+fn compare_pre(a: &[String], b: &[String]) -> Ordering {
+    match (a.is_empty(), b.is_empty()) {
+        (true, true) => return Ordering::Equal,
+        (true, false) => return Ordering::Greater,
+        (false, true) => return Ordering::Less,
+        _ => {}
+    }
+    for (x, y) in a.iter().zip(b) {
+        let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
+            (Ok(x), Ok(y)) => x.cmp(&y),
+            (Ok(_), Err(_)) => Ordering::Less,
+            (Err(_), Ok(_)) => Ordering::Greater,
+            (Err(_), Err(_)) => x.cmp(y),
+        };
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    a.len().cmp(&b.len())
 }
