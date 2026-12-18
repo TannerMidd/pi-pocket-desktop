@@ -113,6 +113,32 @@ pub fn spawn_backend_worker(
             let mut server_choice = ServerChoice::default();
             // User commands of one conversation run in order (TR-06).
             let mut ordered = order::OrderedQueues::default();
+            // Events of a connection that is no longer the current one are dropped (ST-14, TR-12).
+            let mut scope = ConnectionScope::new(emit.clone(), server_app_owned.clone());
+
+            // Starts a connection to `$url`. The old connection's command tasks, queues and polls
+            // can no longer emit; on another server, the next connection names no session (TR-02).
+            macro_rules! connect_to {
+                ($url:expr, $token:expr) => {{
+                    let url: String = $url;
+                    if scope.begin(&url) {
+                        sse_link.want(None);
+                    }
+                    ordered = order::OrderedQueues::default();
+                    active_client = None;
+                    start_connection(
+                        url,
+                        $token,
+                        &tab_id,
+                        &mut sse_shutdown,
+                        &mut active_client,
+                        &shared_connection_id,
+                        &last_desktop_theme_stamp,
+                        &scope.emit_server,
+                        &sse_link,
+                    );
+                }};
+            }
 
             let cancel_bootstrap = |slot: &mut Option<tokio::task::JoinHandle<()>>| {
                 if let Some(handle) = slot.take() {
@@ -163,17 +189,7 @@ pub fn spawn_backend_worker(
             // Initial connection / auto-discovery & seamless local server bootstrap
             if let Some(url) = cfg.url.clone() {
                 let token = cfg.token.clone().unwrap_or_default();
-                start_connection(
-                    url,
-                    token,
-                    &tab_id,
-                    &mut sse_shutdown,
-                    &mut active_client,
-                    &shared_connection_id,
-                    &last_desktop_theme_stamp,
-                    &emit_server,
-                    &sse_link,
-                );
+                connect_to!(url, token);
             } else if let Some((url, token, detected_access)) =
                 probe_local_server(cfg.data_dir.as_deref()).await
             {
@@ -182,17 +198,7 @@ pub fn spawn_backend_worker(
                     emit(BackendEvent::DetectedServerAccess { mode, url: None });
                 }
                 info!(url = %url, access = %current_access_mode, "Connected directly to running local Pi Pocket server");
-                start_connection(
-                    url,
-                    token,
-                    &tab_id,
-                    &mut sse_shutdown,
-                    &mut active_client,
-                    &shared_connection_id,
-                    &last_desktop_theme_stamp,
-                    &emit_server,
-                    &sse_link,
-                );
+                connect_to!(url, token);
             } else if cfg.auto_spawn {
                 launch_bootstrap(
                     &mut bootstrap_task,
@@ -232,17 +238,7 @@ pub fn spawn_backend_worker(
                         if let Some(SpawnedServer { child, url, token, app_owned }) = bootstrap_result {
                             spawned_child = Some(child);
                             server_app_owned.store(app_owned, Ordering::Relaxed);
-                            start_connection(
-                                url,
-                                token,
-                                &tab_id,
-                                &mut sse_shutdown,
-                                &mut active_client,
-                                &shared_connection_id,
-                                &last_desktop_theme_stamp,
-                                &emit_server,
-                                &sse_link,
-                            );
+                            connect_to!(url, token);
                         }
                     }
                     Some((number, switch_outcome)) = access_switch_rx.recv() => {
@@ -266,17 +262,7 @@ pub fn spawn_backend_worker(
                                 spawned_child = Some(child);
                                 server_app_owned.store(app_owned, Ordering::Relaxed);
                                 current_access_mode = mode.clone();
-                                start_connection(
-                                    url.clone(),
-                                    token,
-                                    &tab_id,
-                                    &mut sse_shutdown,
-                                    &mut active_client,
-                                    &shared_connection_id,
-                                    &last_desktop_theme_stamp,
-                                    &emit_server,
-                                    &sse_link,
-                                );
+                                connect_to!(url.clone(), token);
                                 emit(BackendEvent::AccessModeSwitched {
                                     mode: mode.clone(),
                                     url: Some(url),
@@ -301,7 +287,7 @@ pub fn spawn_backend_worker(
                     }
                     _ = theme_poll_interval.tick(), if desktop_theme_polling => {
                         if let Some(client) = active_client.clone() {
-                            let emit_poll = emit_server.clone();
+                            let emit_poll = scope.emit_server.clone();
                             let stamps = last_desktop_theme_stamp.clone();
                             tokio::spawn(async move {
                                 if let Ok(resp) = client.get_desktop_theme().await {
@@ -337,17 +323,7 @@ pub fn spawn_backend_worker(
                                 stop_browser_frames(&mut browser_frames_task);
                                 stop_agy_polling(&mut agy_poll_task);
                                 server_app_owned.store(false, Ordering::Relaxed);
-                                start_connection(
-                                    url,
-                                    token,
-                                    &tab_id,
-                                    &mut sse_shutdown,
-                                    &mut active_client,
-                                    &shared_connection_id,
-                                    &last_desktop_theme_stamp,
-                                    &emit_server,
-                                    &sse_link,
-                                );
+                                connect_to!(url, token);
                             }
                             BackendCommand::App(AppAction::SpawnLocalServer) => {
                                 cancel_bootstrap(&mut access_switch_task);
@@ -366,17 +342,7 @@ pub fn spawn_backend_worker(
                                     cancel_bootstrap(&mut bootstrap_task);
                                     server_choice.next();
                                     server_app_owned.store(false, Ordering::Relaxed);
-                                    start_connection(
-                                        url,
-                                        token,
-                                        &tab_id,
-                                        &mut sse_shutdown,
-                                        &mut active_client,
-                                        &shared_connection_id,
-                                        &last_desktop_theme_stamp,
-                                        &emit_server,
-                                        &sse_link,
-                                    );
+                                    connect_to!(url, token);
                                 } else if bootstrap_task
                                     .as_ref()
                                     .is_some_and(|handle| !handle.is_finished())
@@ -537,7 +503,7 @@ pub fn spawn_backend_worker(
                             BackendCommand::SetDesktopThemePolling { enabled } => {
                                 desktop_theme_polling = enabled;
                                 if enabled && let Some(client) = active_client.clone() {
-                                    let emit_poll = emit_server.clone();
+                                    let emit_poll = scope.emit_server.clone();
                                     let stamps = last_desktop_theme_stamp.clone();
                                     tokio::spawn(async move {
                                         if let Ok(resp) = client.get_desktop_theme().await {
@@ -558,7 +524,7 @@ pub fn spawn_backend_worker(
                                     continue;
                                 };
                                 let (sd_tx, sd_rx) = watch::channel(false);
-                                let emit_frames = emit.clone();
+                                let emit_frames = scope.emit.clone();
                                 let handle = cmd_panels::spawn_browser_frames(
                                     client,
                                     conv_id,
@@ -576,7 +542,7 @@ pub fn spawn_backend_worker(
                                     continue;
                                 };
                                 let (sd_tx, sd_rx) = watch::channel(false);
-                                let emit_agy = emit.clone();
+                                let emit_agy = scope.emit.clone();
                                 let handle = cmd_agy::spawn_agy_polling(
                                     client,
                                     conv_id,
@@ -609,8 +575,8 @@ pub fn spawn_backend_worker(
                                     .lock()
                                     .ok()
                                     .and_then(|g| g.clone());
-                                let emit_ev = emit.clone();
-                                let emit_srv = emit_server.clone();
+                                let emit_ev = scope.emit.clone();
+                                let emit_srv = scope.emit_server.clone();
                                 let tab = tab_id.clone();
                                 let sub_seq = subagents_seq.clone();
                                 let bg_map = bg_attempt_ids.clone();
@@ -659,4 +625,88 @@ pub fn spawn_backend_worker(
             }
         });
     });
+}
+
+type Emit = Arc<dyn Fn(BackendEvent) + Send + Sync>;
+type EmitServer = Arc<dyn Fn(ServerEvent) + Send + Sync>;
+
+/// The emits of the current connection (ST-14, TR-12).
+///
+/// Each connection has a number. Its command tasks, queues, polls and stream get emits that send
+/// only while that number is the current one. A send holds the number's lock, so once
+/// [`ConnectionScope::begin`] returns, no event of an older connection can reach the window: a
+/// slow answer of the server that the person left is dropped.
+pub(super) struct ConnectionScope {
+    current: Arc<Mutex<u64>>,
+    base: Emit,
+    app_owned: Arc<AtomicBool>,
+    /// The address of the current connection.
+    url: Option<String>,
+    /// Sends `BackendEvent`s of the current connection.
+    pub(super) emit: Emit,
+    /// Sends `ServerEvent`s of the current connection (with the X-01 update guard).
+    pub(super) emit_server: EmitServer,
+}
+
+impl ConnectionScope {
+    pub(super) fn new(base: Emit, app_owned: Arc<AtomicBool>) -> Self {
+        let current = Arc::new(Mutex::new(0));
+        let (emit, emit_server) = Self::emits(&current, 0, &base, &app_owned);
+        Self {
+            current,
+            base,
+            app_owned,
+            url: None,
+            emit,
+            emit_server,
+        }
+    }
+
+    /// Starts the scope of a new connection to `url`. Returns `true` when `url` is another server
+    /// than the one of the connection before.
+    pub(super) fn begin(&mut self, url: &str) -> bool {
+        let number = {
+            let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+            *current += 1;
+            *current
+        };
+        (self.emit, self.emit_server) =
+            Self::emits(&self.current, number, &self.base, &self.app_owned);
+        let other = self.url.as_deref().is_some_and(|before| {
+            pp_state::normalize_server_url(before) != pp_state::normalize_server_url(url)
+        });
+        self.url = Some(url.to_string());
+        other
+    }
+
+    fn emits(
+        current: &Arc<Mutex<u64>>,
+        number: u64,
+        base: &Emit,
+        app_owned: &Arc<AtomicBool>,
+    ) -> (Emit, EmitServer) {
+        let emit: Emit = {
+            let current = current.clone();
+            let base = base.clone();
+            Arc::new(move |ev: BackendEvent| {
+                let current = current.lock().unwrap_or_else(|e| e.into_inner());
+                if *current == number {
+                    base(ev);
+                }
+            })
+        };
+        let emit_server: EmitServer = {
+            let emit = emit.clone();
+            let owned = app_owned.clone();
+            Arc::new(move |ev: ServerEvent| {
+                let ev = if owned.load(Ordering::Relaxed) {
+                    guard_app_owned_update_event(ev)
+                } else {
+                    ev
+                };
+                emit(BackendEvent::Server(ev));
+            })
+        };
+        (emit, emit_server)
+    }
 }

@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::mpsc;
 
 use pp_protocol::types::{
-    CleanupPlanResponse, ClientBlock, ClientEntry, ConversationId, UploadedAttachment,
+    CleanupPlanResponse, ClientBlock, ClientEntry, ConversationId, ServerEvent, UploadedAttachment,
 };
 use pp_state::{
     ActiveModal, AppAction, AppState, ConnectionStatus, LocalPrefs, PaletteDef, RoomState,
@@ -565,6 +565,10 @@ pub struct DesktopState {
     // ── end of protocol lane header ──
     /// The server version whose compatibility warning the user dismissed (X-01).
     pub server_compat_dismissed: Option<String>,
+    /// After Connect to another server: the address of the server that this window left, until
+    /// another server says `connected`. Events of the old server that were on their way are
+    /// dropped until then (ST-14, TR-12).
+    pub leaving_server: Option<String>,
 }
 
 impl Default for DesktopState {
@@ -818,6 +822,7 @@ impl DesktopState {
             //    protocol: add new items at the end of this lane.
             // ── end of protocol lane header ──
             server_compat_dismissed: None,
+            leaving_server: None,
         };
 
         if !demo_mode && !cfg!(test) {
@@ -1201,10 +1206,109 @@ impl DesktopState {
             }
         }
         for ev in drained {
-            self.apply_backend_event(ev);
+            self.take_backend_event(ev);
             changed = true;
         }
         changed
+    }
+
+    /// Applies one event of the worker. After Connect to another server, it drops the events of
+    /// the old server until another server says `connected`; a `connected` or `hello` that starts
+    /// another server or person also forgets this window's server state (ST-14, TR-12).
+    pub fn take_backend_event(&mut self, ev: BackendEvent) {
+        if let Some(left) = &self.leaving_server {
+            match &ev {
+                BackendEvent::Server(ServerEvent::Connected { url }) => {
+                    if pp_state::normalize_server_url(url) == *left {
+                        // A late reconnect of the old server's stream.
+                        return;
+                    }
+                    self.leaving_server = None;
+                }
+                BackendEvent::Server(
+                    ServerEvent::Reconnecting { .. }
+                    | ServerEvent::Disconnected { .. }
+                    | ServerEvent::Closing
+                    | ServerEvent::Notice(_),
+                )
+                | BackendEvent::DetectedServerAccess { .. }
+                | BackendEvent::AccessModeSwitched { .. }
+                | BackendEvent::AccessModeError { .. } => {}
+                _ => return,
+            }
+        }
+        let other_server = match &ev {
+            BackendEvent::Server(ServerEvent::Connected { url }) => {
+                pp_state::starts_other_server(&self.app, url)
+            }
+            BackendEvent::Server(ServerEvent::Hello(hello)) => {
+                pp_state::is_other_person(&self.app, &hello.user.id)
+            }
+            _ => false,
+        };
+        if other_server {
+            self.forget_server_scope();
+        }
+        self.apply_backend_event(ev);
+    }
+
+    /// Forgets what this window keeps of one server: the `AppState` part
+    /// ([`pp_state::reset_server_scope`]) and the desktop caches and views of its sessions. Keeps
+    /// the look, the layout, and the local prefs; saves the draft of the open session first.
+    pub fn forget_server_scope(&mut self) {
+        if self.app.active_session.is_some() {
+            self.save_current_draft();
+        }
+        pp_state::reset_server_scope(&mut self.app);
+        self.composer_edit.replace_text("");
+        self.overlay = None;
+        self.decoded_images.clear();
+        self.image_requests_inflight.clear();
+        self.image_fetch_failed.clear();
+        if let Ok(mut asked) = self.image_auto_requested.lock() {
+            asked.clear();
+        }
+        self.browser_frame_meta.clear();
+        self.browser_frame_rev = self.browser_frame_rev.wrapping_add(1);
+        self.workspace_board = None;
+        self.team_bar_open.clear();
+        self.team_bar_show_finished.clear();
+        self.team_bar_stop_confirm = None;
+        self.subagents_board_selected = None;
+        self.ask_drafts.clear();
+        self.ask_other_drafts.clear();
+        self.find_loading_history = false;
+        self.highlighted_entry_id = None;
+        self.scroll_to_entry_id = None;
+        self.lightbox_image_key = None;
+        self.artifact_viewer = None;
+        self.artifact_contents.clear();
+        self.agy_run_viewer = None;
+        self.agy_expanded_steps.clear();
+        self.agy_step_diffs.clear();
+        self.agy_stop_armed = false;
+        self.agy_runs_requested.clear();
+        self.ask_someone_requested.clear();
+        self.cleanup_plan = None;
+        self.cleanup_job = None;
+        self.invite_qr_pixels = None;
+        self.tag_edit_ids.clear();
+        self.undo_archive_ids.clear();
+        self.exported_markdown_preview = None;
+        self.last_seen_sent.clear();
+        self.ext_setting_edits.clear();
+        self.ext_setting_drafts.clear();
+        self.ext_confirm_toggle = None;
+        self.surface_pending.clear();
+        self.surface_text_edits.clear();
+        self.surface_confirm = None;
+        self.design = DesignStudioState::default();
+        self.diff_cache_key = None;
+        self.diff_selected_idx = 0;
+        self.pending_attachments = SessionAttachments::default();
+        self.sending_messages.clear();
+        self.retry_requests.clear();
+        self.changes_revert_pending.clear();
     }
 
     /// Sends an `AppAction` to the background worker and applies responsive optimistic updates.
@@ -1217,11 +1321,21 @@ impl DesktopState {
         // Optimistic UI feedback where appropriate
         match &action {
             AppAction::Connect { url, token } => {
+                // ST-14: another server shows none of the old one's sessions, and the old one's
+                // late answers are dropped until the new one says `connected`.
+                let left = pp_state::normalize_server_url(&self.app.server_url);
+                self.leaving_server = None;
+                if pp_state::normalize_server_url(url) != left {
+                    self.forget_server_scope();
+                    self.leaving_server = Some(left);
+                }
                 self.app.server_url = url.clone();
                 self.app.server_token = token.clone();
                 self.app.connection = ConnectionStatus::Connecting { url: url.clone() };
             }
             AppAction::SpawnLocalServer => {
+                // The local server can be the one that was left: its events are its own.
+                self.leaving_server = None;
                 self.app.connection = ConnectionStatus::Discovering;
                 self.app.push_notice("info", "Starting local Pi Pocket server…");
             }
