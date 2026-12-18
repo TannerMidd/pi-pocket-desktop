@@ -303,7 +303,14 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
             let insp_room_sig = active_room_ref.map(|r| {
                 (
                     r.header.id,
-                    r.changes.as_ref().map_or(0, |c| c.files.len()),
+                    r.changes.as_ref().map(|c| {
+                        (
+                            c.repo.is_some(),
+                            c.files.len(),
+                            c.pi_only.len(),
+                            c.pi_only.first().map(|p| (p.path.as_str(), p.entry_id)),
+                        )
+                    }),
                     r.files.len(),
                     r.subagents.len(),
                     r.artifacts.len(),
@@ -331,6 +338,7 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
                 ),
                 (
                     insp_room_sig,
+                    s.app.user.role.as_str(),
                     s.file_filter_edit.text.as_str(),
                     theme_key,
                 ),
@@ -392,6 +400,7 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
 const INSPECTOR_MIN_WIDTH: f32 = 280.0;
 const INSPECTOR_MAX_WIDTH: f32 = 760.0;
 const DESIGN_INSPECTOR_MAX_WIDTH: f32 = 960.0;
+const CHANGES_INSPECTOR_MAX_WIDTH: f32 = 960.0;
 
 const SIDEBAR_MIN_WIDTH: f32 = 220.0;
 const SIDEBAR_MAX_WIDTH: f32 = 480.0;
@@ -483,10 +492,10 @@ fn place_inspector(window_w: f32, sidebar_w: Option<f32>, wanted: f32, tab_max: 
 }
 
 fn inspector_max_width(tab: pp_state::InspectorTab) -> f32 {
-    if tab == pp_state::InspectorTab::Design {
-        DESIGN_INSPECTOR_MAX_WIDTH
-    } else {
-        INSPECTOR_MAX_WIDTH
+    match tab {
+        pp_state::InspectorTab::Design => DESIGN_INSPECTOR_MAX_WIDTH,
+        pp_state::InspectorTab::Changes => CHANGES_INSPECTOR_MAX_WIDTH,
+        _ => INSPECTOR_MAX_WIDTH,
     }
 }
 
