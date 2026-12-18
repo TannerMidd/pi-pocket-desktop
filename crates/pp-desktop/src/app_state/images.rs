@@ -1,6 +1,6 @@
 //! Image cache, entry and file image fetches.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use pp_protocol::types::{ClientEntry, ConversationId};
@@ -25,6 +25,134 @@ pub struct SvgRasters {
     jobs: Vec<(String, Reply<Result<SvgPixels, String>>)>,
     /// Keys whose image in `decoded_images` already has its text.
     drawn: HashSet<String>,
+    /// Intrinsic CSS-pixel size `[width, height]` of SVG previews before 2x rasterization (X-157).
+    intrinsic_sizes: HashMap<String, [f32; 2]>,
+}
+
+/// Parses an SVG length attribute (`"240"`, `"240px"`, `"180pt"`, etc.) into CSS pixels.
+/// Rejects percentages and non-positive / non-finite values.
+fn parse_svg_length_px(raw: &str) -> Option<f32> {
+    let s = raw.trim();
+    if s.is_empty() || s.ends_with('%') {
+        return None;
+    }
+    let (num_str, scale) = if let Some(v) = s.strip_suffix("px") {
+        (v, 1.0_f32)
+    } else if let Some(v) = s.strip_suffix("pt") {
+        (v, 96.0 / 72.0)
+    } else if let Some(v) = s.strip_suffix("pc") {
+        (v, 16.0)
+    } else if let Some(v) = s.strip_suffix("in") {
+        (v, 96.0)
+    } else if let Some(v) = s.strip_suffix("cm") {
+        (v, 96.0 / 2.54)
+    } else if let Some(v) = s.strip_suffix("mm") {
+        (v, 96.0 / 25.4)
+    } else {
+        (s, 1.0)
+    };
+    let val: f32 = num_str.trim().parse().ok()?;
+    let px = val * scale;
+    (px.is_finite() && px > 0.0).then_some(px)
+}
+
+/// Parses an SVG `viewBox="minX minY width height"` attribute into `[width, height]`.
+fn parse_svg_view_box(raw: &str) -> Option<[f32; 2]> {
+    let mut nums = raw
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<f32>().ok());
+    let _min_x = nums.next()??;
+    let _min_y = nums.next()??;
+    let w = nums.next()??;
+    let h = nums.next()??;
+    (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some([w, h])
+}
+
+/// Extracts the root `<svg>` tag's intrinsic `[width, height]` in CSS pixels from its
+/// `width`, `height`, and `viewBox` attributes (X-157).
+pub(crate) fn svg_intrinsic_size_from_source(source: &str) -> Option<[f32; 2]> {
+    let lower = source.to_ascii_lowercase();
+    let mut search = 0usize;
+    let tag = loop {
+        let rel = lower[search..].find("<svg")?;
+        let start = search + rel;
+        let next = source.as_bytes().get(start + 4).copied();
+        if matches!(next, Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')) {
+            let end_rel = source[start..].find('>')?;
+            break &source[start + 4..start + end_rel];
+        }
+        search = start + 4;
+    };
+
+    let mut width: Option<f32> = None;
+    let mut height: Option<f32> = None;
+    let mut view_box: Option<[f32; 2]> = None;
+
+    let bytes = tag.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+            i += 1;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        let name = &tag[name_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let val = if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let quote = bytes[i];
+            i += 1;
+            let val_start = i;
+            while i < bytes.len() && bytes[i] != quote {
+                i += 1;
+            }
+            let s = &tag[val_start..i];
+            if i < bytes.len() {
+                i += 1;
+            }
+            s
+        } else {
+            let val_start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            &tag[val_start..i]
+        };
+
+        if name.eq_ignore_ascii_case("width") {
+            width = parse_svg_length_px(val);
+        } else if name.eq_ignore_ascii_case("height") {
+            height = parse_svg_length_px(val);
+        } else if name.eq_ignore_ascii_case("viewbox") {
+            view_box = parse_svg_view_box(val);
+        }
+    }
+
+    match (width, height, view_box) {
+        (Some(w), Some(h), _) => Some([w, h]),
+        (Some(w), None, Some([vb_w, vb_h])) => Some([w, w * (vb_h / vb_w)]),
+        (None, Some(h), Some([vb_w, vb_h])) => Some([h * (vb_w / vb_h), h]),
+        (None, None, Some(vb)) => Some(vb),
+        _ => None,
+    }
 }
 
 /// Draws `svg` with the app fonts (`rune_theme_opencode::FONTS`); generic families such as
@@ -55,7 +183,10 @@ impl DesktopState {
             self.svg_rasters.drawn.remove(&key);
             self.cache_image_bytes(key.clone(), source.as_bytes().to_vec());
         }
-        let rasters = &mut self.svg_rasters;
+        if let Some(intrinsic) = svg_intrinsic_size_from_source(source) {
+            self.svg_rasters.intrinsic_sizes.insert(key.clone(), intrinsic);
+        }
+        let rasters = &mut *self.svg_rasters;
         if rasters.drawn.contains(&key) || rasters.jobs.iter().any(|(k, _)| *k == key) {
             return;
         }
@@ -66,6 +197,31 @@ impl DesktopState {
             Ok(reply) => rasters.jobs.push((key, reply)),
             Err(err) => tracing::warn!("SVG preview job did not start: {err}"),
         }
+    }
+
+    /// Returns the image's own logical dimensions `[width, height]` in pixels for display
+    /// (e.g. Image Lightbox header, X-157). For SVGs, returns the document's intrinsic /
+    /// `viewBox` size rather than the 2x supersampled raster buffer dimensions.
+    pub fn image_display_size(&self, key: &str) -> Option<[u32; 2]> {
+        let img = self.decoded_images.get(key)?;
+        let raster = img.size()?;
+        if let Some(&[w, h]) = self.svg_rasters.intrinsic_sizes.get(key)
+            && w > 0.0
+            && h > 0.0
+            && w.is_finite()
+            && h.is_finite()
+        {
+            return Some([w.round().max(1.0) as u32, h.round().max(1.0) as u32]);
+        }
+        if let Some([w, h]) = img.intrinsic_size()
+            && w > 0.0
+            && h > 0.0
+            && w.is_finite()
+            && h.is_finite()
+        {
+            return Some([w.round().max(1.0) as u32, h.round().max(1.0) as u32]);
+        }
+        Some(raster)
     }
 
     /// Whether the image under `key` is the drawing with the app fonts.
@@ -90,6 +246,15 @@ impl DesktopState {
             match reply.take() {
                 None => self.svg_rasters.jobs.push((key, reply)),
                 Some(Ok(Ok((w, h, rgba)))) => {
+                    if let Some(prev_intrinsic) = self
+                        .decoded_images
+                        .get(&key)
+                        .and_then(|prev| prev.intrinsic_size())
+                    {
+                        self.svg_rasters
+                            .intrinsic_sizes
+                            .insert(key.clone(), prev_intrinsic);
+                    }
                     let cache = self
                         .image_cache
                         .get_or_insert_with(|| ImageCache::new(Arc::new(|| {})));
@@ -117,6 +282,8 @@ impl DesktopState {
             .get_or_insert_with(|| ImageCache::new(Arc::new(|| {})));
         let img = cache.load(bytes);
         self.decoded_images.insert(key.clone(), img);
+        self.svg_rasters.drawn.remove(&key);
+        self.svg_rasters.intrinsic_sizes.remove(&key);
         self.image_requests_inflight.remove(&key);
         self.image_fetch_failed.remove(&key);
         self.image_auto_requested

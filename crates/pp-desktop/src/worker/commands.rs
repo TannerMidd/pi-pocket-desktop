@@ -397,6 +397,17 @@ pub enum BackendCommand {
         conv_id: ConversationId,
         path: String,
     },
+    /// Downloads a session file from the server and writes it to `dest` (P-204).
+    DownloadSessionFile {
+        conv_id: ConversationId,
+        path: String,
+        dest: std::path::PathBuf,
+    },
+    /// Asks the server to reveal `path` in the host OS file manager (owner only, P-205).
+    RevealSessionPath {
+        conv_id: ConversationId,
+        path: String,
+    },
     // ── lane: people ──────────────────────────────────────────────────
     //    people: add new items at the end of this lane.
     // ── end of people lane header ──
@@ -929,7 +940,9 @@ impl BackendCommand {
             Self::FetchFileImage { .. }
             | Self::StartBrowserFrames { .. }
             | Self::StopBrowserFrames => true,
-            Self::SendBrowserInput { .. } => false,
+            Self::SendBrowserInput { .. }
+            | Self::DownloadSessionFile { .. }
+            | Self::RevealSessionPath { .. } => false,
             // ── lane: people ──────────────────────────────────────────────────
             //    people: add new items at the end of this lane.
             // ── end of people lane header ──

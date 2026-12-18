@@ -318,7 +318,7 @@ pub struct DesktopState {
     // Off-thread image decoding & live browser frame state
     pub image_cache: Option<ImageCache>,
     pub decoded_images: HashMap<String, Image>,
-    pub svg_rasters: images::SvgRasters,
+    pub svg_rasters: Box<images::SvgRasters>,
     pub image_requests_inflight: HashSet<String>,
     pub browser_frame_meta: HashMap<ConversationId, (u64, u32, u32)>,
     pub browser_frame_rev: u64,
@@ -655,6 +655,13 @@ pub struct DesktopState {
     /// Generation cell tracked inside `render_files_tab` so folder expand/collapse changes
     /// invalidate the enclosing `inspector-window` memo immediately (B3-35a, P-201).
     pub files_tree_ui_gen: std::rc::Rc<std::cell::Cell<u64>>,
+    /// Per-conversation Markdown preview toggle override `(file_path, preview_on)` (P-202).
+    /// Boxed to keep `DesktopState` stack frames compact in debug test builds.
+    #[allow(clippy::box_collection)]
+    pub file_viewer_preview: Box<HashMap<ConversationId, (String, bool)>>,
+    /// Monotonic counter bumped on each `open_file_in_viewer` jump so re-clicking the same
+    /// `path:line` link remounts the scroll anchor (X-58).
+    pub file_viewer_jump_gen: u64,
     // ── lane: people ──────────────────────────────────────────────────
     //    people: add new items at the end of this lane.
     // ── end of people lane header ──
@@ -999,6 +1006,8 @@ impl DesktopState {
             file_viewer_ui_gen: std::rc::Rc::new(std::cell::Cell::new(0)),
             files_tree_expanded: HashMap::new(),
             files_tree_ui_gen: std::rc::Rc::new(std::cell::Cell::new(0)),
+            file_viewer_preview: Box::default(),
+            file_viewer_jump_gen: 0,
             // ── lane: people ──────────────────────────────────────────────────
             //    people: add new items at the end of this lane.
             // ── end of people lane header ──
@@ -1583,6 +1592,7 @@ impl DesktopState {
         self.changes_revert_pending.clear();
         self.last_peeks_sent = None;
         self.file_viewer_wrap.clear();
+        self.file_viewer_preview.clear();
         self.queue_interrupt_pending = None;
         self.autocomplete_idx = 0;
         self.autocomplete_hide_slash = false;
@@ -1691,6 +1701,11 @@ impl DesktopState {
                 } else {
                     Some(normalized_peek_ids(ids))
                 };
+            }
+            AppAction::ViewFile { id, .. } => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    room.selected_file_line = None;
+                }
             }
             _ => {}
         }
@@ -1944,6 +1959,11 @@ impl DesktopState {
                 self.app.server_token = token.clone();
                 self.app.pending_connect_token = None;
                 self.app.push_notice("warning", "Network worker inactive in demo mode");
+            }
+            AppAction::ViewFile { id, .. } => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    room.selected_file_line = None;
+                }
             }
             _ => {}
         }

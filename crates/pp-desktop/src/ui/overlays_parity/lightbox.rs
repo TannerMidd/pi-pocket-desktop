@@ -31,8 +31,10 @@ pub(super) fn push_image_lightbox(overlays: &mut Vec<El>, s: &DesktopState, k: &
         .lightbox_image_key
         .as_deref()
         .and_then(|key| s.decoded_images.get(key));
-    let dims = img
-        .and_then(|i| i.size())
+    let dims = s
+        .lightbox_image_key
+        .as_deref()
+        .and_then(|key| s.image_display_size(key))
         .map(|[w, h]| format!("{w} x {h} px"));
 
     let header = parity_modal_header(&icons::EYE, t.brand, title, dims.as_deref(), t);

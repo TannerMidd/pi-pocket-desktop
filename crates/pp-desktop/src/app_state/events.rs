@@ -532,7 +532,15 @@ impl DesktopState {
             // ── end of transcript.view lane header ──
             BackendEvent::ImageBytesReady { key, bytes } => {
                 let is_file = key.starts_with("file:");
-                self.cache_image_bytes(key, bytes);
+                if is_file
+                    && key.to_ascii_lowercase().ends_with(".svg")
+                    && let Ok(svg_src) = std::str::from_utf8(&bytes)
+                    && svg_src.contains("<svg")
+                {
+                    self.preview_svg(key, svg_src);
+                } else {
+                    self.cache_image_bytes(key, bytes);
+                }
                 if is_file {
                     self.bump_file_viewer_ui();
                 }

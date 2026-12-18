@@ -378,6 +378,13 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             view,
         } => {
             let room = state.rooms.entry(conversation_id).or_default();
+            let same_file = room
+                .selected_file_path
+                .as_deref()
+                .is_some_and(|p| p == view.path || p == view.display);
+            if !same_file {
+                room.selected_file_line = None;
+            }
             room.selected_file_path = Some(view.path.clone());
             room.selected_file_view = Some(view);
         }

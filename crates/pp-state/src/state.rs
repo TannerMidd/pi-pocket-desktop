@@ -495,6 +495,8 @@ pub struct RoomState {
     // ── lane: panels.files_browser ────────────────────────────────────
     //    panels.files_browser: add new items at the end of this lane.
     // ── end of panels.files_browser lane header ──
+    /// Optional 1-based line number to scroll to and mark in the file viewer (X-58).
+    pub selected_file_line: Option<u32>,
     // ── lane: people ──────────────────────────────────────────────────
     //    people: add new items at the end of this lane.
     // ── end of people lane header ──

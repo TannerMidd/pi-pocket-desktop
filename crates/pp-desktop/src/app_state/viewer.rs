@@ -7,24 +7,30 @@ use super::DesktopState;
 
 impl DesktopState {
     /// Shows `path` of session `conv_id` in the Files tab, as a press on its row in the file list
-    /// does (`web/ui.js` `openFile`). A session that is not the open one opens first. `line` is
-    /// the line the link names: the viewer has no line jump yet, so it is not used.
+    /// does (`web/ui.js` `openFile`). A session that is not the open one opens first. When `line`
+    /// is `Some(n)` (`n >= 1`), the file viewer scrolls to and marks that line (X-58).
     pub fn open_file_in_viewer(&mut self, conv_id: ConversationId, path: &str, line: Option<u32>) {
-        let _ = line;
         let path = path.trim();
         if path.is_empty() {
             return;
         }
+        let target_line = line.filter(|&l| l > 0);
         if self.app.active_session != Some(conv_id) {
             self.select_session(conv_id);
-        }
-        if let Some(room) = self.app.rooms.get_mut(&conv_id) {
-            room.selected_file_path = Some(path.to_owned());
         }
         self.dispatch(AppAction::ViewFile {
             id: conv_id,
             path: path.to_owned(),
         });
+        if let Some(room) = self.app.rooms.get_mut(&conv_id) {
+            room.selected_file_path = Some(path.to_owned());
+            room.selected_file_line = target_line;
+        }
+        if target_line.is_some() {
+            self.file_viewer_preview.remove(&conv_id);
+        }
+        self.file_viewer_jump_gen = self.file_viewer_jump_gen.wrapping_add(1);
+        self.bump_file_viewer_ui();
         if self.app.inspector != InspectorTab::Files {
             self.open_inspector(InspectorTab::Files);
         }
