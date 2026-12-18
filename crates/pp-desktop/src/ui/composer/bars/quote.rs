@@ -136,9 +136,11 @@ fn ask_pip_shown(s: &DesktopState, room_id: ConversationId) -> bool {
             .is_none_or(|room| room.header.pip != Some(true))
 }
 
-/// Where the pill goes (X-185, `web/quote-reply.js` `selected`): under the last selected line,
-/// at its end; above the first line when there is no room under the last one inside `view`.
-/// `None` when no line shows or the selection is out of `view`.
+/// Where the pill goes (X-185, X-310, `web/quote-reply.js` `selected`): under the last selected
+/// line, at its end; above the first line when there is no room under the last one inside `view`;
+/// pinned inside `view`'s bottom edge next to the visible part of a tall selection when there is
+/// neither room under nor room over. `None` when no line shows, the selection is out of `view`,
+/// or `view` is too short to hold the pill.
 pub(crate) fn pill_anchor(
     rects: &[[f32; 4]],
     view: Option<[f32; 4]>,
@@ -153,12 +155,31 @@ pub(crate) fn pill_anchor(
     {
         return None;
     }
-    let room_under = view.is_none_or(|v| last[1] + last[3] + PILL_GAP + PILL_HEIGHT <= v[1] + v[3]);
-    let room_over = view.is_none_or(|v| first[1] - PILL_GAP - PILL_HEIGHT >= v[1]);
-    if room_under || !room_over {
+    let room_under = view.is_none_or(|v| {
+        let under = last[1] + last[3] + PILL_GAP;
+        under >= v[1] && under + PILL_HEIGHT <= v[1] + v[3]
+    });
+    let room_over = view.is_none_or(|v| {
+        let over_bottom = first[1] - PILL_GAP;
+        over_bottom - PILL_HEIGHT >= v[1] && over_bottom <= v[1] + v[3]
+    });
+    if room_under {
         Some((last, Side::Bottom, Align::End))
-    } else {
+    } else if room_over {
         Some((first, Side::Top, Align::Start))
+    } else if let Some(v) = view {
+        if v[3] < PILL_HEIGHT + PILL_GAP {
+            return None;
+        }
+        let anchor_line = lines
+            .iter()
+            .rev()
+            .copied()
+            .find(|r| r[1] + r[3] > v[1] && r[1] < v[1] + v[3])
+            .unwrap_or(last);
+        Some(([anchor_line[0], v[1] + v[3], anchor_line[2], 0.0], Side::Top, Align::End))
+    } else {
+        Some((last, Side::Bottom, Align::End))
     }
 }
 
@@ -1599,5 +1620,129 @@ mod tests {
         for style in pp_state::QuoteStyle::ALL.iter().copied() {
             scenario_quote_style(style);
         }
+    }
+
+    #[inline(never)]
+    fn check_x310_tall_selection_runtime() {
+        let (mut st, _rx) = connected_two_rooms();
+        let room_id = st.app.active_session.expect("demo active session");
+        let tall_text = (1..=60)
+            .map(|n| format!("Line {n}: long passage for X-310 tall selection pill visibility check."))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let entry_id = 999;
+        let room = st.app.rooms.get_mut(&room_id).expect("active room");
+        room.entries.insert(
+            entry_id,
+            pp_protocol::types::ClientEntry::Assistant {
+                id: entry_id,
+                blocks: vec![pp_protocol::types::ClientBlock::Text { text: tall_text }],
+                stop_reason: Some("stop".into()),
+                error: None,
+                at: None,
+                model: None,
+                provider: None,
+                partial: None,
+            },
+        );
+        room.order.push(entry_id);
+
+        let mut rt = full_view(st);
+        let block = format!("primary-md-{entry_id}-0");
+        let view = crate::text_flow::check::rect_of(&rt, "primary-scroll");
+        let (wx, wy) = (view[0] + view[2] / 2.0, view[1] + view[3] / 2.0);
+        let mut at_clock = 2.5;
+        // Scroll so the tall block's top sits just below `view[1]` (no room above for pill)
+        // while its bottom extends far below `view[1] + view[3]` (no room below for pill).
+        for _ in 0..250 {
+            let r = crate::text_flow::check::rect_of(&rt, &block);
+            if r[1] >= view[1] + 4.0 && r[1] <= view[1] + 28.0 {
+                break;
+            }
+            let dy = if r[1] < view[1] + 4.0 { 16.0 } else { -16.0 };
+            rt.wheel(wx, wy, dy);
+            at_clock += 1.0 / 60.0;
+            rt.frame(at_clock);
+        }
+        settle(&mut rt, at_clock + 1.0);
+        let block_rect = crate::text_flow::check::rect_of(&rt, &block);
+        assert!(
+            block_rect[1] - super::PILL_GAP - super::PILL_HEIGHT < view[1]
+                && block_rect[1] + block_rect[3] + super::PILL_GAP + super::PILL_HEIGHT
+                    > view[1] + view[3],
+            "X-310 precondition: tall block must leave neither room over nor room under: block={block_rect:?}, view={view:?}"
+        );
+
+        let target = block.clone();
+        rt.update(move |_, tx| tx.select_all_text(target));
+        settle(&mut rt, at_clock + 4.0);
+
+        let pill_rect = pill(&rt).expect("X-310: tall selection must still show the Reply pill");
+        assert!(
+            pill_rect[1] >= view[1] && pill_rect[1] + pill_rect[3] <= view[1] + view[3],
+            "X-310: Reply pill must stay inside transcript view for tall selection: pill={pill_rect:?}, block={block_rect:?}, view={view:?}"
+        );
+    }
+
+    #[test]
+    fn a11y20_x310_pill_stays_in_view_for_tall_selection() {
+        use rune::Side;
+
+        // Case 1: exact A11Y-4 path (starts just below view top, ends below view bottom).
+        let view = [0.0, 66.0, 800.0, 600.0];
+        let lines = [
+            [20.0, 104.65, 420.0, 20.0],
+            [20.0, 620.0, 340.0, 20.0],
+            [20.0, 740.0, 220.0, 20.0],
+        ];
+        let (rect, side, _align) = super::pill_anchor(&lines, Some(view))
+            .expect("X-310: tall selection inside view must produce a pill anchor");
+        let (pill_top, pill_bottom) = match side {
+            Side::Bottom => (
+                rect[1] + rect[3] + super::PILL_GAP,
+                rect[1] + rect[3] + super::PILL_GAP + super::PILL_HEIGHT,
+            ),
+            Side::Top => (
+                rect[1] - super::PILL_GAP - super::PILL_HEIGHT,
+                rect[1] - super::PILL_GAP,
+            ),
+            other => panic!("unexpected pill side: {other:?}"),
+        };
+        assert!(
+            pill_top >= view[1] && pill_bottom <= view[1] + view[3],
+            "X-310: pill [{pill_top:.1}..{pill_bottom:.1}] must stay inside view [{}..{}] (rect={rect:?}, side={side:?})",
+            view[1],
+            view[1] + view[3]
+        );
+
+        // Case 2: spans past both top and bottom of view.
+        let view2 = [0.0, 100.0, 800.0, 400.0];
+        let spanning = [
+            [20.0, 20.0, 420.0, 20.0],
+            [20.0, 300.0, 280.0, 20.0],
+            [20.0, 820.0, 180.0, 20.0],
+        ];
+        let (rect2, side2, _) = super::pill_anchor(&spanning, Some(view2))
+            .expect("X-310: spanning selection must produce an in-view pill anchor");
+        let (top2, bottom2) = match side2 {
+            Side::Bottom => (
+                rect2[1] + rect2[3] + super::PILL_GAP,
+                rect2[1] + rect2[3] + super::PILL_GAP + super::PILL_HEIGHT,
+            ),
+            Side::Top => (
+                rect2[1] - super::PILL_GAP - super::PILL_HEIGHT,
+                rect2[1] - super::PILL_GAP,
+            ),
+            other => panic!("unexpected pill side: {other:?}"),
+        };
+        assert!(
+            top2 >= view2[1] && bottom2 <= view2[1] + view2[3],
+            "X-310: spanning pill [{top2:.1}..{bottom2:.1}] must stay inside view [{}..{}]",
+            view2[1],
+            view2[1] + view2[3]
+        );
+
+        // Case 3: full headless runtime check with a real tall assistant reply.
+        check_x310_tall_selection_runtime();
     }
 }
