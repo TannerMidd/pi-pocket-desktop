@@ -458,6 +458,8 @@ pub struct RoomState {
     // ── lane: transcript.view ─────────────────────────────────────────
     //    transcript.view: add new items at the end of this lane.
     // ── end of transcript.view lane header ──
+    /// Server's `missing` message when this session is gone or no longer shared (ST-23).
+    pub missing: Option<String>,
     // ── lane: transcript.tools ────────────────────────────────────────
     //    transcript.tools: add new items at the end of this lane.
     // ── end of transcript.tools lane header ──

@@ -147,6 +147,10 @@ pub fn render_transcript_pane(
     let metrics = TranscriptMetrics::from_density(s.app.density);
     let conv_id = room.header.id;
 
+    if let Some(missing) = room.missing.as_deref() {
+        return render_missing_state(missing, conv_id, pane_key, k, &t);
+    }
+
     let mut content = col()
         .key(format!("{pane_key}-col"))
         .w_full()
@@ -217,8 +221,10 @@ pub fn render_transcript_pane(
             );
             let artifacts_sig = artifacts_state_sig(room);
             let extras_sig = step_extras_sig(s, room);
+            let pres_sig = presentation_mode_sig(s);
             let outside_sig = (
                 linked_sessions_sig(s, room),
+                pres_sig,
                 s.image_fetch_failed.len(),
                 room.authors.len(),
                 users_sig(s),
@@ -491,8 +497,25 @@ fn render_transcript_segments_col(
     let mut seg_col = col()
         .key(format!("{pane_key}-segments-col"))
         .w_full()
-        .min_w(0.0)
-        .gap(metrics.turn_gap);
+        .min_w(0.0);
+    let mut has_visible_child = false;
+    let push_seg = |seg_col: El,
+                    has_visible: &mut bool,
+                    gap_key: String,
+                    is_hidden_anchor: bool,
+                    child: El|
+     -> El {
+        if is_hidden_anchor {
+            return seg_col.child(child);
+        }
+        let seg_col = if *has_visible {
+            seg_col.child(el().key(gap_key).h(metrics.turn_gap).a11y_hidden())
+        } else {
+            seg_col
+        };
+        *has_visible = true;
+        seg_col.child(child)
+    };
 
     let parts = loaded_parts(room);
     let total_segments = parts.len();
@@ -529,7 +552,11 @@ fn render_transcript_segments_col(
         } else {
             "Show earlier history".to_string()
         };
-        seg_col = seg_col.child(
+        seg_col = push_seg(
+            seg_col,
+            &mut has_visible_child,
+            format!("{pane_key}-gap-show-earlier"),
+            false,
             row()
                 .key(format!("{pane_key}-show-earlier"))
                 .w_full()
@@ -569,28 +596,37 @@ fn render_transcript_segments_col(
         );
     }
 
+    let linked_sig = linked_sessions_sig(s, room);
+    let pres_sig = presentation_mode_sig(s);
+
     // Render pre-compaction history entries above a clear divider when loaded
     if !history_rows.is_empty() {
         for hist_entry in history_rows {
             let eid = hist_entry.id();
+            let entry_rev = room.entry_revs.get(&eid).copied().unwrap_or(0);
             let is_highlighted = s.highlighted_entry_id == Some(eid);
+            let is_hidden_anchor = is_hidden_presented_anchor(s, conv_id, hist_entry);
             let img_sig = entry_image_state_sig(s, conv_id, hist_entry);
             let user_sig = matches!(hist_entry, ClientEntry::User { .. })
-                .then(|| user_entry_sig(s, room, eid, linked_sessions_sig(s, room)));
+                .then(|| user_entry_sig(s, room, eid, linked_sig, pres_sig));
             let memo_ver = (
                 conv_id,
                 eid,
+                entry_rev,
                 is_highlighted,
                 s.app.expanded_tools.len(),
                 s.app.expanded_thoughts.len(),
                 img_sig,
                 user_sig,
+                pres_sig,
                 theme_key,
             );
-            seg_col = seg_col.child(rune::memo(
-                format!("{pane_key}-memo-hist-{eid}"),
-                memo_ver,
-                || {
+            seg_col = push_seg(
+                seg_col,
+                &mut has_visible_child,
+                format!("{pane_key}-gap-hist-{eid}"),
+                is_hidden_anchor,
+                rune::memo(format!("{pane_key}-memo-hist-{eid}"), memo_ver, || {
                     let rendered = render_entry(
                         s,
                         room,
@@ -617,17 +653,23 @@ fn render_transcript_segments_col(
                             .min_w(0.0)
                             .child(wrapped),
                     )
-                },
-            ));
+                }),
+            );
         }
-        seg_col = seg_col.child(render_static_divider(
-            format!("{pane_key}-hist-divider"),
-            &icons::COMPACT,
-            "Earlier history (before compaction)",
-            t.spark,
-            k,
-            t,
-        ));
+        seg_col = push_seg(
+            seg_col,
+            &mut has_visible_child,
+            format!("{pane_key}-gap-hist-divider"),
+            false,
+            render_static_divider(
+                format!("{pane_key}-hist-divider"),
+                &icons::COMPACT,
+                "Earlier history (before compaction)",
+                t.spark,
+                k,
+                t,
+            ),
+        );
     }
 
     let latest_assistant_id = room
@@ -642,7 +684,6 @@ fn render_transcript_segments_col(
     let live_second = live_memo_second(s, room);
     let artifacts_sig = artifacts_state_sig(room);
     let extras_sig = step_extras_sig(s, room);
-    let linked_sig = linked_sessions_sig(s, room);
 
     let mut first_reply_idx: HashMap<u64, usize> = HashMap::new();
     let mut last_reply_idx: HashMap<u64, usize> = HashMap::new();
@@ -671,10 +712,12 @@ fn render_transcript_segments_col(
                 let latest_busy = is_latest && room_busy;
                 let img_sig = entry_image_state_sig(s, conv_id, entry);
                 let subagents_len = room.subagents.len();
+                let is_hidden_anchor = is_hidden_presented_anchor(s, conv_id, entry);
                 // What a person's row draws from outside the entry: linked session titles,
-                // author resolution (`authors` + `users`), session files (`@path`), and skills.
+                // author resolution (`authors` + `users`), session files (`@path`), skills,
+                // and presented-input modes (B2-18b, X-174).
                 let user_sig = matches!(entry, ClientEntry::User { .. })
-                    .then(|| user_entry_sig(s, room, eid, linked_sig));
+                    .then(|| user_entry_sig(s, room, eid, linked_sig, pres_sig));
                 let memo_ver = (
                     (
                         conv_id,
@@ -694,10 +737,12 @@ fn render_transcript_segments_col(
                         theme_key,
                     ),
                 );
-                seg_col = seg_col.child(rune::memo(
-                    format!("{pane_key}-memo-entry-{eid}"),
-                    memo_ver,
-                    || {
+                seg_col = push_seg(
+                    seg_col,
+                    &mut has_visible_child,
+                    format!("{pane_key}-gap-entry-{eid}"),
+                    is_hidden_anchor,
+                    rune::memo(format!("{pane_key}-memo-entry-{eid}"), memo_ver, || {
                         let rendered = render_entry(
                             s,
                             room,
@@ -724,8 +769,8 @@ fn render_transcript_segments_col(
                                 .min_w(0.0)
                                 .child(wrapped),
                         )
-                    },
-                ));
+                    }),
+                );
             }
             TranscriptPart::Reply { entry, blocks: range } => {
                 let ClientEntry::Assistant {
@@ -801,36 +846,42 @@ fn render_transcript_segments_col(
                     None
                 };
                 let run_error = if is_last_run { error.as_deref() } else { None };
-                seg_col = seg_col.child(rune::memo(memo_key, memo_ver, || {
-                    let rendered = render_assistant_entry(
-                        s,
-                        room,
-                        entry,
-                        eid,
-                        slice,
-                        run_stop_reason,
-                        run_error,
-                        model.as_deref(),
-                        *at,
-                        is_latest,
-                        is_last_run,
-                        room_busy,
-                        has_ask_someone,
-                        &run_pane_key,
-                        metrics,
-                        k,
-                        t,
-                    )
-                    .unwrap_or_else(|| el().key(empty_key));
-                    let wrapped = wrap_highlight_if_needed(rendered, is_highlighted, hl_key, t);
-                    col().w_full().min_w(0.0).child(
-                        col()
-                            .key(entry_key)
-                            .w_full()
-                            .min_w(0.0)
-                            .child(wrapped),
-                    )
-                }));
+                seg_col = push_seg(
+                    seg_col,
+                    &mut has_visible_child,
+                    format!("{pane_key}-gap-reply-{eid}-r{}", range.start),
+                    false,
+                    rune::memo(memo_key, memo_ver, || {
+                        let rendered = render_assistant_entry(
+                            s,
+                            room,
+                            entry,
+                            eid,
+                            slice,
+                            run_stop_reason,
+                            run_error,
+                            model.as_deref(),
+                            *at,
+                            is_latest,
+                            is_last_run,
+                            room_busy,
+                            has_ask_someone,
+                            &run_pane_key,
+                            metrics,
+                            k,
+                            t,
+                        )
+                        .unwrap_or_else(|| el().key(empty_key));
+                        let wrapped = wrap_highlight_if_needed(rendered, is_highlighted, hl_key, t);
+                        col().w_full().min_w(0.0).child(
+                            col()
+                                .key(entry_key)
+                                .w_full()
+                                .min_w(0.0)
+                                .child(wrapped),
+                        )
+                    }),
+                );
             }
             TranscriptPart::Segment(TranscriptSegment::ActivityGroup {
                 id,
@@ -859,20 +910,26 @@ fn render_transcript_segments_col(
                         )
                     });
                 if has_inline_surface {
-                    seg_col = seg_col.child(render_activity_group(
-                        s,
-                        room,
-                        id,
-                        seg_idx,
-                        items,
-                        *total_tools,
-                        *has_error,
-                        *has_running,
-                        pane_key,
-                        metrics,
-                        k,
-                        t,
-                    ));
+                    seg_col = push_seg(
+                        seg_col,
+                        &mut has_visible_child,
+                        format!("{pane_key}-gap-grp-{id}"),
+                        false,
+                        render_activity_group(
+                            s,
+                            room,
+                            id,
+                            seg_idx,
+                            items,
+                            *total_tools,
+                            *has_error,
+                            *has_running,
+                            pane_key,
+                            metrics,
+                            k,
+                            t,
+                        ),
+                    );
                 } else {
                     let img_sig = activity_group_image_sig(s, conv_id, items);
                     // A live group's time ticks each second of the turn (P-089, X-127).
@@ -898,10 +955,12 @@ fn render_transcript_segments_col(
                             group_second,
                         ),
                     );
-                    seg_col = seg_col.child(rune::memo(
-                        format!("{pane_key}-seg-grp-{id}"),
-                        memo_ver,
-                        || {
+                    seg_col = push_seg(
+                        seg_col,
+                        &mut has_visible_child,
+                        format!("{pane_key}-gap-grp-{id}"),
+                        false,
+                        rune::memo(format!("{pane_key}-seg-grp-{id}"), memo_ver, || {
                             render_activity_group(
                                 s,
                                 room,
@@ -916,8 +975,8 @@ fn render_transcript_segments_col(
                                 k,
                                 t,
                             )
-                        },
-                    ));
+                        }),
+                    );
                 }
             }
         }
@@ -1022,13 +1081,49 @@ fn users_sig(s: &DesktopState) -> (usize, u64) {
     (s.app.users.len(), h.finish())
 }
 
+/// Order-independent digest of per-kind presented-input modes (`s.presentation_mode`, X-174).
+fn presentation_mode_sig(s: &DesktopState) -> (usize, u64) {
+    let mut acc = 0u64;
+    for (kind, mode) in &s.presentation_mode {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        kind.hash(&mut h);
+        mode.hash(&mut h);
+        acc = acc.wrapping_add(h.finish());
+    }
+    (s.presentation_mode.len(), acc)
+}
+
+/// Whether `entry` currently draws as a zero-height hidden presented-input anchor (X-174,
+/// matching `presentation_draw` in `user/mod.rs` and `.presented-hidden` in `web/style.css`).
+fn is_hidden_presented_anchor(
+    s: &DesktopState,
+    conv_id: ConversationId,
+    entry: &ClientEntry,
+) -> bool {
+    let ClientEntry::User {
+        id,
+        presentation: Some(pres),
+        ..
+    } = entry
+    else {
+        return false;
+    };
+    if s.presentation_mode.get(&pres.entry_kind).map(String::as_str) != Some("hidden") {
+        return false;
+    }
+    let expand_key = format!("presented:{conv_id}:{id}");
+    !s.app.expanded_tools.contains(&expand_key) && s.highlighted_entry_id != Some(*id)
+}
+
 /// Digest of external state read by a user row: linked session titles, author resolution
-/// (`room.authors` + `s.app.users`), session files (`@file` mentions), and room skills (B2-18b).
+/// (`room.authors` + `s.app.users`), session files (`@file` mentions), room skills, and
+/// presented-input mode overrides (B2-18b, X-174).
 fn user_entry_sig(
     s: &DesktopState,
     room: &RoomState,
     eid: u64,
     linked_sig: (usize, u64),
+    pres_sig: (usize, u64),
 ) -> ((usize, u64), u64, usize, usize) {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let author_id = room.authors.get(&eid.to_string()).map(String::as_str);
@@ -1044,6 +1139,7 @@ fn user_entry_sig(
     s.app.users.len().hash(&mut h);
     s.app.user.id.hash(&mut h);
     s.app.user.name.hash(&mut h);
+    pres_sig.hash(&mut h);
     (linked_sig, h.finish(), room.files.len(), room.prompts.len())
 }
 
@@ -1486,6 +1582,88 @@ fn render_workspace_warning(
                 .min_w(0.0)
                 .wrap_anywhere(),
         )
+}
+
+fn render_missing_state(
+    message: &str,
+    conv_id: ConversationId,
+    pane_key: &str,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let display_msg = if message.trim().is_empty() {
+        "This session is gone"
+    } else {
+        message.trim()
+    };
+
+    let home_btn = crate::ui::sheets_settings::widgets::sheet_button(
+        row()
+            .key(format!("{pane_key}-missing-home-btn"))
+            .items_center()
+            .justify_center()
+            .px(14.0)
+            .py(7.0)
+            .radius(t.r_control)
+            .fill(t.card)
+            .hover_fill(t.card_raised)
+            .press_fill(k.c.pressed)
+            .border(1.0, t.hair_strong)
+            .child(text("All sessions").font(k.ty.ui_medium).color(t.text)),
+        "All sessions",
+        false,
+        k,
+        move |st: &mut DesktopState| {
+            st.app.rooms.remove(&conv_id);
+            st.dispatch(pp_state::AppAction::SwitchSession(None));
+        },
+    );
+
+    let card = col()
+        .key(format!("{pane_key}-missing"))
+        .w_full()
+        .max_w(520.0)
+        .min_w(0.0)
+        .px(24.0)
+        .py(24.0)
+        .gap(16.0)
+        .items_center()
+        .child(
+            row()
+                .key(format!("{pane_key}-missing-msg-row"))
+                .w_full()
+                .min_w(0.0)
+                .justify_center()
+                .child(
+                    text(display_msg)
+                        .key(format!("{pane_key}-missing-msg"))
+                        .font(k.ty.body_medium)
+                        .color(t.text)
+                        .flow(),
+                ),
+        )
+        .child(home_btn);
+
+    let viewport = col()
+        .key(format!("{pane_key}-scroll"))
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .center()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(card)
+        .scroll_bar(k);
+
+    col()
+        .key(format!("{pane_key}-root"))
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0)
+        .w_full()
+        .fill(t.pane)
+        .child(viewport)
 }
 
 fn render_empty_state(room: &RoomState, pane_key: &str, k: &Kit, t: &PocketTokens) -> El {
@@ -2493,5 +2671,432 @@ mod tests {
             has_key(&rt, "primary-jump-dot"),
             "the New messages dot must show after new entries came"
         );
+    }
+
+    fn t77_user_entry(id: u64, body: &str) -> ClientEntry {
+        ClientEntry::User {
+            id,
+            text: body.into(),
+            images: 0,
+            from: None,
+            files: None,
+            at: Some(1_700_000_000_000 + id * 1000),
+            presentation: None,
+        }
+    }
+
+    fn t77_presented_entry(
+        id: u64,
+        kind: &str,
+        label: &str,
+        summary: Option<&str>,
+        body: &str,
+    ) -> ClientEntry {
+        ClientEntry::User {
+            id,
+            text: body.into(),
+            images: 0,
+            from: None,
+            files: None,
+            at: Some(1_700_000_000_000 + id * 1000),
+            presentation: Some(pp_protocol::types::EntryPresentation {
+                entry_kind: kind.into(),
+                label: label.into(),
+                summary: summary.map(str::to_string),
+                clipped: None,
+                prefixed: false,
+            }),
+        }
+    }
+
+    fn t77_clean_room(entries: Vec<ClientEntry>, history: Vec<ClientEntry>) -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.entries.clear();
+        room.entry_revs.clear();
+        room.order.clear();
+        room.history_entries.clear();
+        room.history_has_more = false;
+        room.history_next_before = None;
+        room.approvals.clear();
+        room.surfaces.clear();
+        room.live_blocks.clear();
+        room.live.busy = false;
+        room.live.generation = None;
+        room.live.tools.clear();
+        for entry in entries {
+            let id = entry.id();
+            room.order.push(id);
+            room.entries.insert(id, entry);
+        }
+        room.history_entries = history;
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+        st
+    }
+
+    #[test]
+    fn t77_x174_history_row_redraws_after_mode_change() {
+        let st = t77_clean_room(
+            vec![t77_presented_entry(
+                11,
+                "x.deploy.run",
+                "Deploy",
+                Some("live-run"),
+                "Live deploy body text.",
+            )],
+            vec![t77_presented_entry(
+                1,
+                "x.deploy.run",
+                "Deploy",
+                Some("hist-run"),
+                "History deploy body text.",
+            )],
+        );
+        let mut rt = run(st, (960.0, 800.0));
+
+        assert!(
+            has_text_containing(&rt, "Deploy · hist-run"),
+            "setup: folded history row must show its summary line"
+        );
+        assert!(
+            !has_text_containing(&rt, "History deploy body text."),
+            "setup: folded history row must hide its body"
+        );
+        assert!(
+            !has_text_containing(&rt, "Live deploy body text."),
+            "setup: folded live row must hide its body"
+        );
+
+        // External presentation_mode mutation without bumping entries_rev or entry_revs.
+        rt.update(|s, _| {
+            s.presentation_mode
+                .insert("x.deploy.run".into(), "open".into());
+        });
+        advance(&mut rt, 3.0, 4);
+
+        assert!(
+            has_text_containing(&rt, "History deploy body text."),
+            "X-174: pre-compaction history row must redraw after presentation_mode changes to open"
+        );
+        assert!(
+            has_text_containing(&rt, "Live deploy body text."),
+            "X-174: active user entry must redraw after presentation_mode changes to open"
+        );
+
+        // Switching to hidden must collapse both history and active entries into zero-height anchors.
+        rt.update(|s, _| {
+            s.presentation_mode
+                .insert("x.deploy.run".into(), "hidden".into());
+        });
+        advance(&mut rt, 5.0, 4);
+
+        assert!(
+            !has_text_containing(&rt, "History deploy body text."),
+            "X-174: history row must hide body when presentation_mode changes to hidden"
+        );
+        assert!(
+            !has_text_containing(&rt, "Deploy · hist-run"),
+            "X-174: history row must hide label when presentation_mode changes to hidden"
+        );
+        assert!(
+            has_key(&rt, "primary-presented-1-anchor"),
+            "X-174: hidden history row must keep its anchor element"
+        );
+
+        // Switching back to open and bumping history entry_rev must redraw updated history text.
+        rt.update(|s, _| {
+            s.presentation_mode
+                .insert("x.deploy.run".into(), "open".into());
+            let room = s.app.rooms.get_mut(&101).expect("room 101");
+            room.history_entries[0] = t77_presented_entry(
+                1,
+                "x.deploy.run",
+                "Deploy",
+                Some("hist-run"),
+                "History deploy updated text.",
+            );
+            let rev = room.entry_revs.entry(1).or_insert(0);
+            *rev = rev.wrapping_add(1);
+            room.entries_rev = room.entries_rev.wrapping_add(1);
+        });
+        advance(&mut rt, 7.0, 4);
+
+        assert!(
+            has_text_containing(&rt, "History deploy updated text."),
+            "X-174: history-row memo must include entry_rev so updated history entries redraw"
+        );
+    }
+
+    #[inline(never)]
+    fn t77_measure_gap_without_hidden() -> (f32, f32) {
+        let st = t77_clean_room(
+            vec![
+                t77_user_entry(10, "First neighbour message"),
+                t77_user_entry(30, "Second neighbour message"),
+            ],
+            vec![],
+        );
+        let rt = run(st, (960.0, 800.0));
+        let r10 = rect_of(&rt, "primary-entry-10");
+        let r30 = rect_of(&rt, "primary-entry-30");
+        (r10[1], r30[1] - (r10[1] + r10[3]))
+    }
+
+    #[inline(never)]
+    fn t77_measure_gap_with_middle_hidden() -> f32 {
+        let mut st = t77_clean_room(
+            vec![
+                t77_user_entry(10, "First neighbour message"),
+                t77_presented_entry(20, "x.deploy.run", "Deploy", Some("s"), "Hidden body"),
+                t77_user_entry(30, "Second neighbour message"),
+            ],
+            vec![],
+        );
+        st.presentation_mode
+            .insert("x.deploy.run".into(), "hidden".into());
+        let rt = run(st, (960.0, 800.0));
+        assert!(
+            has_key(&rt, "primary-entry-20"),
+            "X-174: hidden presented input must keep its entry anchor"
+        );
+        assert!(
+            has_key(&rt, "primary-presented-20-anchor"),
+            "X-174: hidden presented input must render its anchor element"
+        );
+        let anchor = rect_of(&rt, "primary-presented-20-anchor");
+        assert!(
+            anchor[3] <= 0.5,
+            "X-174: hidden anchor must have zero height, got {anchor:?}"
+        );
+        let r10 = rect_of(&rt, "primary-entry-10");
+        let r30 = rect_of(&rt, "primary-entry-30");
+        r30[1] - (r10[1] + r10[3])
+    }
+
+    #[inline(never)]
+    fn t77_measure_top_with_leading_hidden() -> f32 {
+        let mut st = t77_clean_room(
+            vec![
+                t77_presented_entry(5, "x.deploy.run", "Deploy", Some("lead"), "Hidden lead"),
+                t77_user_entry(10, "First neighbour message"),
+                t77_user_entry(30, "Second neighbour message"),
+            ],
+            vec![],
+        );
+        st.presentation_mode
+            .insert("x.deploy.run".into(), "hidden".into());
+        let rt = run(st, (960.0, 800.0));
+        assert!(
+            has_key(&rt, "primary-entry-5"),
+            "X-174: leading hidden presented input must keep its entry anchor"
+        );
+        rect_of(&rt, "primary-entry-10")[1]
+    }
+
+    #[inline(never)]
+    fn t77_measure_gap_with_two_hidden() -> f32 {
+        let mut st = t77_clean_room(
+            vec![
+                t77_user_entry(10, "First neighbour message"),
+                t77_presented_entry(20, "x.deploy.run", "Deploy", Some("a"), "Hidden a"),
+                t77_presented_entry(21, "x.deploy.run", "Deploy", Some("b"), "Hidden b"),
+                t77_user_entry(30, "Second neighbour message"),
+            ],
+            vec![],
+        );
+        st.presentation_mode
+            .insert("x.deploy.run".into(), "hidden".into());
+        let rt = run(st, (960.0, 800.0));
+        let r10 = rect_of(&rt, "primary-entry-10");
+        let r30 = rect_of(&rt, "primary-entry-30");
+        r30[1] - (r10[1] + r10[3])
+    }
+
+    #[inline(never)]
+    fn t77_measure_history_gap_with_hidden() -> f32 {
+        let mut st = t77_clean_room(
+            vec![t77_user_entry(10, "Active message")],
+            vec![
+                t77_user_entry(1, "First history message"),
+                t77_presented_entry(2, "x.deploy.run", "Deploy", Some("h"), "Hidden hist"),
+                t77_user_entry(3, "Second history message"),
+            ],
+        );
+        st.presentation_mode
+            .insert("x.deploy.run".into(), "hidden".into());
+        let rt = run(st, (960.0, 800.0));
+        assert!(
+            has_key(&rt, "primary-entry-2"),
+            "X-174: hidden history entry must keep its anchor"
+        );
+        let r1 = rect_of(&rt, "primary-entry-1");
+        let r3 = rect_of(&rt, "primary-entry-3");
+        r3[1] - (r1[1] + r1[3])
+    }
+
+    #[test]
+    fn t77_x174_hidden_anchor_adds_no_gap() {
+        let (top_control, gap_control) = t77_measure_gap_without_hidden();
+        assert!(
+            gap_control > 4.0,
+            "setup: neighbours must have a visible turn gap (got {gap_control})"
+        );
+
+        let gap_middle = t77_measure_gap_with_middle_hidden();
+        assert!(
+            (gap_middle - gap_control).abs() < 1.0,
+            "X-174: hidden anchor between neighbours must not add an extra gap (with={gap_middle}, without={gap_control})"
+        );
+
+        let top_leading = t77_measure_top_with_leading_hidden();
+        assert!(
+            (top_leading - top_control).abs() < 1.0,
+            "X-174: leading hidden anchor must not add a top gap (with={top_leading}, without={top_control})"
+        );
+
+        let gap_two = t77_measure_gap_with_two_hidden();
+        assert!(
+            (gap_two - gap_control).abs() < 1.0,
+            "X-174: consecutive hidden anchors must not add extra gaps (with={gap_two}, without={gap_control})"
+        );
+
+        let gap_history = t77_measure_history_gap_with_hidden();
+        assert!(
+            (gap_history - gap_control).abs() < 1.0,
+            "X-174: hidden anchor in history rows must not add an extra gap (with={gap_history}, without={gap_control})"
+        );
+    }
+
+    #[inline(never)]
+    fn t77_missing_active_with_server_message() {
+        let st = t77_clean_room(vec![t77_user_entry(10, "Original active message")], vec![]);
+        let mut rt = run(st, (960.0, 800.0));
+        assert!(has_text_containing(&rt, "Original active message"));
+
+        rt.update(|s, _| {
+            pp_state::apply_server_event(
+                &mut s.app,
+                pp_protocol::types::ServerEvent::Missing(pp_protocol::types::MissingEvent {
+                    conversation_id: 101,
+                    message: "This session was removed.".into(),
+                }),
+            );
+        });
+        advance(&mut rt, 3.0, 4);
+
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(101),
+            "ST-23: Missing must keep the active session route open"
+        );
+        assert!(
+            rt.state.app.notices.is_empty(),
+            "ST-23: Missing must not push a toast notice, got {:?}",
+            rt.state.app.notices
+        );
+        assert!(
+            has_text_containing(&rt, "This session was removed."),
+            "ST-23: transcript must display the missing-session message in place"
+        );
+        assert!(
+            !has_text_containing(&rt, "Original active message"),
+            "ST-23: old transcript content must be cleared on Missing"
+        );
+        assert!(
+            has_key(&rt, "primary-missing-home-btn"),
+            "ST-23: missing-session pane must show a button to go Home"
+        );
+        assert!(
+            has_text_containing(&rt, "All sessions"),
+            "ST-23: Home button must use the web label 'All sessions'"
+        );
+        assert_no_horizontal_overflow(&rt, "primary-missing", "ST-23 missing session at 960x800");
+
+        click_key(&mut rt, "primary-missing-home-btn", 6.0);
+        assert_eq!(
+            rt.state.app.active_session, None,
+            "ST-23: pressing the Home button on the missing view must navigate Home"
+        );
+    }
+
+    #[inline(never)]
+    fn t77_missing_empty_fallback_and_other_id_silent() {
+        let mut st = t77_clean_room(vec![t77_user_entry(10, "Still open transcript")], vec![]);
+        let mut other = pp_state::RoomState::default();
+        other.header.id = 202;
+        st.app.rooms.insert(202, other);
+        let mut rt = run(st, (390.0, 844.0));
+
+        // Missing for a non-active session clears its cached room silently (no toast, route kept).
+        rt.update(|s, _| {
+            pp_state::apply_server_event(
+                &mut s.app,
+                pp_protocol::types::ServerEvent::Missing(pp_protocol::types::MissingEvent {
+                    conversation_id: 202,
+                    message: "This session is no longer shared with you.".into(),
+                }),
+            );
+        });
+        advance(&mut rt, 3.0, 4);
+
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(101),
+            "ST-23: Missing for another session must not change active_session"
+        );
+        assert!(
+            !rt.state.app.rooms.contains_key(&202),
+            "ST-23: Missing for another session must drop its cached room"
+        );
+        assert!(
+            rt.state.app.notices.is_empty(),
+            "ST-23: Missing for another session must not push a toast"
+        );
+        assert!(
+            has_text_containing(&rt, "Still open transcript"),
+            "ST-23: Missing for another session must not disturb the open transcript"
+        );
+
+        // Missing for the active session with an empty message falls back to "This session is gone".
+        rt.update(|s, _| {
+            pp_state::apply_server_event(
+                &mut s.app,
+                pp_protocol::types::ServerEvent::Missing(pp_protocol::types::MissingEvent {
+                    conversation_id: 101,
+                    message: "   ".into(),
+                }),
+            );
+        });
+        advance(&mut rt, 5.0, 4);
+
+        assert_eq!(rt.state.app.active_session, Some(101));
+        assert!(rt.state.app.notices.is_empty());
+        assert!(
+            has_text_containing(&rt, "This session is gone"),
+            "ST-23: empty Missing message must fall back to 'This session is gone'"
+        );
+        assert_no_horizontal_overflow(&rt, "primary-missing", "ST-23 fallback at 390x844");
+
+        // Long unspaced server message wraps cleanly inside the narrow viewport.
+        let long_msg = format!("SessionGone_{}", "x".repeat(480));
+        rt.update(move |s, _| {
+            pp_state::apply_server_event(
+                &mut s.app,
+                pp_protocol::types::ServerEvent::Missing(pp_protocol::types::MissingEvent {
+                    conversation_id: 101,
+                    message: long_msg,
+                }),
+            );
+        });
+        advance(&mut rt, 7.0, 4);
+        assert!(has_text_containing(&rt, "SessionGone_"));
+        assert_no_horizontal_overflow(&rt, "primary-missing", "ST-23 long message at 390x844");
+    }
+
+    #[test]
+    fn t77_st23_missing_keeps_route_and_shows_message() {
+        t77_missing_active_with_server_message();
+        t77_missing_empty_fallback_and_other_id_silent();
     }
 }

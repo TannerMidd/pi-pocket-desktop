@@ -234,6 +234,7 @@ pub(super) fn apply_view_payload(
     let same_room = room.header.id == view.conversation.id
         && (room.header.id != 0 || !room.order.is_empty() || !room.entries.is_empty());
     room.header = view.conversation;
+    room.missing = None;
     let first_before = room.order.first().copied();
 
     let nothing_new = view.full
