@@ -211,5 +211,8 @@ pub(super) fn status_version(s: &DesktopState, room: Option<&RoomState>) -> u64 
             .is_none_or(|v| v.is_null() || v.as_bool() == Some(false))
             .hash(&mut h);
     }
+    super::status_line::active_room_sandbox(s, r)
+        .map(|sb| (sb.id.as_str(), sb.state.as_str()))
+        .hash(&mut h);
     h.finish()
 }
