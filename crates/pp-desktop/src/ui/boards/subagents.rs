@@ -10,6 +10,7 @@ use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
 
 use super::{
@@ -269,14 +270,25 @@ pub(super) fn render_subagents_board(s: &DesktopState, k: &Kit) -> El {
             }
         });
     if !s.subagents_board_search.is_empty() {
-        search_input = search_input
-            .clear_button()
-            .on_action(|st: &mut DesktopState, _tx: &mut Tx| {
+        let clear_btn = sheet_button(
+            el().key("subagents-board-search-clear")
+                .size(24.0, 24.0)
+                .center()
+                .radius(t.r_row)
+                .hover_fill(t.card_raised)
+                .help("Clear search")
+                .child(icons::svg(&icons::CLOSE, 11.5, t.muted).a11y_hidden()),
+            "Clear search",
+            false,
+            k,
+            |st: &mut DesktopState| {
                 st.subagents_board_search.clear();
                 if let Some(ed) = st.surface_text_edits.get_mut(SUBAGENTS_SEARCH_KEY) {
                     ed.clear();
                 }
-            });
+            },
+        );
+        search_input = search_input.trailing(clear_btn);
     }
 
     let title_block = row()

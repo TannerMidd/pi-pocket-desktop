@@ -443,13 +443,23 @@ pub(super) fn render_family_board(
             set_board_state(st, root_id, active_filter, 0);
         });
     if !query_text.is_empty() {
-        search_input =
-            search_input
-                .clear_button()
-                .on_action(move |st: &mut DesktopState, _tx: &mut Tx| {
-                    session_index_mut(st).search.clear();
-                    set_board_state(st, root_id, active_filter, 0);
-                });
+        let clear_btn = sheet_button(
+            el().key("family-search-clear")
+                .size(24.0, 24.0)
+                .center()
+                .radius(t.r_row)
+                .hover_fill(t.card_raised)
+                .help("Clear search")
+                .child(icons::svg(&icons::CLOSE, 11.5, t.muted).a11y_hidden()),
+            "Clear search",
+            false,
+            k,
+            move |st: &mut DesktopState| {
+                session_index_mut(st).search.clear();
+                set_board_state(st, root_id, active_filter, 0);
+            },
+        );
+        search_input = search_input.trailing(clear_btn);
     }
 
     let filter_menu_state = if idx.open_menu == Some(IndexMenu::Filter) {
@@ -514,7 +524,7 @@ pub(super) fn render_family_board(
                 .key("family-search-wrap")
                 .w_full()
                 .min_w(0.0)
-                .child(search_input.build(k)),
+                .child(search_input.build(k).key("family-search-input")),
         )
         .child(
             row()
@@ -1780,5 +1790,135 @@ mod tests {
             super::IndexMenu::Sort,
             "family-sort-menu",
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // T-116: X-253 (`close_workspace_board` resets `session_index`)
+    // -----------------------------------------------------------------------
+
+    #[inline(never)]
+    fn t116_escape_resets_session_index() {
+        let (mut rt, mut clock) = chat_index_runtime();
+        rt.update(|s, _| {
+            let idx = session_index_mut(s);
+            idx.set_scope(IndexScope::Attention, 101);
+            idx.sort = Some(IndexSort::Priority);
+            idx.search.replace_text("stale-query");
+            idx.open_menu = Some(super::IndexMenu::Filter);
+        });
+        settle(&mut rt, clock);
+        clock += 2.0;
+
+        // Global Escape closes the Session Index workspace board (`keys.rs` -> `close_workspace_board`).
+        let esc = rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: rune::Mods::NONE,
+        };
+        rt.update(move |s, tx| {
+            assert!(
+                crate::keys::on_key(s, &esc, tx),
+                "X-253: global Escape must close the open Session Index board"
+            );
+        });
+        settle(&mut rt, clock);
+        clock += 2.0;
+
+        assert!(
+            rt.state.workspace_board.is_none(),
+            "X-253: Escape must close the Session Index board"
+        );
+        let idx = rt
+            .state
+            .session_index
+            .as_deref()
+            .expect("session_index exists");
+        assert_eq!(idx.scope, None, "X-253: Escape must reset scope");
+        assert_eq!(
+            idx.origin_root_id, None,
+            "X-253: Escape must reset origin_root_id"
+        );
+        assert_eq!(idx.sort, None, "X-253: Escape must reset sort");
+        assert_eq!(idx.open_menu, None, "X-253: Escape must reset open_menu");
+        assert!(
+            idx.search.text.is_empty(),
+            "X-253: Escape must clear search text, got {:?}",
+            idx.search.text
+        );
+
+        // Re-opening the Session Index starts cleanly with default All scope and empty search.
+        rt.update(|s, _| {
+            s.open_workspace_board(WorkspaceBoard::Family {
+                root_id: 0,
+                filter: IndexFilter::All.as_str().into(),
+                page: 0,
+            });
+        });
+        settle(&mut rt, clock);
+        let idx_reopened = rt
+            .state
+            .session_index
+            .as_deref()
+            .expect("session_index exists");
+        assert_eq!(
+            idx_reopened.effective_scope(0),
+            IndexScope::All,
+            "X-253: next visit must start on All scope"
+        );
+        assert!(!live_el(&rt, "family-filter-menu"), "X-253: filter menu must stay closed");
+    }
+
+    #[inline(never)]
+    fn t116_sidebar_switch_resets_session_index() {
+        let (mut rt, mut clock) = chat_index_runtime();
+        let target_id = rt
+            .state
+            .app
+            .sessions
+            .first()
+            .expect("demo has a session")
+            .id;
+        rt.update(|s, _| {
+            let idx = session_index_mut(s);
+            idx.set_scope(IndexScope::Work, 101);
+            idx.search.replace_text("leftover");
+            idx.open_menu = Some(super::IndexMenu::Sort);
+        });
+        settle(&mut rt, clock);
+        clock += 2.0;
+
+        rt.update(move |s, _| {
+            s.select_session(target_id);
+        });
+        settle(&mut rt, clock);
+
+        assert!(
+            rt.state.workspace_board.is_none(),
+            "X-253: switching sessions must close the Session Index board"
+        );
+        let idx = rt
+            .state
+            .session_index
+            .as_deref()
+            .expect("session_index exists");
+        assert_eq!(idx.scope, None, "X-253: sidebar switch must reset scope");
+        assert_eq!(
+            idx.origin_root_id, None,
+            "X-253: sidebar switch must reset origin_root_id"
+        );
+        assert_eq!(idx.sort, None, "X-253: sidebar switch must reset sort");
+        assert_eq!(
+            idx.open_menu, None,
+            "X-253: sidebar switch must reset open_menu"
+        );
+        assert!(
+            idx.search.text.is_empty(),
+            "X-253: sidebar switch must clear search text"
+        );
+    }
+
+    #[test]
+    fn t116_x253_index_resets_after_escape() {
+        t116_escape_resets_session_index();
+        t116_sidebar_switch_resets_session_index();
     }
 }

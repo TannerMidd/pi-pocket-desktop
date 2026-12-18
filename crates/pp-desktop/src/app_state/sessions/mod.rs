@@ -256,6 +256,11 @@ impl DesktopState {
         {
             self.send_command(BackendCommand::SubscribeSubagents { on: false });
         }
+        if matches!(self.workspace_board, Some(WorkspaceBoard::Family { .. }))
+            && let Some(idx) = self.session_index.as_deref_mut()
+        {
+            idx.reset();
+        }
         self.workspace_board = None;
     }
 

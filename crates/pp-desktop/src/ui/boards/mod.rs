@@ -6,13 +6,14 @@ mod team_bar;
 
 use pp_protocol::types::{ConversationId, SubagentRunsOn};
 use pp_state::RoomState;
-use rune::{Color, Cursor, El, Icon, TextStyle, el, row, text};
+use rune::{Color, El, Icon, TextStyle, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, WorkspaceBoard};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_button;
 
 use self::family::render_family_board;
 pub(crate) use self::family::{SessionIndexState, local_date_bucket};
@@ -414,7 +415,10 @@ pub(super) fn action_chip(
     k: &Kit,
     on_click: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    el().key(key)
+    let body = el()
+        .key(key)
+        .min_w(24.0)
+        .min_h(24.0)
         .h(24.0)
         .px(8.0)
         .center()
@@ -422,9 +426,8 @@ pub(super) fn action_chip(
         .fill(bg)
         .border(1.0, border)
         .hover_fill(hover)
-        .cursor(Cursor::Pointer)
-        .on_press(on_click)
-        .child(text(label).font(k.ty.small_medium).color(fg))
+        .child(text(label).font(k.ty.small_medium).color(fg));
+    sheet_button(body, label, false, k, on_click)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -443,6 +446,8 @@ pub(super) fn icon_action_chip(
 ) -> El {
     let mut btn = row()
         .key(key)
+        .min_w(24.0)
+        .min_h(24.0)
         .h(24.0)
         .px(8.0)
         .gap(4.5)
@@ -450,18 +455,16 @@ pub(super) fn icon_action_chip(
         .radius(t.r_row)
         .fill(bg)
         .border(1.0, border)
-        .hover_fill(hover)
-        .cursor(Cursor::Pointer)
-        .on_press(on_click);
+        .hover_fill(hover);
 
     if let Some(ic) = leading {
-        btn = btn.child(icons::svg(ic, 12.5, fg));
+        btn = btn.child(icons::svg(ic, 12.5, fg).a11y_hidden());
     }
     btn = btn.child(text(label).font(k.ty.small_medium).color(fg));
     if let Some(ic) = trailing {
-        btn = btn.child(icons::svg(ic, 12.0, fg));
+        btn = btn.child(icons::svg(ic, 12.0, fg).a11y_hidden());
     }
-    btn
+    sheet_button(btn, label, false, k, on_click)
 }
 
 pub(super) fn is_board_expanded(s: &DesktopState, key: &str) -> bool {
@@ -619,5 +622,497 @@ mod tests {
         let (active_after, finished_after) = collect_team_bar_items(&state, &room, now_ms);
         assert!(active_after.is_empty());
         assert!(finished_after.is_empty());
+    }
+
+    // -----------------------------------------------------------------------
+    // T-116: X-271 (board action chips are keyboard buttons) & X-270 (search clear buttons fit)
+    // -----------------------------------------------------------------------
+
+    #[inline(never)]
+    fn t116_run_app(st: DesktopState, vp: (f32, f32)) -> rune::Runtime<DesktopState> {
+        let mut rt = rune::Runtime::new(
+            st,
+            crate::ui::render_root,
+            vp,
+            rune::Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.25);
+        }
+        rt
+    }
+
+    fn t116_live_el(rt: &rune::Runtime<DesktopState>, key: &str) -> Option<rune::ElementInfo> {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn t116_assert_chip_a11y(
+        rt: &rune::Runtime<DesktopState>,
+        key: &str,
+        expected_prefix: &str,
+        label: &str,
+    ) {
+        let el = t116_live_el(rt, key)
+            .unwrap_or_else(|| panic!("X-271 ({label}): missing chip `{key}`"));
+        assert_eq!(
+            el.role, "button",
+            "X-271 ({label}): `{key}` must have role button, got {:?}",
+            el.role
+        );
+        assert!(
+            el.focusable,
+            "X-271 ({label}): `{key}` must be a Tab stop (focusable)"
+        );
+        let name = el
+            .accessible_name
+            .or(el.label)
+            .unwrap_or_default();
+        assert!(
+            name.starts_with(expected_prefix),
+            "X-271 ({label}): `{key}` accessible name {name:?} must start with {expected_prefix:?}"
+        );
+        assert!(
+            el.rect[2] >= 24.0 - 0.5 && el.rect[3] >= 24.0 - 0.5,
+            "X-271 ({label}): `{key}` must be at least 24x24 pt, got {:?}",
+            el.rect
+        );
+        let bad: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some(key))
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    rune::A11yAuditRule::UnnamedControl
+                        | rune::A11yAuditRule::FocusRoleMismatch
+                        | rune::A11yAuditRule::UnnamedImage
+                )
+            })
+            .map(|i| format!("{:?}: {}", i.rule, i.detail))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "X-271 ({label}): `{key}` has a11y defects: {bad:?}"
+        );
+    }
+
+    fn t116_tab_to(rt: &mut rune::Runtime<DesktopState>, target: &str, clock: &mut f64) -> bool {
+        for _ in 0..300 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+            if rt.presented_focus_key() == Some(target) {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline(never)]
+    fn t116_check_subagents_chips() {
+        use pp_protocol::types::{
+            ApprovalRequest, SessionListItem, SubagentApprovalBrief, SubagentBoardEntry,
+        };
+        use crate::worker::BackendCommand;
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.active_session = Some(101);
+        let mut room = RoomState::default();
+        room.header.id = 101;
+        room.approvals.push(ApprovalRequest {
+            id: "appr-sub-1".into(),
+            conversation_id: Some(9001),
+            tool: "bash".into(),
+            subject: "cargo check".into(),
+            ..ApprovalRequest::default()
+        });
+        st.app.rooms.insert(101, room);
+        st.app.sessions.push(SessionListItem {
+            id: 101,
+            title: Some("Lead".into()),
+            updated_at: 1_797_536_470_000,
+            ..Default::default()
+        });
+        st.app.subagents_board.push(SubagentBoardEntry {
+            id: 101,
+            conversation_id: 9001,
+            name: "runner".into(),
+            busy: true,
+            waiting: Some(true),
+            asked_at: Some(1_797_536_470_000),
+            approval: Some(SubagentApprovalBrief {
+                tool: "bash".into(),
+                subject: "cargo check".into(),
+            }),
+            ..Default::default()
+        });
+        st.subagents_board_selected = Some(9001);
+        st.open_workspace_board(WorkspaceBoard::Subagents);
+
+        let mut rt = t116_run_app(st, (1280.0, 800.0));
+        while rx.try_recv().is_ok() {}
+        let mut clock = 2.0;
+
+        t116_assert_chip_a11y(&rt, "subagents-board-refresh", "Refresh", "subagents");
+        t116_assert_chip_a11y(&rt, "subagents-board-close", "Close", "subagents");
+        t116_assert_chip_a11y(&rt, "sub-att-allow-9001", "Allow", "subagents");
+        t116_assert_chip_a11y(&rt, "sub-att-deny-9001", "Deny", "subagents");
+        t116_assert_chip_a11y(&rt, "sub-att-open-9001", "Open", "subagents");
+        t116_assert_chip_a11y(&rt, "sub-detail-stop-9001", "Stop", "subagents");
+
+        assert!(
+            t116_tab_to(&mut rt, "subagents-board-refresh", &mut clock),
+            "X-271: Tab must reach subagents-board-refresh"
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.1;
+        rt.frame(clock);
+        let mut saw_refresh = false;
+        while let Ok(cmd) = rx.try_recv() {
+            saw_refresh |= matches!(cmd, BackendCommand::LoadSubagentsBoard);
+        }
+        assert!(
+            saw_refresh,
+            "X-271: Return on subagents-board-refresh must emit LoadSubagentsBoard"
+        );
+
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(" ".into()),
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.1;
+        rt.frame(clock);
+        let mut saw_space_refresh = false;
+        while let Ok(cmd) = rx.try_recv() {
+            saw_space_refresh |= matches!(cmd, BackendCommand::LoadSubagentsBoard);
+        }
+        assert!(
+            saw_space_refresh,
+            "X-271: Space on subagents-board-refresh must emit LoadSubagentsBoard"
+        );
+
+        assert!(
+            t116_tab_to(&mut rt, "subagents-board-close", &mut clock),
+            "X-271: Tab must reach subagents-board-close"
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.1;
+        rt.frame(clock);
+        assert!(
+            rt.state.workspace_board.is_none(),
+            "X-271: Return on subagents-board-close must close the board"
+        );
+    }
+
+    #[inline(never)]
+    fn t116_check_running_chips() {
+        use pp_protocol::types::{RunningBoard, RunningBoardSession};
+        use crate::worker::BackendCommand;
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.user.role = "owner".into();
+        st.app.running_board = Some(RunningBoard {
+            now: 1_797_536_470_000,
+            sessions: vec![RunningBoardSession {
+                id: 101,
+                title: "Build session".into(),
+                busy: true,
+                approvals: 0,
+                cwd: "/repo".into(),
+                model: None,
+                spent: 0.0,
+                tasks: Vec::new(),
+            }],
+            schedules: vec![serde_json::json!({
+                "id": "sched-1",
+                "conversationId": 101,
+                "label": "Nightly",
+                "enabled": true,
+                "paused": false,
+                "nextRunAt": 1_797_536_500_000u64,
+            })],
+        });
+        st.open_workspace_board(WorkspaceBoard::Running);
+
+        let mut rt = t116_run_app(st, (1280.0, 800.0));
+        while rx.try_recv().is_ok() {}
+        let mut clock = 2.0;
+
+        t116_assert_chip_a11y(&rt, "running-board-refresh", "Refresh", "running");
+        t116_assert_chip_a11y(&rt, "running-board-close", "Close", "running");
+        t116_assert_chip_a11y(&rt, "running-stop-101", "Stop", "running");
+        t116_assert_chip_a11y(&rt, "running-open-101", "Open", "running");
+
+        assert!(
+            t116_tab_to(&mut rt, "running-board-refresh", &mut clock),
+            "X-271: Tab must reach running-board-refresh"
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(" ".into()),
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.1;
+        rt.frame(clock);
+        let mut saw_refresh = false;
+        while let Ok(cmd) = rx.try_recv() {
+            saw_refresh |= matches!(cmd, BackendCommand::LoadRunningBoard);
+        }
+        assert!(
+            saw_refresh,
+            "X-271: Space on running-board-refresh must emit LoadRunningBoard"
+        );
+    }
+
+    #[inline(never)]
+    fn t116_check_team_bar_chips() {
+        use pp_protocol::types::{LinkRef, SessionApprovalBrief, SessionListItem};
+        use crate::worker::BackendCommand;
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.active_session = Some(101);
+        st.app.user.id = "u-owner".into();
+        st.app.user.role = "owner".into();
+        st.team_bar_open.insert(101, true);
+        let mut parent = RoomState::default();
+        parent.header.id = 101;
+        st.app.rooms.insert(101, parent);
+        st.app.sessions.push(SessionListItem {
+            id: 101,
+            title: Some("Lead".into()),
+            updated_at: 1_797_536_470_000,
+            ..Default::default()
+        });
+        st.app.sessions.push(SessionListItem {
+            id: 201,
+            title: Some("Worker".into()),
+            linked_from: Some(LinkRef { id: 101 }),
+            busy: true,
+            waiting: true,
+            updated_at: 1_797_536_470_000,
+            approval: Some(SessionApprovalBrief {
+                id: "appr-201".into(),
+                conversation_id: 201,
+                tool: "bash".into(),
+                subject: "git status".into(),
+                reason: "Confirm".into(),
+                requested_by: None,
+                form: None,
+                at: 1_797_536_470_000,
+                count: 1,
+            }),
+            ..Default::default()
+        });
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let mut rt = t116_run_app(st, (1280.0, 800.0));
+        while rx.try_recv().is_ok() {}
+        let mut clock = 2.0;
+
+        t116_assert_chip_a11y(&rt, "team-allow-201", "Allow", "team-bar");
+        t116_assert_chip_a11y(&rt, "team-deny-201", "Deny", "team-bar");
+        t116_assert_chip_a11y(&rt, "team-stop-201", "Stop", "team-bar");
+
+        assert!(
+            t116_tab_to(&mut rt, "team-allow-201", &mut clock),
+            "X-271: Tab must reach team-allow-201"
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(" ".into()),
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.1;
+        rt.frame(clock);
+        let mut allowed = false;
+        while let Ok(cmd) = rx.try_recv() {
+            allowed |= matches!(
+                cmd,
+                BackendCommand::RespondApprovalWithValues { ref id, allow: true, .. }
+                    if id == "appr-201"
+            );
+        }
+        assert!(
+            allowed,
+            "X-271: Space on team-allow-201 must answer appr-201 with allow=true"
+        );
+    }
+
+    #[test]
+    fn t116_x271_board_chips_are_tab_stops() {
+        t116_check_subagents_chips();
+        t116_check_running_chips();
+        t116_check_team_bar_chips();
+    }
+
+    fn t116_find_clear_in_field(
+        rt: &rune::Runtime<DesktopState>,
+        field_key: &str,
+        clear_key: &str,
+    ) -> Option<rune::ElementInfo> {
+        if let Some(el) = t116_live_el(rt, clear_key) {
+            return Some(el);
+        }
+        let all = rt.elements();
+        let field_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(field_key))?;
+        all.iter()
+            .find(|e| {
+                if e.exiting || e.key.as_deref() != Some("action") {
+                    return false;
+                }
+                let mut cur = e.parent;
+                while let Some(p) = cur {
+                    if p == field_idx {
+                        return true;
+                    }
+                    cur = all[p].parent;
+                }
+                false
+            })
+            .cloned()
+    }
+
+    fn t116_assert_clear_inside_field(
+        field: &rune::ElementInfo,
+        clear: &rune::ElementInfo,
+        label: &str,
+    ) {
+        let field_left = field.rect[0];
+        let field_right = field.rect[0] + field.rect[2];
+        let field_content_right = field_right - field.inset[2];
+        let field_top = field.rect[1];
+        let field_bottom = field.rect[1] + field.rect[3];
+        let clear_left = clear.rect[0];
+        let clear_right = clear.rect[0] + clear.rect[2];
+        let clear_top = clear.rect[1];
+        let clear_bottom = clear.rect[1] + clear.rect[3];
+
+        assert!(
+            clear_left >= field_left - 0.5 && clear_right <= field_right + 0.5,
+            "X-270 ({label}): clear button [{clear_left:.1}, {clear_right:.1}] escapes field [{field_left:.1}, {field_right:.1}]"
+        );
+        assert!(
+            clear_right <= field_content_right + 1.0,
+            "X-270 ({label}): clear button right ({clear_right:.1}) runs past field content right ({field_content_right:.1})"
+        );
+        assert!(
+            clear_top >= field_top - 0.5 && clear_bottom <= field_bottom + 0.5,
+            "X-270 ({label}): clear button vertical [{clear_top:.1}, {clear_bottom:.1}] escapes field [{field_top:.1}, {field_bottom:.1}]"
+        );
+        assert_eq!(clear.role, "button", "X-270 ({label}): clear button must have role button");
+        assert!(clear.focusable, "X-270 ({label}): clear button must be focusable");
+        assert!(
+            clear.rect[2] >= 24.0 - 0.5 && clear.rect[3] >= 24.0 - 0.5,
+            "X-270 ({label}): clear button must be at least 24x24 pt, got {:?}",
+            clear.rect
+        );
+    }
+
+    #[inline(never)]
+    fn t116_check_subagents_clear_button(vp: (f32, f32), label: &str) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.open_workspace_board(WorkspaceBoard::Subagents);
+        st.subagents_board_search = "alpha".into();
+        st.surface_text_edits.insert(
+            SUBAGENTS_SEARCH_KEY.to_string(),
+            rune::TextEdit::new("alpha"),
+        );
+
+        let mut rt = t116_run_app(st, vp);
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "workspace-board-subagents",
+            label,
+        );
+
+        let field = t116_live_el(&rt, "subagents-board-search-input")
+            .expect("X-270: subagents-board-search-input must render");
+        let clear = t116_find_clear_in_field(
+            &rt,
+            "subagents-board-search-input",
+            "subagents-board-search-clear",
+        )
+        .expect("X-270: subagents clear button must render when query is non-empty");
+        t116_assert_clear_inside_field(&field, &clear, label);
+
+        let clear_key = clear.key.expect("clear button has key");
+        rt.click(&clear_key);
+        rt.frame(2.0);
+        assert!(
+            rt.state.subagents_board_search.is_empty(),
+            "X-270 ({label}): clicking clear must empty subagents_board_search"
+        );
+    }
+
+    #[inline(never)]
+    fn t116_check_family_clear_button(vp: (f32, f32), label: &str) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let idx = st
+            .session_index
+            .get_or_insert_with(SessionIndexState::new_boxed);
+        idx.search.replace_text("alpha");
+        st.workspace_board = Some(WorkspaceBoard::Family {
+            root_id: 0,
+            filter: "all".into(),
+            page: 0,
+        });
+
+        let mut rt = t116_run_app(st, vp);
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "workspace-board-family-0",
+            label,
+        );
+
+        let field = t116_live_el(&rt, "family-search-input")
+            .or_else(|| {
+                let all = rt.elements();
+                let wrap_idx = all
+                    .iter()
+                    .position(|e| !e.exiting && e.key.as_deref() == Some("family-search-wrap"))?;
+                all.iter()
+                    .find(|e| !e.exiting && e.parent == Some(wrap_idx))
+                    .cloned()
+            })
+            .expect("X-270: Session Index search field must render");
+        let field_key = field.key.as_deref().unwrap_or("family-search-wrap");
+        let clear = t116_find_clear_in_field(&rt, field_key, "family-search-clear")
+            .or_else(|| t116_find_clear_in_field(&rt, "family-search-wrap", "family-search-clear"))
+            .expect("X-270: Session Index clear button must render when query is non-empty");
+        t116_assert_clear_inside_field(&field, &clear, label);
+
+        let clear_key = clear.key.expect("clear button has key");
+        rt.click(&clear_key);
+        rt.frame(2.0);
+        assert!(
+            rt.state
+                .session_index
+                .as_deref()
+                .is_none_or(|i| i.search.text.is_empty()),
+            "X-270 ({label}): clicking clear must empty session_index.search"
+        );
+    }
+
+    #[test]
+    fn t116_x270_clear_buttons_inside_fields() {
+        t116_check_subagents_clear_button((1280.0, 800.0), "subagents-1280");
+        t116_check_subagents_clear_button((900.0, 700.0), "subagents-900");
+        t116_check_family_clear_button((1280.0, 800.0), "family-1280");
+        t116_check_family_clear_button((900.0, 700.0), "family-900");
     }
 }
