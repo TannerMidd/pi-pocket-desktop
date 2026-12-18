@@ -623,6 +623,23 @@ impl DesktopState {
             // ── lane: tools.memory_schedules ──────────────────────────────────
             //    tools.memory_schedules: add new items at the end of this lane.
             // ── end of tools.memory_schedules lane header ──
+            BackendEvent::ScheduleSaved { conv_id, item } => {
+                let room = self.app.rooms.entry(conv_id).or_default();
+                if let Some(existing) = room.schedules.iter_mut().find(|s| s.id == item.id) {
+                    *existing = item;
+                } else {
+                    room.schedules.push(item);
+                }
+                room.schedules.sort_by_key(|s| s.next);
+                if self.schedules_ui.is_editing_conv(conv_id) {
+                    self.schedules_ui.close_editor();
+                }
+            }
+            BackendEvent::ScheduleSaveFailed { conv_id, error } => {
+                if self.schedules_ui.is_editing_conv(conv_id) {
+                    self.schedules_ui.on_save_failed(error);
+                }
+            }
             // ── lane: tools.hooks_background ──────────────────────────────────
             //    tools.hooks_background: add new items at the end of this lane.
             // ── end of tools.hooks_background lane header ──

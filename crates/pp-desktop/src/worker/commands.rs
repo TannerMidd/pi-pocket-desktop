@@ -265,6 +265,17 @@ pub enum BackendCommand {
     // ── lane: tools.memory_schedules ──────────────────────────────────
     //    tools.memory_schedules: add new items at the end of this lane.
     // ── end of tools.memory_schedules lane header ──
+    /// Creates a scheduled message (quick words or structured data) with device `zone` (P-177, P-178).
+    AddSchedule {
+        conv_id: ConversationId,
+        schedule: pp_protocol::types::NewSchedule,
+    },
+    /// Updates an existing scheduled message (`PUT /schedules/:id`, P-179).
+    UpdateSchedule {
+        conv_id: ConversationId,
+        schedule_id: String,
+        change: pp_protocol::types::ScheduleChange,
+    },
     // ── lane: tools.hooks_background ──────────────────────────────────
     //    tools.hooks_background: add new items at the end of this lane.
     // ── end of tools.hooks_background lane header ──
@@ -788,6 +799,7 @@ impl BackendCommand {
             // ── lane: tools.memory_schedules ──────────────────────────────────
             //    tools.memory_schedules: add new items at the end of this lane.
             // ── end of tools.memory_schedules lane header ──
+            Self::AddSchedule { .. } | Self::UpdateSchedule { .. } => false,
             // ── lane: tools.hooks_background ──────────────────────────────────
             //    tools.hooks_background: add new items at the end of this lane.
             // ── end of tools.hooks_background lane header ──
@@ -1104,6 +1116,14 @@ pub enum BackendEvent {
     // ── lane: tools.memory_schedules ──────────────────────────────────
     //    tools.memory_schedules: add new items at the end of this lane.
     // ── end of tools.memory_schedules lane header ──
+    ScheduleSaved {
+        conv_id: ConversationId,
+        item: pp_protocol::types::ScheduleItem,
+    },
+    ScheduleSaveFailed {
+        conv_id: ConversationId,
+        error: String,
+    },
     // ── lane: tools.hooks_background ──────────────────────────────────
     //    tools.hooks_background: add new items at the end of this lane.
     // ── end of tools.hooks_background lane header ──

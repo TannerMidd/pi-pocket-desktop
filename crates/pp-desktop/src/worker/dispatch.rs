@@ -199,6 +199,9 @@ async fn handle_command(
         // ── lane: tools.memory_schedules ──────────────────────────────────
         //    tools.memory_schedules: add new items at the end of this lane.
         // ── end of tools.memory_schedules lane header ──
+        cmd @ (BackendCommand::AddSchedule { .. } | BackendCommand::UpdateSchedule { .. }) => {
+            super::cmd_schedules::handle(client, emit, cmd).await?;
+        }
         // ── lane: tools.hooks_background ──────────────────────────────────
         //    tools.hooks_background: add new items at the end of this lane.
         // ── end of tools.hooks_background lane header ──

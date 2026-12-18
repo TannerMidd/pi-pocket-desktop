@@ -432,7 +432,13 @@ pub(super) async fn handle_action(
             when,
             compact_before,
         } => {
-            let _ = client.create_schedule(id, &when, compact_before).await?;
+            let schedule = pp_protocol::types::NewSchedule {
+                when: Some(when),
+                zone: super::cmd_schedules::device_iana_zone(),
+                compact_before: compact_before.then_some(true),
+                ..Default::default()
+            };
+            let _ = client.add_schedule(id, &schedule).await?;
         }
         AppAction::PauseSchedule {
             id,

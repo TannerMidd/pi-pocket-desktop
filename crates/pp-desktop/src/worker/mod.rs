@@ -18,6 +18,7 @@ mod cmd_limits;
 mod cmd_panels;
 mod cmd_providers;
 mod cmd_queue;
+pub(crate) mod cmd_schedules;
 mod cmd_sessions;
 mod cmd_settings;
 mod cmd_shell;

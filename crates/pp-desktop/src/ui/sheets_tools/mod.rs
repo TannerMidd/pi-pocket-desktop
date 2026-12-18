@@ -16,5 +16,6 @@ pub use self::hooks::render_hooks_modal;
 pub use self::memory::render_memory_modal;
 pub use self::pi_sessions::render_pi_sessions_modal;
 pub use self::pip::render_pip_inspector;
+pub(crate) use self::schedules::SchedulesSheetState;
 pub use self::schedules::render_schedules_modal;
 pub use self::session_text::render_session_text_modal;
