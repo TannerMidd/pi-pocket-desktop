@@ -175,6 +175,32 @@ impl PocketClient {
     pub async fn remove_local_classifier(&self) -> Result<LocalClassifierStatus, ProtocolError> {
         self.delete_json("/api/classifier/local").await
     }
+
+    /// POST `/api/sign-in-link`: short-lived one-time sign-in link for the owner's browser
+    /// (`docs/desktop-app.md`, X-19).
+    pub async fn sign_in_link(&self) -> Result<SignInLink, ProtocolError> {
+        self.post_json("/api/sign-in-link", &EmptyBody {}).await
+    }
+}
+
+/// One-time sign-in link returned by `POST /api/sign-in-link` (owner only).
+///
+/// `path` holds `/login?once=<code>`. `Debug` redacts it so logs and panics never print the code.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInLink {
+    pub path: String,
+    #[serde(default)]
+    pub expires_in_ms: Option<u64>,
+}
+
+impl std::fmt::Debug for SignInLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignInLink")
+            .field("path", &"<redacted>")
+            .field("expires_in_ms", &self.expires_in_ms)
+            .finish()
+    }
 }
 
 #[derive(Serialize)]
@@ -331,5 +357,23 @@ mod tests {
             .await
             .unwrap()
             .assert_call("DELETE", "/api/classifier/local", None);
+    }
+
+    #[tokio::test]
+    async fn b222b_x19_sign_in_link_request_response_and_redacted_debug() {
+        let (client, server) =
+            mock(r#"{"path":"/login?once=secret-code-123","expiresInMs":60000}"#).await;
+        let link = client.sign_in_link().await.unwrap();
+        assert_eq!(link.path, "/login?once=secret-code-123");
+        assert_eq!(link.expires_in_ms, Some(60_000));
+        let debug_str = format!("{link:?}");
+        assert!(
+            !debug_str.contains("secret-code-123"),
+            "SignInLink Debug must redact the one-time code: {debug_str}"
+        );
+        server
+            .await
+            .unwrap()
+            .assert_call("POST", "/api/sign-in-link", Some(json!({})));
     }
 }
