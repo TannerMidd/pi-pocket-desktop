@@ -159,9 +159,10 @@ struct LiveJob {
     queued: bool,
 }
 
-/// The jobs of worker `conv_id` that run now. Its room's job list counts only when it is the open
-/// room, or when its Stop confirm is open (that asks for the list, web `team-bar.js` `StopConfirm`).
-/// Else the list of a room that the person left is stale (X-236): the running board counts.
+/// The jobs of worker `conv_id` that run now. Outside Stop confirm, the team bar uses only
+/// `session.background` from the session list (web `team-bar.js` `workerItem(session, undefined)`),
+/// never a stale left room (X-236) or an old Running board fetch (X-256). When Stop confirm is
+/// open, it reads the lazily loaded room background list (web `team-bar.js` `StopConfirm`).
 fn worker_live_jobs(s: &DesktopState, conv_id: ConversationId) -> Vec<LiveJob> {
     let listed = if s.team_bar_stop_confirm == Some(conv_id) {
         s.app.rooms.get(&conv_id)
@@ -169,32 +170,13 @@ fn worker_live_jobs(s: &DesktopState, conv_id: ConversationId) -> Vec<LiveJob> {
         open_room(s, conv_id)
     };
     if let Some(r) = listed {
-        let jobs: Vec<LiveJob> = r
+        return r
             .background
             .iter()
             .filter(|t| matches!(t.status.as_str(), "running" | "starting"))
             .map(|t| LiveJob {
                 command: t.command.clone(),
                 queued: t.queued,
-            })
-            .collect();
-        if !jobs.is_empty() {
-            return jobs;
-        }
-    }
-    if let Some(rb) = &s.app.running_board
-        && let Some(rs) = rb.sessions.iter().find(|rs| rs.id == conv_id)
-    {
-        return rs
-            .tasks
-            .iter()
-            .filter(|t| {
-                t.kind == "pocket.background"
-                    && matches!(t.status.as_str(), "running" | "starting")
-            })
-            .map(|t| LiveJob {
-                command: t.label.clone(),
-                queued: false,
             })
             .collect();
     }
@@ -2547,5 +2529,103 @@ mod tests {
         );
         let bar_text = element_text_inside(&rt, "team-bar-101");
         assert!(!bar_text.contains("vite dev"), "stale job text: {bar_text:?}");
+    }
+
+    #[inline(never)]
+    fn t116_stale_running_board_jobs_ignored() {
+        use pp_protocol::types::{RunningBoard, RunningBoardSession, RunningBoardTask};
+
+        let (mut st, _rx) = base_state();
+        let mut w = linked_worker(201, "Idle runner");
+        w.busy = false;
+        w.waiting = false;
+        w.background = Some(0);
+        st.app.sessions.push(w);
+        st.app.running_board = Some(RunningBoard {
+            now: NOW_MS,
+            sessions: vec![RunningBoardSession {
+                id: 201,
+                title: "Idle runner".into(),
+                busy: false,
+                approvals: 0,
+                cwd: "/repo".into(),
+                model: None,
+                spent: 0.0,
+                tasks: vec![RunningBoardTask {
+                    id: 77,
+                    kind: "pocket.background".into(),
+                    label: "stale-vite-dev".into(),
+                    status: "running".into(),
+                    conversation_id: Some(201),
+                    subagent: None,
+                }],
+            }],
+            schedules: Vec::new(),
+        });
+
+        let rt = run_app(st, (1280.0, 900.0));
+        assert!(
+            !has_key(&rt, "team-stop-201"),
+            "X-256: stale running_board task must not offer Stop jobs when session.background == 0"
+        );
+        let bar_text = element_text_inside(&rt, "team-bar-101");
+        assert!(
+            !bar_text.contains("runs a job") && !bar_text.contains("stale-vite-dev"),
+            "X-256: stale running_board job leaked into team bar: {bar_text:?}"
+        );
+    }
+
+    #[inline(never)]
+    fn t116_session_background_drives_team_bar_and_redraws() {
+        let (mut st, _rx) = base_state();
+        let mut w = linked_worker(201, "Job runner");
+        w.busy = false;
+        w.waiting = false;
+        w.background = Some(1);
+        st.app.sessions.push(w);
+        st.app.running_board = None;
+        st.app.rooms.remove(&201);
+
+        let mut rt = run_app(st, (1280.0, 900.0));
+        assert_eq!(
+            element_text_inside(&rt, "team-stop-201"),
+            "Stop jobs",
+            "X-256: session.background == 1 must show Stop jobs without running_board"
+        );
+        let summary_before = element_text_inside(&rt, "team-bar-summary-101");
+        assert!(
+            summary_before.contains("1 runs a job"),
+            "X-256: expected '1 runs a job' in summary, got {summary_before:?}"
+        );
+
+        // Session list updates session.background -> 0: team bar redraws from sessions_rev alone.
+        rt.update(|s, _| {
+            let mut updated = s.app.sessions.clone();
+            if let Some(w) = updated.iter_mut().find(|x| x.id == 201) {
+                w.background = Some(0);
+            }
+            s.take_backend_event(crate::worker::BackendEvent::Server(
+                pp_protocol::ServerEvent::Sessions(updated),
+            ));
+        });
+        rt.frame(0.2);
+
+        assert!(
+            !has_key(&rt, "team-stop-201"),
+            "X-256: session.background -> 0 must remove Stop jobs on redraw"
+        );
+        let bar_after = element_text_inside(&rt, "team-bar-101");
+        assert!(
+            !bar_after.contains("runs a job"),
+            "X-256: 'runs a job' must disappear once session.background == 0: {bar_after:?}"
+        );
+    }
+
+    /// X-256: the team bar reads worker job counts from `session.background` only (as web
+    /// `team-bar.js`), never from a stale `running_board` fetch.
+    #[test]
+    fn t116_x256_team_bar_jobs_from_session_list() {
+        t116_stale_running_board_jobs_ignored();
+        t116_session_background_drives_team_bar_and_redraws();
     }
 }
