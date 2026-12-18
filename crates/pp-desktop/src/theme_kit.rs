@@ -909,6 +909,16 @@ mod tests {
     }
 
     #[test]
+    fn kit_scroll_bar_hides_at_rest_under_the_overlay_setting() {
+        // The control case: the plain kit bar follows the system setting (overlay in a
+        // headless run), so a list at rest shows no thumb. This is why L-032 needs the pocket bar.
+        let (els, t) = scroll_probe(false);
+        let k = build_kit(&PocketPaletteSpec::pocket_dark(), 14.0);
+        assert_eq!(visible_thumbs(&els, k.c.border_base), 0);
+        assert_eq!(visible_thumbs(&els, t.hair_strong), 0);
+    }
+
+    #[test]
     fn tooltip_look_follows_dark_and_light_tokens() {
         for spec in [
             PocketPaletteSpec::pocket_dark(),
