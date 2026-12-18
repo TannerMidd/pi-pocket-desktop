@@ -18,7 +18,10 @@ use crate::theme_kit::PocketTokens;
 use crate::ui::account::render_account_page;
 use crate::ui::icons;
 
-pub(crate) use self::activity::activity_boards_memo_key;
+pub(crate) use self::activity::{
+    activity_boards_memo_key, activity_jobs_changed, capture_activity_jobs_before,
+    is_activity_page_open,
+};
 use self::activity::render_activity_page;
 #[allow(unused_imports)]
 pub(crate) use self::groups::{clear_undo_mark_read, has_undo_mark_read, undo_mark_all_read};

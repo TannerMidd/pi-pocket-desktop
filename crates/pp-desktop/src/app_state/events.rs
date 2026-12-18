@@ -67,6 +67,8 @@ impl DesktopState {
                         &sev,
                         ServerEvent::ExtEvent(e) if e.module == "updates" && e.event == "status"
                     );
+                let activity_jobs_before =
+                    crate::ui::sidebar::capture_activity_jobs_before(&self.app, &sev);
                 apply_server_event(&mut self.app, sev);
                 if updates_status_arrived {
                     self.on_updates_status_updated();
@@ -186,6 +188,14 @@ impl DesktopState {
                 }
                 if let Some((cid, count)) = history_loaded {
                     self.on_find_history_loaded(cid, count);
+                }
+                if crate::ui::sidebar::activity_jobs_changed(
+                    self,
+                    activity_jobs_before,
+                    is_hello,
+                    prev_connection_id.as_deref(),
+                ) {
+                    self.send_command(BackendCommand::LoadRunningBoard);
                 }
                 self.sync_peeks_subscription();
             }
@@ -412,6 +422,12 @@ impl DesktopState {
             } => {
                 let server = pp_state::normalize_server_url(&self.app.server_url);
                 let now = self.now_secs;
+                let is_new_shell = !self.started_shells.iter().any(|sh| {
+                    sh.server == server
+                        && sh.is_fresh(now)
+                        && sh.conv_id == conv_id
+                        && sh.task_id == task_id
+                });
                 self.started_shells.retain(|sh| {
                     sh.server == server
                         && sh.is_fresh(now)
@@ -425,6 +441,9 @@ impl DesktopState {
                     at_secs: now,
                 };
                 self.started_shells.push(started);
+                if is_new_shell && crate::ui::sidebar::is_activity_page_open(self) {
+                    self.send_command(BackendCommand::LoadRunningBoard);
+                }
             }
             // ── lane: composer.queue ──────────────────────────────────────────
             //    composer.queue: add new items at the end of this lane.
