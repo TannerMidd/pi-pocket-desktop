@@ -141,8 +141,8 @@ fn wp40_a11y_budget_home() {
 
 #[test]
 fn wp40_a11y_budget_session() {
-    assert_within("session 1280x800", measure(View::Session, WIDE), budget(0, 1, 22, 0, 2, 0, 23));
-    assert_within("session 800x600", measure(View::Session, SMALL), budget(0, 1, 22, 0, 2, 0, 21));
+    assert_within("session 1280x800", measure(View::Session, WIDE), budget(0, 0, 19, 0, 2, 0, 18));
+    assert_within("session 800x600", measure(View::Session, SMALL), budget(0, 0, 19, 0, 2, 0, 17));
 }
 
 #[test]
@@ -150,12 +150,12 @@ fn wp40_a11y_budget_new_session() {
     assert_within(
         "new session 1280x800",
         measure(View::NewSession, WIDE),
-        budget(0, 0, 9, 0, 0, 0, 2),
+        budget(0, 0, 9, 0, 0, 0, 1),
     );
     assert_within(
         "new session 800x600",
         measure(View::NewSession, SMALL),
-        budget(0, 0, 9, 0, 0, 0, 2),
+        budget(0, 0, 9, 0, 0, 0, 1),
     );
 }
 
