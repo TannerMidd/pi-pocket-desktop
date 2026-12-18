@@ -12,7 +12,7 @@ use rune_kit::{Kit, Loader, headless};
 use crate::app_state::{DesktopState, Overlay};
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
 
 use super::mode::render_send_mode_segment;
 use super::{has_blocking_attachments, short_model_label};
@@ -418,24 +418,24 @@ pub(super) fn render_composer_toolbar(
 
     // History search button
     if form.show_history {
-        left = left.child(
-            row()
-                .key("composer-history-btn")
-                .role("button")
-                .label("Search prompt history")
-                .help("Prompt history (Ctrl R)")
-                .cursor(Cursor::Pointer)
-                .hit()
-                .center()
-                .size(ICON_BTN_SIZE, ICON_BTN_SIZE)
-                .radius(8.0)
-                .fill(Color::TRANSPARENT)
-                .hover_fill(t.card_raised)
-                .on_press(|s: &mut DesktopState| {
-                    s.open_overlay(Overlay::HistorySearch);
-                })
-                .child(icons::svg(&icons::HISTORY, 14.5, t.muted)),
-        );
+        let history_body = row()
+            .key("composer-history-btn")
+            .help("Prompt history (Ctrl R)")
+            .center()
+            .size(ICON_BTN_SIZE, ICON_BTN_SIZE)
+            .radius(8.0)
+            .fill(Color::TRANSPARENT)
+            .hover_fill(t.card_raised)
+            .child(icons::svg(&icons::HISTORY, 14.5, t.muted).a11y_hidden());
+        left = left.child(sheet_button(
+            history_body,
+            "Search prompt history",
+            false,
+            k,
+            |s: &mut DesktopState| {
+                s.open_overlay(Overlay::HistorySearch);
+            },
+        ));
     }
 
     // Compact subtle pill when context >= 70%
@@ -448,32 +448,34 @@ pub(super) fn render_composer_toolbar(
             } else {
                 (compact_full_label.unwrap_or_default(), 9.0, 5.0)
             };
-            left = left.child(
-                row()
-                    .key("composer-compact-pill")
-                    .role("button")
-                    .label(format!("Compact context ({:.0}%)", pct.round()))
-                    .help("Summarize earlier turns to reclaim context window (/compact)")
-                    .cursor(Cursor::Pointer)
-                    .hit()
-                    .items_center()
-                    .h(ICON_BTN_SIZE)
-                    .gap(compact_gap)
-                    .px(compact_px)
-                    .radius(8.0)
-                    .fill(compact_bg)
-                    .hover_fill(compact_fg.alpha(0.22))
-                    .border(1.0, compact_fg.alpha(0.35))
-                    .on_press(move |s: &mut DesktopState| {
-                        s.dispatch(AppAction::Compact(room_id));
-                    })
-                    .child(icons::svg(&icons::COMPACT, 12.5, compact_fg))
-                    .child(
-                        text(compact_label)
-                            .font(k.ty.small_medium)
-                            .color(compact_fg),
-                    ),
-            );
+            let compact_a11y = format!("{compact_label} — Compact context");
+            let compact_body = row()
+                .key("composer-compact-pill")
+                .help("Summarize earlier turns to reclaim context window (/compact)")
+                .items_center()
+                .min_w(24.0)
+                .h(ICON_BTN_SIZE)
+                .gap(compact_gap)
+                .px(compact_px)
+                .radius(8.0)
+                .fill(compact_bg)
+                .hover_fill(compact_fg.alpha(0.22))
+                .border(1.0, compact_fg.alpha(0.35))
+                .child(icons::svg(&icons::COMPACT, 12.5, compact_fg).a11y_hidden())
+                .child(
+                    text(compact_label)
+                        .font(k.ty.small_medium)
+                        .color(compact_fg),
+                );
+            left = left.child(sheet_button(
+                compact_body,
+                compact_a11y,
+                false,
+                k,
+                move |s: &mut DesktopState| {
+                    s.dispatch(AppAction::Compact(room_id));
+                },
+            ));
         }
     } else if let Some(q_label) = queue_label
         && form.show_queue
@@ -500,25 +502,25 @@ pub(super) fn render_composer_toolbar(
     if busy {
         right = right.child(render_send_mode_segment(s.app.send_mode, k, t));
 
-        right = right.child(
-            row()
-                .key("composer-stop-btn")
-                .role("button")
-                .label("Stop generation")
-                .help("Stop active generation (Esc twice)")
-                .cursor(Cursor::Pointer)
-                .hit()
-                .center()
-                .size(ROUND_BTN_SIZE, ROUND_BTN_SIZE)
-                .radius(15.0)
-                .fill(t.err_soft)
-                .hover_fill(t.err.alpha(0.24))
-                .border(1.0, t.err.alpha(0.42))
-                .on_press(move |s: &mut DesktopState| {
-                    s.dispatch(AppAction::Abort(room_id));
-                })
-                .child(icons::svg(&icons::STOP, 12.0, t.err)),
-        );
+        let stop_body = row()
+            .key("composer-stop-btn")
+            .help("Stop active generation (Esc twice)")
+            .center()
+            .size(ROUND_BTN_SIZE, ROUND_BTN_SIZE)
+            .radius(15.0)
+            .fill(t.err_soft)
+            .hover_fill(t.err.alpha(0.24))
+            .border(1.0, t.err.alpha(0.42))
+            .child(icons::svg(&icons::STOP, 12.0, t.err).a11y_hidden());
+        right = right.child(sheet_button(
+            stop_body,
+            "Stop generation",
+            false,
+            k,
+            move |s: &mut DesktopState| {
+                s.dispatch(AppAction::Abort(room_id));
+            },
+        ));
     }
 
     let send_label = if sending {
@@ -1633,6 +1635,293 @@ mod tests {
         assert!(
             failures.is_empty(),
             "X-266 composer control audit failures ({}):\n- {}",
+            failures.len(),
+            failures.join("\n- ")
+        );
+    }
+
+    #[inline(never)]
+    fn t127_busy_compact_state(
+        context_tokens: u64,
+    ) -> (
+        DesktopState,
+        tokio::sync::mpsc::UnboundedReceiver<crate::worker::BackendCommand>,
+    ) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.connection = pp_state::ConnectionStatus::Connected {
+            url: "http://127.0.0.1:1".into(),
+        };
+        st.now_secs = 10.0;
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.live.busy = true;
+        room.stats.context_tokens = Some(context_tokens);
+        room.agent.context_window = Some(200_000);
+        (st, rx)
+    }
+
+    #[inline(never)]
+    fn t127_check_history_compact_stop_wide() -> Vec<String> {
+        let mut failures = Vec::new();
+        let (st, mut rx) = t127_busy_compact_state(150_000); // 75%
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run_composer(st, 720.0);
+        let mut clock = 2.0;
+
+        let all_audit = rt.a11y_audit();
+        let target_keys = [
+            "composer-history-btn",
+            "composer-compact-pill",
+            "composer-stop-btn",
+        ];
+        let wrap_rect = rect_of(&rt, "composer-wrap");
+        println!(
+            "T-127 wide-720 composer-wrap={wrap_rect:?} total_a11y_audit={}",
+            all_audit.len()
+        );
+        if (wrap_rect[3] - 149.5).abs() > 4.0 {
+            failures.push(format!(
+                "wide-720 composer height {:.1} changed by more than 4 pt from baseline 149.5",
+                wrap_rect[3]
+            ));
+        }
+        for issue in &all_audit {
+            println!("  audit: {issue:?}");
+        }
+
+        failures.extend(t121_audit_issues_for(
+            &rt,
+            "t127-wide-720",
+            &target_keys,
+            true,
+        ));
+
+        let find = |rt: &Runtime<DesktopState>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        };
+
+        for (key, expected_prefix) in [
+            ("composer-history-btn", "Search prompt history"),
+            ("composer-compact-pill", "Compact · 75%"),
+            ("composer-stop-btn", "Stop generation"),
+        ] {
+            let Some(el) = find(&rt, key) else {
+                failures.push(format!("t127-wide-720: {key} missing"));
+                continue;
+            };
+            println!(
+                "  el {key}: role={:?} focusable={} rect={:?} acc={:?} label={:?}",
+                el.role, el.focusable, el.rect, el.accessible_name, el.label
+            );
+            if el.role != "button" {
+                failures.push(format!("{key} role {:?} != \"button\"", el.role));
+            }
+            if !el.focusable {
+                failures.push(format!("{key} must be focusable (Tab stop)"));
+            }
+            if el.rect[2] < 24.0 || el.rect[3] < 24.0 {
+                failures.push(format!(
+                    "{key} rect {:.1}x{:.1} is smaller than 24x24 pt",
+                    el.rect[2], el.rect[3]
+                ));
+            }
+            let name = el.accessible_name.or(el.label).unwrap_or_default();
+            if !name.starts_with(expected_prefix) {
+                failures.push(format!(
+                    "{key} name {name:?} must start with {expected_prefix:?}"
+                ));
+            }
+        }
+
+        // 1. Tab reaches composer-history-btn, paints focus ring, Enter opens HistorySearch.
+        if !t121_tab_to(&mut rt, "composer-history-btn", &mut clock) {
+            failures.push(format!(
+                "Tab must reach composer-history-btn; focus = {:?}",
+                rt.presented_focus_key()
+            ));
+        } else {
+            clock += 0.25;
+            if !t121_has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused composer-history-btn must paint kit focus ring".into());
+            }
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.25;
+            rt.frame(clock);
+            if !matches!(
+                rt.state.overlay,
+                Some(crate::app_state::Overlay::HistorySearch)
+            ) {
+                failures.push(format!(
+                    "Enter on composer-history-btn must open HistorySearch overlay, got {:?}",
+                    rt.state.overlay
+                ));
+            }
+            rt.state.overlay = None;
+            clock += 0.25;
+            rt.frame(clock);
+        }
+
+        // 2. Tab reaches composer-compact-pill, paints focus ring, Space dispatches Compact.
+        while rx.try_recv().is_ok() {}
+        if !t121_tab_to(&mut rt, "composer-compact-pill", &mut clock) {
+            failures.push(format!(
+                "Tab must reach composer-compact-pill; focus = {:?}",
+                rt.presented_focus_key()
+            ));
+        } else {
+            clock += 0.25;
+            if !t121_has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused composer-compact-pill must paint kit focus ring".into());
+            }
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Text(" ".into()),
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.25;
+            rt.frame(clock);
+            let mut compacted = false;
+            while let Ok(cmd) = rx.try_recv() {
+                if matches!(
+                    cmd,
+                    crate::worker::BackendCommand::App(pp_state::AppAction::Compact(101))
+                ) {
+                    compacted = true;
+                }
+            }
+            if !compacted {
+                failures.push("Space on composer-compact-pill must dispatch Compact(101)".into());
+            }
+        }
+
+        // 3. Tab reaches composer-stop-btn, paints focus ring, Enter dispatches Abort.
+        while rx.try_recv().is_ok() {}
+        if !t121_tab_to(&mut rt, "composer-stop-btn", &mut clock) {
+            failures.push(format!(
+                "Tab must reach composer-stop-btn; focus = {:?}",
+                rt.presented_focus_key()
+            ));
+        } else {
+            clock += 0.25;
+            if !t121_has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused composer-stop-btn must paint kit focus ring".into());
+            }
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.25;
+            rt.frame(clock);
+            let mut aborted = false;
+            while let Ok(cmd) = rx.try_recv() {
+                if matches!(
+                    cmd,
+                    crate::worker::BackendCommand::App(pp_state::AppAction::Abort(101))
+                ) {
+                    aborted = true;
+                }
+            }
+            if !aborted {
+                failures.push("Enter on composer-stop-btn must dispatch Abort(101)".into());
+            }
+        }
+
+        assert_no_horizontal_overflow(&rt, "composer-toolbar", "t127 wide 720");
+        failures
+    }
+
+    #[inline(never)]
+    fn t127_check_compact_short_and_escape_abort() -> Vec<String> {
+        let mut failures = Vec::new();
+        // Short compact pill form ("85%") at narrower width.
+        let (st, _rx) = t127_busy_compact_state(170_000); // 85%
+        let rt = run_composer(st, 520.0);
+        assert_no_horizontal_overflow(&rt, "composer-toolbar", "t127 short compact 520");
+        failures.extend(t121_audit_issues_for(
+            &rt,
+            "t127-short-520",
+            &[
+                "composer-history-btn",
+                "composer-compact-pill",
+                "composer-stop-btn",
+            ],
+            true,
+        ));
+        if let Some(pill) = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("composer-compact-pill"))
+        {
+            if !pill.focusable {
+                failures.push("short composer-compact-pill must be focusable".into());
+            }
+            let name = pill.accessible_name.or(pill.label).unwrap_or_default();
+            if !name.contains("85%") {
+                failures.push(format!(
+                    "short composer-compact-pill name {name:?} must include \"85%\""
+                ));
+            }
+        }
+
+        // Escape twice still aborts active generation when wired through render_root,
+        // even while composer-stop-btn has keyboard focus.
+        let (st_root, mut rx_root) = t127_busy_compact_state(150_000);
+        let mut rt_root = Runtime::new(
+            st_root,
+            crate::ui::render_root,
+            (1200.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        rt_root.on_key = Some(crate::keys::on_key);
+        for step in 0..4 {
+            rt_root.frame(step as f64 * 0.5);
+        }
+        let mut root_clock = 2.0;
+        let _ = t121_tab_to(&mut rt_root, "composer-stop-btn", &mut root_clock);
+        while rx_root.try_recv().is_ok() {}
+        rt_root.state.now_secs = 20.0;
+        rt_root.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: rune::Mods::NONE,
+        });
+        root_clock += 0.25;
+        rt_root.frame(root_clock);
+        rt_root.state.now_secs = 20.5;
+        rt_root.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: rune::Mods::NONE,
+        });
+        root_clock += 0.25;
+        rt_root.frame(root_clock);
+        let mut esc_aborted = false;
+        while let Ok(cmd) = rx_root.try_recv() {
+            if matches!(
+                cmd,
+                crate::worker::BackendCommand::App(pp_state::AppAction::Abort(101))
+            ) {
+                esc_aborted = true;
+            }
+        }
+        if !esc_aborted {
+            failures.push("Double Escape must still dispatch Abort(101)".into());
+        }
+        failures
+    }
+
+    #[test]
+    fn t127_x282_history_compact_stop_are_tab_stops() {
+        let mut failures = Vec::new();
+        failures.extend(t127_check_history_compact_stop_wide());
+        failures.extend(t127_check_compact_short_and_escape_abort());
+        assert!(
+            failures.is_empty(),
+            "X-282 toolbar keyboard button failures ({}):\n- {}",
             failures.len(),
             failures.join("\n- ")
         );

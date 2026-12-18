@@ -9,6 +9,7 @@ use rune_kit::{
 };
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 
 
@@ -35,7 +36,7 @@ pub(crate) fn render_plan_bar(room_id: ConversationId, by: Option<&str>, k: &Kit
         .items_center()
         .gap(8.0)
         .px(12.0)
-        .py(6.0)
+        .py(3.0)
         .radius(t.r_row)
         .fill(t.warn_soft)
         .border(1.0, t.warn.alpha(0.35))
@@ -45,28 +46,33 @@ pub(crate) fn render_plan_bar(room_id: ConversationId, by: Option<&str>, k: &Kit
                 .font(k.ty.text_xsmall_medium)
                 .color(t.warn)
                 .truncate()
-                .grow(1.0),
+                .grow(1.0)
+                .fluid(),
         )
         .child(
             Button::new("Turn off")
                 .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Mini)
+                .control_size(ControlSize::Regular)
+                .press_on_return(true)
                 .on_press(move |s: &mut DesktopState| {
                     s.dispatch(AppAction::SetPlan {
                         id: room_id,
                         on: false,
                     });
                 })
-                .build(k),
+                .build(k)
+                .key("composer-plan-turn-off"),
         )
         .child(
             Button::new("Approve plan")
-                .control_size(ControlSize::Mini)
+                .control_size(ControlSize::Regular)
+                .press_on_return(true)
                 .skin(approve_skin)
                 .on_press(move |s: &mut DesktopState| {
                     s.dispatch(AppAction::ApprovePlan(room_id));
                 })
-                .build(k),
+                .build(k)
+                .key("composer-plan-approve"),
         )
 }
 

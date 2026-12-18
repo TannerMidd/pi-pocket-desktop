@@ -1,17 +1,17 @@
 use pp_protocol::types::{ConversationId, EditableDraft, InboxItem, UploadedAttachment};
 use pp_state::{AppAction, SendMode};
 use rune::{Color, Cursor, El, Tx, WakeKey, col, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 
 use crate::app_state::{DesktopState, PendingAttachment};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
-use crate::ui::sheets_settings::widgets::sheet_button;
+use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 use crate::worker::BackendCommand;
 
 use super::super::{
-    dismiss_icon_button, mode_badge, parse_send_mode, queue_author_label, single_line_preview,
-    strip_from_prefix,
+    mode_badge, parse_send_mode, queue_author_label, single_line_preview, strip_from_prefix,
 };
 
 /// Confirmation window in seconds for queued-message Interrupt (`web/composer.js:262-266, 609`).
@@ -248,30 +248,38 @@ pub(crate) fn render_queued_inbox_strip_for_state(
         let preview = single_line_preview(raw_preview, "Queued message");
         let author = queue_author_label(s, item.by.as_deref(), item.name.as_deref());
 
-        let edit_btn = row()
-            .key(format!("inbox-edit-{submission_id}"))
-            .role("button")
+        let edit_body = kit_focus_ring(
+            row()
+                .key(format!("inbox-edit-{submission_id}"))
+                .help("Take it back into the message box to change it")
+                .cursor(Cursor::Pointer)
+                .hit()
+                .center()
+                .min_w(24.0)
+                .min_h(24.0)
+                .px(5.0)
+                .py(2.0)
+                .radius(t.r_row)
+                .fill(Color::TRANSPARENT)
+                .hover_fill(k.c.hover)
+                .child(text("Edit").font(k.ty.small).color(t.muted)),
+            k,
+        );
+        let edit_btn = headless::Button::new(edit_body)
             .label("Edit queued message")
-            .help("Take it back into the message box to change it")
-            .cursor(Cursor::Pointer)
-            .hit()
-            .items_center()
-            .px(5.0)
-            .py(2.0)
-            .radius(t.r_row)
-            .fill(Color::TRANSPARENT)
-            .hover_fill(k.c.hover)
+            .press_on_return(true)
             .on_press(move |s: &mut DesktopState, tx: &mut Tx| {
                 s.edit_queued_message(room_id, submission_id);
                 tx.focus_in("composer-card", "input", false);
             })
-            .child(text("Edit").font(k.ty.small).color(t.muted));
+            .build();
 
         let move_btn = sheet_button(
             row()
                 .key(format!("inbox-cycle-{submission_id}"))
                 .help(toggle_help)
-                .items_center()
+                .center()
+                .min_w(24.0)
                 .min_h(24.0)
                 .px(5.0)
                 .py(2.0)
@@ -291,59 +299,88 @@ pub(crate) fn render_queued_inbox_strip_for_state(
             },
         );
 
-        let interrupt_btn = row()
-            .key(format!("inbox-interrupt-{submission_id}"))
-            .role("button")
-            .label(if confirming {
-                "Interrupt now?"
-            } else {
-                "Interrupt now"
-            })
-            .help(if confirming {
-                "Tap again to stop the run and send now."
-            } else {
-                QUEUED_INTERRUPT_HINT
-            })
-            .cursor(Cursor::Pointer)
-            .hit()
-            .items_center()
-            .px(5.0)
-            .py(2.0)
-            .radius(t.r_row)
-            .fill(if confirming {
-                t.err_soft
-            } else {
-                Color::TRANSPARENT
-            })
-            .hover_fill(if confirming {
-                t.err.alpha(0.24)
-            } else {
-                k.c.hover
-            })
-            .border(
-                if confirming { 1.0 } else { 0.0 },
-                if confirming {
-                    t.err.alpha(0.45)
+        let interrupt_label = if confirming {
+            "Interrupt now?"
+        } else {
+            "Interrupt now"
+        };
+        let interrupt_body = kit_focus_ring(
+            row()
+                .key(format!("inbox-interrupt-{submission_id}"))
+                .help(if confirming {
+                    "Tap again to stop the run and send now."
+                } else {
+                    QUEUED_INTERRUPT_HINT
+                })
+                .cursor(Cursor::Pointer)
+                .hit()
+                .center()
+                .min_w(24.0)
+                .min_h(24.0)
+                .px(5.0)
+                .py(2.0)
+                .radius(t.r_row)
+                .fill(if confirming {
+                    t.err_soft
                 } else {
                     Color::TRANSPARENT
-                },
-            )
+                })
+                .hover_fill(if confirming {
+                    t.err.alpha(0.24)
+                } else {
+                    k.c.hover
+                })
+                .border(
+                    if confirming { 1.0 } else { 0.0 },
+                    if confirming {
+                        t.err.alpha(0.45)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .child(
+                    text(if confirming {
+                        "Interrupt now?"
+                    } else {
+                        "Interrupt"
+                    })
+                    .font(if confirming {
+                        k.ty.small_medium
+                    } else {
+                        k.ty.small
+                    })
+                    .color(if confirming { t.err } else { t.warn }),
+                ),
+            k,
+        );
+        let interrupt_btn = headless::Button::new(interrupt_body)
+            .label(interrupt_label)
+            .press_on_return(true)
             .on_press(move |s: &mut DesktopState, tx: &mut Tx| {
                 s.press_queue_interrupt(room_id, submission_id, Some(tx));
             })
-            .child(
-                text(if confirming {
-                    "Interrupt now?"
-                } else {
-                    "Interrupt"
-                })
-                .font(if confirming {
-                    k.ty.small_medium
-                } else {
-                    k.ty.small
-                })
-                .color(if confirming { t.err } else { t.warn }),
-            );
+            .build();
+
+        let withdraw_btn = sheet_button(
+            row()
+                .key(format!("inbox-withdraw-{submission_id}"))
+                .help("Withdraw: Pi will not get it")
+                .center()
+                .size(24.0, 24.0)
+                .radius(t.r_row)
+                .fill(Color::TRANSPARENT)
+                .hover_fill(k.c.hover)
+                .child(icons::svg(&icons::CLOSE, 12.0, t.muted).a11y_hidden()),
+            "Withdraw queued message",
+            false,
+            k,
+            move |s: &mut DesktopState| {
+                s.dispatch(AppAction::Withdraw {
+                    id: room_id,
+                    submission_id,
+                });
+            },
+        );
 
         let mut item_row = row()
             .key(format!("inbox-row-{submission_id}"))
@@ -379,18 +416,7 @@ pub(crate) fn render_queued_inbox_strip_for_state(
                 .child(edit_btn)
                 .child(move_btn)
                 .child(interrupt_btn)
-                .child(dismiss_icon_button(
-                    format!("inbox-withdraw-{submission_id}"),
-                    "Withdraw queued message",
-                    k,
-                    t,
-                    move |s: &mut DesktopState| {
-                        s.dispatch(AppAction::Withdraw {
-                            id: room_id,
-                            submission_id,
-                        });
-                    },
-                )),
+                .child(withdraw_btn),
         );
     }
 
@@ -835,6 +861,530 @@ mod tests {
         assert_eq!(
             rt_live.state.composer_edit.text, "server queued?",
             "SC-03: typing after DraftTakenBack must append at end of composer draft"
+        );
+    }
+
+    fn t127_color_close(a: rune::Color, b: rune::Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn t127_has_kit_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: rune::Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && t127_color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn t127_tab_to_key(rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64) -> bool {
+        for _ in 0..80 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            *clock += 0.25;
+            rt.frame(*clock);
+            if rt.presented_focus_key() == Some(key) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn t127_tab_to_name_under(
+        rt: &mut Runtime<DesktopState>,
+        ancestor_key: &str,
+        expected_name: &str,
+        clock: &mut f64,
+    ) -> bool {
+        for _ in 0..80 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            *clock += 0.25;
+            rt.frame(*clock);
+            let els = rt.elements();
+            let descendants = t127_descendants(&els, ancestor_key);
+            if descendants.iter().any(|&idx| {
+                let e = &els[idx];
+                e.focused
+                    && e.accessible_name
+                        .as_deref()
+                        .or(e.label.as_deref())
+                        .is_some_and(|n| n.starts_with(expected_name))
+            }) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn t127_descendants(els: &[rune::ElementInfo], root_key: &str) -> Vec<usize> {
+        let Some(root_idx) = els
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(root_key))
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (idx, e) in els.iter().enumerate() {
+            if e.exiting {
+                continue;
+            }
+            let mut cur = e.parent;
+            while let Some(p) = cur {
+                if p == root_idx {
+                    out.push(idx);
+                    break;
+                }
+                cur = els[p].parent;
+            }
+        }
+        out
+    }
+
+    #[inline(never)]
+    fn t127_check_queue_bar_buttons() -> Vec<String> {
+        let mut failures = Vec::new();
+        let (mut rt, mut rx) = queue_runtime("followUp", 10.0);
+        let ring_color = build_kit_cached_for_state(&rt.state).c.border_focus;
+        let mut clock = 2.0;
+
+        let all_audit = rt.a11y_audit();
+        let wrap_rect = crate::text_flow::check::rect_of(&rt, "composer-wrap");
+        let strip_rect = crate::text_flow::check::rect_of(&rt, "composer-inbox-strip");
+        println!(
+            "T-127 queue-640 composer-wrap={wrap_rect:?} composer-inbox-strip={strip_rect:?} total_a11y_audit={}",
+            all_audit.len()
+        );
+        if (wrap_rect[3] - 149.5).abs() > 4.0 {
+            failures.push(format!(
+                "queue-640 composer height {:.1} changed by more than 4 pt from baseline 149.5",
+                wrap_rect[3]
+            ));
+        }
+        for issue in &all_audit {
+            println!("  queue-audit: {issue:?}");
+        }
+
+        let queue_keys = [
+            "inbox-edit-401",
+            "inbox-cycle-401",
+            "inbox-interrupt-401",
+            "inbox-withdraw-401",
+        ];
+        for issue in &all_audit {
+            if issue
+                .key
+                .as_deref()
+                .is_some_and(|k| queue_keys.contains(&k))
+                && matches!(
+                    issue.rule,
+                    rune::A11yAuditRule::SmallTarget
+                        | rune::A11yAuditRule::FocusRoleMismatch
+                        | rune::A11yAuditRule::UnnamedControl
+                        | rune::A11yAuditRule::LabelInNameMismatch
+                )
+            {
+                failures.push(format!("queue-640: a11y_audit {issue:?}"));
+            }
+        }
+
+        let els = rt.elements();
+        for idx in t127_descendants(&els, "composer-inbox-strip") {
+            let e = &els[idx];
+            if e.role == "button" && !e.focusable {
+                failures.push(format!(
+                    "queue-640: button {:?} inside composer-inbox-strip is raw hit (focusable=false)",
+                    e.key
+                ));
+            }
+        }
+
+        for (key, expected_prefix) in [
+            ("inbox-edit-401", "Edit"),
+            ("inbox-cycle-401", "Steer"),
+            ("inbox-interrupt-401", "Interrupt"),
+            ("inbox-withdraw-401", "Withdraw queued message"),
+        ] {
+            let Some(el) = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            else {
+                failures.push(format!("queue-640: {key} missing"));
+                continue;
+            };
+            println!(
+                "  queue-el {key}: role={:?} focusable={} rect={:?} acc={:?} label={:?}",
+                el.role, el.focusable, el.rect, el.accessible_name, el.label
+            );
+            if el.role != "button" {
+                failures.push(format!("{key} role {:?} != \"button\"", el.role));
+            }
+            if !el.focusable {
+                failures.push(format!("{key} must be focusable (Tab stop)"));
+            }
+            if el.rect[2] < 24.0 || el.rect[3] < 24.0 {
+                failures.push(format!(
+                    "{key} rect {:.1}x{:.1} is smaller than 24x24 pt",
+                    el.rect[2], el.rect[3]
+                ));
+            }
+            let name = el
+                .accessible_name
+                .as_deref()
+                .or(el.label.as_deref())
+                .unwrap_or("");
+            if !name.starts_with(expected_prefix) {
+                failures.push(format!(
+                    "{key} name {name:?} must start with {expected_prefix:?}"
+                ));
+            }
+        }
+
+        // Tab to Edit -> focus ring + Enter dispatches EditQueued.
+        drain_cmds(&mut rx);
+        if !t127_tab_to_key(&mut rt, "inbox-edit-401", &mut clock) {
+            failures.push(format!(
+                "Tab must reach inbox-edit-401; focus = {:?}",
+                rt.presented_focus_key()
+            ));
+        } else {
+            clock += 0.25;
+            if !t127_has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused inbox-edit-401 must paint kit focus ring".into());
+            }
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.25;
+            rt.frame(clock);
+            let cmds = drain_cmds(&mut rx);
+            if !cmds.iter().any(|c| {
+                matches!(
+                    c,
+                    BackendCommand::EditQueued {
+                        conv_id: 101,
+                        submission_id: 401
+                    }
+                )
+            }) {
+                failures.push(format!(
+                    "Enter on inbox-edit-401 must dispatch EditQueued, got {cmds:?}"
+                ));
+            }
+        }
+
+        // Tab to Interrupt -> focus ring + Space arms, then Enter dispatches MoveQueued(Interrupt).
+        drain_cmds(&mut rx);
+        if !t127_tab_to_key(&mut rt, "inbox-interrupt-401", &mut clock) {
+            failures.push(format!(
+                "Tab must reach inbox-interrupt-401; focus = {:?}",
+                rt.presented_focus_key()
+            ));
+        } else {
+            clock += 0.25;
+            if !t127_has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused inbox-interrupt-401 must paint kit focus ring".into());
+            }
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Text(" ".into()),
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.25;
+            rt.frame(clock);
+            if !rt.state.is_queue_interrupt_pending(101, 401) {
+                failures.push("Space on inbox-interrupt-401 must arm Interrupt now?".into());
+            }
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.25;
+            rt.frame(clock);
+            let cmds = drain_cmds(&mut rx);
+            if !cmds.iter().any(|c| {
+                matches!(
+                    c,
+                    BackendCommand::App(AppAction::MoveQueued {
+                        id: 101,
+                        submission_id: 401,
+                        mode: SendMode::Interrupt,
+                    })
+                )
+            }) {
+                failures.push(format!(
+                    "Second press (Enter) on armed inbox-interrupt-401 must dispatch MoveQueued(Interrupt), got {cmds:?}"
+                ));
+            }
+        }
+
+        // Tab to Withdraw -> focus ring + Enter dispatches Withdraw.
+        drain_cmds(&mut rx);
+        if !t127_tab_to_key(&mut rt, "inbox-withdraw-401", &mut clock) {
+            failures.push(format!(
+                "Tab must reach inbox-withdraw-401; focus = {:?}",
+                rt.presented_focus_key()
+            ));
+        } else {
+            clock += 0.25;
+            if !t127_has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused inbox-withdraw-401 must paint kit focus ring".into());
+            }
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.25;
+            rt.frame(clock);
+            let cmds = drain_cmds(&mut rx);
+            if !cmds.iter().any(|c| {
+                matches!(
+                    c,
+                    BackendCommand::App(AppAction::Withdraw {
+                        id: 101,
+                        submission_id: 401,
+                    })
+                )
+            }) {
+                failures.push(format!(
+                    "Enter on inbox-withdraw-401 must dispatch Withdraw, got {cmds:?}"
+                ));
+            }
+        }
+
+        assert_no_horizontal_overflow(&rt, "composer-inbox-strip", "t127 queue bar at 640");
+        failures
+    }
+
+    #[inline(never)]
+    fn t127_check_plan_bar_buttons() -> Vec<String> {
+        let mut failures = Vec::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.connection = ConnectionStatus::Connected {
+            url: "http://127.0.0.1:1".into(),
+        };
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.plan = Some(pp_protocol::types::PlanState {
+            on: true,
+            by: Some("Tanner".into()),
+            at: None,
+        });
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = Runtime::new(st, composer_view, (640.0, 400.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        let mut clock = 2.0;
+
+        let all_audit = rt.a11y_audit();
+        let wrap_rect = crate::text_flow::check::rect_of(&rt, "composer-wrap");
+        let plan_rect = crate::text_flow::check::rect_of(&rt, "composer-plan-bar");
+        println!(
+            "T-127 plan-640 composer-wrap={wrap_rect:?} composer-plan-bar={plan_rect:?} total_a11y_audit={}",
+            all_audit.len()
+        );
+        if (wrap_rect[3] - 185.5).abs() > 4.0 {
+            failures.push(format!(
+                "plan-640 composer height {:.1} changed by more than 4 pt from baseline 185.5",
+                wrap_rect[3]
+            ));
+        }
+        for issue in &all_audit {
+            println!("  plan-audit: {issue:?}");
+        }
+
+        let els = rt.elements();
+        let plan_descendants = t127_descendants(&els, "composer-plan-bar");
+        let plan_buttons: Vec<&rune::ElementInfo> = plan_descendants
+            .iter()
+            .map(|&idx| &els[idx])
+            .filter(|e| e.role == "button")
+            .collect();
+
+        if plan_buttons.len() != 2 {
+            failures.push(format!(
+                "plan-640: expected 2 buttons inside composer-plan-bar, found {}",
+                plan_buttons.len()
+            ));
+        }
+
+        for expected_name in ["Turn off", "Approve plan"] {
+            let Some(btn) = plan_buttons.iter().find(|e| {
+                e.accessible_name
+                    .as_deref()
+                    .or(e.label.as_deref())
+                    .is_some_and(|n| n.starts_with(expected_name))
+            }) else {
+                failures.push(format!("plan-640: button {expected_name:?} missing"));
+                continue;
+            };
+            println!(
+                "  plan-el {expected_name:?}: key={:?} role={:?} focusable={} rect={:?} acc={:?}",
+                btn.key, btn.role, btn.focusable, btn.rect, btn.accessible_name
+            );
+            if !btn.focusable {
+                failures.push(format!("plan-640: {expected_name:?} must be focusable"));
+            }
+            if btn.rect[2] < 24.0 || btn.rect[3] < 24.0 {
+                failures.push(format!(
+                    "plan-640: {expected_name:?} rect {:.1}x{:.1} is smaller than 24x24 pt (SmallTarget)",
+                    btn.rect[2], btn.rect[3]
+                ));
+            }
+        }
+
+        // Check a11y_audit for any SmallTarget / FocusRoleMismatch / UnnamedControl / LabelInNameMismatch
+        // anywhere in the plan-bar view (including unkeyed buttons in composer-plan-bar).
+        let plan_keys: Vec<&str> = plan_buttons
+            .iter()
+            .filter_map(|e| e.key.as_deref())
+            .collect();
+        for issue in &all_audit {
+            let matches_plan = issue.key.is_none()
+                || issue
+                    .key
+                    .as_deref()
+                    .is_some_and(|k| plan_keys.contains(&k) || k == "composer-plan-bar");
+            if matches_plan
+                && matches!(
+                    issue.rule,
+                    rune::A11yAuditRule::SmallTarget
+                        | rune::A11yAuditRule::FocusRoleMismatch
+                        | rune::A11yAuditRule::UnnamedControl
+                        | rune::A11yAuditRule::LabelInNameMismatch
+                )
+            {
+                failures.push(format!("plan-640: a11y_audit {issue:?}"));
+            }
+        }
+
+        // Tab to Turn off -> focus ring + Enter dispatches SetPlan { on: false }.
+        drain_cmds(&mut rx);
+        if !t127_tab_to_name_under(&mut rt, "composer-plan-bar", "Turn off", &mut clock) {
+            failures.push("Tab must reach plan bar Turn off button".into());
+        } else {
+            clock += 0.25;
+            if !t127_has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused plan bar Turn off must paint kit focus ring".into());
+            }
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.25;
+            rt.frame(clock);
+            let cmds = drain_cmds(&mut rx);
+            if !cmds.iter().any(|c| {
+                matches!(
+                    c,
+                    BackendCommand::App(AppAction::SetPlan { id: 101, on: false })
+                )
+            }) {
+                failures.push(format!(
+                    "Enter on plan bar Turn off must dispatch SetPlan(false), got {cmds:?}"
+                ));
+            }
+        }
+
+        // Tab to Approve plan -> focus ring + Enter dispatches ApprovePlan.
+        drain_cmds(&mut rx);
+        if !t127_tab_to_name_under(&mut rt, "composer-plan-bar", "Approve plan", &mut clock) {
+            failures.push("Tab must reach plan bar Approve plan button".into());
+        } else {
+            clock += 0.25;
+            if !t127_has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused plan bar Approve plan must paint kit focus ring".into());
+            }
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.25;
+            rt.frame(clock);
+            let cmds = drain_cmds(&mut rx);
+            if !cmds
+                .iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::ApprovePlan(101))))
+            {
+                failures.push(format!(
+                    "Enter on plan bar Approve plan must dispatch ApprovePlan(101), got {cmds:?}"
+                ));
+            }
+        }
+
+        assert_no_horizontal_overflow(&rt, "composer-plan-bar", "t127 plan bar at 640");
+        failures
+    }
+
+    #[inline(never)]
+    fn t127_check_narrow_plan_and_queue_bars() -> Vec<String> {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.live.busy = true;
+        room.plan = Some(pp_protocol::types::PlanState {
+            on: true,
+            by: Some("Alex Rivera".into()),
+            at: None,
+        });
+        room.inbox = vec![InboxItem {
+            id: 801,
+            mode: "followUp".into(),
+            by: Some("u-tanner".into()),
+            name: Some("Tanner".into()),
+            text: Some("Narrow width check with queued message and plan bar".into()),
+            label: None,
+            summary: None,
+        }];
+        let mut rt = Runtime::new(st, composer_view, (360.0, 400.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        assert_no_horizontal_overflow(&rt, "composer-plan-bar", "t127 plan bar at 360");
+        assert_no_horizontal_overflow(&rt, "composer-inbox-strip", "t127 queue bar at 360");
+        rt.a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.rule == rune::A11yAuditRule::SmallTarget
+                    && i.key.as_deref() != Some("input")
+            })
+            .map(|i| format!("narrow-360: {i:?}"))
+            .collect()
+    }
+
+    #[test]
+    fn t127_x283_queue_and_plan_bar_buttons_pass_audit() {
+        let mut failures = Vec::new();
+        failures.extend(t127_check_queue_bar_buttons());
+        failures.extend(t127_check_plan_bar_buttons());
+        failures.extend(t127_check_narrow_plan_and_queue_bars());
+        assert!(
+            failures.is_empty(),
+            "X-283 queue and plan bar audit failures ({}):\n- {}",
+            failures.len(),
+            failures.join("\n- ")
         );
     }
 }
