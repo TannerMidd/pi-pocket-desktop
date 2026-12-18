@@ -1828,11 +1828,7 @@ mod tests {
     /// internal URL or raw `reqwest` text.
     #[tokio::test]
     async fn t58_x135_refused_connection_emits_refused_reason_without_url() {
-        use tokio::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
+        let (reserved, addr) = reserve_refused_loopback_port();
 
         let client = PocketClient::new(format!("http://{addr}"), "test-tok").unwrap();
         let (tx, rx) = watch::channel(false);
@@ -1856,6 +1852,7 @@ mod tests {
             .await
             .expect("refused SSE connect must fail promptly and stop")
             .unwrap();
+        drop(reserved);
 
         let seen = reasons.lock().unwrap();
         assert_eq!(seen.len(), 1, "expected 1 reconnecting event, got {seen:?}");

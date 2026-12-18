@@ -655,15 +655,14 @@ mod tests {
 
     #[tokio::test]
     async fn t58_x134_node_prepare_error_uses_user_facing_error() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
+        let (reserved, unreachable) = crate::worker::tests::reserve_refused_loopback_url();
 
-        let client = PocketClient::new(format!("http://{addr}"), "tok").unwrap();
+        let client = PocketClient::new(&unreachable, "tok").unwrap();
         let err = client
             .get_updates_status()
             .await
             .expect_err("closed port must fail");
+        drop(reserved);
         let msg = super::node_prepare_error_message(&err);
         let lower = msg.to_ascii_lowercase();
         assert!(
