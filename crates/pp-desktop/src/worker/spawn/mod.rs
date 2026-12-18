@@ -33,7 +33,8 @@ use connect::{
     start_connection, switch_names_other_person, switch_session, token_for_connect,
 };
 use launcher::{
-    AuthRecovery, AuthRefused, LauncherExit, ManagedChild, SpawnedServer, blocked_app_owned_update,
+    AnyManagedChild, AuthRecovery, AuthRefused, LauncherExit, ManagedChild, SpawnedServer,
+    blocked_app_owned_update,
     guard_app_owned_update_event, intercept_auth_refusal, on_launcher_stopped, open_connect_sheet,
     probe_local_server, resolve_auth_refusal, shutdown_any_child, take_any_child,
     try_spawn_and_wait, watch_managed_child,
@@ -170,6 +171,146 @@ where
     }
 }
 
+/// Whether an access switch that restarts the managed local server keeps the working connection
+/// until the new server answers (X-193). It does when a connection works and it is not to the
+/// managed server: for example, a Connect to another server after a local start.
+/// `connected_local`: the connection came from a local start or a found local server.
+/// `managed_url`: the address of the managed server, when the worker knows it.
+fn keeps_other_connection(
+    working: bool,
+    connected_local: bool,
+    connection_url: Option<&str>,
+    managed_url: Option<&str>,
+) -> bool {
+    if !working || connected_local {
+        return false;
+    }
+    match (connection_url, managed_url) {
+        (Some(connection), Some(managed)) => {
+            pp_state::normalize_server_url(connection) != pp_state::normalize_server_url(managed)
+        }
+        _ => true,
+    }
+}
+
+/// Restarts the managed local server in access `mode`: the old server stops first. With a
+/// working connection to another server (`keep`, X-193), the start runs as the X-170 start: no
+/// event of it ends that connection, and a failure keeps it. With no such connection, the
+/// present restart stays: a progress notice, and a hint on failure.
+async fn restart_in_access_mode<F, Fut>(
+    old_child: AnyManagedChild,
+    start: F,
+    mode: String,
+    keep: bool,
+    emit_server: EmitServer,
+) -> AccessSwitch
+where
+    F: FnOnce(EmitServer) -> Fut,
+    Fut: std::future::Future<Output = Option<SpawnedServer>>,
+{
+    if keep {
+        old_child.shutdown().await;
+        return start_in_access_mode(start, mode, true, emit_server).await;
+    }
+    let label = access_mode_label(&mode);
+    emit_server(ServerEvent::Notice(NoticeEvent {
+        level: "info".into(),
+        link: None,
+        message: format!("Restarting Pi Pocket server in {label} mode…"),
+    }));
+    old_child.shutdown().await;
+    match start(emit_server).await {
+        Some(SpawnedServer { child, url, token, app_owned }) => AccessSwitch::Switched {
+            child,
+            url,
+            token,
+            mode,
+            app_owned,
+            keep: false,
+        },
+        None => {
+            let hint = match mode.as_str() {
+                "cloudflare" => "Ensure internet access is available and cloudflared can run.",
+                "tailscale" | "tailscale-serve" => {
+                    "Ensure Tailscale is installed, running, and connected on this machine."
+                }
+                "lan" => "Ensure a local network interface is connected.",
+                _ => "Check your local Pi Pocket server installation.",
+            };
+            AccessSwitch::Failed {
+                message: format!("Failed to start Pi Pocket server in {label} mode. {hint}"),
+                mode,
+                external_command: None,
+            }
+        }
+    }
+}
+
+/// Why an access switch that runs stops before it ends (X-194).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SwitchStop {
+    /// Another server choice: a Connect, a Connect try that answered, or a local start.
+    OtherChoice,
+    /// A Connect try or a close of the Connect dialog: only a switch that keeps the working
+    /// connection stops (X-170).
+    ConnectDialog,
+    /// A new access switch takes its place and ends with its own event, or the worker ends.
+    Replaced,
+}
+
+/// The access switch that runs: its task, its mode, and whether the working connection stays
+/// until the new server answers (X-170, X-193).
+#[derive(Default)]
+struct AccessSwitchRun {
+    task: Option<tokio::task::JoinHandle<()>>,
+    mode: String,
+    keep: bool,
+}
+
+impl AccessSwitchRun {
+    fn start(&mut self, task: tokio::task::JoinHandle<()>, mode: String, keep: bool) {
+        if let Some(old) = self.task.replace(task) {
+            old.abort();
+        }
+        self.mode = mode;
+        self.keep = keep;
+    }
+
+    /// The result of the switch came for the current server choice.
+    fn finish(&mut self) {
+        self.task = None;
+        self.keep = false;
+    }
+
+    /// Stops the switch for `why`. Returns the one event that ends "Switching…" in the window
+    /// (X-194). A replaced switch sends none: the switch after it ends with its own event.
+    fn stop(&mut self, why: SwitchStop) -> Option<BackendEvent> {
+        if why == SwitchStop::ConnectDialog && !self.keep {
+            return None;
+        }
+        self.task.take()?.abort();
+        let mode = std::mem::take(&mut self.mode);
+        self.keep = false;
+        let label = access_mode_label(&mode);
+        match why {
+            SwitchStop::Replaced => None,
+            SwitchStop::ConnectDialog => Some(BackendEvent::AccessModeError {
+                message: format!(
+                    "The switch to {label} access stopped. The current server stays connected."
+                ),
+                mode,
+                external_command: None,
+            }),
+            SwitchStop::OtherChoice => Some(BackendEvent::AccessSwitchEnded {
+                message: format!(
+                    "The switch to {label} access stopped because another server was chosen."
+                ),
+                mode,
+            }),
+        }
+    }
+}
+
 /// Spawns the background Tokio runtime thread that drives SSE streaming and HTTP actions.
 pub fn spawn_backend_worker(
     cfg: LaunchConfig,
@@ -235,9 +376,11 @@ pub fn spawn_backend_worker(
             let mut bootstrap_task: Option<tokio::task::JoinHandle<()>> = None;
             let (access_switch_tx, mut access_switch_rx) =
                 tokio_mpsc::unbounded_channel::<AccessSwitchOutcome>();
-            let mut access_switch_task: Option<tokio::task::JoinHandle<()>> = None;
-            // The mode of an access switch that keeps the working connection (X-170).
-            let mut access_keep: Option<String> = None;
+            let mut access_run = AccessSwitchRun::default();
+            // The choice number and address of the managed server that the worker connected to,
+            // and whether the connection came from a local server (X-193).
+            let mut managed_origin: Option<(u64, String)> = None;
+            let mut connected_local = false;
             let mut switch_seq: u64 = 0;
             let mut subscription_seqs = cmd_panels::SubscriptionSeqs::default();
             let mut desktop_theme_polling = false;
@@ -270,6 +413,7 @@ pub fn spawn_backend_worker(
                 ($url:expr, $token:expr, $choice:expr, $local:expr, $reset_retry:expr) => {{
                     let url: String = $url;
                     let token: String = $token;
+                    connected_local = $local;
                     if scope.begin(&url) {
                         sse_link.reset();
                     }
@@ -314,23 +458,12 @@ pub fn spawn_backend_worker(
                 }
             };
 
-            // Ends an access switch that keeps the working connection (X-170) when the person
-            // chooses another server or cancels the start. The window learns it, so its access
-            // panel does not wait on.
-            macro_rules! stop_kept_access_switch {
-                () => {{
-                    if let Some(mode) = access_keep.take()
-                        && access_switch_task.is_some()
-                    {
-                        cancel_bootstrap(&mut access_switch_task);
-                        emit(BackendEvent::AccessModeError {
-                            message: format!(
-                                "The switch to {} access stopped. The current server stays connected.",
-                                access_mode_label(&mode)
-                            ),
-                            mode,
-                            external_command: None,
-                        });
+            // Ends the access switch that runs, for `$why`. The window learns it, so its access
+            // panel does not wait on (X-170, X-194).
+            macro_rules! stop_access_switch {
+                ($why:expr) => {{
+                    if let Some(ev) = access_run.stop($why) {
+                        emit(ev);
                     }
                 }};
             }
@@ -436,6 +569,7 @@ pub fn spawn_backend_worker(
                             )) {
                                 tokio::spawn(prev.shutdown());
                             }
+                            managed_origin = Some((number, url.clone()));
                             server_app_owned.store(app_owned, Ordering::Relaxed);
                             connect_to!(url, token, number, true, true);
                         }
@@ -450,8 +584,7 @@ pub fn spawn_backend_worker(
                             }
                             continue;
                         }
-                        access_switch_task = None;
-                        access_keep = None;
+                        access_run.finish();
                         match switch_outcome {
                             AccessSwitch::Switched {
                                 child,
@@ -475,6 +608,7 @@ pub fn spawn_backend_worker(
                                 )) {
                                     tokio::spawn(prev.shutdown());
                                 }
+                                managed_origin = Some((choice, url.clone()));
                                 server_app_owned.store(app_owned, Ordering::Relaxed);
                                 current_access_mode = mode.clone();
                                 connect_to!(url.clone(), token, choice, true, true);
@@ -530,7 +664,7 @@ pub fn spawn_backend_worker(
                                 // ends, by the path of a Connect try that answered (SF-01).
                                 let choice = if wait.keep { server_choice.next() } else { wait.base };
                                 attempts.cancel();
-                                cancel_bootstrap(&mut access_switch_task);
+                                stop_access_switch!(SwitchStop::OtherChoice);
                                 stop_browser_frames(&mut browser_frames_task);
                                 stop_agy_polling(&mut agy_poll_task);
                                 if let Some(prev) = watched_launcher.replace(watch_managed_child(
@@ -540,6 +674,7 @@ pub fn spawn_backend_worker(
                                 )) {
                                     tokio::spawn(prev.shutdown());
                                 }
+                                managed_origin = Some((choice, url.clone()));
                                 server_app_owned.store(app_owned, Ordering::Relaxed);
                                 connect_to!(url, token, choice, true, true);
                             }
@@ -562,7 +697,7 @@ pub fn spawn_backend_worker(
                                     sse_link.reset();
                                 }
                                 cancel_bootstrap(&mut bootstrap_task);
-                                cancel_bootstrap(&mut access_switch_task);
+                                stop_access_switch!(SwitchStop::OtherChoice);
                                 let choice = server_choice.next();
                                 stop_browser_frames(&mut browser_frames_task);
                                 stop_agy_polling(&mut agy_poll_task);
@@ -662,7 +797,7 @@ pub fn spawn_backend_worker(
                                     sse_link.reset();
                                 }
                                 cancel_bootstrap(&mut bootstrap_task);
-                                cancel_bootstrap(&mut access_switch_task);
+                                stop_access_switch!(SwitchStop::OtherChoice);
                                 let choice = server_choice.next();
                                 stop_browser_frames(&mut browser_frames_task);
                                 stop_agy_polling(&mut agy_poll_task);
@@ -673,13 +808,13 @@ pub fn spawn_backend_worker(
                                 let token =
                                     token_for_connect(&url, token, active_client.as_ref());
                                 local_wait = None;
-                                stop_kept_access_switch!();
+                                stop_access_switch!(SwitchStop::ConnectDialog);
                                 attempts.try_connect(url, token, probe_tx.clone());
                             }
                             BackendCommand::CancelConnect => {
                                 attempts.cancel();
                                 local_wait = None;
-                                stop_kept_access_switch!();
+                                stop_access_switch!(SwitchStop::ConnectDialog);
                             }
                             BackendCommand::App(AppAction::SpawnLocalServer) => {
                                 attempts.cancel();
@@ -690,7 +825,7 @@ pub fn spawn_backend_worker(
                                         .lock()
                                         .is_ok_and(|g| g.is_some());
                                 if !keep {
-                                    cancel_bootstrap(&mut access_switch_task);
+                                    stop_access_switch!(SwitchStop::OtherChoice);
                                     stop_browser_frames(&mut browser_frames_task);
                                     stop_agy_polling(&mut agy_poll_task);
                                 }
@@ -709,7 +844,7 @@ pub fn spawn_backend_worker(
                                     }
                                     local_wait = None;
                                     cancel_bootstrap(&mut bootstrap_task);
-                                    cancel_bootstrap(&mut access_switch_task);
+                                    stop_access_switch!(SwitchStop::OtherChoice);
                                     stop_browser_frames(&mut browser_frames_task);
                                     stop_agy_polling(&mut agy_poll_task);
                                     let choice = server_choice.next();
@@ -788,85 +923,33 @@ pub fn spawn_backend_worker(
                                 local_wait = None;
                                 local_running = None;
                                 cancel_bootstrap(&mut bootstrap_task);
-                                cancel_bootstrap(&mut access_switch_task);
-                                access_keep = None;
+                                access_run.stop(SwitchStop::Replaced);
+                                // A connection works; it is to another server than the managed
+                                // one, or no local server runs: it stays until the new server
+                                // answers (X-170, X-193, the SF-01 rule).
+                                let working = active_client.is_some()
+                                    && shared_connection_id.lock().is_ok_and(|g| g.is_some());
+                                let managed_url = managed_origin
+                                    .as_ref()
+                                    .filter(|(choice, _)| {
+                                        watched_launcher
+                                            .as_ref()
+                                            .is_some_and(|w| w.choice() == *choice)
+                                    })
+                                    .map(|(_, url)| url.as_str());
+                                let keeps_other = keeps_other_connection(
+                                    working,
+                                    connected_local,
+                                    scope.url.as_deref(),
+                                    managed_url,
+                                );
 
                                 if let Some(old_child) =
                                     take_any_child(&mut watched_launcher, &mut spawned_child)
                                 {
-                                    stop_browser_frames(&mut browser_frames_task);
-                                    stop_agy_polling(&mut agy_poll_task);
-                                    if let Some(sd) = sse_shutdown.take() {
-                                        let _ = sd.send(true);
-                                    }
-                                    active_client = None;
-
-                                    let repo_dir = cfg.repo_dir.clone();
-                                    let data_dir = cfg.data_dir.clone();
-                                    let ui_handle = ui.clone();
-                                    let emit_srv = emit_server.clone();
-                                    let tx = access_switch_tx.clone();
-                                    let number = server_choice.next();
-                                    access_switch_task = Some(tokio::spawn(async move {
-                                        emit_srv(ServerEvent::Notice(NoticeEvent {
-                                            level: "info".into(),
-                                            link: None,
-                                            message: format!(
-                                                "Restarting Pi Pocket server in {} mode…",
-                                                access_mode_label(&mode)
-                                            ),
-                                        }));
-                                        old_child.shutdown().await;
-                                        match try_spawn_and_wait(
-                                            repo_dir.as_deref(),
-                                            data_dir.as_deref(),
-                                            Some(mode.as_str()),
-                                            false,
-                                            &ui_handle,
-                                            &emit_srv,
-                                        )
-                                        .await
-                                        {
-                                            Some(SpawnedServer { child, url, token, app_owned }) => {
-                                                let _ = tx.send((number, AccessSwitch::Switched {
-                                                    child,
-                                                    url,
-                                                    token,
-                                                    mode,
-                                                    app_owned,
-                                                    keep: false,
-                                                }));
-                                            }
-                                            None => {
-                                                let hint = match mode.as_str() {
-                                                    "cloudflare" => "Ensure internet access is available and cloudflared can run.",
-                                                    "tailscale" | "tailscale-serve" => "Ensure Tailscale is installed, running, and connected on this machine.",
-                                                    "lan" => "Ensure a local network interface is connected.",
-                                                    _ => "Check your local Pi Pocket server installation.",
-                                                };
-                                                let _ = tx.send((number, AccessSwitch::Failed {
-                                                    mode: mode.clone(),
-                                                    message: format!(
-                                                        "Failed to start Pi Pocket server in {} mode. {hint}",
-                                                        access_mode_label(&mode)
-                                                    ),
-                                                    external_command: None,
-                                                }));
-                                            }
-                                        }
-                                    }));
-                                } else if cfg.url.is_none()
-                                    && probe_local_server(cfg.data_dir.as_deref()).await.is_none()
-                                {
-                                    // No local server runs: start one in the chosen mode. A working
-                                    // connection stays until it answers (X-170, the SF-01 rule).
-                                    let keep = active_client.is_some()
-                                        && shared_connection_id
-                                            .lock()
-                                            .is_ok_and(|g| g.is_some());
+                                    let keep = keeps_other;
                                     if keep {
                                         current_access_mode = previous_mode;
-                                        access_keep = Some(mode.clone());
                                     } else {
                                         stop_browser_frames(&mut browser_frames_task);
                                         stop_agy_polling(&mut agy_poll_task);
@@ -884,7 +967,52 @@ pub fn spawn_backend_worker(
                                         server_choice.next()
                                     };
                                     let start_mode = mode.clone();
-                                    access_switch_task = Some(tokio::spawn(async move {
+                                    let run_mode = mode.clone();
+                                    let task = tokio::spawn(async move {
+                                        let start = |emit: EmitServer| async move {
+                                            try_spawn_and_wait(
+                                                repo_dir.as_deref(),
+                                                data_dir.as_deref(),
+                                                Some(start_mode.as_str()),
+                                                keep,
+                                                &ui_handle,
+                                                &emit,
+                                            )
+                                            .await
+                                        };
+                                        let outcome = restart_in_access_mode(
+                                            old_child, start, mode, keep, emit_srv,
+                                        )
+                                        .await;
+                                        let _ = tx.send((number, outcome));
+                                    });
+                                    access_run.start(task, run_mode, keep);
+                                } else if cfg.url.is_none()
+                                    && probe_local_server(cfg.data_dir.as_deref()).await.is_none()
+                                {
+                                    // No local server runs: start one in the chosen mode.
+                                    let keep = working;
+                                    if keep {
+                                        current_access_mode = previous_mode;
+                                    } else {
+                                        stop_browser_frames(&mut browser_frames_task);
+                                        stop_agy_polling(&mut agy_poll_task);
+                                    }
+                                    leave_connection(keep, &mut sse_shutdown, &mut active_client);
+
+                                    let repo_dir = cfg.repo_dir.clone();
+                                    let data_dir = cfg.data_dir.clone();
+                                    let ui_handle = ui.clone();
+                                    let emit_srv = emit_server.clone();
+                                    let tx = access_switch_tx.clone();
+                                    let number = if keep {
+                                        server_choice.current()
+                                    } else {
+                                        server_choice.next()
+                                    };
+                                    let start_mode = mode.clone();
+                                    let run_mode = mode.clone();
+                                    let task = tokio::spawn(async move {
                                         let start = |emit: EmitServer| async move {
                                             try_spawn_and_wait(
                                                 repo_dir.as_deref(),
@@ -899,7 +1027,8 @@ pub fn spawn_backend_worker(
                                         let outcome =
                                             start_in_access_mode(start, mode, keep, emit_srv).await;
                                         let _ = tx.send((number, outcome));
-                                    }));
+                                    });
+                                    access_run.start(task, run_mode, keep);
                                 } else {
                                     let cli_cmd = format!("pi-pocket --access {mode}");
                                     emit(BackendEvent::AccessModeError {
@@ -1033,7 +1162,7 @@ pub fn spawn_backend_worker(
             drop(ordered);
             attempts.cancel();
             cancel_bootstrap(&mut bootstrap_task);
-            cancel_bootstrap(&mut access_switch_task);
+            access_run.stop(SwitchStop::Replaced);
             stop_browser_frames(&mut browser_frames_task);
             stop_agy_polling(&mut agy_poll_task);
             if let Some(sd) = sse_shutdown.take() {
@@ -1365,5 +1494,186 @@ mod connfix4_tests {
             panic!("the start failed");
         };
         assert_eq!(message, "Failed to start Pi Pocket server in LAN mode.");
+    }
+
+    const LOCAL_URL: &str = "http://127.0.0.1:8787";
+    const SERVER_B: &str = "http://127.0.0.1:4002";
+    const LAN_TIMEOUT: &str = "Timed out waiting for Pi Pocket server (LAN) to start";
+
+    /// `true` while the process `pid` runs (a stopped and reaped process has no `/proc` entry).
+    fn runs(pid: u32) -> bool {
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+
+    /// X-193: the app manages a local server, but the working connection is to server B (a
+    /// Connect after the local start). An access switch keeps B: the old local server stops, the
+    /// new one starts with no event to the window, and the switch comes back with `keep`, so the
+    /// worker leaves B only now. A connection to the managed server keeps the present restart.
+    #[tokio::test]
+    async fn connfix5_x193_switch_with_managed_child_keeps_remote_until_local_answers() {
+        assert!(
+            keeps_other_connection(true, false, Some(SERVER_B), Some(LOCAL_URL)),
+            "X-193: a connection to B stays while the managed server restarts"
+        );
+        assert!(
+            keeps_other_connection(true, false, Some(SERVER_B), None),
+            "X-193: with no known managed address, a Connect to B stays"
+        );
+        assert!(
+            !keeps_other_connection(true, false, Some("http://127.0.0.1:8787/"), Some(LOCAL_URL)),
+            "the managed server itself: the present restart"
+        );
+        assert!(
+            !keeps_other_connection(true, true, Some(SERVER_B), Some(LOCAL_URL)),
+            "a connection from a local start: the present restart"
+        );
+        assert!(
+            !keeps_other_connection(false, false, Some(SERVER_B), Some(LOCAL_URL)),
+            "no working connection: the present restart"
+        );
+
+        let old = stand_in_child();
+        let old_pid = old.id().expect("the stand-in runs");
+        let (seen, emit) = collect();
+        let outcome = restart_in_access_mode(
+            AnyManagedChild::Raw(old),
+            |emit: EmitServer| async move {
+                assert!(!runs(old_pid), "the old local server stops before the new one starts");
+                progress(&emit);
+                Some(SpawnedServer {
+                    child: stand_in_child(),
+                    url: LOCAL_URL.into(),
+                    token: "tok-local".into(),
+                    app_owned: true,
+                })
+            },
+            "lan".into(),
+            true,
+            emit,
+        )
+        .await;
+        let AccessSwitch::Switched { url, mode, keep, .. } = outcome else {
+            panic!("the server answered: a switch");
+        };
+        assert_eq!((url.as_str(), mode.as_str(), keep), (LOCAL_URL, "lan", true));
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "X-193: no notice and no Disconnected of the restart while B works: {:?}",
+            seen.lock().unwrap()
+        );
+    }
+
+    /// X-193: a failed restart with a working connection to B ends nothing of B: no
+    /// `Disconnected`, no notice, and one readable access error that says B stays. With no such
+    /// connection, the present restart stays (its notices and its hint).
+    #[tokio::test]
+    async fn connfix5_x193_failed_restart_stays_on_remote() {
+        let (seen, emit) = collect();
+        let outcome = restart_in_access_mode(
+            AnyManagedChild::Raw(stand_in_child()),
+            |emit: EmitServer| async move {
+                progress(&emit);
+                fail(&emit, LAN_TIMEOUT);
+                None
+            },
+            "lan".into(),
+            true,
+            emit,
+        )
+        .await;
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "X-193: no Disconnected and no notice reach the window: {:?}",
+            seen.lock().unwrap()
+        );
+        let AccessSwitch::Failed { mode, message, .. } = outcome else {
+            panic!("the start failed");
+        };
+        assert_eq!(mode, "lan");
+        assert_eq!(
+            message,
+            "Failed to start Pi Pocket server in LAN mode. Timed out waiting for Pi Pocket \
+             server (LAN) to start. The current server stays connected."
+        );
+
+        let (seen, emit) = collect();
+        let outcome = restart_in_access_mode(
+            AnyManagedChild::Raw(stand_in_child()),
+            |emit: EmitServer| async move {
+                fail(&emit, LAN_TIMEOUT);
+                None
+            },
+            "lan".into(),
+            false,
+            emit,
+        )
+        .await;
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3, "the restart notice, the error and the Disconnected: {seen:?}");
+        assert!(seen[0].contains("Restarting Pi Pocket server in LAN mode"), "{seen:?}");
+        let AccessSwitch::Failed { message, .. } = outcome else {
+            panic!("the start failed");
+        };
+        assert_eq!(
+            message,
+            "Failed to start Pi Pocket server in LAN mode. Ensure a local network interface is \
+             connected."
+        );
+    }
+
+    /// X-194: every path that stops an access switch for another choice sends one event that
+    /// ends "Switching…" in the window. A Connect try or a close of the dialog stops only a
+    /// switch that keeps the connection (X-170). A new switch sends none: its own result ends it.
+    #[tokio::test]
+    async fn connfix5_x194_cancelled_switch_clears_switching() {
+        // The cancel paths of the worker loop, and the stop that each one uses.
+        let paths = [
+            ("Connect", SwitchStop::OtherChoice),
+            ("Connect try that answered", SwitchStop::OtherChoice),
+            ("local start that answered", SwitchStop::OtherChoice),
+            ("local start with no working connection", SwitchStop::OtherChoice),
+            ("local start that finds a running server", SwitchStop::OtherChoice),
+            ("Connect try", SwitchStop::ConnectDialog),
+            ("close of the Connect dialog", SwitchStop::ConnectDialog),
+            ("new access switch", SwitchStop::Replaced),
+        ];
+        for (path, why) in paths {
+            for keep in [false, true] {
+                let mut run = AccessSwitchRun::default();
+                let task = tokio::spawn(std::future::pending::<()>());
+                let abort = task.abort_handle();
+                run.start(task, "lan".into(), keep);
+                let event = run.stop(why);
+                let stops = !(why == SwitchStop::ConnectDialog && !keep);
+                tokio::task::yield_now().await;
+                assert_eq!(abort.is_finished(), stops, "{path} (keep {keep}): the task stops");
+                match (why, keep, &event) {
+                    (SwitchStop::OtherChoice, _, Some(BackendEvent::AccessSwitchEnded { mode, message })) => {
+                        assert_eq!(mode, "lan");
+                        assert_eq!(
+                            message,
+                            "The switch to LAN access stopped because another server was chosen."
+                        );
+                    }
+                    (SwitchStop::ConnectDialog, true, Some(BackendEvent::AccessModeError { message, .. })) => {
+                        assert!(message.ends_with("The current server stays connected."), "{message}");
+                    }
+                    (SwitchStop::ConnectDialog, false, None) | (SwitchStop::Replaced, _, None) => {}
+                    _ => panic!("X-194: {path} (keep {keep}) gave {event:?}"),
+                }
+                if stops {
+                    assert!(run.stop(SwitchStop::OtherChoice).is_none(), "{path}: one event only");
+                } else {
+                    abort.abort();
+                }
+            }
+        }
+
+        // A switch whose result came ends with that result: a later choice sends nothing.
+        let mut run = AccessSwitchRun::default();
+        run.start(tokio::spawn(async {}), "lan".into(), true);
+        run.finish();
+        assert!(run.stop(SwitchStop::OtherChoice).is_none());
+        assert!(run.stop(SwitchStop::ConnectDialog).is_none());
     }
 }

@@ -1471,6 +1471,11 @@ pub enum BackendEvent {
         message: String,
         external_command: Option<String>,
     },
+    /// Another server choice stopped the access switch that ran (X-194).
+    AccessSwitchEnded {
+        mode: String,
+        message: String,
+    },
     /// `POST /api/me { name }` succeeded (P-041).
     MyNameSaved {
         name: String,

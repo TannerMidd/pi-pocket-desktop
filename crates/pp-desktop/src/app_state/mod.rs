@@ -1535,7 +1535,8 @@ impl DesktopState {
                 | BackendEvent::LocalStartFailed { .. }
                 | BackendEvent::DetectedServerAccess { .. }
                 | BackendEvent::AccessModeSwitched { .. }
-                | BackendEvent::AccessModeError { .. } => {}
+                | BackendEvent::AccessModeError { .. }
+                | BackendEvent::AccessSwitchEnded { .. } => {}
                 _ => return,
             }
         }

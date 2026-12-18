@@ -1676,3 +1676,141 @@ fn connfix4_sh02_connect_close_returns_focus_to_opener() {
         "SH-02: focus_return gives the dialog a place to give focus back to"
     );
 }
+
+// ── CONN-FIX-5 ───────────────────────────────────────────────────────────────────────────────
+//
+// X-193: an access switch that restarts the managed local server keeps a working connection to
+// another server until the new local server answers (worker: `worker/spawn/mod.rs`
+// `connfix5_x193_*`). The window side is the X-170 flow above.
+//
+// X-194: another server choice that stops an access switch sends `AccessSwitchEnded`: the panel
+// leaves "Switching…", says why, and the chips work again. A local start of the dialog goes on.
+
+const SERVER_B: &str = "http://127.0.0.1:4002";
+
+fn switch_ended(mode: &str) -> BackendEvent {
+    BackendEvent::AccessSwitchEnded {
+        mode: mode.into(),
+        message: "The switch to LAN access stopped because another server was chosen.".into(),
+    }
+}
+
+/// The worker connects to `url`, and the server says `connected` and `hello`.
+fn connected_to(rt: &mut Runtime<DesktopState>, url: &str, token: &str) {
+    deliver(rt, started(url, token));
+    deliver(rt, server(ServerEvent::Connected { url: url.into() }));
+    deliver(rt, hello("alice"));
+    settle(rt, 3);
+}
+
+/// Fails unless "Switching…" ended: the access panel says why, and a chip sends a switch again.
+fn assert_switch_ended(
+    rt: &mut Runtime<DesktopState>,
+    rx: &mut UnboundedReceiver<BackendCommand>,
+    label: &str,
+) {
+    assert!(!rt.state.access_switching, "X-194 {label}: the switch ended");
+    if rt.state.app.active_modal != Some(ActiveModal::Connect) {
+        rt.update(|s, _tx| s.run_named_action("connect"));
+        settle(rt, 2);
+    }
+    assert!(!has_text(rt, "Switching…"), "X-194 {label}: {:?}", texts(rt));
+    assert!(
+        has_text(rt, "another server was chosen"),
+        "X-194 {label}: the panel says why: {:?}",
+        texts(rt)
+    );
+    assert_no_horizontal_overflow(rt, "", &format!("X-194 {label} at 900x700"));
+    drain(rx);
+    press_access_chip(rt, "lan");
+    assert_eq!(
+        access_switches(&drain(rx)),
+        vec!["lan".to_string()],
+        "X-194 {label}: the chips work again"
+    );
+}
+
+/// On A, the person presses the LAN chip; the panel shows "Switching…".
+fn switching_on(st: DesktopState) -> Runtime<DesktopState> {
+    let mut rt = view_runtime(st, (900.0, 700.0));
+    press_access_chip(&mut rt, "lan");
+    assert!(rt.state.access_switching);
+    assert!(has_text(&rt, "Switching…"), "{:?}", texts(&rt));
+    rt
+}
+
+#[inline(never)]
+fn x194_connect_stops_the_switch() {
+    let (st, mut rx) = on_server_a_with_a_session();
+    let mut rt = switching_on(st);
+    rt.update(|s, _tx| {
+        s.dispatch(pp_state::AppAction::Connect {
+            url: SERVER_B.into(),
+            token: "tok-b".into(),
+        })
+    });
+    settle(&mut rt, 2);
+    deliver(&mut rt, switch_ended("lan"));
+    connected_to(&mut rt, SERVER_B, "tok-b");
+    assert_switch_ended(&mut rt, &mut rx, "Connect");
+}
+
+#[inline(never)]
+fn x194_connect_try_stops_the_switch() {
+    let (st, mut rx) = on_server_a_with_a_session();
+    let mut rt = switching_on(st);
+    rt.update(|s, _tx| {
+        s.connect_url_edit.replace_text(SERVER_B);
+        s.sync_connect_url_origin();
+    });
+    settle(&mut rt, 1);
+    rt.click("connect-submit");
+    settle(&mut rt, 2);
+    assert_eq!(tries(&drain(&mut rx)).len(), 1);
+    deliver(&mut rt, switch_ended("lan"));
+    connected_to(&mut rt, SERVER_B, "tok-b");
+    assert_switch_ended(&mut rt, &mut rx, "Connect try that answered");
+}
+
+#[inline(never)]
+fn x194_kept_local_start_stops_the_switch() {
+    let (st, mut rx) = on_server_a_with_a_session();
+    let mut rt = switching_on(st);
+    rt.click("connect-start-local");
+    settle(&mut rt, 3);
+    assert_eq!(local_starts(&drain(&mut rx)), 1);
+    assert!(rt.state.local_start_try);
+    deliver(&mut rt, switch_ended("lan"));
+    settle(&mut rt, 2);
+    assert!(
+        rt.state.local_start_try && has_text(&rt, "Starting the local Pi Pocket server"),
+        "X-194: the local start of the dialog goes on: {:?}",
+        texts(&rt)
+    );
+    assert_still_on_a(&rt, "X-194 while the local server starts");
+    connected_to(&mut rt, LOCAL, "tok-local");
+    assert_switch_ended(&mut rt, &mut rx, "local start that answered");
+}
+
+#[inline(never)]
+fn x194_local_start_with_no_connection_stops_the_switch() {
+    let (st, mut rx) = on_server_a_offline();
+    let mut rt = switching_on(st);
+    rt.click("connect-start-local");
+    settle(&mut rt, 3);
+    assert_eq!(local_starts(&drain(&mut rx)), 1);
+    deliver(&mut rt, switch_ended("lan"));
+    connected_to(&mut rt, LOCAL, "tok-local");
+    assert_switch_ended(&mut rt, &mut rx, "local start with no working connection");
+}
+
+/// X-194, the window half: for each choice that stops an access switch, the worker's
+/// `AccessSwitchEnded` ends "Switching…" (also while the window drops the old server's events
+/// after a Connect), and the chips work again.
+#[test]
+fn connfix5_x194_cancelled_switch_clears_switching_in_the_window() {
+    x194_connect_stops_the_switch();
+    x194_connect_try_stops_the_switch();
+    x194_kept_local_start_stops_the_switch();
+    x194_local_start_with_no_connection_stops_the_switch();
+}
