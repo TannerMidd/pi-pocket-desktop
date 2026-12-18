@@ -295,7 +295,7 @@ pub(super) fn action_icon_btn(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn action_chip_icon(
+pub(super) fn action_chip_icon(
     key: String,
     accessible_name: &'static str,
     tooltip: &'static str,
@@ -372,6 +372,10 @@ mod tests {
         st.app.user.name = "Tester".into();
         st.app.user.role = "owner".into();
         st.app.server_meta.extensions.push("ask-someone.ts".into());
+        st.app
+            .server_meta
+            .extra
+            .insert("collab".into(), serde_json::json!(2));
         st.app.sessions.push(SessionListItem {
             id: 101,
             title: Some("Ask someone test".into()),
