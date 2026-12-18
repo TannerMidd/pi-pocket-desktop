@@ -358,6 +358,22 @@ for rel in Contents/Resources/LICENSE Contents/Resources/THIRD-PARTY-NOTICES Con
     [[ -f "$MOUNT_POINT/$APP_NAME.app/$rel" ]] || die "the app in the disk image has no $rel"
 done
 smoke_test "$MOUNT_POINT/$APP_NAME.app"
+
+# The in-app update (crates/pp-desktop/src/updater/apply_macos.rs) on the real app: ditto from the
+# image into a hidden folder beside an installed copy, check the copy, then 2 renames.
+echo "==> Checking the in-app update swap"
+SWAP="$WORK/swap"
+mkdir -p "$SWAP/.$APP_NAME.app.update"
+ditto "$MOUNT_POINT/$APP_NAME.app" "$SWAP/$APP_NAME.app"
+ditto "$MOUNT_POINT/$APP_NAME.app" "$SWAP/.$APP_NAME.app.update/$APP_NAME.app"
+codesign --verify --deep --strict "$SWAP/.$APP_NAME.app.update/$APP_NAME.app" || die "the update copy fails codesign --verify"
+mv "$SWAP/$APP_NAME.app" "$SWAP/.$APP_NAME.app.old"
+mv "$SWAP/.$APP_NAME.app.update/$APP_NAME.app" "$SWAP/$APP_NAME.app"
+codesign --verify --deep --strict "$SWAP/$APP_NAME.app" || die "the swapped app fails codesign --verify"
+[[ -d "$SWAP/.$APP_NAME.app.old/Contents" ]] || die "the swap lost the old app"
+smoke_test "$SWAP/$APP_NAME.app"
+rm -rf "$SWAP"
+
 hdiutil detach "$MOUNT_POINT" >/dev/null
 MOUNT_POINT=""
 
