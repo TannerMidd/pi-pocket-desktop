@@ -586,6 +586,8 @@ pub struct DesktopState {
     // ── lane: settings.usage ──────────────────────────────────────────
     //    settings.usage: add new items at the end of this lane.
     // ── end of settings.usage lane header ──
+    /// Inline limit editor and team expansion state for Usage & Spend (P-172, X-16).
+    pub usage_spend_ui: crate::ui::sheets_settings::UsageSpendUiState,
     // ── lane: tools.memory_schedules ──────────────────────────────────
     //    tools.memory_schedules: add new items at the end of this lane.
     // ── end of tools.memory_schedules lane header ──
@@ -926,6 +928,7 @@ impl DesktopState {
             // ── lane: settings.usage ──────────────────────────────────────────
             //    settings.usage: add new items at the end of this lane.
             // ── end of settings.usage lane header ──
+            usage_spend_ui: crate::ui::sheets_settings::UsageSpendUiState::default(),
             // ── lane: tools.memory_schedules ──────────────────────────────────
             //    tools.memory_schedules: add new items at the end of this lane.
             // ── end of tools.memory_schedules lane header ──

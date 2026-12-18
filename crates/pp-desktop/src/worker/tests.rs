@@ -4565,3 +4565,216 @@ async fn t58_x134_worker_error_paths_omit_url_and_raw_reqwest_text() {
         }
     }
 }
+
+#[tokio::test]
+async fn b212e_p172_set_person_budget_save_clear_and_error() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let recorded: Arc<Mutex<Vec<(String, String, serde_json::Value)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let fail_next = Arc::new(AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock spend server");
+    let addr = listener.local_addr().unwrap();
+
+    let rec_srv = recorded.clone();
+    let fail_srv = fail_next.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let rec = rec_srv.clone();
+            let fail = fail_srv.clone();
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let header = String::from_utf8_lossy(&raw[..pos]);
+                        let content_len: usize = header
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                if k.eq_ignore_ascii_case("content-length") {
+                                    v.trim().parse().ok()
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= pos + 4 + content_len {
+                            break;
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&raw);
+                let (head, body_str) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+                let first = head.lines().next().unwrap_or("");
+                let mut parts = first.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("").to_string();
+                let parsed: serde_json::Value =
+                    serde_json::from_str(body_str.trim()).unwrap_or(serde_json::Value::Null);
+                rec.lock().unwrap().push((method, path, parsed.clone()));
+
+                let (status, resp_body) = if fail.swap(false, Ordering::SeqCst) {
+                    (
+                        "400 Bad Request",
+                        r#"{"error":"The owner has no spend limit"}"#.to_string(),
+                    )
+                } else {
+                    let budget_json = parsed
+                        .get("budget")
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null);
+                    let person_budget_field = if budget_json.is_null() {
+                        String::new()
+                    } else {
+                        format!(r#","budget":{budget_json}"#)
+                    };
+                    (
+                        "200 OK",
+                        format!(
+                            r#"{{"total":0.77,"sessions":[{{"id":1,"title":"Lead","spent":0.59,"budget":5.0}},{{"id":2,"title":"Linked","spent":0.0}}],"teams":[{{"lead":1,"spent":0.59,"members":[{{"id":1,"title":"Lead","spent":0.59}},{{"id":2,"title":"Linked","spent":0.0}}]}}],"people":[{{"id":"u-alex","name":"Alex Rivera","spent":0.12{person_budget_field}}}]}}"#
+                        ),
+                    )
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+
+    let client = PocketClient::new(format!("http://{addr}"), "test-token").expect("client");
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+    let bg_map = Arc::new(Mutex::new(HashMap::new()));
+
+    // 1) Save posts { person, budget } and updates SpendSummary (including teams)
+    let save_cmd = BackendCommand::SetPersonBudget {
+        person: "u-alex".into(),
+        budget: Some(15.5),
+    };
+    assert!(!save_cmd.is_passive());
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        1,
+        bg_map.clone(),
+        save_cmd,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs1: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs1.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::SpendLoaded(summary))
+                if summary.teams.len() == 1
+                    && summary.teams[0].lead == 1
+                    && summary.teams[0].members.len() == 2
+                    && summary.people.len() == 1
+                    && summary.people[0].budget == Some(15.5)
+        )),
+        "Save must emit SpendLoaded with updated person budget and decoded teams, got {evs1:?}"
+    );
+    assert!(
+        evs1.iter()
+            .any(|e| matches!(e, BackendEvent::SpendBudgetSaved)),
+        "Save must emit SpendBudgetSaved, got {evs1:?}"
+    );
+
+    // 2) Clear posts { person, budget: null }
+    let clear_cmd = BackendCommand::SetPersonBudget {
+        person: "u-alex".into(),
+        budget: None,
+    };
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        2,
+        bg_map.clone(),
+        clear_cmd,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs2: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs2.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::SpendLoaded(summary))
+                if summary.people.len() == 1 && summary.people[0].budget.is_none()
+        )),
+        "Clear must emit SpendLoaded with person budget cleared, got {evs2:?}"
+    );
+    assert!(
+        evs2.iter()
+            .any(|e| matches!(e, BackendEvent::SpendBudgetSaved)),
+        "Clear must emit SpendBudgetSaved, got {evs2:?}"
+    );
+
+    // 3) Error goes through user_facing_error
+    fail_next.store(true, Ordering::SeqCst);
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        3,
+        bg_map,
+        BackendCommand::SetPersonBudget {
+            person: "u-owner".into(),
+            budget: Some(10.0),
+        },
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs3: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs3.iter().any(|e| matches!(
+            e,
+            BackendEvent::SpendBudgetFailed { error } if error == "The owner has no spend limit"
+        )),
+        "Error must emit SpendBudgetFailed via user_facing_error, got {evs3:?}"
+    );
+    assert!(
+        evs3.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::ActionError(msg))
+                if msg == "The owner has no spend limit"
+        )),
+        "Error must emit ActionError via user_facing_error, got {evs3:?}"
+    );
+
+    let calls = recorded.lock().unwrap().clone();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0].0 == "POST" && calls[0].1.ends_with("/spend"));
+    assert_eq!(calls[0].2["person"], "u-alex");
+    assert_eq!(calls[0].2["budget"], 15.5);
+    assert!(calls[1].0 == "POST" && calls[1].1.ends_with("/spend"));
+    assert_eq!(calls[1].2["person"], "u-alex");
+    assert!(calls[1].2["budget"].is_null());
+    assert!(calls[2].0 == "POST" && calls[2].1.ends_with("/spend"));
+    assert_eq!(calls[2].2["person"], "u-owner");
+
+    server.abort();
+}
