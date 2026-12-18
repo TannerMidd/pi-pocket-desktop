@@ -383,6 +383,11 @@ fn handle_row_drag(st: &mut DesktopState, sess_id: ConversationId, d: &mut Drag,
     }
 }
 
+/// The smallest hit area of a row control (WCAG 2.5.8, AY-03).
+const MIN_HIT: f32 = 24.0;
+/// The hit area of a select checkbox: its width sets the tag row indent in select mode.
+const CHECK_HIT: f32 = MIN_HIT;
+
 fn row_action_button(
     content: El,
     label: impl Into<String>,
@@ -590,10 +595,6 @@ pub(super) fn render_session_row_with_priority(
 
     let sess_id = sess.id;
     let is_expanded = s.app.expanded_families.contains(&sess_id);
-    if !is_expanded {
-        return row_el;
-    }
-
     let direct_children: Vec<&SessionListItem> = family
         .children_of(sess_id)
         .iter()
@@ -605,15 +606,20 @@ pub(super) fn render_session_row_with_priority(
         return row_el;
     }
 
-    let total_linked = family.active_kids(sess_id).max(direct_children.len());
-    const MAX_INLINE_KIDS: usize = 10;
-    let shown_kids = direct_children.len().min(MAX_INLINE_KIDS);
-
+    // AY-03: a row with linked children always sits in its wrapper, so the family pill keeps
+    // keyboard focus when Return or Space folds or opens the family.
     let mut wrapper = col()
         .key(format!("sess-fam-wrap-{section_tag}-{sess_id}"))
         .w_full()
         .gap(2.0)
         .child(row_el);
+    if !is_expanded {
+        return wrapper;
+    }
+
+    let total_linked = family.active_kids(sess_id).max(direct_children.len());
+    const MAX_INLINE_KIDS: usize = 10;
+    let shown_kids = direct_children.len().min(MAX_INLINE_KIDS);
 
     let mut kids_col = col()
         .key(format!("sess-fam-kids-{section_tag}-{sess_id}"))
@@ -640,28 +646,31 @@ pub(super) fn render_session_row_with_priority(
     }
 
     let footer_label = format!("All {total_linked} linked");
-    kids_col = kids_col.child(
-        row()
-            .key(format!("sess-fam-all-{section_tag}-{sess_id}"))
-            .w_full()
-            .px(8.0)
-            .py(5.0)
-            .gap(5.0)
-            .items_center()
-            .radius(t.r_row)
-            .hover_fill(t.card)
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(move |st: &mut DesktopState| {
-                st.open_workspace_board(WorkspaceBoard::Family {
-                    root_id: sess_id,
-                    filter: String::new(),
-                    page: 0,
-                });
-            })
-            .child(text(footer_label).font(k.ty.small_medium).color(t.link))
-            .child(icons::svg(&icons::ARROW_RIGHT, 11.5, t.link)),
-    );
+    let footer = row()
+        .key(format!("sess-fam-all-{section_tag}-{sess_id}"))
+        .w_full()
+        .min_h(24.0)
+        .px(8.0)
+        .py(5.0)
+        .gap(5.0)
+        .items_center()
+        .radius(t.r_row)
+        .hover_fill(t.card)
+        .child(text(&footer_label).font(k.ty.small_medium).color(t.link))
+        .child(icons::svg(&icons::ARROW_RIGHT, 11.5, t.link).a11y_hidden());
+    kids_col = kids_col.child(row_action_button(
+        footer,
+        footer_label,
+        "Open the Family Board",
+        k,
+        move |st: &mut DesktopState| {
+            st.open_workspace_board(WorkspaceBoard::Family {
+                root_id: sess_id,
+                filter: String::new(),
+                page: 0,
+            });
+        },
+    ));
 
     wrapper = wrapper.child(row().w_full().pl(14.0).child(kids_col));
     wrapper
@@ -853,8 +862,9 @@ pub(super) fn render_session_row(
     let tags_row = if tags.is_empty() {
         None
     } else {
-        let tag_indent =
-            23.0 + if is_active { 9.5 } else { 0.0 } + if is_multi_mode { 22.0 } else { 0.0 };
+        let tag_indent = 23.0
+            + if is_active { 9.5 } else { 0.0 }
+            + if is_multi_mode { CHECK_HIT + 7.0 } else { 0.0 };
         let mut chip_row = row()
             .key(format!("sess-tags-{section_tag}-{sess_id}"))
             .w_full()
@@ -870,39 +880,48 @@ pub(super) fn render_session_row(
                 .tag_filter
                 .iter()
                 .any(|f| f.eq_ignore_ascii_case(tag));
-            chip_row = chip_row.child(
-                el().key(format!("sess-tag-{section_tag}-{sess_id}-{t_idx}"))
-                    .max_w(140.0)
-                    .fluid()
-                    .px(5.0)
-                    .py(0.5)
-                    .radius(t.r_pill)
-                    .fill(if active_tag { t.brand_soft } else { t.well })
-                    .border(
-                        1.0,
-                        if active_tag {
-                            t.brand.alpha(0.45)
-                        } else {
-                            t.hair
-                        },
-                    )
-                    .hover_fill(t.card_raised)
-                    .cursor(Cursor::Pointer)
-                    .hit()
-                    .role("button")
-                    .label(tag)
-                    .help("Click to filter by tag")
-                    .on_press(move |st: &mut DesktopState| {
-                        add_tag_to_filter(st, &tag_clone);
-                    })
-                    .child(
-                        text(tag)
-                            .font(TextStyle::new(9.5, 520.0).lh(12.0))
-                            .color(if active_tag { t.brand } else { t.faint })
-                            .truncate()
-                            .fluid(),
-                    ),
-            );
+            // AY-03: the chip keeps its web size; the button around it is the 24 pt hit area.
+            let chip = el()
+                .fluid()
+                .px(5.0)
+                .py(0.5)
+                .radius(t.r_pill)
+                .fill(if active_tag { t.brand_soft } else { t.well })
+                .border(
+                    1.0,
+                    if active_tag {
+                        t.brand.alpha(0.45)
+                    } else {
+                        t.hair
+                    },
+                )
+                .group_fill(t.card_raised)
+                .child(
+                    text(tag)
+                        .font(TextStyle::new(9.5, 520.0).lh(12.0))
+                        .color(if active_tag { t.brand } else { t.faint })
+                        .truncate()
+                        .fluid(),
+                );
+            let hit = row()
+                .key(format!("sess-tag-{section_tag}-{sess_id}-{t_idx}"))
+                .max_w(140.0)
+                .shrink()
+                .min_w(MIN_HIT)
+                .min_h(MIN_HIT)
+                .center()
+                .radius(t.r_pill)
+                .hover_group()
+                .child(chip);
+            chip_row = chip_row.child(row_action_button(
+                hit,
+                tag.clone(),
+                "Click to filter by tag",
+                k,
+                move |st: &mut DesktopState| {
+                    add_tag_to_filter(st, &tag_clone);
+                },
+            ));
         }
 
         Some(chip_row)
@@ -945,7 +964,6 @@ pub(super) fn render_session_row(
         let att_color = if fam_att.failed > 0 { t.err } else { t.warn };
 
         let mut fam_pill = row()
-            .key(format!("sess-fam-pill-{section_tag}-{sess_id}"))
             .px(5.5)
             .py(2.0)
             .gap(3.0)
@@ -964,17 +982,61 @@ pub(super) fn render_session_row(
                     Color::TRANSPARENT
                 },
             )
-            .hover_fill(t.card_raised)
-            .cursor(Cursor::Pointer)
-            .hit()
-            .help("Toggle linked sessions (Shift+Click for Family Board)")
-            .on_press(move |st: &mut DesktopState| {
-                if !st.app.expanded_families.remove(&sess_id) {
-                    st.app.expanded_families.insert(sess_id);
-                }
-                st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
-            })
-            .on_press_with(Mods::SHIFT, move |st: &mut DesktopState| {
+            .group_fill(t.card_raised);
+
+        if has_att {
+            fam_pill = fam_pill.child(
+                el().key(format!("sess-fam-att-{section_tag}-{sess_id}"))
+                    .size(5.5, 5.5)
+                    .radius(t.r_pill)
+                    .fill(att_color),
+            );
+        }
+
+        fam_pill = fam_pill
+            .child(icons::svg(&icons::FORK, 10.5, pill_fg).a11y_hidden())
+            .child(
+                text(linked_count.to_string())
+                    .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
+                    .color(pill_fg),
+            )
+            .child(icons::svg(chevron_icon, 10.5, pill_fg).a11y_hidden());
+
+        // AY-03 (web `session-fold`): a keyboard button whose name starts with the count it
+        // shows; the pill keeps its size inside a 24 pt hit area.
+        let trouble = fam_att.waiting + fam_att.failed;
+        let mut fam_name = format!(
+            "{linked_count} linked {}",
+            if linked_count == 1 { "session" } else { "sessions" }
+        );
+        if trouble > 0 {
+            fam_name.push_str(&format!(", {trouble} need attention"));
+        }
+        let hit = row()
+            .key(format!("sess-fam-pill-{section_tag}-{sess_id}"))
+            .min_w(MIN_HIT)
+            .min_h(MIN_HIT)
+            .center()
+            .radius(t.r_pill)
+            .hover_group()
+            .child(fam_pill);
+        let fam_button = headless::Button::new(kit_focus_ring(
+            hit.cursor(Cursor::Pointer)
+                .hit()
+                .help("Toggle linked sessions (Shift+Click for Family Board)"),
+            k,
+        ))
+        .label(fam_name)
+        .expanded(is_expanded)
+        .press_on_return(true)
+        .on_press(move |st: &mut DesktopState| {
+            if !st.app.expanded_families.remove(&sess_id) {
+                st.app.expanded_families.insert(sess_id);
+            }
+            st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        })
+        .build()
+        .on_press_with(Mods::SHIFT, move |st: &mut DesktopState| {
                 st.open_workspace_board(WorkspaceBoard::Family {
                     root_id: sess_id,
                     filter: String::new(),
@@ -989,25 +1051,7 @@ pub(super) fn render_session_row(
                 });
             });
 
-        if has_att {
-            fam_pill = fam_pill.child(
-                el().key(format!("sess-fam-att-{section_tag}-{sess_id}"))
-                    .size(5.5, 5.5)
-                    .radius(t.r_pill)
-                    .fill(att_color),
-            );
-        }
-
-        fam_pill = fam_pill
-            .child(icons::svg(&icons::FORK, 10.5, pill_fg))
-            .child(
-                text(linked_count.to_string())
-                    .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
-                    .color(pill_fg),
-            )
-            .child(icons::svg(chevron_icon, 10.5, pill_fg));
-
-        right_cluster = right_cluster.child(fam_pill);
+        right_cluster = right_cluster.child(fam_button);
     }
 
     let alt_num = if s.alt_held {
@@ -1048,44 +1092,50 @@ pub(super) fn render_session_row(
     }
 
     if show_unarchive {
-        right_cluster = right_cluster.child(
-            el().key(format!("sess-unarchive-{section_tag}-{sess_id}"))
-                .px(7.0)
-                .py(2.5)
-                .radius(t.r_row)
-                .fill(t.card)
-                .border(1.0, t.hair)
-                .hover_fill(t.card_raised)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .help("Restore session from archive")
-                .on_press(move |st: &mut DesktopState| {
-                    st.dispatch(AppAction::UpdateSession {
-                        id: sess_id,
-                        title: None,
-                        archived: Some(false),
-                    });
-                })
-                .child(text("Unarchive").font(k.ty.small_medium).color(t.text)),
-        );
+        let unarchive = el()
+            .key(format!("sess-unarchive-{section_tag}-{sess_id}"))
+            .min_h(MIN_HIT)
+            .px(7.0)
+            .center()
+            .radius(t.r_row)
+            .fill(t.card)
+            .border(1.0, t.hair)
+            .hover_fill(t.card_raised)
+            .child(text("Unarchive").font(k.ty.small_medium).color(t.text));
+        right_cluster = right_cluster.child(row_action_button(
+            unarchive,
+            "Unarchive",
+            "Restore session from archive",
+            k,
+            move |st: &mut DesktopState| {
+                st.dispatch(AppAction::UpdateSession {
+                    id: sess_id,
+                    title: None,
+                    archived: Some(false),
+                });
+            },
+        ));
     } else {
-        right_cluster = right_cluster.child(
-            el().key(format!("sess-more-{section_tag}-{sess_id}"))
-                .size(20.0, 20.0)
-                .center()
-                .radius(t.r_row)
-                .hover_fill(t.card_raised)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .help("Session actions")
-                .group_opacity(0.0, 1.0)
-                .on_press(move |st: &mut DesktopState| {
-                    st.open_overlay(Overlay::SessionActions {
-                        session_id: sess_id,
-                    });
-                })
-                .child(icons::svg(&icons::MORE, 13.0, t.muted)),
-        );
+        // AY-03: the row menu button is a Tab stop; it shows on hover and while it has focus.
+        let more = el()
+            .key(format!("sess-more-{section_tag}-{sess_id}"))
+            .size(MIN_HIT, MIN_HIT)
+            .center()
+            .radius(t.r_row)
+            .hover_fill(t.card_raised)
+            .group_opacity(0.0, 1.0)
+            .child(icons::svg(&icons::MORE, 13.0, t.muted).a11y_hidden());
+        right_cluster = right_cluster.child(row_action_button(
+            more,
+            "Session actions",
+            "Session actions",
+            k,
+            move |st: &mut DesktopState| {
+                st.open_overlay(Overlay::SessionActions {
+                    session_id: sess_id,
+                });
+            },
+        ));
     }
 
     // Main clickable session row header: named from its visible content (title first, then
@@ -1118,7 +1168,9 @@ pub(super) fn render_session_row(
                 });
             })
             .on_key(move |st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
-                if ev.mods.alt {
+                // AY-03: a key of a focused control inside the row (checkbox, family pill,
+                // More) is that control's own; the row acts only on its own keys.
+                if ev.mods.alt || !tx.key_on_focused() {
                     return false;
                 }
                 let is_activate = matches!(&ev.key, Key::Enter)
@@ -1143,29 +1195,40 @@ pub(super) fn render_session_row(
     );
 
     if is_multi_mode {
-        main_row = main_row.child(
-            el().key(format!("sess-chk-{section_tag}-{sess_id}"))
-                .size(15.0, 15.0)
-                .center()
-                .radius(4.0)
-                .fill(if is_selected { t.brand_fill } else { t.well })
-                .border(1.0, if is_selected { t.brand_fill } else { t.hair_strong })
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState| {
-                    toggle_row_selection(st, sess_id);
-                })
-                .on_press_with(Mods::SHIFT, move |_st: &mut DesktopState, tx: &mut Tx| {
-                    tx.read_elements(move |st: &mut DesktopState, elements: &[ElementInfo], _tx| {
-                        select_range_to(st, sess_id, elements);
-                    });
-                })
-                .child(if is_selected {
-                    icons::svg(&icons::CHECK, 10.0, t.brand_fill_ink)
-                } else {
-                    el()
-                }),
-        );
+        // AY-03: a named checkbox with its checked state; the 15 pt box sits in a 24 pt hit
+        // area, and Space and Return toggle it.
+        let check_box = el()
+            .size(15.0, 15.0)
+            .center()
+            .radius(4.0)
+            .fill(if is_selected { t.brand_fill } else { t.well })
+            .border(1.0, if is_selected { t.brand_fill } else { t.hair_strong })
+            .child(if is_selected {
+                icons::svg(&icons::CHECK, 10.0, t.brand_fill_ink).a11y_hidden()
+            } else {
+                el()
+            });
+        let hit = el()
+            .key(format!("sess-chk-{section_tag}-{sess_id}"))
+            .size(CHECK_HIT, CHECK_HIT)
+            .center()
+            .radius(t.r_row)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .child(check_box);
+        let checkbox = headless::Checkbox::new(is_selected, kit_focus_ring(hit, k))
+            .label(format!("Select {}", sess.display_title()))
+            .on_toggle(move |st: &mut DesktopState| {
+                toggle_row_selection(st, sess_id);
+            })
+            .build()
+            .press_on_return()
+            .on_press_with(Mods::SHIFT, move |_st: &mut DesktopState, tx: &mut Tx| {
+                tx.read_elements(move |st: &mut DesktopState, elements: &[ElementInfo], _tx| {
+                    select_range_to(st, sess_id, elements);
+                });
+            });
+        main_row = main_row.child(checkbox);
     }
 
     if is_active {
@@ -1183,22 +1246,28 @@ pub(super) fn render_session_row(
         .child(text_col)
         .child(right_cluster);
 
+    // AY-03: the 24 pt hit areas of the tag chips take the 5 pt gap above them and the bottom
+    // padding below them, so a row with tags keeps its height (5 + 13 + 6.5 = 24 + 0.5).
+    let has_tail = sess.approval.is_some()
+        || (needs_wash && matches!(need, Some(Need::Failed | Need::Agents)));
+    let pad_bottom = if tags_row.is_some() && !has_tail { 0.5 } else { 6.5 };
+    let head = match tags_row {
+        Some(tags_row) => col().w_full().child(main_row).child(tags_row),
+        None => main_row,
+    };
     let mut card = col()
         .key(format!("sess-row-{section_tag}-{sess_id}"))
         .w_full()
         .px(8.0)
-        .py(6.5)
+        .pt(6.5)
+        .pb(pad_bottom)
         .gap(5.0)
         .radius(8.0)
         .fill(base_fill)
         .border(1.0, border_col)
         .hover_fill(hover_fill)
         .hover_group()
-        .child(main_row);
-
-    if let Some(tags_row) = tags_row {
-        card = card.child(tags_row);
-    }
+        .child(head);
 
     // Inline approval prompt: Decline-only from the list (X-14: the whole command is not seen
     // here; Open inspects or answers it inside the session).
@@ -2673,3 +2742,321 @@ mod tests {
     }
 }
 
+
+/// A11Y-3 (AY-03): the select checkboxes and the inner controls of a sidebar row are named
+/// keyboard controls with a hit area of at least 24x24 pt.
+#[cfg(test)]
+mod a11y3_tests {
+    use pp_protocol::types::{LinkRef, SessionListItem};
+    use pp_state::SidebarTab;
+    use rune::{Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+    use serde_json::Value;
+
+    use crate::app_state::{DesktopState, Overlay};
+    use crate::theme_kit::build_kit_cached_for_state;
+    use crate::ui::a11y_budget_tests::{Counts, View, measure_prefixes};
+
+    const NOW: u64 = 1_700_000_000_000;
+
+    fn run(st: DesktopState) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        rt
+    }
+
+    fn quiet_session(id: u64, title: &str, age: u64) -> SessionListItem {
+        let ts = NOW - age;
+        SessionListItem {
+            id,
+            title: Some(title.into()),
+            cwd: "/work/shop-web".into(),
+            created_at: ts - 500,
+            updated_at: ts,
+            ended_at: Some(ts),
+            ..SessionListItem::default()
+        }
+    }
+
+    fn base_state(sessions: Vec<SessionListItem>) -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.app.demo_mode = false;
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.quiet_expanded = true;
+        st.app.active_session = None;
+        st.app.pinned_sessions.clear();
+        st.app.multi_selected.clear();
+        st.app.seen_at.clear();
+        for sess in &sessions {
+            st.app.seen_at.insert(sess.id, NOW);
+        }
+        st.app.sessions = sessions;
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        st
+    }
+
+    fn el(rt: &Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("expected element `{key}`"))
+    }
+
+    fn name_of(e: &rune::ElementInfo) -> String {
+        e.accessible_name
+            .clone()
+            .or_else(|| e.label.clone())
+            .unwrap_or_default()
+    }
+
+    fn issues_of(rt: &Runtime<DesktopState>, prefix: &str) -> Vec<String> {
+        rt.a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with(prefix)))
+            .map(|i| format!("{:?} on {:?}: {}", i.rule, i.key, i.detail))
+            .collect()
+    }
+
+    fn a11y_node<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
+        if node.get("key").and_then(Value::as_str) == Some(key) {
+            return Some(node);
+        }
+        node.get("children")
+            .and_then(Value::as_array)
+            .and_then(|kids| kids.iter().find_map(|c| a11y_node(c, key)))
+    }
+
+    fn reports_checked(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        let tree: Value =
+            serde_json::from_str(&rt.accessibility_json().to_string()).expect("a11y json");
+        let node = a11y_node(&tree, key).unwrap_or_else(|| panic!("`{key}` in the a11y tree"));
+        node["states"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|v| v.as_str() == Some("checked")))
+    }
+
+    fn press(rt: &mut Runtime<DesktopState>, key: Key, mods: Mods, clock: &mut f64) {
+        rt.key(KeyEvent { key, mods });
+        *clock += 0.05;
+        rt.frame(*clock);
+    }
+
+    fn focus(rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64) {
+        let key = key.to_string();
+        rt.update(move |_, tx| tx.focus(key, true));
+        *clock += 0.05;
+        rt.frame(*clock);
+    }
+
+    fn space() -> Key {
+        Key::Text(" ".into())
+    }
+
+    fn close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 1e-3
+            && (a.g - b.g).abs() < 1e-3
+            && (a.b - b.b).abs() < 1e-3
+            && (a.a - b.a).abs() < 1e-3
+    }
+
+    fn paints_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring: Color) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline { width, offset, color, .. }
+                    if (*width - 2.0).abs() < 0.05
+                        && (*offset - 2.0).abs() < 0.05
+                        && close(*color, ring)
+            )
+        })
+    }
+
+    /// A keyboard button or checkbox: the role, a name that starts with `name`, a Tab stop, and
+    /// a hit area of at least 24x24 pt.
+    fn assert_control(rt: &Runtime<DesktopState>, key: &str, role: &str, name: &str) {
+        let e = el(rt, key);
+        assert_eq!(e.role, role, "AY-03: `{key}` must have role {role}");
+        assert!(e.focusable, "AY-03: `{key}` must be a Tab stop");
+        let got = name_of(&e);
+        assert!(
+            got.starts_with(name),
+            "AY-03: `{key}` name {got:?} must start with {name:?}"
+        );
+        assert!(
+            e.rect[2] >= 23.9 && e.rect[3] >= 23.9,
+            "AY-03: `{key}` hit area {:?} must be at least 24x24 pt",
+            e.rect
+        );
+    }
+
+    #[inline(never)]
+    fn select_mode_checkboxes() {
+        let mut st = base_state(vec![
+            quiet_session(301, "Fix the parser", 1_000),
+            quiet_session(302, "Write release notes", 2_000),
+            quiet_session(303, "Tidy the sidebar", 3_000),
+        ]);
+        st.app.multi_selected.insert(301);
+        let ring = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run(st);
+
+        for (id, title, checked) in [
+            (301, "Fix the parser", true),
+            (302, "Write release notes", false),
+            (303, "Tidy the sidebar", false),
+        ] {
+            let key = format!("sess-chk-quiet-{id}");
+            assert_control(&rt, &key, "checkbox", &format!("Select {title}"));
+            assert_eq!(
+                reports_checked(&rt, &key),
+                checked,
+                "AY-03: `{key}` must report checked = {checked}"
+            );
+        }
+        let issues = issues_of(&rt, "sess-chk-");
+        assert!(issues.is_empty(), "AY-03: select checkboxes must have no a11y issue: {issues:?}");
+
+        // Tab goes from a row to its checkbox; Space and Return toggle it and open nothing.
+        let mut clock = 2.5;
+        focus(&mut rt, "sess-main-quiet-302", &mut clock);
+        press(&mut rt, Key::Tab, Mods::NONE, &mut clock);
+        assert_eq!(rt.presented_focus_key(), Some("sess-chk-quiet-302"));
+        assert!(paints_ring(&mut rt, clock, ring), "AY-03: a focused checkbox paints the kit ring");
+        press(&mut rt, space(), Mods::NONE, &mut clock);
+        assert!(rt.state.app.multi_selected.contains(&302), "Space must check 302");
+        assert!(reports_checked(&rt, "sess-chk-quiet-302"));
+        press(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert!(!rt.state.app.multi_selected.contains(&302), "Return must uncheck 302");
+        assert_eq!(rt.state.app.active_session, None, "a checkbox key opens no session");
+        assert!(rt.state.app.multi_selected.contains(&301), "301 stays selected");
+    }
+
+    #[test]
+    fn a11y3_select_checkboxes_named() {
+        select_mode_checkboxes();
+        let got = measure_prefixes(View::SidebarSelect, (1280.0, 800.0), &["sess-chk-"]);
+        assert_eq!(got, Counts::default(), "AY-03: select view `sess-chk-*` counts");
+    }
+
+    fn family_state() -> DesktopState {
+        let mut tagged = quiet_session(401, "Ship the parser", 1_000);
+        tagged.cwd = "/work/parser".into();
+        let mut child = quiet_session(402, "Parser helper", 2_000);
+        child.cwd = "/work/parser".into();
+        child.linked_from = Some(LinkRef { id: 401 });
+        let mut st = base_state(vec![tagged, child, quiet_session(403, "Next row", 3_000)]);
+        st.app
+            .session_tags
+            .insert(401, vec!["alpha".into(), "b".into()]);
+        st
+    }
+
+    #[inline(never)]
+    fn row_inner_controls() {
+        let st = family_state();
+        let ring = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run(st);
+
+        assert_control(&rt, "sess-fam-pill-quiet-401", "button", "1 linked session");
+        assert_eq!(el(&rt, "sess-fam-pill-quiet-401").expanded, Some(false));
+        assert_control(&rt, "sess-more-quiet-401", "button", "Session actions");
+        assert_control(&rt, "sess-tag-quiet-401-0", "button", "alpha");
+        assert_control(&rt, "sess-tag-quiet-401-1", "button", "b");
+        for prefix in ["sess-fam-", "sess-more-", "sess-tag-"] {
+            let issues = issues_of(&rt, prefix);
+            assert!(issues.is_empty(), "AY-03: `{prefix}*` must have no a11y issue: {issues:?}");
+        }
+
+        // The Tab order: the row, then its inner controls, then the next row.
+        let mut clock = 2.5;
+        focus(&mut rt, "sess-main-quiet-401", &mut clock);
+        for want in [
+            "sess-fam-pill-quiet-401",
+            "sess-more-quiet-401",
+            "sess-tag-quiet-401-0",
+            "sess-tag-quiet-401-1",
+            "sess-main-quiet-403",
+        ] {
+            press(&mut rt, Key::Tab, Mods::NONE, &mut clock);
+            assert_eq!(rt.presented_focus_key(), Some(want), "AY-03: Tab order of a row");
+        }
+
+        // Return on the family pill expands the family; Space folds it. No session opens.
+        focus(&mut rt, "sess-fam-pill-quiet-401", &mut clock);
+        assert!(paints_ring(&mut rt, clock, ring), "AY-03: the family pill paints the kit ring");
+        press(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert!(rt.state.app.expanded_families.contains(&401), "Return expands 401");
+        assert_eq!(el(&rt, "sess-fam-pill-quiet-401").expanded, Some(true));
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("sess-fam-pill-quiet-401"),
+            "AY-03: the family pill keeps focus when the family opens"
+        );
+        press(&mut rt, space(), Mods::NONE, &mut clock);
+        assert!(!rt.state.app.expanded_families.contains(&401), "Space folds 401");
+        assert_eq!(rt.presented_focus_key(), Some("sess-fam-pill-quiet-401"));
+        assert_eq!(rt.state.app.active_session, None, "the pill opens no session");
+
+        // The More button shows while it has focus, and Return opens the row menu.
+        focus(&mut rt, "sess-more-quiet-401", &mut clock);
+        for _ in 0..6 {
+            clock += 0.1;
+            rt.frame(clock);
+        }
+        let more = el(&rt, "sess-more-quiet-401");
+        assert!(more.opacity > 0.9, "AY-03: a focused More button must show: {}", more.opacity);
+        assert!(paints_ring(&mut rt, clock, ring), "AY-03: More paints the kit ring");
+        press(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert_eq!(
+            rt.state.overlay,
+            Some(Overlay::SessionActions { session_id: 401 }),
+            "Return on More opens the row menu"
+        );
+        assert_eq!(rt.state.app.active_session, None, "More opens no session");
+        rt.state.overlay = None;
+        rt.invalidate();
+        clock += 0.1;
+        rt.frame(clock);
+
+        // Space on a tag chip filters by the tag.
+        focus(&mut rt, "sess-tag-quiet-401-0", &mut clock);
+        assert!(paints_ring(&mut rt, clock, ring), "AY-03: a tag chip paints the kit ring");
+        press(&mut rt, space(), Mods::NONE, &mut clock);
+        assert!(
+            rt.state.app.tag_filter.iter().any(|t| t == "alpha"),
+            "Space on a tag chip filters by it"
+        );
+        assert_eq!(rt.state.app.active_session, None, "a tag chip opens no session");
+    }
+
+    #[inline(never)]
+    fn archived_unarchive_button() {
+        let mut gone = quiet_session(501, "Old work", 1_000);
+        gone.archived = Some(true);
+        let mut st = base_state(vec![gone]);
+        st.app.sidebar_tab = SidebarTab::Archived;
+        let rt = run(st);
+        assert_control(&rt, "sess-unarchive-archived-501", "button", "Unarchive");
+    }
+
+    #[test]
+    fn a11y3_row_inner_controls_are_tab_stops() {
+        row_inner_controls();
+        archived_unarchive_button();
+        let prefixes = ["sess-more-", "sess-fam-", "sess-tag-"];
+        for (view, size) in [
+            (View::Home, (1280.0, 800.0)),
+            (View::Home, (800.0, 600.0)),
+            (View::Session, (1280.0, 800.0)),
+            (View::TeamBar, (1280.0, 800.0)),
+        ] {
+            let got = measure_prefixes(view, size, &prefixes);
+            assert_eq!(got, Counts::default(), "AY-03: {view:?} {size:?} row control counts");
+        }
+    }
+}

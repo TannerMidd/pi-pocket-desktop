@@ -9,14 +9,14 @@ use pp_state::{
     Priority, SidebarTab, Slot, filter_sessions, folder_color_hex, group_sessions_priority,
 };
 use rune::{Cursor, El, TextStyle, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::boards::local_date_bucket;
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::sheet_button;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 use crate::worker::cmd_schedules::{TzData, local_tz};
 
 use super::row::render_session_row_with_priority;
@@ -435,6 +435,17 @@ fn apply_priority_hold<'a>(
     });
 }
 
+/// A group head as a keyboard disclosure button (web `group-head`, `aria-expanded`): the role,
+/// `label` as its name, a Tab stop with the kit focus ring, and Return and Space. `content`
+/// carries its own `on_press`.
+fn group_head_button(content: El, label: String, expanded: bool, k: &Kit) -> El {
+    headless::Button::new(kit_focus_ring(content.cursor(Cursor::Pointer).hit(), k))
+        .label(label)
+        .expanded(expanded)
+        .press_on_return(true)
+        .build()
+}
+
 fn render_ready_section_header(
     count: usize,
     unread_ids: Vec<ConversationId>,
@@ -478,27 +489,26 @@ fn render_ready_section_header(
         );
 
     if !unread_ids.is_empty() {
-        bar = bar.child(
+        bar = bar.child(sheet_button(
             el().key("sec-ready-mark-all-read")
                 .h(24.0)
                 .px(6.0)
                 .center()
                 .radius(t.r_row)
                 .hover_fill(t.card)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .role("button")
-                .label("Mark all read")
                 .help("Mark all sessions in Ready to read as read")
-                .on_press(move |st: &mut DesktopState| {
-                    mark_group_all_read(st, &unread_ids);
-                })
                 .child(
                     text("Mark all read")
                         .font(TextStyle::new(10.5, 520.0).lh(13.0))
                         .color(t.muted),
                 ),
-        );
+            "Mark all read",
+            false,
+            k,
+            move |st: &mut DesktopState| {
+                mark_group_all_read(st, &unread_ids);
+            },
+        ));
     }
 
     bar
@@ -701,43 +711,46 @@ pub(super) fn render_grouped_sessions_list(
                     } else {
                         &icons::CHEVRON_RIGHT
                     };
-                    list_inner = list_inner.child(
-                        row()
-                            .key("sec-quiet-toggle")
-                            .w_full()
-                            .px(6.0)
-                            .pt(6.0)
-                            .pb(2.0)
-                            .gap(5.0)
-                            .items_center()
-                            .cursor(Cursor::Pointer)
-                            .radius(t.r_row)
-                            .hover_fill(t.card)
-                            .hit()
-                            .on_press(|st: &mut DesktopState| {
-                                st.quiet_expanded = !st.quiet_expanded;
-                            })
-                            .child(icons::svg(quiet_chevron, 12.0, t.faint))
-                            .child(
-                                text("Quiet")
-                                    .font(k.ty.small_medium)
-                                    .color(t.muted)
-                                    .truncate()
-                                    .shrink()
-                                    .min_w(0.0),
-                            )
-                            .child(
-                                el().px(5.0)
-                                    .py(1.0)
-                                    .radius(t.r_pill)
-                                    .fill(t.well)
-                                    .child(
-                                        text(quiet_count.to_string())
-                                            .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
-                                            .color(t.muted),
-                                    ),
-                            ),
-                    );
+                    let quiet_head = row()
+                        .key("sec-quiet-toggle")
+                        .w_full()
+                        .min_h(24.0)
+                        .px(6.0)
+                        .pt(6.0)
+                        .pb(2.0)
+                        .gap(5.0)
+                        .items_center()
+                        .radius(t.r_row)
+                        .hover_fill(t.card)
+                        .child(icons::svg(quiet_chevron, 12.0, t.faint).a11y_hidden())
+                        .child(
+                            text("Quiet")
+                                .font(k.ty.small_medium)
+                                .color(t.muted)
+                                .truncate()
+                                .shrink()
+                                .min_w(0.0),
+                        )
+                        .child(
+                            el().px(5.0)
+                                .py(1.0)
+                                .radius(t.r_pill)
+                                .fill(t.well)
+                                .child(
+                                    text(quiet_count.to_string())
+                                        .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
+                                        .color(t.muted),
+                                ),
+                        );
+                    // AY-03 (web `group-head`): a keyboard disclosure button.
+                    list_inner = list_inner.child(group_head_button(
+                        quiet_head.on_press(|st: &mut DesktopState| {
+                            st.quiet_expanded = !st.quiet_expanded;
+                        }),
+                        format!("Quiet {quiet_count}"),
+                        quiet_open,
+                        k,
+                    ));
                     if let Some(active_sess) = active_in_folded_quiet {
                         note_first(active_sess.id, "quiet");
                         list_inner = list_inner.child(render_session_row_with_priority(
@@ -886,11 +899,13 @@ pub(super) fn render_grouped_sessions_list(
                     let is_open =
                         searching || filtering_tags || !s.app.expanded_groups.contains(&collapse_key);
 
-                    list_inner = list_inner.child(render_date_bucket_header(
-                        *bucket,
-                        items.len(),
+                    // AY-03: the date head keeps its own press handler and gets the button
+                    // role, a name, the Tab stop and the focus ring.
+                    list_inner = list_inner.child(group_head_button(
+                        render_date_bucket_header(*bucket, items.len(), is_open, t),
+                        format!("{} {}", bucket.heading(), items.len()),
                         is_open,
-                        t,
+                        k,
                     ));
 
                     if is_open {
@@ -2565,5 +2580,193 @@ mod tests {
     fn t123_x269_pinned_session_not_repeated() {
         t123_not_repeated_recent();
         t123_not_repeated_folders();
+    }
+}
+
+/// A11Y-3 (AY-03): the group heads with an action are named keyboard buttons of at least
+/// 24x24 pt: the Quiet fold, Mark all read, and the Recent date heads.
+#[cfg(test)]
+mod a11y3_tests {
+    use pp_protocol::types::SessionListItem;
+    use pp_state::SidebarTab;
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    use crate::app_state::DesktopState;
+    use crate::ui::a11y_budget_tests::{Counts, View, measure_prefixes};
+
+    fn run(st: DesktopState) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        rt
+    }
+
+    fn el(rt: &Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("expected element `{key}`"))
+    }
+
+    fn assert_head(rt: &Runtime<DesktopState>, key: &str, name: &str) {
+        let e = el(rt, key);
+        assert_eq!(e.role, "button", "AY-03: `{key}` must have role button");
+        assert!(e.focusable, "AY-03: `{key}` must be a Tab stop");
+        let got = e.accessible_name.clone().or(e.label.clone()).unwrap_or_default();
+        assert_eq!(got, name, "AY-03: `{key}` name");
+        assert!(
+            e.rect[2] >= 23.9 && e.rect[3] >= 23.9,
+            "AY-03: `{key}` hit area {:?} must be at least 24x24 pt",
+            e.rect
+        );
+        let issues: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some(key))
+            .map(|i| format!("{:?}: {}", i.rule, i.detail))
+            .collect();
+        assert!(issues.is_empty(), "AY-03: `{key}` must have no a11y issue: {issues:?}");
+    }
+
+    fn press(rt: &mut Runtime<DesktopState>, key: Key, clock: &mut f64) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::NONE,
+        });
+        *clock += 0.05;
+        rt.frame(*clock);
+    }
+
+    /// Tab from the `from` element reaches `want` within a few presses.
+    fn tab_reaches(rt: &mut Runtime<DesktopState>, from: &str, want: &str, clock: &mut f64) {
+        let from = from.to_string();
+        rt.update(move |_, tx| tx.focus(from, true));
+        *clock += 0.05;
+        rt.frame(*clock);
+        for _ in 0..6 {
+            press(rt, Key::Tab, clock);
+            if rt.presented_focus_key() == Some(want) {
+                return;
+            }
+        }
+        panic!(
+            "AY-03: Tab must reach `{want}`; focus is on {:?}",
+            rt.presented_focus_key()
+        );
+    }
+
+    fn session(id: u64, title: &str, ts: u64) -> SessionListItem {
+        SessionListItem {
+            id,
+            title: Some(title.into()),
+            cwd: "/work/shop-web".into(),
+            created_at: ts - 500,
+            updated_at: ts,
+            ended_at: Some(ts),
+            ..SessionListItem::default()
+        }
+    }
+
+    #[inline(never)]
+    fn priority_heads() {
+        let now = 1_700_000_000_000u64;
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.app.demo_mode = false;
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.app.active_session = None;
+        st.app.pinned_sessions.clear();
+        st.quiet_expanded = false;
+        st.app.sessions = vec![
+            session(601, "Unread result", now - 1_000),
+            session(602, "Read result", now - 2_000),
+            session(603, "Read older", now - 3_000),
+        ];
+        st.app.seen_at.clear();
+        st.app.seen_at.insert(602, now);
+        st.app.seen_at.insert(603, now);
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        let mut rt = run(st);
+
+        assert_head(&rt, "sec-ready-mark-all-read", "Mark all read");
+        assert_head(&rt, "sec-quiet-toggle", "Quiet 2");
+        assert_eq!(el(&rt, "sec-quiet-toggle").expanded, Some(false));
+
+        let mut clock = 2.5;
+        tab_reaches(&mut rt, "sess-main-ready-601", "sec-quiet-toggle", &mut clock);
+        press(&mut rt, Key::Enter, &mut clock);
+        assert!(rt.state.quiet_expanded, "Return on the Quiet head opens Quiet");
+        assert_eq!(el(&rt, "sec-quiet-toggle").expanded, Some(true));
+        press(&mut rt, Key::Text(" ".into()), &mut clock);
+        assert!(!rt.state.quiet_expanded, "Space on the Quiet head folds Quiet");
+
+        tab_reaches(&mut rt, "sec-ready-mark-all-read", "sess-main-ready-601", &mut clock);
+        rt.update(|_, tx| tx.focus("sec-ready-mark-all-read", true));
+        clock += 0.05;
+        rt.frame(clock);
+        press(&mut rt, Key::Enter, &mut clock);
+        assert_eq!(rt.state.app.ready_to_read_count(), 0, "Return on Mark all read reads all");
+        assert_eq!(rt.state.app.active_session, None, "a group head opens no session");
+    }
+
+    #[inline(never)]
+    fn recent_date_heads() {
+        use crate::ui::boards::SessionIndexState;
+        use crate::worker::cmd_schedules::{TzData, zoned_to_unix_ms};
+
+        let tz = TzData::from_fixed_offset(0);
+        let now = zoned_to_unix_ms(2026, 12, 17, 20, 0, &tz).expect("20:00");
+        let yesterday = zoned_to_unix_ms(2026, 12, 16, 10, 0, &tz).expect("yesterday");
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_tab = SidebarTab::Recent;
+        st.app.pinned_sessions.clear();
+        st.app.sessions = vec![
+            session(1, "Tonight", now),
+            session(2, "Also tonight", now - 60_000),
+            session(3, "Yesterday", yesterday),
+        ];
+        st.app.active_session = Some(1);
+        st.session_index
+            .get_or_insert_with(SessionIndexState::new_boxed)
+            .test_tz = Some(tz);
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        let mut rt = run(st);
+
+        assert_head(&rt, "sec-date-today", "TODAY 2");
+        assert_head(&rt, "sec-date-yesterday", "YESTERDAY 1");
+        assert_eq!(el(&rt, "sec-date-today").expanded, Some(true));
+
+        let mut clock = 2.5;
+        tab_reaches(&mut rt, "sess-main-recent-today-2", "sec-date-yesterday", &mut clock);
+        press(&mut rt, Key::Enter, &mut clock);
+        assert!(
+            rt.state.app.expanded_groups.contains("sb-bucket:yesterday"),
+            "Return on a date head folds it"
+        );
+        assert_eq!(el(&rt, "sec-date-yesterday").expanded, Some(false));
+        press(&mut rt, Key::Text(" ".into()), &mut clock);
+        assert!(
+            !rt.state.app.expanded_groups.contains("sb-bucket:yesterday"),
+            "Space on a folded date head opens it"
+        );
+        assert_eq!(rt.state.app.active_session, Some(1), "a date head opens no session");
+    }
+
+    #[test]
+    fn a11y3_group_heads_are_tab_stops() {
+        priority_heads();
+        recent_date_heads();
+        for (view, size) in [
+            (View::Home, (1280.0, 800.0)),
+            (View::Home, (800.0, 600.0)),
+            (View::Session, (1280.0, 800.0)),
+        ] {
+            let got = measure_prefixes(view, size, &["sec-"]);
+            assert_eq!(got, Counts::default(), "AY-03: {view:?} {size:?} group head counts");
+        }
     }
 }
