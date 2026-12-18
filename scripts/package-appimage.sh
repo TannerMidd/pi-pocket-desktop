@@ -5,8 +5,9 @@
 #   usr/bin/pi-pocket-desktop
 #   usr/share/pi-pocket-desktop/node/bin/node
 #   usr/share/pi-pocket-desktop/server/lib/node_modules/pi-pocket/bin/pi-pocket.js
-# No shared library is bundled: the binary needs only glibc, libm and libgcc_s, and it loads
-# the display and GPU libraries (Wayland, xcb, xkbcommon, Vulkan, fontconfig) from the host.
+# The only bundled shared library is libatomic.so.1 for Node.js. The binary needs only glibc,
+# libm and libgcc_s, and it loads the display and GPU libraries (Wayland, xcb, xkbcommon,
+# Vulkan, fontconfig) from the host.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -133,6 +134,24 @@ cp -a "$SRC/node" "$SRC/server" "$SHARE/$APP_ID/"
 install -Dm644 "$SRC/LICENSE" "$SHARE/doc/$APP_ID/LICENSE"
 install -Dm644 "$SRC/THIRD-PARTY-NOTICES" "$SHARE/doc/$APP_ID/THIRD-PARTY-NOTICES"
 install -Dm644 "$SRC/node/LICENSE" "$SHARE/doc/$APP_ID/LICENSE.node"
+
+# The official Node.js binary needs libatomic.so.1, which minimal and some desktop systems do not
+# have. Ship the build host's copy in node/lib and point only node at it (RUNPATH, so the server's
+# child processes do not inherit a library path).
+for tool in patchelf file; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "Error: $tool is required" >&2; exit 1; }
+done
+LIBATOMIC="$(ldconfig -p | awk '/libatomic\.so\.1 \(libc6,x86-64\)/ { print $NF; exit }')"
+[[ -n "$LIBATOMIC" ]] || { echo "Error: libatomic.so.1 is not on the build host (install libatomic1)" >&2; exit 1; }
+install -Dm644 "$(readlink -f "$LIBATOMIC")" "$SHARE/$APP_ID/node/lib/libatomic.so.1"
+# shellcheck disable=SC2016 # $ORIGIN is for the dynamic loader, not the shell.
+patchelf --set-rpath '$ORIGIN/../lib' "$SHARE/$APP_ID/node/bin/node"
+if [[ -f /usr/share/doc/libatomic1/copyright ]]; then
+    install -Dm644 /usr/share/doc/libatomic1/copyright "$SHARE/doc/$APP_ID/LICENSE.libatomic"
+else
+    echo "libatomic.so.1 is part of GCC: GPL-3.0-or-later WITH GCC-exception-3.1 (https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html)" \
+        >"$SHARE/doc/$APP_ID/LICENSE.libatomic"
+fi
 
 SVG="$SRC/assets/pi-pocket-desktop.svg"
 install -Dm644 "$SVG" "$SHARE/icons/hicolor/scalable/apps/$APP_ID.svg"
