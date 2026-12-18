@@ -181,6 +181,7 @@ mod tests {
                     from: None,
                     files: None,
                     at: None,
+                    presentation: None,
                 },
                 ClientEntry::Assistant {
                     id: 2,
@@ -256,6 +257,9 @@ mod tests {
             schedules: None,
             surfaces: None,
             surfaces_gone: None,
+            decisions: None,
+            linked_peers: None,
+            artifacts_ended: None,
         };
 
         apply_server_event(&mut state, ServerEvent::View(Box::new(full_view)));
@@ -276,6 +280,7 @@ mod tests {
                 from: None,
                 files: None,
                 at: None,
+                presentation: None,
             }],
             order: Some(vec![3]),
             order_from: Some(2),
@@ -323,6 +328,9 @@ mod tests {
             schedules: None,
             surfaces: None,
             surfaces_gone: None,
+            decisions: None,
+            linked_peers: None,
+            artifacts_ended: None,
         };
 
         apply_server_event(&mut state, ServerEvent::View(Box::new(inc_view)));
@@ -619,9 +627,18 @@ mod tests {
                 paused: None,
                 compact_before: Some(true),
                 version: None,
+                by: None,
+                paused_by: None,
+                held: None,
+                skipped: None,
+                skipped_at: None,
+                created_at: None,
             }]),
             surfaces: Some(s_map),
             surfaces_gone: None,
+            decisions: None,
+            linked_peers: None,
+            artifacts_ended: None,
         };
         apply_server_event(&mut state, ServerEvent::View(Box::new(full_view)));
 
@@ -671,6 +688,9 @@ mod tests {
             schedules: None,
             surfaces: Some(inc_surfaces),
             surfaces_gone: Some(vec!["surf-a".into()]),
+            decisions: None,
+            linked_peers: None,
+            artifacts_ended: None,
         };
         apply_server_event(&mut state, ServerEvent::View(Box::new(inc_view)));
 

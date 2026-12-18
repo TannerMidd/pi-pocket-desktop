@@ -18,7 +18,7 @@ pub(super) fn push_branch_picker(overlays: &mut Vec<El>, s: &DesktopState, k: &K
     let branches = room.and_then(|r| r.branches.as_ref());
 
     let subtitle = branches.map(|b| {
-        if b.changed {
+        if b.changed > 0 {
             "Working tree has uncommitted changes"
         } else {
             "Select a local branch to check out"

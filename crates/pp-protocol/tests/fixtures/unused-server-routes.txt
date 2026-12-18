@@ -12,39 +12,11 @@
 # `X-03 NEW:` lines are gaps with no ISSUES row yet: give them an id.
 
 PUT /api/app-icon                                 n/a: P-260 web app icon colours; the desktop has its own native icon
-GET /api/avatar/:param/**                         P-048 show avatar pictures
 GET /api/c/:id/artifact-state/:param              n/a: artifact bridge state; needs an HTML runtime (ISSUES not-applicable table)
 POST /api/c/:id/artifact-state/:param             n/a: artifact bridge state; needs an HTML runtime (ISSUES not-applicable table)
-GET /api/c/:id/artifacts/:param/download          X-03 NEW: artifact Download (web/sheets/viewers.js:389) has no ISSUES row yet
-HEAD /api/c/:id/artifacts/:param/download         X-03 NEW: artifact Download (web/sheets/viewers.js:389) has no ISSUES row yet
-GET /api/c/:id/background/jobs                    P-198 background job status and paging
-POST /api/c/:id/edit-queued/**                    P-144 edit a queued message
-POST /api/c/:id/goal/**                           P-130 /until and goal set/clear
-POST /api/c/:id/limit/retry/**                    P-087 rate limit Retry now
+HEAD /api/c/:id/artifacts/:param/download         n/a: the desktop downloads with GET (download_artifact); HEAD is for browsers
 GET /api/c/:id/messages/**                        n/a: P-253 only extension web modules call it
-POST /api/c/:id/reveal/**                         P-205 show in file manager
-PUT /api/c/:id/schedules/:param                   P-179 edit a schedule
-POST /api/c/:id/shell/:param/stop/**              P-088 P-196 stop a running ! shell command
-GET /api/c/:id/trust/**                           P-050 project trust
-POST /api/c/:id/trust/**                          P-050 project trust
-POST /api/c/:id/typing/**                         P-049 send typing
-POST /api/c/:id/watch/**                          P-132 /watch a pull request
-POST /api/c/:id/worktree/**                       P-026 remove worktree
-DELETE /api/classifier/local                      P-166 Pocket Models: local classifier
-GET /api/classifier/local                         P-166 Pocket Models: local classifier
-POST /api/classifier/local/setup                  P-166 Pocket Models: local classifier
-PUT /api/custom-providers/:param                  P-171 edit a custom provider
-POST /api/custom-providers/discover               P-170 discover custom provider models
 GET /api/folder-favorites                         n/a: the desktop reads favorites from hello and the folder-favorites SSE event, as the web does
-POST /api/hooks/:param                            P-182 edit hook instructions
-POST /api/hooks/:param/rotate/**                  P-183 new hook secret
-POST /api/logout/**                               P-042 sign out
-POST /api/me                                      P-041 change your name
-DELETE /api/me/avatar/**                          P-048 remove avatar
-POST /api/me/avatar/**                            P-048 upload avatar
-GET /api/pi-sessions/preview/**                   P-027 Pi CLI session preview
-POST /api/pip/ask                                 P-119 assistant mode turns
-GET /api/pip/turns/:param                         P-119 assistant mode turns
 GET /api/poll/**                                  P-254 long-poll transport fallback
 GET /api/push                                     n/a: Web Push; the desktop uses embedder-notify events (P-047)
 GET /api/push/device/**                           n/a: Web Push; the desktop uses embedder-notify events (P-047)
@@ -52,58 +24,8 @@ POST /api/push/prefs/**                           n/a: Web Push prefs; a desktop
 POST /api/push/subscribe/**                       n/a: Web Push; the desktop uses embedder-notify events (P-047)
 POST /api/push/test/**                            n/a: Web Push; the desktop uses embedder-notify events (P-047)
 POST /api/push/unsubscribe/**                     n/a: Web Push; the desktop uses embedder-notify events (P-047)
-POST /api/repo-watches/:param/anyone/**           P-184 repository watch: allow anyone's comments
 POST /api/sign-in-link                            P-234 Open in web app (WP-22, design note 1)
-GET /api/theme/wallpaper/**                       P-054 wallpaper
-GET /api/themes                                   P-051 server themes
-DELETE /api/themes/:param                         P-051 remove a custom theme
-GET /api/themes/:param/edit/**                    P-051 edit a custom theme
-PUT /api/themes/:param/fonts/**                   P-052 theme fonts
-PUT /api/themes/default/**                        P-053 default theme for everyone
-POST /api/themes/duplicate/**                     P-051 duplicate a theme
-GET /api/x/antigravity/agents                     P-229 Antigravity agent catalog
-GET /api/x/antigravity/models                     P-229 Antigravity model catalog
-PUT /api/x/ask-someone/questions/:source/:id      P-118 edit a drafted question (title, text); not yet named in the P-118 row
-GET /api/x/classifier-hub/activity                P-271 classifier hub activity
-POST /api/x/design/c/:conversation/system         P-226 design system edit with baseRevision
-POST /api/x/design/c/:conversation/system/docs    P-227 design system docs
-POST /api/x/design/c/:conversation/system/export  P-227 design system export
-GET /api/x/gallery/installed                      n/a: the web app does not call it either
-GET /api/x/gallery/review/:name                   P-235 ask Pi to review
-GET /api/x/gallery/settings                       P-237 gallery index source setting
-POST /api/x/gallery/settings                      P-237 gallery index source setting
-GET /api/x/gallery/share-theme/:id                P-233 share to the gallery (theme)
-GET /api/x/gallery/share/:file                    P-233 share a drop-in to the gallery
-GET /api/x/gallery/source/:name                   P-236 view source
-GET /api/x/gondolin/sandboxes                     P-231 sandbox (Gondolin) sheet
-POST /api/x/gondolin/sandboxes                    P-231 sandbox (Gondolin) sheet
-DELETE /api/x/gondolin/sandboxes/:id              P-231 sandbox (Gondolin) sheet
-POST /api/x/gondolin/sandboxes/:id/apply          P-231 sandbox (Gondolin) sheet
-GET /api/x/gondolin/sandboxes/:id/diff            P-231 sandbox (Gondolin) sheet
-POST /api/x/gondolin/sandboxes/:id/reset          P-231 sandbox (Gondolin) sheet
-POST /api/x/gondolin/sandboxes/:id/stop           P-231 sandbox (Gondolin) sheet
-POST /api/x/gondolin/setup                        P-231 sandbox (Gondolin) sheet
-GET /api/x/gondolin/status                        P-231 sandbox (Gondolin) sheet
-POST /api/x/hush/listen                           P-148 dictation with Hush
-DELETE /api/x/hush/setup                          P-151 Hush setup
-POST /api/x/hush/setup                            P-151 Hush setup
-GET /api/x/hush/status                            P-151 Hush setup
-POST /api/x/pippen-voice/prepare                  P-149 spoken replies with Pippen
-DELETE /api/x/pippen-voice/setup                  P-151 Pippen setup
-POST /api/x/pippen-voice/setup                    P-151 Pippen setup
-POST /api/x/pippen-voice/speak                    P-149 spoken replies with Pippen
-GET /api/x/pippen-voice/status                    P-151 Pippen setup
-GET /api/x/pocket-relay/connectors                P-230 relay connectors sheet
-POST /api/x/pocket-relay/connectors               P-230 relay connectors sheet
-DELETE /api/x/pocket-relay/connectors/:id         P-230 relay connectors sheet
-PUT /api/x/pocket-relay/connectors/:id            P-230 relay connectors sheet
 GET /api/x/relay-triage/status                    n/a: the web app does not call it either
-GET /api/x/session-cleanup/auto-cleanup           P-018 session clean-up extras
-POST /api/x/session-cleanup/auto-cleanup-config   P-018 session clean-up extras
-POST /api/x/session-cleanup/auto-cleanup-preview  P-018 session clean-up extras
-POST /api/x/session-cleanup/cancel-purge          P-018 session clean-up extras
-POST /api/x/session-cleanup/schedule-purge        P-018 session clean-up extras
-POST /api/x/session-cleanup/worktree-inventory    P-018 session clean-up extras
 ANY /                                             n/a: the web app page
 ANY /app-icon.png                                 n/a: P-260 web app icon; the desktop has its own native icon
 GET /apple-touch-icon.png                         n/a: phone home-screen icon
