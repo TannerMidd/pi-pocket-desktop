@@ -2,6 +2,8 @@ use pp_protocol::types::{ConversationId, ServerEvent, UsageSnapshot};
 use serde_json::Value;
 
 use crate::state::{ActiveModal, AppState, ConnectionStatus};
+#[cfg(test)]
+use crate::state::RoomState;
 
 mod connection;
 mod ext;
