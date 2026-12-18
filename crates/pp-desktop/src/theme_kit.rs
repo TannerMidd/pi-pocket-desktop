@@ -1,8 +1,11 @@
 #![allow(dead_code)]
 
 use pp_state::{Palette, PaletteDef, ThemeLook, palette_at, palette_by_id};
-use rune::{Color, TextStyle};
-use rune_kit::{Kit, KitExt, PaletteFocus, PaletteSeed, Radius, StateColors, TextRoles};
+use rune::{Color, Cx, El, HelpLook, TextStyle};
+use rune_kit::{
+    Kit, KitExt, PaletteFocus, PaletteSeed, Radius, ScrollBar, ScrollBarStyle, StateColors,
+    TextRoles, TooltipAppearance, TooltipStyle,
+};
 
 use crate::app_state::DesktopState;
 
@@ -221,6 +224,51 @@ impl KitExt for PocketTokens {
             r_row: kit.radius.sm,
             r_pill: 999.0,
         }
+    }
+}
+
+/// The look of every `El::help` tooltip, from the palette tokens: a raised card with a
+/// hairline ring and strong text, so it follows dark, light and Lantern themes. Without it,
+/// Rune draws the system tooltip, which is white when the desktop is light (L-017).
+pub fn tooltip_look(k: &Kit) -> HelpLook {
+    let t = k.ext::<PocketTokens>();
+    TooltipStyle::from_kit(k, TooltipAppearance::Compact)
+        .fill(t.card_raised)
+        .border(1.0, t.hair_strong)
+        .ink(t.text)
+        .max_width(320.0)
+        .help_look()
+}
+
+/// Sets the view-wide defaults that come from the theme. Call it on every run of the root
+/// view, after the kit is built: `theme_kit::apply_view_defaults(cx, &k);`.
+pub fn apply_view_defaults(cx: &mut Cx<DesktopState>, k: &Kit) {
+    cx.help_look(tooltip_look(k));
+}
+
+/// The scroll bar of every long list, as the web app draws it (`style.css`, "Thin round
+/// scrollbars, on hairline thumbs"): an 8 pt strip with a 4 pt `hair_strong` pill that turns
+/// `muted` under the pointer. It stays visible while the content overflows, so a long list
+/// shows that it scrolls (L-032).
+pub fn scroll_bar_style(k: &Kit) -> ScrollBarStyle {
+    let t = k.ext::<PocketTokens>();
+    ScrollBarStyle::native(t.hair_strong, t.muted)
+        .webkit_parts(8.0, 2.0, 4.0)
+        .inside()
+        .always_visible()
+}
+
+/// `viewport.pocket_scroll_bar(k)`: the [`scroll_bar_style`] bar on a scroll viewport. Use it
+/// in place of `rune_kit::ScrollBar::scroll_bar` for lists that can run past the window.
+pub trait PocketScrollBar {
+    #[track_caller]
+    fn pocket_scroll_bar(self, k: &Kit) -> El;
+}
+
+impl PocketScrollBar for El {
+    #[track_caller]
+    fn pocket_scroll_bar(self, k: &Kit) -> El {
+        self.scroll_bar_styled(scroll_bar_style(k))
     }
 }
 
@@ -807,6 +855,86 @@ mod tests {
         assert!(lantern_tok.is_lantern);
         assert_eq!(lantern_tok.panel, color_u32(PocketPaletteSpec::lantern().bg_dark));
         assert_eq!(lantern_tok.r_control, 8.0);
+    }
+
+    fn scroll_probe(pocket: bool) -> (Vec<rune::ElementInfo>, PocketTokens) {
+        use rune::{Env, Runtime, ScrollSpec, col, text};
+        struct S(bool);
+        fn view(s: &S, _: &mut rune::Cx<S>) -> El {
+            let k = build_kit(&PocketPaletteSpec::pocket_dark(), 14.0);
+            let mut list = col()
+                .key("list")
+                .w(240.0)
+                .h(200.0)
+                .scroll(ScrollSpec::default());
+            for i in 0..60 {
+                list = list.child(text(format!("row {i}")));
+            }
+            let list = if s.0 {
+                list.pocket_scroll_bar(&k)
+            } else {
+                list.scroll_bar(&k)
+            };
+            col().key("root").w(400.0).h(400.0).child(list)
+        }
+        let mut rt = Runtime::new(S(pocket), view, (400.0, 400.0), Env::new(true, 1.0));
+        for step in 0..6 {
+            rt.frame(step as f64 * 0.5);
+        }
+        let k = build_kit(&PocketPaletteSpec::pocket_dark(), 14.0);
+        let t = *k.ext::<PocketTokens>();
+        (rt.elements(), t)
+    }
+
+    fn visible_thumbs(els: &[rune::ElementInfo], thumb: Color) -> usize {
+        els.iter()
+            .filter(|e| {
+                !e.exiting
+                    && e.rect[2] > 0.0
+                    && e.rect[3] > 0.0
+                    && e.opacity > 0.0
+                    && e.layer_opacity > 0.0
+                    && e.effective_fill.unwrap_or(e.fill) == thumb
+            })
+            .count()
+    }
+
+    #[test]
+    fn long_list_shows_its_scroll_thumb_at_rest() {
+        let (els, t) = scroll_probe(true);
+        assert!(
+            visible_thumbs(&els, t.hair_strong) >= 1,
+            "the pocket scroll bar must show a hairline thumb at rest (L-032)"
+        );
+    }
+
+    #[test]
+    fn kit_scroll_bar_hides_at_rest_under_the_overlay_setting() {
+        // The control case: the plain kit bar follows the system setting (overlay in a
+        // headless run), so a list at rest shows no thumb. This is why L-032 needs the pocket bar.
+        let (els, t) = scroll_probe(false);
+        let k = build_kit(&PocketPaletteSpec::pocket_dark(), 14.0);
+        assert_eq!(visible_thumbs(&els, k.c.border_base), 0);
+        assert_eq!(visible_thumbs(&els, t.hair_strong), 0);
+    }
+
+    #[test]
+    fn tooltip_look_follows_dark_and_light_tokens() {
+        for spec in [
+            PocketPaletteSpec::pocket_dark(),
+            PocketPaletteSpec::pocket_light(),
+            PocketPaletteSpec::lantern(),
+        ] {
+            let k = build_kit(&spec, 14.0);
+            let t = k.ext::<PocketTokens>();
+            let look = tooltip_look(&k);
+            assert_eq!(look.fill, t.card_raised);
+            assert_eq!(look.ink, t.text);
+            assert!(contrast_ratio(look.fill, look.ink) >= 4.5);
+            if !spec.is_light {
+                assert!(relative_luminance(look.fill) < 0.1, "dark tooltip fill");
+            }
+        }
     }
 
     #[test]
