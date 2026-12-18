@@ -13,31 +13,50 @@ mod user;
 mod util;
 mod wells;
 
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
-use pp_protocol::types::{
-    ClientEntry, ConversationId,
-};
+use pp_protocol::types::{ApprovalRequest, ClientEntry, ConversationId};
 use pp_state::{
-    ActivityItem, ColumnWidth, Density, EARLIER_CONTEXT_ROWS, RoomState, TranscriptSegment,
-    earlier_anchor, folder_color_hex, loaded_segments,
+    ActivityItem, ColumnWidth, Density, EARLIER_CONTEXT_ROWS, RoomState, TranscriptPart,
+    TranscriptSegment, build_transcript_parts, earlier_anchor, folder_color_hex, loaded_from,
 };
-use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text};
+use rune::{Color, Cursor, El, IntersectionSpec, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
-use crate::theme_kit::{PocketTokens, color_u32};
+use crate::theme_kit::{PocketTokens, color_u32, mix};
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
 use self::activity::render_activity_group;
 use self::approvals::render_approval_card;
+use self::assistant::render_assistant_entry;
 use self::dividers::render_static_divider;
 use self::entry::render_entry;
 use self::live::render_live_section;
 use self::user::parse_attached_image_lines;
 use self::util::folder_basename;
+
+#[derive(Debug, Clone, Default)]
+struct PaneScrollState {
+    conv_id: ConversationId,
+    far_from_bottom: bool,
+    approvals_in_view: Option<bool>,
+    seen_last_entry_id: Option<u64>,
+    seen_order_len: usize,
+    new_while_away: bool,
+}
+
+thread_local! {
+    /// Per-pane scroll-position flags (far from bottom, approval visibility, new entries while
+    /// scrolled away), keyed by `(tab_id, pane_key)`. Kept here while `DesktopState` is not owned
+    /// by this package.
+    static PANE_SCROLL_STATES: RefCell<HashMap<(String, String), PaneScrollState>> =
+        RefCell::new(HashMap::new());
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct TranscriptMetrics {
@@ -106,7 +125,7 @@ pub fn render_transcript_pane(
     };
 
     if let Some(fork) = &room.header.forked_from {
-        content = content.child(render_fork_banner(fork.id, fork.entry_id, pane_key, k, &t));
+        content = content.child(render_fork_banner(s, fork.id, pane_key, k, &t));
     }
 
     if let Some(reason) = room
@@ -156,6 +175,7 @@ pub fn render_transcript_pane(
                     .map(|m| m.values().map(Vec::len).sum::<usize>())
                     .sum(),
             );
+            let artifacts_sig = artifacts_state_sig(room);
             let segments_ver = (
                 (
                     conv_id,
@@ -185,6 +205,7 @@ pub fn render_transcript_pane(
                     s.app.user.id.as_str(),
                     s.app.user.name.as_str(),
                     s.app.server_meta.reactions.len(),
+                    artifacts_sig,
                     theme_key,
                 ),
             );
@@ -240,12 +261,80 @@ pub fn render_transcript_pane(
         }
     }
 
+    let last_entry_id = room.order.last().copied();
+    let order_len = room.order.len();
+    let (far_from_bottom, approvals_in_view, new_while_away) = PANE_SCROLL_STATES.with(|map| {
+        let mut map = map.borrow_mut();
+        let key = (s.app.tab_id.clone(), pane_key.to_string());
+        let slot = map.entry(key).or_insert_with(|| PaneScrollState {
+            conv_id,
+            far_from_bottom: false,
+            approvals_in_view: None,
+            seen_last_entry_id: last_entry_id,
+            seen_order_len: order_len,
+            new_while_away: false,
+        });
+        if slot.conv_id != conv_id {
+            slot.conv_id = conv_id;
+            slot.far_from_bottom = false;
+            slot.approvals_in_view = None;
+            slot.seen_last_entry_id = last_entry_id;
+            slot.seen_order_len = order_len;
+            slot.new_while_away = false;
+        } else {
+            if room.approvals.is_empty() {
+                slot.approvals_in_view = None;
+            }
+            if last_entry_id != slot.seen_last_entry_id {
+                let grew = match (last_entry_id, slot.seen_last_entry_id) {
+                    (Some(now), Some(prev)) => now > prev || order_len > slot.seen_order_len,
+                    (Some(_), None) => true,
+                    (None, _) => false,
+                };
+                slot.seen_last_entry_id = last_entry_id;
+                slot.seen_order_len = order_len;
+                if grew && slot.far_from_bottom {
+                    slot.new_while_away = true;
+                }
+            } else {
+                slot.seen_order_len = order_len;
+            }
+            if !slot.far_from_bottom {
+                slot.new_while_away = false;
+            }
+        }
+        (
+            slot.far_from_bottom,
+            slot.approvals_in_view,
+            slot.new_while_away,
+        )
+    });
+
     if !room.approvals.is_empty() {
+        let pane_for_appr = pane_key.to_string();
         let mut approvals_col = col()
             .key(format!("{pane_key}-approvals"))
             .w_full()
             .min_w(0.0)
-            .gap(10.0);
+            .gap(10.0)
+            .on_intersection(
+                IntersectionSpec::new().root(format!("{pane_key}-scroll")),
+                move |st: &mut DesktopState, ie, tx| {
+                    let in_view = ie.is_intersecting;
+                    let changed = PANE_SCROLL_STATES.with(|map| {
+                        let mut map = map.borrow_mut();
+                        let key = (st.app.tab_id.clone(), pane_for_appr.clone());
+                        let slot = map.entry(key).or_default();
+                        let was_out = !slot.approvals_in_view.unwrap_or(!slot.far_from_bottom);
+                        slot.approvals_in_view = Some(in_view);
+                        let now_out = !in_view;
+                        was_out != now_out
+                    });
+                    if !changed {
+                        tx.live_only();
+                    }
+                },
+            );
         for approval in &room.approvals {
             approvals_col =
                 approvals_col.child(render_approval_card(s, approval, pane_key, k, &t));
@@ -253,9 +342,15 @@ pub fn render_transcript_pane(
         content = content.child(approvals_col);
     }
 
+    if let Some(failure) = active_run_failure(s, room) {
+        content = content.child(render_run_failure_box(failure, pane_key, k, &t));
+    }
+
     // Gentle bottom breathing room above the composer.
     content = content.child(el().key(format!("{pane_key}-bottom-pad")).h(14.0));
 
+    let pane_for_far = pane_key.to_string();
+    let pane_for_unmount = pane_key.to_string();
     let viewport = col()
         .key(format!("{pane_key}-scroll"))
         .grow(1.0)
@@ -263,6 +358,26 @@ pub fn render_transcript_pane(
         .w_full()
         .items_center()
         .scroll(ScrollSpec { stick_bottom: true })
+        .on_far_from_bottom_if(0.0, None, move |st: &mut DesktopState, far| {
+            PANE_SCROLL_STATES.with(|map| {
+                let mut map = map.borrow_mut();
+                let key = (st.app.tab_id.clone(), pane_for_far.clone());
+                let slot = map.entry(key).or_default();
+                let changed = slot.far_from_bottom != far || (!far && slot.new_while_away);
+                slot.far_from_bottom = far;
+                if !far {
+                    slot.new_while_away = false;
+                }
+                changed
+            })
+        })
+        .on_unmount(move |st: &mut DesktopState, tx: &mut Tx| {
+            PANE_SCROLL_STATES.with(|map| {
+                map.borrow_mut()
+                    .remove(&(st.app.tab_id.clone(), pane_for_unmount.clone()));
+            });
+            tx.live_only();
+        })
         .child(content)
         .scroll_bar(k);
 
@@ -278,8 +393,25 @@ pub fn render_transcript_pane(
         root = root.child(render_secondary_header(room, pane_key, k, &t));
     }
 
-    root.child(el().key(format!("{pane_key}-top-gap")).h(6.0))
-        .child(viewport)
+    root = root
+        .child(el().key(format!("{pane_key}-top-gap")).h(6.0))
+        .child(viewport);
+
+    let has_approvals = !room.approvals.is_empty();
+    let approval_out_of_view = has_approvals && !approvals_in_view.unwrap_or(!far_from_bottom);
+    if approval_out_of_view || (!has_approvals && far_from_bottom) {
+        let approval_label = approval_out_of_view.then(|| pending_approval_label(&room.approvals));
+        root = root.child(render_jump_pill(
+            pane_key,
+            approval_label,
+            new_while_away,
+            room.live.busy,
+            k,
+            &t,
+        ));
+    }
+
+    root
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -300,8 +432,8 @@ fn render_transcript_segments_col(
         .min_w(0.0)
         .gap(metrics.turn_gap);
 
-    let segments = loaded_segments(room);
-    let total_segments = segments.len();
+    let parts = loaded_parts(room);
+    let total_segments = parts.len();
     let skip_count = total_segments.saturating_sub(s.transcript_limit);
     let context_anchor = earlier_anchor(room);
     let first_id = room.order.first().copied();
@@ -441,10 +573,21 @@ fn render_transcript_segments_col(
             _ => None,
         });
     let room_busy = room.is_busy();
+    let artifacts_sig = artifacts_state_sig(room);
 
-    for (seg_idx, segment) in segments.iter().enumerate().skip(skip_count) {
-        match segment {
-            TranscriptSegment::Entry(entry) => {
+    let mut first_reply_idx: HashMap<u64, usize> = HashMap::new();
+    let mut last_reply_idx: HashMap<u64, usize> = HashMap::new();
+    for (idx, part) in parts.iter().enumerate() {
+        if let TranscriptPart::Reply { entry, .. } = part {
+            let eid = entry.id();
+            first_reply_idx.entry(eid).or_insert(idx);
+            last_reply_idx.insert(eid, idx);
+        }
+    }
+
+    for (seg_idx, part) in parts.iter().enumerate().skip(skip_count) {
+        match part {
+            TranscriptPart::Segment(TranscriptSegment::Entry(entry)) => {
                 let eid = entry.id();
                 let entry_rev = room.entry_revs.get(&eid).copied().unwrap_or(0);
                 let is_pinned = room.is_pinned_entry(eid);
@@ -506,13 +649,117 @@ fn render_transcript_segments_col(
                     },
                 ));
             }
-            TranscriptSegment::ActivityGroup {
+            TranscriptPart::Reply { entry, blocks: range } => {
+                let ClientEntry::Assistant {
+                    id,
+                    blocks,
+                    stop_reason,
+                    error,
+                    model,
+                    at,
+                    ..
+                } = entry
+                else {
+                    continue;
+                };
+                let eid = *id;
+                let entry_rev = room.entry_revs.get(&eid).copied().unwrap_or(0);
+                let is_pinned = room.is_pinned_entry(eid);
+                let react_count: usize = room
+                    .reactions
+                    .get(&eid.to_string())
+                    .map(|m| m.values().map(Vec::len).sum())
+                    .unwrap_or(0);
+                let expanded_count = s.app.expanded_tools.len();
+                let is_highlighted = s.highlighted_entry_id == Some(eid);
+                let is_first_run = first_reply_idx.get(&eid) == Some(&seg_idx);
+                let is_last_run = last_reply_idx.get(&eid) == Some(&seg_idx);
+                let is_latest = latest_assistant_id == Some(eid) && is_last_run;
+                let latest_busy = is_latest && room_busy;
+                let subagents_len = room.subagents.len();
+                let (memo_key, entry_key, hl_key, empty_key, run_pane_key) = if is_first_run {
+                    (
+                        format!("{pane_key}-memo-entry-{eid}"),
+                        format!("{pane_key}-entry-{eid}"),
+                        format!("{pane_key}-hl-{eid}"),
+                        format!("{pane_key}-empty-{eid}"),
+                        pane_key.to_string(),
+                    )
+                } else {
+                    let tag = range.start;
+                    (
+                        format!("{pane_key}-memo-entry-{eid}-r{tag}"),
+                        format!("{pane_key}-entry-{eid}-r{tag}"),
+                        format!("{pane_key}-hl-{eid}-r{tag}"),
+                        format!("{pane_key}-empty-{eid}-r{tag}"),
+                        format!("{pane_key}-r{tag}"),
+                    )
+                };
+                let memo_ver = (
+                    (
+                        conv_id,
+                        entry_rev,
+                        range.start,
+                        range.end,
+                        is_first_run,
+                        is_last_run,
+                        is_pinned,
+                        react_count,
+                    ),
+                    (
+                        expanded_count,
+                        is_highlighted,
+                        is_latest,
+                        latest_busy,
+                        has_ask_someone,
+                        subagents_len,
+                        theme_key,
+                    ),
+                );
+                let slice = blocks.get(range.clone()).unwrap_or(&[]);
+                let run_stop_reason = if is_last_run {
+                    stop_reason.as_deref()
+                } else {
+                    None
+                };
+                let run_error = if is_last_run { error.as_deref() } else { None };
+                seg_col = seg_col.child(rune::memo(memo_key, memo_ver, || {
+                    let rendered = render_assistant_entry(
+                        s,
+                        room,
+                        entry,
+                        eid,
+                        slice,
+                        run_stop_reason,
+                        run_error,
+                        model.as_deref(),
+                        *at,
+                        is_latest,
+                        room_busy,
+                        has_ask_someone,
+                        &run_pane_key,
+                        metrics,
+                        k,
+                        t,
+                    )
+                    .unwrap_or_else(|| el().key(empty_key));
+                    let wrapped = wrap_highlight_if_needed(rendered, is_highlighted, hl_key, t);
+                    col().w_full().min_w(0.0).child(
+                        col()
+                            .key(entry_key)
+                            .w_full()
+                            .min_w(0.0)
+                            .child(wrapped),
+                    )
+                }));
+            }
+            TranscriptPart::Segment(TranscriptSegment::ActivityGroup {
                 id,
                 items,
                 total_tools,
                 has_error,
                 has_running,
-            } => {
+            }) => {
                 let toggle_key = format!("{conv_id}:{id}");
                 let group_open = s.app.expanded_groups.contains(&toggle_key);
                 let has_inline_surface = !room.surfaces.is_empty()
@@ -550,17 +797,17 @@ fn render_transcript_segments_col(
                 } else {
                     let img_sig = activity_group_image_sig(s, conv_id, items);
                     let memo_ver = (
-                        conv_id,
-                        room.entries_rev,
-                        group_open,
-                        s.app.expanded_tools.len(),
-                        s.app.expanded_thoughts.len(),
-                        *total_tools,
-                        *has_error,
-                        *has_running,
-                        room.subagents.len(),
-                        img_sig,
-                        theme_key,
+                        (
+                            conv_id,
+                            room.entries_rev,
+                            group_open,
+                            s.app.expanded_tools.len(),
+                            s.app.expanded_thoughts.len(),
+                            *total_tools,
+                            *has_error,
+                            *has_running,
+                        ),
+                        (room.subagents.len(), img_sig, artifacts_sig, theme_key),
                     );
                     seg_col = seg_col.child(rune::memo(
                         format!("{pane_key}-seg-grp-{id}"),
@@ -588,6 +835,272 @@ fn render_transcript_segments_col(
     }
 
     seg_col
+}
+
+fn item_entry_id(item: &ActivityItem<'_>) -> u64 {
+    match item {
+        ActivityItem::Thinking { entry_id, .. } | ActivityItem::Tool { entry_id, .. } => *entry_id,
+        ActivityItem::OrphanToolResult { entry } => entry.id(),
+    }
+}
+
+/// The transcript parts of the loaded tail `order[loaded_from..]` only, matching `loaded_segments`
+/// while preserving block order (`TranscriptPart::Reply` runs interleaved with activity groups).
+fn loaded_parts(room: &RoomState) -> Vec<TranscriptPart<'_>> {
+    let parts = build_transcript_parts(room);
+    let start = loaded_from(room);
+    let stray: HashSet<u64> = room.order[..start]
+        .iter()
+        .copied()
+        .filter(|id| room.entries.contains_key(id))
+        .collect();
+    if stray.is_empty() {
+        return parts;
+    }
+    parts
+        .into_iter()
+        .filter_map(|part| match part {
+            TranscriptPart::Reply { entry, blocks } => {
+                (!stray.contains(&entry.id())).then_some(TranscriptPart::Reply { entry, blocks })
+            }
+            TranscriptPart::Segment(TranscriptSegment::Entry(entry)) => {
+                (!stray.contains(&entry.id()))
+                    .then_some(TranscriptPart::Segment(TranscriptSegment::Entry(entry)))
+            }
+            TranscriptPart::Segment(TranscriptSegment::ActivityGroup { id, items, .. }) => {
+                let first_before = items.first().map(item_entry_id);
+                let items: Vec<ActivityItem<'_>> = items
+                    .into_iter()
+                    .filter(|item| !stray.contains(&item_entry_id(item)))
+                    .collect();
+                let first_after = items.first().map(item_entry_id)?;
+                let id = if first_before == Some(first_after) {
+                    id
+                } else {
+                    format!("group-{first_after}")
+                };
+                let mut total_tools = 0;
+                let mut has_error = false;
+                let mut has_running = false;
+                for item in &items {
+                    match item {
+                        ActivityItem::Tool {
+                            is_error,
+                            is_running,
+                            ..
+                        } => {
+                            total_tools += 1;
+                            has_error |= *is_error;
+                            has_running |= *is_running;
+                        }
+                        ActivityItem::OrphanToolResult { entry } => {
+                            total_tools += 1;
+                            has_error |=
+                                matches!(entry, ClientEntry::ToolResult { is_error: true, .. });
+                        }
+                        ActivityItem::Thinking { .. } => {}
+                    }
+                }
+                Some(TranscriptPart::Segment(TranscriptSegment::ActivityGroup {
+                    id,
+                    items,
+                    total_tools,
+                    has_error,
+                    has_running,
+                }))
+            }
+        })
+        .collect()
+}
+
+fn artifacts_state_sig(room: &RoomState) -> (usize, usize, u64) {
+    let mut art_acc = 0u64;
+    for art in &room.artifacts {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        art.id.hash(&mut h);
+        art.title.hash(&mut h);
+        art.r#type.hash(&mut h);
+        art.current.hash(&mut h);
+        art.versions.hash(&mut h);
+        art.updated_at.hash(&mut h);
+        art_acc = art_acc.wrapping_add(h.finish());
+    }
+    let mut ended_acc = 0u64;
+    for (id, version) in &room.artifacts_ended {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        id.hash(&mut h);
+        version.hash(&mut h);
+        ended_acc ^= h.finish();
+    }
+    (
+        room.artifacts.len(),
+        room.artifacts_ended.len(),
+        art_acc ^ ended_acc.rotate_left(17),
+    )
+}
+
+fn pending_approval_label(approvals: &[ApprovalRequest]) -> &'static str {
+    let questions = approvals.iter().filter(|a| a.parsed_form().is_some()).count();
+    if questions > 0 && questions != approvals.len() {
+        "Decisions pending"
+    } else if questions > 0 {
+        if questions == 1 {
+            "Question pending"
+        } else {
+            "Questions pending"
+        }
+    } else if approvals.len() == 1 {
+        "Approval pending"
+    } else {
+        "Approvals pending"
+    }
+}
+
+fn render_jump_pill(
+    pane_key: &str,
+    approval_label: Option<&'static str>,
+    new_while_away: bool,
+    room_busy: bool,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let scroll_key = format!("{pane_key}-scroll");
+    let pane_for_press = pane_key.to_string();
+    let is_approval = approval_label.is_some();
+    let label = approval_label.unwrap_or("Jump to bottom");
+
+    let (fill, hover_fill, border, fg, icon_color) = if is_approval {
+        (
+            mix(t.pane, t.warn, 0.14),
+            mix(t.pane, t.warn, 0.22),
+            t.warn,
+            t.warn,
+            t.warn,
+        )
+    } else {
+        (
+            t.card_raised,
+            k.c.hover,
+            if new_while_away { t.brand } else { t.hair_strong },
+            t.text,
+            t.muted,
+        )
+    };
+
+    let mut pill = row()
+        .key(format!("{pane_key}-jump-pill"))
+        .role("button")
+        .focusable(true)
+        .hit()
+        .pin(None, None, Some(18.0), Some(12.0))
+        .min_h(28.0)
+        .px(12.0)
+        .py(5.0)
+        .items_center()
+        .gap(6.0)
+        .radius(t.r_pill)
+        .fill(fill)
+        .hover_fill(hover_fill)
+        .press_fill(k.c.pressed)
+        .border(1.0, border)
+        .cursor(Cursor::Pointer)
+        .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+            PANE_SCROLL_STATES.with(|map| {
+                let mut map = map.borrow_mut();
+                let key = (st.app.tab_id.clone(), pane_for_press.clone());
+                if let Some(slot) = map.get_mut(&key) {
+                    slot.far_from_bottom = false;
+                    slot.new_while_away = false;
+                    slot.approvals_in_view = Some(true);
+                }
+            });
+            tx.scroll_to_bottom(scroll_key.clone());
+        });
+
+    if is_approval {
+        pill = pill.child(icons::svg(&icons::SHIELD, 13.0, icon_color));
+    } else if new_while_away || room_busy {
+        pill = pill.child(
+            el().key(format!("{pane_key}-jump-dot"))
+                .size(7.0, 7.0)
+                .radius(3.5)
+                .fill(t.brand),
+        );
+    }
+
+    pill.child(
+        text(label)
+            .key(format!("{pane_key}-jump-pill-label"))
+            .font(k.ty.small_medium)
+            .color(fg),
+    )
+    .child(icons::svg(&icons::CHEVRON_DOWN, 13.0, icon_color))
+}
+
+fn active_run_failure<'a>(s: &'a DesktopState, room: &RoomState) -> Option<&'a str> {
+    if room.live.busy {
+        return None;
+    }
+    let last_turn_errored = room
+        .order
+        .iter()
+        .rev()
+        .filter_map(|id| room.entries.get(id))
+        .find(|entry| matches!(entry, ClientEntry::Assistant { .. } | ClientEntry::User { .. }))
+        .is_some_and(|entry| match entry {
+            ClientEntry::Assistant {
+                stop_reason, error, ..
+            } => {
+                stop_reason.as_deref() == Some("error")
+                    || error.as_deref().is_some_and(|e| !e.trim().is_empty())
+            }
+            _ => false,
+        });
+    if last_turn_errored {
+        return None;
+    }
+    let session = s.app.session_by_id(room.header.id)?;
+    if session.failed != Some(true) {
+        return None;
+    }
+    session
+        .failure
+        .as_deref()
+        .map(str::trim)
+        .filter(|msg| !msg.is_empty())
+}
+
+fn render_run_failure_box(failure: &str, pane_key: &str, k: &Kit, t: &PocketTokens) -> El {
+    col()
+        .key(format!("{pane_key}-run-failure"))
+        .role("alert")
+        .w_full()
+        .min_w(0.0)
+        .px(12.0)
+        .py(10.0)
+        .gap(6.0)
+        .radius(t.r_card)
+        .fill(t.err_soft)
+        .border(1.0, t.err)
+        .child(
+            row()
+                .key(format!("{pane_key}-run-failure-hdr"))
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(6.0)
+                .child(icons::svg(&icons::ALERT, 14.5, t.err))
+                .child(text("Run failed").font(k.ty.ui_medium).color(t.err).flow()),
+        )
+        .child(
+            text(failure)
+                .key(format!("{pane_key}-run-failure-msg"))
+                .font(k.ty.ui)
+                .color(t.text)
+                .flow()
+                .selectable(true)
+                .selection_color(k.selection()),
+        )
 }
 
 fn wrap_highlight_if_needed(inner: El, highlighted: bool, key: String, t: &PocketTokens) -> El {
@@ -770,34 +1283,66 @@ fn render_secondary_header(
 }
 
 fn render_fork_banner(
+    s: &DesktopState,
     fork_id: ConversationId,
-    entry_id: Option<u64>,
     pane_key: &str,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    let label = match entry_id {
-        Some(eid) => format!("Forked from session #{fork_id} · entry #{eid}"),
-        None => format!("Forked from session #{fork_id}"),
-    };
-
-    row()
-        .key(format!("{pane_key}-fork-banner"))
-        .w_fit()
-        .items_center()
-        .gap(7.0)
-        .px(11.0)
-        .py(5.0)
-        .radius(t.r_pill)
-        .fill(t.card)
-        .hover_fill(k.c.hover)
-        .border(1.0, t.hair)
-        .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut DesktopState| {
-            s.select_session(fork_id);
-        })
-        .child(icons::svg(&icons::FORK, 13.0, t.link))
-        .child(text(label).font(k.ty.small_medium).color(t.muted))
+    if let Some(source) = s.app.session_by_id(fork_id) {
+        let title = source
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .unwrap_or("New session");
+        let label = format!("Forked from {title}");
+        row()
+            .key(format!("{pane_key}-fork-banner"))
+            .role("button")
+            .focusable(true)
+            .w_fit()
+            .max_w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(7.0)
+            .px(11.0)
+            .py(5.0)
+            .radius(t.r_pill)
+            .fill(t.card)
+            .hover_fill(k.c.hover)
+            .border(1.0, t.hair)
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut DesktopState| {
+                s.select_session(fork_id);
+            })
+            .child(icons::svg(&icons::FORK, 13.0, t.link))
+            .child(
+                text(label)
+                    .key(format!("{pane_key}-fork-banner-label"))
+                    .font(k.ty.small_medium)
+                    .color(t.muted)
+                    .flow(),
+            )
+    } else {
+        row()
+            .key(format!("{pane_key}-fork-banner"))
+            .w_fit()
+            .max_w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(7.0)
+            .px(4.0)
+            .py(3.0)
+            .child(icons::svg(&icons::FORK, 13.0, t.muted))
+            .child(
+                text("Forked from another session")
+                    .key(format!("{pane_key}-fork-banner-label"))
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .flow(),
+            )
+    }
 }
 
 fn render_workspace_warning(
@@ -922,5 +1467,632 @@ fn render_empty_state(room: &RoomState, pane_key: &str, k: &Kit, t: &PocketToken
                         .wrap(),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{
+        ApprovalRequest, ClientBlock, ClientEntry, ForkRef, SessionArtifact,
+    };
+    use pp_state::ThinkingMode;
+    use rune::{Env, Runtime};
+    use serde_json::json;
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+
+    fn run(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn advance(rt: &mut Runtime<DesktopState>, start: f64, frames: usize) {
+        for step in 0..frames {
+            rt.frame(start + step as f64 * 0.25);
+        }
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn has_text_containing(rt: &Runtime<DesktopState>, needle: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(needle)))
+    }
+
+    fn click_key(rt: &mut Runtime<DesktopState>, key: &str, now: f64) {
+        let r = rect_of(rt, key);
+        let x = r[0] + r[2] / 2.0;
+        let y = r[1] + r[3] / 2.0;
+        rt.pointer_move(x, y);
+        rt.frame(now);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        advance(rt, now + 0.1, 6);
+    }
+
+    fn long_demo_state() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.entries.clear();
+        room.order.clear();
+        room.approvals.clear();
+        room.surfaces.clear();
+        room.live_blocks.clear();
+        room.live.busy = false;
+        room.live.generation = None;
+        room.live.tools.clear();
+        for idx in 1..=24u64 {
+            let uid = idx * 2 - 1;
+            let aid = idx * 2;
+            room.entries.insert(
+                uid,
+                ClientEntry::User {
+                    id: uid,
+                    text: format!(
+                        "Turn {idx}: please explain paragraph {idx} in enough detail to fill several lines of the conversation transcript."
+                    ),
+                    images: 0,
+                    from: None,
+                    files: None,
+                    at: Some(1_700_000_000_000 + uid * 1000),
+                    presentation: None,
+                },
+            );
+            room.entries.insert(
+                aid,
+                ClientEntry::Assistant {
+                    id: aid,
+                    blocks: vec![ClientBlock::Text {
+                        text: format!(
+                            "Answer {idx}: here is a multi-line explanation for turn {idx}.\n\n- First detail for turn {idx}\n- Second detail for turn {idx}\n- Third detail for turn {idx}"
+                        ),
+                    }],
+                    stop_reason: Some("stop".into()),
+                    error: None,
+                    model: Some("claude-sonnet-4-6".into()),
+                    provider: Some("anthropic".into()),
+                    at: Some(1_700_000_000_000 + aid * 1000),
+                    partial: None,
+                },
+            );
+            room.order.push(uid);
+            room.order.push(aid);
+        }
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+        st
+    }
+
+    #[test]
+    fn b119a_p057_jump_pill_hidden_at_bottom_and_shown_when_scrolled_to_top() {
+        let mut rt = run(long_demo_state(), (1280.0, 800.0));
+        let (_, max_y) = rt
+            .scroll_max_f64("primary-scroll")
+            .expect("transcript viewport must scroll");
+        assert!(
+            max_y > 900.0,
+            "long demo transcript must be more than 1 screen tall (max_y={max_y})"
+        );
+        assert!(
+            !has_key(&rt, "primary-jump-pill"),
+            "jump pill must be hidden while at the bottom"
+        );
+
+        // Scroll to the top (more than 1 screen above the bottom).
+        rt.update(|_, tx| {
+            tx.release_stick_bottom("primary-scroll");
+            tx.scroll_to_instant("primary-scroll", 0.0, 0.0);
+        });
+        advance(&mut rt, 3.0, 6);
+
+        assert!(
+            has_key(&rt, "primary-jump-pill"),
+            "jump pill must appear when scrolled to the top"
+        );
+        assert!(
+            has_text_containing(&rt, "Jump to bottom"),
+            "jump pill must label itself 'Jump to bottom'"
+        );
+        assert!(
+            !has_key(&rt, "primary-jump-dot"),
+            "new-message dot must be absent before new entries arrive"
+        );
+
+        // New entry arrives while scrolled away -> dot appears.
+        rt.update(|st, _| {
+            let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+            let new_id = 200;
+            room.entries.insert(
+                new_id,
+                ClientEntry::User {
+                    id: new_id,
+                    text: "A new message arrived while reading earlier turns.".into(),
+                    images: 0,
+                    from: None,
+                    files: None,
+                    at: Some(1_700_000_900_000),
+                    presentation: None,
+                },
+            );
+            room.order.push(new_id);
+            room.entries_rev = room.entries_rev.wrapping_add(1);
+        });
+        advance(&mut rt, 5.0, 4);
+
+        assert!(
+            has_key(&rt, "primary-jump-dot"),
+            "new-message dot must appear when new entries arrive while scrolled away"
+        );
+
+        // Pressing the jump pill returns to the bottom and hides the pill.
+        click_key(&mut rt, "primary-jump-pill", 7.0);
+        advance(&mut rt, 9.0, 8);
+        assert!(
+            !has_key(&rt, "primary-jump-pill"),
+            "jump pill must hide after jumping back to the bottom"
+        );
+        let (_, cur_y) = rt
+            .scroll_offset_f64("primary-scroll")
+            .unwrap_or((0.0, 0.0));
+        let (_, end_y) = rt.scroll_max_f64("primary-scroll").unwrap_or((0.0, 0.0));
+        assert!(
+            end_y - cur_y < 10.0,
+            "pressing Jump to bottom must scroll to the end (offset={cur_y}, max={end_y})"
+        );
+    }
+
+    #[test]
+    fn b119a_p058_approval_pending_pill_when_approval_out_of_view() {
+        let mut st = long_demo_state();
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.approvals = vec![ApprovalRequest {
+            id: "appr-b119a".into(),
+            conversation_id: Some(101),
+            tool: "bash".into(),
+            subject: "cargo test".into(),
+            reason: "Run tests".into(),
+            command: Some("cargo test".into()),
+            ..ApprovalRequest::default()
+        }];
+
+        let mut rt = run(st, (1280.0, 800.0));
+        assert!(
+            !has_key(&rt, "primary-jump-pill"),
+            "approval pill must not show while the approval card is in view at the bottom"
+        );
+
+        rt.update(|_, tx| {
+            tx.release_stick_bottom("primary-scroll");
+            tx.scroll_to_instant("primary-scroll", 0.0, 0.0);
+        });
+        advance(&mut rt, 3.0, 6);
+
+        assert!(
+            has_key(&rt, "primary-jump-pill"),
+            "approval pill must appear when approval card is scrolled out of view"
+        );
+        assert!(
+            has_text_containing(&rt, "Approval pending"),
+            "pill must say 'Approval pending' for a pending approval"
+        );
+
+        click_key(&mut rt, "primary-jump-pill", 6.0);
+        advance(&mut rt, 8.0, 8);
+        assert!(
+            !has_key(&rt, "primary-jump-pill"),
+            "pressing the approval pill must scroll back to the approval and hide the pill"
+        );
+
+        // Ask-card (form approval) out of view shows "Question pending".
+        rt.update(|st, tx| {
+            let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+            room.approvals = vec![ApprovalRequest {
+                id: "ask-b119a".into(),
+                conversation_id: Some(101),
+                tool: "ask".into(),
+                subject: "Pick a target".into(),
+                reason: "".into(),
+                form: Some(json!({
+                    "title": "Pick a target",
+                    "fields": [{
+                        "name": "env",
+                        "label": "Environment",
+                        "choices": [{ "label": "Staging" }]
+                    }]
+                })),
+                ..ApprovalRequest::default()
+            }];
+            tx.release_stick_bottom("primary-scroll");
+            tx.scroll_to_instant("primary-scroll", 0.0, 0.0);
+        });
+        advance(&mut rt, 11.0, 6);
+        assert!(
+            has_key(&rt, "primary-jump-pill"),
+            "ask-card pill must appear when ask card is scrolled out of view"
+        );
+        assert!(
+            has_text_containing(&rt, "Question pending"),
+            "pill must say 'Question pending' for a pending ask card"
+        );
+    }
+
+    #[test]
+    fn b119a_p081_run_failed_box_with_no_answer_and_long_text_wraps_at_390() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let long_failure = format!(
+            "Compaction failed because the upstream gateway returned an unexpected error payload: {}",
+            "x".repeat(440)
+        );
+        assert!(long_failure.len() >= 500);
+
+        if let Some(sess) = st.app.sessions.iter_mut().find(|s| s.id == 101) {
+            sess.failed = Some(true);
+            sess.failure = Some(long_failure.clone());
+        }
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.entries.clear();
+        room.order.clear();
+        room.live_blocks.clear();
+        room.live.busy = false;
+        room.live.generation = None;
+        room.live.tools.clear();
+        room.entries.insert(
+            1,
+            ClientEntry::User {
+                id: 1,
+                text: "Compact this session please".into(),
+                images: 0,
+                from: None,
+                files: None,
+                at: Some(1_700_000_001_000),
+                presentation: None,
+            },
+        );
+        room.order = vec![1];
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+
+        let rt = run(st, (390.0, 844.0));
+        assert!(
+            has_key(&rt, "primary-run-failure"),
+            "run-failure error box must render when session failed with no answer"
+        );
+        assert!(
+            has_text_containing(&rt, "Compaction failed because"),
+            "run-failure box must include the session failure text"
+        );
+        assert_no_horizontal_overflow(&rt, "primary-run-failure", "P-081 run-failure at 390x844");
+
+        // When the last turn is already an error assistant entry, do not duplicate the error box.
+        let mut rt = rt;
+        rt.update(|st, _| {
+            let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+            room.entries.insert(
+                2,
+                ClientEntry::Assistant {
+                    id: 2,
+                    blocks: vec![],
+                    stop_reason: Some("error".into()),
+                    error: Some("Provider failed".into()),
+                    model: None,
+                    provider: None,
+                    at: Some(1_700_000_002_000),
+                    partial: None,
+                },
+            );
+            room.order.push(2);
+            room.entries_rev = room.entries_rev.wrapping_add(1);
+        });
+        advance(&mut rt, 3.0, 4);
+        assert!(
+            !has_key(&rt, "primary-run-failure"),
+            "run-failure box must not duplicate an assistant error entry"
+        );
+    }
+
+    #[test]
+    fn b119a_p059_fork_banner_shows_source_title_or_fallback() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let source_id = st
+            .app
+            .sessions
+            .iter()
+            .find(|s| s.id != 101)
+            .map(|s| s.id)
+            .expect("second demo session");
+        if let Some(src) = st.app.sessions.iter_mut().find(|s| s.id == source_id) {
+            src.title = Some("Auth refactor".into());
+        }
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.header.forked_from = Some(ForkRef {
+            id: source_id,
+            entry_id: Some(7),
+        });
+
+        let mut rt = run(st, (1280.0, 800.0));
+        assert!(
+            has_key(&rt, "primary-fork-banner"),
+            "fork banner must render when forked_from is set"
+        );
+        assert!(
+            has_text_containing(&rt, "Forked from Auth refactor"),
+            "fork banner must show the source session title"
+        );
+        assert!(
+            !has_text_containing(&rt, "entry #7"),
+            "fork banner must not show raw entry ids"
+        );
+
+        // Scroll to the top so the fork banner is inside the viewport, then press it.
+        rt.update(|_, tx| {
+            tx.release_stick_bottom("primary-scroll");
+            tx.scroll_to_instant("primary-scroll", 0.0, 0.0);
+        });
+        advance(&mut rt, 2.5, 4);
+        click_key(&mut rt, "primary-fork-banner", 4.0);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(source_id),
+            "pressing the fork banner must switch to the source session"
+        );
+
+        // When the source session is not visible, show the fallback text.
+        let mut st_hidden = DesktopState::new_with_demo(None, None, true);
+        st_hidden.apply_scene("chat");
+        let room = st_hidden.app.rooms.get_mut(&101).expect("demo room 101");
+        room.header.forked_from = Some(ForkRef {
+            id: 999_999,
+            entry_id: Some(42),
+        });
+        let rt_hidden = run(st_hidden, (1280.0, 800.0));
+        assert!(
+            has_text_containing(&rt_hidden, "Forked from another session"),
+            "hidden source session must show 'Forked from another session'"
+        );
+    }
+
+    #[test]
+    fn b119a_t11_transcript_parts_preserve_block_order() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.thinking_mode = ThinkingMode::Open;
+        st.app.fold_activity = false;
+
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.entries.clear();
+        room.order.clear();
+        room.approvals.clear();
+        room.surfaces.clear();
+        room.live_blocks.clear();
+        room.live.busy = false;
+        room.live.generation = None;
+        room.live.tools.clear();
+
+        // Entry 1: [words, call, words]
+        room.entries.insert(
+            1,
+            ClientEntry::Assistant {
+                id: 1,
+                blocks: vec![
+                    ClientBlock::Text {
+                        text: "BEFORE_CALL_WORDS".into(),
+                    },
+                    ClientBlock::ToolCall {
+                        id: "call-mid".into(),
+                        name: "bash".into(),
+                        args: json!({ "command": "echo hi" }),
+                        clipped: None,
+                        partial: None,
+                    },
+                    ClientBlock::Text {
+                        text: "AFTER_CALL_WORDS".into(),
+                    },
+                ],
+                stop_reason: Some("stop".into()),
+                error: None,
+                model: None,
+                provider: None,
+                at: None,
+                partial: None,
+            },
+        );
+        room.entries.insert(
+            2,
+            ClientEntry::ToolResult {
+                id: 2,
+                call_id: "call-mid".into(),
+                name: "bash".into(),
+                text: "hi".into(),
+                is_error: false,
+                at: None,
+                details: None,
+                clipped: None,
+                images: None,
+                partial: None,
+            },
+        );
+        // Entry 3: [thinking, call, words]
+        room.entries.insert(
+            3,
+            ClientEntry::Assistant {
+                id: 3,
+                blocks: vec![
+                    ClientBlock::Thinking {
+                        text: "THINKING_BEFORE_CALL".into(),
+                        redacted: None,
+                        partial: None,
+                    },
+                    ClientBlock::ToolCall {
+                        id: "call-after-think".into(),
+                        name: "read".into(),
+                        args: json!({ "path": "Cargo.toml" }),
+                        clipped: None,
+                        partial: None,
+                    },
+                    ClientBlock::Text {
+                        text: "FINAL_WORDS_AFTER_THINK".into(),
+                    },
+                ],
+                stop_reason: Some("stop".into()),
+                error: None,
+                model: None,
+                provider: None,
+                at: None,
+                partial: None,
+            },
+        );
+        room.entries.insert(
+            4,
+            ClientEntry::ToolResult {
+                id: 4,
+                call_id: "call-after-think".into(),
+                name: "read".into(),
+                text: "[package]".into(),
+                is_error: false,
+                at: None,
+                details: None,
+                clipped: None,
+                images: None,
+                partial: None,
+            },
+        );
+        room.order = vec![1, 2, 3, 4];
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+
+        let rt = run(st, (1280.0, 2400.0));
+        let y_of_text = |needle: &str| -> f32 {
+            rt.elements()
+                .iter()
+                .find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(needle)))
+                .unwrap_or_else(|| panic!("missing element containing `{needle}`"))
+                .rect[1]
+        };
+
+        let y_before = y_of_text("BEFORE_CALL_WORDS");
+        let y_mid_group = rect_of(&rt, "primary-seg-grp-group-1-1")[1];
+        let y_after = y_of_text("AFTER_CALL_WORDS");
+        assert!(
+            y_before < y_mid_group && y_mid_group < y_after,
+            "[words, call, words] must draw in order: before={y_before}, group={y_mid_group}, after={y_after}"
+        );
+
+        let y_think = y_of_text("THINKING_BEFORE_CALL");
+        let y_final = y_of_text("FINAL_WORDS_AFTER_THINK");
+        assert!(
+            y_think < y_final,
+            "[thinking, call, words] must draw thinking above the final words: think={y_think}, final={y_final}"
+        );
+        let think_count = rt
+            .elements()
+            .iter()
+            .filter(|e| {
+                !e.exiting
+                    && e.text
+                        .as_deref()
+                        .is_some_and(|t| t.contains("THINKING_BEFORE_CALL"))
+            })
+            .count();
+        assert_eq!(
+            think_count, 1,
+            "thinking block must appear once (in the activity group, not duplicated in the reply)"
+        );
+    }
+
+    #[test]
+    fn b119a_b117a_inline_artifact_memo_updates_when_deleted_without_entries_rev() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.entries.clear();
+        room.order.clear();
+        room.approvals.clear();
+        room.surfaces.clear();
+        room.live_blocks.clear();
+        room.live.busy = false;
+        room.live.generation = None;
+        room.live.tools.clear();
+        room.artifacts = vec![SessionArtifact {
+            id: "art-1".into(),
+            title: "Status Board".into(),
+            r#type: "html".into(),
+            kind: None,
+            group: None,
+            current: 1,
+            versions: 1,
+            size: 120,
+            updated_at: 1_700_000_000_000,
+        }];
+        room.artifacts_ended.clear();
+        room.entries.insert(
+            10,
+            ClientEntry::Assistant {
+                id: 10,
+                blocks: vec![ClientBlock::ToolCall {
+                    id: "call-art".into(),
+                    name: "artifact".into(),
+                    args: json!({ "id": "art-1", "title": "Status Board", "inline": true }),
+                    clipped: None,
+                    partial: None,
+                }],
+                stop_reason: Some("toolUse".into()),
+                error: None,
+                model: None,
+                provider: None,
+                at: None,
+                partial: None,
+            },
+        );
+        room.entries.insert(
+            11,
+            ClientEntry::ToolResult {
+                id: 11,
+                call_id: "call-art".into(),
+                name: "artifact".into(),
+                text: "Published".into(),
+                is_error: false,
+                at: None,
+                details: Some(json!({
+                    "inline": true,
+                    "id": "art-1",
+                    "title": "Status Board",
+                    "version": 1
+                })),
+                clipped: None,
+                images: None,
+                partial: None,
+            },
+        );
+        room.order = vec![10, 11];
+        room.entries_rev = room.entries_rev.wrapping_add(1);
+
+        let mut rt = run(st, (1280.0, 800.0));
+        assert!(
+            has_key(&rt, "primary-iart-call-art-open"),
+            "inline artifact card must show Open before deletion"
+        );
+        assert!(!has_text_containing(&rt, "This artifact was deleted."));
+
+        // Incremental view deletes the artifact WITHOUT bumping `entries_rev`.
+        rt.update(|st, _| {
+            let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+            room.artifacts.clear();
+            room.artifacts_ended.insert("art-1".into(), 1);
+        });
+        advance(&mut rt, 3.0, 4);
+
+        assert!(
+            has_text_containing(&rt, "This artifact was deleted."),
+            "inline artifact card must re-render as deleted even when entries_rev did not change"
+        );
+    }
 }
 
