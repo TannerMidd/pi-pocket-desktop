@@ -7,6 +7,7 @@ use rune_kit::syntax::{Highlight, Highlighter, SyntaxTheme, lang_for_path};
 use rune_kit::{Kit, ScrollBar, headless};
 
 use crate::app_state::{DesktopState, Overlay};
+use crate::file_dialogs;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens, scroll_bar_style};
 use crate::ui::icons;
@@ -35,6 +36,16 @@ impl DesktopState {
         self.file_viewer_ui_gen
             .set(self.file_viewer_ui_gen.get().wrapping_add(1));
     }
+}
+
+/// Downloads `remote_path` into the Downloads folder under a free name, with no dialog (SI-02).
+fn save_to_downloads(st: &mut DesktopState, conv_id: ConversationId, remote_path: String, name: &str) {
+    let dest = file_dialogs::free_download_path(&file_dialogs::downloads_dir(), name);
+    st.send_command(BackendCommand::DownloadSessionFile {
+        conv_id,
+        path: remote_path,
+        dest,
+    });
 }
 
 fn is_markdown_path(path: &str) -> bool {
@@ -656,8 +667,14 @@ pub(super) fn render_file_viewer(
                 "Save a copy of this file",
                 k,
                 t,
-                move |_st: &mut DesktopState, tx: &mut Tx| {
+                move |st: &mut DesktopState, tx: &mut Tx| {
                     let remote_path = path_for_dl.clone();
+                    // SI-02: with no file chooser, save straight to Downloads.
+                    if file_dialogs::chooser_available() == Some(false) {
+                        save_to_downloads(st, cid, remote_path, &download_name);
+                        return;
+                    }
+                    let fallback_name = download_name.clone();
                     let options = FileDialogOptions {
                         title: "Save file".into(),
                         directory: Some(default_downloads_dir()),
@@ -675,15 +692,13 @@ pub(super) fn render_file_viewer(
                         Ok(None) => {}
                         Err(err) => {
                             let raw = err.to_string();
-                            let reason = raw.trim().trim_end_matches('.');
-                            let reason = if reason.is_empty() {
-                                "unknown error"
-                            } else {
-                                reason
-                            };
+                            if file_dialogs::is_no_chooser_error(&raw) {
+                                save_to_downloads(st, cid, remote_path, &fallback_name);
+                                return;
+                            }
                             st.app.push_notice(
                                 "error",
-                                format!("Cannot open the save dialog: {reason}."),
+                                file_dialogs::refusal_notice("Cannot open the save dialog", &raw),
                             );
                         }
                     });

@@ -577,7 +577,13 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
         upload_label,
         s.account_ui.avatar_busy,
         k,
-        |_st: &mut DesktopState, tx: &mut Tx| {
+        |st: &mut DesktopState, tx: &mut Tx| {
+            // SI-02: with no file chooser, say so and ask for no dialog.
+            if crate::file_dialogs::chooser_available() == Some(false) {
+                st.app
+                    .push_notice("error", crate::file_dialogs::NO_CHOOSER_NOTICE);
+                return;
+            }
             tx.open_file(
                 FileDialogOptions {
                     title: "Choose profile photo".into(),
@@ -594,16 +600,15 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
                     Ok(None) => {}
                     Err(err) => {
                         let raw = err.to_string();
-                        let reason = raw.trim().trim_end_matches('.');
-                        let reason = if reason.is_empty() {
-                            "unknown error"
+                        let message = if crate::file_dialogs::is_no_chooser_error(&raw) {
+                            crate::file_dialogs::NO_CHOOSER_NOTICE.to_string()
                         } else {
-                            reason
+                            crate::file_dialogs::refusal_notice(
+                                "Cannot open the file dialog",
+                                &raw,
+                            )
                         };
-                        st.app.push_notice(
-                            "error",
-                            format!("Cannot open the file dialog: {reason}."),
-                        );
+                        st.app.push_notice("error", message);
                     }
                 },
             );
