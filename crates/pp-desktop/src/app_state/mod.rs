@@ -504,6 +504,7 @@ pub struct DesktopState {
     /// Conversations with an in-flight `POST /api/c/:id/limit/retry` request (P-087).
     pub live_retry_inflight: HashSet<ConversationId>,
     /// Per-conversation turn-exit hand-off state `(active_user_id, Option<(ending_user_id, started_frame_secs)>)` (P-083).
+    #[allow(clippy::type_complexity)]
     pub live_turn_exit: std::cell::RefCell<HashMap<ConversationId, (Option<u64>, Option<(u64, f64)>)>>,
     // ── lane: settings.providers ──────────────────────────────────────
     //    settings.providers: add new items at the end of this lane.
