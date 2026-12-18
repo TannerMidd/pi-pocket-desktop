@@ -311,6 +311,7 @@ impl DesktopState {
             url: String::new(),
             title: String::new(),
             status: "watching".into(),
+            ..Default::default()
         });
         self.app.push_notice(
             "info",
