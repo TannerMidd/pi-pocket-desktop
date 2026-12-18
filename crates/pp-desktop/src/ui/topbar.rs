@@ -1,7 +1,7 @@
 use pp_protocol::types::ConversationId;
 use pp_state::family::FamilyIndex;
 use pp_state::{InspectorTab, RoomState, SessionMark, folder_color_hex};
-use rune::{Align, Color, Cursor, El, Icon, Side, TextStyle, col, el, row, text};
+use rune::{Align, Color, El, Icon, Side, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 
 #[path = "notices.rs"]
@@ -86,8 +86,15 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
         return el();
     }
 
+    let tabs: Vec<_> = ordered.into_iter().take(9).collect();
+    let tab_count = tabs.len();
+    let tab_ids: std::rc::Rc<[ConversationId]> = tabs.iter().map(|sess| sess.id).collect();
+
     let mut strip = row()
         .key("session-tabs-scroll")
+        .role("tablist")
+        .label("Sessions")
+        .orientation(rune::Orientation::Horizontal)
         .grow(1.0)
         .shrink()
         .min_w(0.0)
@@ -97,12 +104,22 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
         .scroll_x();
 
     let priority = pp_state::Priority::new(&s.app);
-    for (idx, sess) in ordered.into_iter().take(9).enumerate() {
+    for (idx, sess) in tabs.into_iter().enumerate() {
         let sess_id = sess.id;
         let is_active = s.app.active_session == Some(sess_id);
         let folder_color = color_u32(folder_color_hex(&sess.cwd));
 
         let mark = priority.session_mark(sess);
+        let title = sess.display_title();
+        let state_word = match mark {
+            SessionMark::Waiting => ", needs you",
+            SessionMark::Limited => ", rate limited",
+            SessionMark::Working => ", working",
+            SessionMark::Failed => ", failed",
+            SessionMark::Fresh => ", unread",
+            SessionMark::FailedSeen | SessionMark::Seen => "",
+        };
+        let tab_name = format!("{title}{state_word}, tab {}", idx + 1);
 
         let tab_fill = if is_active {
             t.card_raised
@@ -110,9 +127,10 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
             Color::TRANSPARENT
         };
 
-        let tab = row()
+        let tab_body = row()
             .key(format!("session-tab-{sess_id}"))
             .h(26.0)
+            .min_w(24.0)
             .max_w(196.0)
             .px(8.0)
             .gap(6.0)
@@ -128,16 +146,12 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
                 },
             )
             .hover_fill(if is_active { t.card_raised } else { t.card })
-            .cursor(Cursor::Pointer)
             .help(format!(
                 "[{}] {} · {}",
                 idx + 1,
-                sess.display_title(),
+                title,
                 sess.folder_basename()
             ))
-            .on_press(move |s: &mut DesktopState| {
-                s.select_session(sess_id);
-            })
             .child(
                 el().w(3.0)
                     .h(14.0)
@@ -146,7 +160,8 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
                         folder_color
                     } else {
                         folder_color.alpha(0.65)
-                    }),
+                    })
+                    .a11y_hidden(),
             )
             .child(if s.alt_held {
                 el().key(format!("session-tab-alt-num-{sess_id}"))
@@ -157,21 +172,24 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
                     .radius(4.0)
                     .fill(t.brand_soft)
                     .border(1.0, t.brand.alpha(0.5))
+                    .a11y_hidden()
                     .child(
                         text(format!("{}", idx + 1))
                             .font(TextStyle::new(10.0, 620.0).mono().lh(12.0))
                             .color(t.brand),
                     )
             } else {
-                el().key(format!("session-tab-num-{sess_id}")).child(
-                    text(format!("{}", idx + 1))
-                        .font(TextStyle::new(10.5, 500.0).mono().lh(14.0))
-                        .color(if is_active { t.muted } else { t.faint }),
-                )
+                el().key(format!("session-tab-num-{sess_id}"))
+                    .a11y_hidden()
+                    .child(
+                        text(format!("{}", idx + 1))
+                            .font(TextStyle::new(10.5, 500.0).mono().lh(14.0))
+                            .color(if is_active { t.muted } else { t.faint }),
+                    )
             })
-            .child(tab_status_dot(mark, folder_color, &t))
+            .child(tab_status_dot(mark, folder_color, &t).a11y_hidden())
             .child(
-                text(sess.display_title())
+                text(title)
                     .font(if is_active {
                         k.ty.small_medium
                     } else {
@@ -183,22 +201,55 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
                     .min_w(0.0),
             );
 
+        let nav_ids = std::rc::Rc::clone(&tab_ids);
+        let tab = crate::ui::sheets_settings::widgets::sheet_button(
+            tab_body,
+            tab_name,
+            false,
+            k,
+            move |s: &mut DesktopState| {
+                s.select_session(sess_id);
+            },
+        )
+        .role("tab")
+        .checked(is_active)
+        .position_in_set(idx + 1, tab_count)
+        .on_key(move |_s: &mut DesktopState, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
+            if ev.mods != rune::Mods::NONE || nav_ids.len() <= 1 {
+                return false;
+            }
+            let target_idx = match ev.key {
+                rune::Key::Right => (idx + 1) % nav_ids.len(),
+                rune::Key::Left => (idx + nav_ids.len() - 1) % nav_ids.len(),
+                rune::Key::Home => 0,
+                rune::Key::End => nav_ids.len() - 1,
+                _ => return false,
+            };
+            let target_key = format!("session-tab-{}", nav_ids[target_idx]);
+            tx.focus(target_key.clone(), true);
+            tx.scroll_into_view_in("session-tabs-scroll", target_key);
+            true
+        });
+
         strip = strip.child(tab);
     }
 
-    let new_tab_btn = el()
-        .key("session-tab-new")
-        .size(24.0, 24.0)
-        .center()
-        .radius(t.r_row)
-        .fill(Color::TRANSPARENT)
-        .hover_fill(t.card_raised)
-        .cursor(Cursor::Pointer)
-        .help("New Session")
-        .on_press(|s: &mut DesktopState| {
+    let new_tab_btn = crate::ui::sheets_settings::widgets::sheet_button(
+        el().key("session-tab-new")
+            .size(24.0, 24.0)
+            .center()
+            .radius(t.r_row)
+            .fill(Color::TRANSPARENT)
+            .hover_fill(t.card_raised)
+            .help("New Session")
+            .child(icons::svg(&icons::PLUS, 13.5, t.muted).a11y_hidden()),
+        "New Session",
+        false,
+        k,
+        |s: &mut DesktopState| {
             s.run_named_action("new-session");
-        })
-        .child(icons::svg(&icons::PLUS, 13.5, t.muted));
+        },
+    );
 
     row()
         .key("session-tabs")
@@ -1775,22 +1826,24 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
             .unwrap_or_else(|| format!("Session #{pid}"));
 
         let lead_unread = lead_sess.is_some_and(|x| pp_state::Priority::new(&s.app).unread(x));
+        let lead_name = if lead_unread {
+            format!("Lead {lead_title}, unread")
+        } else {
+            format!("Lead {lead_title}")
+        };
 
         let mut lead_btn = row()
             .key(format!("linked-lead-btn-{pid}"))
-            .h(22.0)
+            .h(24.0)
+            .min_w(24.0)
             .px(7.0)
             .gap(5.0)
             .items_center()
             .radius(t.r_row)
             .fill(Color::TRANSPARENT)
             .hover_fill(t.card_raised)
-            .cursor(Cursor::Pointer)
             .help(format!("Jump to lead session: {lead_title}"))
-            .on_press(move |s: &mut DesktopState| {
-                s.switch_to_session(pid);
-            })
-            .child(icons::svg(&icons::FORK, 13.0, t.muted))
+            .child(icons::svg(&icons::FORK, 13.0, t.muted).a11y_hidden())
             .child(text("Lead").font(k.ty.small).color(t.muted))
             .child(
                 text(lead_title)
@@ -1801,10 +1854,23 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
             );
 
         if lead_unread {
-            lead_btn = lead_btn.child(el().size(6.0, 6.0).radius(t.r_pill).fill(t.brand));
+            lead_btn = lead_btn.child(
+                el().size(6.0, 6.0)
+                    .radius(t.r_pill)
+                    .fill(t.brand)
+                    .a11y_hidden(),
+            );
         }
 
-        bar = bar.child(lead_btn);
+        bar = bar.child(crate::ui::sheets_settings::widgets::sheet_button(
+            lead_btn,
+            lead_name,
+            false,
+            k,
+            move |s: &mut DesktopState| {
+                s.switch_to_session(pid);
+            },
+        ));
     }
 
     if has_children {
@@ -1818,26 +1884,26 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
         } else {
             format!("{active_kids} linked")
         };
+        let mut kids_name = label.clone();
+        if att.waiting > 0 {
+            kids_name.push_str(&format!(", {} waiting", att.waiting));
+        }
+        if att.failed > 0 {
+            kids_name.push_str(&format!(", {} failed", att.failed));
+        }
 
         let mut kids_btn = row()
             .key(format!("linked-kids-btn-{room_id}"))
-            .h(22.0)
+            .h(24.0)
+            .min_w(24.0)
             .px(7.0)
             .gap(5.5)
             .items_center()
             .radius(t.r_row)
             .fill(Color::TRANSPARENT)
             .hover_fill(t.card_raised)
-            .cursor(Cursor::Pointer)
             .help("Open Linked Sessions Family Explorer")
-            .on_press(move |s: &mut DesktopState| {
-                s.open_workspace_board(WorkspaceBoard::Family {
-                    root_id: room_id,
-                    filter: default_filter.clone(),
-                    page: 0,
-                });
-            })
-            .child(icons::svg(&icons::FORK, 13.0, t.muted))
+            .child(icons::svg(&icons::FORK, 13.0, t.muted).a11y_hidden())
             .child(
                 text(label)
                     .font(k.ty.small_medium)
@@ -1851,6 +1917,7 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
                     .radius(t.r_pill)
                     .fill(t.warn_soft)
                     .border(1.0, t.warn.alpha(0.38))
+                    .a11y_hidden()
                     .child(
                         text(format!("{} waiting", att.waiting))
                             .font(TextStyle::new(10.0, 600.0).mono().lh(12.0))
@@ -1866,6 +1933,7 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
                     .radius(t.r_pill)
                     .fill(t.err_soft)
                     .border(1.0, t.err.alpha(0.38))
+                    .a11y_hidden()
                     .child(
                         text(format!("{} failed", att.failed))
                             .font(TextStyle::new(10.0, 600.0).mono().lh(12.0))
@@ -1874,9 +1942,21 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
             );
         }
 
-        kids_btn = kids_btn.child(icons::svg(&icons::CHEVRON_RIGHT, 12.0, t.muted));
+        kids_btn = kids_btn.child(icons::svg(&icons::CHEVRON_RIGHT, 12.0, t.muted).a11y_hidden());
 
-        bar = bar.child(kids_btn);
+        bar = bar.child(crate::ui::sheets_settings::widgets::sheet_button(
+            kids_btn,
+            kids_name,
+            false,
+            k,
+            move |s: &mut DesktopState| {
+                s.open_workspace_board(WorkspaceBoard::Family {
+                    root_id: room_id,
+                    filter: default_filter.clone(),
+                    page: 0,
+                });
+            },
+        ));
     }
 
     bar = bar.child(el().grow(1.0));
@@ -1885,9 +1965,15 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
         || active_kids > 0
         || !s.app.subagents_board.is_empty();
     if has_subagents_or_workers {
+        let board_name = if subagent_count > 0 {
+            format!("Subagents ({subagent_count})")
+        } else {
+            "Subagents board".to_string()
+        };
         let mut board_pill = row()
             .key(format!("linked-subagents-board-{room_id}"))
-            .h(22.0)
+            .h(24.0)
+            .min_w(24.0)
             .px(8.0)
             .gap(5.0)
             .items_center()
@@ -1895,12 +1981,8 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
             .fill(t.card.alpha(0.70))
             .border(1.0, t.hair)
             .hover_fill(t.card_raised)
-            .cursor(Cursor::Pointer)
             .help("Open workspace-wide Subagents Board")
-            .on_press(|s: &mut DesktopState| {
-                s.open_workspace_board(WorkspaceBoard::Subagents);
-            })
-            .child(icons::svg(&icons::LAYERS, 12.5, t.muted))
+            .child(icons::svg(&icons::LAYERS, 12.5, t.muted).a11y_hidden())
             .child(
                 text(if subagent_count > 0 {
                     "Subagents"
@@ -1917,6 +1999,7 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
                     .py(0.5)
                     .radius(t.r_pill)
                     .fill(t.well)
+                    .a11y_hidden()
                     .child(
                         text(subagent_count.to_string())
                             .font(TextStyle::new(10.0, 540.0).mono().lh(12.0))
@@ -1925,8 +2008,17 @@ pub fn render_linked_sessions_bar(s: &DesktopState, room: &RoomState, k: &Kit) -
             );
         }
 
-        board_pill = board_pill.child(icons::svg(&icons::ARROW_UP_RIGHT, 11.5, t.faint));
-        bar = bar.child(board_pill);
+        board_pill =
+            board_pill.child(icons::svg(&icons::ARROW_UP_RIGHT, 11.5, t.faint).a11y_hidden());
+        bar = bar.child(crate::ui::sheets_settings::widgets::sheet_button(
+            board_pill,
+            board_name,
+            false,
+            k,
+            |s: &mut DesktopState| {
+                s.open_workspace_board(WorkspaceBoard::Subagents);
+            },
+        ));
     }
 
     bar
@@ -3207,5 +3299,397 @@ mod t101_tests {
     fn t101_x233_more_menu_fallback_survives_redraw() {
         check_more_menu_fallback_survives_redraw();
         check_more_menu_with_opener_survives_redraw();
+    }
+}
+
+#[cfg(test)]
+mod t118_tests {
+    use super::*;
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+    use pp_protocol::types::{LinkRef, SessionListItem, SubagentSummary};
+    use pp_state::ActiveModal;
+    use rune::{A11yAuditRule, Env, Key, KeyEvent, Mods, Runtime};
+
+    fn live(rt: &Runtime<DesktopState>, key: &str) -> Option<rune::ElementInfo> {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn key_press(rt: &mut Runtime<DesktopState>, key: Key, clock: &mut f64) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::NONE,
+        });
+        for _ in 0..4 {
+            *clock += 0.25;
+            rt.frame(*clock);
+        }
+    }
+
+    fn tab_to(rt: &mut Runtime<DesktopState>, target: &str, clock: &mut f64) -> bool {
+        for _ in 0..250 {
+            key_press(rt, Key::Tab, clock);
+            if rt.presented_focus_key() == Some(target) {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline(never)]
+    fn root_runtime(st: DesktopState, view: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, view, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn connected_chat_state() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = pp_state::ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.user.id = "u-me".into();
+        st.app.user.role = "owner".into();
+        st
+    }
+
+    fn audit_issues_for_prefix(rt: &Runtime<DesktopState>, prefix: &str) -> Vec<String> {
+        rt.a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with(prefix)))
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    A11yAuditRule::UnnamedControl
+                        | A11yAuditRule::FocusRoleMismatch
+                        | A11yAuditRule::LabelInNameMismatch
+                        | A11yAuditRule::SmallTarget
+                        | A11yAuditRule::DuplicateSiblingName
+                )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect()
+    }
+
+    #[inline(never)]
+    fn check_session_tabs_keyboard_behavior() {
+        let mut st = connected_chat_state();
+        st.app.show_session_tabs = true;
+        st.app.sidebar_folded = true;
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let ordered: Vec<(ConversationId, String)> = st
+            .app
+            .ordered_sessions_for_shortcuts()
+            .into_iter()
+            .take(9)
+            .map(|s| (s.id, s.display_title().to_string()))
+            .collect();
+        assert!(
+            ordered.len() >= 3,
+            "X-261: chat scene must have at least 3 ordered sessions for tab testing"
+        );
+
+        let mut rt = root_runtime(st, (1440.0, 900.0));
+        let audit = audit_issues_for_prefix(&rt, "session-tab");
+        assert!(
+            audit.is_empty(),
+            "X-261: session-tab* a11y audit must be clean: {audit:#?}"
+        );
+        assert_no_horizontal_overflow(&rt, "session-tabs", "X-261 session tabs");
+
+        for (id, title) in &ordered {
+            let key = format!("session-tab-{id}");
+            let info = live(&rt, &key)
+                .unwrap_or_else(|| panic!("X-261: expected `{key}` to render"));
+            assert_eq!(info.role, "tab", "X-261: `{key}` must have role=\"tab\"");
+            assert!(info.focusable, "X-261: `{key}` must be focusable (Tab stop)");
+            let name = info
+                .accessible_name
+                .as_deref()
+                .or(info.label.as_deref())
+                .unwrap_or("");
+            assert!(
+                name.to_lowercase().starts_with(&title.trim().to_lowercase()),
+                "X-261: `{key}` name {name:?} must start with visible title {title:?}"
+            );
+            let r = rect_of(&rt, &key);
+            assert!(
+                r[2] >= 24.0 && r[3] >= 24.0,
+                "X-261: `{key}` hit target must be >= 24x24 pt, got {r:?}"
+            );
+        }
+
+        let new_info = live(&rt, "session-tab-new")
+            .expect("X-261: expected `session-tab-new` to render");
+        assert_eq!(
+            new_info.role, "button",
+            "X-261: `session-tab-new` must have role=\"button\""
+        );
+        assert!(
+            new_info.focusable,
+            "X-261: `session-tab-new` must be focusable (Tab stop)"
+        );
+        let new_name = new_info
+            .accessible_name
+            .as_deref()
+            .or(new_info.label.as_deref())
+            .unwrap_or("");
+        assert_eq!(new_name, "New Session", "X-261: `session-tab-new` name");
+        let new_rect = rect_of(&rt, "session-tab-new");
+        assert!(
+            new_rect[2] >= 24.0 && new_rect[3] >= 24.0,
+            "X-261: `session-tab-new` hit target must be >= 24x24 pt, got {new_rect:?}"
+        );
+
+        let key0 = format!("session-tab-{}", ordered[0].0);
+        let key1 = format!("session-tab-{}", ordered[1].0);
+        let key2 = format!("session-tab-{}", ordered[2].0);
+        let last_key = format!("session-tab-{}", ordered[ordered.len() - 1].0);
+
+        // Tab must reach tabs and session-tab-new.
+        let mut clock = 2.0;
+        for target in [key0.as_str(), key1.as_str(), "session-tab-new"] {
+            rt.update(|_, tx| tx.blur());
+            clock += 0.25;
+            rt.frame(clock);
+            assert!(
+                tab_to(&mut rt, target, &mut clock),
+                "X-261: Tab must reach `{target}`; focus = {:?}",
+                rt.presented_focus_key()
+            );
+        }
+
+        // Left / Right / Home / End navigate between session tabs.
+        rt.update(|_, tx| tx.blur());
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(tab_to(&mut rt, &key0, &mut clock));
+
+        key_press(&mut rt, Key::Right, &mut clock);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some(key1.as_str()),
+            "X-261: Right arrow must move focus from tab 0 to tab 1"
+        );
+        key_press(&mut rt, Key::Left, &mut clock);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some(key0.as_str()),
+            "X-261: Left arrow must move focus back to tab 0"
+        );
+        key_press(&mut rt, Key::Left, &mut clock);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some(last_key.as_str()),
+            "X-261: Left arrow on first tab must wrap to last tab"
+        );
+        key_press(&mut rt, Key::Home, &mut clock);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some(key0.as_str()),
+            "X-261: Home must move focus to first tab"
+        );
+        key_press(&mut rt, Key::End, &mut clock);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some(last_key.as_str()),
+            "X-261: End must move focus to last tab"
+        );
+
+        // Return and Space activate focused tabs.
+        rt.update(|_, tx| tx.blur());
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(tab_to(&mut rt, &key1, &mut clock));
+        key_press(&mut rt, Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(ordered[1].0),
+            "X-261: Return on focused session tab must select that session"
+        );
+
+        rt.update(|_, tx| tx.blur());
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(tab_to(&mut rt, &key2, &mut clock));
+        key_press(&mut rt, Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(ordered[2].0),
+            "X-261: Space on focused session tab must select that session"
+        );
+
+        // Return on session-tab-new opens NewSession and Escape returns focus to it.
+        rt.update(|_, tx| tx.blur());
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(tab_to(&mut rt, "session-tab-new", &mut clock));
+        key_press(&mut rt, Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.app.active_modal,
+            Some(ActiveModal::NewSession),
+            "X-261: Return on session-tab-new must open NewSession modal"
+        );
+        key_press(&mut rt, Key::Escape, &mut clock);
+        assert_eq!(rt.state.app.active_modal, None);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("session-tab-new"),
+            "X-261: Escape from NewSession must return focus to session-tab-new"
+        );
+    }
+
+    #[test]
+    fn t118_x261_session_tabs_are_tab_stops() {
+        check_session_tabs_keyboard_behavior();
+    }
+
+    #[inline(never)]
+    fn check_linked_bar_keyboard_behavior() {
+        let mut st = connected_chat_state();
+        st.app.sessions.push(SessionListItem {
+            id: 500,
+            title: Some("Lead Root".into()),
+            cwd: "/work/repo".into(),
+            ..Default::default()
+        });
+        if let Some(s101) = st.app.sessions.iter_mut().find(|s| s.id == 101) {
+            s101.linked_from = Some(LinkRef { id: 500 });
+        }
+        st.app.sessions.push(SessionListItem {
+            id: 501,
+            title: Some("Child Worker A".into()),
+            cwd: "/work/repo".into(),
+            linked_from: Some(LinkRef { id: 101 }),
+            waiting: true,
+            ..Default::default()
+        });
+        st.app.sessions.push(SessionListItem {
+            id: 502,
+            title: Some("Child Worker B".into()),
+            cwd: "/work/repo".into(),
+            linked_from: Some(LinkRef { id: 101 }),
+            failed: Some(true),
+            ..Default::default()
+        });
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.subagents.clear();
+        room.subagents.push(SubagentSummary {
+            conversation_id: 910,
+            name: "sub-1".into(),
+            busy: true,
+            ..Default::default()
+        });
+
+        let mut rt = root_runtime(st, (1440.0, 900.0));
+        let audit = audit_issues_for_prefix(&rt, "linked-");
+        assert!(
+            audit.is_empty(),
+            "X-262: linked-* a11y audit must be clean: {audit:#?}"
+        );
+        assert_no_horizontal_overflow(&rt, "linked-sessions-bar-101", "X-262 linked bar");
+
+        let table: &[(&str, &str)] = &[
+            ("linked-lead-btn-500", "Lead Lead Root"),
+            ("linked-kids-btn-101", "2 linked"),
+            ("linked-subagents-board-101", "Subagents"),
+        ];
+
+        for &(key, visible_prefix) in table {
+            let info = live(&rt, key)
+                .unwrap_or_else(|| panic!("X-262: expected `{key}` to render in linked bar"));
+            assert_eq!(info.role, "button", "X-262: `{key}` must have role=\"button\"");
+            assert!(info.focusable, "X-262: `{key}` must be focusable (Tab stop)");
+            let name = info
+                .accessible_name
+                .as_deref()
+                .or(info.label.as_deref())
+                .unwrap_or("");
+            assert!(
+                name.to_lowercase()
+                    .starts_with(&visible_prefix.to_lowercase()),
+                "X-262: `{key}` name {name:?} must start with {visible_prefix:?}"
+            );
+            let r = rect_of(&rt, key);
+            assert!(
+                r[2] >= 24.0 && r[3] >= 24.0,
+                "X-262: `{key}` hit target must be >= 24x24 pt, got {r:?}"
+            );
+        }
+
+        let mut clock = 2.0;
+        for &(key, _) in table {
+            rt.update(|_, tx| tx.blur());
+            clock += 0.25;
+            rt.frame(clock);
+            assert!(
+                tab_to(&mut rt, key, &mut clock),
+                "X-262: Tab must reach `{key}`; focus = {:?}",
+                rt.presented_focus_key()
+            );
+        }
+
+        // Return on linked-kids-btn-101 opens Family board.
+        rt.update(|_, tx| tx.blur());
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(tab_to(&mut rt, "linked-kids-btn-101", &mut clock));
+        key_press(&mut rt, Key::Enter, &mut clock);
+        assert!(
+            matches!(
+                rt.state.workspace_board,
+                Some(WorkspaceBoard::Family { root_id: 101, .. })
+            ),
+            "X-262: Return on linked-kids-btn-101 must open Family board, got {:?}",
+            rt.state.workspace_board
+        );
+
+        // Close board, Space on linked-subagents-board-101 opens Subagents board.
+        rt.update(|s, _| s.close_workspace_board());
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        rt.update(|_, tx| tx.blur());
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(tab_to(&mut rt, "linked-subagents-board-101", &mut clock));
+        key_press(&mut rt, Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            rt.state.workspace_board,
+            Some(WorkspaceBoard::Subagents),
+            "X-262: Space on linked-subagents-board-101 must open Subagents board"
+        );
+
+        // Close board, Return on linked-lead-btn-500 jumps to lead session 500.
+        rt.update(|s, _| s.close_workspace_board());
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        rt.update(|_, tx| tx.blur());
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(tab_to(&mut rt, "linked-lead-btn-500", &mut clock));
+        key_press(&mut rt, Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(500),
+            "X-262: Return on linked-lead-btn-500 must switch to lead session 500"
+        );
+    }
+
+    #[test]
+    fn t118_x262_linked_bar_buttons_are_tab_stops() {
+        check_linked_bar_keyboard_behavior();
     }
 }

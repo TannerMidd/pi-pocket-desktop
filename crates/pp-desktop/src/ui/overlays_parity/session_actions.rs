@@ -325,41 +325,60 @@ pub(super) fn push_session_actions(
                     },
                 )
             }))
-            .child(
-                row()
-                    .key("sa-copy-path")
-                    .w_full()
-                    .px(12.0)
-                    .py(8.0)
-                    .gap(10.0)
-                    .items_center()
-                    .radius(8.0)
-                    .hover_fill(t.card_raised)
-                    .cursor(Cursor::Pointer)
-                    .hit()
+            .child({
+                let path_hint = if cwd.is_empty() {
+                    "—"
+                } else {
+                    path_basename(&cwd)
+                };
+                let content = kit_focus_ring(
+                    row()
+                        .key("sa-copy-path")
+                        .w_full()
+                        .min_h(24.0)
+                        .px(12.0)
+                        .py(8.0)
+                        .gap(10.0)
+                        .items_center()
+                        .radius(8.0)
+                        .hover_fill(t.card_raised)
+                        .cursor(Cursor::Pointer)
+                        .hit()
+                        .child(icons::svg(&icons::COPY, 15.0, t.muted).a11y_hidden())
+                        .child(
+                            text("Copy folder path")
+                                .font(k.ty.ui_medium)
+                                .color(t.text)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .truncate(),
+                        )
+                        .child(
+                            text(path_hint)
+                                .font(k.ty.mono)
+                                .color(t.muted)
+                                .truncate()
+                                .max_w(220.0)
+                                .a11y_hidden(),
+                        )
+                        .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint).a11y_hidden()),
+                    k,
+                );
+                headless::Button::new(content)
+                    .label("Copy folder path")
+                    .description(if cwd.is_empty() {
+                        "No folder path"
+                    } else {
+                        cwd.as_str()
+                    })
+                    .press_on_return(true)
                     .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
                         tx.copy(cwd_copy.clone());
                         st.app.push_notice("info", "Copied folder path");
                         close_parity_overlay(st);
                     })
-                    .child(icons::svg(&icons::COPY, 15.0, t.muted))
-                    .child(
-                        text("Copy folder path")
-                            .font(k.ty.ui_medium)
-                            .color(t.text)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate(),
-                    )
-                    .child(
-                        text(if cwd.is_empty() { "—" } else { path_basename(&cwd) })
-                            .font(k.ty.mono)
-                            .color(t.muted)
-                            .truncate()
-                            .max_w(220.0),
-                    )
-                    .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint)),
-            )
+                    .build()
+            })
             .child(sheet_action_row(
                 "sa-export",
                 &icons::EXTERNAL,
@@ -1085,5 +1104,200 @@ mod tests {
         t117_assert_cleanup_entry_points_for_role("", false);
         t117_assert_cleanup_entry_points_for_role("owner", true);
         t117_assert_cleanup_entry_points_for_role("Owner", true);
+    }
+
+    #[inline(never)]
+    fn t118_check_copy_path_reachable_by_tab() {
+        use rune::{A11yAuditRule, Key, KeyEvent, Mods};
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_folded = false;
+        let sess_id = st
+            .app
+            .ordered_sessions_for_shortcuts()
+            .first()
+            .map(|s| s.id)
+            .expect("chat scene has sessions");
+
+        let mut rt = run(st);
+        rt.on_key = Some(crate::keys::on_key);
+        let mut clock = 2.0;
+
+        // Open the row menu via Shift+F10 on the focused sidebar row, matching X-260.
+        let row_key = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key)
+            .find(|k| k.starts_with("sess-main-") && k.ends_with(&format!("-{sess_id}")))
+            .expect("sidebar must render session row");
+        let focus_target = row_key.clone();
+        rt.update(move |_, tx| tx.focus(focus_target, true));
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        rt.key(KeyEvent {
+            key: Key::Function(10),
+            mods: Mods::SHIFT,
+        });
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert_eq!(
+            rt.state.overlay,
+            Some(Overlay::SessionActions {
+                session_id: sess_id
+            }),
+            "X-260: Shift+F10 must open SessionActions"
+        );
+
+        let info = b226e_find_el(&rt, "sa-copy-path");
+        assert_eq!(info.role, "button", "X-260: sa-copy-path must have role=\"button\"");
+        assert!(info.focusable, "X-260: sa-copy-path must be focusable (Tab stop)");
+        let name = info
+            .accessible_name
+            .as_deref()
+            .or(info.label.as_deref())
+            .unwrap_or("");
+        assert!(
+            name.to_lowercase().starts_with("copy folder path"),
+            "X-260: sa-copy-path name {name:?} must start with \"Copy folder path\""
+        );
+        let r = rect_of(&rt, "sa-copy-path");
+        assert!(
+            r[2] >= 24.0 && r[3] >= 24.0,
+            "X-260: sa-copy-path hit target must be >= 24x24 pt, got {r:?}"
+        );
+
+        let audit: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("sa-copy-path"))
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    A11yAuditRule::UnnamedControl
+                        | A11yAuditRule::FocusRoleMismatch
+                        | A11yAuditRule::LabelInNameMismatch
+                        | A11yAuditRule::SmallTarget
+                )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            audit.is_empty(),
+            "X-260: sa-copy-path a11y audit must be clean: {audit:#?}"
+        );
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "session-actions-panel",
+            "X-260 copy path",
+        );
+
+        let mut reached = false;
+        for _ in 0..60 {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            for _ in 0..2 {
+                clock += 0.25;
+                rt.frame(clock);
+            }
+            if rt.presented_focus_key() == Some("sa-copy-path") {
+                reached = true;
+                break;
+            }
+        }
+        assert!(
+            reached,
+            "X-260: Tab inside Shift+F10 row menu must reach sa-copy-path; focus = {:?}",
+            rt.presented_focus_key()
+        );
+
+        // Return activates sa-copy-path, pushes notice, and closes the row menu.
+        rt.state.app.notices.clear();
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::NONE,
+        });
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert_eq!(
+            rt.state.overlay, None,
+            "X-260: Return on sa-copy-path must close SessionActions"
+        );
+        assert!(
+            rt.state
+                .app
+                .notices
+                .iter()
+                .any(|n| n.message == "Copied folder path"),
+            "X-260: Return on sa-copy-path must copy folder path and show notice"
+        );
+
+        // Reopen with Shift+F10 (focus returned to row), Tab to sa-copy-path, activate with Space.
+        rt.state.app.notices.clear();
+        rt.key(KeyEvent {
+            key: Key::Function(10),
+            mods: Mods::SHIFT,
+        });
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert_eq!(
+            rt.state.overlay,
+            Some(Overlay::SessionActions {
+                session_id: sess_id
+            }),
+            "X-260: reopening row menu via Shift+F10 after close must succeed"
+        );
+        let mut reached_space = false;
+        for _ in 0..60 {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            for _ in 0..2 {
+                clock += 0.25;
+                rt.frame(clock);
+            }
+            if rt.presented_focus_key() == Some("sa-copy-path") {
+                reached_space = true;
+                break;
+            }
+        }
+        assert!(reached_space, "X-260: Tab must reach sa-copy-path before Space");
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::NONE,
+        });
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert_eq!(
+            rt.state.overlay, None,
+            "X-260: Space on sa-copy-path must close SessionActions"
+        );
+        assert!(
+            rt.state
+                .app
+                .notices
+                .iter()
+                .any(|n| n.message == "Copied folder path"),
+            "X-260: Space on sa-copy-path must copy folder path and show notice"
+        );
+    }
+
+    #[test]
+    fn t118_x260_copy_path_reachable_by_tab() {
+        t118_check_copy_path_reachable_by_tab();
     }
 }
