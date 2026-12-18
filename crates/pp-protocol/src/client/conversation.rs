@@ -191,7 +191,7 @@ impl PocketClient {
         worktree: bool,
     ) -> Result<ConversationId, ProtocolError> {
         let resp: IdResponse = self
-            .post_json(&format!("/api/c/{id}/fork"), &ForkBody { entry_id, worktree })
+            .post_json_long(&format!("/api/c/{id}/fork"), &ForkBody { entry_id, worktree })
             .await?;
         Ok(resp.id)
     }
@@ -409,7 +409,7 @@ impl PocketClient {
             Some(name)
         };
         let resp: BranchResponse = self
-            .post_json(
+            .post_json_long(
                 &format!("/api/c/{id}/branch"),
                 &SwitchBranchBody {
                     name,
@@ -734,7 +734,7 @@ impl PocketClient {
     /// POST `/api/c/:id/worktree` with `{ remove: true, force }`. `force` removes it with uncommitted changes.
     pub async fn remove_worktree(&self, id: ConversationId, force: bool) -> Result<(), ProtocolError> {
         let _: Value = self
-            .post_json(
+            .post_json_long(
                 &format!("/api/c/{id}/worktree"),
                 &RemoveWorktreeBody { remove: true, force },
             )

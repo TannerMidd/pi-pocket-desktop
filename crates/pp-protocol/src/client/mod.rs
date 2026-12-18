@@ -11,6 +11,28 @@ use thiserror::Error;
 const POCKET_HEADER_NAME: HeaderName = HeaderName::from_static("x-pocket");
 const POCKET_HEADER_VALUE: HeaderValue = HeaderValue::from_static("1");
 
+/// The total time limit of a normal request (SEC-11). The event stream, uploads, and downloads have none.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The total time limit of a request to a route that can work for minutes before it answers:
+/// package installs and updates, design renders, sandbox VMs, git work on worktrees (SEC-11).
+pub const LONG_REQUEST_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// Which total time limit a request has (SEC-11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RequestLimit {
+    /// [`REQUEST_TIMEOUT`]: most routes answer in seconds.
+    Normal,
+    /// [`LONG_REQUEST_TIMEOUT`]: the route does long work before it answers.
+    Long,
+}
+
+/// The largest JSON or text answer that the client reads (SEC-11).
+pub const MAX_JSON_BODY_BYTES: usize = 64 * 1024 * 1024;
+
+/// The largest error answer that the client reads for its message.
+const MAX_ERROR_BODY_BYTES: usize = 1024 * 1024;
+
 mod sessions;
 mod conversation;
 mod composer;
@@ -51,6 +73,9 @@ pub enum ProtocolError {
 
     #[error("Disconnected from server")]
     Disconnected,
+
+    #[error("The server's answer is larger than {} MB", .limit / (1024 * 1024))]
+    TooLarge { limit: usize },
 }
 
 #[derive(Clone)]
@@ -58,6 +83,8 @@ pub struct PocketClient {
     http: reqwest::Client,
     base_url: String,
     token: String,
+    request_timeout: Duration,
+    long_request_timeout: Duration,
 }
 
 impl std::fmt::Debug for PocketClient {
@@ -104,6 +131,8 @@ impl PocketClient {
             http,
             base_url: normalized,
             token: token.into(),
+            request_timeout: REQUEST_TIMEOUT,
+            long_request_timeout: LONG_REQUEST_TIMEOUT,
         })
     }
 
@@ -118,7 +147,30 @@ impl PocketClient {
             http,
             base_url: normalized,
             token: token.into(),
+            request_timeout: REQUEST_TIMEOUT,
+            long_request_timeout: LONG_REQUEST_TIMEOUT,
         })
+    }
+
+    /// Sets the total time limit of a normal request ([`REQUEST_TIMEOUT`] by default).
+    #[must_use]
+    pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.request_timeout = timeout;
+        self
+    }
+
+    /// Sets the total time limit of a request to a slow route ([`LONG_REQUEST_TIMEOUT`] by default).
+    #[must_use]
+    pub fn with_long_request_timeout(mut self, timeout: Duration) -> Self {
+        self.long_request_timeout = timeout;
+        self
+    }
+
+    pub(crate) fn timeout_of(&self, limit: RequestLimit) -> Duration {
+        match limit {
+            RequestLimit::Normal => self.request_timeout,
+            RequestLimit::Long => self.long_request_timeout,
+        }
     }
 
     pub fn base_url(&self) -> &str {
@@ -138,6 +190,8 @@ impl PocketClient {
             http: self.http.clone(),
             base_url: self.base_url.clone(),
             token: token.into(),
+            request_timeout: self.request_timeout,
+            long_request_timeout: self.long_request_timeout,
         }
     }
 
@@ -184,6 +238,7 @@ impl PocketClient {
         headers
     }
 
+    /// Sends a request with no total time limit (downloads, long polls, audio).
     async fn send_request(
         &self,
         method: Method,
@@ -192,11 +247,42 @@ impl PocketClient {
         include_pocket_header: bool,
         json_body: Option<String>,
     ) -> Result<reqwest::Response, ProtocolError> {
+        self.send_request_within(method, url, include_auth, include_pocket_header, json_body, None)
+            .await
+    }
+
+    /// Sends a request that fails when it and its answer take longer than its time limit (SEC-11).
+    async fn send_limited_request(
+        &self,
+        method: Method,
+        url: Url,
+        include_auth: bool,
+        include_pocket_header: bool,
+        json_body: Option<String>,
+        limit: RequestLimit,
+    ) -> Result<reqwest::Response, ProtocolError> {
+        let timeout = Some(self.timeout_of(limit));
+        self.send_request_within(method, url, include_auth, include_pocket_header, json_body, timeout)
+            .await
+    }
+
+    async fn send_request_within(
+        &self,
+        method: Method,
+        url: Url,
+        include_auth: bool,
+        include_pocket_header: bool,
+        json_body: Option<String>,
+        timeout: Option<Duration>,
+    ) -> Result<reqwest::Response, ProtocolError> {
         let is_mutating =
             include_pocket_header || matches!(method, Method::POST | Method::PUT | Method::DELETE);
         let headers = self.auth_headers(include_auth, is_mutating);
 
         let mut req = self.http.request(method, url).headers(headers);
+        if let Some(limit) = timeout {
+            req = req.timeout(limit);
+        }
         if let Some(body) = json_body {
             req = req
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -209,7 +295,7 @@ impl PocketClient {
             if let Some(err) = redirect_error(&resp) {
                 return Err(err);
             }
-            let text = resp.text().await.unwrap_or_default();
+            let text = read_error_text(resp).await;
             return Err(api_error(status, &text));
         }
         Ok(resp)
@@ -223,10 +309,9 @@ impl PocketClient {
     ) -> Result<T, ProtocolError> {
         let url = self.build_url(path, query)?;
         let resp = self
-            .send_request(Method::GET, url, include_auth, false, None)
+            .send_limited_request(Method::GET, url, include_auth, false, None, RequestLimit::Normal)
             .await?;
-        let bytes = resp.bytes().await?;
-        Ok(serde_json::from_slice(&bytes)?)
+        read_json(resp).await
     }
 
     async fn get_json_with_query_and_pocket_header<T: DeserializeOwned>(
@@ -234,12 +319,30 @@ impl PocketClient {
         path: &str,
         query: &[(&str, &str)],
     ) -> Result<T, ProtocolError> {
+        self.get_pocket_json_within(path, query, RequestLimit::Normal)
+            .await
+    }
+
+    async fn get_pocket_json_within<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        limit: RequestLimit,
+    ) -> Result<T, ProtocolError> {
         let url = self.build_url(path, query)?;
         let resp = self
-            .send_request(Method::GET, url, true, true, None)
+            .send_limited_request(Method::GET, url, true, true, None, limit)
             .await?;
-        let bytes = resp.bytes().await?;
-        Ok(serde_json::from_slice(&bytes)?)
+        read_json(resp).await
+    }
+
+    /// GET JSON with `X-Pocket: 1` from a route that does long work ([`LONG_REQUEST_TIMEOUT`]).
+    pub(crate) async fn get_json_with_pocket_header_long<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<T, ProtocolError> {
+        self.get_pocket_json_within(path, &[], RequestLimit::Long)
+            .await
     }
 
     async fn get_text_with_query(
@@ -249,9 +352,10 @@ impl PocketClient {
     ) -> Result<String, ProtocolError> {
         let url = self.build_url(path, query)?;
         let resp = self
-            .send_request(Method::GET, url, true, false, None)
+            .send_limited_request(Method::GET, url, true, false, None, RequestLimit::Normal)
             .await?;
-        Ok(resp.text().await?)
+        let bytes = read_body_capped(resp, MAX_JSON_BODY_BYTES).await?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     async fn get_bytes_with_query(
@@ -288,13 +392,33 @@ impl PocketClient {
         query: &[(&str, &str)],
         body: &B,
     ) -> Result<T, ProtocolError> {
+        self.post_json_within(path, query, body, RequestLimit::Normal)
+            .await
+    }
+
+    async fn post_json_within<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        body: &B,
+        limit: RequestLimit,
+    ) -> Result<T, ProtocolError> {
         let url = self.build_url(path, query)?;
         let payload = serde_json::to_string(body)?;
         let resp = self
-            .send_request(Method::POST, url, true, true, Some(payload))
+            .send_limited_request(Method::POST, url, true, true, Some(payload), limit)
             .await?;
-        let bytes = resp.bytes().await?;
-        Ok(serde_json::from_slice(&bytes)?)
+        read_json(resp).await
+    }
+
+    /// POST JSON to a route that does long work before it answers ([`LONG_REQUEST_TIMEOUT`]).
+    pub(crate) async fn post_json_long<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, ProtocolError> {
+        self.post_json_within(path, &[], body, RequestLimit::Long)
+            .await
     }
 
     pub async fn post_json<B: Serialize + ?Sized, T: DeserializeOwned>(
@@ -313,19 +437,33 @@ impl PocketClient {
         let url = self.build_url(path, &[])?;
         let payload = serde_json::to_string(body)?;
         let resp = self
-            .send_request(Method::PUT, url, true, true, Some(payload))
+            .send_limited_request(Method::PUT, url, true, true, Some(payload), RequestLimit::Normal)
             .await?;
-        let bytes = resp.bytes().await?;
-        Ok(serde_json::from_slice(&bytes)?)
+        read_json(resp).await
     }
 
     pub async fn delete_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ProtocolError> {
+        self.delete_json_within(path, RequestLimit::Normal).await
+    }
+
+    /// DELETE on a route that does long work before it answers ([`LONG_REQUEST_TIMEOUT`]).
+    pub(crate) async fn delete_json_long<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<T, ProtocolError> {
+        self.delete_json_within(path, RequestLimit::Long).await
+    }
+
+    async fn delete_json_within<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        limit: RequestLimit,
+    ) -> Result<T, ProtocolError> {
         let url = self.build_url(path, &[])?;
         let resp = self
-            .send_request(Method::DELETE, url, true, true, None)
+            .send_limited_request(Method::DELETE, url, true, true, None, limit)
             .await?;
-        let bytes = resp.bytes().await?;
-        Ok(serde_json::from_slice(&bytes)?)
+        read_json(resp).await
     }
 
     /// POST raw bytes with their `Content-Type` and `X-Pocket: 1`, and read a JSON answer.
@@ -349,11 +487,48 @@ impl PocketClient {
             if let Some(err) = redirect_error(&resp) {
                 return Err(err);
             }
-            let text = resp.text().await.unwrap_or_default();
+            let text = read_error_text(resp).await;
             return Err(api_error(status, &text));
         }
-        Ok(serde_json::from_slice(&resp.bytes().await?)?)
+        read_json(resp).await
     }
+}
+
+/// Reads an answer body, and fails when it is larger than `limit` bytes (SEC-11). A body that says
+/// it is too large is refused before it is read.
+async fn read_body_capped(
+    mut resp: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, ProtocolError> {
+    let too_large = || ProtocolError::TooLarge { limit };
+    if resp
+        .content_length()
+        .is_some_and(|len| len > limit as u64)
+    {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if chunk.len() > limit - body.len() {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// Reads a JSON answer of at most [`MAX_JSON_BODY_BYTES`].
+async fn read_json<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T, ProtocolError> {
+    let bytes = read_body_capped(resp, MAX_JSON_BODY_BYTES).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+/// Reads the text of an error answer; a body that cannot be read or is too large gives no text.
+async fn read_error_text(resp: reqwest::Response) -> String {
+    read_body_capped(resp, MAX_ERROR_BODY_BYTES)
+        .await
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default()
 }
 
 /// The client does not follow redirects (SEC-12): a 3xx answer is an error that names the target.
@@ -1165,5 +1340,207 @@ mod tests {
             dbg.contains("http://127.0.0.1:8787"),
             "PocketClient Debug should preserve base_url: {dbg}"
         );
+    }
+
+    // T-94: SEC-11 (request time limit, JSON body size limit).
+
+    /// A server that takes each connection, reads the request head, waits `delay`, and writes
+    /// `answer`. With `answer` set to `None`, it never answers.
+    async fn t94_spawn_server(
+        answer: Option<Vec<u8>>,
+        delay: Duration,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                match &answer {
+                    Some(bytes) => {
+                        tokio::time::sleep(delay).await;
+                        let _ = stream.write_all(bytes).await;
+                        let _ = stream.shutdown().await;
+                    }
+                    None => held.push(stream),
+                }
+            }
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn t94_sec11_normal_request_times_out() {
+        let (base, server) = t94_spawn_server(None, Duration::ZERO).await;
+        let client = PocketClient::new(base, "tok")
+            .unwrap()
+            .with_request_timeout(Duration::from_millis(200));
+
+        let res: Result<Value, ProtocolError> = tokio::time::timeout(
+            Duration::from_secs(20),
+            client.get_json("/api/sessions"),
+        )
+        .await
+        .expect("a GET to a server that never answers must end with the request time limit");
+        match res {
+            Err(ProtocolError::Http(err)) => assert!(err.is_timeout(), "got {err:?}"),
+            other => panic!("expected a timeout, got {other:?}"),
+        }
+
+        let res: Result<Value, ProtocolError> = tokio::time::timeout(
+            Duration::from_secs(20),
+            client.post_json("/api/restart", &EmptyBody {}),
+        )
+        .await
+        .expect("a POST to a server that never answers must end with the request time limit");
+        assert!(
+            matches!(&res, Err(ProtocolError::Http(err)) if err.is_timeout()),
+            "got {res:?}"
+        );
+        assert_eq!(
+            PocketClient::new("http://127.0.0.1:8787", "tok").unwrap().request_timeout,
+            Duration::from_secs(60)
+        );
+        server.abort();
+    }
+
+    fn t94_timed_out<T: std::fmt::Debug>(res: &Result<T, ProtocolError>) -> bool {
+        matches!(res, Err(ProtocolError::Http(err)) if err.is_timeout())
+    }
+
+    /// SEC-11: the calls to slow routes use the long time limit; other calls use the normal one.
+    /// The server answers each request after 250 ms: a normal limit of 50 ms ends a normal call,
+    /// and a long limit of 60 s lets a slow-route call get its answer.
+    #[tokio::test]
+    async fn t94_sec11_slow_routes_use_the_long_limit() {
+        assert_eq!(REQUEST_TIMEOUT, Duration::from_secs(60));
+        assert_eq!(LONG_REQUEST_TIMEOUT, Duration::from_secs(600));
+        let defaults = PocketClient::new("http://127.0.0.1:8787", "tok").unwrap();
+        assert_eq!(defaults.timeout_of(RequestLimit::Normal), REQUEST_TIMEOUT);
+        assert_eq!(defaults.timeout_of(RequestLimit::Long), LONG_REQUEST_TIMEOUT);
+        assert_eq!(defaults.with_token("t2").timeout_of(RequestLimit::Long), LONG_REQUEST_TIMEOUT);
+
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_vec();
+        let (base, server) = t94_spawn_server(Some(answer), Duration::from_millis(250)).await;
+        let c = PocketClient::new(base, "tok")
+            .unwrap()
+            .with_request_timeout(Duration::from_millis(50))
+            .with_long_request_timeout(Duration::from_secs(60));
+        let apply = GondolinApplyRequest::default();
+        let create = GondolinCreateSandbox::default();
+
+        let slow: Vec<(&str, bool)> = vec![
+            ("create_session", t94_timed_out(&c.create_session(None, None, true).await)),
+            ("fork", t94_timed_out(&c.fork(3, None, true).await)),
+            ("remove_worktree", t94_timed_out(&c.remove_worktree(3, false).await)),
+            ("switch_branch", t94_timed_out(&c.switch_branch(3, "main", false, None).await)),
+            ("check_updates", t94_timed_out(&c.check_updates().await)),
+            ("apply_updates", t94_timed_out(&c.apply_updates(false).await)),
+            ("apply_updates_with", t94_timed_out(&c.apply_updates_with(false, true).await)),
+            ("cleanup_plan", t94_timed_out(&c.cleanup_plan(None, Some(30)).await)),
+            ("cleanup_worktrees", t94_timed_out(&c.cleanup_worktrees(&[3]).await)),
+            ("cleanup_remove", t94_timed_out(&c.cleanup_remove(&[3], false).await)),
+            ("cleanup_worktree_inventory", t94_timed_out(&c.cleanup_worktree_inventory().await)),
+            ("cleanup_auto_preview", t94_timed_out(&c.cleanup_auto_preview(None).await)),
+            ("gallery_install", t94_timed_out(&c.gallery_install("x", "p").await)),
+            ("gallery_update_preview", t94_timed_out(&c.gallery_update_preview("x").await)),
+            ("gallery_update_apply", t94_timed_out(&c.gallery_update_apply("x", "p", true).await)),
+            ("gallery_source", t94_timed_out(&c.gallery_source("x").await)),
+            ("export_design", t94_timed_out(&c.export_design(3, "a", None, "png", None).await)),
+            ("check_design", t94_timed_out(&c.check_design(3, "a", None, None, None).await)),
+            ("fix_design", t94_timed_out(&c.fix_design(3, "a", None, None, None).await)),
+            ("gondolin_create_sandbox", t94_timed_out(&c.gondolin_create_sandbox(&create).await)),
+            ("gondolin_stop_sandbox", t94_timed_out(&c.gondolin_stop_sandbox("sb").await)),
+            ("gondolin_reset_sandbox", t94_timed_out(&c.gondolin_reset_sandbox("sb").await)),
+            ("gondolin_delete_sandbox", t94_timed_out(&c.gondolin_delete_sandbox("sb").await)),
+            ("gondolin_sandbox_diff", t94_timed_out(&c.gondolin_sandbox_diff("sb").await)),
+            ("gondolin_apply_sandbox", t94_timed_out(&c.gondolin_apply_sandbox("sb", &apply).await)),
+        ];
+        let cut: Vec<&str> = slow.iter().filter(|(_, t)| *t).map(|(n, _)| *n).collect();
+        assert!(cut.is_empty(), "slow-route calls ended by the normal limit: {cut:?}");
+
+        let normal: Vec<(&str, bool)> = vec![
+            ("sessions", t94_timed_out(&c.sessions().await)),
+            ("gondolin_setup", t94_timed_out(&c.gondolin_setup().await)),
+            ("gallery_index", t94_timed_out(&c.gallery_index(true).await)),
+            ("cleanup_job", t94_timed_out(&c.cleanup_job().await)),
+            ("gallery_uninstall", t94_timed_out(&c.gallery_uninstall("x").await)),
+            ("delete_design_comment", t94_timed_out(&c.delete_design_comment(3, "a", "c").await)),
+        ];
+        let kept: Vec<&str> = normal.iter().filter(|(_, t)| !*t).map(|(n, _)| *n).collect();
+        assert!(kept.is_empty(), "normal calls not ended by the normal limit: {kept:?}");
+        server.abort();
+    }
+
+    /// SEC-11: a download is not a normal request: the request time limit does not end it.
+    #[tokio::test]
+    async fn t94_sec11_download_has_no_request_timeout() {
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPNG!".to_vec();
+        let (base, server) = t94_spawn_server(Some(answer), Duration::from_millis(600)).await;
+        let client = PocketClient::new(base, "tok")
+            .unwrap()
+            .with_request_timeout(Duration::from_millis(100));
+
+        let bytes = client
+            .download_session_file(12, "exports/a.png")
+            .await
+            .expect("a slow download must not end with the request time limit");
+        assert_eq!(bytes, b"PNG!");
+        server.abort();
+    }
+
+    /// SEC-11: a JSON answer that says it is larger than the limit is refused before it is read.
+    #[tokio::test]
+    async fn t94_sec11_json_body_over_the_limit_is_refused() {
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 70000000\r\nConnection: close\r\n\r\n[".to_vec();
+        let (base, server) = t94_spawn_server(Some(answer), Duration::ZERO).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+
+        let res: Result<Value, ProtocolError> = client.get_json("/api/sessions").await;
+        let err = res.expect_err("a 70 MB answer must be refused");
+        let text = err.to_string();
+        assert!(text.contains("larger than 64 MB"), "got {err:?}");
+        server.abort();
+    }
+
+    /// SEC-11: an answer with no length stops at the limit while it is read.
+    #[tokio::test]
+    async fn t94_sec11_streamed_body_over_the_limit_is_refused() {
+        let mut answer = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        for _ in 0..8 {
+            answer.extend_from_slice(b"200\r\n");
+            answer.extend(std::iter::repeat_n(b' ', 0x200));
+            answer.extend_from_slice(b"\r\n");
+        }
+        answer.extend_from_slice(b"0\r\n\r\n");
+        let (base, server) = t94_spawn_server(Some(answer), Duration::ZERO).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let url = client.build_url("/api/sessions", &[]).unwrap();
+
+        let resp = client.http().get(url.clone()).send().await.unwrap();
+        assert_eq!(resp.content_length(), None);
+        match read_body_capped(resp, 1024).await {
+            Err(ProtocolError::TooLarge { limit }) => assert_eq!(limit, 1024),
+            other => panic!("expected TooLarge, got {other:?}"),
+        }
+
+        let resp = client.http().get(url).send().await.unwrap();
+        let body = read_body_capped(resp, 4096).await.expect("4096 bytes fit");
+        assert_eq!(body.len(), 4096);
+        server.abort();
     }
 }

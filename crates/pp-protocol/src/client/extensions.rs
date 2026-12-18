@@ -155,7 +155,7 @@ impl PocketClient {
     /// POST `/api/x/gallery/install/:name`
     pub async fn gallery_install(&self, name: &str, pin: &str) -> Result<Value, ProtocolError> {
         let encoded_name = percent_encode_segment(name);
-        self.post_json(
+        self.post_json_long(
             &format!("/api/x/gallery/install/{encoded_name}"),
             &GalleryPinBody { pin },
         )
@@ -168,7 +168,7 @@ impl PocketClient {
         name: &str,
     ) -> Result<GalleryUpdatePreview, ProtocolError> {
         let encoded_name = percent_encode_segment(name);
-        self.get_json_with_pocket_header(&format!("/api/x/gallery/update/{encoded_name}"))
+        self.get_json_with_pocket_header_long(&format!("/api/x/gallery/update/{encoded_name}"))
             .await
     }
 
@@ -180,7 +180,7 @@ impl PocketClient {
         enabled: bool,
     ) -> Result<Value, ProtocolError> {
         let encoded_name = percent_encode_segment(name);
-        self.post_json(
+        self.post_json_long(
             &format!("/api/x/gallery/update/{encoded_name}"),
             &GalleryUpdateBody { pin, enabled },
         )
@@ -233,7 +233,7 @@ impl PocketClient {
     /// GET `/api/x/gallery/source/:name`: the files of an entry, installed or from the index.
     pub async fn gallery_source(&self, name: &str) -> Result<GallerySource, ProtocolError> {
         let encoded_name = percent_encode_segment(name);
-        self.get_json_with_pocket_header(&format!("/api/x/gallery/source/{encoded_name}"))
+        self.get_json_with_pocket_header_long(&format!("/api/x/gallery/source/{encoded_name}"))
             .await
     }
 

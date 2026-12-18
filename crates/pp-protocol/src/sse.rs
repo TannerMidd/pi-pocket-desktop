@@ -18,6 +18,13 @@ const INITIAL_BACKOFF_MS: u64 = 500;
 const MAX_BACKOFF_MS: u64 = 10_000;
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
+/// The longest SSE line that the parser keeps (SEC-11). The largest real events (the `view` of a
+/// long session) are a few MB.
+pub const MAX_SSE_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+/// The largest SSE event (its `data` lines joined) that the parser keeps (SEC-11).
+pub const MAX_SSE_EVENT_BYTES: usize = 16 * 1024 * 1024;
+
 /// Disconnect reason emitted when `/api/events` answers HTTP 401 or 403 (TR-07).
 pub const AUTH_REFUSED_REASON: &str = "The server refused this key";
 
@@ -246,13 +253,21 @@ pub struct SseFrame {
 ///
 /// Handles arbitrary byte chunking (including splits across UTF-8 code points and `\r\n`),
 /// multi-line `data:` concatenation, `event:`, `id:`, `retry:`, and `:` comment lines.
+/// A line longer than [`MAX_SSE_LINE_BYTES`] or an event larger than [`MAX_SSE_EVENT_BYTES`] is
+/// dropped with 1 warning, and the parser goes on with the next event (SEC-11).
 #[derive(Debug, Default)]
 pub struct SseParser {
     line_buf: Vec<u8>,
+    /// The current line passed [`MAX_SSE_LINE_BYTES`]: its bytes are skipped up to its end.
+    line_too_long: bool,
     pending_cr: bool,
     started: bool,
     current_event: Option<String>,
     data_lines: Vec<String>,
+    /// The size of the current event's data, with the `\n` between its lines.
+    data_len: usize,
+    /// The current event passed a limit: it is dropped at its end.
+    dropping_event: bool,
     last_event_id: Option<String>,
     retry_ms: Option<u64>,
 }
@@ -301,6 +316,15 @@ impl SseParser {
                     }
                 }
                 other => {
+                    if self.line_too_long {
+                        continue;
+                    }
+                    if self.line_buf.len() >= MAX_SSE_LINE_BYTES {
+                        self.line_too_long = true;
+                        self.line_buf = Vec::new();
+                        self.drop_event("a line is too long");
+                        continue;
+                    }
                     self.line_buf.push(other);
                 }
             }
@@ -309,12 +333,35 @@ impl SseParser {
         frames
     }
 
+    /// Drops the data of the current event, and keeps dropping it up to its end (SEC-11).
+    fn drop_event(&mut self, why: &str) {
+        if !self.dropping_event {
+            warn!(
+                event = self.current_event.as_deref().unwrap_or("message"),
+                reason = why,
+                limit = MAX_SSE_EVENT_BYTES,
+                "Dropped an SSE event over the size limit"
+            );
+            self.dropping_event = true;
+        }
+        self.data_lines = Vec::new();
+        self.data_len = 0;
+    }
+
     fn flush_line(&mut self) -> Option<SseFrame> {
         let raw_line = std::mem::take(&mut self.line_buf);
+        if std::mem::take(&mut self.line_too_long) {
+            return None;
+        }
         let line = String::from_utf8_lossy(&raw_line);
 
         if line.is_empty() {
             let event_name = self.current_event.take();
+            self.data_len = 0;
+            if std::mem::take(&mut self.dropping_event) {
+                self.data_lines.clear();
+                return None;
+            }
             if self.data_lines.is_empty() {
                 return None;
             }
@@ -348,7 +395,15 @@ impl SseParser {
                 self.current_event = Some(value.to_string());
             }
             "data" => {
-                self.data_lines.push(value.to_string());
+                if !self.dropping_event {
+                    let added = value.len() + usize::from(!self.data_lines.is_empty());
+                    if self.data_len + added > MAX_SSE_EVENT_BYTES {
+                        self.drop_event("the event is too large");
+                    } else {
+                        self.data_len += added;
+                        self.data_lines.push(value.to_string());
+                    }
+                }
             }
             "id" => {
                 if !value.contains('\0') {
@@ -392,8 +447,9 @@ pub fn parse_sse_event(event_name: &str, data: &str) -> Option<ServerEvent> {
         "presence" => parse_json::<PresenceEvent>(event_name, data).map(ServerEvent::Presence),
         "peek" => parse_json::<PeekSummary>(event_name, data).map(ServerEvent::Peek),
         "users" => parse_vec_tolerant::<PersonSummary>(event_name, data).map(ServerEvent::Users),
-        "models" => parse_json::<Vec<ModelSummary>>(event_name, data).map(ServerEvent::Models),
-        "themes" => parse_json::<Vec<crate::types::ThemeInfo>>(event_name, data).map(ServerEvent::Themes),
+        "models" => parse_vec_tolerant::<ModelSummary>(event_name, data).map(ServerEvent::Models),
+        "themes" => parse_vec_tolerant::<crate::types::ThemeInfo>(event_name, data)
+            .map(ServerEvent::Themes),
         "folder-favorites" => {
             parse_json::<Vec<String>>(event_name, data).map(ServerEvent::FolderFavorites)
         }
@@ -420,7 +476,7 @@ pub fn parse_sse_event(event_name: &str, data: &str) -> Option<ServerEvent> {
         "pip" => parse_json::<Option<PipStatus>>(event_name, data).map(ServerEvent::PipUpdated),
         "pipview" => parse_json::<ViewPayload>(event_name, data)
             .map(|payload| ServerEvent::PipView(Box::new(payload))),
-        "subagents" => parse_json::<Vec<SubagentBoardEntry>>(event_name, data)
+        "subagents" => parse_vec_tolerant::<SubagentBoardEntry>(event_name, data)
             .map(ServerEvent::SubagentsBoardLoaded),
         "browser" => parse_json::<BrowserSsePayload>(event_name, data).map(|payload| {
             ServerEvent::BrowserStateLoaded {
@@ -2031,5 +2087,146 @@ mod tests {
 
         assert!(parse_sse_event("users", "{}").is_none());
         assert!(parse_sse_event("users", "not json").is_none());
+    }
+
+    // T-94: X-211 (tolerant list events), SEC-11 (SSE line and event size limits).
+
+    #[test]
+    fn t94_x211_one_bad_model_keeps_the_rest() {
+        let json = r#"[
+            {"provider": "anthropic", "id": "claude-a", "name": "A", "contextWindow": 200000},
+            {"provider": "anthropic", "id": 7},
+            {"provider": "openai", "id": "gpt-b", "name": "B", "reasoning": true}
+        ]"#;
+
+        match parse_sse_event("models", json).expect("should keep valid models") {
+            ServerEvent::Models(list) => {
+                let ids: Vec<&str> = list.iter().map(|m| m.id.as_str()).collect();
+                assert_eq!(ids, vec!["claude-a", "gpt-b"]);
+                assert_eq!(list[0].context_window, 200_000);
+                assert!(list[1].reasoning);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        assert!(parse_sse_event("models", "{}").is_none());
+        assert!(parse_sse_event("models", "[{").is_none());
+    }
+
+    #[test]
+    fn t94_x211_one_bad_theme_keeps_the_rest() {
+        let json = r#"[
+            {"id": "lantern", "name": "Lantern", "builtIn": true},
+            {"id": 5, "name": "Broken"},
+            {"id": "pocket", "name": "Pocket"}
+        ]"#;
+
+        match parse_sse_event("themes", json).expect("should keep valid themes") {
+            ServerEvent::Themes(list) => {
+                let ids: Vec<&str> = list.iter().map(|t| t.id.as_str()).collect();
+                assert_eq!(ids, vec!["lantern", "pocket"]);
+                assert!(list[0].built_in);
+                assert_eq!(list[1].name.as_deref(), Some("Pocket"));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        assert!(parse_sse_event("themes", "{}").is_none());
+        assert!(parse_sse_event("themes", "not json").is_none());
+    }
+
+    #[test]
+    fn t94_x211_one_bad_subagent_keeps_the_rest() {
+        let json = r#"[
+            {"id": 11, "name": "scout", "conversationId": 3, "busy": true},
+            {"id": "eleven", "conversationId": 3},
+            {"id": 12, "name": "tester", "conversationId": 3}
+        ]"#;
+
+        match parse_sse_event("subagents", json).expect("should keep valid subagents") {
+            ServerEvent::SubagentsBoardLoaded(list) => {
+                let ids: Vec<ConversationId> = list.iter().map(|s| s.id).collect();
+                assert_eq!(ids, vec![11, 12]);
+                assert_eq!(list[0].name, "scout");
+                assert!(list[0].busy);
+                assert_eq!(list[1].name, "tester");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        assert!(parse_sse_event("subagents", "{}").is_none());
+        assert!(parse_sse_event("subagents", "[{").is_none());
+    }
+
+    /// Feeds `bytes` in chunks of 64 KiB, as a network stream does.
+    fn t94_feed(parser: &mut SseParser, bytes: &[u8]) -> Vec<SseFrame> {
+        let mut frames = Vec::new();
+        for chunk in bytes.chunks(64 * 1024) {
+            frames.extend(parser.push_bytes(chunk));
+        }
+        frames
+    }
+
+    /// SEC-11: a line above the limit is dropped with its event; it does not stay in memory, and
+    /// the next event on the same stream still arrives.
+    #[test]
+    fn t94_sec11_oversized_sse_line_is_dropped_and_stream_continues() {
+        let mut parser = SseParser::new();
+        let mut frames = t94_feed(&mut parser, b"event: notice\ndata: ");
+        let filler = vec![b'x'; 1024 * 1024];
+        let mut peak = 0usize;
+        for _ in 0..17 {
+            frames.extend(t94_feed(&mut parser, &filler));
+            peak = peak.max(parser.line_buf.len());
+        }
+        assert!(
+            peak <= 16 * 1024 * 1024,
+            "the line buffer grew to {peak} bytes"
+        );
+        frames.extend(t94_feed(&mut parser, b"\n\n"));
+        frames.extend(t94_feed(
+            &mut parser,
+            b"event: closing\ndata: {}\n\nevent: memory\ndata: 1\n\n",
+        ));
+
+        let names: Vec<&str> = frames.iter().map(|f| f.event.as_str()).collect();
+        assert_eq!(names, vec!["closing", "memory"], "frames: {}", frames.len());
+        assert!(frames.iter().all(|f| f.data.len() < 16));
+        assert!(parser.line_buf.capacity() <= 16 * 1024 * 1024 + 64 * 1024);
+    }
+
+    /// SEC-11: an event whose data lines together pass the limit is dropped; the stream goes on.
+    #[test]
+    fn t94_sec11_oversized_sse_event_is_dropped_and_stream_continues() {
+        let mut parser = SseParser::new();
+        let mut line = b"data: ".to_vec();
+        line.extend(std::iter::repeat_n(b'y', 1024 * 1024));
+        line.push(b'\n');
+        let mut frames = t94_feed(&mut parser, b"event: view\n");
+        let mut peak = 0usize;
+        for _ in 0..17 {
+            frames.extend(t94_feed(&mut parser, &line));
+            peak = peak.max(parser.data_lines.iter().map(String::len).sum());
+        }
+        assert!(peak <= 16 * 1024 * 1024, "the event grew to {peak} bytes");
+        frames.extend(t94_feed(&mut parser, b"\nevent: closing\ndata: {}\n\n"));
+
+        let names: Vec<&str> = frames.iter().map(|f| f.event.as_str()).collect();
+        assert_eq!(names, vec!["closing"], "frames: {}", frames.len());
+    }
+
+    /// SEC-11: an event just under the limit still arrives whole.
+    #[test]
+    fn t94_sec11_large_event_under_the_limit_is_kept() {
+        let mut parser = SseParser::new();
+        let mut raw = b"event: view\ndata: ".to_vec();
+        raw.extend(std::iter::repeat_n(b'z', 8 * 1024 * 1024));
+        raw.extend_from_slice(b"\ndata: ");
+        raw.extend(std::iter::repeat_n(b'z', 7 * 1024 * 1024));
+        raw.extend_from_slice(b"\n\n");
+        let frames = t94_feed(&mut parser, &raw);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].event, "view");
+        assert_eq!(frames[0].data.len(), 15 * 1024 * 1024 + 1);
     }
 }
