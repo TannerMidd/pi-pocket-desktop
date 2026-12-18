@@ -6,6 +6,8 @@ pub(crate) mod connfix6_probe;
 mod connfix7_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod connfix7b_tests;
+#[cfg(test)]
+mod connfix8_tests;
 mod launcher;
 mod order;
 mod quit;
@@ -28,7 +30,7 @@ use pp_protocol::{
 use pp_state::AppAction;
 use rune::AppHandle;
 use tokio::sync::{mpsc as tokio_mpsc, watch};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::{
     BackendCommand, BackendEvent, HiddenToken, cmd_agy, cmd_panels, dispatch::execute_command,
@@ -36,6 +38,7 @@ use super::{
 use crate::app_state::DesktopState;
 use config::initial_access_mode;
 pub(super) use connect::post_switch;
+pub(super) use launcher::ProcessTreeGuard;
 use connect::{
     ConnectAttempts, ConnectStep, ProbeOutcome, ServerChoice, StartedServer, set_aside,
     start_connection, switch_names_other_person, switch_session, token_for_connect,
@@ -48,7 +51,7 @@ use launcher::{
     try_spawn_and_wait, watch_managed_child,
 };
 use quit::stop_for_quit;
-use start_guard::ServerStops;
+use start_guard::{OldServer, ServerStops};
 
 /// The result of a local start of the person: its number, and the server or why it failed.
 type LocalStartResult = (u64, Result<SpawnedServer, String>);
@@ -380,18 +383,37 @@ enum SwitchStop {
 }
 
 /// The access switch that runs: its task, its mode, and whether the working connection stays
-/// until the new server answers (X-170, X-193).
+/// until the new server answers (X-170, X-193). Each run has an id, which its outcome carries
+/// (X-225).
 #[derive(Default)]
 struct AccessSwitchRun {
     task: Option<tokio::task::JoinHandle<()>>,
     mode: String,
     keep: bool,
+    /// The id of the newest run.
+    run: u64,
+    /// A stopped task counts here until it is gone (X-226).
+    stops: ServerStops,
 }
 
 impl AccessSwitchRun {
+    fn new(stops: ServerStops) -> Self {
+        Self {
+            stops,
+            ..Self::default()
+        }
+    }
+
+    /// The id of the next run: its task sends it with its outcome. Call it just before
+    /// [`Self::start`].
+    fn next_run(&mut self) -> u64 {
+        self.run = self.run.wrapping_add(1);
+        self.run
+    }
+
     fn start(&mut self, task: tokio::task::JoinHandle<()>, mode: String, keep: bool) {
         if let Some(old) = self.task.replace(task) {
-            old.abort();
+            self.stops.end_task(old);
         }
         self.mode = mode;
         self.keep = keep;
@@ -403,13 +425,24 @@ impl AccessSwitchRun {
         self.keep = false;
     }
 
+    /// Takes the outcome of run `run` (X-225): `true` only while that run still runs; then the
+    /// run ends. The outcome of a run that stopped or that another switch replaced can wait in
+    /// the queue when it stops; it never acts.
+    fn take_outcome(&mut self, run: u64) -> bool {
+        if self.task.is_none() || run != self.run {
+            return false;
+        }
+        self.finish();
+        true
+    }
+
     /// Stops the switch for `why`. Returns the one event that ends "Switching…" in the window
     /// (X-194). A replaced switch sends none: the switch after it ends with its own event.
     fn stop(&mut self, why: SwitchStop) -> Option<BackendEvent> {
         if why == SwitchStop::ConnectDialog && !self.keep {
             return None;
         }
-        self.task.take()?.abort();
+        self.stops.end_task(self.task.take()?);
         let mode = std::mem::take(&mut self.mode);
         self.keep = false;
         let label = access_mode_label(&mode);
@@ -430,6 +463,25 @@ impl AccessSwitchRun {
             }),
         }
     }
+}
+
+/// The outcome of access switch run `run`, when that run still runs (X-225). A switch that
+/// stopped, or that another switch replaced, while its outcome waited never acts: its outcome
+/// is dropped, and the server that it started stops.
+fn current_switch_outcome(
+    access_run: &mut AccessSwitchRun,
+    run: u64,
+    outcome: AccessSwitch,
+    stops: &ServerStops,
+) -> Option<AccessSwitch> {
+    if access_run.take_outcome(run) {
+        return Some(outcome);
+    }
+    debug!(run, "Dropped the outcome of an access switch that stopped");
+    if let AccessSwitch::Switched { child, .. } = outcome {
+        stops.stop_child(child);
+    }
+    None
 }
 
 /// Spawns the background Tokio runtime thread that drives SSE streaming and HTTP actions.
@@ -479,7 +531,8 @@ pub fn spawn_backend_worker(
             let mut sse_shutdown: Option<watch::Sender<bool>> = None;
             // Each start result carries the number of its server choice (TR-18).
             type BootstrapResult = (u64, Option<SpawnedServer>);
-            type AccessSwitchOutcome = (u64, AccessSwitch);
+            // The choice number, the run id (X-225) and the outcome of an access switch.
+            type AccessSwitchOutcome = (u64, u64, AccessSwitch);
             let mut browser_frames_task: Option<(watch::Sender<bool>, tokio::task::JoinHandle<()>)> =
                 None;
             let mut agy_poll_task: Option<(watch::Sender<bool>, tokio::task::JoinHandle<()>)> =
@@ -499,7 +552,6 @@ pub fn spawn_backend_worker(
             let mut bootstrap_task: Option<tokio::task::JoinHandle<()>> = None;
             let (access_switch_tx, mut access_switch_rx) =
                 tokio_mpsc::unbounded_channel::<AccessSwitchOutcome>();
-            let mut access_run = AccessSwitchRun::default();
             // The choice number and address of the managed server that the worker connected to,
             // and whether the connection came from a local server (X-193).
             let mut managed_origin: Option<(u64, String)> = None;
@@ -529,6 +581,7 @@ pub fn spawn_backend_worker(
             // The stops of server processes that run in the background: a new start waits for
             // them (CONN-FIX-7).
             let stops = ServerStops::default();
+            let mut access_run = AccessSwitchRun::new(stops.clone());
             // Set when the app quits (CONN-FIX-7b): it learns when the servers stopped.
             let mut quit_done: Option<QuitSignal> = None;
 
@@ -580,9 +633,10 @@ pub fn spawn_backend_worker(
                 }};
             }
 
+            // X-226: the server of an ended start counts as a stop until it ended.
             let cancel_bootstrap = |slot: &mut Option<tokio::task::JoinHandle<()>>| {
                 if let Some(handle) = slot.take() {
-                    handle.abort();
+                    stops.end_task(handle);
                 }
             };
 
@@ -605,7 +659,7 @@ pub fn spawn_backend_worker(
                                     tx: tokio_mpsc::UnboundedSender<BootstrapResult>,
                                     number: u64| {
                 if let Some(prev) = slot.take() {
-                    prev.abort();
+                    stops.end_task(prev);
                 }
                 let stops = stops.clone();
                 *slot = Some(tokio::spawn(async move {
@@ -711,7 +765,12 @@ pub fn spawn_backend_worker(
                             connect_to!(url, token, number, true, true);
                         }
                     }
-                    Some((number, switch_outcome)) = access_switch_rx.recv() => {
+                    Some((number, run, outcome)) = access_switch_rx.recv() => {
+                        let Some(switch_outcome) =
+                            current_switch_outcome(&mut access_run, run, outcome, &stops)
+                        else {
+                            continue;
+                        };
                         let place = server_choice
                             .place(number, spawned_child.is_some() || watched_launcher.is_some());
                         if place != StartedServer::Connect {
@@ -728,7 +787,6 @@ pub fn spawn_backend_worker(
                             }
                             continue;
                         }
-                        access_run.finish();
                         match switch_outcome {
                             AccessSwitch::Switched {
                                 child,
@@ -965,7 +1023,7 @@ pub fn spawn_backend_worker(
                             }
                             BackendCommand::TryConnect { url, token } => {
                                 let token =
-                                    token_for_connect(&url, token, active_client.as_ref());
+                                    token_for_connect(&url, token.0, active_client.as_ref());
                                 // X-171: the local start ends; its server stops.
                                 local_wait = None;
                                 end_local_start(
@@ -1153,6 +1211,10 @@ pub fn spawn_backend_worker(
                                     let run_mode = mode.clone();
                                     let start_stops = stops.clone();
                                     let run_stops = stops.clone();
+                                    // X-226: a switch that stops before its task ran still
+                                    // stops the old server, counted.
+                                    let old_server = OldServer::new(old_child, stops.clone());
+                                    let run = access_run.next_run();
                                     let task = tokio::spawn(async move {
                                         let start = |emit: EmitServer| async move {
                                             try_spawn_and_wait(
@@ -1167,10 +1229,15 @@ pub fn spawn_backend_worker(
                                             .await
                                         };
                                         let outcome = restart_in_access_mode(
-                                            old_child, start, mode, keep, run_stops, emit_srv,
+                                            old_server.take(),
+                                            start,
+                                            mode,
+                                            keep,
+                                            run_stops,
+                                            emit_srv,
                                         )
                                         .await;
-                                        let _ = tx.send((number, outcome));
+                                        let _ = tx.send((number, run, outcome));
                                     });
                                     access_run.start(task, run_mode, keep);
                                 } else if cfg.url.is_none()
@@ -1204,6 +1271,7 @@ pub fn spawn_backend_worker(
                                     let start_mode = mode.clone();
                                     let run_mode = mode.clone();
                                     let start_stops = stops.clone();
+                                    let run = access_run.next_run();
                                     let task = tokio::spawn(async move {
                                         let start = |emit: EmitServer| async move {
                                             try_spawn_and_wait(
@@ -1219,7 +1287,7 @@ pub fn spawn_backend_worker(
                                         };
                                         let outcome =
                                             start_in_access_mode(start, mode, keep, emit_srv).await;
-                                        let _ = tx.send((number, outcome));
+                                        let _ = tx.send((number, run, outcome));
                                     });
                                     access_run.start(task, run_mode, keep);
                                 } else {
@@ -1367,7 +1435,7 @@ pub fn spawn_backend_worker(
                 while let Ok((_, result)) = bootstrap_rx.try_recv() {
                     servers.extend(result.map(|server| server.child));
                 }
-                while let Ok((_, outcome)) = access_switch_rx.try_recv() {
+                while let Ok((_, _, outcome)) = access_switch_rx.try_recv() {
                     if let AccessSwitch::Switched { child, .. } = outcome {
                         servers.push(child);
                     }

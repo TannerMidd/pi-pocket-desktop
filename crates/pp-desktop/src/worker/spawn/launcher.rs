@@ -69,6 +69,42 @@ fn processes_under(pid: u32) -> Vec<u32> {
     }
 }
 
+/// Kills a process and every process under it when it drops, unless it was disarmed
+/// (CONN-FIX-8): for a command whose task can stop or time out, such as the managed npm install.
+/// The list of the tree is read before the kill, so no child is left to run on.
+pub(in crate::worker) struct ProcessTreeGuard(Option<u32>);
+
+impl ProcessTreeGuard {
+    pub(in crate::worker) fn new(pid: Option<u32>) -> Self {
+        Self(pid)
+    }
+
+    /// The process ended by itself: the drop kills nothing.
+    pub(in crate::worker) fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for ProcessTreeGuard {
+    fn drop(&mut self) {
+        let Some(pid) = self.0.take() else {
+            return;
+        };
+        let mut pids = processes_under(pid);
+        pids.insert(0, pid);
+        #[cfg(unix)]
+        let _ = std::process::Command::new("kill")
+            .arg("-KILL")
+            .args(pids.iter().map(u32::to_string))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        #[cfg(not(unix))]
+        let _ = pids;
+    }
+}
+
 /// `true` while `pid` runs (Linux); a zombie does not run.
 #[cfg(target_os = "linux")]
 pub(super) fn process_runs(pid: u32) -> bool {
@@ -260,7 +296,7 @@ pub(super) fn on_launcher_stopped(
 }
 
 /// Details of an SSE connection whose bearer token was refused (HTTP 401/403, TR-07).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(super) struct AuthRefused {
     pub(super) choice: u64,
     pub(super) url: String,
@@ -268,14 +304,40 @@ pub(super) struct AuthRefused {
     pub(super) local: bool,
 }
 
+/// The key never shows in a log or a panic text (X-224).
+impl std::fmt::Debug for AuthRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthRefused")
+            .field("choice", &self.choice)
+            .field("url", &self.url)
+            .field("token", &crate::worker::HiddenToken(String::new()))
+            .field("local", &self.local)
+            .finish()
+    }
+}
+
 /// Next step after an SSE auth refusal (TR-07).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum AuthRecovery {
     /// Local server with a rotated `config.json` token: reconnect once with the new token.
     Reconnect { url: String, token: String },
     /// Remote server, unchanged/missing token, or second failure: surface `Disconnected` and open
     /// the Connect sheet.
     OpenConnect { url: String },
+}
+
+/// The key never shows in a log or a panic text (X-224).
+impl std::fmt::Debug for AuthRecovery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Reconnect { url, .. } => f
+                .debug_struct("Reconnect")
+                .field("url", url)
+                .field("token", &crate::worker::HiddenToken(String::new()))
+                .finish(),
+            Self::OpenConnect { url } => f.debug_struct("OpenConnect").field("url", url).finish(),
+        }
+    }
 }
 
 /// Wraps `emit_srv` for one SSE connection so an auth refusal (`AUTH_REFUSED_REASON`) is routed

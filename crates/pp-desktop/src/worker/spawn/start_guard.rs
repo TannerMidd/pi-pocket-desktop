@@ -7,7 +7,7 @@ use pp_protocol::{NoticeEvent, ServerEvent};
 use tokio::process::Child;
 use tokio::sync::watch;
 
-use super::launcher::shutdown_managed_child;
+use super::launcher::{AnyManagedChild, shutdown_managed_child};
 
 /// The text that shows while a new start waits for the stop of an older server (CONN-FIX-7).
 pub(super) const STOPPING_PREVIOUS: &str = "Stopping the previous Pi Pocket server…";
@@ -44,6 +44,20 @@ impl ServerStops {
     /// Stops a server process in the background: [`shutdown_managed_child`].
     pub(super) fn stop_child(&self, child: Child) {
         self.run(shutdown_managed_child(child));
+    }
+
+    /// Ends `task`, a task that can hold a server start (X-226, CONN-FIX-8). It counts as a
+    /// stop until the task is gone: a server that the task held (`StartedChild`) counts as its
+    /// own stop before that, so a new start that waits for the stops ([`wait_for_stops`]) never
+    /// starts while the old server runs. The worker does not wait here.
+    pub(super) fn end_task(&self, task: tokio::task::JoinHandle<()>) {
+        if task.is_finished() {
+            return;
+        }
+        task.abort();
+        self.run(async move {
+            let _ = task.await;
+        });
     }
 
     /// The stops that run now.
@@ -92,6 +106,30 @@ pub(super) async fn wait_for_stops(
         server_origin: None,
     }));
     stops.idle().await;
+}
+
+/// The old server of an access switch until the switch task runs (X-226, CONN-FIX-8). A switch
+/// that stops before its task ran drops it: then the server stops in the background, counted in
+/// [`ServerStops`]. Without it, a dropped raw process ran on in the data folder.
+pub(super) struct OldServer(Option<AnyManagedChild>, ServerStops);
+
+impl OldServer {
+    pub(super) fn new(server: AnyManagedChild, stops: ServerStops) -> Self {
+        Self(Some(server), stops)
+    }
+
+    /// Hands the server to the switch: the drop no longer stops it.
+    pub(super) fn take(mut self) -> AnyManagedChild {
+        self.0.take().expect("an old server is handed on once")
+    }
+}
+
+impl Drop for OldServer {
+    fn drop(&mut self) {
+        if let Some(server) = self.0.take() {
+            self.1.run(server.shutdown());
+        }
+    }
 }
 
 /// A server process that a start task spawned and has not handed to the worker yet (X-171).

@@ -6,6 +6,7 @@ mod links;
 mod notify;
 mod prefs_writer;
 mod qr;
+mod quit_signals;
 mod text_flow;
 mod theme_kit;
 mod ui;
@@ -303,6 +304,17 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
                 ev_tx.clone(),
                 rx,
             );
+            // CONN-FIX-8: SIGTERM and SIGINT quit as the Quit command, with its cleanup.
+            #[cfg(unix)]
+            {
+                let quit = handle.clone();
+                if let Err(err) = quit_signals::quit_on_stop_signals(
+                    move || quit.quit(),
+                    |code| std::process::exit(code),
+                ) {
+                    tracing::warn!("Could not watch for stop signals: {err}");
+                }
+            }
         }
     })
 }

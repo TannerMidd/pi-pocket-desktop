@@ -2,12 +2,14 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 
 use pp_protocol::types::NoticeEvent;
 use pp_protocol::{PocketClient, ProtocolError, ServerEvent, compat, discovery};
 use serde_json::Value;
 use tracing::warn;
 
+use super::spawn::ProcessTreeGuard;
 use super::{BackendCommand, BackendEvent, user_facing_error};
 
 /// Runs the `BackendCommand`s of the `updates` area (`settings.server` lane).
@@ -261,13 +263,44 @@ fn npm_command_for_node(node_bin: &Path) -> tokio::process::Command {
     cmd
 }
 
+/// The longest time that the managed npm install runs: as the web's server update
+/// (`NPM_TIMEOUT_MS` in `src/server/updates.ts`).
+const NPM_INSTALL_LIMIT: Duration = Duration::from_secs(20 * 60);
+
 async fn run_npm_install(node_bin: &Path, args: &[OsString]) -> Result<(), String> {
-    let out = npm_command_for_node(node_bin)
-        .args(args)
+    run_npm_install_within(node_bin, args, NPM_INSTALL_LIMIT).await
+}
+
+/// Runs the npm install, at most `limit` (CONN-FIX-8). When the limit ends, or when the task of
+/// the update stops (the app quits), npm and every process under it stop: no install runs on in
+/// the managed folder.
+async fn run_npm_install_within(
+    node_bin: &Path,
+    args: &[OsString],
+    limit: Duration,
+) -> Result<(), String> {
+    let mut cmd = npm_command_for_node(node_bin);
+    cmd.args(args)
         .stdin(Stdio::null())
-        .output()
-        .await
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(not(unix))]
+    cmd.kill_on_drop(true);
+    let child = cmd
+        .spawn()
         .map_err(|err| format!("Could not run npm install: {err}"))?;
+    let mut tree = ProcessTreeGuard::new(child.id());
+    let out = match tokio::time::timeout(limit, child.wait_with_output()).await {
+        Ok(Ok(out)) => {
+            tree.disarm();
+            out
+        }
+        Ok(Err(err)) => return Err(format!("Could not run npm install: {err}")),
+        Err(_) => {
+            drop(tree);
+            return Err("Could not update the managed server: npm did not finish in time.".into());
+        }
+    };
 
     if out.status.success() {
         return Ok(());
@@ -672,5 +705,131 @@ mod tests {
             "X-134: node prepare error leaked raw transport text: {msg:?}"
         );
         assert!(msg.contains("Cannot reach the server"), "{msg:?}");
+    }
+
+    // ── CONN-FIX-8 ───────────────────────────────────────────────────────────────────────────
+    //
+    // The managed npm install (a finding of CONN-FIX-7b) has a time limit, and npm with every
+    // process under it stops when the limit ends or when the task of the update stops. The
+    // stand-in npm is a shell script with a child, run through `sh` as `node npm-cli.js` runs.
+
+    /// A stand-in npm in a temporary Node.js prefix: `bin/node` is `sh`, and
+    /// `lib/node_modules/npm/bin/npm-cli.js` starts a child and waits. It writes its own pid
+    /// and the pid of its child beside it.
+    #[cfg(target_os = "linux")]
+    const FAKE_NPM: &str = "echo $$ > \"$0.self\"\n\
+         sleep 600 &\n\
+         echo $! > \"$0.tmp\" && mv \"$0.tmp\" \"$0.child\"\n\
+         wait\n";
+
+    #[cfg(target_os = "linux")]
+    struct FakeNpm {
+        prefix: std::path::PathBuf,
+        cli: std::path::PathBuf,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl FakeNpm {
+        fn new() -> Self {
+            let prefix =
+                std::env::temp_dir().join(format!("ppd-connfix8-npm-{}", uuid::Uuid::new_v4()));
+            let bin = prefix.join("bin");
+            let cli_dir = prefix.join("lib/node_modules/npm/bin");
+            std::fs::create_dir_all(&bin).expect("bin folder");
+            std::fs::create_dir_all(&cli_dir).expect("npm folder");
+            std::os::unix::fs::symlink("/bin/sh", bin.join("node")).expect("node stand-in");
+            let cli = cli_dir.join("npm-cli.js");
+            std::fs::write(&cli, FAKE_NPM).expect("npm stand-in");
+            Self { prefix, cli }
+        }
+
+        fn node(&self) -> std::path::PathBuf {
+            self.prefix.join("bin").join("node")
+        }
+
+        /// The pids of the stand-in npm and its child, once both run.
+        async fn tree(&self) -> [u32; 2] {
+            let read = |ext: &str| {
+                std::fs::read_to_string(self.cli.with_extension(format!("js.{ext}")))
+                    .ok()
+                    .and_then(|text| text.trim().parse::<u32>().ok())
+            };
+            for _ in 0..500 {
+                if let (Some(npm), Some(child)) = (read("self"), read("child")) {
+                    return [npm, child];
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            panic!("the stand-in npm did not start its child");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for FakeNpm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.prefix);
+        }
+    }
+
+    /// `true` while `pid` runs; a zombie does not run.
+    #[cfg(target_os = "linux")]
+    fn runs(pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit_once(')')
+                .is_some_and(|(_, rest)| !rest.trim_start().starts_with(['Z', 'X']))
+        })
+    }
+
+    /// Fails when a process of `pids` still runs after a bound for a loaded machine; a failed
+    /// test kills them.
+    #[cfg(target_os = "linux")]
+    async fn assert_tree_gone(pids: [u32; 2], label: &str) {
+        for _ in 0..300 {
+            if !pids.iter().any(|&pid| runs(pid)) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let left: Vec<u32> = pids.into_iter().filter(|&pid| runs(pid)).collect();
+        let _ = std::process::Command::new("kill")
+            .arg("-KILL")
+            .args(left.iter().map(u32::to_string))
+            .status();
+        panic!("{label}: processes of npm still run: {left:?}");
+    }
+
+    /// The app quits (or the update task stops) while npm installs: npm and its child stop.
+    /// Before CONN-FIX-8 they ran on in the managed folder.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn connfix8_npm_install_stops_with_its_task() {
+        let npm = FakeNpm::new();
+        let node = npm.node();
+        let task = tokio::spawn(async move {
+            let args = vec![std::ffi::OsString::from("install")];
+            super::run_npm_install(&node, &args).await
+        });
+        let tree = npm.tree().await;
+        task.abort();
+        let _ = task.await;
+        assert_tree_gone(tree, "CONN-FIX-8: a stopped npm install").await;
+    }
+
+    /// An npm install that does not end stops at the limit, with every process under it, and
+    /// the update fails with a readable reason.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn connfix8_npm_install_has_a_time_limit() {
+        let npm = FakeNpm::new();
+        let args = vec![std::ffi::OsString::from("install")];
+        let node = npm.node();
+        let run = super::run_npm_install_within(&node, &args, std::time::Duration::from_secs(2));
+        let (result, tree) = tokio::join!(run, npm.tree());
+        assert_eq!(
+            result,
+            Err("Could not update the managed server: npm did not finish in time.".to_string())
+        );
+        assert_tree_gone(tree, "CONN-FIX-8: an npm install past its limit").await;
+        assert!(super::NPM_INSTALL_LIMIT >= std::time::Duration::from_secs(20 * 60));
     }
 }
