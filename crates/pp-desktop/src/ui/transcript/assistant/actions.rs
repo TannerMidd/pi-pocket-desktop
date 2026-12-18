@@ -161,11 +161,10 @@ pub(super) fn render_answer_actions(
                 t,
             )
             .on_press(move |state: &mut DesktopState| {
-                state.composer_edit.replace_text(&prompt);
-                state.app.set_active_draft(prompt.clone());
+                insert_prompt_at_caret(state, &prompt);
                 state
                     .app
-                    .push_notice("info", "Drafted ask_someone prompt in composer");
+                    .push_notice("info", "Inserted ask_someone prompt in composer");
             }),
         );
     }
@@ -198,6 +197,45 @@ pub(super) fn render_answer_actions(
     }
 
     bar
+}
+
+fn insert_prompt_at_caret(state: &mut DesktopState, prompt: &str) {
+    let text_len = state.composer_edit.text.len();
+    let mut pos = state.composer_edit.focus.min(text_len);
+    while pos > 0 && !state.composer_edit.text.is_char_boundary(pos) {
+        pos -= 1;
+    }
+    state.composer_edit.set_selection(pos, pos);
+
+    let before = &state.composer_edit.text[..pos];
+    let after = &state.composer_edit.text[pos..];
+
+    let prefix = if before.is_empty() || before.ends_with("\n\n") {
+        ""
+    } else if before.ends_with('\n') {
+        "\n"
+    } else if before.ends_with(char::is_whitespace) {
+        ""
+    } else if after.is_empty() {
+        "\n\n"
+    } else {
+        " "
+    };
+
+    let suffix = if after.is_empty()
+        || after.starts_with("\n\n")
+        || after.starts_with(char::is_whitespace)
+    {
+        ""
+    } else if before.is_empty() {
+        "\n\n"
+    } else {
+        " "
+    };
+
+    let insertion = format!("{prefix}{prompt}{suffix}");
+    state.composer_edit.insert(&insertion);
+    state.save_current_draft();
 }
 
 pub(super) fn action_icon_btn(
@@ -254,5 +292,159 @@ fn action_chip_icon(
         .hit()
         .child(icons::svg(glyph, 13.5, fg))
         .child(text(label).font(k.ty.small_medium).color(fg))
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{
+        ClientBlock, ClientEntry, ConversationHeader, SessionListItem,
+    };
+    use pp_state::RoomState;
+    use rune::{Env, Runtime};
+
+    use crate::app_state::DesktopState;
+
+    fn make_ask_someone_state(reply_text: &str) -> DesktopState {
+        let mut room = RoomState {
+            header: ConversationHeader {
+                id: 101,
+                kind: "session".into(),
+                title: "Ask someone test".into(),
+                cwd: "/tmp/repo".into(),
+                ..ConversationHeader::default()
+            },
+            ..RoomState::default()
+        };
+        let entry = ClientEntry::Assistant {
+            id: 7,
+            blocks: vec![ClientBlock::Text {
+                text: reply_text.into(),
+            }],
+            stop_reason: Some("stop".into()),
+            error: None,
+            model: Some("claude-sonnet-4-6".into()),
+            provider: None,
+            at: Some(1_765_970_000_000),
+            partial: None,
+        };
+        room.order.push(7);
+        room.entries.insert(7, entry);
+
+        let mut st = DesktopState::new(None, None);
+        st.app.user.id = "u-me".into();
+        st.app.user.name = "Tester".into();
+        st.app.user.role = "owner".into();
+        st.app.server_meta.extensions.push("ask-someone.ts".into());
+        st.app.sessions.push(SessionListItem {
+            id: 101,
+            title: Some("Ask someone test".into()),
+            cwd: "/tmp/repo".into(),
+            ..SessionListItem::default()
+        });
+        st.app.rooms.insert(101, room);
+        st.app.active_session = Some(101);
+        st
+    }
+
+    fn run_ui(st: DesktopState) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 900.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..3 {
+            rt.frame(step as f64 * 0.1);
+        }
+        rt
+    }
+
+    #[test]
+    fn b107c_p076_ask_someone_inserts_at_caret_keeping_draft() {
+        // End of draft: keeps "abc" and appends prompt.
+        let mut st = make_ask_someone_state("Migration plan for the SQLite schema.");
+        st.composer_edit.replace_text("abc");
+        st.app.set_active_draft("abc".into());
+        let mut rt = run_ui(st);
+
+        rt.click("primary-act-7-ask-someone");
+        rt.frame(0.4);
+
+        let text = rt.state.composer_edit.text.clone();
+        assert!(
+            text.contains("abc"),
+            "P-076: Ask someone must keep existing draft \"abc\", got: {text:?}"
+        );
+        assert!(
+            text.contains("Use ask_someone to write a question"),
+            "P-076: Ask someone must insert the prompt, got: {text:?}"
+        );
+        assert_eq!(rt.state.app.active_draft(), text);
+
+        // Caret in the middle of a draft: inserts between the two halves.
+        let mut st_mid = make_ask_someone_state("Migration plan for the SQLite schema.");
+        st_mid.composer_edit.replace_text("hello world");
+        st_mid.composer_edit.set_selection(6, 6);
+        st_mid.app.set_active_draft("hello world".into());
+        let mut rt_mid = run_ui(st_mid);
+
+        rt_mid.click("primary-act-7-ask-someone");
+        rt_mid.frame(0.4);
+
+        let mid_text = rt_mid.state.composer_edit.text.clone();
+        assert!(
+            mid_text.starts_with("hello Use ask_someone"),
+            "P-076: middle caret insert must preserve prefix, got: {mid_text:?}"
+        );
+        assert!(
+            mid_text.ends_with(" world"),
+            "P-076: middle caret insert must preserve suffix, got: {mid_text:?}"
+        );
+
+        // Empty draft: inserts cleanly with no leading whitespace.
+        let st_empty = make_ask_someone_state("Migration plan for the SQLite schema.");
+        let mut rt_empty = run_ui(st_empty);
+
+        rt_empty.click("primary-act-7-ask-someone");
+        rt_empty.frame(0.4);
+
+        let empty_text = rt_empty.state.composer_edit.text.clone();
+        assert!(
+            empty_text.starts_with("Use ask_someone to write a question"),
+            "P-076: empty draft insert must start directly with prompt, got: {empty_text:?}"
+        );
+
+        // Caret at start: keeps existing text after prompt.
+        let mut st_start = make_ask_someone_state("Migration plan for the SQLite schema.");
+        st_start.composer_edit.replace_text("abc");
+        st_start.composer_edit.set_selection(0, 0);
+        st_start.app.set_active_draft("abc".into());
+        let mut rt_start = run_ui(st_start);
+
+        rt_start.click("primary-act-7-ask-someone");
+        rt_start.frame(0.4);
+
+        let start_text = rt_start.state.composer_edit.text.clone();
+        assert!(
+            start_text.starts_with("Use ask_someone") && start_text.ends_with("\n\nabc"),
+            "P-076: start caret insert must keep existing draft after prompt, got: {start_text:?}"
+        );
+
+        // Active selection over draft: collapses to caret so existing draft is never wiped.
+        let mut st_sel = make_ask_someone_state("Migration plan for the SQLite schema.");
+        st_sel.composer_edit.replace_text("abc");
+        st_sel.composer_edit.set_selection(0, 3);
+        st_sel.app.set_active_draft("abc".into());
+        let mut rt_sel = run_ui(st_sel);
+
+        rt_sel.click("primary-act-7-ask-someone");
+        rt_sel.frame(0.4);
+
+        let sel_text = rt_sel.state.composer_edit.text.clone();
+        assert!(
+            sel_text.starts_with("abc\n\nUse ask_someone"),
+            "P-076: active selection must not wipe draft \"abc\", got: {sel_text:?}"
+        );
+    }
 }
 
