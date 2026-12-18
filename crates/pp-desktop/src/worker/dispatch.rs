@@ -207,6 +207,9 @@ async fn handle_command(
         BackendCommand::SubscribeSubagents { on } => {
             cmd_panels::subscribe_subagents(&client, conn_id.as_deref(), on, seq).await?;
         }
+        cmd @ BackendCommand::StopWorkerBackgroundJobs { .. } => {
+            cmd_tasks::handle(client, emit_srv, cmd).await?;
+        }
         // ── lane: panels.changes ──────────────────────────────────────────
         //    panels.changes: add new items at the end of this lane.
         // ── end of panels.changes lane header ──

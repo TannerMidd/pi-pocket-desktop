@@ -157,7 +157,6 @@ fn is_owner_blocked(s: &DesktopState, approval: &TeamApproval) -> bool {
 
 #[derive(Debug, Clone)]
 struct LiveJob {
-    task_id: u64,
     command: String,
     queued: bool,
 }
@@ -169,7 +168,6 @@ fn worker_live_jobs(s: &DesktopState, conv_id: ConversationId) -> Vec<LiveJob> {
             .iter()
             .filter(|t| matches!(t.status.as_str(), "running" | "starting"))
             .map(|t| LiveJob {
-                task_id: t.task_id,
                 command: t.command.clone(),
                 queued: t.queued,
             })
@@ -189,7 +187,6 @@ fn worker_live_jobs(s: &DesktopState, conv_id: ConversationId) -> Vec<LiveJob> {
                     && matches!(t.status.as_str(), "running" | "starting")
             })
             .map(|t| LiveJob {
-                task_id: t.id,
                 command: t.label.clone(),
                 queued: false,
             })
@@ -1544,15 +1541,12 @@ fn render_team_item_row(
                         s.dispatch(AppAction::Abort(item_id));
                     }
 
+                    // The worker reads the job list itself, after the Abort: a confirm before
+                    // `LoadBackground` returns still stops the jobs (X-102).
                     if kind == TeamKind::LinkedWorker && (idle_with_jobs || also_jobs) {
-                        let jobs_to_stop = worker_live_jobs(s, item_id);
-                        for job in jobs_to_stop {
-                            s.send_command(BackendCommand::StopTask {
-                                conv_id: item_id,
-                                kind: "pocket.background".to_string(),
-                                task_id: job.task_id,
-                            });
-                        }
+                        s.send_command(BackendCommand::StopWorkerBackgroundJobs {
+                            conv_id: item_id,
+                        });
                     }
                 },
             ));
@@ -2076,7 +2070,8 @@ mod tests {
             "expected 'Also stop its 2 jobs', got: {cb_text:?}"
         );
 
-        // Confirm with box checked -> 1 Abort + 2 StopTask (only running/starting, not done)
+        // Confirm with box checked -> 1 Abort, then 1 Stop jobs (the worker reads the list and
+        // stops the running and starting jobs, X-102)
         drain_cmds(&mut rx);
         rt.click("team-stop-confirm-201");
         rt.frame(0.016);
@@ -2087,22 +2082,19 @@ mod tests {
             .filter(|c| matches!(c, BackendCommand::App(AppAction::Abort(201))))
             .count();
         assert_eq!(aborts, 1, "expected 1 Abort(201), got: {cmds:?}");
-
-        let stopped_tasks: Vec<u64> = cmds
+        let abort_at = cmds
             .iter()
-            .filter_map(|c| match c {
-                BackendCommand::StopTask {
-                    conv_id: 201,
-                    kind,
-                    task_id,
-                } if kind == "pocket.background" => Some(*task_id),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            stopped_tasks,
-            vec![11, 12],
-            "expected 2 StopTask for live jobs 11 & 12, got: {cmds:?}"
+            .position(|c| matches!(c, BackendCommand::App(AppAction::Abort(201))));
+        let stop_jobs_at = cmds.iter().position(|c| {
+            matches!(c, BackendCommand::StopWorkerBackgroundJobs { conv_id: 201 })
+        });
+        assert!(
+            stop_jobs_at.is_some() && abort_at < stop_jobs_at,
+            "expected Abort(201) and then StopWorkerBackgroundJobs(201), got: {cmds:?}"
+        );
+        assert!(
+            !cmds.iter().any(|c| matches!(c, BackendCommand::StopTask { .. })),
+            "the jobs are stopped by the worker command only: {cmds:?}"
         );
 
         // Arm again, uncheck box, confirm -> 1 Abort and 0 job stops
@@ -2126,9 +2118,10 @@ mod tests {
             "unchecked confirm must still Abort"
         );
         assert!(
-            !cmds2
-                .iter()
-                .any(|c| matches!(c, BackendCommand::StopTask { .. })),
+            !cmds2.iter().any(|c| matches!(
+                c,
+                BackendCommand::StopTask { .. } | BackendCommand::StopWorkerBackgroundJobs { .. }
+            )),
             "unchecked confirm must NOT stop background jobs: {cmds2:?}"
         );
 
@@ -2207,21 +2200,60 @@ mod tests {
                 .any(|c| matches!(c, BackendCommand::App(AppAction::Abort(_)))),
             "idle worker Stop jobs must NOT send Abort, got: {cmds:?}"
         );
-        let stopped_tasks: Vec<u64> = cmds
+        let stop_jobs = cmds
             .iter()
-            .filter_map(|c| match c {
-                BackendCommand::StopTask {
-                    conv_id: 201,
-                    kind,
-                    task_id,
-                } if kind == "pocket.background" => Some(*task_id),
-                _ => None,
-            })
-            .collect();
+            .filter(|c| matches!(c, BackendCommand::StopWorkerBackgroundJobs { conv_id: 201 }))
+            .count();
         assert_eq!(
-            stopped_tasks,
-            vec![21, 22],
-            "idle worker Stop jobs must stop both live jobs, got: {cmds:?}"
+            stop_jobs, 1,
+            "idle worker Stop jobs must send one StopWorkerBackgroundJobs(201), got: {cmds:?}"
+        );
+    }
+
+    /// X-102: a confirm before `LoadBackground` returns (no job list in the room or on the
+    /// Running board, only the session's job count) still stops the worker's jobs.
+    #[test]
+    fn t50_x102_stop_jobs_before_the_list_loads_still_stops_them() {
+        let (mut st, mut rx) = base_state();
+
+        let mut w = linked_worker(201, "Idle runner");
+        w.busy = false;
+        w.waiting = false;
+        w.background = Some(2);
+        st.app.sessions.push(w);
+        st.app.rooms.remove(&201);
+        st.app.running_board = None;
+
+        let mut rt = run_app(st, (1280.0, 900.0));
+        drain_cmds(&mut rx);
+        assert_eq!(element_text_inside(&rt, "team-stop-201"), "Stop jobs");
+
+        rt.click("team-stop-201");
+        rt.frame(0.016);
+        let armed = drain_cmds(&mut rx);
+        assert!(
+            armed
+                .iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::LoadBackground(201)))),
+            "arming asks for the job list to show it: {armed:?}"
+        );
+
+        // The person confirms before the list comes back.
+        rt.click("team-stop-confirm-201");
+        rt.frame(0.016);
+        let cmds = drain_cmds(&mut rx);
+        assert_eq!(
+            cmds.iter()
+                .filter(|c| matches!(c, BackendCommand::StopWorkerBackgroundJobs { conv_id: 201 }))
+                .count(),
+            1,
+            "an early confirm must still stop the jobs, got: {cmds:?}"
+        );
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| matches!(c, BackendCommand::App(AppAction::Abort(_)))),
+            "an idle worker is not aborted: {cmds:?}"
         );
     }
 

@@ -127,13 +127,14 @@ pub fn spawn_backend_worker(
             let mut scope = ConnectionScope::new(emit.clone(), server_app_owned.clone());
 
             // Starts a connection to `$url`. The old connection's command tasks, queues and polls
-            // can no longer emit; on another server, the next connection names no session (TR-02).
+            // can no longer emit; on another server, the next connection names no session (TR-02)
+            // and the link forgets the last person (X-104).
             macro_rules! connect_to {
                 ($url:expr, $token:expr, $choice:expr, $local:expr, $reset_retry:expr) => {{
                     let url: String = $url;
                     let token: String = $token;
                     if scope.begin(&url) {
-                        sse_link.want(None);
+                        sse_link.reset();
                     }
                     if $reset_retry {
                         auth_retry_done.store(false, Ordering::SeqCst);

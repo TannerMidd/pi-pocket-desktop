@@ -247,11 +247,14 @@ fn is_shutdown(shutdown: &watch::Receiver<bool>) -> bool {
 ///
 /// The owner sets the wanted session before it asks the server to switch. So a connection that
 /// starts later names the session on screen, also when the switch fails or comes during a
-/// reconnect. The loop clears it when the server says that this session is missing (TR-11).
+/// reconnect. The loop clears it when the server says that this session is missing (TR-11), and
+/// when a `hello` names another person than the last one (X-104).
 #[derive(Clone, Debug)]
 pub struct SseLink {
     wanted: Arc<watch::Sender<Option<ConversationId>>>,
     wake: Arc<Notify>,
+    /// The user id of the last `hello` on this link.
+    person: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl Default for SseLink {
@@ -265,6 +268,7 @@ impl SseLink {
         Self {
             wanted: Arc::new(watch::Sender::new(wanted)),
             wake: Arc::new(Notify::new()),
+            person: Arc::default(),
         }
     }
 
@@ -288,6 +292,35 @@ impl SseLink {
                 false
             }
         })
+    }
+
+    /// Keeps the person of a `hello`. When it is another person than the last one, clears the
+    /// wanted session and returns `true`: the new person starts with no session, as in the web
+    /// app, so no later connection asks for a session of the old person (X-104).
+    pub fn greet(&self, user_id: &str) -> bool {
+        let changed = {
+            let mut person = self
+                .person
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changed = person.as_deref().is_some_and(|last| last != user_id);
+            *person = Some(user_id.to_string());
+            changed
+        };
+        if changed {
+            self.want(None);
+        }
+        changed
+    }
+
+    /// Forgets the wanted session and the last person: the next connection goes to another
+    /// server.
+    pub fn reset(&self) {
+        self.want(None);
+        *self
+            .person
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     /// Asks the loop to end its stream (or its wait) and connect again at once.
@@ -418,8 +451,14 @@ pub async fn run_linked_sse_loop(
                                     return;
                                 }
                                 if let Some(ev) = parse_sse_event(&frame.event, &frame.data) {
-                                    if let ServerEvent::Missing(ref missing) = ev {
-                                        link.forget(missing.conversation_id);
+                                    match ev {
+                                        ServerEvent::Missing(ref missing) => {
+                                            link.forget(missing.conversation_id);
+                                        }
+                                        ServerEvent::Hello(ref hello) => {
+                                            link.greet(&hello.user.id);
+                                        }
+                                        _ => {}
                                     }
                                     on_event(ev);
                                 }
@@ -1215,6 +1254,67 @@ mod tests {
         assert_eq!(link.wanted(), Some(7));
         assert!(link.forget(7));
         assert_eq!(link.wanted(), None);
+    }
+
+    /// X-104: a `hello` of another person clears the wanted session; the same person keeps it,
+    /// and a reset forgets the person too.
+    #[test]
+    fn t50_x104_person_change_clears_the_wanted_session() {
+        let link = SseLink::new(Some(7));
+        assert!(!link.greet("u1"), "the first hello is no change");
+        assert_eq!(link.wanted(), Some(7));
+        assert!(!link.greet("u1"));
+        assert_eq!(link.wanted(), Some(7));
+        assert!(link.greet("u2"), "another person is a change");
+        assert_eq!(link.wanted(), None);
+
+        link.want(Some(9));
+        link.reset();
+        assert_eq!(link.wanted(), None);
+        link.want(Some(9));
+        assert!(!link.greet("u3"), "after a reset, the first hello is no change");
+        assert_eq!(link.wanted(), Some(9));
+    }
+
+    /// X-104: through the loop, the connection after a `hello` of another person names no
+    /// session.
+    #[tokio::test]
+    async fn t50_x104_connection_after_person_change_names_no_session() {
+        let (base, requests, server) = t02_event_server(vec![
+            Some("event: hello\ndata: {\"connection\":\"c1\",\"user\":{\"id\":\"u1\",\"name\":\"A\",\"role\":\"owner\"}}\n\n"),
+            Some("event: hello\ndata: {\"connection\":\"c2\",\"user\":{\"id\":\"u2\",\"name\":\"B\",\"role\":\"member\"}}\n\n"),
+            Some("event: closing\ndata: {}\n\n"),
+        ])
+        .await;
+        let client = PocketClient::new(base, "test-tok").unwrap();
+        let (tx, rx) = watch::channel(false);
+        let loop_task = tokio::spawn(run_linked_sse_loop(
+            client,
+            "tab-1".to_string(),
+            SseLink::new(Some(7)),
+            rx,
+            move |ev| {
+                if matches!(ev, ServerEvent::Closing) {
+                    let _ = tx.send(true);
+                }
+            },
+        ));
+
+        tokio::time::timeout(Duration::from_secs(10), loop_task)
+            .await
+            .expect("the SSE loop must reconnect twice and then stop")
+            .unwrap();
+        server.abort();
+
+        let requests = requests.lock().unwrap().clone();
+        assert_eq!(
+            requests,
+            vec![
+                "GET /api/events?tab=tab-1&p=4&embedder=notify&c=7 HTTP/1.1".to_string(),
+                "GET /api/events?tab=tab-1&p=4&embedder=notify&c=7 HTTP/1.1".to_string(),
+                "GET /api/events?tab=tab-1&p=4&embedder=notify HTTP/1.1".to_string(),
+            ]
+        );
     }
 
     /// TR-02: a reconnect that the owner asks for ends an open stream at once (no backoff wait,

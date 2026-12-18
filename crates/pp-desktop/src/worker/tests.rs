@@ -2346,3 +2346,187 @@ async fn connfix_sc02_failed_send_gives_readable_error_without_url() {
         .collect();
     assert_eq!(errors, vec!["Cannot reach the server".to_string()]);
 }
+
+// ── T-50: Stop jobs reads the list itself (X-102); readable composer errors (X-108) ──
+
+/// A mock server for a worker with three background jobs (two live, one done). It logs every
+/// `(method, route)` without the `/api` part.
+async fn t50_spawn_mock_jobs_server() -> (
+    String,
+    Arc<Mutex<Vec<(String, String)>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_srv = seen.clone();
+    let handle = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let seen = seen_srv.clone();
+            tokio::spawn(async move {
+                let (head, _body) = read_request(&mut sock).await;
+                let first_line = head.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("");
+                let route = path.strip_prefix("/api").unwrap_or(path).to_string();
+                seen.lock().unwrap().push((method.clone(), route.clone()));
+                let (status, json) = if method == "GET" && route == "/c/42/background" {
+                    (
+                        "200 OK",
+                        r#"{"tasks":[{"id":"000031","taskId":31,"command":"vite dev","status":"running"},{"id":"000032","taskId":32,"command":"cargo build","status":"starting"},{"id":"000033","taskId":33,"command":"echo done","status":"done"}]}"#,
+                    )
+                } else if method == "GET" && route == "/running/board" {
+                    ("200 OK", r#"{"now":1760000000000,"sessions":[],"schedules":[]}"#)
+                } else if method == "POST" && route.ends_with("/stop") {
+                    ("200 OK", r#"{"ok":true}"#)
+                } else {
+                    ("404 Not Found", r#"{"error":"Not found"}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}"), seen, handle)
+}
+
+/// X-102: `StopWorkerBackgroundJobs` loads the job list and posts one stop for each running or
+/// starting job, then shows one notice with the count.
+#[tokio::test]
+async fn t50_x102_stop_worker_jobs_loads_the_list_and_stops_each_live_job() {
+    let (base_url, seen, server_task) = t50_spawn_mock_jobs_server().await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+
+    let cmd = BackendCommand::StopWorkerBackgroundJobs { conv_id: 42 };
+    assert!(!cmd.is_passive(), "Stop jobs is a user command");
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        1,
+        Arc::new(Mutex::new(HashMap::new())),
+        cmd,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    server_task.abort();
+
+    let reqs = seen.lock().unwrap().clone();
+    assert_eq!(reqs.first(), Some(&("GET".to_string(), "/c/42/background".to_string())));
+    let stops: Vec<&str> = reqs
+        .iter()
+        .filter(|(m, r)| m == "POST" && r.ends_with("/stop"))
+        .map(|(_, r)| r.as_str())
+        .collect();
+    assert_eq!(
+        stops,
+        vec!["/c/42/background/31/stop", "/c/42/background/32/stop"],
+        "two live jobs, two stops: {reqs:?}"
+    );
+
+    let evs = events.lock().unwrap().clone();
+    let notices: Vec<&str> = evs
+        .iter()
+        .filter_map(|e| match e {
+            BackendEvent::Server(ServerEvent::Notice(n)) => Some(n.message.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices, vec!["Stopped 2 background jobs."], "{evs:?}");
+    assert!(
+        !evs.iter()
+            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
+        "{evs:?}"
+    );
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::RunningBoardLoaded(_)))),
+        "the Running board reloads after the stops: {evs:?}"
+    );
+}
+
+/// X-108: a refused send (HTTP 500) shows the server's words, not the raw
+/// `API error (HTTP 500)` text; a refused upload too.
+#[tokio::test]
+async fn t50_x108_composer_errors_are_readable() {
+    let (base_url, _bodies, server_task) =
+        spawn_mock_submit_server("500 Internal Server Error").await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+    let (mut st, mut rx) = b107a_composer("hello");
+    st.submit_composer();
+    let events = b107a_run_queued(&client, &mut rx).await;
+    let error = events
+        .iter()
+        .find_map(|e| match e {
+            BackendEvent::SubmitFailed { error, .. } => Some(error.clone()),
+            _ => None,
+        })
+        .expect("a SubmitFailed event");
+    assert_eq!(error, "The server is busy.");
+    for ev in events {
+        st.apply_backend_event(ev);
+    }
+    let notice = st.app.notices.last().expect("a notice").message.clone();
+    assert!(notice.contains("The server is busy."), "{notice}");
+    assert!(
+        !notice.contains("HTTP") && !notice.contains("API error"),
+        "the notice must not show raw error text: {notice}"
+    );
+
+    let path = std::env::temp_dir().join(format!("t50-x108-{}.txt", std::process::id()));
+    std::fs::write(&path, b"note").expect("write a scratch file");
+    let uploaded: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let uploaded = uploaded.clone();
+        Arc::new(move |ev| uploaded.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        1,
+        Arc::new(Mutex::new(HashMap::new())),
+        BackendCommand::UploadAttachment {
+            conv_id: 2,
+            local_id: 1,
+            path: path.clone(),
+        },
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let _ = std::fs::remove_file(&path);
+    server_task.abort();
+    let upload_error = uploaded
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|e| match e {
+            BackendEvent::AttachmentUploaded { result: Err(e), .. } => Some(e.clone()),
+            _ => None,
+        })
+        .expect("a failed AttachmentUploaded event");
+    assert!(
+        !upload_error.contains("HTTP") && !upload_error.contains("API error"),
+        "the upload error must not show raw error text: {upload_error}"
+    );
+}
