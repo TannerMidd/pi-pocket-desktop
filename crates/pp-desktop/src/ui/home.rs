@@ -276,7 +276,7 @@ fn render_status_dot(
             crate::ui::working_mark::working_mark(
                 crate::ui::working_mark::WorkingKind::Quadrant,
                 8.0,
-                folder_color,
+                t.brand,
                 &format!("home-working-{sess_id}"),
                 t,
             ),

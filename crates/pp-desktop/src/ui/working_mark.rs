@@ -16,9 +16,33 @@
 //! square, the top-right one for the spinner, full opacity for the pulses). The pulse dots carry a
 //! soft ring, so a still pulse dot differs in shape from the solid "not read" dot. Every mark is
 //! hidden from assistive technology: its owner element says the state in words.
+use std::cell::Cell;
+
 use rune::{Beat, Color, Easing, El, Sequence, Shadow, StepPosition, col, el, row};
 
 use crate::theme_kit::PocketTokens;
+
+thread_local! {
+    /// Whether this thread draws the marks still: their first beat, with no sequence.
+    static STILL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Makes this thread draw the marks still (`true`) or moving (`false`).
+///
+/// Test threads draw them still (`DesktopState::new_with_demo`, beside the CIFIX-1 font hook): a
+/// headless `Runtime::frame(dt)` runs 1 frame at each wake inside `dt`, and many tests pass the
+/// absolute clock as `dt`, so a mark that wakes at 10 Hz would run thousands of frames. The
+/// OWN-1c tests turn the motion on again.
+#[cfg(test)]
+pub(crate) fn draw_still(still: bool) {
+    STILL.set(still);
+}
+
+/// Whether this thread draws the marks still.
+#[cfg(test)]
+pub(crate) fn draws_still() -> bool {
+    STILL.get()
+}
 
 /// Which of the web's working marks to draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,8 +146,13 @@ static LIVE_PULSE: [Beat; 3] = [
     Beat::new(1.8).opacity(1.0).easing(WEB_EASE_IN_OUT),
 ];
 
-fn repeating(beats: &'static [Beat], fps: f32) -> Sequence {
-    Sequence::new(beats).repeating().fps(fps)
+/// `e` playing `beats` on repeat at `fps`, or holding the first beat in a still thread.
+fn animate(e: El, beats: &'static [Beat], fps: f32) -> El {
+    if STILL.get() {
+        e.opacity(beats[0].opacity)
+    } else {
+        e.sequence(Sequence::new(beats).repeating().fps(fps))
+    }
 }
 
 /// The key of the moving part of a mark: the lit quadrant of [`WorkingKind::Quadrant`], the dot
@@ -133,9 +162,9 @@ pub fn lit_key(key: &str) -> String {
 }
 
 /// One of the web's animated working marks, `size` points square, keyed `key` (stable, so the
-/// animation keeps its phase while the view rebuilds). `color` is the square's colour (the
-/// folder's colour where the web uses `--folder`) or the pulse dot's colour; the spinner takes
-/// its colours from the theme. Hidden from assistive technology.
+/// animation keeps its phase while the view rebuilds). `color` is the square's or the pulse
+/// dot's colour: the desktop draws work in its accent (the web draws the square in the folder's
+/// colour); the spinner takes its colours from the theme. Hidden from assistive technology.
 pub fn working_mark(kind: WorkingKind, size: f32, color: Color, key: &str, t: &PocketTokens) -> El {
     match kind {
         WorkingKind::Quadrant => quadrant(size, color, key),
@@ -156,8 +185,8 @@ fn quadrant(size: f32, color: Color, key: &str) -> El {
     let lit = el()
         .key(lit_key(key))
         .size(q, q)
-        .fill(color)
-        .sequence(repeating(beats, QUADRANT_FPS));
+        .fill(color);
+    let lit = animate(lit, beats, QUADRANT_FPS);
     col()
         .key(key.to_string())
         .size(size, size)
@@ -180,12 +209,11 @@ fn spinner(size: f32, key: &str, t: &PocketTokens) -> El {
     let q = size / 2.0 - 1.0;
     let accent = t.brand;
     let cell = |place: &str, beats: &'static [Beat], lit: Color| {
-        el().size(q, q).fill(t.hair_strong).child(
-            el().key(format!("{key}-{place}"))
-                .size(q, q)
-                .fill(lit)
-                .sequence(repeating(beats, SPINNER_FPS)),
-        )
+        el().size(q, q).fill(t.hair_strong).child(animate(
+            el().key(format!("{key}-{place}")).size(q, q).fill(lit),
+            beats,
+            SPINNER_FPS,
+        ))
     };
     col()
         .key(key.to_string())
@@ -207,26 +235,24 @@ fn spinner(size: f32, key: &str, t: &PocketTokens) -> El {
 }
 
 fn pulse_dot(size: f32, color: Color, ring: f32, beats: &'static [Beat], key: &str) -> El {
-    let fps = PULSE_FPS;
+    let dot = el()
+        .key(lit_key(key))
+        .size(size, size)
+        .radius(size / 2.0)
+        .fill(color)
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 0.0,
+            blur: 0.0,
+            spread: ring,
+            color: color.alpha(color.a * 0.18),
+            inset: false,
+        });
     el().key(key.to_string())
         .size(size, size)
         .center()
         .a11y_hidden()
-        .child(
-            el().key(lit_key(key))
-                .size(size, size)
-                .radius(size / 2.0)
-                .fill(color)
-                .box_shadow(Shadow {
-                    x: 0.0,
-                    y: 0.0,
-                    blur: 0.0,
-                    spread: ring,
-                    color: color.alpha(color.a * 0.18),
-                    inset: false,
-                })
-                .sequence(repeating(beats, fps)),
-        )
+        .child(animate(dot, beats, PULSE_FPS))
 }
 
 #[cfg(test)]
@@ -241,9 +267,19 @@ mod tests {
         unread: bool,
     }
 
+    thread_local! {
+        static TOKENS: PocketTokens = {
+            let st = crate::app_state::DesktopState::default();
+            *crate::theme_kit::build_kit_cached_for_state(&st).ext::<PocketTokens>()
+        };
+    }
+
+    /// The theme tokens; the state that gives them makes the thread still, so the motion goes on
+    /// again after.
     fn tokens() -> PocketTokens {
-        let st = crate::app_state::DesktopState::default();
-        *crate::theme_kit::build_kit_cached_for_state(&st).ext::<PocketTokens>()
+        let t = TOKENS.with(|t| *t);
+        draw_still(false);
+        t
     }
 
     fn view(s: &Probe, _: &mut Cx<Probe>) -> El {
@@ -481,6 +517,42 @@ mod tests {
             quads >= 5,
             "the square has 4 dim quadrants and the lit one, got {quads}"
         );
+    }
+
+    /// A square drawn as this thread draws it (no change to the thread's motion).
+    fn still_view(_: &(), _: &mut Cx<()>) -> El {
+        let t = TOKENS.with(|t| *t);
+        col()
+            .size(40.0, 40.0)
+            .child(working_mark(WorkingKind::Quadrant, 8.0, t.brand, "m", &t))
+    }
+
+    #[test]
+    fn own1c_product_threads_move_and_test_threads_hold_the_marks() {
+        let product = std::thread::spawn(draws_still).join().unwrap();
+        assert!(!product, "a thread with no test hook draws the marks moving");
+        let held = std::thread::spawn(|| {
+            let _ = crate::app_state::DesktopState::default();
+            draws_still()
+        })
+        .join()
+        .unwrap();
+        assert!(held, "a test thread's DesktopState draws the marks still");
+        // The still pose is the first beat: the lit quadrant on the top-left, no wake.
+        let still = std::thread::spawn(|| {
+            TOKENS.with(|_| ());
+            draw_still(true);
+            let mut rt = Runtime::new((), still_view, (40.0, 40.0), Env::new(true, 1.0));
+            rt.frame(0.0);
+            rt.frame(0.45);
+            let (root, _) = rt.presented("m").unwrap();
+            let (lit, _) = rt.presented("m-lit").unwrap();
+            ((lit[0] - root[0]).abs() < 0.5 && (lit[1] - root[1]).abs() < 0.5, rt.next_wake())
+        })
+        .join()
+        .unwrap();
+        assert!(still.0, "a still square lights the top-left quadrant");
+        assert_eq!(still.1, None, "a still square asks for no wake");
     }
 
     #[test]

@@ -62,6 +62,8 @@ fn state(open: SessionListItem, others: Vec<SessionListItem>, unread: bool) -> D
         ..SeenClock::default()
     };
     st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+    // The state made this test thread draw the marks still; these tests check the motion.
+    crate::ui::working_mark::draw_still(false);
     st
 }
 
@@ -404,6 +406,24 @@ fn own1c_app_animates_only_while_work_runs_and_never_rebuilds_per_beat() {
         "no beat wakes the app after the work ends, got {:?}",
         rt.next_wake()
     );
+}
+
+/// Test threads draw the marks still: a coarse headless step (`Runtime::frame` with a large `dt`,
+/// as many tests pass the absolute clock) must not run a frame at every beat inside it.
+#[test]
+fn own1c_test_threads_draw_the_marks_still() {
+    let st = state(background(session(OPEN), 1, 0), vec![], false);
+    crate::ui::working_mark::draw_still(true);
+    let mut rt = run(st);
+    assert!(has(&rt, &format!("topbar-working-{OPEN}")), "the still mark shows");
+    let frames = rt.stats.commits;
+    rt.frame(1_000.0);
+    assert!(
+        rt.next_wake().is_none_or(|w| w.as_secs_f64() > 0.25),
+        "a still mark asks for no beat, got {:?}",
+        rt.next_wake()
+    );
+    assert!(rt.stats.commits <= frames + 2, "no frame per beat inside a long step");
 }
 
 /// CPU time of this thread in seconds (`/proc/thread-self/stat` `utime + stime`).

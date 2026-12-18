@@ -288,7 +288,7 @@ fn render_folded_session_tile(
         crate::ui::working_mark::working_mark(
             crate::ui::working_mark::WorkingKind::Quadrant,
             7.0,
-            folder_color,
+            dot_color,
             &format!("rail-working-{sess_id}"),
             t,
         )

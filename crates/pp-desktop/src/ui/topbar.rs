@@ -68,7 +68,7 @@ fn tab_status_dot(
         SessionMark::Working => working_mark(
             WorkingKind::Quadrant,
             8.0,
-            folder_color,
+            t.brand,
             &format!("tab-working-{sess_id}"),
             t,
         ),
@@ -456,11 +456,12 @@ fn room_status_dot(
                 .center()
                 .child(el().size(2.5, 2.5).radius(t.r_pill).fill(t.warn)),
         ),
-        // OWN-1c: the web's working square in the folder's colour (`web/style.css:8823-8859`).
+        // OWN-1c: the web's working square (`web/style.css:8823-8859`), in the desktop's working
+        // colour (the accent), as every other working mark of the desktop.
         SessionMark::Working => el().size(14.0, 14.0).center().child(working_mark(
             WorkingKind::Quadrant,
             10.0,
-            folder_color,
+            t.brand,
             &format!("topbar-working-{}", room.header.id),
             t,
         )),
