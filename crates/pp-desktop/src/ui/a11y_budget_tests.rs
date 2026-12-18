@@ -568,7 +568,7 @@ const BUDGET_A11Y_6: PkgBudget = PkgBudget {
 const BUDGET_A11Y_7: PkgBudget = PkgBudget {
     prefixes: &["chg-", "changes-", "diff-", "open-", "revert-", "all", "All", "toggle"],
     rows: &[
-        (View::InspectorChanges, WIDE, budget(0, 5, 25, 0, 0, 0, 9)),
+        (View::InspectorChanges, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     ],
 };
 

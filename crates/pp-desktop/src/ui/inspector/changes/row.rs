@@ -3,12 +3,13 @@ use std::hash::{Hash, Hasher};
 use pp_protocol::types::{ChangedFile, ConversationId};
 use pp_state::{AppAction, InspectorTab};
 use rune::{Color, Cursor, El, TextStyle, Tx, WakeKey, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 
 use super::super::files::is_image_path;
 use super::super::widgets::badge_pill;
@@ -199,8 +200,7 @@ pub(super) fn render_changed_file_row_for_state(
     let path_for_open = file.path.clone();
     let path_for_revert = file.path.clone();
 
-    let viewed_btn = row()
-        .key(format!("chg-viewed-{}", file.path))
+    let viewed_box = row()
         .size(16.0, 16.0)
         .center()
         .radius(4.0)
@@ -213,6 +213,16 @@ pub(super) fn render_changed_file_row_for_state(
                 t.hair_strong
             },
         )
+        .child(if viewed {
+            icons::svg(&icons::CHECK, 11.0, t.ok).a11y_hidden()
+        } else {
+            el()
+        });
+    let viewed_hit = row()
+        .key(format!("chg-viewed-{}", file.path))
+        .size(24.0, 24.0)
+        .center()
+        .radius(t.r_row)
         .hover_fill(if viewed { t.ok.alpha(0.24) } else { k.c.hover })
         .cursor(Cursor::Pointer)
         .hit()
@@ -221,7 +231,10 @@ pub(super) fn render_changed_file_row_for_state(
         } else {
             "Mark file as viewed"
         })
-        .on_press(move |st: &mut DesktopState| {
+        .child(viewed_box);
+    let viewed_btn = headless::Checkbox::new(viewed, kit_focus_ring(viewed_hit, k))
+        .label(format!("Viewed, {}", file.path))
+        .on_toggle(move |st: &mut DesktopState| {
             let patch = st
                 .app
                 .rooms
@@ -233,32 +246,19 @@ pub(super) fn render_changed_file_row_for_state(
             st.bump_changes_ui();
             st.save_prefs();
         })
-        .child(if viewed {
-            icons::svg(&icons::CHECK, 11.0, t.ok)
-        } else {
-            el()
-        });
+        .build()
+        .press_on_return();
 
-    let mut select_part = row()
+    let mut select_label = format!("{badge_ch} {}", file.path);
+    let mut select_body = row()
         .key(format!("chg-select-{}", file.path))
         .grow(1.0)
         .fluid()
+        .min_w(24.0)
+        .min_h(24.0)
         .gap(5.0)
         .items_center()
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(move |st: &mut DesktopState| {
-            st.diff_selected_idx = idx;
-            if let Some(r) = st.app.rooms.get_mut(&cid) {
-                r.selected_diff_path = Some(path_for_diff.clone());
-            }
-            st.dispatch(AppAction::LoadDiff {
-                id: cid,
-                path: path_for_diff.clone(),
-            });
-            st.sync_diff_state();
-            st.diff_state.set_wrap(st.diff_wrap);
-        })
+        .radius(t.r_row)
         .child(
             el().size(18.0, 18.0)
                 .center()
@@ -282,7 +282,8 @@ pub(super) fn render_changed_file_row_for_state(
         );
 
     if file.by_pi {
-        select_part = select_part.child(badge_pill("Pi", t.brand, t.brand_soft, k, t));
+        select_label.push_str(" Pi");
+        select_body = select_body.child(badge_pill("Pi", t.brand, t.brand_soft, k, t));
     }
 
     let added_n = file.added.filter(|&n| n > 0);
@@ -297,19 +298,43 @@ pub(super) fn render_changed_file_row_for_state(
             .radius(t.r_pill)
             .fill(t.well);
         if let Some(added) = added_n {
+            select_label.push_str(&format!(" +{added}"));
             stats = stats.child(text(format!("+{added}")).font(stat_style).color(t.ok));
         }
         if let Some(removed) = removed_n {
+            select_label.push_str(&format!(" −{removed}"));
             stats = stats.child(text(format!("−{removed}")).font(stat_style).color(t.err));
         }
-        select_part = select_part.child(stats);
+        select_body = select_body.child(stats);
     }
 
+    let select_part = sheet_button(
+        select_body,
+        select_label,
+        false,
+        k,
+        move |st: &mut DesktopState| {
+            st.diff_selected_idx = idx;
+            if let Some(r) = st.app.rooms.get_mut(&cid) {
+                r.selected_diff_path = Some(path_for_diff.clone());
+            }
+            st.dispatch(AppAction::LoadDiff {
+                id: cid,
+                path: path_for_diff.clone(),
+            });
+            st.sync_diff_state();
+            st.diff_state.set_wrap(st.diff_wrap);
+            st.bump_changes_ui();
+        },
+    );
+
     let open_btn = (!is_deleted).then(|| {
-        row()
+        let open_body = row()
             .key(format!("open-{}", file.path))
+            .min_w(24.0)
+            .min_h(24.0)
             .px(6.0)
-            .py(3.0)
+            .py(2.0)
             .gap(3.5)
             .items_center()
             .radius(t.r_row)
@@ -317,18 +342,18 @@ pub(super) fn render_changed_file_row_for_state(
             .border(1.0, t.hair)
             .hover_fill(t.card_raised)
             .hover_border(t.hair_strong)
-            .cursor(Cursor::Pointer)
-            .hit()
-            .role("button")
-            .focusable(true)
-            .press_on_return()
-            .label(format!("Open {}", file.path))
             .help("Open the file")
-            .on_press(move |st: &mut DesktopState| {
+            .child(icons::svg(&icons::FILE, 11.5, t.muted).a11y_hidden())
+            .child(text("Open").font(k.ty.small).color(t.muted));
+        sheet_button(
+            open_body,
+            format!("Open {}", file.path),
+            false,
+            k,
+            move |st: &mut DesktopState| {
                 st.open_changed_file(cid, &path_for_open);
-            })
-            .child(icons::svg(&icons::FILE, 11.5, t.muted))
-            .child(text("Open").font(k.ty.small).color(t.muted))
+            },
+        )
     });
 
     let revert_btn = can_revert.then(|| {
@@ -357,8 +382,10 @@ pub(super) fn render_changed_file_row_for_state(
 
         let mut btn = row()
             .key(format!("revert-{}", file.path))
+            .min_w(24.0)
+            .min_h(24.0)
             .px(6.5)
-            .py(3.0)
+            .py(2.0)
             .gap(3.5)
             .items_center()
             .radius(t.r_row)
@@ -381,16 +408,7 @@ pub(super) fn render_changed_file_row_for_state(
                 t.err_soft
             })
             .hover_border(t.err.alpha(if confirming { 0.75 } else { 0.45 }))
-            .cursor(Cursor::Pointer)
-            .hit()
-            .role("button")
-            .focusable(true)
-            .press_on_return()
-            .label(revert_a11y)
-            .help(revert_help)
-            .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
-                st.press_revert_change(cid, &path_for_revert, is_new, Some(tx));
-            });
+            .help(revert_help);
 
         if !confirming {
             let icon = if is_new {
@@ -400,11 +418,11 @@ pub(super) fn render_changed_file_row_for_state(
             };
             btn = btn.child(
                 el().key(format!("revert-icon-{}", file.path))
-                    .child(icons::svg(icon, 11.5, t.muted)),
+                    .child(icons::svg(icon, 11.5, t.muted).a11y_hidden()),
             );
         }
 
-        btn.child(
+        let btn = btn.child(
             text(revert_text)
                 .key(format!("revert-label-{}", file.path))
                 .font(if confirming {
@@ -413,16 +431,24 @@ pub(super) fn render_changed_file_row_for_state(
                     k.ty.small
                 })
                 .color(if confirming { t.err } else { t.muted }),
-        )
+        );
+        let btn = kit_focus_ring(btn.cursor(Cursor::Pointer).hit(), k);
+        headless::Button::new(btn)
+            .label(revert_a11y)
+            .press_on_return(true)
+            .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+                st.press_revert_change(cid, &path_for_revert, is_new, Some(tx));
+            })
+            .build()
     });
 
     let mut row_el = row()
         .key(format!("chg-{}", file.path))
         .w_full()
         .min_w(0.0)
-        .px(6.0)
-        .py(5.0)
-        .gap(5.0)
+        .px(4.0)
+        .py(2.0)
+        .gap(4.0)
         .items_center()
         .radius(t.r_row)
         .fill(if selected {
