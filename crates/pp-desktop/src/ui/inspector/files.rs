@@ -1390,8 +1390,12 @@ mod tests {
         let mut clock = 2.0;
 
         // Tab reaches the tree in a single Tab stop; the next Tab leaves the tree.
+        // The bound is only a guard against an endless loop: the sidebar and the
+        // transcript hold many Tab stops before the inspector (A11Y-3, A11Y-5).
         let mut reached_tree = false;
-        for _ in 0..80 {
+        let mut tabs_to_tree = 0;
+        for _ in 0..400 {
+            tabs_to_tree += 1;
             rt.key(KeyEvent {
                 key: Key::Tab,
                 mods: Mods::NONE,
@@ -1403,7 +1407,8 @@ mod tests {
                 break;
             }
         }
-        assert!(reached_tree, "Tab must reach the first tree row");
+        assert!(reached_tree, "Tab must reach the first tree row (pressed Tab {tabs_to_tree} times)");
+        eprintln!("b335a_p201: Tab stops before the file tree: {tabs_to_tree}");
 
         rt.key(KeyEvent {
             key: Key::Tab,
