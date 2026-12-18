@@ -3,13 +3,14 @@ use pp_protocol::types::ConversationId;
 use rune::{
     Color, Cursor, El, SurfaceFit, col, el, row, text,
 };
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 
 use crate::app_state::{
     DesktopState, PendingAttachment, restored_attachment_preview_key, restored_image_upload_path,
 };
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
 
 use super::{dismiss_icon_button, format_byte_size, is_dismiss_disabled, truncate_chars};
 
@@ -82,7 +83,7 @@ fn render_attachment_chip(
             .size(28.0, 28.0)
             .radius(6.0)
             .fill(t.card_raised)
-            .child(icons::svg(icon, 14.0, t.muted))
+            .child(icons::svg(icon, 14.0, t.muted).a11y_hidden())
     };
 
     let mut meta = row().items_center().gap(5.0).min_w(0.0);
@@ -138,32 +139,42 @@ fn render_attachment_chip(
 
     if has_err && !att.uploading {
         let disabled = is_dismiss_disabled();
+        let retry_label = format!("Retry {}", att.filename);
         let retry_base = row()
             .key(format!("pending-att-retry-{local_id}"))
-            .role("button")
-            .label(format!("Retry {}", att.filename))
             .help("Retry uploading this attachment")
-            .items_center()
+            .center()
+            .min_w(24.0)
+            .min_h(24.0)
             .px(6.0)
             .py(2.0)
             .radius(t.r_row)
             .fill(Color::TRANSPARENT);
         let retry_btn = if disabled {
-            retry_base
-                .disabled(true)
+            let body = retry_base
                 .cursor(Cursor::NotAllowed)
                 .hit()
-                .child(text("Retry").font(k.ty.small_medium).color(t.faint))
+                .child(text("Retry").font(k.ty.small_medium).color(t.faint));
+            headless::Button::new(body)
+                .label(retry_label)
+                .disabled(true)
+                .build()
         } else {
-            retry_base
-                .cursor(Cursor::Pointer)
-                .hit()
-                .focusable(true)
-                .hover_fill(k.c.hover)
+            let body = kit_focus_ring(
+                retry_base
+                    .cursor(Cursor::Pointer)
+                    .hit()
+                    .hover_fill(k.c.hover)
+                    .child(text("Retry").font(k.ty.small_medium).color(t.link)),
+                k,
+            );
+            headless::Button::new(body)
+                .label(retry_label)
+                .press_on_return(true)
                 .on_press(move |s: &mut DesktopState| {
                     s.retry_attachment_upload(room_id, local_id);
                 })
-                .child(text("Retry").font(k.ty.small_medium).color(t.link))
+                .build()
         };
         chip = chip.child(retry_btn);
     }
@@ -191,34 +202,38 @@ pub(super) fn render_inline_files_strip(inline_on: bool, k: &Kit, t: &PocketToke
         (t.well, t.hair, t.muted)
     };
 
+    let pill_visual = row()
+        .key("composer-inline-files-pill")
+        .help("Include contents of @mentioned files inline with your message")
+        .preserve_focus_on_press(true)
+        .min_w(24.0)
+        .min_h(24.0)
+        .items_center()
+        .gap(5.0)
+        .px(9.0)
+        .py(3.0)
+        .radius(t.r_pill)
+        .fill(fill)
+        .hover_fill(if inline_on { t.brand.alpha(0.22) } else { t.card_raised })
+        .border(1.0, border)
+        .child(icons::svg(&icons::CLIP, 12.5, fg).a11y_hidden())
+        .child(text(label).font(k.ty.small_medium).color(fg));
+
     row()
         .key("composer-inline-files-row")
         .w_full()
         .items_center()
         .pt(4.0)
-        .child(
-            row()
-                .key("composer-inline-files-pill")
-                .role("button")
-                .label(label)
-                .help("Include contents of @mentioned files inline with your message")
-                .cursor(Cursor::Pointer)
-                .hit()
-                .preserve_focus_on_press(true)
-                .items_center()
-                .gap(5.0)
-                .px(9.0)
-                .py(3.0)
-                .radius(t.r_pill)
-                .fill(fill)
-                .hover_fill(if inline_on { t.brand.alpha(0.22) } else { t.card_raised })
-                .border(1.0, border)
-                .on_press(|s: &mut DesktopState| {
-                    s.composer_inline_files = !s.composer_inline_files;
-                })
-                .child(icons::svg(&icons::CLIP, 12.5, fg))
-                .child(text(label).font(k.ty.small_medium).color(fg)),
-        )
+        .child(sheet_toggle(
+            pill_visual,
+            label,
+            None,
+            inline_on,
+            k,
+            |s: &mut DesktopState| {
+                s.composer_inline_files = !s.composer_inline_files;
+            },
+        ))
 }
 
 #[cfg(test)]
@@ -846,5 +861,292 @@ mod tests {
     fn t86_x191_non_image_heic_and_corrupt_bytes_stay_plain_chip() {
         t86_assert_non_previewable_chips_skip_fetch();
         t86_assert_corrupt_image_bytes_fall_back_to_plain_chip();
+    }
+
+    fn a11y20_color_close(a: rune::Color, b: rune::Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn a11y20_has_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: rune::Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    color,
+                    ..
+                } if *width > 0.0 && a11y20_color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn a11y20_tab_until_key(
+        rt: &mut Runtime<DesktopState>,
+        target_key: &str,
+        clock: &mut f64,
+    ) -> bool {
+        for _ in 0..60 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+            if rt.presented_focus_key() == Some(target_key) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn a11y20_a11y_node_has_image_child(tree: &serde_json::Value, key: &str) -> bool {
+        fn find_node<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+            if node.get("key").and_then(serde_json::Value::as_str) == Some(key) {
+                return Some(node);
+            }
+            node.get("children")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|kids| kids.iter().find_map(|c| find_node(c, key)))
+        }
+        fn has_image(node: &serde_json::Value) -> bool {
+            if node.get("role").and_then(serde_json::Value::as_str) == Some("image") {
+                return true;
+            }
+            node.get("children")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|kids| kids.iter().any(has_image))
+        }
+        find_node(tree, key)
+            .and_then(|n| n.get("children"))
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|kids| kids.iter().any(has_image))
+    }
+
+    #[inline(never)]
+    fn check_x306_retry_and_files_pill_return() -> Vec<String> {
+        let mut failures = Vec::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.composer_edit.replace_text("Check @src/main.rs please");
+        st.composer_inline_files = false;
+
+        let file_path = PathBuf::from("/tmp/a11y20-retry.png");
+        st.enqueue_attachment_upload(101, file_path);
+        let first_cmd = rx.try_recv().expect("initial UploadAttachment");
+        let local_id = match first_cmd {
+            BackendCommand::UploadAttachment { local_id, .. } => local_id,
+            other => panic!("unexpected initial command: {other:?}"),
+        };
+        let att = st
+            .pending_attachments
+            .of_mut(101)
+            .iter_mut()
+            .find(|a| a.local_id == local_id)
+            .expect("pending attachment");
+        att.uploading = false;
+        att.error = Some("Network timeout".into());
+
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let retry_key = format!("pending-att-retry-{local_id}");
+
+        let mut rt = Runtime::new(st, composer_view, (640.0, 400.0), Env::new(true, 1.0));
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            rt.frame(clock);
+            clock += 0.25;
+        }
+
+        assert_no_horizontal_overflow(&rt, "composer-attachments-row", "X-306 retry chip");
+        assert_no_horizontal_overflow(&rt, "composer-inline-files-row", "X-306 files pill");
+
+        for (key, expected_prefix) in [
+            (retry_key.as_str(), "Retry"),
+            ("composer-inline-files-pill", "Send @files along: Off"),
+        ] {
+            let Some(el) = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            else {
+                failures.push(format!("X-306: missing `{key}`"));
+                continue;
+            };
+            if el.role != "button" {
+                failures.push(format!("X-306: `{key}` role must be `button`, got {:?}", el.role));
+            }
+            if !el.focusable {
+                failures.push(format!("X-306: `{key}` must be focusable (Tab stop)"));
+            }
+            let name = el.accessible_name.or(el.label).unwrap_or_default();
+            if !name.starts_with(expected_prefix) {
+                failures.push(format!(
+                    "X-306: `{key}` name must start with {expected_prefix:?}, got {name:?}"
+                ));
+            }
+            if el.rect[2] < 24.0 || el.rect[3] < 24.0 {
+                failures.push(format!(
+                    "X-306: `{key}` rect {:.1}x{:.1} is smaller than 24x24 pt",
+                    el.rect[2], el.rect[3]
+                ));
+            }
+        }
+
+        let tree: serde_json::Value =
+            serde_json::from_str(&rt.accessibility_json().to_string()).expect("valid a11y json");
+        if a11y20_a11y_node_has_image_child(&tree, "composer-inline-files-pill") {
+            failures.push(
+                "X-306: `composer-inline-files-pill` decorative CLIP icon must be a11y_hidden"
+                    .into(),
+            );
+        }
+
+        for issue in rt.a11y_audit() {
+            if issue.key.as_deref().is_some_and(|k| {
+                k == retry_key
+                    || k == "composer-inline-files-pill"
+                    || k == "composer-inline-files-row"
+            }) {
+                failures.push(format!(
+                    "X-306: a11y audit issue on {:?} ({:?}): {}",
+                    issue.key, issue.rule, issue.detail
+                ));
+            }
+        }
+
+        if !a11y20_tab_until_key(&mut rt, &retry_key, &mut clock) {
+            failures.push(format!("X-306: Tab did not reach `{retry_key}`"));
+        } else {
+            if !a11y20_has_focus_ring(&mut rt, clock, ring_color) {
+                failures.push(format!("X-306: focused `{retry_key}` must paint kit focus ring"));
+            }
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.1;
+            rt.frame(clock);
+            let resent = matches!(
+                rx.try_recv(),
+                Ok(BackendCommand::UploadAttachment {
+                    conv_id: 101,
+                    local_id: lid,
+                    ..
+                }) if lid == local_id
+            );
+            if !resent {
+                failures.push("X-306: Return on Retry must resend UploadAttachment".into());
+            }
+        }
+
+        if !a11y20_tab_until_key(&mut rt, "composer-inline-files-pill", &mut clock) {
+            failures.push("X-306: Tab did not reach `composer-inline-files-pill`".into());
+        } else {
+            if !a11y20_has_focus_ring(&mut rt, clock, ring_color) {
+                failures.push(
+                    "X-306: focused `composer-inline-files-pill` must paint kit focus ring".into(),
+                );
+            }
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.1;
+            rt.frame(clock);
+            if !rt.state.composer_inline_files {
+                failures.push(
+                    "X-306: Return on `composer-inline-files-pill` must toggle inline files On"
+                        .into(),
+                );
+            }
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Text(" ".into()),
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.1;
+            rt.frame(clock);
+            if rt.state.composer_inline_files {
+                failures.push(
+                    "X-306: Space on `composer-inline-files-pill` must toggle inline files Off"
+                        .into(),
+                );
+            }
+        }
+
+        failures
+    }
+
+    #[inline(never)]
+    fn check_x306_retry_space() -> Vec<String> {
+        let mut failures = Vec::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.enqueue_attachment_upload(101, PathBuf::from("/tmp/a11y20-retry-space.png"));
+        let local_id = match rx.try_recv().expect("initial UploadAttachment") {
+            BackendCommand::UploadAttachment { local_id, .. } => local_id,
+            other => panic!("unexpected initial command: {other:?}"),
+        };
+        let att = st
+            .pending_attachments
+            .of_mut(101)
+            .iter_mut()
+            .find(|a| a.local_id == local_id)
+            .expect("pending attachment");
+        att.uploading = false;
+        att.error = Some("Timeout".into());
+
+        let retry_key = format!("pending-att-retry-{local_id}");
+        let mut rt = Runtime::new(st, composer_view, (640.0, 400.0), Env::new(true, 1.0));
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            rt.frame(clock);
+            clock += 0.25;
+        }
+        if !a11y20_tab_until_key(&mut rt, &retry_key, &mut clock) {
+            failures.push(format!("X-306: Tab did not reach `{retry_key}` for Space check"));
+        } else {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Text(" ".into()),
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.1;
+            rt.frame(clock);
+            let resent = matches!(
+                rx.try_recv(),
+                Ok(BackendCommand::UploadAttachment {
+                    conv_id: 101,
+                    local_id: lid,
+                    ..
+                }) if lid == local_id
+            );
+            if !resent {
+                failures.push("X-306: Space on Retry must resend UploadAttachment".into());
+            }
+        }
+        failures
+    }
+
+    #[test]
+    fn a11y20_x306_retry_and_files_pill_are_tab_stops() {
+        let mut failures = Vec::new();
+        failures.extend(check_x306_retry_and_files_pill_return());
+        failures.extend(check_x306_retry_space());
+        assert!(
+            failures.is_empty(),
+            "A11Y-20 X-306 failures ({}):\n- {}",
+            failures.len(),
+            failures.join("\n- ")
+        );
     }
 }
