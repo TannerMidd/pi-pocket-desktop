@@ -494,6 +494,7 @@ fn render_people_quote_strip(entry_id: u64, excerpt: &str, k: &Kit, t: &PocketTo
             t.muted,
             k.c.hover,
             "Stop quoting",
+            k,
             |st: &mut DesktopState| {
                 st.app.people_quote = None;
             },
