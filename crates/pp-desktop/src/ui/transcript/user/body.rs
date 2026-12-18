@@ -644,6 +644,8 @@ fn render_skill_chip(
     let pill = row()
         .key(key)
         .fluid()
+        .min_w(24.0)
+        .min_h(24.0)
         .items_center()
         .gap(5.0)
         .px(8.0)
@@ -651,7 +653,7 @@ fn render_skill_chip(
         .radius(t.r_pill)
         .fill(t.brand_soft)
         .border(1.0, t.brand.alpha(0.32))
-        .child(icons::svg(&icons::SPARKLE, 11.5, t.brand))
+        .child(icons::svg(&icons::SPARKLE, 11.5, t.brand).a11y_hidden())
         .child(
             text(skill.name)
                 .font(k.ty.small_medium)
@@ -670,7 +672,7 @@ fn render_skill_chip(
             k,
         );
         headless::Button::new(content)
-            .label(format!("Open skill {}", skill.name))
+            .label(format!("{}, open skill", skill.name))
             .press_on_return(true)
             .on_press(move |st: &mut DesktopState| {
                 st.open_file_in_viewer(conv_id, &loc_owned, None);
@@ -1682,7 +1684,7 @@ mod tests {
         assert_eq!(chip_el.role, "button");
         assert_eq!(
             chip_el.accessible_name.as_deref(),
-            Some("Open skill demo-skill")
+            Some("demo-skill, open skill")
         );
         assert_eq!(
             chip_el.help.as_deref(),
@@ -1814,5 +1816,231 @@ mod tests {
             "SI-01: skill message without a request must render the chip only (no prose block)"
         );
         assert_no_horizontal_overflow(&rt, "primary-user-1", "SI-01 bare skill bubble at 1280x800");
+    }
+
+    fn a11y23_color_close(a: rune::Color, b: rune::Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn a11y23_has_kit_focus_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring_color: rune::Color) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && a11y23_color_close(*color, ring_color)
+            )
+        })
+    }
+
+    #[inline(never)]
+    fn a11y23_check_skill_chip_activate(activate: rune::Key) {
+        let skill_path = "/repo/skills/demo/SKILL.md";
+        let skill_msg = format!(
+            "<skill name=\"demo-skill\" location=\"{skill_path}\">\n\
+             References are relative to /repo/skills/demo.\n\n\
+             Follow these instructions.\n\
+             </skill>\n\n\
+             Review src/pricing.ts"
+        );
+        let mut st = room_state(vec![user_entry(1, &skill_msg, None)]);
+        st.app.look = ThemeLook::Pocket;
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let mut clock = 2.0;
+
+        let chip_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("primary-user-1-skill"))
+            .expect("X-320: skill chip must render");
+        assert_eq!(chip_el.role, "button", "X-320: skill chip must be a button");
+        assert!(chip_el.focusable, "X-320: skill chip must be focusable");
+        assert!(
+            chip_el.target[2] >= 24.0 && chip_el.target[3] >= 24.0,
+            "X-320: skill chip hit target must be >= 24x24 pt, got {}x{}",
+            chip_el.target[2],
+            chip_el.target[3]
+        );
+        let name = chip_el
+            .accessible_name
+            .clone()
+            .or(chip_el.label.clone())
+            .unwrap_or_default();
+        assert_eq!(
+            name, "demo-skill, open skill",
+            "X-320: skill chip name must be \"demo-skill, open skill\", got {name:?}"
+        );
+        assert!(
+            name.starts_with("demo-skill"),
+            "X-320: skill chip name {name:?} must start with visible text \"demo-skill\""
+        );
+        assert_eq!(
+            chip_el.help.as_deref(),
+            Some(skill_path),
+            "X-320: skill chip help must keep the skill location"
+        );
+
+        let bad: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key.as_deref() == Some("primary-user-1-skill")
+                    && matches!(
+                        i.rule,
+                        rune::A11yAuditRule::UnnamedControl
+                            | rune::A11yAuditRule::LabelInNameMismatch
+                            | rune::A11yAuditRule::SmallTarget
+                            | rune::A11yAuditRule::FocusRoleMismatch
+                    )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "X-320: `primary-user-1-skill` must have zero a11y audit issues, got {bad:#?}"
+        );
+
+        // The decorative SPARKLE icon inside the skill chip must be hidden from a11y.
+        let all = rt.elements();
+        let row_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("primary-user-1-skill-row"))
+            .expect("X-320: skill chip row must render");
+        let chip_imgs: Vec<_> = all
+            .iter()
+            .enumerate()
+            .filter(|(idx, e)| {
+                if e.exiting || (e.role != "image" && e.role != "img") {
+                    return false;
+                }
+                let mut cur = Some(*idx);
+                while let Some(i) = cur {
+                    if i == row_idx {
+                        return true;
+                    }
+                    cur = all[i].parent;
+                }
+                false
+            })
+            .map(|(_, e)| (e.key.clone(), e.path.clone(), e.role))
+            .collect();
+        assert!(
+            chip_imgs.is_empty(),
+            "X-320: SPARKLE icon inside skill chip must be a11y_hidden, got {chip_imgs:?}"
+        );
+
+        assert_no_horizontal_overflow(&rt, "primary-user-1", "A11Y-23 X-320 skill chip at 1280x800");
+
+        let mut count = 0usize;
+        let mut reached = false;
+        for step in 1..=400 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.05;
+            rt.frame(clock);
+            count = step;
+            if rt.presented_focus_key() == Some("primary-user-1-skill") {
+                reached = true;
+                break;
+            }
+        }
+        eprintln!("a11y23_x320 ({activate:?}): Tab presses to `primary-user-1-skill`: {count}");
+        assert!(
+            reached,
+            "X-320: Tab must reach `primary-user-1-skill` within 400 steps (last focused = {:?})",
+            rt.presented_focus_key()
+        );
+        clock += 0.05;
+        assert!(
+            a11y23_has_kit_focus_ring(&mut rt, clock, ring_color),
+            "X-320: focused `primary-user-1-skill` must paint the kit focus ring"
+        );
+
+        rt.key(rune::KeyEvent {
+            key: activate.clone(),
+            mods: rune::Mods::NONE,
+        });
+        for _ in 0..3 {
+            clock += 0.1;
+            rt.frame(clock);
+        }
+        assert_eq!(rt.state.app.inspector, InspectorTab::Files);
+        assert_eq!(
+            rt.state.app.rooms[&101].selected_file_path.as_deref(),
+            Some(skill_path),
+            "X-320: {activate:?} on skill chip must open its location in Files"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y23_check_non_interactive_skill_chip() {
+        let skill_msg = "/skill:local-only Hello";
+        let mut st = room_state(vec![user_entry(1, skill_msg, None)]);
+        st.app.look = ThemeLook::Pocket;
+
+        let rt = run(st, (1280.0, 800.0));
+        let chip_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("primary-user-1-skill"))
+            .expect("X-320: non-interactive skill chip must render");
+        assert!(
+            chip_el.target[2] >= 24.0 && chip_el.target[3] >= 24.0,
+            "X-320: non-interactive skill chip must be >= 24x24 pt, got {}x{}",
+            chip_el.target[2],
+            chip_el.target[3]
+        );
+        let all = rt.elements();
+        let row_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("primary-user-1-skill-row"))
+            .expect("X-320: non-interactive skill chip row must render");
+        let chip_imgs: Vec<_> = all
+            .iter()
+            .enumerate()
+            .filter(|(idx, e)| {
+                if e.exiting || (e.role != "image" && e.role != "img") {
+                    return false;
+                }
+                let mut cur = Some(*idx);
+                while let Some(i) = cur {
+                    if i == row_idx {
+                        return true;
+                    }
+                    cur = all[i].parent;
+                }
+                false
+            })
+            .map(|(_, e)| (e.key.clone(), e.path.clone(), e.role))
+            .collect();
+        assert!(
+            chip_imgs.is_empty(),
+            "X-320: SPARKLE icon inside non-interactive skill chip must be a11y_hidden, got {chip_imgs:?}"
+        );
+        assert_no_horizontal_overflow(
+            &rt,
+            "primary-user-1",
+            "A11Y-23 X-320 non-interactive skill chip at 1280x800",
+        );
+    }
+
+    #[test]
+    fn a11y23_x320_skill_chip_name_starts_with_visible_text() {
+        a11y23_check_skill_chip_activate(rune::Key::Enter);
+        a11y23_check_skill_chip_activate(rune::Key::Text(" ".into()));
+        a11y23_check_non_interactive_skill_chip();
     }
 }
