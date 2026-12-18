@@ -83,6 +83,11 @@ pub enum BackendCommand {
     ExportMarkdown {
         id: ConversationId,
     },
+    /// Stops a running `!` shell command in `conv_id` (P-088).
+    StopShell {
+        conv_id: ConversationId,
+        task_id: u64,
+    },
     // ── lane: composer.send ───────────────────────────────────────────
     //    composer.send: add new items at the end of this lane.
     // ── end of composer.send lane header ──
@@ -646,7 +651,7 @@ impl BackendCommand {
             Self::LoadWorktreePreview { .. }
             | Self::LoadEarlierContext { .. }
             | Self::LoadFullEntry { .. } => true,
-            Self::ExportMarkdown { .. } => false,
+            Self::ExportMarkdown { .. } | Self::StopShell { .. } => false,
             // ── lane: composer.send ───────────────────────────────────────────
             //    composer.send: add new items at the end of this lane.
             // ── end of composer.send lane header ──

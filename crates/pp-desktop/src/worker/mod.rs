@@ -16,6 +16,7 @@ mod cmd_extensions;
 mod cmd_panels;
 mod cmd_sessions;
 mod cmd_settings;
+mod cmd_shell;
 mod cmd_tasks;
 mod cmd_tools;
 mod commands;

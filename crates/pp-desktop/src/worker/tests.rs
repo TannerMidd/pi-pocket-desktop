@@ -985,3 +985,95 @@ async fn b108a_p196_stop_task_routes_by_kind_and_reloads_board() {
 
     server_task.abort();
 }
+
+// ── B2-19d: `!` shell stop command (P-088) ──────────────────────────────────
+
+#[tokio::test]
+async fn b219d_p088_stop_shell_posts_stop_route() {
+    let (base_url, seen, server_task) = spawn_mock_stop_task_server().await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+
+    let cmd = BackendCommand::StopShell {
+        conv_id: 42,
+        task_id: 99,
+    };
+    assert!(!cmd.is_passive(), "StopShell must be user-initiated");
+
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        "tab-1".into(),
+        1,
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(Mutex::new(HashMap::new())),
+        cmd,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    let reqs = seen.lock().unwrap().clone();
+    assert_eq!(
+        reqs,
+        vec![
+            ("POST".to_string(), "/c/42/shell/99/stop".to_string()),
+            ("GET".to_string(), "/running/board".to_string()),
+        ],
+        "StopShell must post the shell stop route and refresh the running board"
+    );
+
+    let evs = events.lock().unwrap().clone();
+    assert!(
+        evs.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::RunningBoardLoaded(b))
+                if b.now == 1_760_000_000_000
+        )),
+        "StopShell must emit RunningBoardLoaded after stopping, got: {evs:?}"
+    );
+    assert!(
+        !evs.iter()
+            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
+        "unexpected ActionError for StopShell: {evs:?}"
+    );
+
+    server_task.abort();
+
+    // Error path: a 404 from the stop route must emit ActionError (not passive).
+    let (err_url, err_task) = spawn_mock_404_server().await;
+    let err_client = PocketClient::new(&err_url, "test-token").expect("client");
+    events.lock().unwrap().clear();
+    execute_command(
+        err_client,
+        Some("conn-1".into()),
+        "tab-1".into(),
+        1,
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(Mutex::new(HashMap::new())),
+        BackendCommand::StopShell {
+            conv_id: 42,
+            task_id: 99,
+        },
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let err_evs = events.lock().unwrap().clone();
+    assert!(
+        err_evs
+            .iter()
+            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
+        "failed StopShell must emit ActionError, got: {err_evs:?}"
+    );
+    err_task.abort();
+}
