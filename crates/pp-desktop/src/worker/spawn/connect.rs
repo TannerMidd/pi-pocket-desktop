@@ -754,14 +754,6 @@ mod tests {
             .expect("the mock server runs")
     }
 
-    /// An address where nothing listens.
-    async fn closed_url() -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
-        format!("http://{addr}")
-    }
-
     async fn next_outcome(
         rx: &mut tokio_mpsc::UnboundedReceiver<ProbeOutcome>,
     ) -> Option<ProbeOutcome> {
@@ -774,7 +766,7 @@ mod tests {
     /// the T-09 words; nothing tries the address again and no switch comes.
     #[tokio::test]
     async fn connfix2_sf01_probe_of_an_unreachable_address_fails_once() {
-        let url = closed_url().await;
+        let (reserved, url) = crate::worker::tests::reserve_refused_loopback_url();
         let (tx, mut rx) = tokio_mpsc::unbounded_channel();
         let mut attempts = ConnectAttempts::default();
         attempts.try_connect(url.clone(), "tok".into(), tx);
@@ -793,6 +785,7 @@ mod tests {
             next_outcome(&mut rx).await.is_none(),
             "SF-01: one request, no retry"
         );
+        drop(reserved);
     }
 
     /// SF-01 (2), worker side: a server that answers with the key gives a switch, with the key

@@ -1490,13 +1490,17 @@ mod tests {
         b216e_p096_part_3();
     }
 
-    #[test]
-    fn b216e_p097_browser_call_shows_watch_in_browser_and_opens_inspector() {
-        let script = "await page.goto('http://127.0.0.1:3000');\nawait page.click('#submit');";
+    const B216E_P097_SCRIPT: &str =
+        "await page.goto('http://127.0.0.1:3000');\nawait page.click('#submit');";
+
+    /// Part 1 of `b216e_p097_browser_call_shows_watch_in_browser_and_opens_inspector`, in its own
+    /// frame so that its `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b216e_p097_part_1() {
         let st = room_with_tool(
             "c-browser-1",
             "browser",
-            json!({ "script": script }),
+            json!({ "script": B216E_P097_SCRIPT }),
             "Clicked #submit",
             Some(json!({ "address": "http://127.0.0.1:3000" })),
             false,
@@ -1551,12 +1555,17 @@ mod tests {
             find_by_key_suffix(&rt.elements(), "-browser-watch").is_none(),
             "Watch in the browser must hide while the Browser inspector tab is open"
         );
+    }
 
+    /// Part 2 of `b216e_p097_browser_call_shows_watch_in_browser_and_opens_inspector`, in its own
+    /// frame so that its `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b216e_p097_part_2() {
         // When room.browser reports available=false, Watch in the browser is hidden.
         let mut st_unavail = room_with_tool(
             "c-browser-unavail",
             "browser",
-            json!({ "script": script }),
+            json!({ "script": B216E_P097_SCRIPT }),
             "No browser",
             None,
             false,
@@ -1571,12 +1580,17 @@ mod tests {
             find_by_key_suffix(&rt_unavail.elements(), "-browser-watch").is_none(),
             "Watch in the browser must hide when server browser is unavailable"
         );
+    }
 
+    /// Part 3 of `b216e_p097_browser_call_shows_watch_in_browser_and_opens_inspector`, in its own
+    /// frame so that its `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b216e_p097_part_3() {
         // Opened browser step renders the full multi-line script in body_other.
         let st_open = room_with_tool(
             "c-browser-open",
             "browser",
-            json!({ "script": script }),
+            json!({ "script": B216E_P097_SCRIPT }),
             "Clicked #submit",
             None,
             false,
@@ -1595,7 +1609,16 @@ mod tests {
     }
 
     #[test]
-    fn b216e_p096_memory_forget_discard_missing_and_autoload() {
+    fn b216e_p097_browser_call_shows_watch_in_browser_and_opens_inspector() {
+        b216e_p097_part_1();
+        b216e_p097_part_2();
+        b216e_p097_part_3();
+    }
+
+    /// Part 1 of `b216e_p096_memory_forget_discard_missing_and_autoload`, in its own frame so
+    /// that its `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b216e_p096_forget_part_1() {
         // 1. Auto-loads memory once when room.memory is None and pocket-memory is active.
         let mut st_auto = room_with_tool(
             "c-mem-auto",
@@ -1627,7 +1650,12 @@ mod tests {
             loads, 1,
             "memory call with room.memory=None must auto-request LoadMemory once"
         );
+    }
 
+    /// Part 2 of `b216e_p096_memory_forget_discard_missing_and_autoload`, in its own frame so
+    /// that its `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b216e_p096_forget_part_2() {
         // 2. Forget proposal: Approve sends forget=Some(true), Discard sends DiscardMemory.
         let mut st_forget = room_with_tool(
             "c-mem-forget",
@@ -1713,8 +1741,13 @@ mod tests {
         }
         assert!(saw_forget_approve, "forget Approve must send forget=true");
         assert!(saw_discard, "Discard must send DiscardMemory");
+    }
 
-        // 3. Missing lesson: owner sees "No longer in memory.", viewer sees nothing.
+    /// Part 3 of `b216e_p096_memory_forget_discard_missing_and_autoload`, in its own frame so
+    /// that its `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b216e_p096_forget_part_3() {
+        // 3. Missing lesson: owner sees "No longer in memory.".
         let mut st_gone_owner = room_with_tool(
             "c-mem-gone",
             "memory",
@@ -1734,7 +1767,13 @@ mod tests {
         });
         let rt_go = run(st_gone_owner, (960.0, 700.0));
         assert!(find_by_text_contains(&rt_go.elements(), "No longer in memory.").is_some());
+    }
 
+    /// Part 4 of `b216e_p096_memory_forget_discard_missing_and_autoload`, in its own frame so
+    /// that its `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b216e_p096_forget_part_4() {
+        // 4. Missing lesson: viewer sees nothing.
         let mut st_gone_viewer = room_with_tool(
             "c-mem-gone-v",
             "memory",
@@ -1754,5 +1793,13 @@ mod tests {
         });
         let rt_gv = run(st_gone_viewer, (960.0, 700.0));
         assert!(find_by_text_contains(&rt_gv.elements(), "No longer in memory.").is_none());
+    }
+
+    #[test]
+    fn b216e_p096_memory_forget_discard_missing_and_autoload() {
+        b216e_p096_forget_part_1();
+        b216e_p096_forget_part_2();
+        b216e_p096_forget_part_3();
+        b216e_p096_forget_part_4();
     }
 }

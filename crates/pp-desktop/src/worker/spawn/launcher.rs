@@ -1090,15 +1090,14 @@ mod tests {
     /// `user_facing_error` (no `http://` and no `error sending request`).
     #[tokio::test]
     async fn t58_x134_blocked_app_owned_update_uses_user_facing_error() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
+        let (reserved, unreachable) = crate::worker::tests::reserve_refused_loopback_url();
 
-        let client = PocketClient::new(format!("http://{addr}"), "tok").unwrap();
+        let client = PocketClient::new(&unreachable, "tok").unwrap();
         let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = Arc::new(|_| {});
         let msg = blocked_app_owned_update(&client, &emit_srv)
             .await
             .expect("unreachable server must return a refusal message");
+        drop(reserved);
         let lower = msg.to_ascii_lowercase();
         assert!(
             !lower.contains("http://")
