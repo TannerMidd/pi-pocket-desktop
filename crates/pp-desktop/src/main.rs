@@ -13,6 +13,8 @@ mod b221b_tests;
 #[cfg(test)]
 mod connfix_tests;
 #[cfg(test)]
+mod paint_keep_tests;
+#[cfg(test)]
 mod size_tests;
 #[cfg(test)]
 mod t43_wire_tests;
