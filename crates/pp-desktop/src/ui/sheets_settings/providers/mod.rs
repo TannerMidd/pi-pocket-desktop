@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use pp_protocol::types::ModelRefreshResult;
 use pp_state::AppAction;
 use rune::{Cursor, El, ScrollSpec, col, el, row, text};
-use rune_kit::{Kit, ScrollBar, TextInput};
+use rune_kit::{Kit, ScrollBar, TextInput, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
@@ -25,8 +25,8 @@ use self::list::{
 };
 use super::auth_flow::render_auth_flow_card;
 use super::widgets::{
-    badge_pill, compact_btn, compact_icon_btn, compact_icon_btn_disabled, modal_header, modal_shell,
-    section_card, segment_item, segmented_container,
+    badge_pill, compact_btn, compact_icon_btn, compact_icon_btn_disabled, kit_focus_ring,
+    modal_header, modal_shell, section_card, segment_item, segmented_container,
 };
 
 // ---------------------------------------------------------------------------
@@ -481,7 +481,7 @@ fn append_subagent_models_section(
                     },
                 )
                 .child(if c.allowed {
-                    icons::svg(&icons::CHECK, 11.0, t.brand_fill_ink)
+                    icons::svg(&icons::CHECK, 11.0, t.brand_fill_ink).a11y_hidden()
                 } else {
                     el()
                 });
@@ -503,84 +503,94 @@ fn append_subagent_models_section(
                 )
                 .child(
                     badge_pill(&c.provider_label, t.muted, t.card, k, t)
-                        .key(format!("prov-subagent-prov-{}", c.spec)),
+                        .key(format!("prov-subagent-prov-{}", c.spec))
+                        .a11y_hidden(),
                 );
 
             if c.not_signed_in {
                 title_row = title_row.child(
                     badge_pill("not signed in", t.warn, t.warn_soft, k, t)
-                        .key(format!("prov-subagent-state-{}", c.spec)),
+                        .key(format!("prov-subagent-state-{}", c.spec))
+                        .a11y_hidden(),
                 );
             } else if c.needs_sign_in {
                 title_row = title_row.child(
                     badge_pill("needs sign-in", t.warn, t.warn_soft, k, t)
-                        .key(format!("prov-subagent-state-{}", c.spec)),
+                        .key(format!("prov-subagent-state-{}", c.spec))
+                        .a11y_hidden(),
                 );
             }
 
-            list_col = list_col.child(
-                row()
-                    .key(format!("prov-subagent-model-{}", c.spec))
-                    .w_full()
-                    .min_w(0.0)
-                    .px(10.0)
-                    .py(7.0)
-                    .gap(8.0)
-                    .items_center()
-                    .radius(t.r_row)
-                    .fill(if c.allowed { t.brand_soft } else { t.well })
-                    .border(
-                        1.0,
-                        if c.allowed {
-                            t.brand.alpha(0.4)
-                        } else {
-                            t.hair
-                        },
-                    )
-                    .hover_fill(if c.allowed { t.brand_soft } else { k.c.hover })
-                    .cursor(Cursor::Pointer)
-                    .hit()
-                    .on_press(move |st: &mut DesktopState| {
-                        if next_allowed {
-                            if !st
-                                .app
-                                .server_meta
-                                .subagent_models
-                                .iter()
-                                .any(|m| m == &spec_toggle)
-                            {
-                                st.app
-                                    .server_meta
-                                    .subagent_models
-                                    .push(spec_toggle.clone());
-                            }
-                        } else {
+            let row_body = row()
+                .key(format!("prov-subagent-model-{}", c.spec))
+                .w_full()
+                .min_w(0.0)
+                .px(10.0)
+                .py(7.0)
+                .gap(8.0)
+                .items_center()
+                .radius(t.r_row)
+                .fill(if c.allowed { t.brand_soft } else { t.well })
+                .border(
+                    1.0,
+                    if c.allowed {
+                        t.brand.alpha(0.4)
+                    } else {
+                        t.hair
+                    },
+                )
+                .hover_fill(if c.allowed { t.brand_soft } else { k.c.hover })
+                .cursor(Cursor::Pointer)
+                .hit()
+                .child(checkbox)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(title_row)
+                        .child(
+                            text(&c.spec)
+                                .font(k.ty.mono)
+                                .color(t.muted)
+                                .truncate()
+                                .fluid()
+                                .a11y_hidden(),
+                        ),
+                );
+            let mut cb = headless::Checkbox::new(c.allowed, kit_focus_ring(row_body, k))
+                .label(format!("{} ({})", c.display_name, c.spec))
+                .on_toggle(move |st: &mut DesktopState| {
+                    if next_allowed {
+                        if !st
+                            .app
+                            .server_meta
+                            .subagent_models
+                            .iter()
+                            .any(|m| m == &spec_toggle)
+                        {
                             st.app
                                 .server_meta
                                 .subagent_models
-                                .retain(|m| m != &spec_toggle);
+                                .push(spec_toggle.clone());
                         }
-                        st.dispatch(AppAction::SetSubagentModel {
-                            model: spec_toggle.clone(),
-                            allowed: next_allowed,
-                        });
-                    })
-                    .child(checkbox)
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(title_row)
-                            .child(
-                                text(&c.spec)
-                                    .font(k.ty.mono)
-                                    .color(t.muted)
-                                    .truncate()
-                                    .fluid(),
-                            ),
-                    ),
-            );
+                    } else {
+                        st.app
+                            .server_meta
+                            .subagent_models
+                            .retain(|m| m != &spec_toggle);
+                    }
+                    st.dispatch(AppAction::SetSubagentModel {
+                        model: spec_toggle.clone(),
+                        allowed: next_allowed,
+                    });
+                });
+            if c.not_signed_in {
+                cb = cb.description("not signed in");
+            } else if c.needs_sign_in {
+                cb = cb.description("needs sign-in");
+            }
+            list_col = list_col.child(cb.build().press_on_return());
         }
 
         if filtered.len() > limit {
@@ -612,4 +622,310 @@ fn append_subagent_models_section(
     );
 
     scroll_inner
+}
+
+#[cfg(test)]
+mod t62_tests {
+    use pp_protocol::types::{ModelSummary, ProviderRow};
+    use pp_state::{ActiveModal, AppAction};
+    use rune::{A11yAuditRule, Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+    use serde_json::{Value, json};
+    use tokio::sync::mpsc;
+
+    use crate::app_state::DesktopState;
+    use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
+    use crate::worker::BackendCommand;
+
+    const VIEW: (f32, f32) = (1280.0, 800.0);
+
+    fn find_el(rt: &Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("expected element with key `{key}`"))
+    }
+
+    fn find_a11y_node<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
+        if node.get("key").and_then(Value::as_str) == Some(key) {
+            return Some(node);
+        }
+        node.get("children")
+            .and_then(Value::as_array)
+            .and_then(|kids| kids.iter().find_map(|c| find_a11y_node(c, key)))
+    }
+
+    fn key_press(rt: &mut Runtime<DesktopState>, key: Key, clock: &mut f64) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::NONE,
+        });
+        *clock += 0.05;
+        rt.frame(*clock);
+    }
+
+    fn has_kit_focus_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring_color: Color) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && (color.r - ring_color.r).abs() < 1e-3
+                    && (color.g - ring_color.g).abs() < 1e-3
+                    && (color.b - ring_color.b).abs() < 1e-3
+                    && (color.a - ring_color.a).abs() < 1e-3
+            )
+        })
+    }
+
+    #[test]
+    fn t62_x147_subagent_model_rows_checkbox_role_name_checked_focus_and_toggle() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.user.role = "owner".to_string();
+        st.app.active_modal = Some(ActiveModal::Providers);
+        st.app.auth_flow = None;
+        st.app.providers = vec![
+            serde_json::from_value::<ProviderRow>(json!({
+                "id": "anthropic",
+                "name": "Anthropic",
+                "configured": true,
+                "apiKey": true,
+                "oauth": "Sign in",
+                "models": 2
+            }))
+            .expect("anthropic"),
+            serde_json::from_value::<ProviderRow>(json!({
+                "id": "openai",
+                "name": "OpenAI",
+                "configured": true,
+                "apiKey": true,
+                "oauth": null,
+                "models": 2
+            }))
+            .expect("openai"),
+        ];
+        st.app.models = vec![
+            ModelSummary {
+                provider: "anthropic".into(),
+                id: "claude-sonnet-4-6".into(),
+                name: "Claude Sonnet 4.6".into(),
+                context_window: 200_000,
+                reasoning: true,
+                images: true,
+                levels: vec!["off".into(), "high".into()],
+                scoped: Some(false),
+                sign_in: Some(false),
+            },
+            ModelSummary {
+                provider: "openai".into(),
+                id: "gpt-5.4".into(),
+                name: "GPT-5.4".into(),
+                context_window: 128_000,
+                reasoning: true,
+                images: true,
+                levels: vec!["off".into(), "medium".into()],
+                scoped: Some(false),
+                sign_in: Some(false),
+            },
+        ];
+        st.app.server_meta.subagent_models = vec!["anthropic/claude-sonnet-4-6".into()];
+
+        let k_ref = build_kit_cached_for_state(&st);
+        let t_ref = *k_ref.ext::<PocketTokens>();
+        let focus_ring_color = k_ref.c.border_focus;
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, VIEW, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.25);
+        }
+        while rx.try_recv().is_ok() {}
+
+        let checked_key = "prov-subagent-model-anthropic/claude-sonnet-4-6";
+        let unchecked_key = "prov-subagent-model-openai/gpt-5.4";
+
+        let checked_el = find_el(&rt, checked_key);
+        let unchecked_el = find_el(&rt, unchecked_key);
+
+        // Rest appearance & geometry stay intact and no focus ring paints at rest.
+        assert_eq!(checked_el.fill, t_ref.brand_soft);
+        assert_eq!(checked_el.radius, t_ref.r_row);
+        assert!((checked_el.rect[2] - 622.0).abs() < 0.05);
+        assert!((checked_el.rect[3] - 51.0).abs() < 0.05);
+        assert_eq!(unchecked_el.fill, t_ref.well);
+        assert_eq!(unchecked_el.radius, t_ref.r_row);
+        assert!((unchecked_el.rect[2] - 622.0).abs() < 0.05);
+        assert!((unchecked_el.rect[3] - 51.0).abs() < 0.05);
+        assert!(
+            !has_kit_focus_ring(&mut rt, 1.0, focus_ring_color),
+            "X-147: subagent rows must not paint a focus ring at rest"
+        );
+
+        // Role checkbox, accessible name, focusability, and checked/unchecked states.
+        assert_eq!(
+            checked_el.role, "checkbox",
+            "X-147: allowed row must have role checkbox"
+        );
+        assert!(checked_el.focusable, "X-147: allowed row must be focusable");
+        let checked_name = checked_el
+            .accessible_name
+            .clone()
+            .or(checked_el.label.clone())
+            .unwrap_or_default();
+        assert!(
+            checked_name.starts_with("Claude Sonnet 4.6"),
+            "X-147: checked row accessible name must start with display name, got {checked_name:?}"
+        );
+
+        assert_eq!(
+            unchecked_el.role, "checkbox",
+            "X-147: unallowed row must have role checkbox"
+        );
+        assert!(
+            unchecked_el.focusable,
+            "X-147: unallowed row must be focusable"
+        );
+        let unchecked_name = unchecked_el
+            .accessible_name
+            .clone()
+            .or(unchecked_el.label.clone())
+            .unwrap_or_default();
+        assert!(
+            unchecked_name.starts_with("GPT-5.4"),
+            "X-147: unchecked row accessible name must start with display name, got {unchecked_name:?}"
+        );
+
+        let a11y_tree: Value = serde_json::from_str(&rt.accessibility_json().to_string())
+            .expect("valid accessibility json");
+        let a11y_checked = find_a11y_node(&a11y_tree, checked_key).expect("checked row in a11y");
+        assert_eq!(a11y_checked["role"], "check-box");
+        let checked_states = a11y_checked["states"]
+            .as_array()
+            .expect("checked row states");
+        assert!(
+            checked_states.iter().any(|s| s.as_str() == Some("checked")),
+            "X-147: allowed row must expose checked state, got {checked_states:?}"
+        );
+
+        let a11y_unchecked =
+            find_a11y_node(&a11y_tree, unchecked_key).expect("unchecked row in a11y");
+        assert_eq!(a11y_unchecked["role"], "check-box");
+        let unchecked_states = a11y_unchecked["states"]
+            .as_array()
+            .expect("unchecked row states");
+        assert!(
+            unchecked_states
+                .iter()
+                .any(|s| s.as_str() == Some("unchecked")),
+            "X-147: unallowed row must expose unchecked state, got {unchecked_states:?}"
+        );
+
+        // Zero structural a11y audit regressions on subagent model rows (count never grows).
+        let issues = rt.a11y_audit();
+        assert!(
+            issues.len() <= 14,
+            "X-147: Providers a11y count must not grow above baseline 14 (got {}): {issues:#?}",
+            issues.len()
+        );
+        let bad_rows: Vec<_> = issues
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    A11yAuditRule::UnnamedControl
+                        | A11yAuditRule::FocusRoleMismatch
+                        | A11yAuditRule::LabelInNameMismatch
+                        | A11yAuditRule::DuplicateSiblingName
+                        | A11yAuditRule::UnnamedImage
+                )
+            })
+            .collect();
+        assert!(
+            bad_rows.is_empty(),
+            "X-147: Providers sheet with subagent checkboxes must have zero structural a11y issues: {bad_rows:#?}"
+        );
+
+        // Tab reaches the unchecked subagent row, paints focus ring, Space toggles ON, Return toggles OFF.
+        let mut clock = 2.0;
+        let mut reached = false;
+        for _ in 0..60 {
+            key_press(&mut rt, Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some(unchecked_key) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(
+            reached,
+            "X-147: Tab must reach `{unchecked_key}`; focus = {:?}",
+            rt.presented_focus_key()
+        );
+        assert!(
+            has_kit_focus_ring(&mut rt, clock, focus_ring_color),
+            "X-147: focused subagent row must paint kit focus ring"
+        );
+
+        key_press(&mut rt, Key::Text(" ".into()), &mut clock);
+        assert!(
+            rt.state
+                .app
+                .server_meta
+                .subagent_models
+                .iter()
+                .any(|m| m == "openai/gpt-5.4"),
+            "X-147: Space on focused subagent row must check it"
+        );
+        let mut cmds = Vec::new();
+        while let Ok(c) = rx.try_recv() {
+            cmds.push(c);
+        }
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::SetSubagentModel { model, allowed: true })
+                    if model == "openai/gpt-5.4"
+            )),
+            "X-147: Space must dispatch SetSubagentModel(allowed=true), got {cmds:?}"
+        );
+        let after_space_a11y: Value = serde_json::from_str(&rt.accessibility_json().to_string())
+            .expect("valid accessibility json");
+        let after_space_states = find_a11y_node(&after_space_a11y, unchecked_key)
+            .expect("row after space")["states"]
+            .as_array()
+            .expect("states array");
+        assert!(
+            after_space_states
+                .iter()
+                .any(|s| s.as_str() == Some("checked")),
+            "X-147: checked state must flip to checked after Space, got {after_space_states:?}"
+        );
+
+        key_press(&mut rt, Key::Enter, &mut clock);
+        assert!(
+            !rt.state
+                .app
+                .server_meta
+                .subagent_models
+                .iter()
+                .any(|m| m == "openai/gpt-5.4"),
+            "X-147: Return on focused subagent row must uncheck it"
+        );
+        cmds.clear();
+        while let Ok(c) = rx.try_recv() {
+            cmds.push(c);
+        }
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::SetSubagentModel { model, allowed: false })
+                    if model == "openai/gpt-5.4"
+            )),
+            "X-147: Return must dispatch SetSubagentModel(allowed=false), got {cmds:?}"
+        );
+    }
 }
