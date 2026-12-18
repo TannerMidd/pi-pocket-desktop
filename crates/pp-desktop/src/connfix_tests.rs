@@ -53,7 +53,7 @@ fn assert_no_raw_transport_text(rt: &Runtime<DesktopState>, label: &str) {
         for raw in [
             "error sending request",
             "for url",
-            "/api/events",
+            "api/events",
             "tab=",
             "embedder=",
             "reqwest",

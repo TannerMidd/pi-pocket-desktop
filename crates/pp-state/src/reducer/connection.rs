@@ -75,7 +75,6 @@ pub fn readable_connection_error(raw: &str) -> String {
         return CANNOT_REACH_SERVER.to_string();
     }
     if lower.contains("://")
-        || lower.contains("/api/")
         || lower.contains("for url")
         || lower.contains("reqwest")
         || lower.contains("hyper")
