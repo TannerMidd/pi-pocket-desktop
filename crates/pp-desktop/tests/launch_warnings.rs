@@ -97,14 +97,12 @@ fn classify_stderr_line(line: &str) -> Option<Warning> {
     if INFO_PREFIXES.iter().any(|p| body.starts_with(p)) || is_frame_summary(body) {
         return None;
     }
-    if body.contains("replaced its root's key") {
-        if let Some(id) = body
+    if body.contains("replaced its root's key")
+        && let Some((id, _)) = body
             .strip_prefix("`memo(\"")
             .and_then(|rest| rest.split_once('"'))
-            .map(|(id, _)| id.to_owned())
-        {
-            return Some(Warning::MemoKey { id });
-        }
+    {
+        return Some(Warning::MemoKey { id: id.to_owned() });
     }
     if let Some(rest) = body.strip_prefix("overflow: ") {
         return Some(overflow(rest));
