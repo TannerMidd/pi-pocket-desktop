@@ -273,12 +273,55 @@ fn find_note_banner(key: &str, message: &str, k: &Kit, t: &PocketTokens) -> El {
         .child(text(message).font(k.ty.small).color(t.muted).flow())
 }
 
-fn render_pin_row(pin: &PinItem, idx: usize, room: &RoomState, k: &Kit, t: &PocketTokens) -> El {
-    let by_text = pin
-        .by
-        .as_deref()
-        .filter(|b| !b.is_empty())
-        .map(|b| format!("Pinned by {b}"));
+/// Resolves a pin's `by` user ID against the people list, current user, room presence, and
+/// session participants, falling back to `"someone"` so a raw user ID is never shown (SG-03).
+fn resolve_pin_author<'a>(s: &'a DesktopState, room: &'a RoomState, by: Option<&str>) -> &'a str {
+    let Some(id) = by.map(str::trim).filter(|b| !b.is_empty()) else {
+        return "someone";
+    };
+    s.app
+        .users
+        .iter()
+        .find(|u| u.id == id)
+        .map(|u| u.name.trim())
+        .filter(|n| !n.is_empty())
+        .or_else(|| {
+            (!s.app.user.id.is_empty() && s.app.user.id == id)
+                .then(|| s.app.user.name.trim())
+                .filter(|n| !n.is_empty())
+        })
+        .or_else(|| {
+            room.presence
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.name.trim())
+                .filter(|n| !n.is_empty())
+        })
+        .or_else(|| {
+            s.app
+                .sessions
+                .iter()
+                .find(|sess| sess.id == room.header.id)
+                .and_then(|sess| sess.people.as_deref())
+                .and_then(|people| people.iter().find(|p| p.id == id))
+                .map(|p| p.name.trim())
+                .filter(|n| !n.is_empty())
+        })
+        .unwrap_or("someone")
+}
+
+fn render_pin_row(
+    s: &DesktopState,
+    pin: &PinItem,
+    idx: usize,
+    room: &RoomState,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let by_text = Some(format!(
+        "Pinned by {}",
+        resolve_pin_author(s, room, pin.by.as_deref())
+    ));
 
     if let Some(eid) = pin.entry_id {
         let entry = room
@@ -406,6 +449,7 @@ fn render_pin_row(pin: &PinItem, idx: usize, room: &RoomState, k: &Kit, t: &Pock
 
 fn push_find_pinned(
     overlays: &mut Vec<El>,
+    s: &DesktopState,
     room: Option<&RoomState>,
     k: &Kit,
     t: &PocketTokens,
@@ -451,7 +495,7 @@ fn push_find_pinned(
         && !pins.is_empty()
     {
         for (idx, pin) in pins.iter().enumerate() {
-            list_inner = list_inner.child(render_pin_row(pin, idx, r, k, t));
+            list_inner = list_inner.child(render_pin_row(s, pin, idx, r, k, t));
         }
     } else {
         list_inner = list_inner.child(
@@ -516,7 +560,7 @@ fn push_find_pinned(
 pub(super) fn push_find(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketTokens) {
     let room = s.app.active_room();
     if s.find.pinned_view {
-        push_find_pinned(overlays, room, k, t);
+        push_find_pinned(overlays, s, room, k, t);
         return;
     }
 
@@ -1401,5 +1445,197 @@ mod tests {
             "after Stop with unloaded history, Load earlier resume button must render"
         );
         assert_no_horizontal_overflow(&rt, "find-in-session", "Find stopped modal");
+    }
+
+    #[test]
+    fn t61_sg03_find_pinned_resolves_known_person_and_falls_back_to_someone() {
+        use pp_protocol::types::{ChatMessage, PersonSummary, PresencePerson};
+
+        let make_state = || {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("chat");
+            st.app.user.id = "self-owner-uuid".into();
+            st.app.user.name = "SelfOwner".into();
+            st.app.users = vec![
+                PersonSummary {
+                    id: "59375fba-5492-427a-ae05-74485a1c4b86".into(),
+                    name: "Owner".into(),
+                    role: "owner".into(),
+                    avatar: None,
+                    online: true,
+                    last_seen: None,
+                    sessions: None,
+                },
+                PersonSummary {
+                    id: "u-long-name".into(),
+                    name: "Alexandria-Very-Long-Collaborator-Name-For-Truncation-Check".into(),
+                    role: "guest".into(),
+                    avatar: None,
+                    online: true,
+                    last_seen: None,
+                    sessions: None,
+                },
+            ];
+            let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+            room.presence.push(PresencePerson {
+                id: "presence-only-uuid".into(),
+                name: "Maya".into(),
+                role: "guest".into(),
+                tabs: 1,
+                typing: None,
+                away: None,
+            });
+            room.entries
+                .insert(910, user_entry(910, "Known user pin entry"));
+            room.entries
+                .insert(911, user_entry(911, "Unknown id pin entry"));
+            room.entries
+                .insert(912, user_entry(912, "Long name user pin entry"));
+            room.entries
+                .insert(913, user_entry(913, "Self user fallback pin entry"));
+            room.entries
+                .insert(914, user_entry(914, "Presence user fallback pin entry"));
+            room.order.extend([910, 911, 912, 913, 914]);
+            room.chat.push(ChatMessage {
+                id: "chat-known".into(),
+                user_id: "59375fba-5492-427a-ae05-74485a1c4b86".into(),
+                name: "Owner".into(),
+                text: "Pinned chat from owner".into(),
+                at: 1_760_000_000_000,
+                kind: None,
+                mentions: None,
+                quote: None,
+            });
+            room.chat.push(ChatMessage {
+                id: "chat-unknown".into(),
+                user_id: "99999999-unknown".into(),
+                name: "Ghost".into(),
+                text: "Pinned chat from unknown id".into(),
+                at: 1_760_000_000_001,
+                kind: None,
+                mentions: None,
+                quote: None,
+            });
+            room.pins = vec![
+                PinItem {
+                    entry_id: Some(910),
+                    chat_id: None,
+                    by: Some("59375fba-5492-427a-ae05-74485a1c4b86".into()),
+                    at: None,
+                },
+                PinItem {
+                    entry_id: Some(911),
+                    chat_id: None,
+                    by: Some("deadbeef-0000-4000-8000-unknownperson".into()),
+                    at: None,
+                },
+                PinItem {
+                    entry_id: Some(912),
+                    chat_id: None,
+                    by: Some("u-long-name".into()),
+                    at: None,
+                },
+                PinItem {
+                    entry_id: Some(913),
+                    chat_id: None,
+                    by: Some("self-owner-uuid".into()),
+                    at: None,
+                },
+                PinItem {
+                    entry_id: Some(914),
+                    chat_id: None,
+                    by: Some("presence-only-uuid".into()),
+                    at: None,
+                },
+                PinItem {
+                    entry_id: None,
+                    chat_id: Some("chat-known".into()),
+                    by: Some("59375fba-5492-427a-ae05-74485a1c4b86".into()),
+                    at: None,
+                },
+                PinItem {
+                    entry_id: None,
+                    chat_id: Some("chat-unknown".into()),
+                    by: Some("99999999-unknown-chat-pinner".into()),
+                    at: None,
+                },
+            ];
+            st.open_find("");
+            st.find.pinned_view = true;
+            st
+        };
+
+        for viewport in [(1280.0, 800.0), (800.0, 600.0)] {
+            let mut rt = Runtime::new(
+                make_state(),
+                crate::ui::render_root,
+                viewport,
+                Env::new(true, 1.0),
+            );
+            for step in 0..4 {
+                rt.frame(step as f64 * 0.5);
+            }
+
+            let text_of_key = |key: &str| -> String {
+                rt.elements()
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                    .and_then(|e| e.text.clone())
+                    .unwrap_or_default()
+            };
+
+            assert_eq!(
+                text_of_key("find-pin-by-910"),
+                "Pinned by Owner",
+                "known user id must resolve to display name"
+            );
+            assert_eq!(
+                text_of_key("find-pin-by-911"),
+                "Pinned by someone",
+                "unknown user id must fall back to 'someone', never raw id"
+            );
+            assert_eq!(
+                text_of_key("find-pin-by-912"),
+                "Pinned by Alexandria-Very-Long-Collaborator-Name-For-Truncation-Check",
+                "long known user name must resolve cleanly"
+            );
+            assert_eq!(
+                text_of_key("find-pin-by-913"),
+                "Pinned by SelfOwner",
+                "self user id must resolve via app.user"
+            );
+            assert_eq!(
+                text_of_key("find-pin-by-914"),
+                "Pinned by Maya",
+                "presence user id must resolve via room.presence"
+            );
+            assert_eq!(
+                text_of_key("find-pin-chat-chat-known-by"),
+                "Pinned by Owner",
+                "chat pin by known user must resolve to display name"
+            );
+            assert_eq!(
+                text_of_key("find-pin-chat-chat-unknown-by"),
+                "Pinned by someone",
+                "chat pin by unknown id must fall back to 'someone'"
+            );
+
+            // Raw UUIDs must never appear anywhere in the Find Pinned modal.
+            let any_raw_uuid = rt.elements().iter().any(|e| {
+                !e.exiting
+                    && e.text.as_deref().is_some_and(|t| {
+                        t.contains("59375fba")
+                            || t.contains("deadbeef-0000")
+                            || t.contains("99999999-unknown")
+                    })
+            });
+            assert!(!any_raw_uuid, "raw user ids must never render in Find Pinned");
+
+            assert_no_horizontal_overflow(
+                &rt,
+                "find-in-session",
+                &format!("Find pinned resolved names at {}x{}", viewport.0, viewport.1),
+            );
+        }
     }
 }
