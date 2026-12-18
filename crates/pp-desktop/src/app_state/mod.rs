@@ -34,7 +34,9 @@ mod viewer;
 mod tests;
 
 pub use agy::{AgyRunViewerState, merge_agy_steps_response};
-pub use composer::{ComposerInputState, SendingMessage, SessionAttachments, broken_pastes};
+pub use composer::{ComposerInputState, SendingMessage, SessionAttachments};
+#[cfg(test)]
+pub(crate) use composer::broken_pastes;
 pub(crate) use composer::mentions_files;
 use agy::format_agy_diff_value;
 pub use design::{DesignBackdrop, DesignStudioState, DesignTab, DesignViewport};
