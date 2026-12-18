@@ -130,7 +130,7 @@ pub struct ScheduleItem {
     pub created_at: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundTaskItem {
     pub id: String,

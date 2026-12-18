@@ -31,6 +31,8 @@ mod wrap_tests;
 mod t90_tests;
 #[cfg(test)]
 mod t95_tests;
+#[cfg(test)]
+mod t110_tests;
 
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -44,46 +46,69 @@ use crate::keys::{on_key, on_key_capture};
 use crate::notify::Notifier as _;
 use crate::worker::{BackendCommand, BackendEvent, LaunchConfig, QUIT_SERVER_WAIT};
 
+/// Which `poll` sources said that they changed something in one frame (X-246). A debug build logs
+/// them with `RUST_LOG=pp_desktop::poll=debug`, to find a source that says so with no change.
+#[derive(Default)]
+struct PollTrace {
+    #[cfg(debug_assertions)]
+    hits: Vec<&'static str>,
+}
+
+impl PollTrace {
+    fn note(&mut self, _source: &'static str, hit: bool) -> bool {
+        #[cfg(debug_assertions)]
+        {
+            if hit {
+                self.hits.push(_source);
+            }
+        }
+        hit
+    }
+
+    fn log(&self, _now: f64) {
+        #[cfg(debug_assertions)]
+        {
+            if !self.hits.is_empty() {
+                tracing::debug!(
+                    target: "pp_desktop::poll",
+                    now = _now,
+                    sources = ?self.hits,
+                    "poll changed"
+                );
+            }
+        }
+    }
+}
+
 fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
     s.now_secs = now;
-    let mut changed = s.drain_events();
-    if s.tick_notices(now, tx) {
-        changed = true;
-    }
-    if s.tick_revert_pending(now, tx) {
-        changed = true;
-    }
-    if s.tick_queue_interrupt(now, tx) {
-        changed = true;
-    }
-    if s.tick_running_schedule_confirm(now, tx) {
-        changed = true;
-    }
-    if s.tick_updates_poll(now, tx) {
-        changed = true;
-    }
-    if s.tick_background_poll(now, tx) {
-        changed = true;
-    }
+    let mut trace = PollTrace::default();
+    let mut changed = trace.note("drain_events", s.drain_events());
+    changed |= trace.note("tick_notices", s.tick_notices(now, tx));
+    changed |= trace.note("tick_revert_pending", s.tick_revert_pending(now, tx));
+    changed |= trace.note("tick_queue_interrupt", s.tick_queue_interrupt(now, tx));
+    changed |= trace.note(
+        "tick_running_schedule_confirm",
+        s.tick_running_schedule_confirm(now, tx),
+    );
+    changed |= trace.note("tick_updates_poll", s.tick_updates_poll(now, tx));
+    changed |= trace.note("tick_background_poll", s.tick_background_poll(now, tx));
     crate::ui::transcript::observe_turn_exit(s);
-    if s.tick_live_line(now, tx) {
-        changed = true;
-    }
-    if s.tick_cleanup_clock(now, tx) {
-        changed = true;
-    }
-    if crate::theme_kit::follow_theme_fonts(s, tx) {
-        changed = true;
-    }
-    if s.flush_pending_clipboard(tx) {
-        changed = true;
-    }
+    changed |= trace.note("tick_live_line", s.tick_live_line(now, tx));
+    changed |= trace.note("tick_cleanup_clock", s.tick_cleanup_clock(now, tx));
+    changed |= trace.note(
+        "follow_theme_fonts",
+        crate::theme_kit::follow_theme_fonts(s, tx),
+    );
+    changed |= trace.note("flush_pending_clipboard", s.flush_pending_clipboard(tx));
     s.tick_notify();
 
     if crate::ui::transcript::primary_session_switched(s) && s.scroll_to_entry_id.is_none() {
         tx.scroll_to_bottom_instant("primary-scroll");
-        changed = true;
+        changed |= trace.note("primary_session_switched", true);
     }
+    trace.note("scroll_to_entry", s.scroll_to_entry_id.is_some());
+    trace.log(now);
 
     if let Some(eid) = s.scroll_to_entry_id.take() {
         let mut target_key = format!("primary-entry-{eid}");

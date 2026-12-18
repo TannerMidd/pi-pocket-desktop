@@ -1558,12 +1558,31 @@ impl DesktopState {
             }
         }
         for ev in drained {
+            if self.backend_event_changes_nothing(&ev) {
+                continue;
+            }
             self.take_backend_event(ev);
             changed = true;
         }
         self.sync_peeks_subscription();
         self.save_prefs_if_kept_changed();
         changed
+    }
+
+    /// An event that would leave the state as it is (X-246). The Background sheet asks for the
+    /// job list every 3 s; the same list again must not count as a change for `poll`.
+    fn backend_event_changes_nothing(&self, ev: &BackendEvent) -> bool {
+        match ev {
+            BackendEvent::Server(ServerEvent::BackgroundLoaded {
+                conversation_id,
+                tasks,
+            }) => self
+                .app
+                .rooms
+                .get(conversation_id)
+                .is_some_and(|room| room.background == *tasks),
+            _ => false,
+        }
     }
 
     /// Applies one event of the worker. After Connect to another server, it drops the events of
