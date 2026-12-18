@@ -14,8 +14,8 @@ use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_to
 use crate::worker::BackendCommand;
 
 use super::{
-    WorkState, action_chip, format_future_delta, icon_action_chip, model_badge, open_room,
-    reference_now_ms, small_pill, strip_markdown_preview, work_state_icon,
+    WorkState, action_chip, can_steer, format_future_delta, icon_action_chip, model_badge,
+    open_room, reference_now_ms, small_pill, strip_markdown_preview, work_state_icon,
 };
 
 // ---------------------------------------------------------------------------
@@ -823,12 +823,20 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
 
     // Collect lanes
     // Lane 1: Waiting for approval
+    // A room that the person left gets no views (X-236): only the open room adds its approvals.
+    let open = s
+        .app
+        .active_session
+        .and_then(|cid| open_room(s, cid).map(|room| (cid, room)));
     struct ApprovalRow {
         approval_id: String,
         conv_id: ConversationId,
+        target_conv_id: ConversationId,
         session_title: String,
         tool: String,
         subject: String,
+        is_form: bool,
+        owner_only: bool,
     }
     let mut approval_rows: Vec<ApprovalRow> = Vec::new();
     let mut seen_approvals: HashSet<String> = HashSet::new();
@@ -839,9 +847,25 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
         if let Some(a) = &sess.approval
             && seen_approvals.insert(a.id.clone())
         {
+            let target_conv_id = if a.conversation_id != 0 {
+                a.conversation_id
+            } else {
+                sess.id
+            };
+            let open_match = open.and_then(|(_, room)| {
+                room.approvals.iter().find(|ra| ra.id == a.id)
+            });
+            let is_form = a.form == Some(true)
+                || open_match.is_some_and(|ra| {
+                    ra.form
+                        .as_ref()
+                        .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
+                });
+            let owner_only = open_match.is_some_and(|ra| ra.owner_only == Some(true));
             approval_rows.push(ApprovalRow {
                 approval_id: a.id.clone(),
                 conv_id: sess.id,
+                target_conv_id,
                 session_title: sess.display_title().to_string(),
                 tool: a.tool.clone(),
                 subject: if !a.subject.trim().is_empty() {
@@ -849,26 +873,28 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 } else {
                     a.reason.clone()
                 },
+                is_form,
+                owner_only,
             });
         }
     }
-    // A room that the person left gets no views (X-236): only the open room adds its approvals.
-    let open = s
-        .app
-        .active_session
-        .and_then(|cid| open_room(s, cid).map(|room| (cid, room)));
     if let Some((cid, room)) = open {
         for a in &room.approvals {
             if seen_approvals.insert(a.id.clone()) {
-                let target_cid = a.conversation_id.unwrap_or(cid);
+                let target_cid = a.conversation_id.filter(|&id| id != 0).unwrap_or(cid);
                 let title = s
                     .app
                     .session_by_id(target_cid)
                     .map(|x| x.display_title().to_string())
                     .unwrap_or_else(|| room.display_title().to_string());
+                let is_form = a
+                    .form
+                    .as_ref()
+                    .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false));
                 approval_rows.push(ApprovalRow {
                     approval_id: a.id.clone(),
                     conv_id: target_cid,
+                    target_conv_id: target_cid,
                     session_title: title,
                     tool: a.tool.clone(),
                     subject: if !a.subject.trim().is_empty() {
@@ -876,6 +902,8 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                     } else {
                         a.reason.clone()
                     },
+                    is_form,
+                    owner_only: a.owner_only == Some(true),
                 });
             }
         }
@@ -2665,79 +2693,107 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 k,
             ));
 
+        // T-114 (SK-A04): never offer one-click Allow on a truncated Running board approval
+        // preview; a press on the row or Open opens the full approval review in the session.
+        // Deny/Decline reuses the team bar's steering check (`can_steer`).
+        let steer = can_steer(s);
+        let is_owner = s.app.user.role.eq_ignore_ascii_case("owner");
         for ar in approval_rows {
-            let aid_a = ar.approval_id.clone();
             let aid_d = ar.approval_id.clone();
-            let cid = ar.conv_id;
-            lane = lane.child(
+            let target_cid = ar.target_conv_id;
+            let can_deny = steer && !(ar.owner_only && !is_owner);
+            let deny_label = if ar.is_form { "Decline" } else { "Deny" };
+            let preview_line = format!("{} · {}", ar.tool, ar.subject);
+            let review_a11y = format!("{} — {preview_line}", ar.session_title);
+            let open_help = if ar.is_form {
+                "Open session to answer the question"
+            } else {
+                "Open session to review the full command and decide"
+            };
+
+            let mut appr_row = row()
+                .key(format!("running-appr-{}", ar.approval_id))
+                .w_full()
+                .min_w(0.0)
+                .px(14.0)
+                .py(10.0)
+                .gap(10.0)
+                .items_center()
+                .radius(t.r_card)
+                .fill(t.warn_soft)
+                .border(1.0, t.warn.alpha(0.42))
+                .child(sheet_button(
+                    col()
+                        .key(format!("running-appr-review-{}", ar.approval_id))
+                        .grow(1.0)
+                        .fluid()
+                        .gap(2.0)
+                        .help(open_help)
+                        .child(
+                            text(&ar.session_title)
+                                .font(k.ty.ui_medium)
+                                .color(t.text)
+                                .truncate()
+                                .fluid(),
+                        )
+                        .child(
+                            text(&preview_line)
+                                .font(TextStyle::new(11.5, 500.0).mono().lh(15.0))
+                                .color(t.warn)
+                                .truncate()
+                                .fluid(),
+                        ),
+                    review_a11y,
+                    false,
+                    k,
+                    move |st: &mut DesktopState| st.switch_to_session(target_cid),
+                ));
+
+            if can_deny {
+                appr_row = appr_row.child(sheet_button(
+                    el().key(format!("running-appr-deny-{}", ar.approval_id))
+                        .h(24.0)
+                        .px(8.0)
+                        .center()
+                        .radius(t.r_row)
+                        .fill(t.err_soft)
+                        .border(1.0, t.err.alpha(0.45))
+                        .hover_fill(t.err.alpha(0.24))
+                        .child(text(deny_label).font(k.ty.small_medium).color(t.err)),
+                    format!("{deny_label} {}", ar.session_title),
+                    false,
+                    k,
+                    move |st: &mut DesktopState| {
+                        st.send_command(BackendCommand::RespondApprovalWithValues {
+                            id: aid_d.clone(),
+                            allow: false,
+                            values: None,
+                        });
+                    },
+                ));
+            }
+
+            appr_row = appr_row.child(sheet_button(
                 row()
-                    .key(format!("running-appr-{}", ar.approval_id))
-                    .w_full()
-                    .min_w(0.0)
-                    .px(14.0)
-                    .py(10.0)
-                    .gap(10.0)
+                    .key(format!("running-appr-open-{}", ar.approval_id))
+                    .h(24.0)
+                    .px(8.0)
+                    .gap(4.0)
                     .items_center()
-                    .radius(t.r_card)
-                    .fill(t.warn_soft)
-                    .border(1.0, t.warn.alpha(0.42))
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .fluid()
-                            .gap(2.0)
-                            .cursor(Cursor::Pointer)
-                            .on_press(move |s: &mut DesktopState| s.switch_to_session(cid))
-                            .child(
-                                text(&ar.session_title)
-                                    .font(k.ty.ui_medium)
-                                    .color(t.text)
-                                    .truncate()
-                                    .fluid(),
-                            )
-                            .child(
-                                text(format!("{} · {}", ar.tool, ar.subject))
-                                    .font(TextStyle::new(11.5, 500.0).mono().lh(15.0))
-                                    .color(t.warn)
-                                    .truncate()
-                                    .fluid(),
-                            ),
-                    )
-                    .child(action_chip(
-                        format!("running-appr-allow-{}", ar.approval_id),
-                        "Allow",
-                        t.ok,
-                        t.ok_soft,
-                        t.ok.alpha(0.45),
-                        t.ok.alpha(0.24),
-                        &t,
-                        k,
-                        move |s: &mut DesktopState| {
-                            s.send_command(BackendCommand::RespondApprovalWithValues {
-                                id: aid_a.clone(),
-                                allow: true,
-                                values: None,
-                            });
-                        },
-                    ))
-                    .child(action_chip(
-                        format!("running-appr-deny-{}", ar.approval_id),
-                        "Deny",
-                        t.err,
-                        t.err_soft,
-                        t.err.alpha(0.45),
-                        t.err.alpha(0.24),
-                        &t,
-                        k,
-                        move |s: &mut DesktopState| {
-                            s.send_command(BackendCommand::RespondApprovalWithValues {
-                                id: aid_d.clone(),
-                                allow: false,
-                                values: None,
-                            });
-                        },
-                    )),
-            );
+                    .radius(t.r_row)
+                    .fill(t.brand_fill)
+                    .border(1.0, t.brand_fill)
+                    .hover_fill(t.brand_fill_hover)
+                    .help(open_help)
+                    .child(text("Open").font(k.ty.small_medium).color(t.brand_fill_ink))
+                    .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, t.brand_fill_ink).a11y_hidden()),
+                format!("Open {}", ar.session_title),
+                false,
+                k,
+                move |st: &mut DesktopState| st.switch_to_session(target_cid),
+            ));
+
+            lane = lane.child(appr_row);
         }
         body = body.child(lane);
     }
@@ -4531,6 +4587,131 @@ mod tests {
             &rt_narrow,
             "workspace-board-running",
             "P-195 narrow timeline + detail",
+        );
+    }
+
+    #[inline(never)]
+    fn t114_approval_board(role: &str, subject: &str, appr_conv_id: u64) -> Runtime<DesktopState> {
+        use pp_protocol::types::{ApprovalRequest, SessionApprovalBrief};
+
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        st.app.user.role = role.into();
+        st.workspace_board = Some(WorkspaceBoard::Running);
+        let now = 1_760_000_000_000u64;
+        st.app.sessions = vec![SessionListItem {
+            id: 101,
+            title: Some("Deploy Pipeline".into()),
+            cwd: "/repo/app".into(),
+            approval: Some(SessionApprovalBrief {
+                id: "appr-cut".into(),
+                conversation_id: appr_conv_id,
+                tool: "bash".into(),
+                subject: subject.into(),
+                reason: "Run deploy command".into(),
+                requested_by: None,
+                form: None,
+                at: now - 1_000,
+                count: 1,
+            }),
+            updated_at: now - 1_000,
+            ..Default::default()
+        }];
+        let mut room = pp_state::RoomState::default();
+        room.header.id = appr_conv_id;
+        room.header.title = "Deploy Pipeline".into();
+        room.approvals.push(ApprovalRequest {
+            id: "appr-cut".into(),
+            conversation_id: Some(appr_conv_id),
+            tool: "bash".into(),
+            subject: subject.into(),
+            command: Some(subject.into()),
+            reason: "Run deploy command".into(),
+            ..Default::default()
+        });
+        st.app.rooms.insert(appr_conv_id, room);
+        st.app.running_board = Some(RunningBoard {
+            now,
+            sessions: vec![],
+            schedules: vec![],
+        });
+        run_board(st, (1280.0, 800.0))
+    }
+
+    #[test]
+    fn t114_sk04_running_board_has_no_allow_on_cut_preview() {
+        let long_cmd = "ls -l ./pocket.sqlite && rm -rf /var/tmp/build-cache-dir-with-a-very-long-command-line-that-is-truncated-on-the-running-board-preview";
+        let rt = t114_approval_board("owner", long_cmd, 101);
+        assert!(
+            has_key(&rt, "running-appr-appr-cut"),
+            "approval row must render on the Running board"
+        );
+        assert!(
+            !has_key(&rt, "running-appr-allow-appr-cut"),
+            "T-114 (SK-A04): Running board must NOT render one-click Allow on an approval preview"
+        );
+        let row_txt = element_text_inside(&rt, "running-appr-appr-cut");
+        assert!(
+            !row_txt.split_whitespace().any(|w| w == "Allow"),
+            "T-114 (SK-A04): approval row must not offer Allow text; got: {row_txt}"
+        );
+        assert!(
+            has_key(&rt, "running-appr-open-appr-cut"),
+            "T-114 (SK-A04): approval row must offer Open to inspect the full review"
+        );
+        assert!(
+            has_key(&rt, "running-appr-deny-appr-cut"),
+            "T-114 (SK-A04): owner may still Deny from the Running board"
+        );
+
+        // Viewers cannot steer: no Allow AND no Deny, only Open (reusing team_bar::can_steer).
+        let rt_viewer = t114_approval_board("viewer", long_cmd, 101);
+        assert!(
+            !has_key(&rt_viewer, "running-appr-allow-appr-cut")
+                && !has_key(&rt_viewer, "running-appr-deny-appr-cut"),
+            "T-114 (SK-A04): viewer must see neither Allow nor Deny on the Running board"
+        );
+        assert!(
+            has_key(&rt_viewer, "running-appr-open-appr-cut"),
+            "T-114 (SK-A04): viewer must still see Open on the Running board"
+        );
+    }
+
+    #[test]
+    fn t114_sk04_press_opens_approval_review() {
+        let long_cmd = "ls -l ./pocket.sqlite && echo FULL_COMMAND_BODY_FOR_REVIEW_ONLY";
+        let mut rt = t114_approval_board("owner", long_cmd, 101);
+        rt.click("running-appr-open-appr-cut");
+        rt.frame(0.1);
+        assert_eq!(
+            rt.state.workspace_board, None,
+            "T-114 (SK-A04): pressing Open must close the Running board"
+        );
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(101),
+            "T-114 (SK-A04): pressing Open must switch to the approval's conversation"
+        );
+        assert!(
+            has_key(&rt, "primary-appr-appr-cut-code"),
+            "T-114 (SK-A04): full approval review card must render in the transcript"
+        );
+        assert!(
+            has_text_containing(&rt, "FULL_COMMAND_BODY_FOR_REVIEW_ONLY"),
+            "T-114 (SK-A04): full untruncated command must be visible in the approval review"
+        );
+
+        // Pressing the approval row when the approval belongs to a child conversation opens that conversation.
+        let mut rt_sub = t114_approval_board("owner", long_cmd, 202);
+        rt_sub.click("running-appr-review-appr-cut");
+        rt_sub.frame(0.1);
+        assert_eq!(
+            rt_sub.state.workspace_board, None,
+            "T-114 (SK-A04): pressing the approval row must close the Running board"
+        );
+        assert_eq!(
+            rt_sub.state.app.active_session,
+            Some(202),
+            "T-114 (SK-A04): pressing the approval row must open the approval's own conversation (202)"
         );
     }
 }
