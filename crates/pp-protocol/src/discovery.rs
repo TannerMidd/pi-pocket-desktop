@@ -7,9 +7,16 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 use uuid::Uuid;
 
 pub const DEFAULT_LOCAL_URL: &str = "http://127.0.0.1:8787";
+/// Connect timeout for the managed Node.js archive download (X-264).
+pub const NODE_DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Per-read timeout for the managed Node.js archive download (X-264).
+pub const NODE_DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// Maximum size accepted for the managed Node.js archive before SHA-256 verification (X-264).
+pub const MAX_NODE_ARCHIVE_BYTES: usize = 200 * 1024 * 1024;
 pub const BUNDLED_NODE_VERSION: &str = "26.13.1";
 pub const BUNDLED_NODE_SHA256_LINUX_X64: &str =
     "5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864";
@@ -1141,6 +1148,69 @@ fn npm_command_for_node(node_bin: &Path) -> tokio::process::Command {
     cmd
 }
 
+struct PartialArchiveGuard(Option<PathBuf>);
+
+impl PartialArchiveGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for PartialArchiveGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn build_node_download_client(
+    connect_timeout: Duration,
+    read_timeout: Duration,
+) -> Result<reqwest::Client, DiscoveryError> {
+    Ok(reqwest::Client::builder()
+        .connect_timeout(connect_timeout)
+        .read_timeout(read_timeout)
+        .build()?)
+}
+
+async fn download_node_archive_with(
+    client: &reqwest::Client,
+    url: &str,
+    archive_path: &Path,
+    max_bytes: usize,
+) -> Result<u64, DiscoveryError> {
+    let response = client.get(url).send().await?.error_for_status()?;
+    let too_large = || ProtocolError::TooLarge { limit: max_bytes };
+    if response
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        return Err(too_large());
+    }
+
+    let file = std::fs::File::create(archive_path)?;
+    let mut guard = PartialArchiveGuard(Some(archive_path.to_path_buf()));
+    let mut written: u64 = 0;
+    {
+        let mut writer = BufWriter::new(file);
+        let limit_u64 = max_bytes as u64;
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk?;
+            let len = bytes.len() as u64;
+            if len > limit_u64.saturating_sub(written) {
+                return Err(too_large());
+            }
+            writer.write_all(&bytes)?;
+            written += len;
+        }
+        writer.flush()?;
+    }
+    guard.disarm();
+    Ok(written)
+}
+
 /// Ensures a valid Node.js runtime (`>= 22.19`) is available and returns its executable path.
 ///
 /// If [`locate_node_runtime`] already finds a bundled, managed, or compatible system `node`,
@@ -1184,22 +1254,11 @@ where
 
     on_progress(&format!("Downloading Node.js v{BUNDLED_NODE_VERSION}…"));
 
-    let response = reqwest::Client::new()
-        .get(&url)
-        .send()
-        .await?
-        .error_for_status()?;
-
-    {
-        let file = std::fs::File::create(&archive_path)?;
-        let mut writer = BufWriter::new(file);
-        let mut stream = response.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let bytes = chunk?;
-            writer.write_all(&bytes)?;
-        }
-        writer.flush()?;
-    }
+    let client = build_node_download_client(
+        NODE_DOWNLOAD_CONNECT_TIMEOUT,
+        NODE_DOWNLOAD_READ_TIMEOUT,
+    )?;
+    download_node_archive_with(&client, &url, &archive_path, MAX_NODE_ARCHIVE_BYTES).await?;
 
     on_progress(&format!(
         "Verifying Node.js v{BUNDLED_NODE_VERSION} checksum…"
@@ -3249,5 +3308,131 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn t119_x264_node_download_over_cap_fails() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        assert_eq!(NODE_DOWNLOAD_CONNECT_TIMEOUT, Duration::from_secs(10));
+        assert_eq!(NODE_DOWNLOAD_READ_TIMEOUT, Duration::from_secs(60));
+        assert_eq!(MAX_NODE_ARCHIVE_BYTES, 200 * 1024 * 1024);
+
+        async fn spawn_once(payload: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handle = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock.write_all(&payload).await;
+                let _ = sock.flush().await;
+                drop(sock);
+            });
+            (format!("http://{addr}/node.tar.xz"), handle)
+        }
+
+        let dir = TempDir::new();
+        let client = build_node_download_client(
+            NODE_DOWNLOAD_CONNECT_TIMEOUT,
+            NODE_DOWNLOAD_READ_TIMEOUT,
+        )
+        .expect("node download client");
+
+        // 1. Declared Content-Length above the 200 MB cap fails before creating the archive file.
+        let over_200mb = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\nDATA",
+            MAX_NODE_ARCHIVE_BYTES + 1
+        );
+        let (url, server) = spawn_once(over_200mb.into_bytes()).await;
+        let archive_path = dir.0.join("over-declared.tar.xz");
+        let err = download_node_archive_with(&client, &url, &archive_path, MAX_NODE_ARCHIVE_BYTES)
+            .await
+            .expect_err("archive over 200 MB must fail");
+        match &err {
+            ProtocolError::TooLarge { limit } => assert_eq!(*limit, MAX_NODE_ARCHIVE_BYTES),
+            other => panic!("expected TooLarge(200 MB), got {other:?}"),
+        }
+        assert!(
+            err.to_string().contains("larger than 200 MB"),
+            "got {err}"
+        );
+        assert!(
+            !archive_path.exists(),
+            "over-cap Content-Length must not leave an archive file"
+        );
+        let _ = server.await;
+
+        // 2. Chunked stream with no Content-Length exceeding the cap fails while reading and
+        //    removes the partial file.
+        let mut chunked = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        for _ in 0..4 {
+            chunked.extend_from_slice(b"200\r\n");
+            chunked.extend(std::iter::repeat_n(b'n', 512));
+            chunked.extend_from_slice(b"\r\n");
+        }
+        chunked.extend_from_slice(b"0\r\n\r\n");
+        let (url, server) = spawn_once(chunked.clone()).await;
+        let streamed_path = dir.0.join("over-streamed.tar.xz");
+        let err = download_node_archive_with(&client, &url, &streamed_path, 1024)
+            .await
+            .expect_err("chunked archive over cap must fail");
+        match err {
+            ProtocolError::TooLarge { limit } => assert_eq!(limit, 1024),
+            other => panic!("expected TooLarge(1024), got {other:?}"),
+        }
+        assert!(
+            !streamed_path.exists(),
+            "over-cap streamed download must remove partial archive"
+        );
+        let _ = server.await;
+
+        // 3. Same 2048-byte chunked stream fits a 2048-byte cap and writes the full file.
+        let (url, server) = spawn_once(chunked).await;
+        let ok_path = dir.0.join("ok.tar.xz");
+        let written = download_node_archive_with(&client, &url, &ok_path, 2048)
+            .await
+            .expect("2048-byte archive must fit 2048-byte cap");
+        assert_eq!(written, 2048);
+        assert_eq!(fs::read(&ok_path).unwrap(), vec![b'n'; 2048]);
+        let _ = server.await;
+
+        // 4. Read timeout aborts a stalled download and removes the partial file.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stall_server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let head = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4096\r\nConnection: close\r\n\r\nPART";
+            let _ = sock.write_all(head).await;
+            let _ = sock.flush().await;
+            // Hold the socket open without sending the rest so the client read_timeout fires.
+            std::future::pending::<()>().await;
+        });
+        let short_client = build_node_download_client(
+            NODE_DOWNLOAD_CONNECT_TIMEOUT,
+            Duration::from_millis(100),
+        )
+        .expect("short-timeout client");
+        let stalled_path = dir.0.join("stalled.tar.xz");
+        let err = download_node_archive_with(
+            &short_client,
+            &format!("http://{addr}/node.tar.xz"),
+            &stalled_path,
+            MAX_NODE_ARCHIVE_BYTES,
+        )
+        .await
+        .expect_err("stalled Node download must time out");
+        stall_server.abort();
+        assert!(
+            matches!(err, ProtocolError::Http(ref req_err) if req_err.is_timeout()),
+            "expected reqwest read timeout, got {err:?}"
+        );
+        assert!(
+            !stalled_path.exists(),
+            "timed-out Node download must remove partial archive"
+        );
     }
 }

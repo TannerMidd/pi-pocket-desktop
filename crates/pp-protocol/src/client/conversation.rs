@@ -674,6 +674,21 @@ impl PocketClient {
         Ok(())
     }
 
+    /// Streams a GET response body to `dest` via a temporary file in the same folder, enforcing
+    /// [`Self::with_max_download_bytes`] while reading (X-263).
+    async fn get_to_file_with_query(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        dest: &std::path::Path,
+    ) -> Result<u64, ProtocolError> {
+        let url = self.build_url(path, query)?;
+        let resp = self
+            .send_request(Method::GET, url, true, false, None)
+            .await?;
+        stream_response_to_file(resp, dest, self.max_download_bytes).await
+    }
+
     /// GET `/api/c/:id/download?path=<relative>` (raw file bytes, e.g. exported PNG/PDF/etc.)
     pub async fn download_session_file(
         &self,
@@ -683,6 +698,22 @@ impl PocketClient {
         self.get_bytes_with_query(
             &format!("/api/c/{conv_id}/download"),
             &[("path", relative_path)],
+        )
+        .await
+    }
+
+    /// GET `/api/c/:id/download?path=<relative>`, streaming the response body directly to `dest`
+    /// via a temporary file in the same folder (X-263).
+    pub async fn download_session_file_to_path(
+        &self,
+        conv_id: ConversationId,
+        relative_path: &str,
+        dest: &std::path::Path,
+    ) -> Result<u64, ProtocolError> {
+        self.get_to_file_with_query(
+            &format!("/api/c/{conv_id}/download"),
+            &[("path", relative_path)],
+            dest,
         )
         .await
     }
@@ -804,6 +835,26 @@ impl PocketClient {
         .await
     }
 
+    /// GET `/api/c/:id/artifacts/:artifactId/download(?version=)`, streaming the response body
+    /// directly to `dest` via a temporary file in the same folder (X-263).
+    pub async fn download_artifact_to_path(
+        &self,
+        id: ConversationId,
+        artifact_id: &str,
+        version: Option<u32>,
+        dest: &std::path::Path,
+    ) -> Result<u64, ProtocolError> {
+        let encoded_artifact = percent_encode_segment(artifact_id);
+        let version = version.map(|v| v.to_string());
+        let query: Vec<(&str, &str)> = version.as_deref().map(|v| ("version", v)).into_iter().collect();
+        self.get_to_file_with_query(
+            &format!("/api/c/{id}/artifacts/{encoded_artifact}/download"),
+            &query,
+            dest,
+        )
+        .await
+    }
+
     /// POST `/api/c/:id/branch` with `{ track, name? }`: make a local branch that follows the remote branch
     /// `track` (as `origin/feature`), and switch to it. `name` defaults to the remote branch's own name.
     pub async fn track_branch(
@@ -817,6 +868,84 @@ impl PocketClient {
             .await?;
         Ok(resp.branch)
     }
+}
+
+struct TempFileGuard(Option<std::path::PathBuf>);
+
+impl TempFileGuard {
+    fn new(path: std::path::PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Streams an HTTP response body to a temporary file in `dest`'s folder, enforcing `limit` bytes
+/// while reading, then renames it to `dest`. Any error or cancellation removes the partial file
+/// (X-263).
+async fn stream_response_to_file(
+    resp: reqwest::Response,
+    dest: &std::path::Path,
+    limit: usize,
+) -> Result<u64, ProtocolError> {
+    use futures_util::StreamExt;
+    use std::io::{BufWriter, Write};
+
+    let too_large = || ProtocolError::TooLarge { limit };
+    if resp
+        .content_length()
+        .is_some_and(|len| len > limit as u64)
+    {
+        return Err(too_large());
+    }
+
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    if let Some(dir) = dest.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(dir)?;
+    }
+
+    let temp_path = parent.join(format!(".pp-download-{}.part", uuid::Uuid::new_v4()));
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp_path)?;
+    let mut guard = TempFileGuard::new(temp_path.clone());
+
+    let mut written: u64 = 0;
+    {
+        let mut writer = BufWriter::new(file);
+        let limit_u64 = limit as u64;
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk?;
+            let len = bytes.len() as u64;
+            if len > limit_u64.saturating_sub(written) {
+                return Err(too_large());
+            }
+            writer.write_all(&bytes)?;
+            written += len;
+        }
+        writer.flush()?;
+    }
+
+    std::fs::rename(&temp_path, dest)?;
+    guard.disarm();
+    Ok(written)
 }
 
 #[derive(Serialize)]
@@ -1077,5 +1206,119 @@ mod tests {
             "/api/c/9/branch",
             Some(json!({"track": "origin/x"})),
         );
+    }
+
+    async fn spawn_raw_once(payload: Vec<u8>) -> (String, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let _ = sock.write_all(&payload).await;
+            let _ = sock.flush().await;
+            drop(sock);
+            String::from_utf8_lossy(&buf[..n]).to_string()
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn t119_x263_client_download_streams_enforces_cap_and_cleans_partial() {
+        let dir = std::env::temp_dir().join(format!(
+            "pp-proto-t119-x263-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. Default 2 GB cap rejects declared 3 GB Content-Length before creating any file.
+        let over_default = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 3000000000\r\nConnection: close\r\n\r\nDATA".to_vec();
+        let (base, server) = spawn_raw_once(over_default).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let dest = dir.join("too-big.bin");
+        let err = client
+            .download_session_file_to_path(3, "big.bin", &dest)
+            .await
+            .expect_err("3 GB download must be refused");
+        match err {
+            ProtocolError::TooLarge { limit } => assert_eq!(limit, MAX_DOWNLOAD_BODY_BYTES),
+            other => panic!("expected TooLarge(2 GB), got {other:?}"),
+        }
+        let _ = server.await;
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+
+        // 2. Chunked response over cap stops while streaming and removes the partial temp file.
+        let mut chunked_over = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        for _ in 0..4 {
+            chunked_over.extend_from_slice(b"200\r\n");
+            chunked_over.extend(std::iter::repeat_n(b'b', 512));
+            chunked_over.extend_from_slice(b"\r\n");
+        }
+        chunked_over.extend_from_slice(b"0\r\n\r\n");
+        let (base, server) = spawn_raw_once(chunked_over).await;
+        let client = PocketClient::new(base, "tok")
+            .unwrap()
+            .with_max_download_bytes(1024);
+        let err = client
+            .download_artifact_to_path(3, "dash", Some(2), &dir.join("over.zip"))
+            .await
+            .expect_err("chunked stream over 1 KB cap must fail");
+        match err {
+            ProtocolError::TooLarge { limit } => assert_eq!(limit, 1024),
+            other => panic!("expected TooLarge(1024), got {other:?}"),
+        }
+        let _ = server.await;
+        assert!(
+            std::fs::read_dir(&dir).unwrap().next().is_none(),
+            "over-cap streamed download must clean up its partial temp file"
+        );
+
+        // 3. Truncated chunked response (server stops mid-stream) leaves no partial file.
+        let mut truncated = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        truncated.extend_from_slice(b"200\r\n");
+        truncated.extend(std::iter::repeat_n(b'c', 512));
+        truncated.extend_from_slice(b"\r\n");
+        let (base, server) = spawn_raw_once(truncated).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let err = client
+            .download_session_file_to_path(3, "cut.bin", &dir.join("cut.bin"))
+            .await
+            .expect_err("truncated chunked stream must fail");
+        assert!(matches!(err, ProtocolError::Http(_)), "got {err:?}");
+        let _ = server.await;
+        assert!(
+            std::fs::read_dir(&dir).unwrap().next().is_none(),
+            "truncated stream must clean up its partial temp file"
+        );
+
+        // 4. Successful multi-chunk download writes the exact file and leaves no temp files.
+        let mut ok_chunked = b"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        ok_chunked.extend_from_slice(b"4\r\nPK\x03\x04\r\n5\r\nhello\r\n0\r\n\r\n");
+        let (base, server) = spawn_raw_once(ok_chunked).await;
+        let client = PocketClient::new(base, "tok").unwrap();
+        let ok_dest = dir.join("nested").join("art.zip");
+        let written = client
+            .download_artifact_to_path(3, "dash board", Some(2), &ok_dest)
+            .await
+            .expect("chunked artifact download succeeds");
+        assert_eq!(written, 9);
+        assert_eq!(std::fs::read(&ok_dest).unwrap(), b"PK\x03\x04hello");
+        let raw_req = server.await.unwrap();
+        assert!(
+            raw_req.starts_with("GET /api/c/3/artifacts/dash%20board/download?version=2 HTTP/1.1\r\n"),
+            "got {raw_req:?}"
+        );
+        let entries: Vec<_> = std::fs::read_dir(dir.join("nested"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(entries, vec![ok_dest]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,5 +1,5 @@
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,22 +21,28 @@ pub(super) async fn handle(
             version,
             dest_dir,
         } => {
-            let bytes = client
-                .download_artifact(conv_id, &artifact_id, version)
-                .await?;
             let dir = dest_dir.unwrap_or_else(default_downloads_dir);
             let stem = safe_stem(&artifact_id);
             let base = match version {
                 Some(v) => format!("{stem}-v{v}"),
                 None => stem,
             };
-            let ext = artifact_extension(&artifact_type, &bytes);
+            let staging = dir.join(format!(".pp-artifact-{}.part", uuid::Uuid::new_v4()));
+            let mut staging_guard = StagingFileGuard(Some(staging.clone()));
+            client
+                .download_artifact_to_path(conv_id, &artifact_id, version, &staging)
+                .await?;
+
+            let staging_for_move = staging.clone();
             let saved_path = tokio::task::spawn_blocking(move || {
-                save_unique_bytes(&dir, &base, ext, &bytes)
+                let header = read_magic_prefix(&staging_for_move)?;
+                let ext = artifact_extension(&artifact_type, &header);
+                move_to_unique_path(&staging_for_move, &dir, &base, ext)
             })
             .await
             .map_err(|err| ProtocolError::Io(io::Error::other(err)))?
             .map_err(ProtocolError::Io)?;
+            staging_guard.disarm();
 
             emit(BackendEvent::FileDownloaded {
                 dest: saved_path,
@@ -181,12 +187,44 @@ pub(crate) fn default_downloads_dir() -> PathBuf {
     }
 }
 
-/// Writes `bytes` into `dir` using a unique filename (`{base}.{ext}`, `{base}-2.{ext}`, …).
-pub(crate) fn save_unique_bytes(
+struct StagingFileGuard(Option<PathBuf>);
+
+impl StagingFileGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for StagingFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// Reads up to the first 4 bytes of a downloaded file to detect ZIP magic bytes.
+fn read_magic_prefix(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = fs::File::open(path)?;
+    let mut buf = [0u8; 4];
+    let mut total = 0;
+    while total < buf.len() {
+        let n = file.read(&mut buf[total..])?;
+        if n == 0 {
+            break;
+        }
+        total += n;
+    }
+    Ok(buf[..total].to_vec())
+}
+
+/// Moves a completed temporary download file into `dir` under a unique filename
+/// (`{base}.{ext}`, `{base}-2.{ext}`, …) without overwriting existing files.
+fn move_to_unique_path(
+    staging: &Path,
     dir: &Path,
     base: &str,
     ext: &str,
-    bytes: &[u8],
 ) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     for idx in 1..=10_000u32 {
@@ -196,14 +234,27 @@ pub(crate) fn save_unique_bytes(
             format!("{base}-{idx}.{ext}")
         };
         let path = dir.join(name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                file.write_all(bytes)?;
-                file.flush()?;
+        match fs::hard_link(staging, &path) {
+            Ok(()) => {
+                let _ = fs::remove_file(staging);
                 return Ok(path);
             }
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(err),
+            Err(_) => {
+                // Fallback for filesystems that do not support hard links (e.g., FAT32/exFAT).
+                match OpenOptions::new().write(true).create_new(true).open(&path) {
+                    Ok(file) => {
+                        drop(file);
+                        if let Err(err) = fs::rename(staging, &path) {
+                            let _ = fs::remove_file(&path);
+                            return Err(err);
+                        }
+                        return Ok(path);
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(err) => return Err(err),
+                }
+            }
         }
     }
     Err(io::Error::new(
@@ -243,6 +294,132 @@ mod tests {
         assert_eq!(
             parse_xdg_download_dir(abs, Some(home)),
             Some(PathBuf::from("/mnt/data/dl"))
+        );
+    }
+
+    #[tokio::test]
+    async fn t119_x263_download_artifact_streams_and_cleans_partial_on_error() {
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = std::env::temp_dir().join(format!(
+            "ppd-t119-x263-artifact-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock server");
+        let addr = listener.local_addr().expect("local addr");
+        let drop_midstream = Arc::new(tokio::sync::Notify::new());
+        let drop_srv = drop_midstream.clone();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 65536\r\nConnection: close\r\n\r\n";
+            sock.write_all(head.as_bytes()).await.expect("write head");
+            let mut first_half = vec![b'Z'; 32768];
+            first_half[..4].copy_from_slice(b"PK\x03\x04");
+            sock.write_all(&first_half).await.expect("write first half");
+            sock.flush().await.expect("flush first half");
+            drop_srv.notified().await;
+            drop(sock);
+        });
+
+        let client = PocketClient::new(format!("http://{addr}"), "test-token").expect("client");
+        let bg = Arc::new(Mutex::new(HashMap::new()));
+        let backend_events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let srv_events: Arc<Mutex<Vec<pp_protocol::ServerEvent>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let backend_cb = backend_events.clone();
+        let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = Arc::new(move |ev| {
+            backend_cb.lock().unwrap().push(ev);
+        });
+        let srv_cb = srv_events.clone();
+        let emit_srv: Arc<dyn Fn(pp_protocol::ServerEvent) + Send + Sync> = Arc::new(move |ev| {
+            srv_cb.lock().unwrap().push(ev);
+        });
+
+        let dl_task = tokio::spawn({
+            let dir = dir.clone();
+            async move {
+                crate::worker::dispatch::execute_command(
+                    client,
+                    None,
+                    0,
+                    bg,
+                    BackendCommand::DownloadArtifact {
+                        conv_id: 7,
+                        artifact_id: "bundle".into(),
+                        artifact_type: "html".into(),
+                        version: Some(1),
+                        dest_dir: Some(dir),
+                    },
+                    &emit,
+                    &emit_srv,
+                )
+                .await;
+            }
+        });
+
+        let mut saw_temp_file = false;
+        for _ in 0..150 {
+            if dl_task.is_finished() {
+                break;
+            }
+            let entries: Vec<_> = fs::read_dir(&dir)
+                .expect("read dir")
+                .filter_map(Result::ok)
+                .collect();
+            if entries
+                .iter()
+                .any(|entry| entry.metadata().is_ok_and(|meta| meta.len() > 0))
+            {
+                assert!(
+                    !dir.join("bundle-v1.zip").exists() && !dir.join("bundle-v1.html").exists(),
+                    "final artifact file must not exist before the stream finishes"
+                );
+                saw_temp_file = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        drop_midstream.notify_one();
+        dl_task.await.expect("artifact download task done");
+        server.await.expect("mock server done");
+
+        let leftover: Vec<_> = fs::read_dir(&dir)
+            .expect("read dir after error")
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .collect();
+        let _ = fs::remove_dir_all(&dir);
+
+        assert!(
+            saw_temp_file,
+            "X-263: DownloadArtifact must stream chunks to a temp file in the destination folder"
+        );
+        assert!(
+            leftover.is_empty(),
+            "X-263: failed artifact download must leave no partial or temp file, found {leftover:?}"
+        );
+        assert!(
+            backend_events.lock().unwrap().is_empty(),
+            "failed artifact download must not emit FileDownloaded"
+        );
+        assert!(
+            srv_events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|ev| matches!(ev, pp_protocol::ServerEvent::ActionError(_))),
+            "failed artifact download must emit ActionError"
         );
     }
 }
