@@ -1116,15 +1116,23 @@ pub(super) fn render_session_row(
             },
         ));
     } else {
-        // AY-03: the row menu button is a Tab stop; it shows on hover and while it has focus.
+        // AY-03 / SM-02: the row menu button is a Tab stop; it shows on hover and while it has
+        // focus. Scale `icons::MORE` stroke above Rune's 1px hairline threshold so its three
+        // `h.01` dots rasterize with round caps at 1x DPI instead of sub-pixel hairline alpha.
+        let more_key = format!("sess-more-{section_tag}-{sess_id}");
         let more = el()
-            .key(format!("sess-more-{section_tag}-{sess_id}"))
+            .key(more_key.clone())
             .size(MIN_HIT, MIN_HIT)
             .center()
             .radius(t.r_row)
             .hover_fill(t.card_raised)
             .group_opacity(0.0, 1.0)
-            .child(icons::svg(&icons::MORE, 13.0, t.muted).a11y_hidden());
+            .group_focus_within(more_key)
+            .child(
+                icons::svg(&icons::MORE, 14.0, t.muted)
+                    .icon_stroke_scale(1.75)
+                    .a11y_hidden(),
+            );
         right_cluster = right_cluster.child(row_action_button(
             more,
             "Session actions",
@@ -3058,5 +3066,135 @@ mod a11y3_tests {
             let got = measure_prefixes(view, size, &prefixes);
             assert_eq!(got, Counts::default(), "AY-03: {view:?} {size:?} row control counts");
         }
+    }
+
+    #[inline(never)]
+    fn check_sm02_row_more_icon_visible_on_focus() {
+        const TAB_BOUND: usize = 400;
+        let st = family_state();
+        let ring = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run(st);
+        let mut clock = 2.5;
+
+        // Park pointer away from the sidebar and leave so there is zero pointer hover.
+        rt.pointer_move(1100.0, 700.0);
+        rt.pointer_leave();
+        for _ in 0..4 {
+            clock += 0.05;
+            rt.frame(clock);
+        }
+
+        let target = "sess-more-quiet-401";
+        let at_rest = el(&rt, target);
+        assert!(
+            at_rest.opacity < 0.01,
+            "SM-02: `{target}` should rest hidden without hover/focus, got opacity={}",
+            at_rest.opacity
+        );
+
+        let mut tabs = None;
+        for count in 1..=TAB_BOUND {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            clock += 0.05;
+            rt.frame(clock);
+            if rt.presented_focus_key() == Some(target) {
+                eprintln!("swfix1 sm02 tab_to({target:?}): {count} tabs");
+                tabs = Some(count);
+                break;
+            }
+        }
+        assert!(
+            tabs.is_some(),
+            "SM-02: Tab must reach `{target}` within {TAB_BOUND} tabs"
+        );
+        for _ in 0..6 {
+            clock += 0.05;
+            rt.frame(clock);
+        }
+
+        let focused_more = el(&rt, target);
+        assert!(
+            focused_more.opacity > 0.99,
+            "SM-02: `{target}` opacity must be 1.0 while keyboard-focused without pointer hover, got {}",
+            focused_more.opacity
+        );
+
+        // Verify the rasterized `⋯` icon inside `sess-more-*` actually paints visible dots
+        // (not 1/255 hairline coverage) at 1x scale. Check instances BEFORE `frame_snapshot`
+        // (which runs snapshot mode rather than GPU-instance mode).
+        let r = focused_more.rect;
+        let bufs = rt.paint_buffers_mut();
+        let mut peak_alpha: u8 = 0;
+        let mut visible_pixels: usize = 0;
+        let mut matched_glyph = false;
+        let mut nearby = Vec::new();
+        const ATLAS_STRIDE: usize = 2048;
+
+        for inst in bufs.instances {
+            let cx = inst.rect[0] + inst.rect[2] * 0.5;
+            let cy = inst.rect[1] + inst.rect[3] * 0.5;
+            let inside = cx >= r[0] && cx <= r[0] + r[2] && cy >= r[1] && cy <= r[1] + r[3];
+            if inside {
+                nearby.push((inst.rect, inst.params, inst.fill, inst.uv));
+            }
+            let is_glyph = (inst.params[1] - 2.0).abs() < 0.01;
+            if inside && is_glyph && inst.fill[3] > 0.01 {
+                matched_glyph = true;
+                let page = inst.params[2].round() as usize;
+                let data: &[u8] = if page == 0 {
+                    &bufs.atlas.data
+                } else {
+                    bufs.atlas
+                        .pages
+                        .get(page - 1)
+                        .map(|p| p.data.as_slice())
+                        .unwrap_or(&[])
+                };
+                let u0 = inst.uv[0].max(0.0).floor() as usize;
+                let v0 = inst.uv[1].max(0.0).floor() as usize;
+                let gw = if inst.uv[2] > 0.0 {
+                    inst.uv[2].ceil() as usize
+                } else {
+                    inst.rect[2].ceil() as usize
+                };
+                let gh = if inst.uv[3] > 0.0 {
+                    inst.uv[3].ceil() as usize
+                } else {
+                    inst.rect[3].ceil() as usize
+                };
+                for y in v0..(v0 + gh) {
+                    for x in u0..(u0 + gw) {
+                        if let Some(&a) = data.get(y * ATLAS_STRIDE + x) {
+                            peak_alpha = peak_alpha.max(a);
+                            if a >= 100 {
+                                visible_pixels += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            matched_glyph,
+            "SM-02: focused `{target}` must emit an icon glyph instance inside {:?}; nearby={nearby:?}",
+            r
+        );
+        assert!(
+            peak_alpha >= 160 && visible_pixels >= 3,
+            "SM-02: `⋯` icon inside `{target}` must paint visible dots at 1x scale \
+             (peak_alpha={peak_alpha}, visible_pixels={visible_pixels})"
+        );
+        assert!(
+            paints_ring(&mut rt, clock, ring),
+            "SM-02: focused `{target}` must paint kit focus ring"
+        );
+    }
+
+    #[test]
+    fn swfix1_sm02_row_more_icon_visible_on_keyboard_focus() {
+        check_sm02_row_more_icon_visible_on_focus();
     }
 }

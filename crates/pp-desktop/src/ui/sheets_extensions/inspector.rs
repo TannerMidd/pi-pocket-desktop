@@ -520,12 +520,15 @@ fn render_guard_card(
     };
 
     let mut status_badges = row()
+        .key("ext-guard-badges")
         .gap(6.0)
         .items_center()
         .flex_wrap()
-        .child(status_pill);
+        .child(status_pill.key("ext-guard-badge-status"));
     if let Some(mode) = guard.mode.as_deref().filter(|v| !v.is_empty()) {
-        status_badges = status_badges.child(badge_pill(mode, t.link, t.well, k, t));
+        status_badges = status_badges.child(
+            badge_pill(mode, t.link, t.well, k, t).key("ext-guard-badge-mode"),
+        );
     }
     if let Some(ms) = model_state.filter(|v| !v.is_empty()) {
         let ms_fg = if ms.eq_ignore_ascii_case("ready") || ms.eq_ignore_ascii_case("installed") {
@@ -537,13 +540,9 @@ fn render_guard_card(
         } else {
             t.link
         };
-        status_badges = status_badges.child(badge_pill(
-            &format!("Model: {ms}"),
-            ms_fg,
-            t.well,
-            k,
-            t,
-        ));
+        status_badges = status_badges.child(
+            badge_pill(&format!("Model: {ms}"), ms_fg, t.well, k, t).key("ext-guard-badge-model"),
+        );
     }
 
     let mut card = col()
@@ -557,6 +556,7 @@ fn render_guard_card(
         .border(1.0, t.hair_strong)
         .child(
             row()
+                .key("ext-guard-hdr")
                 .w_full()
                 .items_center()
                 .justify_between()
@@ -582,11 +582,12 @@ fn render_guard_card(
         );
 
     if let Some(detail) = guard.detail.as_deref().filter(|d| !d.trim().is_empty()) {
-        card = card.child(wrapped_text(detail, k.ty.small, t.muted));
+        card = card.child(wrapped_text(detail, k.ty.small, t.muted).key("ext-guard-detail"));
     }
     if let Some(md) = model_detail.filter(|d| !d.trim().is_empty()) {
         card = card.child(
             col()
+                .key("ext-guard-model-detail")
                 .w_full()
                 .padding(8.0)
                 .radius(t.r_row)
@@ -607,6 +608,7 @@ fn render_guard_card(
     };
     card = card.child(
         row()
+            .key("ext-guard-actions")
             .w_full()
             .gap(8.0)
             .items_center()
@@ -668,6 +670,7 @@ fn render_guard_card(
 
     card = card.child(
         col()
+            .key("ext-guard-approval-rule")
             .w_full()
             .min_w(0.0)
             .pt(6.0)
@@ -949,6 +952,121 @@ mod tests {
         );
 
         t141_assert_guard_card_colors();
+    }
+
+    #[inline(never)]
+    fn check_sm09_guard_card_transitions() {
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        st.app.extensions = Some(ExtensionsResponse {
+            modules: Vec::new(),
+            guard: GuardStatus {
+                enabled: false,
+                available: false,
+                ready: false,
+                mode: None,
+                detail: Some("Lancet Guard is off (PI_POCKET_GUARD=off); tools run unguarded.".into()),
+                model: None,
+                ..GuardStatus::default()
+            },
+            drop_ins: None,
+        });
+
+        let mut rt = Runtime::new(st, t141_guard_card_only, (640.0, 480.0), Env::new(true, 1.0));
+        rt.enable_key_warnings();
+        rt.frame(0.0);
+        rt.frame(0.25);
+
+        let mut all_warnings: Vec<String> = Vec::new();
+        if let Some(ws) = rt.key_warnings() {
+            all_warnings.extend(ws.iter().cloned());
+        }
+
+        // Transition 1: guard response gains `model` (with `state` + `detail`) and `mode`.
+        rt.update(|st, _| {
+            if let Some(ext) = st.app.extensions.as_mut() {
+                ext.guard = GuardStatus {
+                    enabled: false,
+                    available: false,
+                    ready: false,
+                    mode: Some("observe".into()),
+                    detail: Some("Lancet Guard is not installed.".into()),
+                    model: Some(json!({
+                        "state": "missing",
+                        "detail": "Model file not found at ~/.pi-pocket/lancet.onnx"
+                    })),
+                    ..GuardStatus::default()
+                };
+            }
+        });
+        rt.frame(0.5);
+        if let Some(ws) = rt.key_warnings() {
+            all_warnings.extend(ws.iter().cloned());
+        }
+
+        // Transition 2: guard becomes Active (drops `detail`, keeps `model`).
+        rt.update(|st, _| {
+            if let Some(ext) = st.app.extensions.as_mut() {
+                ext.guard = GuardStatus {
+                    enabled: true,
+                    available: true,
+                    ready: true,
+                    mode: Some("enforce".into()),
+                    detail: None,
+                    model: Some(json!({
+                        "state": "ready",
+                        "detail": "The LANCET model is installed."
+                    })),
+                    ..GuardStatus::default()
+                };
+            }
+        });
+        rt.frame(0.75);
+        if let Some(ws) = rt.key_warnings() {
+            all_warnings.extend(ws.iter().cloned());
+        }
+
+        // Transition 3: guard loses `model` and regains `detail`.
+        rt.update(|st, _| {
+            if let Some(ext) = st.app.extensions.as_mut() {
+                ext.guard = GuardStatus {
+                    enabled: false,
+                    available: false,
+                    ready: false,
+                    mode: None,
+                    detail: Some("Lancet Guard is off (PI_POCKET_GUARD=off); tools run unguarded.".into()),
+                    model: None,
+                    ..GuardStatus::default()
+                };
+            }
+        });
+        rt.frame(1.0);
+        if let Some(ws) = rt.key_warnings() {
+            all_warnings.extend(ws.iter().cloned());
+        }
+
+        assert!(
+            all_warnings.is_empty(),
+            "SM-09: ext-guard-card state changes must emit zero unkeyed sibling shift warnings, got:\n{}",
+            all_warnings.join("\n")
+        );
+
+        let all = rt.elements();
+        let card_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("ext-guard-card"))
+            .expect("SM-09: ext-guard-card must render");
+        for child in all.iter().filter(|e| !e.exiting && e.parent == Some(card_idx)) {
+            assert!(
+                child.key.is_some(),
+                "SM-09: every direct child of ext-guard-card must have a .key(..); found unkeyed child at {}",
+                child.path
+            );
+        }
+    }
+
+    #[test]
+    fn swfix1_sm09_guard_card_state_change_has_no_unkeyed_shift() {
+        check_sm09_guard_card_transitions();
     }
 }
 
