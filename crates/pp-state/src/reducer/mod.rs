@@ -849,10 +849,10 @@ pub fn is_other_person(state: &AppState, user_id: &str) -> bool {
 /// `switch_seq`, `connect_trial`, `connect_error`, `connect_keeps_current`, the in-memory keys
 /// `server_tokens` and `found_token_origins`), the notices about the connection itself,
 /// the look, and the local prefs (pins, drafts, sent history, favorite models, cleared work,
-/// tag filter). Viewed marks move with the server scope on the desktop
-/// (`forget_server_scope` -> `stash_kept_scope`) and come back at the next `hello` of that
-/// scope. The other notices (with their Undo and links) belonged to the old server and go
-/// (SC-01).
+/// tag filter). Viewed marks and sidebar fold state (`closed_groups`, X-329) move with the
+/// server scope on the desktop (`forget_server_scope` -> `stash_kept_scope`) and come back at
+/// the next `hello` of that scope. The other notices (with their Undo and links) belonged to
+/// the old server and go (SC-01).
 pub fn reset_server_scope(state: &mut AppState) {
     state.notices.retain(|n| n.connection);
     state.connection_id = None;

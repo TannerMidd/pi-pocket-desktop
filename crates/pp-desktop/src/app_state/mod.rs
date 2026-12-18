@@ -1676,6 +1676,7 @@ impl DesktopState {
         }
         self.stash_kept_scope();
         pp_state::reset_server_scope(&mut self.app);
+        self.quiet_expanded = false;
         self.forget_server_notices();
         self.composer_edit.replace_text("");
         self.pip_edit.clear();

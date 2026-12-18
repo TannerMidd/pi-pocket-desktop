@@ -160,6 +160,14 @@ impl DesktopState {
             if !kept.pinned_sessions.is_empty() {
                 self.app.set_pinned_sessions(kept.pinned_sessions);
             }
+            if !kept.closed_groups.is_empty() {
+                let quiet_open = kept
+                    .closed_groups
+                    .iter()
+                    .any(|k| k == pp_state::QUIET_OPEN_PREF_KEY);
+                self.app.set_sidebar_closed_groups(kept.closed_groups);
+                self.quiet_expanded = quiet_open;
+            }
             for (conv_id, files) in kept.attachments {
                 for file in files {
                     self.restore_attachment(conv_id, file);
@@ -232,6 +240,8 @@ impl DesktopState {
             self.app.pinned_sessions.clear();
             self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
         }
+        self.app.set_sidebar_closed_groups(std::iter::empty());
+        self.quiet_expanded = false;
         self.theme_ui.server_look = None;
         if kept.is_empty() {
             self.kept.scopes.remove(&live);
@@ -259,6 +269,10 @@ impl DesktopState {
                     size: file.size,
                 });
         }
+        let mut closed_groups = self.app.sidebar_closed_groups();
+        if self.quiet_expanded {
+            closed_groups.push(pp_state::QUIET_OPEN_PREF_KEY.to_string());
+        }
         ScopedPrefs {
             origin: person.server_origin.clone(),
             person: person.person_id.clone(),
@@ -269,6 +283,7 @@ impl DesktopState {
             attachments,
             look: self.theme_ui.server_look.clone(),
             pinned_sessions: self.app.pinned_sessions.clone(),
+            closed_groups,
             ..ScopedPrefs::default()
         }
     }
@@ -360,6 +375,13 @@ impl DesktopState {
             diff_layout_name(self.app.diff_layout),
             self.theme_ui.server_look.as_deref(),
             &self.app.pinned_sessions,
+            hash_set(
+                self.app
+                    .expanded_groups
+                    .iter()
+                    .filter(|k| k.starts_with(pp_state::SIDEBAR_GROUP_KEY_PREFIX)),
+            ),
+            self.quiet_expanded,
             &self.kept.live,
         ))
     }

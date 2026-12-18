@@ -4242,3 +4242,187 @@ fn t134_x296_scope_change_drops_pip_quote_and_draft() {
     t134_x296_person_change_clears_pip();
     t134_x296_server_change_clears_pip();
 }
+
+// ── A11Y-26: Sidebar fold state kept across restart (X-329) ─────────────────
+
+#[inline(never)]
+fn a11y26_x329_check_restart_roundtrip() {
+    use std::sync::Mutex;
+
+    let writes: Arc<Mutex<Vec<pp_state::LocalPrefs>>> = Arc::default();
+    let sink = Arc::clone(&writes);
+    let mut st = t45_window();
+    st.set_prefs_saver_for_test(
+        std::time::Duration::from_secs(3600),
+        Arc::new(move |prefs| {
+            sink.lock().unwrap().push(prefs.clone());
+            Ok(())
+        }),
+    );
+    t45_connect(&mut st, T45_A, "alice", 1_000);
+    st.drain_events();
+
+    // Fold a date bucket, a folder group, a Priority group, open Quiet, and add a
+    // transcript activity key (which is NOT a sidebar group and must not be persisted).
+    st.app.expanded_groups.insert("sb-bucket:today".into());
+    st.app.expanded_groups.insert("sb-folder:/work/alpha".into());
+    st.app.expanded_groups.insert("sb-group:ready".into());
+    st.app.expanded_groups.insert("42:ag-1".into());
+    st.quiet_expanded = true;
+
+    // A fold change triggers a debounced prefs save on drain_events, just like unread.
+    st.drain_events();
+
+    let mut st = t45_restart(st);
+    // The debounced writer flushes on drop of the previous window.
+    let saved_count = writes.lock().unwrap().len();
+    assert_eq!(
+        saved_count, 1,
+        "X-329: fold state change must queue a prefs save via save_prefs_if_kept_changed"
+    );
+
+    t45_connect(&mut st, T45_A, "alice", 2_000);
+    assert!(
+        st.app.expanded_groups.contains("sb-bucket:today"),
+        "X-329: folded date bucket must survive restart"
+    );
+    assert!(
+        st.app.expanded_groups.contains("sb-folder:/work/alpha"),
+        "X-329: folded folder group must survive restart"
+    );
+    assert!(
+        st.app.expanded_groups.contains("sb-group:ready"),
+        "X-329: folded Priority group must survive restart"
+    );
+    assert!(
+        st.quiet_expanded,
+        "X-329: opened Quiet group must survive restart"
+    );
+    assert!(
+        !st.app.expanded_groups.contains("42:ag-1"),
+        "X-329: transcript activity fold key must not leak into sidebar closed_groups"
+    );
+}
+
+#[test]
+fn a11y26_x329_fold_state_survives_restart() {
+    a11y26_x329_check_restart_roundtrip();
+}
+
+#[inline(never)]
+fn a11y26_x329_check_old_prefs() {
+    let dir = std::env::temp_dir().join(format!("pp-a11y26-old-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("prefs.json");
+    // Shape of prefs.json at 7f3c2ca: scopes without `closedGroups`.
+    std::fs::write(
+        &path,
+        br#"{
+            "look": "pocket",
+            "themeId": "gruvbox",
+            "scopes": [
+                {
+                    "origin": "http://127.0.0.1:4001",
+                    "person": "alice",
+                    "seenSince": 1000,
+                    "unread": [5],
+                    "pinnedSessions": [7]
+                }
+            ]
+        }"#,
+    )
+    .unwrap();
+
+    let loaded = pp_state::LocalPrefs::load_from(&path);
+    assert!(
+        !dir.join("prefs.json.bak").exists(),
+        "X-329: old prefs.json without closedGroups must load cleanly without backup"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let mut st = t45_window();
+    st.hydrate_from_prefs(loaded);
+    t45_connect(&mut st, T45_A, "alice", 2_000);
+    assert!(
+        st.app.expanded_groups.is_empty(),
+        "X-329: old prefs without closedGroups must leave all default-open groups open"
+    );
+    assert!(
+        !st.quiet_expanded,
+        "X-329: old prefs without closedGroups must leave Quiet folded by default"
+    );
+    assert_eq!(
+        st.app.pinned_sessions,
+        vec![7],
+        "X-329: existing scoped fields must still load alongside missing closedGroups"
+    );
+}
+
+#[test]
+fn a11y26_x329_old_prefs_file_loads() {
+    a11y26_x329_check_old_prefs();
+}
+
+#[inline(never)]
+fn a11y26_x329_check_per_server() {
+    let mut st = t45_window();
+    t45_connect(&mut st, T45_A, "alice", 1_000);
+    st.app.expanded_groups.insert("sb-bucket:today".into());
+    st.app.expanded_groups.insert("sb-folder:/work/alpha".into());
+    st.quiet_expanded = true;
+
+    // Switching to server B clears A's folds and starts B with defaults.
+    t45_connect(&mut st, T45_B, "alice", 1_100);
+    assert!(
+        st.app.expanded_groups.is_empty(),
+        "X-329: switching to server B must clear server A's folded groups"
+    );
+    assert!(
+        !st.quiet_expanded,
+        "X-329: switching to server B must reset Quiet to its default folded state"
+    );
+
+    // Fold a different set on server B.
+    st.app.expanded_groups.insert("sb-bucket:earlier".into());
+    st.app.expanded_groups.insert("sb-folder:/work/beta".into());
+
+    // Switching back to server A restores A's set (not B's).
+    t45_connect(&mut st, T45_A, "alice", 1_200);
+    assert!(st.app.expanded_groups.contains("sb-bucket:today"));
+    assert!(st.app.expanded_groups.contains("sb-folder:/work/alpha"));
+    assert!(!st.app.expanded_groups.contains("sb-bucket:earlier"));
+    assert!(!st.app.expanded_groups.contains("sb-folder:/work/beta"));
+    assert!(st.quiet_expanded);
+
+    // After a restart, both servers keep their own sets.
+    let mut st = t45_restart(st);
+    t45_connect(&mut st, T45_B, "alice", 2_000);
+    assert!(
+        st.app.expanded_groups.contains("sb-bucket:earlier")
+            && st.app.expanded_groups.contains("sb-folder:/work/beta")
+            && !st.app.expanded_groups.contains("sb-bucket:today")
+            && !st.quiet_expanded,
+        "X-329: server B must keep its own fold set across restart"
+    );
+
+    t45_connect(&mut st, T45_A, "alice", 2_100);
+    assert!(
+        st.app.expanded_groups.contains("sb-bucket:today")
+            && st.app.expanded_groups.contains("sb-folder:/work/alpha")
+            && !st.app.expanded_groups.contains("sb-bucket:earlier")
+            && st.quiet_expanded,
+        "X-329: server A must keep its own fold set across restart"
+    );
+
+    // Another person on server A has their own empty set.
+    st.take_backend_event(t45_hello("bob", 2_200));
+    assert!(
+        st.app.expanded_groups.is_empty() && !st.quiet_expanded,
+        "X-329: another person on the same server must not inherit alice's fold state"
+    );
+}
+
+#[test]
+fn a11y26_x329_fold_state_is_per_server() {
+    a11y26_x329_check_per_server();
+}
