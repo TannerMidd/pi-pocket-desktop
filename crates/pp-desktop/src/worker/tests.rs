@@ -609,3 +609,135 @@ async fn t01_tr13_fork_and_resend_switch_once() {
         server.abort();
     }
 }
+
+// ── B1-08a (P-196): StopTask routes by task kind and reloads the Running board ─
+
+async fn spawn_mock_stop_task_server() -> (
+    String,
+    Arc<Mutex<Vec<(String, String)>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_srv = seen.clone();
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let seen = seen_srv.clone();
+            tokio::spawn(async move {
+                let (head, _body) = read_request(&mut sock).await;
+                let first_line = head.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("");
+                let route = path.strip_prefix("/api").unwrap_or(path).to_string();
+                seen.lock().unwrap().push((method.clone(), route.clone()));
+
+                let (status, json) = if method == "GET" && route == "/running/board" {
+                    ("200 OK", r#"{"now":1760000000000,"sessions":[],"schedules":[]}"#)
+                } else if method == "POST"
+                    && (route.ends_with("/stop") || route.ends_with("/abort"))
+                {
+                    ("200 OK", r#"{"ok":true}"#)
+                } else {
+                    ("404 Not Found", r#"{"error":"Not found"}"#)
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}"), seen, handle)
+}
+
+#[tokio::test]
+async fn b108a_p196_stop_task_routes_by_kind_and_reloads_board() {
+    let (base_url, seen, server_task) = spawn_mock_stop_task_server().await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+
+    let cases = [
+        ("pocket.shell", 11u64, "/c/42/shell/11/stop"),
+        ("pocket.background", 12u64, "/c/42/background/12/stop"),
+        (
+            "pocket.extension-command",
+            13u64,
+            "/c/42/extension-commands/13/stop",
+        ),
+        ("pi.tool", 14u64, "/c/42/abort"),
+    ];
+
+    let sub_seq = Arc::new(AtomicU64::new(0));
+    let bg_map = Arc::new(Mutex::new(HashMap::new()));
+
+    for (kind, task_id, expected_route) in cases {
+        seen.lock().unwrap().clear();
+        events.lock().unwrap().clear();
+
+        let cmd = BackendCommand::StopTask {
+            conv_id: 42,
+            kind: kind.to_string(),
+            task_id,
+        };
+        assert!(!cmd.is_passive(), "StopTask must be user-initiated");
+
+        execute_command(
+            client.clone(),
+            Some("conn-1".into()),
+            "tab-1".into(),
+            1,
+            sub_seq.clone(),
+            bg_map.clone(),
+            cmd,
+            &emit,
+            &emit_srv,
+        )
+        .await;
+
+        let reqs = seen.lock().unwrap().clone();
+        assert_eq!(
+            reqs,
+            vec![
+                ("POST".to_string(), expected_route.to_string()),
+                ("GET".to_string(), "/running/board".to_string()),
+            ],
+            "kind `{kind}` must stop via `{expected_route}` then reload the running board"
+        );
+
+        let evs = events.lock().unwrap().clone();
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                BackendEvent::Server(ServerEvent::RunningBoardLoaded(b))
+                    if b.now == 1_760_000_000_000
+            )),
+            "kind `{kind}` must emit RunningBoardLoaded after stopping, got: {evs:?}"
+        );
+        assert!(
+            !evs.iter()
+                .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
+            "unexpected ActionError for `{kind}`: {evs:?}"
+        );
+    }
+
+    server_task.abort();
+}

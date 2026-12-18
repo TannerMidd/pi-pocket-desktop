@@ -8,7 +8,7 @@ use tracing::warn;
 
 use super::{
     BackendCommand, BackendEvent, actions, cmd_agy, cmd_composer, cmd_conversation, cmd_design,
-    cmd_extensions, cmd_panels, cmd_sessions, cmd_settings, cmd_tools,
+    cmd_extensions, cmd_panels, cmd_sessions, cmd_settings, cmd_tasks, cmd_tools,
 };
 
 /// Runs a single [`BackendCommand`], turning errors into `ServerEvent::ActionError` ONLY for
@@ -184,6 +184,9 @@ async fn handle_command(
         // ── end of boards.running lane header ──
         cmd @ BackendCommand::LoadRunningBoard => {
             cmd_tools::handle(client, conn_id, tab_id, subagents_seq, emit, emit_srv, cmd).await?;
+        }
+        cmd @ BackendCommand::StopTask { .. } => {
+            cmd_tasks::handle(client, emit_srv, cmd).await?;
         }
         // ── lane: boards.team ─────────────────────────────────────────────
         //    boards.team: add new items at the end of this lane.
