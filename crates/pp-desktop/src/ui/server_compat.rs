@@ -1227,28 +1227,27 @@ mod tests {
 
         // 1. WorktreePreview (0.36.0)
         covered.insert(ServerFeature::WorktreePreview);
-        assert_eq!(settings_controls_at("0.35.0").0, false, "0.35.0 hides worktree settings");
-        assert_eq!(settings_controls_at("0.36.0").0, true, "0.36.0 shows worktree settings");
+        assert!(!settings_controls_at("0.35.0").0, "0.35.0 hides worktree settings");
+        assert!(settings_controls_at("0.36.0").0, "0.36.0 shows worktree settings");
         assert_eq!(
             worktree_preview_controls_at("0.35.0"),
             (false, false, false),
             "0.35.0 hides preview refresh, does not block Create Session, and sends no preview"
         );
-        assert_eq!(
+        assert!(
             worktree_preview_controls_at("0.36.0").0,
-            true,
             "0.36.0 shows preview refresh"
         );
 
         // 2. WorktreeCleanup (0.35.0) — also tested in t109_x247_old_server_hides_worktree_cleanup
         covered.insert(ServerFeature::WorktreeCleanup);
-        assert_eq!(cleanup_sections_at("0.34.0").0, false);
-        assert_eq!(cleanup_sections_at("0.35.0").0, true);
+        assert!(!cleanup_sections_at("0.34.0").0);
+        assert!(cleanup_sections_at("0.35.0").0);
 
         // 3. ModelAutoCompact (0.33.2)
         covered.insert(ServerFeature::ModelAutoCompact);
-        assert_eq!(settings_controls_at("0.33.1").1, false, "0.33.1 hides settings auto-compact");
-        assert_eq!(settings_controls_at("0.33.2").1, true, "0.33.2 shows settings auto-compact");
+        assert!(!settings_controls_at("0.33.1").1, "0.33.1 hides settings auto-compact");
+        assert!(settings_controls_at("0.33.2").1, "0.33.2 shows settings auto-compact");
         assert!(!context_auto_compact_at("0.33.1"), "0.33.1 hides context auto-compact");
         assert!(context_auto_compact_at("0.33.2"), "0.33.2 shows context auto-compact");
 
