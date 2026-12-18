@@ -7,11 +7,12 @@ use rune::{
     Color, Cursor, El, FileDialogOptions, TextStyle,
     Tx, row, spacer, text,
 };
-use rune_kit::{Kit, Loader};
+use rune_kit::{Kit, Loader, headless};
 
 use crate::app_state::{DesktopState, Overlay};
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
 
 use super::mode::render_send_mode_segment;
 use super::{has_blocking_attachments, short_model_label};
@@ -292,11 +293,9 @@ pub(super) fn render_composer_toolbar(
 
     // Attach button
     if form.show_attach {
-        left = left.child(
+        let attach_body = kit_focus_ring(
             row()
                 .key("composer-attach-btn")
-                .role("button")
-                .label("Attach files")
                 .help("Attach files (or drag and drop onto composer)")
                 .cursor(Cursor::Pointer)
                 .hit()
@@ -305,6 +304,13 @@ pub(super) fn render_composer_toolbar(
                 .radius(8.0)
                 .fill(Color::TRANSPARENT)
                 .hover_fill(t.card_raised)
+                .child(icons::svg(&icons::CLIP, 15.0, t.muted).a11y_hidden()),
+            k,
+        );
+        left = left.child(
+            headless::Button::new(attach_body)
+                .label("Attach files")
+                .press_on_return(true)
                 .on_press(move |s: &mut DesktopState, tx: &mut Tx| {
                     // SI-02: with no file chooser, say so and ask for no dialog.
                     if crate::file_dialogs::chooser_available() == Some(false) {
@@ -347,7 +353,7 @@ pub(super) fn render_composer_toolbar(
                         },
                     );
                 })
-                .child(icons::svg(&icons::CLIP, 15.0, t.muted)),
+                .build(),
         );
     }
 
@@ -357,17 +363,14 @@ pub(super) fn render_composer_toolbar(
     // Plan mode pill — hidden for subagent rooms (matching Web parity)
     if !is_subagent && form.show_plan {
         let plan_fg = if plan_on { t.brand } else { t.muted };
+        let plan_label = if plan_on {
+            "Plan, plan mode on"
+        } else {
+            "Plan, plan mode off"
+        };
         let mut plan_btn = row()
             .key("composer-plan-toggle")
-            .role("button")
-            .label(if plan_on {
-                "Disable plan mode"
-            } else {
-                "Enable plan mode"
-            })
             .help("Toggle read-only planning mode (/plan)")
-            .cursor(Cursor::Pointer)
-            .hit()
             .radius(8.0)
             .fill(if plan_on { t.brand_soft } else { t.well })
             .hover_fill(if plan_on {
@@ -382,29 +385,35 @@ pub(super) fn render_composer_toolbar(
                 } else {
                     t.hair
                 },
-            )
-            .on_press(move |s: &mut DesktopState| {
-                s.dispatch(AppAction::SetPlan {
-                    id: room_id,
-                    on: !plan_on,
-                });
-            });
+            );
 
         if form.icon_plan {
             plan_btn = plan_btn
                 .center()
                 .size(ICON_BTN_SIZE, ICON_BTN_SIZE)
-                .child(icons::svg(&icons::PLAN, 13.0, plan_fg));
+                .child(icons::svg(&icons::PLAN, 13.0, plan_fg).a11y_hidden());
         } else {
             plan_btn = plan_btn
                 .items_center()
                 .h(ICON_BTN_SIZE)
                 .gap(5.5)
                 .px(10.0)
-                .child(icons::svg(&icons::PLAN, 13.0, plan_fg))
+                .child(icons::svg(&icons::PLAN, 13.0, plan_fg).a11y_hidden())
                 .child(text("Plan").font(k.ty.small_medium).color(plan_fg));
         }
-        left = left.child(plan_btn);
+        left = left.child(sheet_toggle(
+            plan_btn,
+            plan_label,
+            None,
+            plan_on,
+            k,
+            move |s: &mut DesktopState| {
+                s.dispatch(AppAction::SetPlan {
+                    id: room_id,
+                    on: !plan_on,
+                });
+            },
+        ));
     }
 
     // History search button
@@ -562,39 +571,49 @@ pub(super) fn render_composer_toolbar(
     };
     let active_fill = if is_shell { t.warn } else { t.brand_fill };
 
-    let mut send_btn = row()
+    let send_btn = row()
         .key("composer-send-btn")
-        .role("button")
-        .label(send_label)
         .help(send_help)
         .center()
         .size(ROUND_BTN_SIZE, ROUND_BTN_SIZE)
         .radius(15.0);
 
-    if sending {
-        send_btn = send_btn
-            .disabled(true)
-            .busy(true)
+    let send_btn = if sending {
+        let body = send_btn
             .cursor(Cursor::Default)
             .hit()
             .fill(t.brand_soft)
             .border(1.0, t.brand.alpha(0.35))
             .child(Loader::new().size(14.0).color(t.brand).build(k));
+        headless::Button::new(body)
+            .label(send_label)
+            .disabled(true)
+            .build()
+            .busy(true)
     } else if can_submit {
-        send_btn = send_btn
-            .cursor(Cursor::Pointer)
-            .hit()
-            .fill(active_fill)
-            .hover_fill(k.on(k.c.submit_hover, active_fill))
+        let body = kit_focus_ring(
+            send_btn
+                .cursor(Cursor::Pointer)
+                .hit()
+                .fill(active_fill)
+                .hover_fill(k.on(k.c.submit_hover, active_fill))
+                .child(
+                    icons::svg(send_icon, send_icon_size, t.ink_on(active_fill)).a11y_hidden(),
+                ),
+            k,
+        );
+        headless::Button::new(body)
+            .label(send_label)
+            .press_on_return(true)
             .on_press(move |s: &mut DesktopState, tx: &mut Tx| {
                 if !s.is_sending(room_id) && !has_blocking_attachments(s) {
                     s.submit_composer();
                     s.flush_pending_clipboard(tx);
                 }
             })
-            .child(icons::svg(send_icon, send_icon_size, t.ink_on(active_fill)));
+            .build()
     } else {
-        send_btn = send_btn
+        let body = send_btn
             .cursor(if blocked_by_attachments {
                 Cursor::NotAllowed
             } else {
@@ -603,12 +622,19 @@ pub(super) fn render_composer_toolbar(
             .hit()
             .fill(t.card_raised)
             .border(1.0, if error_any { t.err.alpha(0.4) } else { t.hair })
-            .child(icons::svg(
-                send_icon,
-                send_icon_size,
-                if error_any { t.err.alpha(0.7) } else { t.faint },
-            ));
-    }
+            .child(
+                icons::svg(
+                    send_icon,
+                    send_icon_size,
+                    if error_any { t.err.alpha(0.7) } else { t.faint },
+                )
+                .a11y_hidden(),
+            );
+        headless::Button::new(body)
+            .label(send_label)
+            .disabled(true)
+            .build()
+    };
 
     right = right.child(send_btn);
 
@@ -1183,5 +1209,432 @@ mod tests {
         assert_chip_name_matches_visible(640.0, false, "wide 640 with thinking");
         assert_chip_name_matches_visible(360.0, false, "narrow 360 thinking hidden");
         assert_chip_name_matches_visible(640.0, true, "wide 640 thinking off");
+    }
+
+    fn t121_color_close(a: rune::Color, b: rune::Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn t121_has_kit_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: rune::Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && t121_color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn t121_tab_to(rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64) -> bool {
+        for _ in 0..80 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            *clock += 0.25;
+            rt.frame(*clock);
+            if rt.presented_focus_key() == Some(key) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn t121_audit_issues_for(
+        rt: &Runtime<DesktopState>,
+        label: &str,
+        keys: &[&str],
+        check_small_target: bool,
+    ) -> Vec<String> {
+        rt.a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref().is_some_and(|k| keys.contains(&k)))
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    rune::A11yAuditRule::UnnamedControl
+                        | rune::A11yAuditRule::FocusRoleMismatch
+                        | rune::A11yAuditRule::LabelInNameMismatch
+                ) || (check_small_target && i.rule == rune::A11yAuditRule::SmallTarget)
+            })
+            .map(|i| format!("{label}: a11y_audit {i:?}"))
+            .collect()
+    }
+
+    #[inline(never)]
+    fn t121_check_empty_idle_composer() -> Vec<String> {
+        let mut failures = Vec::new();
+        let st = chat_state(false);
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run_composer(st, 640.0);
+        let mut clock = 2.0;
+
+        failures.extend(t121_audit_issues_for(
+            &rt,
+            "empty-idle-640",
+            &[
+                "composer-attach-btn",
+                "composer-plan-toggle",
+                "composer-send-btn",
+            ],
+            true,
+        ));
+
+        let find = |rt: &Runtime<DesktopState>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        };
+
+        // 1. Send (empty): disabled button, not a non-focusable hit.
+        if let Some(send) = find(&rt, "composer-send-btn") {
+            if send.role != "button" {
+                failures.push(format!("empty Send role {:?} != button", send.role));
+            }
+            if !send.disabled {
+                failures.push("empty Send must have disabled=true".into());
+            }
+            if send.focusable {
+                failures.push("empty Send must have focusable=false when disabled".into());
+            }
+            let name = send.accessible_name.or(send.label).unwrap_or_default();
+            if name != "Send" {
+                failures.push(format!("empty Send name {name:?} != \"Send\""));
+            }
+        } else {
+            failures.push("empty-idle-640: composer-send-btn missing".into());
+        }
+
+        // 2. Plan (off): keyboard toggle button whose name starts with "Plan".
+        if let Some(plan) = find(&rt, "composer-plan-toggle") {
+            if plan.role != "button" {
+                failures.push(format!("Plan(off) role {:?} != button", plan.role));
+            }
+            if !plan.focusable {
+                failures.push("Plan(off) must be focusable (keyboard button)".into());
+            }
+            let name = plan.accessible_name.or(plan.label).unwrap_or_default();
+            if name != "Plan, plan mode off" {
+                failures.push(format!(
+                    "Plan(off) name {name:?} != \"Plan, plan mode off\""
+                ));
+            }
+        } else {
+            failures.push("empty-idle-640: composer-plan-toggle missing".into());
+        }
+
+        // 3. Attach: keyboard button named "Attach files".
+        if let Some(attach) = find(&rt, "composer-attach-btn") {
+            if attach.role != "button" {
+                failures.push(format!("Attach role {:?} != button", attach.role));
+            }
+            if !attach.focusable {
+                failures.push("Attach must be focusable (keyboard button)".into());
+            }
+            let name = attach.accessible_name.or(attach.label).unwrap_or_default();
+            if name != "Attach files" {
+                failures.push(format!("Attach name {name:?} != \"Attach files\""));
+            }
+        } else {
+            failures.push("empty-idle-640: composer-attach-btn missing".into());
+        }
+
+        // Tab reaches Plan, paints focus ring, Space toggles plan mode on.
+        if !t121_tab_to(&mut rt, "composer-plan-toggle", &mut clock) {
+            failures.push(format!(
+                "Tab must reach composer-plan-toggle; focus = {:?}",
+                rt.presented_focus_key()
+            ));
+        } else {
+            clock += 0.25;
+            if !t121_has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused composer-plan-toggle must paint kit focus ring".into());
+            }
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Text(" ".into()),
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.25;
+            rt.frame(clock);
+            let plan_on = rt
+                .state
+                .app
+                .rooms
+                .get(&101)
+                .and_then(|r| r.plan.as_ref())
+                .is_some_and(|p| p.on);
+            if !plan_on {
+                failures.push("Space on composer-plan-toggle must toggle plan mode on".into());
+            }
+        }
+
+        // Tab reaches Attach, paints focus ring, Enter opens file dialog.
+        if !t121_tab_to(&mut rt, "composer-attach-btn", &mut clock) {
+            failures.push(format!(
+                "Tab must reach composer-attach-btn; focus = {:?}",
+                rt.presented_focus_key()
+            ));
+        } else {
+            clock += 0.25;
+            if !t121_has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused composer-attach-btn must paint kit focus ring".into());
+            }
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.25;
+            rt.frame(clock);
+            if rt.file_dialog().is_none() {
+                failures.push("Enter on composer-attach-btn must request file dialog".into());
+            }
+        }
+
+        assert_no_horizontal_overflow(&rt, "composer-toolbar", "t121 empty idle 640");
+        failures
+    }
+
+    #[inline(never)]
+    fn t121_check_plan_on_and_ready_send() -> Vec<String> {
+        let mut failures = Vec::new();
+        let mut st = chat_state(false);
+        st.app.rooms.get_mut(&101).expect("demo room 101").plan =
+            Some(pp_protocol::types::PlanState {
+                on: true,
+                by: None,
+                at: None,
+            });
+        st.composer_edit.replace_text("Ready to send");
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run_composer(st, 640.0);
+        let mut clock = 2.0;
+
+        failures.extend(t121_audit_issues_for(
+            &rt,
+            "plan-on-ready-send-640",
+            &[
+                "composer-attach-btn",
+                "composer-plan-toggle",
+                "composer-send-btn",
+            ],
+            true,
+        ));
+
+        let find = |rt: &Runtime<DesktopState>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        };
+
+        if let Some(plan) = find(&rt, "composer-plan-toggle") {
+            let name = plan.accessible_name.or(plan.label).unwrap_or_default();
+            if name != "Plan, plan mode on" {
+                failures.push(format!(
+                    "Plan(on) name {name:?} != \"Plan, plan mode on\""
+                ));
+            }
+        } else {
+            failures.push("plan-on-ready-send-640: composer-plan-toggle missing".into());
+        }
+
+        if let Some(send) = find(&rt, "composer-send-btn") {
+            if send.role != "button" {
+                failures.push(format!("ready Send role {:?} != button", send.role));
+            }
+            if send.disabled {
+                failures.push("ready Send must have disabled=false".into());
+            }
+            if !send.focusable {
+                failures.push("ready Send must be focusable (keyboard button)".into());
+            }
+        } else {
+            failures.push("plan-on-ready-send-640: composer-send-btn missing".into());
+        }
+
+        if !t121_tab_to(&mut rt, "composer-send-btn", &mut clock) {
+            failures.push(format!(
+                "Tab must reach ready composer-send-btn; focus = {:?}",
+                rt.presented_focus_key()
+            ));
+        } else {
+            clock += 0.25;
+            if !t121_has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused ready composer-send-btn must paint kit focus ring".into());
+            }
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.25;
+            rt.frame(clock);
+            if !rt.state.composer_edit.text.is_empty() {
+                failures.push(format!(
+                    "Enter on focused ready composer-send-btn must submit composer, draft still {:?}",
+                    rt.state.composer_edit.text
+                ));
+            }
+        }
+
+        assert_no_horizontal_overflow(&rt, "composer-toolbar", "t121 plan on ready send 640");
+        failures
+    }
+
+    #[inline(never)]
+    fn t121_check_queued_mode_switch() -> Vec<String> {
+        let mut failures = Vec::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.connection = pp_state::ConnectionStatus::Connected {
+            url: "http://127.0.0.1:1".into(),
+        };
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.live.busy = true;
+        room.inbox = vec![
+            pp_protocol::types::InboxItem {
+                id: 701,
+                mode: "followUp".into(),
+                by: Some("u-tanner".into()),
+                name: Some("Tanner".into()),
+                text: Some("Queued follow-up message".into()),
+                label: None,
+                summary: None,
+            },
+            pp_protocol::types::InboxItem {
+                id: 702,
+                mode: "steer".into(),
+                by: Some("u-tanner".into()),
+                name: Some("Tanner".into()),
+                text: Some("Queued steer message".into()),
+                label: None,
+                summary: None,
+            },
+        ];
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run_composer(st, 640.0);
+        let mut clock = 2.0;
+
+        failures.extend(t121_audit_issues_for(
+            &rt,
+            "queued-mode-640",
+            &[
+                "inbox-cycle-701",
+                "inbox-cycle-702",
+                "composer-attach-btn",
+                "composer-plan-toggle",
+                "composer-send-btn",
+            ],
+            true,
+        ));
+
+        for (key, visible) in [("inbox-cycle-701", "Steer"), ("inbox-cycle-702", "Queue")] {
+            let el = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key));
+            let Some(el) = el else {
+                failures.push(format!("queued-mode-640: {key} missing"));
+                continue;
+            };
+            if el.role != "button" {
+                failures.push(format!("{key} role {:?} != button", el.role));
+            }
+            if !el.focusable {
+                failures.push(format!("{key} must be focusable (keyboard button)"));
+            }
+            let name = el.accessible_name.or(el.label).unwrap_or_default();
+            if !name.starts_with(visible) {
+                failures.push(format!(
+                    "{key} name {name:?} must start with visible text {visible:?}"
+                ));
+            }
+        }
+
+        while rx.try_recv().is_ok() {}
+        if !t121_tab_to(&mut rt, "inbox-cycle-701", &mut clock) {
+            failures.push(format!(
+                "Tab must reach inbox-cycle-701; focus = {:?}",
+                rt.presented_focus_key()
+            ));
+        } else {
+            clock += 0.25;
+            if !t121_has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused inbox-cycle-701 must paint kit focus ring".into());
+            }
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.25;
+            rt.frame(clock);
+            let mut moved = false;
+            while let Ok(cmd) = rx.try_recv() {
+                if matches!(
+                    cmd,
+                    crate::worker::BackendCommand::App(pp_state::AppAction::MoveQueued {
+                        id: 101,
+                        submission_id: 701,
+                        mode: pp_state::SendMode::Steer,
+                    })
+                ) {
+                    moved = true;
+                }
+            }
+            if !moved {
+                failures.push(
+                    "Enter on focused inbox-cycle-701 must dispatch MoveQueued(Steer)".into(),
+                );
+            }
+        }
+
+        assert_no_horizontal_overflow(&rt, "composer-inbox-strip", "t121 queued strip 640");
+        assert_no_horizontal_overflow(&rt, "composer-toolbar", "t121 busy toolbar 640");
+        failures
+    }
+
+    #[inline(never)]
+    fn t121_check_narrow_toolbar() -> Vec<String> {
+        let rt = run_composer(chat_state(true), 360.0);
+        assert_no_horizontal_overflow(&rt, "composer-toolbar", "t121 narrow busy 360");
+        t121_audit_issues_for(
+            &rt,
+            "narrow-busy-360",
+            &[
+                "composer-attach-btn",
+                "composer-plan-toggle",
+                "composer-send-btn",
+            ],
+            true,
+        )
+    }
+
+    #[test]
+    fn t121_x266_composer_controls_pass_audit() {
+        let mut failures = Vec::new();
+        failures.extend(t121_check_empty_idle_composer());
+        failures.extend(t121_check_plan_on_and_ready_send());
+        failures.extend(t121_check_queued_mode_switch());
+        failures.extend(t121_check_narrow_toolbar());
+        assert!(
+            failures.is_empty(),
+            "X-266 composer control audit failures ({}):\n- {}",
+            failures.len(),
+            failures.join("\n- ")
+        );
     }
 }

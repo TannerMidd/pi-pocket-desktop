@@ -6,6 +6,7 @@ use rune_kit::Kit;
 use crate::app_state::{DesktopState, PendingAttachment};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
+use crate::ui::sheets_settings::widgets::sheet_button;
 use crate::worker::BackendCommand;
 
 use super::super::{
@@ -266,27 +267,29 @@ pub(crate) fn render_queued_inbox_strip_for_state(
             })
             .child(text("Edit").font(k.ty.small).color(t.muted));
 
-        let move_btn = row()
-            .key(format!("inbox-cycle-{submission_id}"))
-            .role("button")
-            .label(format!("Switch queued mode to {toggle_label}"))
-            .help(toggle_help)
-            .cursor(Cursor::Pointer)
-            .hit()
-            .items_center()
-            .px(5.0)
-            .py(2.0)
-            .radius(t.r_row)
-            .fill(Color::TRANSPARENT)
-            .hover_fill(k.c.hover)
-            .on_press(move |s: &mut DesktopState| {
+        let move_btn = sheet_button(
+            row()
+                .key(format!("inbox-cycle-{submission_id}"))
+                .help(toggle_help)
+                .items_center()
+                .min_h(24.0)
+                .px(5.0)
+                .py(2.0)
+                .radius(t.r_row)
+                .fill(Color::TRANSPARENT)
+                .hover_fill(k.c.hover)
+                .child(text(toggle_label).font(k.ty.small).color(t.muted)),
+            format!("{toggle_label}, switch queued mode"),
+            false,
+            k,
+            move |s: &mut DesktopState| {
                 s.dispatch(AppAction::MoveQueued {
                     id: room_id,
                     submission_id,
                     mode: toggle_mode,
                 });
-            })
-            .child(text(toggle_label).font(k.ty.small).color(t.muted));
+            },
+        );
 
         let interrupt_btn = row()
             .key(format!("inbox-interrupt-{submission_id}"))
