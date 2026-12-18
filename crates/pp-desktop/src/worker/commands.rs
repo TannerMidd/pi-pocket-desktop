@@ -208,6 +208,11 @@ pub enum BackendCommand {
     //    boards.running: add new items at the end of this lane.
     // ── end of boards.running lane header ──
     LoadRunningBoard,
+    StopTask {
+        conv_id: ConversationId,
+        kind: String,
+        task_id: u64,
+    },
     // ── lane: boards.team ─────────────────────────────────────────────
     //    boards.team: add new items at the end of this lane.
     // ── end of boards.team lane header ──
@@ -699,6 +704,7 @@ impl BackendCommand {
             //    boards.running: add new items at the end of this lane.
             // ── end of boards.running lane header ──
             Self::LoadRunningBoard => true,
+            Self::StopTask { .. } => false,
             // ── lane: boards.team ─────────────────────────────────────────────
             //    boards.team: add new items at the end of this lane.
             // ── end of boards.team lane header ──
