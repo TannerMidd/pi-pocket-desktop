@@ -73,6 +73,25 @@ impl DesktopState {
         }
     }
 
+    /// Drops what the window keeps for the notices of a server it left: the Undo of an archive
+    /// and of a "Mark all read", and the hover and countdown of a notice that is gone. The
+    /// notices themselves go in [`pp_state::reset_server_scope`] (SC-01).
+    pub(crate) fn forget_server_notices(&mut self) {
+        self.undo_archive_ids.clear();
+        crate::ui::sidebar::clear_undo_mark_read();
+        if let Some(id) = self.notice_hovered_id
+            && !self.app.notices.iter().any(|n| n.id == id)
+        {
+            self.notice_hovered_id = None;
+        }
+        if let Some(id) = self.notice_active_id
+            && !self.app.notices.iter().any(|n| n.id == id)
+        {
+            self.notice_active_id = None;
+            self.notice_active_deadline = None;
+        }
+    }
+
     /// Clears all active notices and associated Undo/timer state.
     pub fn clear_all_notices(&mut self) {
         self.app.clear_notices();

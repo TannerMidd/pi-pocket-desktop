@@ -1,11 +1,10 @@
-use pp_state::{
-    AppAction, ConnectionStatus,
-};
+use pp_state::{ActiveModal, AppAction, ConnectionStatus};
 use rune::{Cursor, El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Kit, ScrollBar, TextInput};
 
 use crate::app_state::{DesktopState, Overlay};
 use crate::theme_kit::PocketTokens;
+use crate::text_flow::TextFlow;
 use crate::ui::icons;
 
 use crate::ui::overlays_parity;
@@ -40,9 +39,17 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
         } => (
             t.warn,
             t.warn_soft,
-            format!("Reconnecting to {url} (attempt {attempt}): {reason}"),
+            format!(
+                "Reconnecting to {} (attempt {attempt}): {}",
+                pp_state::server_host_label(url),
+                pp_state::readable_connection_error(reason)
+            ),
         ),
-        ConnectionStatus::Error { message } => (t.err, t.err_soft, message.clone()),
+        ConnectionStatus::Error { message } => (
+            t.err,
+            t.err_soft,
+            pp_state::readable_connection_error(message),
+        ),
         ConnectionStatus::Disconnected => (
             t.faint,
             t.card,
@@ -50,24 +57,27 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
         ),
     };
 
-    let status_banner = row()
-        .w_full()
-        .px(12.0)
-        .py(9.0)
-        .gap(8.0)
-        .items_center()
-        .radius(t.r_card)
-        .fill(status_bg)
-        .border(1.0, status_dot.alpha(0.35))
-        .child(el().size(8.0, 8.0).radius(t.r_pill).fill(status_dot))
-        .child(
-            text(status_detail)
-                .font(k.ty.small_medium)
-                .color(t.text)
-                .grow(1.0)
-                .min_w(0.0)
-                .wrap(),
-        );
+    let status_banner = match (&s.app.connect_trial, &s.app.connect_error) {
+        (Some(url), Some(reason)) => connect_error_banner(url, reason, k, t),
+        _ => row()
+            .key("connect-status")
+            .w_full()
+            .px(12.0)
+            .py(9.0)
+            .gap(8.0)
+            .items_center()
+            .radius(t.r_card)
+            .fill(status_bg)
+            .border(1.0, status_dot.alpha(0.35))
+            .child(el().size(8.0, 8.0).radius(t.r_pill).fill(status_dot))
+            .child(
+                text(status_detail)
+                    .font(k.ty.small_medium)
+                    .color(t.text)
+                    .grow(1.0)
+                    .flow(),
+            ),
+    };
 
     let url_field = col()
         .w_full()
@@ -137,6 +147,8 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
             k,
             t,
             |st: &mut DesktopState| {
+                st.app.connect_trial = None;
+                st.app.connect_error = None;
                 st.dispatch(AppAction::SpawnLocalServer);
             },
         ))
@@ -219,6 +231,47 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
     );
 }
 
+/// The error of a first connection that failed (SB-04): what went wrong with the host, then a
+/// short reason and what to do. It stays until the next submit or a connection.
+fn connect_error_banner(url: &str, reason: &str, k: &Kit, t: &PocketTokens) -> El {
+    let failure = pp_state::connect_failure(url, reason);
+    col()
+        .key("connect-error")
+        .w_full()
+        .min_w(0.0)
+        .px(12.0)
+        .py(9.0)
+        .gap(4.0)
+        .radius(t.r_card)
+        .fill(t.err_soft)
+        .border(1.0, t.err.alpha(0.35))
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .items_center()
+                .child(el().size(8.0, 8.0).radius(t.r_pill).fill(t.err))
+                .child(
+                    text(failure.title)
+                        .key("connect-error-title")
+                        .font(k.ty.small_medium)
+                        .color(t.text)
+                        .grow(1.0)
+                        .flow(),
+                ),
+        )
+        .child(
+            col().w_full().min_w(0.0).pl(16.0).child(
+                text(failure.detail)
+                    .key("connect-error-detail")
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .flow(),
+            ),
+        )
+}
+
 fn submit_connect(st: &mut DesktopState) {
     st.sync_connect_url_origin();
     let url = st.connect_url_edit.text.trim().to_string();
@@ -235,7 +288,21 @@ fn submit_connect(st: &mut DesktopState) {
     } else {
         st.connect_token_edit.text.trim().to_string()
     };
-    st.dispatch(AppAction::Connect { url, token });
-    st.app.active_modal = None;
+    let live = !st.app.demo_mode && st.cmd_tx.is_some();
+    st.app.connect_error = None;
+    st.dispatch(AppAction::Connect {
+        url: url.clone(),
+        token,
+    });
+    if live {
+        // SB-04: the dialog stays open until the first connection to this address succeeds
+        // (the Connected event closes it) or fails (the dialog shows why). A switch of server
+        // in `dispatch` forgets the old server's modal: open it again.
+        st.app.connect_trial = Some(url);
+        st.app.active_modal = Some(ActiveModal::Connect);
+    } else {
+        st.app.connect_trial = None;
+        st.app.active_modal = None;
+    }
 }
 

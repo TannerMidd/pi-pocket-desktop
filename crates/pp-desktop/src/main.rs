@@ -9,6 +9,8 @@ mod theme_kit;
 mod ui;
 mod worker;
 #[cfg(test)]
+mod connfix_tests;
+#[cfg(test)]
 mod t43_wire_tests;
 #[cfg(test)]
 mod wrap_tests;

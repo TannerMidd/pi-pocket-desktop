@@ -22,7 +22,7 @@ pub(super) async fn handle(
                 Err(err) => {
                     emit(BackendEvent::DesignArtifactsFailed {
                         conv_id,
-                        error: err.to_string(),
+                        error: user_facing_error(&err),
                     });
                 }
             }
@@ -76,7 +76,7 @@ pub(super) async fn handle(
                                 conv_id,
                                 artifact_id,
                                 viewport,
-                                error: err.to_string(),
+                                error: user_facing_error(&err),
                             });
                         }
                     }
@@ -86,7 +86,7 @@ pub(super) async fn handle(
                         conv_id,
                         artifact_id,
                         viewport,
-                        error: err.to_string(),
+                        error: user_facing_error(&err),
                     });
                 }
             }
@@ -239,7 +239,7 @@ pub(super) async fn handle(
                 Err(err) => {
                     emit(BackendEvent::DesignSystemFailed {
                         conv_id,
-                        error: err.to_string(),
+                        error: user_facing_error(&err),
                     });
                 }
             }
@@ -272,7 +272,7 @@ pub(super) async fn handle(
                     emit(BackendEvent::DesignCheckFailed {
                         conv_id,
                         artifact_id,
-                        error: err.to_string(),
+                        error: user_facing_error(&err),
                     });
                 }
             }

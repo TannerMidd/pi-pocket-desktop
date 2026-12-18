@@ -99,7 +99,7 @@ pub(super) async fn handle(
                 Err(err) => BackendEvent::SubmitFailed {
                     conv_id: id,
                     request_id,
-                    error: err.to_string(),
+                    error: super::user_facing_error(&err),
                 },
             });
         }
@@ -126,7 +126,7 @@ pub(super) async fn handle(
                     let res = client
                         .upload_attachment(conv_id, &filename, mime, bytes)
                         .await
-                        .map_err(|e| e.to_string());
+                        .map_err(|e| super::user_facing_error(&e));
                     emit(BackendEvent::AttachmentUploaded {
                         conv_id,
                         local_id,
