@@ -270,7 +270,7 @@ pub(super) fn render_session_row(
         title_row = title_row.child(el().size(6.0, 6.0).radius(t.r_pill).fill(t.brand));
     }
 
-    // Subtitle row: folder basename (+ worktree branch) and session tag chips
+    // Subtitle row: folder basename (+ optional worktree branch); tags live on their own wrapped row
     let (folder_sub, worktree_branch) = folder_and_branch(sess);
     let tags = s
         .app
@@ -284,8 +284,7 @@ pub(super) fn render_session_row(
             .font(k.ty.small)
             .color(t.muted)
             .truncate()
-            .shrink()
-            .min_w(0.0),
+            .fluid(),
     );
 
     if let Some(branch) = worktree_branch {
@@ -296,48 +295,76 @@ pub(super) fn render_session_row(
                     .font(k.ty.small)
                     .color(t.faint)
                     .truncate()
-                    .shrink()
-                    .min_w(0.0),
+                    .w(0.0)
+                    .grow(1.0)
+                    .fluid(),
             );
     }
 
-    for (t_idx, tag) in tags.iter().take(3).enumerate() {
-        let tag_clone = tag.clone();
-        let active_tag = s
-            .app
-            .tag_filter
-            .iter()
-            .any(|f| f.eq_ignore_ascii_case(tag));
-        sub_row = sub_row.child(
-            el().key(format!("sess-tag-{section_tag}-{sess_id}-{t_idx}"))
-                .fluid()
-                .px(5.0)
-                .py(0.5)
-                .radius(t.r_pill)
-                .fill(if active_tag { t.brand_soft } else { t.well })
-                .border(
-                    1.0,
-                    if active_tag {
-                        t.brand.alpha(0.45)
-                    } else {
-                        t.hair
-                    },
-                )
-                .hover_fill(t.card_raised)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .help("Click to filter by tag")
-                .on_press(move |st: &mut DesktopState| {
-                    add_tag_to_filter(st, &tag_clone);
-                })
-                .child(
-                    text(tag)
-                        .font(TextStyle::new(9.5, 520.0).lh(12.0))
-                        .color(if active_tag { t.brand } else { t.faint })
-                        .truncate(),
-                ),
-        );
-    }
+    let tags_row = if tags.is_empty() {
+        None
+    } else {
+        let tag_indent =
+            23.0 + if is_active { 9.5 } else { 0.0 } + if is_multi_mode { 22.0 } else { 0.0 };
+        let mut chip_row = row()
+            .key(format!("sess-tags-{section_tag}-{sess_id}"))
+            .w_full()
+            .pl(tag_indent)
+            .gap(4.0)
+            .flex_wrap()
+            .items_center()
+            .cursor(Cursor::Pointer)
+            .on_press(move |st: &mut DesktopState| {
+                st.select_session(sess_id);
+            })
+            .on_secondary_press(move |st: &mut DesktopState, _pt, _tx| {
+                st.open_overlay(Overlay::SessionActions {
+                    session_id: sess_id,
+                });
+            });
+
+        for (t_idx, tag) in tags.iter().take(3).enumerate() {
+            let tag_clone = tag.clone();
+            let active_tag = s
+                .app
+                .tag_filter
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(tag));
+            chip_row = chip_row.child(
+                el().key(format!("sess-tag-{section_tag}-{sess_id}-{t_idx}"))
+                    .max_w(140.0)
+                    .fluid()
+                    .px(5.0)
+                    .py(0.5)
+                    .radius(t.r_pill)
+                    .fill(if active_tag { t.brand_soft } else { t.well })
+                    .border(
+                        1.0,
+                        if active_tag {
+                            t.brand.alpha(0.45)
+                        } else {
+                            t.hair
+                        },
+                    )
+                    .hover_fill(t.card_raised)
+                    .cursor(Cursor::Pointer)
+                    .hit()
+                    .help("Click to filter by tag")
+                    .on_press(move |st: &mut DesktopState| {
+                        add_tag_to_filter(st, &tag_clone);
+                    })
+                    .child(
+                        text(tag)
+                            .font(TextStyle::new(9.5, 520.0).lh(12.0))
+                            .color(if active_tag { t.brand } else { t.faint })
+                            .truncate()
+                            .fluid(),
+                    ),
+            );
+        }
+
+        Some(chip_row)
+    };
 
     let mut text_col = col()
         .grow(1.0)
@@ -546,6 +573,10 @@ pub(super) fn render_session_row(
         .hover_fill(hover_fill)
         .hover_group()
         .child(main_row);
+
+    if let Some(tags_row) = tags_row {
+        card = card.child(tags_row);
+    }
 
     // Inline approval prompt + Allow / Deny actions directly in sidebar
     if let Some(approval) = &sess.approval {

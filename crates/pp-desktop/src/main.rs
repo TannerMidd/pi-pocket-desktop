@@ -832,9 +832,24 @@ mod tests {
             }),
             "subagent topbar must display `subagent of <parent>`"
         );
+        let topbar_idx = els
+            .iter()
+            .position(|e| e.key.as_deref() == Some("topbar-row-500"))
+            .expect("subagent topbar row must render");
+        let in_topbar = |mut parent: Option<usize>| {
+            while let Some(idx) = parent {
+                if idx == topbar_idx {
+                    return true;
+                }
+                parent = els[idx].parent;
+            }
+            false
+        };
         assert!(
-            !els.iter()
-                .any(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Back to "))),
+            !els.iter().any(|e| {
+                in_topbar(e.parent)
+                    && e.text.as_deref().is_some_and(|t| t.starts_with("Back to "))
+            }),
             "subagent topbar must not display `Back to ...` pill text"
         );
         assert!(
