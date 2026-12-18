@@ -382,7 +382,7 @@ pub fn parse_sse_event(event_name: &str, data: &str) -> Option<ServerEvent> {
         "closing" => Some(ServerEvent::Closing),
         "hello" => parse_json::<HelloPayload>(event_name, data)
             .map(|payload| ServerEvent::Hello(Box::new(payload))),
-        "sessions" => parse_json::<Vec<SessionListItem>>(event_name, data)
+        "sessions" => parse_vec_tolerant::<SessionListItem>(event_name, data)
             .map(ServerEvent::Sessions),
         "switched" => parse_json::<SwitchedEvent>(event_name, data).map(ServerEvent::Switched),
         "view" => parse_json::<ViewPayload>(event_name, data)
@@ -391,7 +391,7 @@ pub fn parse_sse_event(event_name: &str, data: &str) -> Option<ServerEvent> {
         "notes" => parse_json::<NotesEvent>(event_name, data).map(ServerEvent::Notes),
         "presence" => parse_json::<PresenceEvent>(event_name, data).map(ServerEvent::Presence),
         "peek" => parse_json::<PeekSummary>(event_name, data).map(ServerEvent::Peek),
-        "users" => parse_json::<Vec<PersonSummary>>(event_name, data).map(ServerEvent::Users),
+        "users" => parse_vec_tolerant::<PersonSummary>(event_name, data).map(ServerEvent::Users),
         "models" => parse_json::<Vec<ModelSummary>>(event_name, data).map(ServerEvent::Models),
         "themes" => parse_json::<Vec<crate::types::ThemeInfo>>(event_name, data).map(ServerEvent::Themes),
         "folder-favorites" => {
@@ -437,6 +437,20 @@ pub fn parse_sse_event(event_name: &str, data: &str) -> Option<ServerEvent> {
 
 fn parse_json<T: serde::de::DeserializeOwned>(event_name: &str, data: &str) -> Option<T> {
     match serde_json::from_str::<T>(data) {
+        Ok(val) => Some(val),
+        Err(err) => {
+            warn!(event = event_name, error = %err, "Failed to parse SSE event payload");
+            None
+        }
+    }
+}
+
+fn parse_vec_tolerant<T: serde::de::DeserializeOwned>(
+    event_name: &str,
+    data: &str,
+) -> Option<Vec<T>> {
+    let mut de = serde_json::Deserializer::from_str(data);
+    match crate::types::de_vec_tolerant(&mut de).and_then(|val| de.end().map(|()| val)) {
         Ok(val) => Some(val),
         Err(err) => {
             warn!(event = event_name, error = %err, "Failed to parse SSE event payload");
@@ -1949,5 +1963,57 @@ mod tests {
             ..valid
         };
         assert_eq!(invalid_build.to_query_value(), None);
+    }
+
+    /// X-32: one bad item in a `sessions` SSE event is skipped instead of dropping the whole list.
+    #[test]
+    fn t85_x32_one_bad_session_keeps_the_rest() {
+        let json = r#"[
+            {"id": 10, "title": "First", "cwd": "/tmp/a", "busy": false},
+            {"id": "not-a-number", "title": "Broken"},
+            {"id": 20, "title": "Second", "cwd": "/tmp/b", "busy": true}
+        ]"#;
+
+        match parse_sse_event("sessions", json).expect("should keep valid sessions") {
+            ServerEvent::Sessions(list) => {
+                assert_eq!(list.len(), 2);
+                assert_eq!(list[0].id, 10);
+                assert_eq!(list[0].display_title(), "First");
+                assert!(!list[0].busy);
+                assert_eq!(list[1].id, 20);
+                assert_eq!(list[1].display_title(), "Second");
+                assert!(list[1].busy);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        assert!(parse_sse_event("sessions", "{}").is_none());
+        assert!(parse_sse_event("sessions", "[{").is_none());
+    }
+
+    /// X-32: one bad item in a `users` SSE event is skipped instead of dropping the whole list.
+    #[test]
+    fn t85_x32_one_bad_user_keeps_the_rest() {
+        let json = r#"[
+            {"id": "u1", "name": "Ada", "role": "owner", "online": true},
+            {"name": 42},
+            {"id": "u2", "name": "Bo", "role": "member", "avatar": 1765970000000}
+        ]"#;
+
+        match parse_sse_event("users", json).expect("should keep valid users") {
+            ServerEvent::Users(list) => {
+                assert_eq!(list.len(), 2);
+                assert_eq!(list[0].id, "u1");
+                assert_eq!(list[0].name, "Ada");
+                assert!(list[0].online);
+                assert_eq!(list[1].id, "u2");
+                assert_eq!(list[1].name, "Bo");
+                assert_eq!(list[1].avatar, Some(1_765_970_000_000));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        assert!(parse_sse_event("users", "{}").is_none());
+        assert!(parse_sse_event("users", "not json").is_none());
     }
 }
