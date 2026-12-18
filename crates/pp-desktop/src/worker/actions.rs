@@ -70,6 +70,21 @@ pub(super) async fn handle_action(
             let forked = client.fork(id, entry_id, worktree).await?;
             emit_ev(BackendEvent::SwitchedToNewSession(forked));
         }
+        AppAction::RemoveWorktree { id, force } => match client.remove_worktree(id, force).await {
+            Ok(()) => {
+                emit_ev(BackendEvent::WorktreeRemoved { conv_id: id });
+            }
+            Err(pp_protocol::ProtocolError::Api {
+                status: 409,
+                ref message,
+            }) if message.to_ascii_lowercase().contains("uncommitted changes") => {
+                emit_ev(BackendEvent::WorktreeRemoveDirty { conv_id: id });
+            }
+            Err(err) => {
+                emit_ev(BackendEvent::WorktreeRemoveFailed { conv_id: id });
+                return Err(err);
+            }
+        },
         // ── lane: sessions.find ───────────────────────────────────────────
         //    sessions.find: add new items at the end of this lane.
         // ── end of sessions.find lane header ──

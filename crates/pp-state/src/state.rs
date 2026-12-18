@@ -1334,6 +1334,10 @@ pub enum AppAction {
         entry_id: Option<u64>,
         worktree: bool,
     },
+    RemoveWorktree {
+        id: ConversationId,
+        force: bool,
+    },
     // ── lane: sessions.find ───────────────────────────────────────────
     //    sessions.find: add new items at the end of this lane.
     // ── end of sessions.find lane header ──

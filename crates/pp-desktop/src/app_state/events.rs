@@ -186,6 +186,55 @@ impl DesktopState {
             BackendEvent::CleanupJobLoaded(job) => {
                 self.cleanup_job = job.job;
             }
+            BackendEvent::WorktreeRemoved { conv_id } => {
+                let branch = self
+                    .worktree_remove_busy
+                    .take()
+                    .filter(|(id, _)| *id == conv_id)
+                    .map(|(_, branch)| branch)
+                    .or_else(|| {
+                        self.app
+                            .rooms
+                            .get(&conv_id)
+                            .and_then(|r| r.header.worktree.as_ref())
+                            .map(|wt| wt.branch.clone())
+                    })
+                    .unwrap_or_default();
+                if self.worktree_remove_dirty == Some(conv_id) {
+                    self.worktree_remove_dirty = None;
+                }
+                if self.overlay == Some(Overlay::Worktree)
+                    && self.app.active_session == Some(conv_id)
+                {
+                    self.overlay = None;
+                    self.change_folder_session = None;
+                }
+                let notice = if branch.is_empty() {
+                    "Removed the worktree.".to_string()
+                } else {
+                    format!("Removed the worktree. The branch {branch} stays.")
+                };
+                self.app.push_notice("info", notice);
+            }
+            BackendEvent::WorktreeRemoveDirty { conv_id } => {
+                if self
+                    .worktree_remove_busy
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == conv_id)
+                {
+                    self.worktree_remove_busy = None;
+                }
+                self.worktree_remove_dirty = Some(conv_id);
+            }
+            BackendEvent::WorktreeRemoveFailed { conv_id } => {
+                if self
+                    .worktree_remove_busy
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == conv_id)
+                {
+                    self.worktree_remove_busy = None;
+                }
+            }
             // ── lane: sessions.find ───────────────────────────────────────────
             //    sessions.find: add new items at the end of this lane.
             // ── end of sessions.find lane header ──
