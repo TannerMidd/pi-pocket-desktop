@@ -1288,6 +1288,9 @@ impl AppState {
     }
 
     /// Marks a session as read up to its latest known activity timestamp.
+    ///
+    /// Keeps the max so opening a session locally never lowers a newer `seen_at` synced from
+    /// another device, and bumps `sessions_rev` only when the stored timestamp grows (X-210).
     pub fn mark_session_seen(&mut self, id: ConversationId) {
         if let Some(item) = self.session_by_id(id) {
             let ts = item
@@ -1295,8 +1298,23 @@ impl AppState {
                 .max(item.ended_at.unwrap_or(0))
                 .max(item.chat_at.unwrap_or(0));
             if ts > 0 {
-                self.seen_at.insert(id, ts);
-                self.sessions_rev = self.sessions_rev.wrapping_add(1);
+                let grew = match self.seen_at.get_mut(&id) {
+                    Some(existing) => {
+                        if ts > *existing {
+                            *existing = ts;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    None => {
+                        self.seen_at.insert(id, ts);
+                        true
+                    }
+                };
+                if grew {
+                    self.sessions_rev = self.sessions_rev.wrapping_add(1);
+                }
             }
         }
     }
@@ -2268,6 +2286,70 @@ mod t23_tests {
         assert!(
             st_dbg.contains("***"),
             "AppState Debug should print redacted marker: {st_dbg}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod t65_tests {
+    use pp_protocol::types::SessionListItem;
+
+    use super::AppState;
+
+    /// X-210: `mark_session_seen` keeps the max `seen_at` timestamp and bumps `sessions_rev`
+    /// only when the stored timestamp actually grows (matching the T-10 `ServerEvent::Seen` rule).
+    #[test]
+    fn t65_x210_mark_session_seen_never_lowers() {
+        let mut st = AppState::default();
+        st.sessions.push(SessionListItem {
+            id: 7,
+            updated_at: 500,
+            ended_at: Some(400),
+            chat_at: Some(300),
+            ..SessionListItem::default()
+        });
+
+        // Initial mark sets seen_at and bumps sessions_rev.
+        let rev0 = st.sessions_rev;
+        st.mark_session_seen(7);
+        assert_eq!(st.seen_at.get(&7), Some(&500));
+        assert_eq!(
+            st.sessions_rev,
+            rev0.wrapping_add(1),
+            "first seen mark must bump sessions_rev"
+        );
+
+        // Calling mark_session_seen again at the same timestamp must not bump sessions_rev.
+        let rev1 = st.sessions_rev;
+        st.mark_session_seen(7);
+        assert_eq!(st.seen_at.get(&7), Some(&500));
+        assert_eq!(
+            st.sessions_rev, rev1,
+            "equal timestamp must not bump sessions_rev"
+        );
+
+        // A newer seen_at synced from another device must never be lowered by opening locally.
+        st.seen_at.insert(7, 1_000);
+        let rev2 = st.sessions_rev;
+        st.mark_session_seen(7);
+        assert_eq!(
+            st.seen_at.get(&7),
+            Some(&1_000),
+            "X-210: mark_session_seen must never lower a newer seen_at"
+        );
+        assert_eq!(
+            st.sessions_rev, rev2,
+            "X-210: mark_session_seen must not bump sessions_rev when seen_at does not grow"
+        );
+
+        // Once the session has newer activity, mark_session_seen advances seen_at and bumps rev.
+        st.sessions[0].ended_at = Some(1_500);
+        st.mark_session_seen(7);
+        assert_eq!(st.seen_at.get(&7), Some(&1_500));
+        assert_eq!(
+            st.sessions_rev,
+            rev2.wrapping_add(1),
+            "growing seen_at must bump sessions_rev"
         );
     }
 }
