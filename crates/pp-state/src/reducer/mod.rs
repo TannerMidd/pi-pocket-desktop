@@ -295,6 +295,7 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             conversation_id,
             changes,
         } => {
+            state.prune_viewed_diffs_for_changes(conversation_id, &changes);
             state.rooms.entry(conversation_id).or_default().changes = Some(changes);
         }
         ServerEvent::DiffLoaded {
@@ -302,6 +303,7 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             path,
             patch,
         } => {
+            state.record_diff_patch_loaded(conversation_id, &path, &patch);
             let room = state.rooms.entry(conversation_id).or_default();
             room.selected_diff_path = Some(path);
             room.selected_diff_patch = Some(patch);

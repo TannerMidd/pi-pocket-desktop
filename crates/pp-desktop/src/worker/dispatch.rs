@@ -200,6 +200,22 @@ async fn handle_command(
         // ── lane: panels.changes ──────────────────────────────────────────
         //    panels.changes: add new items at the end of this lane.
         // ── end of panels.changes lane header ──
+        BackendCommand::LoadDiffContext {
+            conv_id,
+            path,
+            file_idx,
+        } => {
+            let text = match client.view_file(conv_id, &path).await {
+                Ok(view) if view.kind == "text" && !view.truncated.unwrap_or(false) => view.text,
+                _ => None,
+            };
+            emit(BackendEvent::DiffContextLoaded {
+                conv_id,
+                path,
+                file_idx,
+                text,
+            });
+        }
         // ── lane: panels.files_browser ────────────────────────────────────
         //    panels.files_browser: add new items at the end of this lane.
         // ── end of panels.files_browser lane header ──

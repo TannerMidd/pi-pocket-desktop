@@ -483,6 +483,8 @@ pub struct RoomState {
     // ── lane: panels.changes ──────────────────────────────────────────
     //    panels.changes: add new items at the end of this lane.
     // ── end of panels.changes lane header ──
+    /// Latest known patch fingerprint per file path (updated on `ServerEvent::DiffLoaded`).
+    pub diff_patch_hashes: HashMap<String, String>,
     // ── lane: panels.files_browser ────────────────────────────────────
     //    panels.files_browser: add new items at the end of this lane.
     // ── end of panels.files_browser lane header ──
@@ -744,6 +746,12 @@ pub struct AppState {
     // ── lane: panels.changes ──────────────────────────────────────────
     //    panels.changes: add new items at the end of this lane.
     // ── end of panels.changes lane header ──
+    /// Diff layout preference (`Auto`, `Unified`, or `Split`); `Auto` splits at >= 900 pt.
+    pub diff_layout: crate::changes_view::DiffLayout,
+    /// Viewed changed files keyed by `"{conversation_id}:{path}@{patch_hash}"` (`P-207`).
+    pub viewed_diff_keys: HashSet<String>,
+    /// Files previously marked viewed whose diff patch has since changed.
+    pub stale_viewed_diffs: HashSet<(ConversationId, String)>,
     // ── lane: panels.files_browser ────────────────────────────────────
     //    panels.files_browser: add new items at the end of this lane.
     // ── end of panels.files_browser lane header ──
@@ -947,6 +955,9 @@ impl Default for AppState {
             // ── lane: panels.changes ──────────────────────────────────────────
             //    panels.changes: add new items at the end of this lane.
             // ── end of panels.changes lane header ──
+            diff_layout: crate::changes_view::DiffLayout::Auto,
+            viewed_diff_keys: HashSet::new(),
+            stale_viewed_diffs: HashSet::new(),
             // ── lane: panels.files_browser ────────────────────────────────────
             //    panels.files_browser: add new items at the end of this lane.
             // ── end of panels.files_browser lane header ──
