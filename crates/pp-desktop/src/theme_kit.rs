@@ -2238,3 +2238,126 @@ mod t79_tests {
         assert_eq!(scheme_case("cat@light", true), (LIGHT, LIGHT));
     }
 }
+
+#[cfg(test)]
+mod t31_tests {
+    use std::path::{Path, PathBuf};
+
+    use pp_state::ActiveModal;
+    use rune::{Env, Runtime};
+
+    use super::{PocketTokens, build_kit_cached_for_state};
+    use crate::app_state::DesktopState;
+
+    /// Viewports under `src/ui/` that intentionally keep plain `.scroll_bar(k)` instead of
+    /// `.pocket_scroll_bar(k)`. Empty: every scrollable UI viewport uses the visible pocket bar.
+    const ALLOW_LIST: &[&str] = &[];
+
+    fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("read_dir {}: {e}", dir.display()))
+            .map(|res| res.expect("dir entry"))
+            .collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_rs_files(&path, out);
+            } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn t31_x46_no_plain_scroll_bar_left() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let ui_dir = manifest_dir.join("src/ui");
+        let mut files = Vec::new();
+        collect_rs_files(&ui_dir, &mut files);
+        assert!(
+            !files.is_empty(),
+            "expected Rust sources under {}",
+            ui_dir.display()
+        );
+
+        let mut hits = Vec::new();
+        for path in files {
+            let rel = path
+                .strip_prefix(manifest_dir)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if ALLOW_LIST.contains(&rel.as_str()) {
+                continue;
+            }
+            let src = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            for (idx, line) in src.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                if code.contains(".scroll_bar(") {
+                    hits.push(format!("{rel}:{}: {}", idx + 1, line.trim()));
+                }
+            }
+        }
+
+        assert!(
+            hits.is_empty(),
+            "X-46: found {} plain `.scroll_bar(` site(s) in src/ui/ (use `.pocket_scroll_bar(k)`):\n{}",
+            hits.len(),
+            hits.join("\n")
+        );
+    }
+
+    #[inline(never)]
+    fn shortcuts_runtime() -> Runtime<DesktopState> {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.app.active_modal = Some(ActiveModal::Shortcuts);
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..6 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        rt
+    }
+
+    #[test]
+    fn t31_x46_shortcuts_overlay_shows_scroll_thumb_at_rest() {
+        let rt = shortcuts_runtime();
+        let kit = build_kit_cached_for_state(&rt.state);
+        let t = *kit.ext::<PocketTokens>();
+        let els = rt.elements();
+
+        let sr = els
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("shortcuts-scroll"))
+            .expect("shortcuts-scroll viewport must be present")
+            .rect;
+
+        let thumbs = els
+            .iter()
+            .filter(|e| {
+                !e.exiting
+                    && e.rect[2] > 0.0
+                    && e.rect[2] <= 8.0
+                    && e.rect[3] >= 12.0
+                    && e.opacity > 0.0
+                    && e.layer_opacity > 0.0
+                    && e.rect[0] >= sr[0] + sr[2] - 12.0
+                    && e.rect[0] + e.rect[2] <= sr[0] + sr[2] + 1.0
+                    && e.rect[1] >= sr[1] - 1.0
+                    && e.rect[1] + e.rect[3] <= sr[1] + sr[3] + 1.0
+                    && e.effective_fill.unwrap_or(e.fill) == t.hair_strong
+            })
+            .count();
+
+        assert!(
+            thumbs >= 1,
+            "X-46: overflowing shortcuts-scroll viewport ({sr:?}) must show a visible pocket scroll bar thumb at rest"
+        );
+    }
+}
