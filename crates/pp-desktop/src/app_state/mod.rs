@@ -28,6 +28,7 @@ mod launcher;
 mod notices;
 mod sessions;
 mod slash;
+mod viewer;
 #[cfg(test)]
 mod tests;
 
