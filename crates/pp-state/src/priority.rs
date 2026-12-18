@@ -45,8 +45,9 @@ pub struct SeenClock {
     pub since: Option<u64>,
     /// Server clock minus local clock, in milliseconds, from the last `hello` that gave `now`.
     pub offset_ms: Option<i64>,
-    /// Sessions marked unread in this app (web `pocket.unread`), until they open again. Kept in
-    /// memory only; another server forgets them with the clock.
+    /// Sessions marked unread in this app (web `pocket.unread`), until they open again. The prefs
+    /// keep them per server and person ([`SeenClock::kept`], X-142); another server forgets them
+    /// with the clock.
     pub unread: HashSet<ConversationId>,
 }
 
@@ -80,6 +81,22 @@ impl SeenClock {
         if self.since.is_none() {
             self.since = Some(server_now.unwrap_or(local_now));
         }
+    }
+
+    /// What the prefs keep of this clock: `since` and the Mark unread list, sorted (X-82, X-142).
+    pub fn kept(&self) -> (Option<u64>, Vec<ConversationId>) {
+        let mut unread: Vec<ConversationId> = self.unread.iter().copied().collect();
+        unread.sort_unstable();
+        (self.since, unread)
+    }
+
+    /// Puts back what the prefs kept for this server and person. A kept `since` wins over the one
+    /// the `hello` set, so a run that ended while the app was closed still counts as unseen (X-82).
+    pub fn restore(&mut self, since: Option<u64>, unread: impl IntoIterator<Item = ConversationId>) {
+        if since.is_some() {
+            self.since = since;
+        }
+        self.unread.extend(unread);
     }
 
     /// The server's time now, or `None` before a `hello` gave its clock.

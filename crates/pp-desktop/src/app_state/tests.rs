@@ -2966,3 +2966,309 @@ fn t57_x106_design_studio_keeps_subagents_while_the_board_shows() {
         "no board: {cmds:?}"
     );
 }
+
+// ── T-45: prefs keep the Mark unread list, since, history, drafts, attachments, viewed diffs ──
+
+const T45_A: &str = "http://127.0.0.1:4001";
+const T45_B: &str = "http://127.0.0.1:4002";
+
+fn t45_hello(user: &str, now: u64) -> BackendEvent {
+    let server: pp_protocol::types::ServerMeta =
+        serde_json::from_value(serde_json::json!({ "now": now })).expect("server meta");
+    BackendEvent::Server(ServerEvent::Hello(Box::new(
+        pp_protocol::types::HelloPayload {
+            connection: format!("conn-{user}-{now}"),
+            user: pp_protocol::types::UserInfo {
+                id: user.into(),
+                name: user.into(),
+                role: "owner".into(),
+                sessions: None,
+            },
+            users: Vec::new(),
+            models: Vec::new(),
+            guard: pp_protocol::types::GuardStatus::default(),
+            server,
+            folder_favorites: Vec::new(),
+            themes: Vec::new(),
+        },
+    )))
+}
+
+/// A fresh window (no prefs) that connects to `url` as `user`.
+fn t45_window() -> DesktopState {
+    DesktopState::new_with_demo(None, None, false)
+}
+
+fn t45_connect(st: &mut DesktopState, url: &str, user: &str, now: u64) {
+    if !st.app.server_url.is_empty()
+        && pp_state::normalize_server_url(&st.app.server_url) != pp_state::normalize_server_url(url)
+    {
+        st.forget_server_scope();
+    }
+    st.app.server_url = url.into();
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected { url: url.into() }));
+    st.take_backend_event(t45_hello(user, now));
+}
+
+/// Quits `st` (its prefs go through a real file) and starts a new window from that file.
+fn t45_restart(st: DesktopState) -> DesktopState {
+    let prefs = st.to_local_prefs();
+    drop(st);
+    let dir = std::env::temp_dir().join(format!("pp-t45-{}", uuid::Uuid::new_v4()));
+    let path = dir.join("prefs.json");
+    prefs.save_to(&path).expect("save prefs");
+    let loaded = pp_state::LocalPrefs::load_from(&path);
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut next = t45_window();
+    next.app.server_url = String::new();
+    next.hydrate_from_prefs(loaded);
+    next
+}
+
+#[test]
+fn t45_x142_unread_survives_restart() {
+    let mut st = t45_window();
+    t45_connect(&mut st, T45_A, "alice", 1_000);
+    assert!(st.app.seen_clock.set_unread(5, true));
+
+    let mut st = t45_restart(st);
+    assert!(!st.app.seen_clock.is_unread(5), "no scope before a hello");
+    t45_connect(&mut st, T45_A, "alice", 2_000);
+    assert!(st.app.seen_clock.is_unread(5), "X-142: Mark unread is kept");
+
+    // Another server keeps its own list; a switch back puts A's list back.
+    t45_connect(&mut st, T45_B, "alice", 2_100);
+    assert!(!st.app.seen_clock.is_unread(5), "server B has no mark");
+    st.app.seen_clock.set_unread(9, true);
+    t45_connect(&mut st, T45_A, "alice", 2_200);
+    assert!(st.app.seen_clock.is_unread(5));
+    assert!(!st.app.seen_clock.is_unread(9));
+
+    // Opening clears the mark, and the restart keeps the clear.
+    st.app.seen_clock.opened(5);
+    let mut st = t45_restart(st);
+    t45_connect(&mut st, T45_A, "alice", 3_000);
+    assert!(!st.app.seen_clock.is_unread(5));
+    t45_connect(&mut st, T45_B, "alice", 3_100);
+    assert!(st.app.seen_clock.is_unread(9), "B's mark survives too");
+}
+
+#[test]
+fn t45_x82_since_survives_restart() {
+    let mut st = t45_window();
+    t45_connect(&mut st, T45_A, "alice", 1_000);
+    assert_eq!(st.app.seen_clock.since, Some(1_000));
+
+    let mut st = t45_restart(st);
+    t45_connect(&mut st, T45_A, "alice", 9_000);
+    assert_eq!(
+        st.app.seen_clock.since,
+        Some(1_000),
+        "X-82: since is kept, not the new hello's clock"
+    );
+    // A run that ended while the app was closed (at 5 000) still counts as unseen.
+    let ended_while_closed = pp_protocol::types::SessionListItem {
+        id: 4,
+        ended_at: Some(5_000),
+        ..Default::default()
+    };
+    assert!(pp_state::priority::finished_unseen(
+        &ended_while_closed,
+        0,
+        st.app.seen_clock.since,
+        Some(9_000)
+    ));
+
+    // Another server and person start their own clock.
+    t45_connect(&mut st, T45_B, "bob", 9_500);
+    assert_eq!(st.app.seen_clock.since, Some(9_500));
+}
+
+#[test]
+fn t45_x154_history_and_drafts_are_scoped_and_survive_restart() {
+    let mut st = t45_window();
+    let combos = [
+        (T45_A, "alice"),
+        (T45_A, "bob"),
+        (T45_B, "alice"),
+        (T45_B, "bob"),
+    ];
+    for (url, user) in combos {
+        st.app.server_url = url.into();
+        st.app.user.id = user.into();
+        st.remember_sent_prompt(7, &format!("prompt of {user} on {url}"));
+        st.set_draft_for(7, format!("draft of {user} on {url}"));
+    }
+
+    let mut st = t45_restart(st);
+    for (url, user) in combos {
+        st.app.server_url = url.into();
+        st.app.user.id = user.into();
+        assert_eq!(
+            st.session_prompt_history(7),
+            vec![format!("prompt of {user} on {url}")],
+            "X-154: history of {user} on {url}"
+        );
+        assert_eq!(
+            st.draft_for(7),
+            format!("draft of {user} on {url}"),
+            "X-154: draft of {user} on {url}"
+        );
+        assert!(st.session_prompt_history(8).is_empty());
+    }
+
+    // The history stays capped as the web's (`HISTORY_MAX` per person).
+    st.app.server_url = T45_A.into();
+    st.app.user.id = "alice".into();
+    for n in 0..(history::HISTORY_MAX + 20) {
+        st.remember_sent_prompt(1, &format!("p{n}"));
+    }
+    let prefs = st.to_local_prefs();
+    let kept = prefs.scope("http://127.0.0.1:4001", "alice").unwrap();
+    assert_eq!(kept.history.len(), history::HISTORY_MAX);
+    assert!(prefs.sent_history.is_empty(), "the flat list is no longer written");
+}
+
+#[test]
+fn t45_x93_diff_layout_survives_restart() {
+    let mut st = t45_window();
+    t45_connect(&mut st, T45_A, "alice", 1_000);
+    st.app.diff_layout = pp_state::DiffLayout::Split;
+    st.app.mark_diff_viewed(3, "src/a.rs", Some("@@ -1 +1 @@\n-a\n+b\n"), true);
+    assert!(st.app.is_diff_viewed(3, "src/a.rs"));
+
+    let mut st = t45_restart(st);
+    assert_eq!(st.app.diff_layout, pp_state::DiffLayout::Split, "X-93: layout");
+    t45_connect(&mut st, T45_A, "alice", 2_000);
+    assert!(st.app.viewed_diffs.contains("3:src/a.rs"), "X-93: viewed mark");
+    let key = pp_state::diff_viewed_key(3, "src/a.rs", &pp_state::diff_patch_hash("@@ -1 +1 @@\n-a\n+b\n"));
+    assert!(st.app.viewed_diff_keys.contains(&key), "X-93: patch-keyed mark");
+    // A changed patch still turns the kept mark stale.
+    st.app.record_diff_patch_loaded(3, "src/a.rs", "@@ -1 +1 @@\n-a\n+c\n");
+    assert!(!st.app.is_diff_viewed(3, "src/a.rs"));
+
+    // Another server does not see A's marks.
+    st.app.mark_diff_viewed(3, "src/b.rs", None, true);
+    t45_connect(&mut st, T45_B, "alice", 2_100);
+    assert!(st.app.viewed_diffs.is_empty());
+}
+
+#[test]
+fn t45_x62_uploaded_attachments_survive_restart() {
+    let mut st = t45_window();
+    t45_connect(&mut st, T45_A, "alice", 1_000);
+    let file = |local_id: u64, uploading: bool| PendingAttachment {
+        local_id,
+        filename: format!("f{local_id}.png"),
+        mime: "image/png".into(),
+        size: 10,
+        uploading,
+        error: None,
+        uploaded: (!uploading).then(|| pp_protocol::types::UploadedAttachment {
+            path: format!("/uploads/f{local_id}.png"),
+            name: format!("f{local_id}.png"),
+            mime: "image/png".into(),
+            size: 10,
+        }),
+        preview_key: None,
+    };
+    st.pending_attachments.of_mut(7).push(file(1, false));
+    st.pending_attachments.of_mut(7).push(file(2, true));
+
+    let mut st = t45_restart(st);
+    t45_connect(&mut st, T45_A, "alice", 2_000);
+    let kept = st.pending_attachments.of(7);
+    assert_eq!(kept.len(), 1, "X-62: only the uploaded file is kept");
+    assert_eq!(
+        kept[0].uploaded.as_ref().map(|u| u.path.as_str()),
+        Some("/uploads/f1.png")
+    );
+    assert_eq!(kept[0].filename, "f1.png");
+
+    // Another person on that server does not get alice's files.
+    t45_connect(&mut st, T45_B, "bob", 2_100);
+    assert!(st.pending_attachments.of(7).is_empty());
+}
+
+#[test]
+fn t45_old_prefs_drafts_migrate_once_to_the_current_server() {
+    let old: pp_state::LocalPrefs = serde_json::from_str(
+        r#"{"themeId":"gruvbox","drafts":{"7":"old draft"},"sentHistory":["old"],
+            "viewedDiffFiles":{"3:src/a.rs":true}}"#,
+    )
+    .expect("old prefs");
+    let mut st = t45_window();
+    st.app.server_url = T45_A.into();
+    st.hydrate_from_prefs(old);
+    // Before a hello the old drafts stay in the flat field, so a quit loses nothing.
+    assert_eq!(
+        st.to_local_prefs().drafts.get(&7).map(String::as_str),
+        Some("old draft")
+    );
+    assert!(st.to_local_prefs().viewed_diff_files.contains_key("3:src/a.rs"));
+
+    t45_connect(&mut st, T45_A, "alice", 1_000);
+    assert_eq!(st.draft_for(7), "old draft");
+    let prefs = st.to_local_prefs();
+    assert!(prefs.drafts.is_empty(), "migrated once: the flat field is empty");
+    assert!(prefs.viewed_diff_files.is_empty());
+    let kept = prefs.scope("http://127.0.0.1:4001", "alice").unwrap();
+    assert_eq!(kept.drafts.get(&7).map(String::as_str), Some("old draft"));
+    assert_eq!(kept.viewed_diffs, vec!["3:src/a.rs".to_string()]);
+
+    // After a restart the draft stays with alice on A only.
+    let mut st = t45_restart(st);
+    t45_connect(&mut st, T45_B, "alice", 2_000);
+    assert_eq!(st.draft_for(7), "", "the old draft belongs to server A");
+    t45_connect(&mut st, T45_A, "alice", 2_100);
+    assert_eq!(st.draft_for(7), "old draft");
+}
+
+#[test]
+fn t45_prefs_never_hold_a_token() {
+    let mut st = t45_window();
+    st.app.server_url = "http://u:pw-SECRET@127.0.0.1:4001/?token=tok-SECRET".into();
+    st.app.server_token = "tok-SECRET".into();
+    st.app.user.id = "alice".into();
+    st.remember_sent_prompt(7, "hello");
+    st.set_draft_for(7, "draft".into());
+    let json = serde_json::to_string(&st.to_local_prefs()).unwrap();
+    assert!(!json.contains("SECRET"), "a token reached the prefs: {json}");
+    assert!(json.contains("\"origin\":\"http://127.0.0.1:4001\""), "{json}");
+}
+
+#[test]
+fn t45_x116_state_saves_go_to_the_one_writer() {
+    use std::sync::Mutex;
+
+    let writes: Arc<Mutex<Vec<(String, pp_state::LocalPrefs)>>> = Arc::default();
+    let sink = Arc::clone(&writes);
+    let mut st = t45_window();
+    st.set_prefs_saver_for_test(
+        std::time::Duration::from_secs(3600),
+        Arc::new(move |prefs| {
+            let thread = std::thread::current().name().unwrap_or("").to_string();
+            sink.lock().unwrap().push((thread, prefs.clone()));
+            Ok(())
+        }),
+    );
+    t45_connect(&mut st, T45_A, "alice", 1_000);
+    for _ in 0..30 {
+        st.save_prefs();
+    }
+    st.drain_events();
+    // A Mark unread has no save call of its own: the frame's check queues one.
+    st.app.seen_clock.set_unread(4, true);
+    st.drain_events();
+    assert!(writes.lock().unwrap().is_empty(), "the debounce holds every write");
+    drop(st);
+    let writes = writes.lock().unwrap();
+    assert_eq!(writes.len(), 1, "one write at quit");
+    assert_eq!(
+        writes[0].0,
+        crate::prefs_writer::WRITER_THREAD,
+        "X-116: the write runs on the one writer thread"
+    );
+    let kept = writes[0].1.scope("http://127.0.0.1:4001", "alice").unwrap();
+    assert_eq!(kept.unread, vec![4], "the newest snapshot has the mark");
+}

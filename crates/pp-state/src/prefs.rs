@@ -11,6 +11,105 @@ use crate::themes::{ColumnWidth, Density, ThemeLook, ThinkingMode};
 /// Maximum number of sent prompts persisted in `LocalPrefs::sent_history`.
 pub const MAX_SENT_HISTORY: usize = 100;
 
+/// Most prompts kept for one `(server origin, person)` scope (web `HISTORY_MAX`, X-154).
+pub const MAX_SCOPED_HISTORY: usize = 200;
+
+/// Most viewed diff marks kept for one scope (X-93).
+pub const MAX_SCOPED_VIEWED: usize = 2_000;
+
+/// Most Mark unread marks kept for one scope (X-142).
+pub const MAX_SCOPED_UNREAD: usize = 1_000;
+
+/// Most scopes kept in the file: the newest stay (X-154).
+pub const MAX_PREF_SCOPES: usize = 32;
+
+/// A sent prompt of one conversation (web `history.js` record, X-154).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptPrompt {
+    pub conversation: ConversationId,
+    pub text: String,
+}
+
+/// A file uploaded to the server for a draft: its server path only, never the file (X-62).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptAttachment {
+    pub path: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub size: u64,
+}
+
+/// What one person keeps on one server (web `person-storage.js`): keyed by the server origin and
+/// the person id, never by a token (X-142, X-154, X-82, X-62, X-93).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedPrefs {
+    pub origin: String,
+    pub person: String,
+    /// Runs that ended before this server time are old news (web `pocket.peekSince`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_since: Option<u64>,
+    /// Sessions marked unread (web `pocket.unread`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<ConversationId>,
+    /// Sent prompts, oldest first, at most [`MAX_SCOPED_HISTORY`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<KeptPrompt>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub drafts: HashMap<ConversationId, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub attachments: HashMap<ConversationId, Vec<KeptAttachment>>,
+    /// Viewed marks `"{cid}:{path}"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub viewed_diffs: Vec<String>,
+    /// Viewed marks with the patch hash `"{cid}:{path}@{hash}"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub viewed_diff_keys: Vec<String>,
+}
+
+impl ScopedPrefs {
+    /// `true` when the scope keeps nothing.
+    pub fn is_empty(&self) -> bool {
+        self.seen_since.is_none()
+            && self.unread.is_empty()
+            && self.history.is_empty()
+            && self.drafts.is_empty()
+            && self.attachments.is_empty()
+            && self.viewed_diffs.is_empty()
+            && self.viewed_diff_keys.is_empty()
+    }
+
+    /// `true` when `origin` is a bare `scheme://host:port` origin and `person` is set, so the
+    /// key can never carry a token, a path, or a query.
+    pub fn has_safe_key(&self) -> bool {
+        !self.person.trim().is_empty()
+            && crate::normalize_origin(&self.origin).as_deref() == Some(self.origin.as_str())
+    }
+
+    fn trim(&mut self) {
+        fn keep_last<T>(list: &mut Vec<T>, max: usize) {
+            if list.len() > max {
+                let excess = list.len() - max;
+                list.drain(0..excess);
+            }
+        }
+        keep_last(&mut self.history, MAX_SCOPED_HISTORY);
+        keep_last(&mut self.unread, MAX_SCOPED_UNREAD);
+        keep_last(&mut self.viewed_diffs, MAX_SCOPED_VIEWED);
+        keep_last(&mut self.viewed_diff_keys, MAX_SCOPED_VIEWED);
+        self.attachments.retain(|_, list| {
+            list.retain(|a| !a.path.is_empty());
+            !list.is_empty()
+        });
+        self.drafts.retain(|_, text| !text.is_empty());
+    }
+}
+
 fn default_theme_id() -> String {
     "pocket-dark".to_string()
 }
@@ -57,6 +156,12 @@ pub struct LocalPrefs {
     pub presentation_mode: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_mode: Option<String>,
+    /// What each person keeps on each server (T-45). Old files have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<ScopedPrefs>,
+    /// Diff layout of the Changes panel: `auto`, `unified`, or `split` (X-93).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_layout: Option<String>,
 
     // Lanes: a package appends new items only at the end of its own lane.
     // ── lane: sessions.list ───────────────────────────────────────────
@@ -177,6 +282,8 @@ impl Default for LocalPrefs {
             inspector_width: None,
             presentation_mode: HashMap::new(),
             access_mode: None,
+            scopes: Vec::new(),
+            diff_layout: None,
             // Lanes: a package appends new items only at the end of its own lane.
             // ── lane: sessions.list ───────────────────────────────────────────
             //    sessions.list: add new items at the end of this lane.
@@ -394,6 +501,7 @@ impl LocalPrefs {
             }
         };
         prefs.trim_sent_history();
+        prefs.trim_scopes();
         prefs
     }
 
@@ -421,6 +529,7 @@ impl LocalPrefs {
 
         let mut normalized = self.clone();
         normalized.trim_sent_history();
+        normalized.trim_scopes();
         let bytes = serde_json::to_vec_pretty(&normalized)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
 
@@ -457,6 +566,46 @@ impl LocalPrefs {
         }
         self.sent_history.push(text);
         self.trim_sent_history();
+    }
+
+    /// The kept scope of `(origin, person)`, if any.
+    pub fn scope(&self, origin: &str, person: &str) -> Option<&ScopedPrefs> {
+        self.scopes
+            .iter()
+            .find(|s| s.origin == origin && s.person == person)
+    }
+
+    /// The kept scope of `(origin, person)`, made when missing.
+    pub fn scope_mut(&mut self, origin: &str, person: &str) -> &mut ScopedPrefs {
+        let at = match self
+            .scopes
+            .iter()
+            .position(|s| s.origin == origin && s.person == person)
+        {
+            Some(at) => at,
+            None => {
+                self.scopes.push(ScopedPrefs {
+                    origin: origin.to_string(),
+                    person: person.to_string(),
+                    ..ScopedPrefs::default()
+                });
+                self.scopes.len() - 1
+            }
+        };
+        &mut self.scopes[at]
+    }
+
+    /// Caps each scope, and drops empty scopes and any scope whose key is not a bare origin and
+    /// a person id (a key never carries a token).
+    fn trim_scopes(&mut self) {
+        for scope in &mut self.scopes {
+            scope.trim();
+        }
+        self.scopes.retain(|s| s.has_safe_key() && !s.is_empty());
+        if self.scopes.len() > MAX_PREF_SCOPES {
+            let excess = self.scopes.len() - MAX_PREF_SCOPES;
+            self.scopes.drain(0..excess);
+        }
     }
 
     fn trim_sent_history(&mut self) {
@@ -635,6 +784,52 @@ mod tests {
             .map(|e| e.file_name())
             .collect();
         assert_eq!(entries, vec![std::ffi::OsString::from("prefs.json.bak")]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t45_old_prefs_file_loads() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-t45-old-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+        // A file of the version before T-45: no `scopes`, no `diffLayout`.
+        fs::write(
+            &path,
+            br#"{"themeId":"gruvbox","fontSize":15.0,"pinnedSessions":[3],
+                "viewedDiffFiles":{"3:src/a.rs":true},"drafts":{"7":"old draft"},
+                "sentHistory":["old prompt"],"tagFilter":["x"]}"#,
+        )
+        .unwrap();
+
+        let loaded = LocalPrefs::load_from(&path);
+        assert_eq!(loaded.theme_id, "gruvbox", "an old file must not reset to defaults");
+        assert_eq!(loaded.pinned_sessions, vec![3]);
+        assert_eq!(loaded.drafts.get(&7).map(String::as_str), Some("old draft"));
+        assert_eq!(loaded.sent_history, vec!["old prompt".to_string()]);
+        assert!(loaded.scopes.is_empty());
+        assert_eq!(loaded.diff_layout, None);
+        assert!(!dir.join("prefs.json.bak").exists(), "an old file is not corrupt");
+
+        // The new fields round-trip, and a scope whose key could carry a token is never written.
+        let mut prefs = loaded;
+        prefs.diff_layout = Some("split".into());
+        let kept = prefs.scope_mut("http://127.0.0.1:4001", "alice");
+        kept.seen_since = Some(1_000);
+        kept.unread = vec![5];
+        prefs
+            .scope_mut("http://127.0.0.1:4001/?token=SECRET", "alice")
+            .unread = vec![6];
+        prefs.scope_mut("http://127.0.0.1:4002", "").unread = vec![7];
+        prefs.save_to(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("SECRET"), "a token reached the prefs file");
+        let again = LocalPrefs::load_from(&path);
+        assert_eq!(again.diff_layout.as_deref(), Some("split"));
+        assert_eq!(again.scopes.len(), 1);
+        let kept = again.scope("http://127.0.0.1:4001", "alice").unwrap();
+        assert_eq!(kept.seen_since, Some(1_000));
+        assert_eq!(kept.unread, vec![5]);
 
         let _ = fs::remove_dir_all(&dir);
     }
