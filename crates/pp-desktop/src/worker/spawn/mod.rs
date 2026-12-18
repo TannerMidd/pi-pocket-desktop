@@ -38,6 +38,47 @@ use launcher::{
     try_spawn_and_wait, watch_managed_child,
 };
 
+/// The result of a local start of the person: its number, and the server or why it failed.
+type LocalStartResult = (u64, Result<SpawnedServer, String>);
+
+/// The local start that the worker waits for (X-161). `base`: the server choice that the start
+/// belongs to; another choice after it makes the result stale. `keep`: a connection worked when
+/// the start began, so it stays until the local server answers.
+struct LocalWait {
+    number: u64,
+    base: u64,
+    keep: bool,
+}
+
+/// The events of a local start of the person (X-161). The failure does not go out as a
+/// `Disconnected` of the connection or as an error notice: its reason goes to `failure`, and the
+/// worker sends it once, as `LocalStartFailed`. With a working connection (`keep`), the progress
+/// notices do not go out either: the Connect dialog shows the start.
+fn local_start_emit(
+    emit_server: Arc<dyn Fn(ServerEvent) + Send + Sync>,
+    keep: bool,
+    failure: Arc<Mutex<Option<String>>>,
+) -> Arc<dyn Fn(ServerEvent) + Send + Sync> {
+    Arc::new(move |ev: ServerEvent| match ev {
+        ServerEvent::Disconnected { reason } => {
+            if let Ok(mut slot) = failure.lock() {
+                *slot = Some(reason);
+            }
+        }
+        ServerEvent::Notice(notice) if keep || notice.level == "error" => {}
+        other => emit_server(other),
+    })
+}
+
+/// The reason of a failed local start, in words for a person.
+fn local_start_failure(failure: &Mutex<Option<String>>) -> String {
+    failure
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+        .unwrap_or_else(|| "The local Pi Pocket server did not start.".to_string())
+}
+
 /// Spawns the background Tokio runtime thread that drives SSE streaming and HTTP actions.
 pub fn spawn_backend_worker(
     cfg: LaunchConfig,
@@ -134,6 +175,12 @@ pub fn spawn_backend_worker(
             // The person of the last `hello`: a switch to another person on the same server
             // names no session of the person before (X-132).
             let mut last_person: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+            // The local start that the person asked for, and the task that runs it (X-161).
+            let (local_start_tx, mut local_start_rx) =
+                tokio_mpsc::unbounded_channel::<LocalStartResult>();
+            let mut local_seq: u64 = 0;
+            let mut local_running: Option<u64> = None;
+            let mut local_wait: Option<LocalWait> = None;
 
             // Starts a connection to `$url`. The old connection's command tasks, queues and polls
             // can no longer emit; on another server, the next connection names no session (TR-02)
@@ -343,6 +390,55 @@ pub fn spawn_backend_worker(
                             }
                         }
                     }
+                    Some((number, result)) = local_start_rx.recv() => {
+                        if local_running == Some(number) {
+                            local_running = None;
+                        }
+                        let fresh = local_wait.as_ref().is_some_and(|w| {
+                            w.number == number && w.base == server_choice.current()
+                        });
+                        if !fresh {
+                            // Cancelled, or another server choice came after it: no switch.
+                            // A server that started keeps running (TR-18 rule).
+                            if let Ok(stale) = result {
+                                let place = if spawned_child.is_some() || watched_launcher.is_some() {
+                                    StartedServer::Stop
+                                } else {
+                                    StartedServer::Keep
+                                };
+                                set_aside(place, stale.child, &mut spawned_child);
+                            }
+                            continue;
+                        }
+                        let Some(wait) = local_wait.take() else {
+                            continue;
+                        };
+                        bootstrap_task = None;
+                        match result {
+                            Ok(SpawnedServer { child, url, token, app_owned }) => {
+                                // The local server answered: only now the working connection
+                                // ends, by the path of a Connect try that answered (SF-01).
+                                let choice = if wait.keep { server_choice.next() } else { wait.base };
+                                attempts.cancel();
+                                cancel_bootstrap(&mut access_switch_task);
+                                stop_browser_frames(&mut browser_frames_task);
+                                stop_agy_polling(&mut agy_poll_task);
+                                if let Some(prev) = watched_launcher.replace(watch_managed_child(
+                                    child,
+                                    choice,
+                                    launcher_exit_tx.clone(),
+                                )) {
+                                    tokio::spawn(prev.shutdown());
+                                }
+                                server_app_owned.store(app_owned, Ordering::Relaxed);
+                                connect_to!(url, token, choice, true, true);
+                            }
+                            Err(reason) => {
+                                warn!("Local start failed; the open connection stays");
+                                emit(BackendEvent::LocalStartFailed { reason });
+                            }
+                        }
+                    }
                     Some(outcome) = probe_rx.recv() => {
                         match attempts.finish(outcome) {
                             Some(ConnectStep::Switch { url, token, person }) => {
@@ -466,16 +562,29 @@ pub fn spawn_backend_worker(
                             BackendCommand::TryConnect { url, token } => {
                                 let token =
                                     token_for_connect(&url, token, active_client.as_ref());
+                                local_wait = None;
                                 attempts.try_connect(url, token, probe_tx.clone());
                             }
                             BackendCommand::CancelConnect => {
                                 attempts.cancel();
+                                local_wait = None;
                             }
                             BackendCommand::App(AppAction::SpawnLocalServer) => {
                                 attempts.cancel();
-                                cancel_bootstrap(&mut access_switch_task);
-                                stop_browser_frames(&mut browser_frames_task);
-                                stop_agy_polling(&mut agy_poll_task);
+                                // X-161: with a working connection, nothing of it ends before
+                                // the local server answers.
+                                let keep = active_client.is_some()
+                                    && shared_connection_id
+                                        .lock()
+                                        .is_ok_and(|g| g.is_some());
+                                if !keep {
+                                    cancel_bootstrap(&mut access_switch_task);
+                                    stop_browser_frames(&mut browser_frames_task);
+                                    stop_agy_polling(&mut agy_poll_task);
+                                }
+                                let running = bootstrap_task
+                                    .as_ref()
+                                    .is_some_and(|handle| !handle.is_finished());
                                 if let Some((url, token, detected_access)) =
                                     probe_local_server(cfg.data_dir.as_deref()).await
                                 {
@@ -486,14 +595,25 @@ pub fn spawn_backend_worker(
                                             url: None,
                                         });
                                     }
+                                    local_wait = None;
                                     cancel_bootstrap(&mut bootstrap_task);
+                                    cancel_bootstrap(&mut access_switch_task);
+                                    stop_browser_frames(&mut browser_frames_task);
+                                    stop_agy_polling(&mut agy_poll_task);
                                     let choice = server_choice.next();
                                     server_app_owned.store(false, Ordering::Relaxed);
                                     connect_to!(url, token, choice, true, true);
-                                } else if bootstrap_task
-                                    .as_ref()
-                                    .is_some_and(|handle| !handle.is_finished())
-                                {
+                                } else if running && local_running.is_some() {
+                                    // A start of the person runs (it can be one that was
+                                    // cancelled): wait for it again.
+                                    let number = local_running.unwrap_or_default();
+                                    let base = if keep {
+                                        server_choice.current()
+                                    } else {
+                                        server_choice.next()
+                                    };
+                                    local_wait = Some(LocalWait { number, base, keep });
+                                } else if running {
                                     emit_server(ServerEvent::Notice(NoticeEvent {
                                         level: "info".into(),
                                         link: None,
@@ -501,18 +621,43 @@ pub fn spawn_backend_worker(
                                             .into(),
                                     }));
                                 } else {
-                                    shutdown_any_child(&mut watched_launcher, &mut spawned_child)
+                                    if !keep {
+                                        shutdown_any_child(
+                                            &mut watched_launcher,
+                                            &mut spawned_child,
+                                        )
                                         .await;
-                                    launch_bootstrap(
-                                        &mut bootstrap_task,
-                                        cfg.repo_dir.clone(),
-                                        cfg.data_dir.clone(),
-                                        current_access_mode.clone(),
-                                        ui.clone(),
-                                        emit_server.clone(),
-                                        bootstrap_tx.clone(),
-                                        server_choice.next(),
-                                    );
+                                    }
+                                    local_seq = local_seq.wrapping_add(1);
+                                    let number = local_seq;
+                                    let base = if keep {
+                                        server_choice.current()
+                                    } else {
+                                        server_choice.next()
+                                    };
+                                    let failure = Arc::new(Mutex::new(None));
+                                    let start_emit =
+                                        local_start_emit(emit_server.clone(), keep, failure.clone());
+                                    let repo_dir = cfg.repo_dir.clone();
+                                    let data_dir = cfg.data_dir.clone();
+                                    let access_mode = current_access_mode.clone();
+                                    let ui_handle = ui.clone();
+                                    let tx = local_start_tx.clone();
+                                    cancel_bootstrap(&mut bootstrap_task);
+                                    bootstrap_task = Some(tokio::spawn(async move {
+                                        let result = try_spawn_and_wait(
+                                            repo_dir.as_deref(),
+                                            data_dir.as_deref(),
+                                            Some(access_mode.as_str()),
+                                            &ui_handle,
+                                            &start_emit,
+                                        )
+                                        .await
+                                        .ok_or_else(|| local_start_failure(&failure));
+                                        let _ = tx.send((number, result));
+                                    }));
+                                    local_running = Some(number);
+                                    local_wait = Some(LocalWait { number, base, keep });
                                 }
                             }
                             BackendCommand::SwitchAccessMode { mode } => {
@@ -875,5 +1020,74 @@ impl ConnectionScope {
             })
         };
         (emit, emit_server)
+    }
+}
+
+#[cfg(test)]
+mod connfix3_tests {
+    use super::*;
+
+    fn notice(level: &str, message: &str) -> ServerEvent {
+        ServerEvent::Notice(NoticeEvent {
+            level: level.into(),
+            link: None,
+            message: message.into(),
+        })
+    }
+
+    fn collect() -> (
+        Arc<Mutex<Vec<String>>>,
+        Arc<dyn Fn(ServerEvent) + Send + Sync>,
+    ) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let out = seen.clone();
+        let emit: Arc<dyn Fn(ServerEvent) + Send + Sync> = Arc::new(move |ev: ServerEvent| {
+            out.lock().unwrap().push(format!("{ev:?}"));
+        });
+        (seen, emit)
+    }
+
+    /// X-161: the events of a local start that keeps a working connection end no part of it:
+    /// no `Disconnected` and no notice goes out; the reason of the failure is kept once.
+    #[test]
+    fn connfix3_x161_local_start_with_a_working_connection_sends_no_disconnect() {
+        let (seen, emit) = collect();
+        let failure = Arc::new(Mutex::new(None));
+        let start = local_start_emit(emit, true, failure.clone());
+        start(notice("info", "Starting Pi Pocket server 1.0 (bundled, Local)…"));
+        start(notice("error", "Timed out waiting for Pi Pocket server (Local) to start"));
+        start(ServerEvent::Disconnected {
+            reason: "Timed out waiting for Pi Pocket server (Local) to start".into(),
+        });
+        assert!(seen.lock().unwrap().is_empty(), "{:?}", seen.lock().unwrap());
+        assert_eq!(
+            local_start_failure(&failure),
+            "Timed out waiting for Pi Pocket server (Local) to start"
+        );
+    }
+
+    /// With no working connection, the progress notices show as before; the failure goes once,
+    /// as `LocalStartFailed`, which the window shows as before.
+    #[test]
+    fn connfix3_x161_local_start_with_no_connection_keeps_its_progress_notices() {
+        let (seen, emit) = collect();
+        let failure = Arc::new(Mutex::new(None));
+        let start = local_start_emit(emit, false, failure.clone());
+        start(notice("info", "Starting Pi Pocket server 1.0 (bundled, Local)…"));
+        start(notice("error", "Failed to spawn local Pi Pocket server"));
+        start(ServerEvent::Disconnected {
+            reason: "Failed to spawn local Pi Pocket server".into(),
+        });
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(seen[0].contains("Starting Pi Pocket server"));
+        assert_eq!(
+            local_start_failure(&failure),
+            "Failed to spawn local Pi Pocket server"
+        );
+        assert_eq!(
+            local_start_failure(&Mutex::new(None)),
+            "The local Pi Pocket server did not start."
+        );
     }
 }

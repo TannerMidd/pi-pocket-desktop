@@ -406,7 +406,10 @@ pub(super) async fn try_spawn_and_wait(
 ) -> Option<SpawnedServer> {
     let set_discovering = || {
         ui.update(|st, _| {
-            st.app.connection = ConnectionStatus::Discovering;
+            // X-161: a local start that keeps a working connection leaves its status alone.
+            if !st.local_start_try {
+                st.app.connection = ConnectionStatus::Discovering;
+            }
         });
     };
     let emit_notice = |level: &str, message: String| {

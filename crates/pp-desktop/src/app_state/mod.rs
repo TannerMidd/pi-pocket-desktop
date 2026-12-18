@@ -698,6 +698,9 @@ pub struct DesktopState {
     /// True after the Connect URL's origin changed to one with no saved token, so the dialog
     /// displays "Enter the key for this server" (SEC-05).
     pub connect_token_hint: bool,
+    /// "Start Local Pi Pocket Server" while a connection works: the working connection stays
+    /// until the local server answers (`ConnectionStarted`), as a Connect try does (X-161).
+    pub local_start_try: bool,
 }
 
 impl Default for DesktopState {
@@ -1015,6 +1018,7 @@ impl DesktopState {
             connect_url_origin: None,
             connect_token_origin: None,
             connect_token_hint: false,
+            local_start_try: false,
         };
         st.connect_url_origin = pp_state::normalize_origin(&st.connect_url_edit.text);
 
@@ -1465,6 +1469,7 @@ impl DesktopState {
                 )
                 | BackendEvent::ConnectionStarted { .. }
                 | BackendEvent::ConnectProbeFailed { .. }
+                | BackendEvent::LocalStartFailed { .. }
                 | BackendEvent::DetectedServerAccess { .. }
                 | BackendEvent::AccessModeSwitched { .. }
                 | BackendEvent::AccessModeError { .. } => {}
@@ -1583,14 +1588,24 @@ impl DesktopState {
                 // The local server can be the one that was left: its events are its own.
                 self.leaving_server = None;
                 self.awaiting_switch = false;
-                self.app.connect_keeps_current = false;
                 self.app.pending_connect_token = None;
                 self.app.pending_token_found = false;
-                self.app.server_token.clear();
-                self.app.connection = ConnectionStatus::Discovering;
                 self.app.connect_trial = None;
                 self.app.connect_error = None;
-                self.app.push_connection_notice("info", "Starting local Pi Pocket server…");
+                if self.app.connection.is_connected() && self.app.connection_id.is_some() {
+                    // X-161: a connection works. It stays, with its sessions, until the local
+                    // server answers; the Connect dialog shows the start and its Cancel.
+                    self.app.connect_keeps_current = true;
+                    self.local_start_try = true;
+                    self.app.active_modal = Some(ActiveModal::Connect);
+                } else {
+                    self.app.connect_keeps_current = false;
+                    self.local_start_try = false;
+                    self.app.server_token.clear();
+                    self.app.connection = ConnectionStatus::Discovering;
+                    self.app
+                        .push_connection_notice("info", "Starting local Pi Pocket server…");
+                }
             }
             AppAction::SwitchSession(id) => {
                 let changed = self.app.active_session != *id;

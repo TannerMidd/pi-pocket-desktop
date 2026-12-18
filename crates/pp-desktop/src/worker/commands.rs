@@ -1431,6 +1431,9 @@ pub enum BackendEvent {
         url: String,
         reason: String,
     },
+    /// The local start that the person asked for did not give a server that answers: why, in
+    /// words for a person. A working connection stays (X-161).
+    LocalStartFailed { reason: String },
 }
 
 /// A server key in a worker event. Its `Debug` text never shows the key.

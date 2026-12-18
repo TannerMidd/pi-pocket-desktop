@@ -1,13 +1,27 @@
 //! Command launcher and named actions.
 
+use pp_protocol::{NoticeEvent, ServerEvent};
 use pp_state::{
     ActiveModal, AppAction, InspectorTab, LauncherItemKind, ThinkingMode, palette_at,
     query_launcher,
 };
 
-use crate::worker::BackendCommand;
+use crate::worker::{BackendCommand, BackendEvent};
 
 use super::{DesktopState, Overlay, WorkspaceBoard};
+
+/// The reason of a failed local start for the Connect dialog (X-161). The worker writes its own
+/// sentences ("Timed out waiting for Pi Pocket server (Local) to start"); they stay. Raw transport
+/// text (a failed download names its address) becomes the readable connection error.
+fn local_start_reason(reason: &str) -> String {
+    let lower = reason.to_ascii_lowercase();
+    if lower.contains("://") || lower.contains("error sending request") || lower.contains("for url")
+    {
+        pp_state::readable_connection_error(reason)
+    } else {
+        reason.trim().to_string()
+    }
+}
 
 impl DesktopState {
     pub fn open_launcher(&mut self, prefix: &str) {
@@ -349,6 +363,7 @@ impl DesktopState {
     /// answers (`ConnectionStarted`). The dialog stays open and shows the try.
     pub(crate) fn try_connect(&mut self, url: String, token: String) {
         self.set_pending_connect_token(&url, &token);
+        self.local_start_try = false;
         self.app.connect_error = None;
         self.app.connect_trial = Some(url.clone());
         self.app.connect_keeps_current = true;
@@ -363,11 +378,11 @@ impl DesktopState {
     /// `connected` (SF-01).
     pub(crate) fn on_connection_started(&mut self, url: String, token: String) {
         self.awaiting_switch = false;
-        let is_try = self
-            .app
-            .connect_trial
-            .as_deref()
-            .is_some_and(|t| pp_state::normalize_server_url(t) == pp_state::normalize_server_url(&url));
+        // X-161: the server of a local start names its address only when it answers.
+        let is_try = self.local_start_try
+            || self.app.connect_trial.as_deref().is_some_and(|t| {
+                pp_state::normalize_server_url(t) == pp_state::normalize_server_url(&url)
+            });
         if self.app.connect_keeps_current && !is_try {
             // The worker connects the working server again while the try waits.
             return;
@@ -384,6 +399,11 @@ impl DesktopState {
         }
         if self.app.connect_keeps_current {
             self.app.connect_keeps_current = false;
+            if std::mem::take(&mut self.local_start_try) {
+                // The dialog closes when the local server says `connected` (SB-04).
+                self.app.connect_trial = Some(url.clone());
+                self.app.connect_error = None;
+            }
             if pp_state::starts_other_server(&self.app, &url) {
                 self.forget_server_scope();
             }
@@ -418,11 +438,45 @@ impl DesktopState {
             return false;
         }
         self.app.connect_keeps_current = false;
+        self.local_start_try = false;
         self.app.connect_trial = None;
         self.app.connect_error = None;
         self.app.pending_connect_token = None;
         self.app.pending_token_found = false;
         self.send_command(BackendCommand::CancelConnect);
         true
+    }
+
+    /// Cancel of a local start that keeps the working connection (X-161): the window stops
+    /// waiting and stays on the working server, and the dialog stays open. A server that
+    /// started already keeps running; a later local start finds it.
+    pub(crate) fn cancel_local_start(&mut self) {
+        if !self.local_start_try {
+            return;
+        }
+        self.local_start_try = false;
+        self.app.connect_keeps_current = false;
+        self.app.connect_error = None;
+        self.send_command(BackendCommand::CancelConnect);
+    }
+
+    /// The local start of the person failed (`BackendEvent::LocalStartFailed`). While a
+    /// connection works, the dialog shows why and nothing else changes (X-161). With no
+    /// working connection, the error shows as before: a notice and the connection status.
+    pub(crate) fn on_local_start_failed(&mut self, reason: String) {
+        if self.local_start_try {
+            self.app.connect_error = Some(local_start_reason(&reason));
+            return;
+        }
+        if self.app.connection.is_connected() && self.app.connection_id.is_some() {
+            // The person cancelled the start: the working connection stays as it is.
+            return;
+        }
+        self.apply_backend_event(BackendEvent::Server(ServerEvent::Notice(NoticeEvent {
+            level: "error".into(),
+            link: None,
+            message: reason.clone(),
+        })));
+        self.apply_backend_event(BackendEvent::Server(ServerEvent::Disconnected { reason }));
     }
 }

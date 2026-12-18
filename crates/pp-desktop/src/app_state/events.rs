@@ -1151,6 +1151,9 @@ impl DesktopState {
             BackendEvent::ConnectProbeFailed { url, reason } => {
                 self.on_connect_probe_failed(&url, &reason);
             }
+            BackendEvent::LocalStartFailed { reason } => {
+                self.on_local_start_failed(reason);
+            }
         }
     }
 }

@@ -1120,3 +1120,278 @@ fn connfix2_sf02_found_key_is_never_saved_or_shown() {
     assert_eq!(st.connect_token_edit.text, "");
     assert!(!st.connect_token_hint);
 }
+
+// ── CONN-FIX-3: Start Local Pi Pocket Server keeps the working connection (X-161) ─────────
+//
+// The rule of SF-01 for the local start: while a connection works, "Start Local Pi Pocket
+// Server" changes nothing of it. The worker starts the server and waits until it answers; only
+// then it switches (`ConnectionStarted`). A failure shows in the dialog, and Cancel or a close of
+// the dialog ends the wait. With no working connection, the present behavior stays.
+
+const LOCAL: &str = "http://127.0.0.1:8787";
+
+/// Opens the Connect dialog on server A and presses "Start Local Pi Pocket Server".
+fn start_local_in_dialog(rt: &mut Runtime<DesktopState>) {
+    rt.update(|s, _tx| s.run_named_action("connect"));
+    settle(rt, 2);
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
+    rt.click("connect-start-local");
+    settle(rt, 3);
+}
+
+fn local_starts(cmds: &[BackendCommand]) -> usize {
+    cmds.iter()
+        .filter(|cmd| {
+            matches!(
+                cmd,
+                BackendCommand::App(pp_state::AppAction::SpawnLocalServer)
+            )
+        })
+        .count()
+}
+
+#[test]
+fn connfix3_x161_local_start_keeps_working_connection_until_connected() {
+    let (mut st, mut rx) = on_server_a_with_a_session();
+    st.take_backend_event(notice("Pi finished · Work on A", None));
+    let mut rt = view_runtime(st, (1280.0, 800.0));
+    drain(&mut rx);
+    start_local_in_dialog(&mut rt);
+
+    let cmds = drain(&mut rx);
+    assert_eq!(local_starts(&cmds), 1, "the worker starts the local server");
+    assert!(connects(&cmds).is_empty() && tries(&cmds).is_empty());
+    assert_still_on_a(&rt, "X-161 while the local server starts");
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
+    assert!(
+        has_text(&rt, "Starting the local Pi Pocket server"),
+        "the dialog shows the start: {:?}",
+        texts(&rt)
+    );
+    assert!(
+        !has_text(&rt, "Discovering"),
+        "X-161: the status of A stays: {:?}",
+        texts(&rt)
+    );
+    assert!(
+        has_text(&rt, "Polish audit on server A"),
+        "X-161: the session list of A shows behind the dialog"
+    );
+
+    // A stays usable while the local server starts: its events still count.
+    deliver(
+        &mut rt,
+        server(ServerEvent::FilesLoaded {
+            conversation_id: 8,
+            files: Vec::new(),
+        }),
+    );
+    assert!(rt.state.app.rooms.contains_key(&8), "A's events still apply");
+    // A blip of A's own stream does not end the start, and is no error of it.
+    deliver(
+        &mut rt,
+        server(ServerEvent::Reconnecting {
+            attempt: 1,
+            reason: "stream closed by server".into(),
+        }),
+    );
+    deliver(&mut rt, server(ServerEvent::Connected { url: SERVER_A.into() }));
+    settle(&mut rt, 2);
+    assert_eq!(rt.state.app.connect_error, None);
+    assert!(has_text(&rt, "Starting the local Pi Pocket server"));
+    assert_still_on_a(&rt, "X-161 after a blip of A");
+
+    // The local server answered: the worker switches, with the launcher's key only.
+    deliver(&mut rt, started(LOCAL, "tok-local"));
+    settle(&mut rt, 2);
+    let app = &rt.state.app;
+    assert!(app.sessions.is_empty(), "the switch forgets A's sessions");
+    assert_eq!(app.active_session, None);
+    assert!(
+        app.notices.iter().all(|n| !n.message.contains("Work on A")),
+        "SC-01: the notices of A go at the switch"
+    );
+    assert_eq!(
+        app.connection,
+        ConnectionStatus::Connecting { url: LOCAL.into() }
+    );
+    assert_eq!(app.active_modal, Some(ActiveModal::Connect), "open until connected");
+
+    deliver(&mut rt, server(ServerEvent::Connected { url: LOCAL.into() }));
+    deliver(&mut rt, hello("alice"));
+    settle(&mut rt, 3);
+    let app = &rt.state.app;
+    assert_eq!(app.active_modal, None, "the local server connected: the dialog closes");
+    assert_eq!(app.connection, ConnectionStatus::Connected { url: LOCAL.into() });
+    assert_eq!(app.server_token, "tok-local");
+    assert_eq!(
+        app.server_tokens.get(LOCAL).map(String::as_str),
+        Some("tok-local"),
+        "T-22: the local origin keeps the launcher's key"
+    );
+    assert!(!app.connect_keeps_current && app.connect_trial.is_none());
+    assert!(!rt.state.local_start_try);
+}
+
+#[test]
+fn connfix3_x161_failed_local_start_stays_on_old_server() {
+    let (st, mut rx) = on_server_a_with_a_session();
+    let mut rt = view_runtime(st, (900.0, 700.0));
+    drain(&mut rx);
+    start_local_in_dialog(&mut rt);
+    assert_eq!(local_starts(&drain(&mut rx)), 1);
+    assert_still_on_a(&rt, "X-161 while the local server starts");
+
+    deliver(
+        &mut rt,
+        BackendEvent::LocalStartFailed {
+            reason: "Timed out waiting for Pi Pocket server (Local) to start".into(),
+        },
+    );
+    settle(&mut rt, 3);
+    assert_still_on_a(&rt, "X-161 after the failure");
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
+    assert!(
+        has_text(&rt, "The local Pi Pocket server did not start"),
+        "the dialog shows the error: {:?}",
+        texts(&rt)
+    );
+    assert!(
+        has_text(&rt, "Timed out waiting for Pi Pocket server (Local) to start."),
+        "the dialog shows why: {:?}",
+        texts(&rt)
+    );
+    assert!(!has_text(&rt, "Starting the local Pi Pocket server"));
+    assert!(
+        has_text(&rt, "Polish audit on server A"),
+        "X-161: no empty session list behind the dialog"
+    );
+    assert!(
+        rt.state
+            .app
+            .notices
+            .iter()
+            .all(|n| !n.message.contains("Timed out")),
+        "the error shows in the dialog only: {:?}",
+        rt.state.app.notices
+    );
+    assert_no_horizontal_overflow(&rt, "", "X-161 local start error at 900x700");
+    let cmds = drain(&mut rx);
+    assert!(
+        local_starts(&cmds) == 0 && connects(&cmds).is_empty() && tries(&cmds).is_empty(),
+        "nothing starts again in the background: {cmds:?}"
+    );
+
+    // The person closes the dialog: A stays, and nothing opens again.
+    rt.update(|s, _tx| crate::ui::overlays::close_active_modal(s));
+    rt.update(|s, _tx| {
+        s.drain_events();
+    });
+    settle(&mut rt, 2);
+    assert_eq!(rt.state.app.active_modal, None);
+    assert_eq!(rt.state.app.connect_error, None);
+    assert!(!rt.state.local_start_try && !rt.state.app.connect_keeps_current);
+    assert_still_on_a(&rt, "X-161 after the dialog closed");
+
+    // A failed download names its address: the dialog shows no raw transport text.
+    start_local_in_dialog(&mut rt);
+    deliver(
+        &mut rt,
+        BackendEvent::LocalStartFailed {
+            reason: RAW_CONNECT_ERROR.into(),
+        },
+    );
+    settle(&mut rt, 3);
+    assert!(has_text(&rt, "The local Pi Pocket server did not start"));
+    assert_no_raw_transport_text(&rt, "X-161 raw failure");
+    assert_still_on_a(&rt, "X-161 after a raw failure");
+}
+
+#[test]
+fn connfix3_x161_cancel_during_local_start_keeps_a() {
+    let (st, mut rx) = on_server_a_with_a_session();
+    let mut rt = view_runtime(st, (1280.0, 800.0));
+    drain(&mut rx);
+    start_local_in_dialog(&mut rt);
+    assert_eq!(local_starts(&drain(&mut rx)), 1);
+
+    // Cancel in the dialog: the wait ends, in the worker too; the dialog stays open on A.
+    rt.click("connect-local-cancel");
+    settle(&mut rt, 2);
+    let cmds = drain(&mut rx);
+    assert!(
+        cmds.iter().any(|c| matches!(c, BackendCommand::CancelConnect)),
+        "X-161: the worker is told to stop waiting: {cmds:?}"
+    );
+    assert!(connects(&cmds).is_empty() && local_starts(&cmds) == 0);
+    assert_still_on_a(&rt, "X-161 after Cancel");
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
+    assert!(!rt.state.local_start_try && !rt.state.app.connect_keeps_current);
+    assert!(
+        has_text(&rt, "Connected to http://127.0.0.1:4001"),
+        "the dialog shows A again: {:?}",
+        texts(&rt)
+    );
+    // A late failure of the cancelled start changes nothing.
+    deliver(
+        &mut rt,
+        BackendEvent::LocalStartFailed {
+            reason: "Timed out waiting for Pi Pocket server (Local) to start".into(),
+        },
+    );
+    settle(&mut rt, 2);
+    assert_eq!(rt.state.app.connect_error, None);
+    assert_still_on_a(&rt, "X-161 after a late failure");
+
+    // A close of the dialog during a start ends it the same way.
+    start_local_in_dialog(&mut rt);
+    assert_eq!(local_starts(&drain(&mut rx)), 1);
+    rt.update(|s, _tx| crate::ui::overlays::close_active_modal(s));
+    rt.update(|s, _tx| {
+        s.drain_events();
+    });
+    settle(&mut rt, 2);
+    let cmds = drain(&mut rx);
+    assert!(
+        cmds.iter().any(|c| matches!(c, BackendCommand::CancelConnect)),
+        "X-161: a close ends the start: {cmds:?}"
+    );
+    assert_eq!(rt.state.app.active_modal, None);
+    assert!(!rt.state.local_start_try);
+    assert_still_on_a(&rt, "X-161 after close");
+}
+
+/// A guard: with no working connection, the local start keeps its present behavior (status
+/// Discovering, the notice, and a failure in the status line).
+#[test]
+fn connfix3_x161_no_working_connection_keeps_the_present_behavior() {
+    let (st, mut rx) = on_server_a_offline();
+    let mut rt = view_runtime(st, (1280.0, 800.0));
+    drain(&mut rx);
+    start_local_in_dialog(&mut rt);
+    assert_eq!(local_starts(&drain(&mut rx)), 1);
+    assert!(!rt.state.local_start_try && !rt.state.app.connect_keeps_current);
+    assert_eq!(rt.state.app.connection, ConnectionStatus::Discovering);
+    assert_eq!(rt.state.app.server_token, "");
+
+    deliver(
+        &mut rt,
+        BackendEvent::LocalStartFailed {
+            reason: "Timed out waiting for Pi Pocket server (Local) to start".into(),
+        },
+    );
+    settle(&mut rt, 2);
+    assert!(
+        matches!(rt.state.app.connection, ConnectionStatus::Error { .. }),
+        "{:?}",
+        rt.state.app.connection
+    );
+    assert!(
+        rt.state
+            .app
+            .notices
+            .iter()
+            .any(|n| n.message.contains("Timed out waiting")),
+        "the error notice of the present behavior shows"
+    );
+}

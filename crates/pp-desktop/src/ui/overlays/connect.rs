@@ -8,6 +8,7 @@ use crate::text_flow::TextFlow;
 use crate::ui::icons;
 
 use crate::ui::overlays_parity;
+use crate::ui::sheets_settings::widgets::sheet_button;
 use super::widgets::{push_modal, modal_header_with_icon, close_active_modal, primary_button, secondary_button};
 
 // ---------------------------------------------------------------------------
@@ -58,6 +59,9 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
     };
 
     let status_banner = match (&s.app.connect_trial, &s.app.connect_error) {
+        // X-161: the working connection stays while the local server starts.
+        (_, Some(reason)) if s.local_start_try => local_start_error_banner(reason, k, t),
+        _ if s.local_start_try => local_start_row(k, t),
         (Some(url), Some(reason)) => connect_error_banner(url, reason, k, t),
         // SF-01: the working connection stays while the new address is asked.
         (Some(url), None) if s.app.connect_keeps_current => {
@@ -138,7 +142,7 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 st.app.connect_error = None;
                 st.dispatch(AppAction::SpawnLocalServer);
             },
-        ))
+        ).key("connect-start-local"))
         .child(
             row()
                 .key("connect-open-invite-qr")
@@ -237,6 +241,76 @@ fn status_row(dot: rune::Color, bg: rune::Color, detail: String, k: &Kit, t: &Po
                 .color(t.text)
                 .grow(1.0)
                 .flow(),
+        )
+}
+
+/// A local start that keeps the working connection (X-161): what runs, and its Cancel.
+fn local_start_row(k: &Kit, t: &PocketTokens) -> El {
+    let cancel = sheet_button(
+        row()
+            .key("connect-local-cancel")
+            .px(11.0)
+            .py(6.0)
+            .radius(t.r_control)
+            .fill(t.card)
+            .border(1.0, t.hair_strong)
+            .hover_fill(k.c.hover)
+            .child(text("Cancel").font(k.ty.small_medium).color(t.text)),
+        "Cancel the local server start",
+        false,
+        k,
+        |st: &mut DesktopState| st.cancel_local_start(),
+    );
+    status_row(
+        t.link,
+        t.card,
+        "Starting the local Pi Pocket server… The current server stays connected until it answers."
+            .to_string(),
+        k,
+        t,
+    )
+    .child(cancel)
+}
+
+/// The error of a local start that failed while a connection works (X-161). The working
+/// connection stays; the person can try again or close the dialog.
+fn local_start_error_banner(reason: &str, k: &Kit, t: &PocketTokens) -> El {
+    let reason = reason.trim();
+    let stop = if reason.ends_with(['.', '!', '?']) { "" } else { "." };
+    col()
+        .key("connect-error")
+        .w_full()
+        .min_w(0.0)
+        .px(12.0)
+        .py(9.0)
+        .gap(4.0)
+        .radius(t.r_card)
+        .fill(t.err_soft)
+        .border(1.0, t.err.alpha(0.35))
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .items_center()
+                .child(el().size(8.0, 8.0).radius(t.r_pill).fill(t.err))
+                .child(
+                    text("The local Pi Pocket server did not start")
+                        .key("connect-error-title")
+                        .font(k.ty.small_medium)
+                        .color(t.text)
+                        .grow(1.0)
+                        .flow(),
+                ),
+        )
+        .child(
+            col().w_full().min_w(0.0).pl(16.0).child(
+                text(format!("{reason}{stop} The current server stays connected."))
+                    .key("connect-error-detail")
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .flow(),
+            ),
         )
 }
 
