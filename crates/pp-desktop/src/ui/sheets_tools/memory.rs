@@ -308,10 +308,13 @@ fn filter_chip(
 ) -> El {
     let mut body = row()
         .key(key.into())
+        .min_w(24.0)
+        .min_h(24.0)
         .px(9.0)
         .py(4.0)
         .gap(5.0)
         .items_center()
+        .justify_center()
         .radius(t.r_pill)
         .fill(if active { t.brand_soft } else { t.well })
         .border(
@@ -331,14 +334,16 @@ fn filter_chip(
         .child(
             text(count_badge)
                 .font(k.ty.small)
-                .color(if active { t.brand } else { t.muted }),
+                .color(if active { t.brand } else { t.muted })
+                .a11y_hidden(),
         );
 
     if let Some(pend) = pending_badge {
         body = body.child(
             text(pend)
                 .font(k.ty.small_medium)
-                .color(t.warn),
+                .color(t.warn)
+                .a11y_hidden(),
         );
     }
 
@@ -358,10 +363,13 @@ fn primary_sheet_btn(
 ) -> El {
     let body = row()
         .key(key.into())
+        .min_w(24.0)
+        .min_h(24.0)
         .px(11.0)
         .py(5.0)
         .gap(5.0)
         .items_center()
+        .justify_center()
         .radius(t.r_control)
         .fill(t.brand_fill)
         .child(icons::svg(icon, icon_size, t.brand_fill_ink).a11y_hidden())
@@ -378,10 +386,13 @@ fn confirm_danger_btn(
 ) -> El {
     let body = row()
         .key(key.into())
+        .min_w(24.0)
+        .min_h(24.0)
         .px(9.0)
         .py(4.0)
         .gap(5.0)
         .items_center()
+        .justify_center()
         .radius(t.r_control)
         .fill(t.err)
         .border(1.0, t.err)
@@ -474,7 +485,10 @@ pub fn render_memory_modal(s: &DesktopState, k: &Kit) -> El {
                 pending_all: show_pending_all,
             });
         },
-    );
+    )
+    .min_w(24.0)
+    .min_h(24.0)
+    .justify_center();
 
     let header = modal_header(
         "memory",
@@ -535,12 +549,13 @@ pub fn render_memory_modal(s: &DesktopState, k: &Kit) -> El {
 
     if !show_pending_all {
         let total_all = lessons_slice.len();
+        let all_word = if total_all == 1 { "lesson" } else { "lessons" };
         toolbar = toolbar.child(filter_chip(
             "mem-filter-all",
             "All",
             &total_all.to_string(),
             None,
-            format!("All scopes, {total_all} lessons"),
+            format!("All, {total_all} {all_word}"),
             active_filter == MemoryScopeFilter::All,
             k,
             &t,
@@ -549,6 +564,20 @@ pub fn render_memory_modal(s: &DesktopState, k: &Kit) -> El {
                 st.memory_ui.clear_remove_confirm();
             },
         ));
+
+        let scope_filter_a11y = |label: &str, kept: usize, lim: Option<u32>, pend: usize| -> String {
+            let mut s = match lim {
+                Some(max) => format!("{label}, {kept} of {max} lessons"),
+                None => {
+                    let word = if kept == 1 { "lesson" } else { "lessons" };
+                    format!("{label}, {kept} {word}")
+                }
+            };
+            if pend > 0 {
+                s.push_str(&format!(", {pend} to approve"));
+            }
+            s
+        };
 
         if has_project {
             let kept = kept_in_scope(lessons_slice, "project");
@@ -562,10 +591,7 @@ pub fn render_memory_modal(s: &DesktopState, k: &Kit) -> El {
                 Some(max) => format!("{kept}/{max}"),
                 None => kept.to_string(),
             };
-            let a11y = match lim {
-                Some(max) => format!("This project, {kept} of {max} lessons"),
-                None => format!("This project, {kept} lessons"),
-            };
+            let a11y = scope_filter_a11y("This project", kept, lim, pend);
             toolbar = toolbar.child(filter_chip(
                 "mem-filter-project",
                 "This project",
@@ -595,10 +621,7 @@ pub fn render_memory_modal(s: &DesktopState, k: &Kit) -> El {
                 Some(max) => format!("{kept}/{max}"),
                 None => kept.to_string(),
             };
-            let a11y = match lim {
-                Some(max) => format!("Everywhere, {kept} of {max} lessons"),
-                None => format!("Everywhere, {kept} lessons"),
-            };
+            let a11y = scope_filter_a11y("Everywhere", kept, lim, pend);
             toolbar = toolbar.child(filter_chip(
                 "mem-filter-everywhere",
                 "Everywhere",
@@ -629,10 +652,7 @@ pub fn render_memory_modal(s: &DesktopState, k: &Kit) -> El {
                 Some(max) => format!("{kept}/{max}"),
                 None => kept.to_string(),
             };
-            let a11y = match lim {
-                Some(max) => format!("{session_lbl}, {kept} of {max} lessons"),
-                None => format!("{session_lbl}, {kept} lessons"),
-            };
+            let a11y = scope_filter_a11y(session_lbl, kept, lim, pend);
             toolbar = toolbar.child(filter_chip(
                 "mem-filter-session",
                 session_lbl,
@@ -656,10 +676,13 @@ pub fn render_memory_modal(s: &DesktopState, k: &Kit) -> El {
         let next_target = if next_pending { pending_cid } else { cid };
         let toggle_body = row()
             .key("mem-pending-all-toggle")
+            .min_w(24.0)
+            .min_h(24.0)
             .px(9.0)
             .py(4.0)
             .gap(5.0)
             .items_center()
+            .justify_center()
             .radius(t.r_pill)
             .fill(if show_pending_all {
                 t.warn_soft
@@ -728,8 +751,12 @@ pub fn render_memory_modal(s: &DesktopState, k: &Kit) -> El {
             let active = effective_add_scope == scope;
             let body = row()
                 .key(format!("mem-scope-{scope}"))
+                .min_w(24.0)
+                .min_h(24.0)
                 .px(9.0)
                 .py(4.0)
+                .items_center()
+                .justify_center()
                 .radius(t.r_pill)
                 .fill(if active { t.brand_soft } else { t.card })
                 .border(
@@ -746,10 +773,11 @@ pub fn render_memory_modal(s: &DesktopState, k: &Kit) -> El {
                         .font(k.ty.small_medium)
                         .color(if active { t.brand } else { t.muted }),
                 );
+            let desc = format!("Save new lesson to {label}");
             sheet_toggle(
                 body,
-                format!("Save to {label}"),
-                None,
+                label,
+                Some(desc.as_str()),
                 active,
                 k,
                 move |st: &mut DesktopState| {
@@ -1244,31 +1272,41 @@ fn render_memory_lesson_card(
 
         let lid_edit = lesson.id.clone();
         let initial_text = lesson.text.clone();
-        actions = actions.child(compact_icon_btn(
-            format!("mem-edit-{}", lesson.id),
-            &icons::EDIT,
-            12.0,
-            "Edit",
-            k,
-            t,
-            move |st| {
-                st.memory_ui.start_edit(cid, &lid_edit, &initial_text);
-            },
-        ));
+        actions = actions.child(
+            compact_icon_btn(
+                format!("mem-edit-{}", lesson.id),
+                &icons::EDIT,
+                12.0,
+                "Edit",
+                k,
+                t,
+                move |st| {
+                    st.memory_ui.start_edit(cid, &lid_edit, &initial_text);
+                },
+            )
+            .min_w(24.0)
+            .min_h(24.0)
+            .justify_center(),
+        );
 
         if can_remove {
             if is_armed {
-                actions = actions.child(compact_icon_btn(
-                    format!("mem-rm-cancel-{}", lesson.id),
-                    &icons::CLOSE,
-                    12.0,
-                    "Cancel",
-                    k,
-                    t,
-                    |st| {
-                        st.memory_ui.clear_remove_confirm();
-                    },
-                ));
+                actions = actions.child(
+                    compact_icon_btn(
+                        format!("mem-rm-cancel-{}", lesson.id),
+                        &icons::CLOSE,
+                        12.0,
+                        "Cancel",
+                        k,
+                        t,
+                        |st| {
+                            st.memory_ui.clear_remove_confirm();
+                        },
+                    )
+                    .min_w(24.0)
+                    .min_h(24.0)
+                    .justify_center(),
+                );
 
                 let lid_rm = lesson.id.clone();
                 actions = actions.child(confirm_danger_btn(
@@ -1286,17 +1324,22 @@ fn render_memory_lesson_card(
                 ));
             } else {
                 let lid_arm = lesson.id.clone();
-                actions = actions.child(danger_compact_icon_btn(
-                    format!("mem-rm-{}", lesson.id),
-                    &icons::TRASH,
-                    12.5,
-                    "Remove",
-                    k,
-                    t,
-                    move |st| {
-                        st.memory_ui.arm_remove(cid, &lid_arm);
-                    },
-                ));
+                actions = actions.child(
+                    danger_compact_icon_btn(
+                        format!("mem-rm-{}", lesson.id),
+                        &icons::TRASH,
+                        12.5,
+                        "Remove",
+                        k,
+                        t,
+                        move |st| {
+                            st.memory_ui.arm_remove(cid, &lid_arm);
+                        },
+                    )
+                    .min_w(24.0)
+                    .min_h(24.0)
+                    .justify_center(),
+                );
             }
         }
 
@@ -1360,7 +1403,10 @@ fn render_memory_lesson_card(
             |st| {
                 st.memory_ui.cancel_edit();
             },
-        );
+        )
+        .min_w(24.0)
+        .min_h(24.0)
+        .justify_center();
         let save_btn = primary_sheet_btn(
             format!("mem-edit-save-{}", lesson.id),
             &icons::CHECK,
@@ -1463,7 +1509,8 @@ fn render_memory_lesson_card(
             let btn_body = row()
                 .key(format!("mem-from-{}", lesson.id))
                 .max_w_full()
-                .min_w(0.0)
+                .min_w(24.0)
+                .min_h(24.0)
                 .fluid()
                 .px(6.0)
                 .py(2.0)
@@ -1471,6 +1518,7 @@ fn render_memory_lesson_card(
                 .items_center()
                 .radius(t.r_control)
                 .hover_fill(k.c.hover)
+                .help(format!("Open session {from_title}"))
                 .child(text("from").font(k.ty.small).color(t.muted))
                 .child(
                     text(&from_title)
@@ -1481,7 +1529,7 @@ fn render_memory_lesson_card(
                 );
             source_row = source_row.child(sheet_button(
                 btn_body,
-                format!("Open session {from_title}"),
+                format!("from {from_title}"),
                 false,
                 k,
                 move |st| {
@@ -2846,5 +2894,286 @@ mod t71_tests {
                 .any(|c| matches!(c, BackendCommand::App(AppAction::SwitchSession(Some(202))))),
             "clicking from link must dispatch SwitchSession(Some(202)), got: {cmds:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod a11y13_tests {
+    use pp_protocol::types::{
+        MemoryLesson, MemoryLessonSource, MemoryLimits, MemoryProject, MemoryView,
+    };
+    use pp_state::{ActiveModal, ConnectionStatus};
+    use rune::{A11yAuditRule, Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+
+    use super::MemoryScopeFilter;
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::theme_kit::build_kit_cached_for_state;
+    use crate::ui::a11y_budget_tests::{Counts, View, measure_prefixes};
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn has_kit_focus_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring_color: Color) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn press_key(rt: &mut Runtime<DesktopState>, key: Key, clock: &mut f64) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::NONE,
+        });
+        *clock += 0.25;
+        rt.frame(*clock);
+    }
+
+    fn make_populated_memory_state() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.user.id = "u-me".into();
+        st.app.user.role = "owner".into();
+        st.app.active_modal = Some(ActiveModal::Memory);
+        let cid = st.app.active_session.unwrap_or(101);
+        if let Some(room) = st.app.rooms.get_mut(&cid) {
+            room.memory = Some(MemoryView {
+                project: Some(MemoryProject {
+                    name: "pi-pocket".into(),
+                }),
+                lessons: vec![
+                    MemoryLesson {
+                        id: "l-proj".into(),
+                        scope: "project".into(),
+                        text: "Always run cargo check before tests.".into(),
+                        by: Some("u-me".into()),
+                        by_name: Some("Owner".into()),
+                        by_pi: false,
+                        mine: true,
+                        pending: false,
+                        created_at: Some(1_700_000_000_000),
+                        updated_at: None,
+                        from: Some(MemoryLessonSource {
+                            id: 202,
+                            title: "Build setup".into(),
+                        }),
+                        project_name: Some("pi-pocket".into()),
+                        proposal: None,
+                    },
+                    MemoryLesson {
+                        id: "l-pend".into(),
+                        scope: "everywhere".into(),
+                        text: "Keep commit messages concise.".into(),
+                        by: Some("u-other".into()),
+                        by_name: Some("Alice".into()),
+                        by_pi: true,
+                        mine: false,
+                        pending: true,
+                        created_at: Some(1_700_000_000_000),
+                        updated_at: None,
+                        from: None,
+                        project_name: None,
+                        proposal: None,
+                    },
+                ],
+                can_write: true,
+                owner: true,
+                pending_all: Some(false),
+                limits: Some(MemoryLimits {
+                    project: Some(20),
+                    everywhere: Some(20),
+                    session: Some(10),
+                    text: Some(500),
+                }),
+            });
+        }
+        st
+    }
+
+    #[inline(never)]
+    fn scenario_memory_budget_and_populated_controls() {
+        let budget_counts = measure_prefixes(View::Memory, (1280.0, 800.0), &["mem-"]);
+
+        let st = make_populated_memory_state();
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 1..=6 {
+            rt.frame(f64::from(step) * 0.25);
+        }
+
+        assert_no_horizontal_overflow(&rt, "memory-modal-card", "A11Y-13 memory modal");
+
+        let els = rt.elements();
+        let audit = rt.a11y_audit();
+        let expected = [
+            ("mem-refresh-btn", "Refresh"),
+            ("mem-filter-all", "All"),
+            ("mem-filter-project", "This project"),
+            ("mem-filter-everywhere", "Everywhere"),
+            ("mem-filter-session", "This session"),
+            ("mem-pending-all-toggle", "Pending (all sessions)"),
+            ("mem-scope-project", "Project"),
+            ("mem-scope-everywhere", "Everywhere"),
+            ("mem-scope-session", "Session"),
+            ("mem-from-l-proj", "from "),
+        ];
+
+        let mut failures: Vec<String> = Vec::new();
+        for (key, visible_prefix) in expected {
+            let Some(el) = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            else {
+                failures.push(format!("missing `{key}`"));
+                continue;
+            };
+            if el.role != "button" {
+                failures.push(format!("`{key}` role={:?}, expected \"button\"", el.role));
+            }
+            if !el.focusable {
+                failures.push(format!("`{key}` is not Tab-focusable"));
+            }
+            if el.target[2] < 24.0 || el.target[3] < 24.0 {
+                failures.push(format!(
+                    "`{key}` hit target {}x{} < 24x24",
+                    el.target[2], el.target[3]
+                ));
+            }
+            let name = el
+                .accessible_name
+                .as_deref()
+                .or(el.label.as_deref())
+                .unwrap_or_default();
+            if !name.starts_with(visible_prefix) {
+                failures.push(format!(
+                    "`{key}` name {name:?} does not start with {visible_prefix:?}"
+                ));
+            }
+            for issue in &audit {
+                if issue.key.as_deref() == Some(key)
+                    && matches!(
+                        issue.rule,
+                        A11yAuditRule::UnnamedControl
+                            | A11yAuditRule::LabelInNameMismatch
+                            | A11yAuditRule::SmallTarget
+                            | A11yAuditRule::FocusRoleMismatch
+                    )
+                {
+                    failures.push(format!("`{key}` audit {issue:?}"));
+                }
+            }
+        }
+
+        if budget_counts != Counts::default() {
+            let mem_audit: Vec<String> = audit
+                .iter()
+                .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("mem-")))
+                .map(|i| format!("{i:?}"))
+                .collect();
+            failures.push(format!(
+                "View::Memory budget counts = {budget_counts:?} (expected all 0); populated mem-* audit = {mem_audit:?}"
+            ));
+        }
+
+        assert!(
+            failures.is_empty(),
+            "AY-13 memory filter/scope a11y failures ({}):\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+    }
+
+    #[inline(never)]
+    fn scenario_memory_keyboard_navigation() {
+        let st = make_populated_memory_state();
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+
+        let mut reached_filter = false;
+        let mut filter_steps = 0usize;
+        for step in 1..=400 {
+            filter_steps = step;
+            press_key(&mut rt, Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some("mem-filter-project") {
+                reached_filter = true;
+                break;
+            }
+        }
+        eprintln!("a11y13 memory tab to mem-filter-project: {filter_steps} steps");
+        assert!(reached_filter, "AY-13: Tab must reach mem-filter-project");
+        clock += 0.25;
+        assert!(
+            has_kit_focus_ring(&mut rt, clock, ring_color),
+            "AY-13: mem-filter-project must paint kit focus ring"
+        );
+        press_key(&mut rt, Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            rt.state.memory_ui.filter,
+            MemoryScopeFilter::Project,
+            "AY-13: Space on mem-filter-project must activate Project filter"
+        );
+
+        let mut reached_scope = false;
+        let mut scope_steps = 0usize;
+        for step in 1..=400 {
+            scope_steps = step;
+            press_key(&mut rt, Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some("mem-scope-everywhere") {
+                reached_scope = true;
+                break;
+            }
+        }
+        eprintln!("a11y13 memory tab to mem-scope-everywhere: {scope_steps} steps");
+        assert!(reached_scope, "AY-13: Tab must reach mem-scope-everywhere");
+        clock += 0.25;
+        assert!(
+            has_kit_focus_ring(&mut rt, clock, ring_color),
+            "AY-13: mem-scope-everywhere must paint kit focus ring"
+        );
+        press_key(&mut rt, Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.memory_scope, "everywhere",
+            "AY-13: Return on mem-scope-everywhere must select everywhere scope"
+        );
+    }
+
+    #[test]
+    fn a11y13_memory_filter_names() {
+        scenario_memory_budget_and_populated_controls();
+        scenario_memory_keyboard_navigation();
     }
 }

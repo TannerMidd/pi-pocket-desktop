@@ -661,8 +661,8 @@ const BUDGET_A11Y_12: PkgBudget = PkgBudget {
 const BUDGET_A11Y_13: PkgBudget = PkgBudget {
     prefixes: &["look-card-", "pal-card-", "mem-", "appearance-"],
     rows: &[
-        (View::Appearance, WIDE, budget(0, 9, 9, 0, 0, 0, 13)),
-        (View::Memory, WIDE, budget(0, 7, 9, 0, 0, 0, 0)),
+        (View::Appearance, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::Memory, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     ],
 };
 

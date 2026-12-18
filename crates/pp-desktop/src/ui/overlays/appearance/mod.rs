@@ -89,7 +89,7 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                             .fluid(),
                     )
                     .child(if active {
-                        badge_pill("Active", t.brand, t.brand.alpha(0.18), k, t)
+                        badge_pill("Active", t.brand, t.brand.alpha(0.18), k, t).a11y_hidden()
                     } else {
                         el()
                     }),
@@ -98,7 +98,8 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                 text(look.description())
                     .font(k.ty.small)
                     .color(t.muted)
-                    .flow(),
+                    .flow()
+                    .a11y_hidden(),
             );
         look_grid = look_grid.child(sheet_toggle(
             card,
@@ -163,7 +164,7 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                                 .fluid(),
                         )
                         .child(if active {
-                            badge_pill("Active", t.brand, t.brand.alpha(0.18), k, t)
+                            badge_pill("Active", t.brand, t.brand.alpha(0.18), k, t).a11y_hidden()
                         } else {
                             el()
                         }),
@@ -172,7 +173,8 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                     text(desc.clone())
                         .font(k.ty.small)
                         .color(t.muted)
-                        .flow(),
+                        .flow()
+                        .a11y_hidden(),
                 );
             look_grid = look_grid.child(sheet_toggle(
                 card,
