@@ -1,82 +1,261 @@
 
 use pp_protocol::types::ConversationId;
 use rune::{
-    Align, Cursor, El, Side, Tx, row, text,
+    Align, Cursor, El, SelectionChange, Side, TextSelection, Tx, col, row, text,
 };
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 
-use crate::app_state::DesktopState;
+use crate::app_state::{DesktopState, ReplySelection};
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::server_compat::{ServerFeature, server_feature_available};
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 
 use super::super::{dismiss_icon_button, single_line_preview};
 
-/// Adds the Reply pill to the composer `column` when a reply passage is selected.
-pub(crate) fn add_reply_pill(
-    column: &mut El,
-    s: &DesktopState,
-    room_id: ConversationId,
-    k: &Kit,
-    t: &PocketTokens,
-) {
-    if let Some(pill) = render_reply_pill(s, room_id, k, t) {
-        let taken = std::mem::replace(column, rune::el());
-        *column = taken.child(pill);
+/// The pill's height, for the choice of side (`web/quote-reply.js` `HEIGHT`).
+const PILL_HEIGHT: f32 = 32.0;
+/// The space between the selected line and the pill (`web/quote-reply.js`).
+const PILL_GAP: f32 = 8.0;
+
+/// The entry id of a quote root (`web/quote-reply.js` `QUOTE_ROOT`), from the root's key: a
+/// reply body (`{pane}-asst-{id}-body`), a step body (a thought, `{pane}-…thought-{id}-{n}-body`,
+/// or a tool call, `{pane}-tc-{id}-{n}…-body`), a shell card (`{pane}-sh-{id}`), or a person's
+/// message (`{pane}-user-{id}-body`).
+pub(crate) fn quote_root_entry(key: &str) -> Option<u64> {
+    let number = |s: &str| s.parse::<u64>().ok();
+    let Some(rest) = key.strip_suffix("-body") else {
+        return key.rsplit_once("-sh-").and_then(|(_, id)| number(id));
+    };
+    if let Some(id) = rest.rsplit_once("-asst-").and_then(|(_, id)| number(id)) {
+        return Some(id);
     }
+    if let Some(id) = rest.rsplit_once("-user-").and_then(|(_, id)| number(id)) {
+        return Some(id);
+    }
+    if let Some((_, tail)) = rest.rsplit_once("-thought-") {
+        let (id, n) = tail.split_once('-')?;
+        return number(n).and(number(id));
+    }
+    let (_, tail) = rest.split_once("-tc-")?;
+    let (id, _) = tail.split_once('-')?;
+    number(id)
 }
 
-/// The "Reply" pill over a passage selected in a reply of session `room_id` (P-117,
-/// `web/quote-reply.js` `QuoteReplyButton`). It floats over the reply block that holds the
-/// selection; a press puts the passage in the quote strip and focuses the message box.
-pub(crate) fn render_reply_pill(
-    s: &DesktopState,
-    room_id: ConversationId,
-    k: &Kit,
-    t: &PocketTokens,
-) -> Option<El> {
-    let pick = s.reply_selection.as_deref()?;
-    if pick.conv_id != room_id || pick.text.trim().is_empty() {
+/// The quote root of `path` (the innermost one) as `(its path, its key, its entry id)`, and the
+/// key of the scroll view around it.
+fn quote_root_of(path: &str) -> Option<(String, String, u64, Option<String>)> {
+    let segs: Vec<&str> = path.split('/').collect();
+    let (at, entry) = segs
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, seg)| quote_root_entry(seg).map(|id| (i, id)))?;
+    let bounds = segs[..at]
+        .iter()
+        .rev()
+        .find(|seg| seg.ends_with("-scroll"))
+        .map(|seg| (*seg).to_string());
+    Some((segs[..=at].join("/"), segs[at].to_string(), entry, bounds))
+}
+
+/// What selection `sel` gives the Reply pill (`web/quote-reply.js` `selected`): the root's key,
+/// the scroll view's key, the entry id, and the passage, when every selected text lies inside
+/// one quote root.
+pub(crate) fn quote_passage(sel: &TextSelection) -> Option<(String, String, u64, String)> {
+    let mut selected = sel.texts().iter().filter(|t| t.is_selected());
+    let (root, key, entry, bounds) = quote_root_of(selected.next()?.path())?;
+    if !selected.all(|t| quote_root_of(t.path()).is_some_and(|(other, ..)| other == root)) {
         return None;
     }
-    let entry_id = pick.entry_id;
-    let passage = pick.text.clone();
-    Some(
-        row()
-            .key("reply-quote-pill")
-            .role("button")
-            .label("Reply")
-            .help("Quote this passage in the message box")
-            .keeps_text_selection()
-            .anchored(pick.anchor.clone(), Side::Top, Align::End, 6.0)
-            .anchored_in(pick.bounds.clone())
-            .items_center()
-            .gap(5.0)
-            .px(10.0)
-            .py(5.0)
-            .radius(t.r_control)
-            .fill(t.card_raised)
-            .border(1.0, t.hair_strong)
-            .shadow(4.0, 12.0, rune::Color::BLACK.alpha(if t.is_light { 0.10 } else { 0.35 }))
-            .cursor(Cursor::Pointer)
-            .hit()
-            .hover_fill(k.c.hover)
-            .press_fill(k.c.pressed)
-            .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
-                let now = tx
-                    .text_selection()
-                    .map(|sel| sel.text().trim().to_string())
-                    .filter(|t| !t.is_empty());
-                quote_reply(st, room_id, entry_id, now.unwrap_or_else(|| passage.clone()));
-                tx.clear_text_selection();
-                tx.focus_in("composer-card", "input", false);
-            })
-            .child(icons::svg(&icons::CHAT, 13.0, t.text))
-            .child(text("Reply").font(k.ty.small_medium).color(t.text)),
-    )
+    let passage = sel.text().trim();
+    if passage.is_empty() {
+        return None;
+    }
+    Some((key, bounds.unwrap_or_default(), entry, passage.to_string()))
 }
 
-/// Puts `passage` of reply `entry_id` in session `room_id`'s quote strip, in place of the quote
-/// there (`web/composer-state.js` `quoteReply`), and drops the selection's pill.
+/// Hears every text selection of the window (X-186): a selection inside one quote root of the
+/// active session's transcript, once the press that made it lets go, keeps its passage for the
+/// Reply pill; anything else drops it.
+pub(crate) fn note_quote_selection(st: &mut DesktopState, change: &SelectionChange, _tx: &mut Tx) {
+    // A drag changes the selection all the time: the pill shows once the press lets go.
+    let picked = change
+        .selection()
+        .filter(|_| !change.dragging())
+        .and_then(quote_passage);
+    let next = match (picked, st.app.active_session) {
+        (Some((anchor, bounds, entry_id, text)), Some(conv_id)) => {
+            Some(Box::new(ReplySelection {
+                conv_id,
+                entry_id,
+                anchor,
+                bounds,
+                text,
+            }))
+        }
+        _ => None,
+    };
+    if st.reply_selection != next {
+        st.reply_selection = next;
+    }
+}
+
+/// Whether the pill offers Reply: the session shows its message box.
+fn reply_shown(s: &DesktopState, room_id: ConversationId) -> bool {
+    s.app
+        .rooms
+        .get(&room_id)
+        .is_some_and(|room| room.missing.is_none())
+}
+
+/// Whether the pill offers Ask PiP (`web/quote-reply.js` `buttons`): PiP is on, and the session
+/// is not PiP's own.
+fn ask_pip_shown(s: &DesktopState, room_id: ConversationId) -> bool {
+    s.app.server_meta.pip
+        && server_feature_available(s, ServerFeature::AssistantMode)
+        && s.app
+            .rooms
+            .get(&room_id)
+            .is_none_or(|room| room.header.pip != Some(true))
+}
+
+/// Where the pill goes (X-185, `web/quote-reply.js` `selected`): under the last selected line,
+/// at its end; above the first line when there is no room under the last one inside `view`.
+/// `None` when no line shows or the selection is out of `view`.
+pub(crate) fn pill_anchor(
+    rects: &[[f32; 4]],
+    view: Option<[f32; 4]>,
+) -> Option<([f32; 4], Side, Align)> {
+    let lines: Vec<[f32; 4]> = rects.iter().copied().filter(|r| r[2] > 0.0).collect();
+    let first = *lines.first()?;
+    let last = *lines.last()?;
+    let top = lines.iter().map(|r| r[1]).fold(f32::INFINITY, f32::min);
+    let bottom = lines.iter().map(|r| r[1] + r[3]).fold(f32::NEG_INFINITY, f32::max);
+    if let Some(v) = view
+        && (bottom <= v[1] || top >= v[1] + v[3])
+    {
+        return None;
+    }
+    let room_under = view.is_none_or(|v| last[1] + last[3] + PILL_GAP + PILL_HEIGHT <= v[1] + v[3]);
+    let room_over = view.is_none_or(|v| first[1] - PILL_GAP - PILL_HEIGHT >= v[1]);
+    if room_under || !room_over {
+        Some((last, Side::Bottom, Align::End))
+    } else {
+        Some((first, Side::Top, Align::Start))
+    }
+}
+
+/// One button of the pill: a keyboard button with a name (T-74).
+fn pill_button(
+    key: &'static str,
+    label: &'static str,
+    help: &'static str,
+    icon: El,
+    k: &Kit,
+    t: &PocketTokens,
+    on_press: impl Fn(&mut DesktopState, &mut Tx) + 'static,
+) -> El {
+    let content = row()
+        .key(key)
+        .help(help)
+        .keeps_text_selection()
+        .items_center()
+        .gap(5.0)
+        .px(10.0)
+        .py(5.0)
+        .radius(t.r_control)
+        .cursor(Cursor::Pointer)
+        .hit()
+        .hover_fill(k.c.hover)
+        .press_fill(k.c.pressed)
+        .child(icon)
+        .child(text(label).font(k.ty.small_medium).color(t.text));
+    headless::Button::new(kit_focus_ring(content, k))
+        .label(label)
+        .press_on_return(true)
+        .on_press(on_press)
+        .build()
+}
+
+/// The pill over a passage selected in the active session's transcript (P-117, X-185, X-186,
+/// `web/quote-reply.js` `QuoteReplyButton`): Reply and Ask PiP, next to the selected lines
+/// `rects` (from `Cx::selection_rects`), inside the transcript's box `view`.
+pub(crate) fn render_reply_pill(
+    s: &DesktopState,
+    rects: &[[f32; 4]],
+    view: Option<[f32; 4]>,
+    k: &Kit,
+) -> Option<El> {
+    let t = *k.ext::<PocketTokens>();
+    let pick = s.reply_selection.as_deref()?;
+    let room_id = pick.conv_id;
+    if s.app.active_session != Some(room_id) || pick.text.trim().is_empty() {
+        return None;
+    }
+    let reply = reply_shown(s, room_id);
+    let pip = ask_pip_shown(s, room_id);
+    if !reply && !pip {
+        return None;
+    }
+    let (rect, side, align) = pill_anchor(rects, view)?;
+    let entry_id = pick.entry_id;
+    let passage = pick.text.clone();
+    let mut bar = row()
+        .key("reply-quote-bar")
+        .keeps_text_selection()
+        .anchored_rect(rect, side, align, PILL_GAP)
+        .anchored_in(pick.bounds.clone())
+        .anchored_scope(pick.anchor.clone())
+        .items_center()
+        .gap(2.0)
+        .padding(2.0)
+        .radius(t.r_control)
+        .fill(t.card_raised)
+        .border(1.0, t.hair_strong)
+        .shadow(4.0, 12.0, rune::Color::BLACK.alpha(if t.is_light { 0.10 } else { 0.35 }));
+    if reply {
+        let passage = passage.clone();
+        bar = bar.child(pill_button(
+            "reply-quote-pill",
+            "Reply",
+            "Quote this passage in the message box",
+            icons::svg(&icons::CHAT, 13.0, t.text),
+            k,
+            &t,
+            move |st: &mut DesktopState, tx: &mut Tx| {
+                quote_reply(st, room_id, entry_id, selected_now(tx).unwrap_or_else(|| passage.clone()));
+                tx.clear_text_selection();
+                tx.focus_in("composer-card", "input", false);
+            },
+        ));
+    }
+    if pip {
+        bar = bar.child(pill_button(
+            "reply-ask-pip",
+            "Ask PiP",
+            "Ask PiP about this passage",
+            icons::svg(&icons::PIP, 14.0, t.text),
+            k,
+            &t,
+            move |st: &mut DesktopState, tx: &mut Tx| {
+                st.ask_pip_about(&selected_now(tx).unwrap_or_else(|| passage.clone()));
+                tx.clear_text_selection();
+            },
+        ));
+    }
+    Some(bar)
+}
+
+/// The text selected at the press, when there is one.
+fn selected_now(tx: &mut Tx) -> Option<String> {
+    tx.text_selection()
+        .map(|sel| sel.text().trim().to_string())
+        .filter(|t| !t.is_empty())
+}
+
+/// Adds `passage` of entry `entry_id` after session `room_id`'s quotes (X-187,
+/// `web/composer-state.js` `quoteReply`), and drops the selection's pill.
 pub(crate) fn quote_reply(
     s: &mut DesktopState,
     room_id: ConversationId,
@@ -87,7 +266,7 @@ pub(crate) fn quote_reply(
     let passage = passage.trim();
     if !passage.is_empty() {
         s.app
-            .set_quoted_entry(room_id, Some((entry_id, passage.to_string())));
+            .push_quoted_entry(room_id, (entry_id, passage.to_string()));
     }
 }
 
@@ -96,8 +275,49 @@ fn quote_line_count(excerpt: &str) -> usize {
     excerpt.trim().lines().count().max(1)
 }
 
-pub(crate) fn render_quote_strip(
+/// The key `base` of strip `index`: the first strip keeps the key it had with one quote.
+fn strip_key(base: &str, index: usize) -> String {
+    if index == 0 {
+        base.to_string()
+    } else {
+        format!("{base}-{index}")
+    }
+}
+
+/// Session `room_id`'s quotes, each in a strip with its own × (X-187, `web/composer.js`
+/// `quote-strips`), and "Clear quotes" under two or more. `None` without a quote.
+pub(crate) fn render_quote_strips(
+    s: &DesktopState,
     room_id: ConversationId,
+    sending: bool,
+    k: &Kit,
+    t: &PocketTokens,
+) -> Option<El> {
+    let quotes = s.app.quoted_entries_of(room_id);
+    if quotes.is_empty() {
+        return None;
+    }
+    let mut strips = col().key("composer-quote-strips").w_full().gap(4.0);
+    for (index, (entry_id, excerpt)) in quotes.iter().enumerate() {
+        strips = strips.child(render_quote_strip(room_id, index, *entry_id, excerpt, k, t));
+    }
+    if quotes.len() > 1 {
+        let content = row()
+            .key("composer-quote-clear")
+            .px(6.0)
+            .py(2.0)
+            .radius(t.r_row)
+            .child(text("Clear quotes").font(k.ty.text_xsmall).color(t.link));
+        strips = strips.child(sheet_button(content, "Clear quotes", sending, k, move |s| {
+            s.app.set_quoted_entry(room_id, None);
+        }));
+    }
+    Some(strips)
+}
+
+fn render_quote_strip(
+    room_id: ConversationId,
+    index: usize,
     entry_id: u64,
     excerpt: &str,
     k: &Kit,
@@ -111,7 +331,7 @@ pub(crate) fn render_quote_strip(
         format!("Quoting #{entry_id}")
     };
     row()
-        .key("composer-quote-strip")
+        .key(strip_key("composer-quote-strip", index))
         .w_full()
         .items_center()
         .gap(8.0)
@@ -133,12 +353,12 @@ pub(crate) fn render_quote_strip(
                 .grow(1.0),
         )
         .child(dismiss_icon_button(
-            "composer-quote-dismiss".to_string(),
-            "Clear quote",
+            strip_key("composer-quote-dismiss", index),
+            "Remove the quote",
             k,
             t,
             move |s: &mut DesktopState| {
-                s.app.set_quoted_entry(room_id, None);
+                s.app.remove_quoted_entry(room_id, index);
             },
         ))
 }
@@ -370,11 +590,9 @@ mod tests {
         assert!(pill(&rt).is_none(), "no pill without a selection");
 
         let block = reply_block_key(&rt);
-        let block_rect = crate::text_flow::check::rect_of(&rt, &block);
         let card_before = crate::text_flow::check::rect_of(&rt, "composer-card");
-        rt.update(|_, tx| tx.select_all_text(block.clone()));
-        rt.frame(2.5);
-        rt.frame(3.0);
+        select_in(&mut rt, &block, 2.5);
+        let block_rect = crate::text_flow::check::rect_of(&rt, &block);
         let crate::app_state::ReplySelection {
             conv_id: conv,
             entry_id: entry,
@@ -388,7 +606,10 @@ mod tests {
             .cloned()
             .expect("the selection inside a reply is noted");
         assert_eq!(conv, room);
-        assert_eq!(anchor, block, "the pill anchors to the block that holds the selection");
+        assert!(
+            anchor.ends_with(&format!("-asst-{entry}-body")),
+            "the pill joins the reply body that holds the selection: {anchor}"
+        );
         let view = crate::text_flow::check::rect_of(&rt, &bounds);
         assert!(!passage.is_empty());
         let at = pill(&rt).expect("a selection inside a reply shows the Reply pill");
@@ -398,20 +619,12 @@ mod tests {
             "the floating pill does not move the message box"
         );
         assert!(at[2] > 0.0 && at[3] > 0.0, "the pill has a size: {at:?}");
-        let over_block = at[1] + at[3] <= block_rect[1] + 1.0;
-        let in_view = at[1] >= view[1] && at[1] + at[3] <= view[1] + view[3];
         assert!(
-            in_view && (over_block || block_rect[1] < view[1]),
-            "the pill sits over the selected block, inside the transcript: pill {at:?}, block {block_rect:?}, view {view:?}"
-        );
-        assert!(
-            (at[0] + at[2] - (block_rect[0] + block_rect[2])).abs() <= 1.0,
-            "the pill lines up with the block's end: pill {at:?}, block {block_rect:?}"
+            at[1] >= view[1] && at[1] + at[3] <= view[1] + view[3],
+            "the pill sits inside the transcript: pill {at:?}, block {block_rect:?}, view {view:?}"
         );
 
-        rt.click("reply-quote-pill");
-        rt.frame(3.5);
-        rt.frame(4.0);
+        press(&mut rt, "reply-quote-pill", 12.0);
         assert_eq!(
             rt.state.app.quoted_entry_of(room),
             Some(&(entry, passage.clone())),
@@ -428,13 +641,10 @@ mod tests {
         let (st, _rx) = connected_two_rooms();
         let mut rt = full_view(st);
         let block = reply_block_key(&rt);
-        rt.update(|_, tx| tx.select_all_text(block.clone()));
-        rt.frame(2.5);
-        rt.frame(3.0);
+        select_in(&mut rt, &block, 2.5);
         assert!(pill(&rt).is_some(), "a selection shows the pill");
         rt.update(|_, tx| tx.clear_text_selection());
-        rt.frame(3.5);
-        rt.frame(4.0);
+        settle(&mut rt, 12.0);
         assert!(pill(&rt).is_none(), "the pill goes when the selection clears");
         assert!(rt.state.reply_selection.is_none());
         assert!(rt.state.app.active_quoted_entry().is_none(), "nothing is quoted");
@@ -520,5 +730,325 @@ mod tests {
                 "a notice says why: {command}"
             );
         }
+    }
+
+    // T-83: the pill next to the selected line (X-185), Reply on steps, shell cards and the
+    // person's messages, and Ask PiP (X-186), several quotes (X-187).
+
+    thread_local! {
+        /// The selection's line boxes, as the last run of the view read them.
+        static LINES: std::cell::RefCell<Vec<[f32; 4]>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn root_reading_lines(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
+        let lines = cx.selection_rects();
+        LINES.with_borrow_mut(|l| *l = lines);
+        crate::ui::render_root(s, cx)
+    }
+
+    fn settle(rt: &mut Runtime<DesktopState>, from: f64) {
+        for step in 0..4 {
+            rt.frame(from + step as f64 * 0.5);
+        }
+    }
+
+    fn shown_key_ending(rt: &Runtime<DesktopState>, suffix: &str) -> String {
+        rt.elements()
+            .iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key.clone())
+            .find(|k| k.ends_with(suffix))
+            .unwrap_or_else(|| panic!("an element keyed `…{suffix}`"))
+    }
+
+    /// Scrolls the transcript with the wheel, as a person does (which lets go of the bottom),
+    /// until the top of the element keyed `key` shows in its upper half.
+    fn reveal(rt: &mut Runtime<DesktopState>, key: &str, from: f64) {
+        let view = crate::text_flow::check::rect_of(rt, "primary-scroll");
+        let (x, y) = (view[0] + view[2] / 2.0, view[1] + view[3] / 2.0);
+        let mut at = from;
+        for _ in 0..200 {
+            let top = crate::text_flow::check::rect_of(rt, key)[1];
+            if top >= view[1] + 8.0 && top <= view[1] + view[3] / 2.0 {
+                return;
+            }
+            let dy = if top < view[1] + 8.0 { 40.0 } else { -40.0 };
+            rt.wheel(x, y, dy);
+            at += 1.0 / 60.0;
+            rt.frame(at);
+        }
+        panic!("`{key}` does not come into view");
+    }
+
+    /// Presses the element keyed `key` with the pointer at frame time `at` (`Runtime::click`
+    /// renders a frame at time zero first, which puts the transcript back at its bottom).
+    fn press(rt: &mut Runtime<DesktopState>, key: &str, at: f64) {
+        let r = crate::text_flow::check::rect_of(rt, key);
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(rt, at);
+    }
+
+    /// Selects every text of the element keyed `key` after it scrolls into view.
+    fn select_in(rt: &mut Runtime<DesktopState>, key: &str, from: f64) {
+        reveal(rt, key, from);
+        settle(rt, from + 4.0);
+        let target = key.to_string();
+        rt.update(move |_, tx| tx.select_all_text(target));
+        settle(rt, from + 6.0);
+    }
+
+    /// The path of a reply paragraph with room under it in the transcript, well under the top
+    /// of its Markdown block.
+    fn reply_paragraph(rt: &mut Runtime<DesktopState>) -> String {
+        let block = reply_block_key(rt);
+        reveal(rt, &block, 1.0);
+        settle(rt, 5.0);
+        let rt = &*rt;
+        let view = crate::text_flow::check::rect_of(rt, "primary-scroll");
+        let infos = rt.elements();
+        infos
+            .iter()
+            .filter(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.len() > 20))
+            .filter(|e| e.path.split('/').any(|seg| seg.contains("-asst-") && seg.ends_with("-body")))
+            .find(|e| {
+                let Some(block) = e.path.split('/').find(|seg| seg.contains("-md-")) else {
+                    return false;
+                };
+                let Some(top) = infos
+                    .iter()
+                    .find(|b| !b.exiting && b.key.as_deref() == Some(block))
+                    .map(|b| b.rect[1])
+                else {
+                    return false;
+                };
+                e.rect[1] > top + 40.0
+                    && e.rect[1] > view[1]
+                    && e.rect[1] + e.rect[3] + 60.0 < view[1] + view[3]
+            })
+            .map(|e| e.path.clone())
+            .expect("a reply paragraph under the top of its block, with room under it")
+    }
+
+    #[test]
+    fn t83_x185_pill_is_next_to_selected_line() {
+        let (st, _rx) = connected_two_rooms();
+        let mut rt = Runtime::new(st, root_reading_lines, (1200.0, 900.0), Env::new(true, 1.0));
+        settle(&mut rt, 0.0);
+        let para = reply_paragraph(&mut rt);
+        rt.update(move |_, tx| tx.select_text(para, 0..usize::MAX));
+        settle(&mut rt, 8.0);
+        let lines = LINES.with_borrow(Clone::clone);
+        let last = *lines.last().expect("the selection has line boxes");
+        assert!(pill(&rt).is_some(), "a selection inside a reply shows the pill");
+        // The box around the pill's buttons.
+        let at = rt
+            .elements()
+            .iter()
+            .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("reply-")))
+            .map(|e| e.rect)
+            .reduce(|a, b| {
+                let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+                let r = (a[0] + a[2]).max(b[0] + b[2]);
+                let bottom = (a[1] + a[3]).max(b[1] + b[3]);
+                [x, y, r - x, bottom - y]
+            })
+            .expect("the pill");
+        let gap = at[1] - (last[1] + last[3]);
+        assert!(
+            (0.0..=12.0).contains(&gap),
+            "the pill sits under the last selected line: pill {at:?}, line {last:?}"
+        );
+        assert!(
+            (at[0] + at[2] - (last[0] + last[2])).abs() <= 1.0,
+            "the pill ends where the last selected line ends: pill {at:?}, line {last:?}"
+        );
+    }
+
+    #[inline(never)]
+    fn tool_step_scene() -> (
+        Runtime<DesktopState>,
+        ConversationId,
+        tokio::sync::mpsc::UnboundedReceiver<BackendCommand>,
+    ) {
+        let (mut st, rx) = connected_two_rooms();
+        let room = st.app.active_session.expect("demo active session");
+        st.app.fold_activity = false;
+        st.app.expanded_tools.insert(format!("{room}:call_read_1"));
+        (full_view(st), room, rx)
+    }
+
+    #[test]
+    fn t83_x186_reply_on_step_body() {
+        let (mut rt, room, _rx) = tool_step_scene();
+        let body = shown_key_ending(&rt, "-call_read_1-body");
+        select_in(&mut rt, &body, 2.5);
+        let pick = rt
+            .state
+            .reply_selection
+            .as_deref()
+            .cloned()
+            .expect("a selection inside a tool step is noted");
+        assert_eq!((pick.conv_id, pick.entry_id), (room, 2), "the step's entry");
+        assert!(pill(&rt).is_some(), "a selection inside a step body shows the pill");
+        press(&mut rt, "reply-quote-pill", 12.0);
+        assert_eq!(
+            rt.state.app.quoted_entry_of(room),
+            Some(&(2, pick.text.clone())),
+            "Reply quotes the step's passage"
+        );
+    }
+
+    #[inline(never)]
+    fn own_message_scene() -> (
+        Runtime<DesktopState>,
+        ConversationId,
+        tokio::sync::mpsc::UnboundedReceiver<BackendCommand>,
+    ) {
+        let (st, rx) = connected_two_rooms();
+        let room = st.app.active_session.expect("demo active session");
+        (full_view(st), room, rx)
+    }
+
+    #[test]
+    fn t83_x186_reply_on_own_message() {
+        let (mut rt, room, _rx) = own_message_scene();
+        let body = shown_key_ending(&rt, "-user-1-body");
+        select_in(&mut rt, &body, 2.5);
+        let pick = rt
+            .state
+            .reply_selection
+            .as_deref()
+            .cloned()
+            .expect("a selection inside the person's message is noted");
+        assert_eq!((pick.conv_id, pick.entry_id), (room, 1));
+        assert!(pick.text.contains("SSE delta applier"), "{}", pick.text);
+        assert!(pill(&rt).is_some(), "a selection inside a message shows the pill");
+    }
+
+    #[inline(never)]
+    fn pip_scene() -> (
+        Runtime<DesktopState>,
+        tokio::sync::mpsc::UnboundedReceiver<BackendCommand>,
+    ) {
+        let (mut st, rx) = connected_two_rooms();
+        st.app.server_meta.pip = true;
+        (full_view(st), rx)
+    }
+
+    #[test]
+    fn t83_x186_ask_pip_puts_the_passage_in_pips_box() {
+        let (mut rt, _rx) = pip_scene();
+        let block = reply_block_key(&rt);
+        select_in(&mut rt, &block, 2.5);
+        let passage = rt
+            .state
+            .reply_selection
+            .as_deref()
+            .map(|p| p.text.clone())
+            .expect("the selection is noted");
+        assert!(pill(&rt).is_some());
+        press(&mut rt, "reply-ask-pip", 12.0);
+        let first = passage.lines().next().unwrap_or_default().trim().to_string();
+        assert!(
+            rt.state.pip_edit.text.starts_with(&format!("> {first}")),
+            "PiP's box starts with the passage as a quote: {:?}",
+            rt.state.pip_edit.text
+        );
+        assert_eq!(rt.state.app.inspector, pp_state::InspectorTab::Pip, "PiP opens");
+        assert!(rt.state.pip_edit.focused, "PiP's box takes the focus");
+        assert!(rt.state.app.active_quoted_entry().is_none(), "nothing goes to the session's box");
+        assert!(pill(&rt).is_none());
+    }
+
+    fn strip_count(rt: &Runtime<DesktopState>) -> usize {
+        rt.elements()
+            .iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key.as_deref())
+            .filter(|k| *k == "composer-quote-strip" || k.starts_with("composer-quote-strip-"))
+            .count()
+    }
+
+    #[test]
+    fn t83_x187_two_quotes_kept() {
+        let (mut st, mut rx) = connected_two_rooms();
+        let room = st.app.active_session.expect("demo active session");
+        super::quote_reply(&mut st, room, 2, "first passage".into());
+        super::quote_reply(&mut st, room, 5, "second passage".into());
+        let mut rt = Runtime::new(st, composer_view, (800.0, 400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert_eq!(strip_count(&rt), 2, "a second Reply adds a strip, the first stays");
+
+        rt.click("composer-quote-dismiss");
+        rt.frame(0.5);
+        assert_eq!(strip_count(&rt), 1, "each strip has its own \u{d7}");
+        assert_eq!(
+            rt.state.app.quoted_entry_of(room),
+            Some(&(5, "second passage".to_string())),
+            "the other quote stays"
+        );
+
+        drain_sends(&mut rx);
+        rt.update(|s, _| {
+            super::quote_reply(s, room, 7, "third passage".into());
+            s.composer_edit.replace_text("my answer");
+            s.submit_composer();
+        });
+        let sends = drain_sends(&mut rx);
+        assert_eq!(sends.len(), 1);
+        assert_eq!(
+            sends[0].1, "> second passage\n\n> third passage\n\nmy answer",
+            "every quote goes, in order, each a quote of its own"
+        );
+    }
+
+    // T-83 unit tests of the new helpers (they do not build on the old code).
+
+    #[test]
+    fn t83_x186_quote_roots_are_reply_step_shell_and_message() {
+        use super::quote_root_entry as root;
+        assert_eq!(root("primary-r0-asst-5-body"), Some(5), "a reply");
+        assert_eq!(root("primary-r0-asst-thought-5-0-body"), Some(5), "a thought in a reply");
+        assert_eq!(root("primary-thought-2-0-body"), Some(2), "a thought step");
+        assert_eq!(root("primary-tc-2-1-call_read_1-body"), Some(2), "a tool step");
+        assert_eq!(root("primary-tc-2-1-body"), Some(2), "a tool step without a call id");
+        assert_eq!(root("primary-sh-9"), Some(9), "a shell card");
+        assert_eq!(root("primary-user-1-body"), Some(1), "the person's message");
+        for other in [
+            "primary-md-5-0",
+            "primary-sh-9-body",
+            "primary-sh-9-output",
+            "primary-sh-pend-abc",
+            "primary-live-thought-0-body",
+            "primary-scroll",
+            "primary-tc-2-1-call_read_1-cmd",
+        ] {
+            assert_eq!(root(other), None, "{other} is not a quote root");
+        }
+    }
+
+    #[test]
+    fn t83_x185_pill_goes_under_the_last_line_or_over_the_first() {
+        use rune::{Align, Side};
+        let view = Some([0.0, 100.0, 800.0, 400.0]);
+        let lines = [[10.0, 200.0, 300.0, 20.0], [10.0, 220.0, 120.0, 20.0]];
+        assert_eq!(
+            super::pill_anchor(&lines, view),
+            Some((lines[1], Side::Bottom, Align::End)),
+            "under the last line, at its end"
+        );
+        let low = [[10.0, 440.0, 300.0, 20.0], [10.0, 460.0, 120.0, 20.0]];
+        assert_eq!(
+            super::pill_anchor(&low, view),
+            Some((low[0], Side::Top, Align::Start)),
+            "over the first line when there is no room under the last one"
+        );
+        let gone = [[10.0, 40.0, 300.0, 20.0]];
+        assert_eq!(super::pill_anchor(&gone, view), None, "no pill for a selection out of view");
+        assert_eq!(super::pill_anchor(&[], view), None);
     }
 }
