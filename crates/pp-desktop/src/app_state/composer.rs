@@ -420,9 +420,9 @@ impl<'a> IntoIterator for &'a SessionAttachments {
 #[derive(Debug, Clone)]
 pub struct SendingMessage {
     pub conv_id: ConversationId,
-    /// The words the person typed, without the quote.
+    /// The words the person typed, without the quotes.
     pub text: String,
-    pub quote: Option<(u64, String)>,
+    pub quotes: Vec<(u64, String)>,
     pub attachments: Vec<PendingAttachment>,
     /// What went (words with quote, and file paths): the same message sent again keeps its
     /// request id, so the server finds a first send that did go instead of posting a second.
@@ -485,7 +485,8 @@ pub(crate) fn mentions_files(edit: &TextEdit) -> bool {
 pub struct ReplySelection {
     pub conv_id: ConversationId,
     pub entry_id: u64,
-    /// The key of the reply block the selection starts in: the pill floats over it.
+    /// The key of the quote root that holds the selection (a reply, a step body, a shell card,
+    /// or a person's message): the pill joins its modal scope.
     pub anchor: String,
     /// The key of the transcript scroll view: the pill stays inside it.
     pub bounds: String,
@@ -508,6 +509,16 @@ fn quote_lines(quote: &str) -> String {
         .join("\n")
 }
 
+/// `reply` with each quote first, in order, a quote of its own (`web/quote-text.js` `withQuotes`).
+fn with_quotes(quotes: &[(u64, String)], reply: &str) -> String {
+    if quotes.is_empty() {
+        return reply.to_string();
+    }
+    let mut parts: Vec<String> = quotes.iter().map(|(_, q)| quote_lines(q)).collect();
+    parts.push(reply.to_string());
+    parts.join("\n\n").trim_end().to_string()
+}
+
 /// Result of starting an async composer slash command (`SetGoal`, `WatchPr`) through the send path.
 pub(super) enum SlashSendStart {
     Live(String),
@@ -516,6 +527,23 @@ pub(super) enum SlashSendStart {
 }
 
 impl DesktopState {
+    /// Puts `passage` as a quote at the top of PiP's box, opens PiP, and focuses its box
+    /// (X-186, `web/pip.js` `quotePip`), and drops the selection's Reply pill.
+    pub(crate) fn ask_pip_about(&mut self, passage: &str) {
+        self.reply_selection = None;
+        let passage = passage.trim();
+        if passage.is_empty() {
+            return;
+        }
+        let draft = self.pip_edit.text.trim();
+        let words = format!("{}\n\n{draft}", quote_lines(passage));
+        self.pip_edit.replace_text(words);
+        self.pip_edit.focused = true;
+        if self.app.inspector != pp_state::InspectorTab::Pip {
+            self.open_inspector(pp_state::InspectorTab::Pip);
+        }
+    }
+
     /// Queues a local file upload as a pending composer attachment of session `conv_id`.
     pub fn enqueue_attachment_upload(&mut self, conv_id: ConversationId, path: PathBuf) {
         let local_id = self.next_attachment_id;
@@ -903,7 +931,7 @@ impl DesktopState {
             SendingMessage {
                 conv_id: id,
                 text: raw,
-                quote: None,
+                quotes: Vec::new(),
                 attachments: Vec::new(),
                 fingerprint,
             },
@@ -1014,11 +1042,8 @@ impl DesktopState {
         }
 
         let inline_files = self.composer_inline_files && mentions_files(&self.composer_edit);
-        let quote = self.app.take_quoted_entry(id);
-        let final_text = match &quote {
-            Some((_, q)) => format!("{}\n\n{expanded}", quote_lines(q)),
-            None => expanded.clone(),
-        };
+        let quotes = self.app.take_quoted_entries(id);
+        let final_text = with_quotes(&quotes, &expanded);
 
         if !expanded.is_empty() {
             self.remember_sent_prompt(id, &expanded);
@@ -1088,7 +1113,7 @@ impl DesktopState {
             SendingMessage {
                 conv_id: id,
                 text: expanded,
-                quote,
+                quotes,
                 attachments: sent,
                 fingerprint,
             },
@@ -1135,11 +1160,13 @@ impl DesktopState {
 
         let on_screen = self.app.active_session == Some(conv_id);
         let mut words = msg.text;
-        if let Some(quote) = msg.quote {
+        if !msg.quotes.is_empty() {
             if self.app.quoted_entry_of(conv_id).is_none() {
-                self.app.set_quoted_entry(conv_id, Some(quote));
+                for quote in msg.quotes {
+                    self.app.push_quoted_entry(conv_id, quote);
+                }
             } else {
-                words = format!("{}\n\n{words}", quote_lines(&quote.1));
+                words = with_quotes(&msg.quotes, &words);
             }
         }
 

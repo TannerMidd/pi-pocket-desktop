@@ -84,6 +84,7 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     let mut workspace = row()
         .key("root-workspace")
         .on_focus_within_change(note_workspace_focus)
+        .on_selection_change(composer::note_quote_selection)
         .w_full()
         .h_full()
         .min_h(0.0)
@@ -417,6 +418,17 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
             .into_iter()
             .map(|o| o.focus_return(COMPOSER_FOCUS))
             .collect();
+    }
+    // X-185: the Reply pill sits next to the selected lines. The view reads their boxes only
+    // while a released selection holds a passage, so a drag does not run it every frame.
+    if let Some(pick) = s.reply_selection.as_deref() {
+        let rects = cx.selection_rects();
+        let view = (!pick.bounds.is_empty())
+            .then(|| cx.layout(&pick.bounds))
+            .flatten();
+        if let Some(pill) = composer::render_reply_pill(s, &rects, view, &k) {
+            overlay_layer.push(pill);
+        }
     }
     if !s.app.notices.is_empty() || !s.undo_archive_ids.is_empty() {
         overlay_layer.push(topbar::render_notices(s, &k));

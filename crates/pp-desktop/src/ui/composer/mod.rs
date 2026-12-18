@@ -35,8 +35,9 @@ pub(crate) use self::autocomplete::{
 };
 use self::bars::{
     render_driver_bar, render_goal_watch_bar, render_held_bar_for_state, render_parent_bar,
-    render_plan_bar, render_queued_inbox_strip_for_state, render_quote_strip,
+    render_plan_bar, render_queued_inbox_strip_for_state, render_quote_strips,
 };
+pub(crate) use self::bars::{note_quote_selection, render_reply_pill};
 use self::toolbar::render_composer_toolbar;
 use self::trust_bar::render_trust_bar;
 
@@ -122,10 +123,10 @@ pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         ));
     }
 
-    if let Some((entry_id, excerpt)) = s.app.quoted_entry_of(room_id) {
-        column = column.child(with_dismiss_disabled(sending, || {
-            render_quote_strip(room_id, *entry_id, excerpt, k, &t)
-        }));
+    if let Some(strips) =
+        with_dismiss_disabled(sending, || render_quote_strips(s, room_id, sending, k, &t))
+    {
+        column = column.child(strips);
     }
 
     // 2. Inline floating autocomplete popup (directly above the composer card)
@@ -135,7 +136,6 @@ pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
 
     // 3. Main floating composer card
     column = column.child(render_composer_card(s, room, k, &t));
-    bars::add_reply_pill(&mut column, s, room_id, k, &t);
 
     col()
         .key("composer-wrap")
