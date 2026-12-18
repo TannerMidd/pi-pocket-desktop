@@ -497,7 +497,7 @@ fn subagents_tip(sess: &SessionListItem) -> String {
 
 /// The state mark at the start of a row (web `state-mark`): the one place a row draws it, so a
 /// shared animated mark can take its place.
-fn row_state_mark(mark: SessionMark, folder_color: Color, t: &PocketTokens) -> El {
+fn row_state_mark(mark: SessionMark, folder_color: Color, key: &str, t: &PocketTokens) -> El {
     match mark {
         SessionMark::Waiting => el()
             .size(16.0, 16.0)
@@ -514,12 +514,17 @@ fn row_state_mark(mark: SessionMark, folder_color: Color, t: &PocketTokens) -> E
                 .center()
                 .child(el().size(3.0, 3.0).radius(t.r_pill).fill(t.warn)),
         ),
-        SessionMark::Working => el()
-            .size(16.0, 16.0)
-            .radius(t.r_pill)
-            .fill(t.brand_soft)
-            .center()
-            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.brand)),
+        // OWN-1c: the web's working square, 1 lit quadrant stepping clockwise
+        // (`web/style.css:8823-8859`), so a working row never reads as "not read".
+        SessionMark::Working => el().size(16.0, 16.0).center().child(
+            crate::ui::working_mark::working_mark(
+                crate::ui::working_mark::WorkingKind::Quadrant,
+                8.0,
+                t.brand,
+                key,
+                t,
+            ),
+        ),
         SessionMark::Failed => el()
             .size(16.0, 16.0)
             .radius(t.r_pill)
@@ -730,7 +735,12 @@ pub(super) fn render_lead_row(
         .items_center()
         .radius(6.0)
         .child(
-            row_state_mark(priority.session_mark(lead), folder_color, t)
+            row_state_mark(
+                priority.session_mark(lead),
+                folder_color,
+                &format!("lead-working-{section_tag}-{lead_id}"),
+                t,
+            )
                 .opacity(0.45)
                 .a11y_hidden(),
         )
@@ -1551,7 +1561,12 @@ pub(super) fn render_session_row(
     }
 
     main_row = main_row
-        .child(row_state_mark(mark, folder_color, t))
+        .child(row_state_mark(
+            mark,
+            folder_color,
+            &format!("row-working-{section_tag}-{sess_id}"),
+            t,
+        ))
         .child(text_col)
         .child(right_cluster);
 

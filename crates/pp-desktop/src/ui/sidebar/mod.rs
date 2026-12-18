@@ -78,6 +78,38 @@ pub(super) fn render_section_header(
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
+    let dot = dot_color.map(|dot| el().size(7.0, 7.0).radius(t.r_pill).fill(dot));
+    section_header(key, title, count, accent, dot, t, k)
+}
+
+/// The head of the Priority "Working" group: the working square before its title (OWN-1c,
+/// `ui/working_mark.rs`), so the group says "at work" with the same mark as its rows.
+pub(super) fn render_working_section_header(
+    key: String,
+    title: &str,
+    count: usize,
+    t: &PocketTokens,
+    k: &Kit,
+) -> El {
+    let mark = crate::ui::working_mark::working_mark(
+        crate::ui::working_mark::WorkingKind::Quadrant,
+        8.0,
+        t.brand,
+        &format!("head-working-{key}"),
+        t,
+    );
+    section_header(key, title, count, t.brand, Some(mark), t, k)
+}
+
+fn section_header(
+    key: String,
+    title: &str,
+    count: usize,
+    accent: Color,
+    lead: Option<El>,
+    t: &PocketTokens,
+    k: &Kit,
+) -> El {
     let count_key = format!("badge-{key}");
     let mut hdr = row()
         .key(key)
@@ -88,8 +120,8 @@ pub(super) fn render_section_header(
         .gap(6.0)
         .items_center();
 
-    if let Some(dot) = dot_color {
-        hdr = hdr.child(el().size(7.0, 7.0).radius(t.r_pill).fill(dot));
+    if let Some(lead) = lead {
+        hdr = hdr.child(lead);
     }
 
     hdr.child(

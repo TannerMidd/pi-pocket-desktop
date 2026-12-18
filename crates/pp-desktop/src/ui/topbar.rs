@@ -425,9 +425,10 @@ pub(crate) fn room_status_mark(s: &DesktopState, room: &RoomState) -> SessionMar
         SessionMark::Waiting
     } else if room.live.limit.is_some() || base == SessionMark::Limited {
         SessionMark::Limited
-    } else if room.is_busy() || base == SessionMark::Working {
-        SessionMark::Working
-    } else if background && base != SessionMark::Failed {
+    } else if room.is_busy()
+        || base == SessionMark::Working
+        || (background && base != SessionMark::Failed)
+    {
         SessionMark::Working
     } else {
         base
