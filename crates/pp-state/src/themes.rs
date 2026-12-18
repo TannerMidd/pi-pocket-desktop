@@ -202,29 +202,6 @@ pub fn parse_css_hex_color(raw: &str) -> Option<u32> {
     }
 }
 
-fn is_light_color(rgb: u32) -> bool {
-    let r = ((rgb >> 16) & 0xff) as f32 / 255.0;
-    let g = ((rgb >> 8) & 0xff) as f32 / 255.0;
-    let b = (rgb & 0xff) as f32 / 255.0;
-    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    luma > 0.5
-}
-
-fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
-    let t = t.clamp(0.0, 1.0);
-    let inv = 1.0 - t;
-    let ar = ((a >> 16) & 0xff) as f32;
-    let ag = ((a >> 8) & 0xff) as f32;
-    let ab = (a & 0xff) as f32;
-    let br = ((b >> 16) & 0xff) as f32;
-    let bg = ((b >> 8) & 0xff) as f32;
-    let bb = (b & 0xff) as f32;
-    let r = (ar * inv + br * t).round().clamp(0.0, 255.0) as u32;
-    let g = (ag * inv + bg * t).round().clamp(0.0, 255.0) as u32;
-    let bl = (ab * inv + bb * t).round().clamp(0.0, 255.0) as u32;
-    (r << 16) | (g << 8) | bl
-}
-
 impl Palette {
     /// The hue of the theme accent, as the web Pocket look picks it ([`AccentHue`]).
     pub fn accent_hue(&self) -> AccentHue {
@@ -232,96 +209,26 @@ impl Palette {
     }
 
     /// Builds a [`Palette`] from an Omarchy `colors.toml` color map returned by `GET /api/theme`.
+    ///
+    /// The mapping is the web app's (`paletteOf("desktop")` and `themeVars` in `web/theme.js`): the
+    /// tokens of [`ThemeVars::from_colors`], and light only when `mode = "light"` (X-34). So one
+    /// Omarchy theme has the same colors on the desktop and on the web.
     pub fn from_desktop_theme(name: &str, colors: &HashMap<String, String>) -> Palette {
-        let pick = |keys: &[&str]| -> Option<u32> {
-            keys.iter()
-                .filter_map(|k| colors.get(*k))
-                .find_map(|raw| parse_css_hex_color(raw))
-        };
-
-        let bg = pick(&["background"]).unwrap_or(0x1a1b26);
-        let is_light = match colors.get("mode").map(|s| s.trim().to_ascii_lowercase()) {
-            Some(ref m) if m == "light" => true,
-            Some(ref m) if m == "dark" => false,
-            _ => is_light_color(bg),
-        };
-        let fg = pick(&["foreground"]).unwrap_or(if is_light { 0x1b2029 } else { 0xc0caf5 });
-
-        let bg_dark = pick(&["dark_background"]).unwrap_or_else(|| {
-            if is_light {
-                mix_rgb(bg, fg, 0.05)
-            } else {
-                mix_rgb(bg, 0x000000, 0.18)
-            }
-        });
-        let bg_darker = pick(&["darker_background", "dark_background"]).unwrap_or_else(|| {
-            if is_light {
-                mix_rgb(bg, fg, 0.095)
-            } else {
-                mix_rgb(bg, 0x000000, 0.34)
-            }
-        });
-        let bg_light = pick(&["lighter_background"]).unwrap_or_else(|| {
-            if is_light {
-                mix_rgb(bg, 0xffffff, 0.72)
-            } else {
-                mix_rgb(bg, 0xffffff, 0.08)
-            }
-        });
-
-        let fg_dim = pick(&["dark_foreground", "muted", "color8", "light_foreground"])
-            .unwrap_or_else(|| mix_rgb(fg, bg, 0.38));
-        let fg_bright = pick(&["bright_foreground", "light_foreground"]).unwrap_or_else(|| {
-            if is_light {
-                mix_rgb(fg, 0x000000, 0.25)
-            } else {
-                mix_rgb(fg, 0xffffff, 0.25)
-            }
-        });
-
-        let accent = pick(&["accent", "blue", "color4"]).unwrap_or(fg);
-        let brand = pick(&["orange", "accent", "yellow", "color3"]).unwrap_or(accent);
-        let selection = pick(&["selection", "selection_background", "lighter_background"])
-            .unwrap_or_else(|| mix_rgb(bg, accent, if is_light { 0.18 } else { 0.24 }));
-
-        let red = pick(&["red", "color1"]).unwrap_or(if is_light { 0xc03244 } else { 0xf7768e });
-        let yellow = pick(&["yellow", "bright_yellow", "color3"])
-            .unwrap_or(if is_light { 0x966310 } else { 0xe0af68 });
-        let green =
-            pick(&["green", "color2"]).unwrap_or(if is_light { 0x1f7646 } else { 0x9ece6a });
-        let cyan = pick(&["cyan", "color6"]).unwrap_or(if is_light { 0x187373 } else { 0x7dcfff });
-        let blue = pick(&["blue", "color4", "accent"]).unwrap_or(accent);
-        let magenta =
-            pick(&["magenta", "color5"]).unwrap_or(if is_light { 0x7244b8 } else { 0xbb9af7 });
-
+        // The web names a desktop theme that is one of its palettes by that palette's name.
         let display_name = if name.trim().is_empty() {
             "Desktop".to_string()
+        } else if let Some((_, known)) = palette_by_id(name.trim()) {
+            known.name.to_string()
         } else {
             name.trim().to_string()
         };
-
-        Palette {
-            id: "desktop".to_string(),
-            name: display_name,
-            is_light,
-            look_hint: ThemeLook::Pocket,
-            bg,
-            bg_dark,
-            bg_darker,
-            bg_light,
-            fg,
-            fg_dim,
-            fg_bright,
-            accent,
-            brand,
-            selection,
-            red,
-            yellow,
-            green,
-            cyan,
-            blue,
-            magenta,
-        }
+        Palette::from_theme_vars(
+            "desktop",
+            display_name,
+            &ThemeVars::from_colors(colors),
+            colors_mode_is_light(colors),
+            ThemeLook::Pocket,
+        )
     }
 }
 
@@ -1121,6 +1028,11 @@ pub struct ServerTheme {
     /// The theme has a good version and can be chosen. A missing field means `false`, as in the web app.
     #[serde(default)]
     pub usable: bool,
+    /// The `--o-*` tokens that the theme's stylesheets set at `:root` (X-35), in file order. The web
+    /// app's theme layer beats its palette layer, so these win over the `colors.toml` values. The
+    /// desktop reads them from the stylesheets ([`parse_css_tokens`]); the wire never carries them.
+    #[serde(skip)]
+    pub css_tokens: Vec<(String, String)>,
 }
 
 /// The body of `GET /api/themes`.
@@ -1165,9 +1077,12 @@ impl ServerTheme {
     /// Converts a wire type (such as `pp_protocol::types::ThemeInfo` of `hello.themes`) that serializes
     /// to the JSON shape of `GET /api/themes`.
     pub fn from_wire<T: Serialize>(wire: &T) -> Option<Self> {
-        serde_json::to_value(wire)
-            .ok()
-            .and_then(|value| serde_json::from_value(value).ok())
+        let mut value = serde_json::to_value(wire).ok()?;
+        // A wire field that is `None` serializes as `null`: drop it, so the field takes its default.
+        if let serde_json::Value::Object(map) = &mut value {
+            map.retain(|_, field| !field.is_null());
+        }
+        serde_json::from_value(value).ok()
     }
 
     /// The theme offers a palette (web `folderColors`: usable and with colors).
@@ -1238,13 +1153,179 @@ impl ServerTheme {
             (Some(suffix), false) => (format!("{}@{suffix}", self.id), theme_name.to_string()),
             (None, _) => (self.id.clone(), theme_name.to_string()),
         };
+        let mut vars = ThemeVars::from_colors(colors);
+        for (token, value) in &self.css_tokens {
+            vars.set(token, value);
+        }
         Some(Palette::from_theme_vars(
             id,
             name,
-            &ThemeVars::from_colors(colors),
+            &vars,
             colors_mode_is_light(colors),
             self.look_hint(),
         ))
+    }
+
+    /// The name to show: the server's name, or the id when the name is empty.
+    pub fn display_name(&self) -> &str {
+        if self.name.trim().is_empty() {
+            &self.id
+        } else {
+            self.name.trim()
+        }
+    }
+
+    /// The stylesheets to read for `--o-*` tokens: only the server's own theme files (`/themes/…`).
+    pub fn stylesheet_paths(&self) -> Vec<String> {
+        self.css
+            .iter()
+            .filter(|path| path.starts_with("/themes/") && !path.contains(".."))
+            .cloned()
+            .collect()
+    }
+}
+
+/// Converts the server's theme list (`hello.themes` or the `themes` event) and keeps the stylesheet
+/// tokens read before for each theme whose id and `rev` did not change.
+pub fn server_themes_from_wire(
+    before: Option<Vec<ServerTheme>>,
+    wire: &[pp_protocol::types::ThemeInfo],
+) -> Vec<ServerTheme> {
+    let before = before.unwrap_or_default();
+    wire.iter()
+        .filter_map(ServerTheme::from_wire)
+        .map(|mut theme| {
+            if let Some(old) = before
+                .iter()
+                .find(|old| old.id == theme.id && old.rev == theme.rev)
+            {
+                theme.css_tokens = old.css_tokens.clone();
+            }
+            theme
+        })
+        .collect()
+}
+
+/// Reads the `--o-*` declarations of the top-level `:root` and `html` rules of a stylesheet (X-35), as
+/// the web app's theme layer sets them over the palette layer. Rules inside an at-rule (`@media`) and
+/// other selectors do not count. Only tokens of [`ThemeVars::TOKENS`] with a value that
+/// [`parse_palette_hex`] reads are kept; a later one wins over an earlier one when applied in order.
+pub fn parse_css_tokens(css: &str) -> Vec<(String, String)> {
+    let mut clean = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        clean.push_str(&rest[..start]);
+        match rest[start + 2..].find("*/") {
+            Some(end) => rest = &rest[start + 2 + end + 2..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    clean.push_str(rest);
+
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut selector_start = 0usize;
+    let mut body_start = 0usize;
+    let mut top_selector = String::new();
+    for (at, ch) in clean.char_indices() {
+        match ch {
+            '{' => {
+                if depth == 0 {
+                    top_selector = clean[selector_start..at].trim().to_string();
+                    body_start = at + 1;
+                }
+                depth += 1;
+            }
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    let root = top_selector
+                        .split(',')
+                        .any(|sel| matches!(sel.trim(), ":root" | "html"));
+                    if root {
+                        for decl in clean[body_start..at].split(';') {
+                            let Some((name, value)) = decl.split_once(':') else {
+                                continue;
+                            };
+                            let name = name.trim();
+                            let value = value.trim().trim_end_matches("!important").trim();
+                            if ThemeVars::TOKENS.contains(&name) && parse_palette_hex(value).is_some()
+                            {
+                                out.push((name.to_string(), value.to_string()));
+                            }
+                        }
+                    }
+                    selector_start = at + 1;
+                }
+            }
+            ';' if depth == 0 => selector_start = at + 1,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The owner's default theme and colors for people who chose none (`server.themeDefault` of `hello`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeDefault {
+    /// The theme folder id (`pocket`, `lantern`, or one of the owner's).
+    pub look: String,
+    /// The palette id, in the web app's ids (`pocket-neutral`, `<folder>@light`, `desktop`).
+    pub colors: String,
+}
+
+/// Reads `themeDefault` from the extra fields of `hello.server`. `None` when the owner set none.
+pub fn theme_default_of(extra: &HashMap<String, serde_json::Value>) -> Option<ThemeDefault> {
+    extra
+        .get("themeDefault")
+        .filter(|value| !value.is_null())
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+}
+
+/// The web app's id of a palette id: a desktop-only id of [`WEB_PALETTE_IDS`] becomes the web id;
+/// every other id stays as it is.
+pub fn web_palette_id(id: &str) -> &str {
+    WEB_PALETTE_IDS
+        .iter()
+        .find(|(_, desktop)| *desktop == id)
+        .map_or(id, |(web, _)| web)
+}
+
+/// The fonts that Appearance offers a theme (`TEXT_FONTS` of `web/sheets/appearance.js`, from
+/// `THEME_FONTS` of `src/server/themes.ts`): the CSS family, and its name in the menu. As on the web,
+/// the text menu also offers the code fonts.
+pub const THEME_TEXT_FONTS: [(&str, &str); 8] = [
+    ("Pocket Sans", "Geist"),
+    ("Pocket Inter", "Inter"),
+    ("system-ui", "System Sans"),
+    ("Pocket Mono", "JetBrains Mono"),
+    ("Pocket Fira Code", "Fira Code"),
+    ("Pocket IBM Plex Mono", "IBM Plex Mono"),
+    ("Pocket Iosevka", "Iosevka"),
+    ("ui-monospace", "System Mono"),
+];
+
+/// The fonts that Appearance offers a theme for code (`CODE_FONTS` of `web/sheets/appearance.js`).
+pub const THEME_CODE_FONTS: [(&str, &str); 5] = [
+    ("Pocket Mono", "JetBrains Mono"),
+    ("Pocket Fira Code", "Fira Code"),
+    ("Pocket IBM Plex Mono", "IBM Plex Mono"),
+    ("Pocket Iosevka", "Iosevka"),
+    ("ui-monospace", "System Mono"),
+];
+
+/// A font's name in the menu by its CSS family (web `fontName`): a family not in `fonts` shows as
+/// itself, and no family shows the first font of the list.
+pub fn theme_font_name<'a>(fonts: &'a [(&'a str, &'a str)], family: Option<&'a str>) -> &'a str {
+    match family {
+        Some(family) => fonts
+            .iter()
+            .find(|(css, _)| *css == family)
+            .map_or(family, |(_, name)| name),
+        None => fonts.first().map_or("", |(_, name)| name),
     }
 }
 
@@ -1937,6 +2018,91 @@ mod server_theme_tests {
         assert_eq!(split_palette_id("x@dark"), Some(("x", ThemeHalf::Dark)));
         assert_eq!(split_palette_id("x@light"), Some(("x", ThemeHalf::Light)));
         assert_eq!(split_palette_id("x@dim"), None);
+    }
+
+    #[test]
+    fn b329b_x34_omarchy_colors_map_like_web() {
+        // An Omarchy `colors.toml` with a light background, no `mode`, and keys that the web
+        // mapping does not read (`color1`, `selection_background`).
+        let omarchy = colors(&[
+            ("background", "#fdf6e3"),
+            ("foreground", "#586e75"),
+            ("accent", "#268bd2"),
+            ("color1", "#dc322f"),
+            ("selection_background", "#eee8d5"),
+        ]);
+        let pal = Palette::from_desktop_theme("solarized-light", &omarchy);
+        // `themeVars` (web/theme.js) by hand: missing tokens take the web fallbacks, and with no
+        // `mode = "light"` the web draws it dark (`modeOf`).
+        let web = [
+            0xfdf6e3, 0xfdf6e3, 0xfdf6e3, 0xfdf6e3, 0x586e75, 0x586e75, 0x586e75, 0x268bd2,
+            0xff9e64, 0x268bd2, 0xf7768e, 0xe0af68, 0x9ece6a, 0x7dcfff, 0x268bd2, 0xbb9af7,
+        ];
+        let got = [
+            pal.bg, pal.bg_dark, pal.bg_darker, pal.bg_light, pal.fg, pal.fg_dim, pal.fg_bright,
+            pal.accent, pal.brand, pal.selection, pal.red, pal.yellow, pal.green, pal.cyan,
+            pal.blue, pal.magenta,
+        ];
+        assert_eq!(got, web);
+        assert!(!pal.is_light, "no mode is dark, as on the web");
+        assert_eq!(pal.id, "desktop");
+        assert_eq!(pal.name, "solarized-light");
+
+        // The same colors as a server theme give the same palette but for its id and name.
+        let tokyo = Palette::from_desktop_theme("tokyo-night", &omarchy);
+        assert_eq!(tokyo.name, "Tokyo Night", "a web palette id takes the palette's name");
+        let mut light = omarchy.clone();
+        light.insert("mode".into(), "light".into());
+        assert!(Palette::from_desktop_theme("x", &light).is_light);
+    }
+
+    #[test]
+    fn b329b_x35_stylesheet_tokens_parse_and_win() {
+        let css = "/* --o-bg: #000000 */\n\
+            @import url(x.css);\n\
+            :root, html { --o-bg: #102030; --o-accent: #ABC !important; --o-red: rgb(1, 2, 3); --x: #fff }\n\
+            @media (prefers-color-scheme: light) { :root { --o-bg: #ffffff; } }\n\
+            .card { --o-fg: #eeeeee; }\n\
+            :root { --o-accent: #d0a463 }";
+        let tokens = parse_css_tokens(css);
+        assert_eq!(
+            tokens,
+            vec![
+                ("--o-bg".to_string(), "#102030".to_string()),
+                ("--o-accent".to_string(), "#ABC".to_string()),
+                ("--o-accent".to_string(), "#d0a463".to_string()),
+            ]
+        );
+
+        let mut lantern = theme("lantern");
+        lantern.css_tokens = tokens;
+        let pal = lantern.palette(ThemeHalf::Auto, false).unwrap();
+        assert_eq!(pal.bg, 0x102030);
+        assert_eq!(pal.accent, 0xd0a463, "the later declaration wins");
+        assert_eq!(pal.fg, 0xddd3c4, "other tokens stay as colors.toml has them");
+
+        // A new list keeps the tokens of a theme whose files did not change, and drops them when
+        // its `rev` changed.
+        let wire: Vec<pp_protocol::types::ThemeInfo> = serde_json::from_value(
+            serde_json::from_str::<serde_json::Value>(THEMES_JSON).unwrap()["themes"].clone(),
+        )
+        .unwrap();
+        let kept = server_themes_from_wire(Some(vec![lantern.clone()]), &wire);
+        assert_eq!(kept[0].css_tokens, lantern.css_tokens);
+        let mut moved = lantern;
+        moved.rev = Some("old".into());
+        let dropped = server_themes_from_wire(Some(vec![moved]), &wire);
+        assert!(dropped[0].css_tokens.is_empty());
+    }
+
+    #[test]
+    fn b329b_wire_theme_with_missing_fields_converts() {
+        let wire: pp_protocol::types::ThemeInfo =
+            serde_json::from_str(r#"{"id": "bare"}"#).unwrap();
+        let theme = ServerTheme::from_wire(&wire).expect("a theme with only an id converts");
+        assert_eq!(theme.id, "bare");
+        assert_eq!(theme.display_name(), "bare");
+        assert!(!theme.usable, "no `usable` is not usable, as in the web app");
     }
 
     #[test]

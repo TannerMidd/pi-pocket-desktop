@@ -462,9 +462,14 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
         ServerEvent::DesktopThemeLoaded(theme) => {
             state.desktop_theme = theme;
         }
-        // The server's theme list (WP-03 type). The SSE parser does not emit it yet (WP-10); the state
-        // keeps no server themes yet (WP-29).
-        ServerEvent::Themes(_) => {}
+        // The server's theme list: a theme came, changed, or went (P-051). The stylesheet tokens read
+        // before stay for each theme whose files did not change.
+        ServerEvent::Themes(list) => {
+            state.server_themes = Some(crate::themes::server_themes_from_wire(
+                state.server_themes.take(),
+                &list,
+            ));
+        }
         // ── lane: extensions.ui ───────────────────────────────────────────
         //    extensions.ui: add new items at the end of this lane.
         // ── end of extensions.ui lane header ──
@@ -657,6 +662,10 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             }
             *state.server_meta = hello.server;
             state.folder_favorites = hello.folder_favorites;
+            state.server_themes = Some(crate::themes::server_themes_from_wire(
+                state.server_themes.take(),
+                &hello.themes,
+            ));
         }
         ServerEvent::Closing => {
             state.connection = ConnectionStatus::Disconnected;
