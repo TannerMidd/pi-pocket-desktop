@@ -1043,21 +1043,23 @@ fn b118c_p068_request_image_dedupes_and_stops_after_failure() {
 // ── T-18: Connect to another server (ST-14, TR-12) ────────────────────────────
 
 fn t18_hello(user: &str) -> BackendEvent {
-    BackendEvent::Server(ServerEvent::Hello(Box::new(pp_protocol::types::HelloPayload {
-        connection: format!("conn-{user}"),
-        user: pp_protocol::types::UserInfo {
-            id: user.into(),
-            name: user.into(),
-            role: "owner".into(),
-            sessions: None,
+    BackendEvent::Server(ServerEvent::Hello(Box::new(
+        pp_protocol::types::HelloPayload {
+            connection: format!("conn-{user}"),
+            user: pp_protocol::types::UserInfo {
+                id: user.into(),
+                name: user.into(),
+                role: "owner".into(),
+                sessions: None,
+            },
+            users: Vec::new(),
+            models: Vec::new(),
+            guard: pp_protocol::types::GuardStatus::default(),
+            server: pp_protocol::types::ServerMeta::default(),
+            folder_favorites: Vec::new(),
+            themes: Vec::new(),
         },
-        users: Vec::new(),
-        models: Vec::new(),
-        guard: pp_protocol::types::GuardStatus::default(),
-        server: pp_protocol::types::ServerMeta::default(),
-        folder_favorites: Vec::new(),
-        themes: Vec::new(),
-    })))
+    )))
 }
 
 fn t18_files(id: ConversationId) -> BackendEvent {

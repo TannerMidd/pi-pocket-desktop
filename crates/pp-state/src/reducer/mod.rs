@@ -742,9 +742,11 @@ mod t18_tests {
 
     #[test]
     fn t18_st14_first_connection_keeps_what_the_app_had() {
-        let mut st = AppState::default();
-        st.server_url = "http://127.0.0.1:8787".into();
-        st.active_session = Some(3);
+        let mut st = AppState {
+            server_url: "http://127.0.0.1:8787".into(),
+            active_session: Some(3),
+            ..Default::default()
+        };
         apply_server_event(
             &mut st,
             ServerEvent::Connected {

@@ -1531,8 +1531,16 @@ async fn t18_st14_late_answers_of_the_old_server_are_dropped() {
     );
     let mut queues = super::spawn::OrderedQueues::default();
 
-    assert!(!scope.begin(&url_a), "the first connection changes no server");
-    t18_run(&scope, &mut queues, &client_a, BackendCommand::App(AppAction::LoadFiles(5)));
+    assert!(
+        !scope.begin(&url_a),
+        "the first connection changes no server"
+    );
+    t18_run(
+        &scope,
+        &mut queues,
+        &client_a,
+        BackendCommand::App(AppAction::LoadFiles(5)),
+    );
     // A send of conversation 5 waits in its queue behind a slow one (T-08).
     for text in ["first", "second"] {
         t18_run(
@@ -1554,7 +1562,12 @@ async fn t18_st14_late_answers_of_the_old_server_are_dropped() {
     assert!(scope.begin(&url_b), "B is another server");
     assert!(!scope.begin(&format!("{url_b}/")), "the same server again");
     queues = super::spawn::OrderedQueues::default();
-    t18_run(&scope, &mut queues, &client_b, BackendCommand::App(AppAction::LoadFiles(6)));
+    t18_run(
+        &scope,
+        &mut queues,
+        &client_b,
+        BackendCommand::App(AppAction::LoadFiles(6)),
+    );
 
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     while answered_a.load(std::sync::atomic::Ordering::SeqCst) < 3 {
@@ -1591,7 +1604,10 @@ async fn t18_st14_late_answers_of_the_old_server_are_dropped() {
     for ev in evs {
         st.take_backend_event(ev);
     }
-    assert!(!st.app.rooms.contains_key(&5), "no FilesLoaded of A in the state");
+    assert!(
+        !st.app.rooms.contains_key(&5),
+        "no FilesLoaded of A in the state"
+    );
     drop(queues);
     server_a.abort();
     server_b.abort();
