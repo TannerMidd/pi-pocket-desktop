@@ -20,6 +20,13 @@ env:
   # CI builds need no debug information: tests report file and line without it, and it is a
   # large share of the compile and link time on the Windows runner.
   CARGO_PROFILE_DEV_DEBUG: 0
+  # Cargo fetches git dependencies (Rune) with the git program, not its built-in libgit2. Git stops a
+  # transfer that moves less than 1000 bytes per second for 60 seconds. Release dry run 1 hung for 91
+  # minutes in the libgit2 fetch of Rune on the Linux runner, with no output.
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
 
 jobs:
   workflow-lint:
