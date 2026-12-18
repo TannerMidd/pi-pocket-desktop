@@ -686,7 +686,7 @@ pub fn system_light() -> bool {
 }
 
 /// The fonts of the server theme in use (X-176), as Rune family lists for the sans and mono slots,
-/// and the theme's ligatures for its code font (`None`: no server theme, so no setting).
+/// and the theme's ligatures for all text (X-218; `None`: no server theme, so no setting).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThemeFonts {
     pub sans: String,
@@ -705,10 +705,12 @@ impl ThemeFonts {
         }
     }
 
-    /// The named families of the mono list: the ligature setting applies to them only.
-    fn mono_families(&self) -> impl Iterator<Item = &str> {
-        self.mono
+    /// The named families of the sans and mono lists: the ligature setting applies to all text,
+    /// matching the web's `* { font-variant-ligatures: var(--ligatures) !important; }` (X-218).
+    fn named_families(&self) -> impl Iterator<Item = &str> {
+        self.sans
             .split(',')
+            .chain(self.mono.split(','))
             .map(|family| family.trim().trim_matches('"'))
             .filter(|family| !family.is_empty() && !GENERIC_FAMILIES.contains(family))
     }
@@ -768,8 +770,8 @@ fn family_stack(family: Option<&str>, app: &str) -> String {
 }
 
 /// Puts the fonts of the server theme in use behind the app's sans and mono slots, and sets the
-/// theme's ligatures on its code fonts (X-176). The app poll calls it; it asks Rune only when the
-/// fonts change. Returns whether it asked.
+/// theme's ligatures on all active text and code families (X-176, X-218). The app poll calls it;
+/// it asks Rune only when the fonts change. Returns whether it asked.
 pub fn follow_theme_fonts(state: &DesktopState, tx: &mut Tx) -> bool {
     let next = ThemeFonts::from_state(state);
     APPLIED_FONTS.with_borrow_mut(|applied| {
@@ -777,7 +779,7 @@ pub fn follow_theme_fonts(state: &DesktopState, tx: &mut Tx) -> bool {
             return false;
         }
         if let Some(before) = applied.as_ref() {
-            for family in before.mono_families() {
+            for family in before.named_families() {
                 tx.clear_family_features(family);
             }
         }
@@ -786,9 +788,9 @@ pub fn follow_theme_fonts(state: &DesktopState, tx: &mut Tx) -> bool {
             let css = if on {
                 "'calt' 1, 'liga' 1"
             } else {
-                "'calt' 0, 'liga' 0"
+                "'calt' 0, 'liga' 0, 'clig' 0, 'dlig' 0"
             };
-            for family in next.mono_families() {
+            for family in next.named_families() {
                 tx.set_family_features(family, css);
             }
         }
@@ -2358,6 +2360,163 @@ mod t31_tests {
         assert!(
             thumbs >= 1,
             "X-46: overflowing shortcuts-scroll viewport ({sr:?}) must show a visible pocket scroll bar thumb at rest"
+        );
+    }
+}
+
+#[cfg(test)]
+mod t96_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use pp_protocol::types::{ServerEvent, ThemeInfo};
+    use rune::text::{FontConfig, TextSystem};
+    use rune::{Env, Family, Runtime};
+
+    use super::family_stack;
+    use crate::app_state::DesktopState;
+    use crate::worker::BackendEvent;
+
+    const THEMES: &str = r##"[
+      {"id": "pocket", "name": "Pocket", "builtIn": true, "css": ["/themes/pocket/r1/theme.css"],
+       "fonts": [], "typography": {"ligatures": false}, "rev": "r1", "usable": true},
+      {"id": "cat", "name": "Cat", "builtIn": false, "css": [],
+       "colors": {"mode": "dark", "background": "#1e1e2e", "foreground": "#cdd6f4", "accent": "#89b4fa"},
+       "fonts": [], "typography": {"ligatures": false}, "rev": "c1", "usable": true},
+      {"id": "slate", "name": "Slate", "builtIn": false, "css": ["/themes/slate/s1/theme.css"],
+       "colors": {"background": "#202020", "foreground": "#e0e0e0", "accent": "#c08040"},
+       "fonts": [], "typography": {"sans": "Pocket Sans", "mono": "Pocket Fira Code", "ligatures": true},
+       "rev": "s1", "usable": true}
+    ]"##;
+
+    fn themed_state(palette: &str) -> DesktopState {
+        let mut st = DesktopState::default();
+        st.app.demo_mode = false;
+        st.set_prefs_saver_for_test(Duration::from_secs(3600), Arc::new(|_| Ok(())));
+        let list: Vec<ThemeInfo> = serde_json::from_str(THEMES).expect("the theme list parses");
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::Themes(list)));
+        st.select_theme_id(palette);
+        st
+    }
+
+    #[inline(never)]
+    fn run_runtime(st: DesktopState) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..2 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        rt
+    }
+
+    fn poll(rt: &mut Runtime<DesktopState>, now: f64) {
+        rt.update(|s, tx| {
+            crate::poll(s, now, tx);
+        });
+        rt.frame(now);
+    }
+
+    #[test]
+    fn t96_x217_theme_font_resolves_to_bundled_family() {
+        let fonts = crate::app_fonts();
+        let woff2_count = fonts
+            .iter()
+            .filter(|bytes| rune::text::is_woff2(bytes))
+            .count();
+        assert_eq!(
+            woff2_count, 10,
+            "X-217: app_fonts must bundle all 10 theme WOFF2 files (Geist, JetBrains Mono x2, Fira Code, Iosevka x6)"
+        );
+        for (idx, bytes) in fonts.iter().enumerate() {
+            if rune::text::is_woff2(bytes) {
+                let decoded = rune::text::decode_woff2(bytes).unwrap_or_else(|err| {
+                    panic!("X-217: bundled WOFF2 font #{idx} failed to decode: {err}")
+                });
+                assert!(
+                    !decoded.is_empty(),
+                    "X-217: bundled WOFF2 font #{idx} decoded to empty SFNT"
+                );
+            }
+        }
+
+        let (app_sans, app_mono) = rune_theme_opencode::FAMILIES;
+        let mut ts = TextSystem::with_config(
+            FontConfig::new()
+                .fonts(fonts)
+                .families(app_sans, app_mono)
+                .system_fonts(false),
+        );
+        assert!(
+            !ts.system_fonts_allowed(),
+            "test must prove bundled fonts without system font fallback"
+        );
+
+        let sans_cases = [
+            ("Pocket Sans", "Geist"),
+            ("Pocket Inter", "Inter"),
+        ];
+        for (web_name, expected) in sans_cases {
+            let stack = family_stack(Some(web_name), app_sans);
+            ts.set_families(&stack, app_mono);
+            assert_eq!(
+                ts.resolved_family(Family::Sans).as_deref(),
+                Some(expected),
+                "X-217: `{web_name}` (stack `{stack}`) must resolve to bundled family `{expected}`"
+            );
+        }
+
+        let mono_cases = [
+            ("Pocket Mono", "JetBrains Mono"),
+            ("Pocket Fira Code", "Fira Code"),
+            ("Pocket Iosevka", "Iosevka"),
+            ("Pocket IBM Plex Mono", "IBM Plex Mono"),
+        ];
+        for (web_name, expected) in mono_cases {
+            let stack = family_stack(Some(web_name), app_mono);
+            ts.set_families(app_sans, &stack);
+            assert_eq!(
+                ts.resolved_family(Family::Mono).as_deref(),
+                Some(expected),
+                "X-217: `{web_name}` (stack `{stack}`) must resolve to bundled family `{expected}`"
+            );
+        }
+    }
+
+    #[test]
+    fn t96_x218_ligatures_apply_to_sans_text() {
+        let mut rt = run_runtime(themed_state("slate"));
+        poll(&mut rt, 2.0);
+
+        let geist = rt.family_features("Geist").to_vec();
+        assert!(
+            geist.contains(&(*b"calt", 1)) && geist.contains(&(*b"liga", 1)),
+            "X-218: ligatures on must apply to theme sans font Geist: {geist:?}"
+        );
+        let inter_on = rt.family_features("Inter").to_vec();
+        assert!(
+            inter_on.contains(&(*b"calt", 1)) && inter_on.contains(&(*b"liga", 1)),
+            "X-218: ligatures on must apply to fallback sans font Inter: {inter_on:?}"
+        );
+
+        // Switch to colors-only theme whose look (Pocket) has ligatures: false.
+        rt.update(|s, _tx| s.use_server_theme("cat"));
+        poll(&mut rt, 3.0);
+
+        assert!(
+            rt.family_features("Geist").is_empty(),
+            "X-218: sans family no longer in use must clear its ligature setting"
+        );
+        let inter_off = rt.family_features("Inter").to_vec();
+        assert!(
+            inter_off.contains(&(*b"calt", 0))
+                && inter_off.contains(&(*b"liga", 0))
+                && inter_off.contains(&(*b"clig", 0))
+                && inter_off.contains(&(*b"dlig", 0)),
+            "X-218: ligatures off must apply to active sans font Inter: {inter_off:?}"
         );
     }
 }
