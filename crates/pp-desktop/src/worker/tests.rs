@@ -2660,3 +2660,66 @@ async fn b224a_p049_send_typing_posts_and_swallows_errors() {
         "P-049: SendTyping errors must be silent and emit no events"
     );
 }
+
+#[tokio::test]
+async fn t40_x117_refresh_models_emits_backend_event_with_provider_errors() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let Ok((mut sock, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buf = [0u8; 4096];
+        let _ = sock.read(&mut buf).await;
+        let body = r#"{"added":1,"removed":0,"total":14,"offline":false,"errors":[{"provider":"anthropic","message":"401 Unauthorized"}]}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = sock.write_all(resp.as_bytes()).await;
+        let _ = sock.shutdown().await;
+    });
+
+    let client = PocketClient::new(format!("http://{addr}"), "test-token").expect("client");
+    let backend_events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let backend_events = backend_events.clone();
+        Arc::new(move |ev| {
+            backend_events.lock().unwrap().push(ev);
+        })
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = Arc::new(|_| {});
+
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        1,
+        Arc::new(Mutex::new(HashMap::new())),
+        BackendCommand::App(AppAction::RefreshModels),
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    server.abort();
+
+    let refreshed: Vec<pp_protocol::types::ModelRefreshResult> = backend_events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e {
+            BackendEvent::ModelsRefreshed(res) => Some(res.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        refreshed.len(),
+        1,
+        "X-117: RefreshModels must emit BackendEvent::ModelsRefreshed"
+    );
+    assert_eq!(refreshed[0].errors.len(), 1);
+    assert_eq!(refreshed[0].errors[0].provider, "anthropic");
+    assert_eq!(refreshed[0].errors[0].message, "401 Unauthorized");
+}

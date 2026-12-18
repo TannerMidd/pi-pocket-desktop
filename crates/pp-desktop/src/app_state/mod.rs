@@ -529,6 +529,20 @@ pub struct DesktopState {
     // ── lane: settings.providers ──────────────────────────────────────
     //    settings.providers: add new items at the end of this lane.
     // ── end of settings.providers lane header ──
+    /// Search query for the Providers sheet (X-78).
+    pub providers_search_edit: TextEdit,
+    /// Search query for the Subagent models chooser in Providers (X-78).
+    pub providers_subagent_search_edit: TextEdit,
+    /// Filter for Subagent models in Providers: 0 = All models, 1 = Allowed (X-78).
+    pub providers_subagent_filter: u8,
+    /// True while `POST /api/models/refresh` is in flight (X-117).
+    pub provider_refresh_loading: bool,
+    /// Last successful `POST /api/models/refresh` result (X-117).
+    pub provider_refresh_result: Option<pp_protocol::types::ModelRefreshResult>,
+    /// Last top-level error when `POST /api/models/refresh` failed (X-117).
+    pub provider_refresh_error: Option<String>,
+    /// Last per-provider refresh errors keyed by lowercased provider id or name (X-117).
+    pub provider_refresh_errors: HashMap<String, String>,
     // ── lane: settings.server ─────────────────────────────────────────
     //    settings.server: add new items at the end of this lane.
     // ── end of settings.server lane header ──
@@ -815,6 +829,13 @@ impl DesktopState {
             // ── lane: settings.providers ──────────────────────────────────────
             //    settings.providers: add new items at the end of this lane.
             // ── end of settings.providers lane header ──
+            providers_search_edit: TextEdit::default(),
+            providers_subagent_search_edit: TextEdit::default(),
+            providers_subagent_filter: 0,
+            provider_refresh_loading: false,
+            provider_refresh_result: None,
+            provider_refresh_error: None,
+            provider_refresh_errors: HashMap::new(),
             // ── lane: settings.server ─────────────────────────────────────────
             //    settings.server: add new items at the end of this lane.
             // ── end of settings.server lane header ──
