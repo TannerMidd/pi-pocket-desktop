@@ -1,7 +1,7 @@
 use pp_state::{
     ColumnWidth, Density, QuoteStyle, ThinkingMode,
 };
-use rune::{Color, Cursor, El, col, el, row, text};
+use rune::{Color, El, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
@@ -314,34 +314,41 @@ fn segmented_row<'a>(
         .border(1.0, t.hair);
 
     for (opt_label, active, on_press) in options {
-        group = group.child(
-            row()
-                .px(10.0)
-                .py(4.0)
-                .radius(t.r_row)
-                .fill(if active {
-                    t.card_raised
+        let pill = row()
+            .min_w(24.0)
+            .min_h(24.0)
+            .px(10.0)
+            .py(4.0)
+            .items_center()
+            .justify_center()
+            .radius(t.r_row)
+            .fill(if active {
+                t.card_raised
+            } else {
+                Color::TRANSPARENT
+            })
+            .border(
+                1.0,
+                if active {
+                    t.hair_strong
                 } else {
                     Color::TRANSPARENT
-                })
-                .border(
-                    1.0,
-                    if active {
-                        t.hair_strong
-                    } else {
-                        Color::TRANSPARENT
-                    },
-                )
-                .hover_fill(if active { t.card_raised } else { k.c.hover })
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState| on_press(st))
-                .child(
-                    text(opt_label)
-                        .font(k.ty.small_medium)
-                        .color(if active { t.text } else { t.muted }),
-                ),
-        );
+                },
+            )
+            .hover_fill(if active { t.card_raised } else { k.c.hover })
+            .child(
+                text(opt_label)
+                    .font(k.ty.small_medium)
+                    .color(if active { t.text } else { t.muted }),
+            );
+        group = group.child(sheet_toggle(
+            pill,
+            opt_label,
+            None,
+            active,
+            k,
+            move |st: &mut DesktopState| on_press(st),
+        ));
     }
 
     row()
@@ -377,7 +384,7 @@ fn toggle_setting_row(
                 .fill(if on { t.brand_fill_ink } else { t.muted }),
         );
 
-    row()
+    let content = row()
         .w_full()
         .px(10.0)
         .py(8.0)
@@ -387,18 +394,16 @@ fn toggle_setting_row(
         .fill(t.card)
         .border(1.0, t.hair)
         .hover_fill(k.c.hover)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(on_toggle)
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(1.0)
                 .child(text(title).font(k.ty.ui_medium).color(t.text))
-                .child(text(desc).font(k.ty.small).color(t.muted).wrap()),
+                .child(text(desc).font(k.ty.small).color(t.muted).wrap().a11y_hidden()),
         )
-        .child(track)
+        .child(track.a11y_hidden());
+    sheet_toggle(content, title, Some(desc), on, k, on_toggle)
 }
 
 #[cfg(test)]

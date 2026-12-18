@@ -2,13 +2,13 @@
 //! it: each card is a tiny desktop in the palette's own colors (`style.css:18499-18636`).
 
 use pp_state::{PALETTES, Palette, PaletteDef, palette_by_id, server_palette, server_palette_ids};
-use rune::{Color, Cursor, El, Tx, col, el, row, text};
+use rune::{Color, El, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
-use crate::ui::sheets_settings::widgets::sheet_button;
+use crate::ui::sheets_settings::widgets::sheet_toggle;
 use crate::worker::BackendCommand;
 
 /// The narrowest card: the web grid is `repeat(auto-fill, minmax(130px, 1fr))` (`.theme-grid`,
@@ -143,10 +143,21 @@ fn card_name(name: &str, light: bool, c: CardColors, k: &Kit) -> El {
         r = r.child(
             text("light")
                 .font(k.ty.small)
-                .color(over(c.bg, c.fg_bright, 0.6)),
+                .color(over(c.bg, c.fg_bright, 0.6))
+                .a11y_hidden(),
         );
     }
     r
+}
+
+/// Accessible name for a palette card: starts with the visible title and notes light palettes
+/// without repeating "light" when the title already includes it (AY-13).
+fn palette_card_label(name: &str, light: bool) -> String {
+    if light && !name.to_ascii_lowercase().contains("light") {
+        format!("{name}, light")
+    } else {
+        name.to_string()
+    }
 }
 
 /// The frame of a card: `.theme-card` (the palette ground and text, a hairline of its own text
@@ -169,10 +180,7 @@ fn card_frame(key: String, on: bool, previewed: bool, c: CardColors, t: &PocketT
                 over(c.bg, c.fg, 0.17)
             },
         )
-        .hover_border(accent)
-        .cursor(Cursor::Pointer)
-        .role("button")
-        .hit();
+        .hover_border(accent);
     if on { frame.outline(2.0, 2.0, accent) } else { frame }
 }
 
@@ -199,7 +207,10 @@ pub(super) fn render_palette_grid(
         });
     let dc = CardColors::from(&desktop_palette);
     let desktop_previewed = s.app.preview_palette_id.as_deref() == Some("desktop");
-    let desktop_card = card_frame(
+    let desktop_title = format!("Desktop · {}", desktop_palette.name);
+    let desktop_label = palette_card_label(&desktop_title, desktop_palette.is_light);
+    let desktop_desc = "Follows your Omarchy theme.";
+    let desktop_body = card_frame(
         "pal-card-desktop-omarchy".to_string(),
         is_desktop_theme,
         desktop_previewed,
@@ -207,20 +218,7 @@ pub(super) fn render_palette_grid(
         t,
     )
     .w_full()
-    .label("Follow your Omarchy desktop theme")
-    .on_press(|st: &mut DesktopState| {
-        st.select_theme_id("desktop");
-        st.save_prefs();
-        st.send_command(BackendCommand::LoadDesktopTheme);
-        st.send_command(BackendCommand::SetDesktopThemePolling { enabled: true });
-    })
-    .on_hover_change(|st: &mut DesktopState, inside: bool, _tx: &mut Tx| {
-        if inside {
-            st.app.preview_palette_id = Some("desktop".to_string());
-        } else if st.app.preview_palette_id.as_deref() == Some("desktop") {
-            st.app.preview_palette_id = None;
-        }
-    })
+    .help("Follow your Omarchy desktop theme")
     .child(
         row()
             .w_full()
@@ -229,27 +227,51 @@ pub(super) fn render_palette_grid(
             .child(
                 el().w_frac(0.42)
                     .min_h(70.0)
-                    .child(mini_desk(dc).h(70.0)),
+                    .child(mini_desk(dc).h(70.0))
+                    .a11y_hidden(),
             )
             .child(
                 col()
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(4.0)
-                    .child(card_name(
-                        &format!("Desktop · {}", desktop_palette.name),
-                        desktop_palette.is_light,
-                        dc,
-                        k,
-                    ))
+                    .child(card_name(&desktop_title, desktop_palette.is_light, dc, k))
                     .child(
-                        text("Follows your Omarchy theme.")
+                        text(desktop_desc)
                             .font(k.ty.small)
-                            .color(over(dc.bg, dc.fg, 0.75)),
+                            .color(over(dc.bg, dc.fg, 0.75))
+                            .a11y_hidden(),
                     )
-                    .child(dot_row(dc.dots)),
+                    .child(dot_row(dc.dots).a11y_hidden()),
             ),
     );
+    let desktop_card = sheet_toggle(
+        desktop_body,
+        desktop_label,
+        Some(desktop_desc),
+        is_desktop_theme,
+        k,
+        |st: &mut DesktopState| {
+            st.select_theme_id("desktop");
+            st.save_prefs();
+            st.send_command(BackendCommand::LoadDesktopTheme);
+            st.send_command(BackendCommand::SetDesktopThemePolling { enabled: true });
+        },
+    )
+    .on_hover_change(|st: &mut DesktopState, inside: bool, _tx: &mut Tx| {
+        if inside {
+            st.app.preview_palette_id = Some("desktop".to_string());
+        } else if st.app.preview_palette_id.as_deref() == Some("desktop") {
+            st.app.preview_palette_id = None;
+        }
+    })
+    .on_focus_within_change(|st: &mut DesktopState, within: bool, _tx: &mut Tx| {
+        if within {
+            st.app.preview_palette_id = Some("desktop".to_string());
+        } else if st.app.preview_palette_id.as_deref() == Some("desktop") {
+            st.app.preview_palette_id = None;
+        }
+    });
 
     let mut cards = el()
         .key("pal-grid")
@@ -295,23 +317,32 @@ fn render_palette_card(
 ) -> El {
     let pal_id = pal.id;
     let c = CardColors::from(pal);
-    card_frame(format!("pal-card-{}", pal.id), selected, previewed, c, t)
+    let label = palette_card_label(pal.name, pal.is_light);
+    let card = card_frame(format!("pal-card-{}", pal.id), selected, previewed, c, t)
         .min_w(0.0)
-        .label(pal.name)
-        .on_press(move |st: &mut DesktopState| {
-            st.select_theme_id(pal_id);
-            st.save_prefs();
-        })
-        .on_hover_change(move |st: &mut DesktopState, inside: bool, _tx: &mut Tx| {
-            if inside {
-                st.app.preview_palette_id = Some(pal_id.to_string());
-            } else if st.app.preview_palette_id.as_deref() == Some(pal_id) {
-                st.app.preview_palette_id = None;
-            }
-        })
-        .child(mini_desk(c))
+        .help(pal.name)
+        .child(mini_desk(c).a11y_hidden())
         .child(card_name(pal.name, pal.is_light, c, k))
-        .child(dot_row(c.dots).key(format!("pal-dots-{}", pal.id)))
+        .child(dot_row(c.dots).key(format!("pal-dots-{}", pal.id)).a11y_hidden());
+    sheet_toggle(card, label, None, selected, k, move |st: &mut DesktopState| {
+        st.select_theme_id(pal_id);
+        st.save_prefs();
+    })
+    .min_w(0.0)
+    .on_hover_change(move |st: &mut DesktopState, inside: bool, _tx: &mut Tx| {
+        if inside {
+            st.app.preview_palette_id = Some(pal_id.to_string());
+        } else if st.app.preview_palette_id.as_deref() == Some(pal_id) {
+            st.app.preview_palette_id = None;
+        }
+    })
+    .on_focus_within_change(move |st: &mut DesktopState, within: bool, _tx: &mut Tx| {
+        if within {
+            st.app.preview_palette_id = Some(pal_id.to_string());
+        } else if st.app.preview_palette_id.as_deref() == Some(pal_id) {
+            st.app.preview_palette_id = None;
+        }
+    })
 }
 
 /// A card for a palette of a server theme folder (`<id>`, `<id>@dark`, or `<id>@light`).
@@ -325,13 +356,16 @@ fn render_server_palette_card(
 ) -> El {
     let c = CardColors::from(pal);
     let key = format!("pal-card-{id}");
+    let label = palette_card_label(&pal.name, pal.is_light);
     let hover_id = id.clone();
+    let focus_id = id.clone();
     let card = card_frame(key, selected, previewed, c, t)
         .min_w(0.0)
-        .child(mini_desk(c))
+        .help(pal.name.clone())
+        .child(mini_desk(c).a11y_hidden())
         .child(card_name(&pal.name, pal.is_light, c, k))
-        .child(dot_row(c.dots));
-    sheet_button(card, pal.name.clone(), false, k, move |st: &mut DesktopState| {
+        .child(dot_row(c.dots).a11y_hidden());
+    sheet_toggle(card, label, None, selected, k, move |st: &mut DesktopState| {
         st.select_theme_id(id.clone());
     })
     .min_w(0.0)
@@ -339,6 +373,13 @@ fn render_server_palette_card(
         if inside {
             st.app.preview_palette_id = Some(hover_id.clone());
         } else if st.app.preview_palette_id.as_deref() == Some(hover_id.as_str()) {
+            st.app.preview_palette_id = None;
+        }
+    })
+    .on_focus_within_change(move |st: &mut DesktopState, within: bool, _tx: &mut Tx| {
+        if within {
+            st.app.preview_palette_id = Some(focus_id.clone());
+        } else if st.app.preview_palette_id.as_deref() == Some(focus_id.as_str()) {
             st.app.preview_palette_id = None;
         }
     })
@@ -622,5 +663,289 @@ mod t80_tests {
                 all[c_idx].rect
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod a11y13_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use pp_protocol::types::{ServerEvent, ThemeInfo};
+    use pp_state::{ActiveModal, ConnectionStatus, PALETTES, ThemeLook};
+    use rune::{A11yAuditRule, Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+    use tokio::sync::mpsc::unbounded_channel;
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::theme_kit::build_kit_cached_for_state;
+    use crate::ui::a11y_budget_tests::{Counts, View, measure_prefixes};
+    use crate::worker::BackendEvent;
+
+    const A11Y13_SERVER_THEMES: &str = r##"[
+      {"id": "pocket", "name": "Pocket", "builtIn": true, "css": ["/themes/pocket/r1/theme.css"],
+       "fonts": [], "rev": "r1", "usable": true},
+      {"id": "lantern", "name": "Lantern", "builtIn": true, "css": ["/themes/lantern/r1/theme.css"],
+       "colors": {"mode": "dark", "background": "#211e1b", "foreground": "#ddd3c4", "accent": "#d0a463"},
+       "fonts": [], "rev": "r1", "usable": true},
+      {"id": "gallery-look", "name": "Gallery Look",
+       "description": "A stylesheet-only look from the gallery",
+       "builtIn": false, "css": ["/themes/gallery-look/g1/theme.css"],
+       "fonts": [], "rev": "g1", "usable": true},
+      {"id": "cat", "name": "Cat", "builtIn": false, "css": [],
+       "colors": {"mode": "dark", "background": "#1e1e2e", "foreground": "#cdd6f4", "accent": "#89b4fa"},
+       "colorsLight": {"mode": "light", "background": "#eff1f5", "foreground": "#4c4f69", "accent": "#1e66f5"},
+       "fonts": [], "rev": "c1", "usable": true}
+    ]"##;
+
+    fn make_appearance_state(with_server_themes: bool) -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.user.id = "u-me".into();
+        st.app.user.role = "owner".into();
+        st.app.look = ThemeLook::Pocket;
+        st.select_theme_id("gruvbox");
+        st.set_prefs_saver_for_test(Duration::from_secs(3600), Arc::new(|_| Ok(())));
+        let (tx, _rx) = unbounded_channel();
+        st.cmd_tx = Some(tx);
+        if with_server_themes {
+            let list: Vec<ThemeInfo> =
+                serde_json::from_str(A11Y13_SERVER_THEMES).expect("theme list parses");
+            st.apply_backend_event(BackendEvent::Server(ServerEvent::Themes(list)));
+        }
+        st.app.active_modal = Some(ActiveModal::Appearance);
+        st
+    }
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn has_kit_focus_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring_color: Color) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn press_key(rt: &mut Runtime<DesktopState>, key: Key, clock: &mut f64) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::NONE,
+        });
+        *clock += 0.25;
+        rt.frame(*clock);
+    }
+
+    #[inline(never)]
+    fn scenario_appearance_cards_audit_and_names() {
+        let st = make_appearance_state(true);
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 1..=6 {
+            rt.frame(f64::from(step) * 0.25);
+        }
+
+        assert_no_horizontal_overflow(&rt, "appearance-scroll", "A11Y-13 appearance scroll");
+
+        let els = rt.elements();
+        let audit = rt.a11y_audit();
+        let mut expected_cards: Vec<(String, String)> = vec![
+            ("look-card-pocket".into(), "Pocket".into()),
+            ("look-card-lantern".into(), "Lantern".into()),
+            ("look-card-gallery-look".into(), "Gallery Look".into()),
+            ("pal-card-desktop-omarchy".into(), "Desktop · ".into()),
+            ("pal-card-cat".into(), "Cat".into()),
+            ("pal-card-cat@light".into(), "Cat".into()),
+        ];
+        for pal in PALETTES {
+            expected_cards.push((format!("pal-card-{}", pal.id), pal.name.to_string()));
+        }
+
+        let mut failures: Vec<String> = Vec::new();
+        for (key, visible_prefix) in &expected_cards {
+            let Some(el) = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+            else {
+                failures.push(format!("missing `{key}`"));
+                continue;
+            };
+            if el.role != "button" {
+                failures.push(format!("`{key}` role={:?}, expected \"button\"", el.role));
+            }
+            if !el.focusable {
+                failures.push(format!("`{key}` is not Tab-focusable"));
+            }
+            if el.target[2] < 24.0 || el.target[3] < 24.0 {
+                failures.push(format!(
+                    "`{key}` hit target {}x{} < 24x24",
+                    el.target[2], el.target[3]
+                ));
+            }
+            let name = el
+                .accessible_name
+                .as_deref()
+                .or(el.label.as_deref())
+                .unwrap_or_default();
+            if !name.starts_with(visible_prefix.as_str()) {
+                failures.push(format!(
+                    "`{key}` name {name:?} does not start with {visible_prefix:?}"
+                ));
+            }
+            for issue in &audit {
+                if issue.key.as_deref() == Some(key.as_str())
+                    && matches!(
+                        issue.rule,
+                        A11yAuditRule::UnnamedControl
+                            | A11yAuditRule::LabelInNameMismatch
+                            | A11yAuditRule::SmallTarget
+                            | A11yAuditRule::FocusRoleMismatch
+                    )
+                {
+                    failures.push(format!("`{key}` audit {issue:?}"));
+                }
+            }
+        }
+
+        let budget_counts = measure_prefixes(
+            View::Appearance,
+            (1280.0, 800.0),
+            &["look-card-", "pal-card-", "appearance-"],
+        );
+        if budget_counts != Counts::default() {
+            let all_audit: Vec<String> = audit.iter().map(|i| format!("{i:?}")).collect();
+            failures.push(format!(
+                "View::Appearance budget counts = {budget_counts:?} (expected all 0); audit = {all_audit:?}"
+            ));
+        }
+
+        assert!(
+            failures.is_empty(),
+            "AY-13 appearance card a11y failures ({}):\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+    }
+
+    #[inline(never)]
+    fn scenario_appearance_tab_stops_and_activation() {
+        let st = make_appearance_state(false);
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+
+        let targets = [
+            "look-card-pocket",
+            "look-card-lantern",
+            "pal-card-desktop-omarchy",
+            "pal-card-nord",
+            "pal-card-catppuccin-latte",
+        ];
+        let mut seen = std::collections::HashSet::new();
+        let mut steps = 0usize;
+        for step in 1..=400 {
+            steps = step;
+            press_key(&mut rt, Key::Tab, &mut clock);
+            if let Some(focused) = rt.presented_focus_key().map(str::to_string) {
+                if targets.contains(&focused.as_str()) && seen.insert(focused.clone()) {
+                    clock += 0.25;
+                    assert!(
+                        has_kit_focus_ring(&mut rt, clock, ring_color),
+                        "AY-13: focused `{focused}` must paint the kit focus ring"
+                    );
+                }
+                if seen.len() == targets.len() {
+                    break;
+                }
+            }
+        }
+        eprintln!(
+            "a11y13 appearance tab count: {steps} steps (reached {}/{} targets: {:?})",
+            seen.len(),
+            targets.len(),
+            seen
+        );
+        for target in targets {
+            assert!(
+                seen.contains(target),
+                "AY-13: Tab loop (bound 400, ran {steps}) did not reach `{target}`; reached={seen:?}"
+            );
+        }
+
+        // Keyboard activation: Space on look-card-lantern selects Lantern; Return on pal-card-nord selects nord.
+        let mut reached_lantern = false;
+        let mut lantern_steps = 0usize;
+        for step in 1..=400 {
+            lantern_steps = step;
+            if rt.presented_focus_key() == Some("look-card-lantern") {
+                reached_lantern = true;
+                break;
+            }
+            press_key(&mut rt, Key::Tab, &mut clock);
+        }
+        eprintln!("a11y13 tab to look-card-lantern: {lantern_steps} steps");
+        assert!(reached_lantern, "AY-13: Tab must reach look-card-lantern");
+        press_key(&mut rt, Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            rt.state.app.look,
+            ThemeLook::Lantern,
+            "AY-13: Space on look-card-lantern must choose Lantern look"
+        );
+
+        let mut reached_nord = false;
+        let mut nord_steps = 0usize;
+        for step in 1..=400 {
+            nord_steps = step;
+            if rt.presented_focus_key() == Some("pal-card-nord") {
+                reached_nord = true;
+                break;
+            }
+            press_key(&mut rt, Key::Tab, &mut clock);
+        }
+        eprintln!("a11y13 tab to pal-card-nord: {nord_steps} steps");
+        assert!(reached_nord, "AY-13: Tab must reach pal-card-nord");
+        press_key(&mut rt, Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.theme_id, "nord",
+            "AY-13: Return on pal-card-nord must choose nord palette"
+        );
+    }
+
+    #[test]
+    fn a11y13_appearance_cards_names_and_tab_stops() {
+        scenario_appearance_cards_audit_and_names();
+        scenario_appearance_tab_stops_and_activation();
     }
 }
