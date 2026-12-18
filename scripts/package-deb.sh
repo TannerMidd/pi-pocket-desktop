@@ -106,7 +106,7 @@ fi
 mkdir -p "$ROOT/usr/share/applications"
 cat >"$ROOT/usr/share/applications/$APP_ID.desktop" <<EOF
 [Desktop Entry]
-Name=Pi Pocket
+Name=Pi Pocket Desktop
 Comment=Native desktop app for Pi Pocket
 Exec=/usr/bin/$APP_ID %U
 Icon=$APP_ID

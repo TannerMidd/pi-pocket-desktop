@@ -16,7 +16,11 @@ env:
 jobs:
   build-linux:
     name: Linux x86_64 Bundle
-    runs-on: ubuntu-latest
+    # Ubuntu 22.04 (glibc 2.35): the binary and the bundle must run on Ubuntu 22.04, Debian 12
+    # and RHEL 9 too. ci.yml can stay on ubuntu-latest.
+    runs-on: ubuntu-22.04
+    # A cold release build (no build cache in this workflow) takes about 30 minutes.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -30,15 +34,63 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libxkbcommon-dev libwayland-dev libvulkan-dev \
-            libfontconfig1-dev libfreetype6-dev libdbus-1-dev libasound2-dev xz-utils
+            libfontconfig1-dev libfreetype6-dev libdbus-1-dev libasound2-dev xz-utils \
+            patchelf libatomic1 file
 
       - name: Build self-contained Linux bundle (binary + Node v26.13.1 + Pi Pocket server)
         run: ./scripts/bundle.sh --npm --out dist/pi-pocket-desktop-linux-x86_64.tar.gz
+
+      - name: Check the Linux bundle (glibc 2.35 at most, no missing library, licences)
+        run: |
+          set -euo pipefail
+          check="$RUNNER_TEMP/bundle-check"
+          mkdir -p "$check"
+          tar -xzf dist/pi-pocket-desktop-linux-x86_64.tar.gz -C "$check"
+          root="$check/pi-pocket-desktop-linux-x86_64"
+          for f in LICENSE THIRD-PARTY-NOTICES node/LICENSE node/LICENSE.libatomic \
+              node/lib/libatomic.so.1 server/lib/node_modules/pi-pocket/LICENSE; do
+            test -s "$root/$f" || { echo "::error::The bundle has no $f"; exit 1; }
+          done
+          for bin in pi-pocket-desktop node/bin/node; do
+            glibc="$(objdump -T "$root/$bin" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n 1)"
+            echo "$bin needs glibc $glibc"
+            if [[ "$(printf '%s\n2.35\n' "$glibc" | sort -V | tail -n 1)" != "2.35" ]]; then
+              echo "::error::$bin needs glibc $glibc; the limit is 2.35 (Ubuntu 22.04, Debian 12, RHEL 9)"
+              exit 1
+            fi
+            if ldd "$root/$bin" | grep 'not found'; then
+              echo "::error::$bin has a missing library"
+              exit 1
+            fi
+          done
+          # shellcheck disable=SC2016 # $ORIGIN is for the dynamic loader, not the shell.
+          readelf -d "$root/node/bin/node" | grep -E 'RUNPATH.*\$ORIGIN/\.\./lib'
+          ldd "$root/node/bin/node" | grep -F "$root/node/bin/../lib/libatomic.so.1"
+          "$root/pi-pocket-desktop" --version
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pi-pocket-desktop-linux-x86_64
           path: dist/pi-pocket-desktop-linux-x86_64.tar.gz
+
+      # PKG-LINUX: the AppImage and the .deb, made from the bundle above.
+      - name: Build the Linux AppImage and .deb (from the bundle above)
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends librsvg2-bin
+          ./scripts/package-appimage.sh --bundle dist/pi-pocket-desktop-linux-x86_64.tar.gz \
+            --out dist/pi-pocket-desktop-x86_64.AppImage
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          ./scripts/package-deb.sh --bundle dist/pi-pocket-desktop-linux-x86_64.tar.gz \
+            --out "dist/pi-pocket-desktop_${version/-/\~}_amd64.deb"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pi-pocket-desktop-linux-x86_64-packages
+          path: |
+            dist/pi-pocket-desktop-x86_64.AppImage
+            dist/pi-pocket-desktop_*_amd64.deb
+          if-no-files-found: error
 
   build-macos:
     name: macOS ${{ matrix.arch }} Bundle
@@ -53,6 +105,7 @@ jobs:
             os: macos-15-intel
             node_sha: 82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -69,6 +122,8 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
           NODE_SHA: ${{ matrix.node_sha }}
+          # macOS tar must not add AppleDouble (`._*`) files or xattr headers to the archive.
+          COPYFILE_DISABLE: "1"
         run: |
           set -euo pipefail
           STAGE="dist/pi-pocket-desktop-macos-${ARCH}"
@@ -77,6 +132,7 @@ jobs:
           mkdir -p "$STAGE/node" "$STAGE/server" "$STAGE/assets"
           cp target/release/pi-pocket-desktop "$STAGE/"
           cp assets/pi-pocket-desktop.svg "$STAGE/assets/"
+          cp LICENSE THIRD-PARTY-NOTICES "$STAGE/"
           NODE_TGZ="node-v${NODE_VERSION}-darwin-${ARCH}.tar.gz"
           curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_TGZ}" -o "$NODE_TGZ"
           echo "${NODE_SHA}  ${NODE_TGZ}" | shasum -a 256 -c -
@@ -95,6 +151,8 @@ jobs:
   build-windows:
     name: Windows x64 Bundle
     runs-on: windows-latest
+    # The Windows release build is the slowest: 50 minutes or more when cold.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -117,6 +175,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$stage\server", "$stage\assets" | Out-Null
           Copy-Item "target\release\pi-pocket-desktop.exe" "$stage\"
           Copy-Item "assets\pi-pocket-desktop.svg" "$stage\assets\"
+          Copy-Item "LICENSE", "THIRD-PARTY-NOTICES" "$stage\"
 
           $nodeZip = "node-v$($env:NODE_VERSION)-win-x64.zip"
           Invoke-WebRequest -Uri "https://nodejs.org/dist/v$($env:NODE_VERSION)/$nodeZip" -OutFile $nodeZip
@@ -145,9 +204,43 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build-linux, build-macos, build-windows]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/release-notes
+
+      - name: The tag matches the app version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [[ "$TAG" != "v$version" ]]; then
+            echo "::error::The tag $TAG does not match the workspace version $version (Cargo.toml)."
+            exit 1
+          fi
+
+      # The release text is `.github/release-notes/<tag>.md` when it exists, followed by the
+      # notes that GitHub generates (the merged pull requests since the last tag).
+      - name: Find the release notes
+        id: notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          notes=".github/release-notes/${TAG}.md"
+          if [[ -s "$notes" ]]; then
+            echo "Release notes: $notes"
+          else
+            echo "::warning::No $notes: the release text is only the generated notes."
+            notes=""
+          fi
+          echo "path=$notes" >> "$GITHUB_OUTPUT"
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: release-artifacts
@@ -157,10 +250,21 @@ jobs:
         working-directory: release-artifacts
         run: |
           set -euo pipefail
-          sha256sum -- *.tar.gz *.zip > SHA256SUMS
+          # Every kind of package that the build jobs make; a kind that is missing is skipped.
+          shopt -s nullglob
+          files=(*.tar.gz *.zip *.AppImage *.deb *.dmg *.exe)
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "::error::No release files were downloaded."
+            exit 1
+          fi
+          sha256sum -- "${files[@]}" > SHA256SUMS
           cat SHA256SUMS
 
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: release-artifacts/*
+          body_path: ${{ steps.notes.outputs.path }}
           generate_release_notes: true
+          # A tag with a hyphen (`v0.1.0-alpha.1`, `v0.2.0-rc.1`) is a pre-release, not "Latest".
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true

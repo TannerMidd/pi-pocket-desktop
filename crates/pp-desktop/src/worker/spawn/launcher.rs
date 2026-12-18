@@ -390,11 +390,40 @@ fn app_owned_update_block_reason(status: &UpdatesStatus) -> Option<String> {
     ))
 }
 
+/// Where a newer Pi Pocket Desktop, with a newer server inside, comes from.
+pub(crate) const DESKTOP_RELEASES_URL: &str =
+    "https://github.com/TannerMidd/pi-pocket-desktop/releases";
+
+/// The start of the server's blocker for an npm install that its user cannot write to
+/// (`src/server/updates.ts` of Pi Pocket 0.36). It names the install folder (a read-only AppImage
+/// mount, `/opt` of the `.deb`) and advises `npm install -g`, which is wrong for an app-owned server.
+const SERVER_NOT_WRITABLE_BLOCKER: &str = "The server's user cannot write to ";
+
+/// The blocker that replaces [`SERVER_NOT_WRITABLE_BLOCKER`] for an app-owned server (REL-1).
+fn app_owned_not_writable_blocker() -> String {
+    format!(
+        "This Pi Pocket server is part of Pi Pocket Desktop. Install a newer Pi Pocket Desktop \
+         to update it: {DESKTOP_RELEASES_URL}"
+    )
+}
+
 /// Adds the block reason to the blockers of an updates status, so the Updates screen shows it and
-/// disables "Update & Restart". Other events pass unchanged.
+/// disables "Update & Restart", and replaces the server's "cannot write" blocker with the way to
+/// update an app-owned server. Other events pass unchanged.
 pub(super) fn guard_app_owned_update_event(ev: ServerEvent) -> ServerEvent {
     match ev {
         ServerEvent::UpdatesStatusLoaded(mut status) => {
+            let packaged = app_owned_not_writable_blocker();
+            let mut replaced = false;
+            status.blockers.retain(|blocker| {
+                let not_writable = blocker.starts_with(SERVER_NOT_WRITABLE_BLOCKER);
+                replaced |= not_writable;
+
+                !not_writable
+            });
+            if replaced && !status.blockers.contains(&packaged) {
+                status.blockers.push(packaged);
+            }
             if let Some(reason) = app_owned_update_block_reason(&status)
                 && !status.blockers.contains(&reason)
             {
@@ -635,6 +664,32 @@ mod tests {
         let mut odd = status_with_latest(None);
         odd.latest = Some(serde_json::json!({ "tag": "v1" }));
         assert_eq!(app_owned_update_block_reason(&odd), None);
+    }
+
+    #[test]
+    fn rel1_guard_replaces_the_npm_not_writable_blocker_of_a_packaged_server() {
+        let mut status = status_with_latest(Some(compat::TESTED_SERVER_VERSION));
+        status.blockers = vec![
+            "The server's user cannot write to /tmp/.mount_PiPocXYZ/usr/share/pi-pocket-desktop/server/lib/node_modules/pi-pocket and its global node_modules folder. Update it as the user who owns it with `npm install -g pi-pocket@latest` (a system install may need sudo).".to_string(),
+            "Other blocker".to_string(),
+        ];
+        let ServerEvent::UpdatesStatusLoaded(guarded) =
+            guard_app_owned_update_event(ServerEvent::UpdatesStatusLoaded(status))
+        else {
+            panic!("the event kind must not change");
+        };
+        assert_eq!(guarded.blockers.len(), 2, "{:?}", guarded.blockers);
+        assert_eq!(guarded.blockers[0], "Other blocker");
+        let packaged = &guarded.blockers[1];
+        assert!(packaged.contains("part of Pi Pocket Desktop"), "{packaged}");
+        assert!(packaged.contains(DESKTOP_RELEASES_URL), "{packaged}");
+        assert!(!packaged.contains("npm") && !packaged.contains("/tmp/"), "{packaged}");
+
+        let again = guard_app_owned_update_event(ServerEvent::UpdatesStatusLoaded(guarded));
+        let ServerEvent::UpdatesStatusLoaded(again) = again else {
+            unreachable!()
+        };
+        assert_eq!(again.blockers.len(), 2, "the blocker must not repeat");
     }
 
     #[test]
