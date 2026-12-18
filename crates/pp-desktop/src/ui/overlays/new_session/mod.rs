@@ -1,4 +1,4 @@
-mod folder_picker;
+pub(crate) mod folder_picker;
 mod worktree;
 
 use pp_state::AppAction;

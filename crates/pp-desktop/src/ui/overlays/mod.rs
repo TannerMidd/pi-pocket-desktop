@@ -3,7 +3,7 @@ mod branch_picker;
 mod connect;
 mod launcher;
 mod model_picker;
-mod new_session;
+pub(crate) mod new_session;
 mod session_menu;
 mod shortcuts;
 mod widgets;

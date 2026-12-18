@@ -462,6 +462,12 @@ pub struct DesktopState {
     // ── lane: sessions.actions ────────────────────────────────────────
     //    sessions.actions: add new items at the end of this lane.
     // ── end of sessions.actions lane header ──
+    /// In-flight worktree removal `(conversation_id, branch)` (P-026).
+    pub worktree_remove_busy: Option<(ConversationId, String)>,
+    /// Conversation whose worktree removal hit 409 "uncommitted changes" (P-026).
+    pub worktree_remove_dirty: Option<ConversationId>,
+    /// When `Some(id)`, the worktree overlay shows the folder picker in change-folder mode (P-025).
+    pub change_folder_session: Option<ConversationId>,
     // ── lane: sessions.find ───────────────────────────────────────────
     //    sessions.find: add new items at the end of this lane.
     // ── end of sessions.find lane header ──
@@ -788,6 +794,9 @@ impl DesktopState {
             // ── lane: sessions.actions ────────────────────────────────────────
             //    sessions.actions: add new items at the end of this lane.
             // ── end of sessions.actions lane header ──
+            worktree_remove_busy: None,
+            worktree_remove_dirty: None,
+            change_folder_session: None,
             // ── lane: sessions.find ───────────────────────────────────────────
             //    sessions.find: add new items at the end of this lane.
             // ── end of sessions.find lane header ──

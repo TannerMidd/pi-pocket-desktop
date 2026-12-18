@@ -2948,3 +2948,209 @@ async fn t40_x117_refresh_models_emits_backend_event_with_provider_errors() {
     assert_eq!(refreshed[0].errors[0].provider, "anthropic");
     assert_eq!(refreshed[0].errors[0].message, "401 Unauthorized");
 }
+
+#[tokio::test]
+async fn b111b_p026_remove_worktree_posts_payload_and_409_uncommitted_leads_to_remove_anyway() {
+    let seen_bodies: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_bodies_srv = seen_bodies.clone();
+    let req_count = Arc::new(AtomicU64::new(0));
+    let req_count_srv = req_count.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let seen_bodies = seen_bodies_srv.clone();
+            let req_count = req_count_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                let first_line = raw.lines().next().unwrap_or("");
+                let body_str = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+                if first_line.starts_with("POST ") && first_line.contains("/c/42/worktree") {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(body_str) {
+                        seen_bodies.lock().unwrap().push(val);
+                    }
+                    let idx = req_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let (status, resp_body) = match idx {
+                        0 => (
+                            "409 Conflict",
+                            r#"{"error":"The worktree has uncommitted changes."}"#,
+                        ),
+                        1 => ("200 OK", r#"{"ok":true}"#),
+                        _ => (
+                            "409 Conflict",
+                            r#"{"error":"Pi is working in this session."}"#,
+                        ),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else {
+                    let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+
+    let client = PocketClient::new(format!("http://{addr}"), "test-token").expect("client");
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+    let bg_map = Arc::new(Mutex::new(HashMap::new()));
+
+    // 1) RemoveWorktree { force: false } -> posts {remove: true, force: false}; 409 uncommitted changes -> WorktreeRemoveDirty
+    let cmd_soft = BackendCommand::App(AppAction::RemoveWorktree {
+        id: 42,
+        force: false,
+    });
+    assert!(!cmd_soft.is_passive());
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        1,
+        bg_map.clone(),
+        cmd_soft,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    let mut st = crate::app_state::DesktopState::new_with_demo(None, None, false);
+    st.app.active_session = Some(42);
+    let mut room = pp_state::RoomState::default();
+    room.header.id = 42;
+    room.header.worktree = Some(pp_protocol::types::SessionWorktree {
+        path: Some("/wt/42".into()),
+        branch: "feat/wt".into(),
+        source: "/repo".into(),
+    });
+    st.app.rooms.insert(42, room);
+    st.open_overlay(crate::app_state::Overlay::Worktree);
+    st.worktree_remove_busy = Some((42, "feat/wt".into()));
+
+    let evs_after_soft: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs_after_soft
+            .iter()
+            .any(|e| matches!(e, BackendEvent::WorktreeRemoveDirty { conv_id: 42 })),
+        "409 uncommitted changes must emit WorktreeRemoveDirty, got {evs_after_soft:?}"
+    );
+    assert!(
+        !evs_after_soft
+            .iter()
+            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
+        "409 uncommitted changes must not emit global ActionError: {evs_after_soft:?}"
+    );
+    for ev in evs_after_soft {
+        st.apply_backend_event(ev);
+    }
+    assert_eq!(
+        st.worktree_remove_dirty,
+        Some(42),
+        "409 uncommitted changes must enter the Remove anyway state"
+    );
+    assert_eq!(st.worktree_remove_busy, None);
+
+    // 2) RemoveWorktree { force: true } -> posts {remove: true, force: true}; 200 -> WorktreeRemoved
+    st.worktree_remove_busy = Some((42, "feat/wt".into()));
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        2,
+        bg_map.clone(),
+        BackendCommand::App(AppAction::RemoveWorktree {
+            id: 42,
+            force: true,
+        }),
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    let evs_after_force: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs_after_force
+            .iter()
+            .any(|e| matches!(e, BackendEvent::WorktreeRemoved { conv_id: 42 })),
+        "force remove 200 must emit WorktreeRemoved, got {evs_after_force:?}"
+    );
+    for ev in evs_after_force {
+        st.apply_backend_event(ev);
+    }
+    assert_eq!(st.overlay, None, "successful remove must close the sheet");
+    assert_eq!(st.worktree_remove_dirty, None);
+    assert_eq!(
+        st.app.notices.last().map(|n| n.message.as_str()),
+        Some("Removed the worktree. The branch feat/wt stays.")
+    );
+
+    // 3) Other 409 refusal (not uncommitted changes) -> WorktreeRemoveFailed + ActionError
+    st.worktree_remove_busy = Some((42, "feat/wt".into()));
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        3,
+        bg_map,
+        BackendCommand::App(AppAction::RemoveWorktree {
+            id: 42,
+            force: false,
+        }),
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    let evs_after_other: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs_after_other
+            .iter()
+            .any(|e| matches!(e, BackendEvent::WorktreeRemoveFailed { conv_id: 42 })),
+        "other refusal must emit WorktreeRemoveFailed, got {evs_after_other:?}"
+    );
+    assert!(
+        evs_after_other.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::ActionError(msg)) if msg == "Pi is working in this session."
+        )),
+        "other refusal must surface the server error message: {evs_after_other:?}"
+    );
+    for ev in evs_after_other {
+        st.apply_backend_event(ev);
+    }
+    assert_eq!(st.worktree_remove_busy, None);
+    assert_eq!(st.worktree_remove_dirty, None);
+
+    let bodies = seen_bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 3);
+    assert_eq!(
+        bodies[0],
+        serde_json::json!({ "remove": true, "force": false })
+    );
+    assert_eq!(
+        bodies[1],
+        serde_json::json!({ "remove": true, "force": true })
+    );
+    assert_eq!(
+        bodies[2],
+        serde_json::json!({ "remove": true, "force": false })
+    );
+
+    server.abort();
+}

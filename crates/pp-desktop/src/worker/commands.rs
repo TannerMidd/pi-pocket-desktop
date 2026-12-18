@@ -476,7 +476,8 @@ pub fn is_passive_action(action: &AppAction) -> bool {
         //    sessions.actions: add new items at the end of this lane.
         // ── end of sessions.actions lane header ──
         AppAction::UpdateSession { .. }
-        | AppAction::Fork { .. } => false,
+        | AppAction::Fork { .. }
+        | AppAction::RemoveWorktree { .. } => false,
         // ── lane: sessions.find ───────────────────────────────────────────
         //    sessions.find: add new items at the end of this lane.
         // ── end of sessions.find lane header ──
@@ -861,6 +862,18 @@ pub enum BackendEvent {
     // ── end of sessions.actions lane header ──
     CleanupPlanLoaded(CleanupPlanResponse),
     CleanupJobLoaded(CleanupJobResponse),
+    /// Worktree removal succeeded (`POST /api/c/:id/worktree`, P-026).
+    WorktreeRemoved {
+        conv_id: ConversationId,
+    },
+    /// Worktree removal hit 409 "uncommitted changes" (`POST /api/c/:id/worktree`, P-026).
+    WorktreeRemoveDirty {
+        conv_id: ConversationId,
+    },
+    /// Worktree removal failed for another reason; clears busy state (P-026).
+    WorktreeRemoveFailed {
+        conv_id: ConversationId,
+    },
     // ── lane: sessions.find ───────────────────────────────────────────
     //    sessions.find: add new items at the end of this lane.
     // ── end of sessions.find lane header ──

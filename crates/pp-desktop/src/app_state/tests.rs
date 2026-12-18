@@ -2229,3 +2229,102 @@ fn b108e_x107_peeks_resubscribes_only_when_tile_ids_change() {
         "closed Peeks tab must not send SubscribePeeks on session changes"
     );
 }
+
+#[test]
+fn b111b_p025_slash_cwd_dispatches_configure_with_cwd() {
+    let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.app.active_session = Some(42);
+    let mut room = RoomState::default();
+    room.header.id = 42;
+    room.header.cwd = "/workspace/repo".into();
+    room.agent.cwd = "/workspace/repo".into();
+    st.app.rooms.insert(42, room);
+
+    assert!(st.execute_slash_command("/cwd /tmp/x"));
+    let cmd = rx.try_recv().expect("expected Configure command");
+    assert!(
+        matches!(
+            cmd,
+            BackendCommand::App(AppAction::Configure {
+                id: 42,
+                model: None,
+                thinking_level: None,
+                cwd: Some(ref path),
+            }) if path == "/tmp/x"
+        ),
+        "expected Configure {{ cwd: Some(\"/tmp/x\") }}, got {cmd:?}"
+    );
+
+    // Relative path resolves against the session's current working directory.
+    assert!(st.execute_slash_command("/cwd packages/app"));
+    let rel_cmd = rx.try_recv().expect("expected relative Configure command");
+    assert!(
+        matches!(
+            rel_cmd,
+            BackendCommand::App(AppAction::Configure {
+                id: 42,
+                cwd: Some(ref path),
+                ..
+            }) if path == "/workspace/repo/packages/app"
+        ),
+        "expected resolved relative cwd, got {rel_cmd:?}"
+    );
+
+    // Bare `/cwd` opens the folder picker in change mode and browses the current folder.
+    assert!(st.execute_slash_command("/cwd"));
+    assert_eq!(st.overlay, Some(Overlay::Worktree));
+    assert_eq!(st.change_folder_session, Some(42));
+    let browse_cmd = rx.try_recv().expect("expected BrowseFs command");
+    assert!(
+        matches!(
+            browse_cmd,
+            BackendCommand::App(AppAction::BrowseFs {
+                path: Some(ref p),
+                hidden: false,
+            }) if p == "/workspace/repo"
+        ),
+        "expected BrowseFs for current folder, got {browse_cmd:?}"
+    );
+}
+
+#[test]
+fn b111b_p026_worktree_remove_events_update_state_and_show_web_notice() {
+    let mut st = DesktopState::new_with_demo(None, None, false);
+    st.app.active_session = Some(7);
+    let mut room = RoomState::default();
+    room.header.id = 7;
+    room.header.worktree = Some(pp_protocol::types::SessionWorktree {
+        path: Some("/wt/feat-demo".into()),
+        branch: "feat/demo".into(),
+        source: "/repo".into(),
+    });
+    st.app.rooms.insert(7, room);
+    st.open_overlay(Overlay::Worktree);
+    st.worktree_remove_busy = Some((7, "feat/demo".into()));
+
+    // 409 uncommitted changes enters dirty ("Remove anyway") state and clears busy.
+    st.apply_backend_event(BackendEvent::WorktreeRemoveDirty { conv_id: 7 });
+    assert_eq!(st.worktree_remove_busy, None);
+    assert_eq!(st.worktree_remove_dirty, Some(7));
+    assert_eq!(st.overlay, Some(Overlay::Worktree));
+
+    // Another failure clears busy without altering dirty state.
+    st.worktree_remove_busy = Some((7, "feat/demo".into()));
+    st.apply_backend_event(BackendEvent::WorktreeRemoveFailed { conv_id: 7 });
+    assert_eq!(st.worktree_remove_busy, None);
+
+    // Success closes the sheet and shows the web notice even if SSE already cleared worktree.
+    st.worktree_remove_busy = Some((7, "feat/demo".into()));
+    st.app.rooms.get_mut(&7).unwrap().header.worktree = None;
+    st.apply_backend_event(BackendEvent::WorktreeRemoved { conv_id: 7 });
+    assert_eq!(st.worktree_remove_busy, None);
+    assert_eq!(st.worktree_remove_dirty, None);
+    assert_eq!(st.overlay, None);
+    let notice = st.app.notices.last().expect("expected removal notice");
+    assert_eq!(notice.level, "info");
+    assert_eq!(
+        notice.message,
+        "Removed the worktree. The branch feat/demo stays."
+    );
+}
