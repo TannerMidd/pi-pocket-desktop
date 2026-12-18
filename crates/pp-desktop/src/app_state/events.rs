@@ -670,6 +670,7 @@ impl DesktopState {
             // ── end of transcript.view lane header ──
             BackendEvent::ImageBytesReady { key, bytes } => {
                 let is_file = key.starts_with("file:");
+                let file_key = is_file.then(|| key.clone());
                 if is_file
                     && key.to_ascii_lowercase().ends_with(".svg")
                     && let Ok(svg_src) = std::str::from_utf8(&bytes)
@@ -679,7 +680,8 @@ impl DesktopState {
                 } else {
                     self.cache_image_bytes(key, bytes);
                 }
-                if is_file {
+                if let Some(file_key) = file_key {
+                    self.attach_restored_preview_for_key(&file_key);
                     self.bump_file_viewer_ui();
                 }
             }
