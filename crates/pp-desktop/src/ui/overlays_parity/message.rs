@@ -18,6 +18,7 @@ use crate::worker::BackendCommand;
 use crate::ui::overlays::{
     badge_pill, checkbox_box, push_modal,
 };
+use crate::ui::sheets_settings::widgets::{segment_item, segmented_container};
 
 use super::find::entry_searchable_text;
 use super::widgets::{overlay_edit_text, truncate_chars, collapse_whitespace, worktree_preview_banner, empty_state_box, parity_modal_header, icon_primary_button, icon_secondary_button, sheet_action_row};
@@ -151,6 +152,74 @@ fn can_branch(s: &DesktopState, room: &RoomState) -> bool {
         && !is_worktree_released(s, room.header.id)
 }
 
+/// Active presentation mode for `entry_kind` (`presentationMode` in `web/entry-presentation.js`).
+fn current_presentation_mode(s: &DesktopState, kind: &str) -> &'static str {
+    match s.presentation_mode.get(kind).map(String::as_str) {
+        Some("open") => "open",
+        Some("hidden") => "hidden",
+        _ => "folded",
+    }
+}
+
+/// Updates the presentation mode for `kind` across rooms, resets per-entry open toggles for that
+/// kind (matching web `onPresentationMode`), invalidates transcript memos, and fetches clipped
+/// entries in the active room when switching to `"open"`.
+fn set_presentation_mode_for_kind(st: &mut DesktopState, kind: &str, mode: &str) {
+    if st.presentation_mode.get(kind).map(String::as_str) == Some(mode) {
+        return;
+    }
+    st.presentation_mode
+        .insert(kind.to_string(), mode.to_string());
+    st.save_prefs();
+
+    let active_cid = st.app.active_session;
+    let mut fetch_clipped: Vec<(u64, u64)> = Vec::new();
+    for (&cid, room) in &mut st.app.rooms {
+        let mut matching_ids: Vec<(u64, bool)> = Vec::new();
+        for entry in room.entries.values() {
+            if let ClientEntry::User {
+                id,
+                presentation: Some(pres),
+                ..
+            } = entry
+                && pres.entry_kind == kind
+            {
+                matching_ids.push((*id, pres.clipped.is_some()));
+            }
+        }
+        for entry in &room.history_entries {
+            if let ClientEntry::User {
+                id,
+                presentation: Some(pres),
+                ..
+            } = entry
+                && pres.entry_kind == kind
+            {
+                matching_ids.push((*id, pres.clipped.is_some()));
+            }
+        }
+        if !matching_ids.is_empty() {
+            room.entries_rev = room.entries_rev.wrapping_add(1);
+        }
+        for (eid, is_clipped) in matching_ids {
+            st.app
+                .expanded_tools
+                .remove(&format!("presented:{cid}:{eid}"));
+            let rev = room.entry_revs.entry(eid).or_insert(0);
+            *rev = rev.wrapping_add(1);
+            if mode == "open" && is_clipped && active_cid == Some(cid) {
+                fetch_clipped.push((cid, eid));
+            }
+        }
+    }
+    for (cid, eid) in fetch_clipped {
+        st.send_command(BackendCommand::LoadFullEntry {
+            id: cid,
+            entry_id: eid,
+        });
+    }
+}
+
 pub(super) fn push_message_actions(
     overlays: &mut Vec<El>,
     s: &DesktopState,
@@ -257,17 +326,23 @@ pub(super) fn push_message_actions(
         .map(|prompt| (prompt.id(), prompt_written_text(prompt)));
     let can_fork = branch_allowed && is_forkable_entry(entry);
     let can_resend = branch_allowed && resend_target.is_some();
-    let presentation = s
-        .presentation_mode
-        .get(&format!("{cid}:{entry_id}"))
-        .cloned()
-        .unwrap_or_else(|| match entry {
-            ClientEntry::Assistant {
-                model: Some(m), ..
-            } => format!("Assistant · {m}"),
-            ClientEntry::User { from: Some(u), .. } => format!("User · {u}"),
-            _ => role_label.to_string(),
-        });
+    let presentation = match entry {
+        ClientEntry::User {
+            presentation: Some(pres),
+            ..
+        } if !pres.label.is_empty() => pres.label.clone(),
+        _ => s
+            .presentation_mode
+            .get(&format!("{cid}:{entry_id}"))
+            .cloned()
+            .unwrap_or_else(|| match entry {
+                ClientEntry::Assistant {
+                    model: Some(m), ..
+                } => format!("Assistant · {m}"),
+                ClientEntry::User { from: Some(u), .. } => format!("User · {u}"),
+                _ => role_label.to_string(),
+            }),
+    };
 
     let header = parity_modal_header(
         &icons::CHAT,
@@ -315,6 +390,69 @@ pub(super) fn push_message_actions(
                     .child(text(preview_text).font(k.ty.small).color(t.body).flow()),
             ),
     );
+
+    if !s.message_sheet_edit_mode
+        && !s.message_sheet_model_picker
+        && let ClientEntry::User {
+            presentation: Some(pres),
+            ..
+        } = entry
+        && !pres.entry_kind.is_empty()
+    {
+        let kind = pres.entry_kind.clone();
+        let active_mode = current_presentation_mode(s, &kind);
+        let desc = if pres.label.is_empty() {
+            "Every input of this kind in this app. Pi still reads them in full.".to_string()
+        } else {
+            format!(
+                "Every \u{201C}{}\u{201D} in this app. Pi still reads them in full.",
+                pres.label
+            )
+        };
+
+        let mut seg = segmented_container(t).key("msg-pres-segmented");
+        for (value, label) in [("open", "Show"), ("folded", "Fold"), ("hidden", "Hide")] {
+            let kind_press = kind.clone();
+            seg = seg.child(segment_item(
+                format!("msg-pres-mode-{value}"),
+                label,
+                active_mode == value,
+                k,
+                t,
+                move |st: &mut DesktopState| {
+                    set_presentation_mode_for_kind(st, &kind_press, value);
+                },
+            ));
+        }
+
+        body = body.child(
+            row()
+                .key("msg-sheet-presentation-choice")
+                .w_full()
+                .min_w(0.0)
+                .px(10.0)
+                .py(8.0)
+                .gap(10.0)
+                .items_center()
+                .radius(t.r_card)
+                .fill(t.card)
+                .border(1.0, t.hair)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .fluid()
+                        .gap(2.0)
+                        .child(
+                            text("Show inputs like this")
+                                .font(k.ty.ui_medium)
+                                .color(t.text)
+                                .flow(),
+                        )
+                        .child(text(desc).font(k.ty.small).color(t.muted).flow()),
+                )
+                .child(seg),
+        );
+    }
 
     if released_worktree && steer_allowed && !scoped && branchable_session {
         body = body.child(
@@ -1278,6 +1416,175 @@ mod tests {
         assert!(!has_key(&rt, "msg-act-edit"));
         assert!(!has_key(&rt, "msg-act-resend-same"));
         assert!(!has_key(&rt, "msg-act-resend-model"));
+    }
+
+    #[test]
+    fn b318d_p079_message_sheet_sets_mode_for_kind() {
+        let clipped_deploy = ClientEntry::User {
+            id: 11,
+            text: "Clipped deploy log body".into(),
+            images: 0,
+            from: None,
+            files: None,
+            at: None,
+            presentation: Some(EntryPresentation {
+                entry_kind: "x.deploy.run".into(),
+                label: "Deploy".into(),
+                summary: Some("prod".into()),
+                clipped: Some(4096),
+                prefixed: false,
+            }),
+        };
+        let second_deploy = ClientEntry::User {
+            id: 12,
+            text: "Second deploy body".into(),
+            images: 0,
+            from: None,
+            files: None,
+            at: None,
+            presentation: Some(EntryPresentation {
+                entry_kind: "x.deploy.run".into(),
+                label: "Deploy".into(),
+                summary: Some("staging".into()),
+                clipped: None,
+                prefixed: false,
+            }),
+        };
+        let other_kind = ClientEntry::User {
+            id: 13,
+            text: "Other module body".into(),
+            images: 0,
+            from: None,
+            files: None,
+            at: None,
+            presentation: Some(EntryPresentation {
+                entry_kind: "x.other.note".into(),
+                label: "Other".into(),
+                summary: Some("memo".into()),
+                clipped: None,
+                prefixed: false,
+            }),
+        };
+        let plain_user = user_entry(14, "Normal user message");
+
+        // Regular user entry must not show the presentation choice section.
+        let room = make_room(vec![
+            clipped_deploy.clone(),
+            second_deploy.clone(),
+            other_kind.clone(),
+            plain_user.clone(),
+        ]);
+        let (mut st, _rx) = make_state(room.clone(), "owner", None, None);
+        st.open_overlay(Overlay::MessageActions { entry_id: 14 });
+        let rt_plain = run_ui(st);
+        assert!(
+            !has_key(&rt_plain, "msg-sheet-presentation-choice"),
+            "P-079: plain user entry must not show presentation mode choice"
+        );
+
+        // Presented user entry shows Show / Fold / Hide segmented control and updates kind mode.
+        let (mut st, mut rx) = make_state(room, "owner", None, None);
+        st.open_overlay(Overlay::MessageActions { entry_id: 11 });
+        let mut rt = run_ui(st);
+
+        assert_no_horizontal_overflow(&rt, "message-actions", "message sheet presentation choice");
+        assert!(
+            has_key(&rt, "msg-sheet-presentation-choice"),
+            "P-079: presented user entry must show presentation choice in message sheet"
+        );
+        assert!(has_key(&rt, "msg-pres-mode-open"));
+        assert!(has_key(&rt, "msg-pres-mode-folded"));
+        assert!(has_key(&rt, "msg-pres-mode-hidden"));
+
+        // Switch to Show ("open"): sets mode for x.deploy.run, leaves x.other.note untouched,
+        // fetches clipped deploy entry, and updates transcript rows to full messages.
+        rt.click("msg-pres-mode-open");
+        rt.frame(0.4);
+        rt.frame(0.5);
+        assert_eq!(
+            rt.state.presentation_mode.get("x.deploy.run").map(String::as_str),
+            Some("open")
+        );
+        assert!(
+            !rt.state.presentation_mode.contains_key("x.other.note"),
+            "P-079: setting mode for one kind must not alter other kinds"
+        );
+        let cmds = drain_cmds(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::LoadFullEntry {
+                    id: 101,
+                    entry_id: 11,
+                }
+            )),
+            "P-079: switching to open must dispatch LoadFullEntry for clipped entries of that kind, got {cmds:?}"
+        );
+        assert!(
+            has_key(&rt, "primary-user-12-card") || has_key(&rt, "primary-user-12"),
+            "P-079: switching x.deploy.run to open must draw matching transcript entries as messages"
+        );
+        assert!(
+            has_key(&rt, "primary-presented-13-head"),
+            "P-079: other kind must remain folded"
+        );
+
+        // Switch to Hide ("hidden"): sets mode to "hidden" and hides both deploy entries.
+        rt.click("msg-pres-mode-hidden");
+        rt.frame(0.6);
+        rt.frame(0.7);
+        assert_eq!(
+            rt.state.presentation_mode.get("x.deploy.run").map(String::as_str),
+            Some("hidden")
+        );
+        assert!(
+            has_key(&rt, "primary-presented-11-anchor")
+                && has_key(&rt, "primary-presented-12-anchor"),
+            "P-079: switching x.deploy.run to hidden must draw hidden anchors for all entries of that kind"
+        );
+        assert!(
+            has_key(&rt, "primary-presented-13-head"),
+            "P-079: hiding x.deploy.run must leave x.other.note folded"
+        );
+
+        // Switch back to Fold ("folded"): sets mode to "folded" and restores folded lines.
+        rt.click("msg-pres-mode-folded");
+        rt.frame(0.8);
+        rt.frame(0.9);
+        assert_eq!(
+            rt.state.presentation_mode.get("x.deploy.run").map(String::as_str),
+            Some("folded")
+        );
+        assert!(
+            has_key(&rt, "primary-presented-11-head") && has_key(&rt, "primary-presented-12-head"),
+            "P-079: switching back to folded must restore folded lines"
+        );
+
+        // Long unspaced presentation label inside MessageSheet wraps cleanly without overflow.
+        let long_room = make_room(vec![ClientEntry::User {
+            id: 99,
+            text: "Long label payload".into(),
+            images: 0,
+            from: None,
+            files: None,
+            at: None,
+            presentation: Some(EntryPresentation {
+                entry_kind: "x.deploy.long".into(),
+                label: "VeryLongUnspacedExtensionPresentationLabelForOverflowCheckInMessageSheet"
+                    .into(),
+                summary: None,
+                clipped: None,
+                prefixed: false,
+            }),
+        }]);
+        let (mut st_long, _rx_long) = make_state(long_room, "owner", None, None);
+        st_long.open_overlay(Overlay::MessageActions { entry_id: 99 });
+        let rt_long = run_ui(st_long);
+        assert_no_horizontal_overflow(
+            &rt_long,
+            "message-actions",
+            "message sheet presentation choice with long label",
+        );
     }
 }
 
