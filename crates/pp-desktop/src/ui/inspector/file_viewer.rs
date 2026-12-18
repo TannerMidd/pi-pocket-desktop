@@ -143,10 +143,13 @@ fn viewer_action_btn_tx(
     let body = kit_focus_ring(
         row()
             .key(key)
+            .min_w(24.0)
+            .min_h(24.0)
             .px(8.5)
             .py(4.0)
             .gap(4.5)
             .items_center()
+            .justify_center()
             .radius(t.r_control)
             .fill(t.card)
             .border(1.0, t.hair_strong)
@@ -176,10 +179,13 @@ fn viewer_action_btn(
 ) -> El {
     let body = row()
         .key(key)
+        .min_w(24.0)
+        .min_h(24.0)
         .px(8.5)
         .py(4.0)
         .gap(4.5)
         .items_center()
+        .justify_center()
         .radius(t.r_control)
         .fill(t.card)
         .border(1.0, t.hair_strong)
@@ -468,7 +474,11 @@ pub(super) fn render_file_viewer(
             .items_center()
             .fill(t.card)
             .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-            .child(icons::svg(&icons::FILE, 13.5, t.muted).key("file-viewer-icon"))
+            .child(
+                icons::svg(&icons::FILE, 13.5, t.muted)
+                    .key("file-viewer-icon")
+                    .a11y_hidden(),
+            )
             .child(
                 text(display_path)
                     .key("file-viewer-path")
@@ -495,9 +505,12 @@ pub(super) fn render_file_viewer(
         if is_text && !preview_on {
             let wrap_visual = row()
                 .key("file-viewer-wrap-toggle")
+                .min_w(24.0)
+                .min_h(24.0)
                 .px(7.0)
                 .py(2.5)
                 .items_center()
+                .justify_center()
                 .radius(t.r_control)
                 .fill(if wrap_on { t.brand_soft } else { t.card_raised })
                 .border(
@@ -541,7 +554,7 @@ pub(super) fn render_file_viewer(
         viewer_header = viewer_header.child(sheet_button(
             row()
                 .key("file-viewer-close")
-                .size(22.0, 22.0)
+                .size(24.0, 24.0)
                 .center()
                 .radius(t.r_row)
                 .hover_fill(k.c.hover)
@@ -572,10 +585,13 @@ pub(super) fn render_file_viewer(
         if is_markdown {
             let preview_visual = row()
                 .key("file-viewer-preview-toggle")
+                .min_w(24.0)
+                .min_h(24.0)
                 .px(8.5)
                 .py(4.0)
                 .gap(4.5)
                 .items_center()
+                .justify_center()
                 .radius(t.r_control)
                 .fill(if preview_on { t.brand_soft } else { t.card })
                 .border(
@@ -612,7 +628,7 @@ pub(super) fn render_file_viewer(
             action_bar = action_bar.child(sheet_toggle(
                 preview_visual,
                 if preview_on {
-                    "Show source"
+                    "Source (raw Markdown)"
                 } else {
                     "Preview Markdown"
                 },
@@ -760,25 +776,27 @@ pub(super) fn render_file_viewer(
                 && let Some(img) = s.decoded_images.get(decoded_key)
             {
                 let lb_key = decoded_key.clone();
+                let img_btn = sheet_button(
+                    el().key(format!("file-img-preview-{decoded_key}"))
+                        .w_full()
+                        .h(260.0)
+                        .radius(t.r_card)
+                        .fill(t.card)
+                        .border(1.0, t.hair)
+                        .clip_rounded(t.r_card)
+                        .pixels_fit(img.pixels(), SurfaceFit::Fit)
+                        .help("Open in lightbox"),
+                    format!("Open {display_path} in lightbox"),
+                    false,
+                    k,
+                    move |st: &mut DesktopState| {
+                        st.lightbox_image_key = Some(lb_key.clone());
+                        st.lightbox_title = title_for_lb.clone();
+                        st.open_overlay(Overlay::ImageLightbox);
+                    },
+                );
                 content_col = content_col
-                    .child(
-                        el().key(format!("file-img-preview-{decoded_key}"))
-                            .w_full()
-                            .h(260.0)
-                            .radius(t.r_card)
-                            .fill(t.card)
-                            .border(1.0, t.hair)
-                            .clip_rounded(t.r_card)
-                            .pixels_fit(img.pixels(), SurfaceFit::Fit)
-                            .cursor(Cursor::Pointer)
-                            .hit()
-                            .help("Click to open in lightbox")
-                            .on_press(move |st: &mut DesktopState| {
-                                st.lightbox_image_key = Some(lb_key.clone());
-                                st.lightbox_title = title_for_lb.clone();
-                                st.open_overlay(Overlay::ImageLightbox);
-                            }),
-                    )
+                    .child(img_btn)
                     .child(
                         text("Click preview to open full-size lightbox")
                             .key("file-img-lightbox-hint")
@@ -804,7 +822,7 @@ pub(super) fn render_file_viewer(
                                 .key("file-img-error-msg")
                                 .gap(6.0)
                                 .items_center()
-                                .child(icons::svg(&icons::ALERT, 13.5, t.muted))
+                                .child(icons::svg(&icons::ALERT, 13.5, t.muted).a11y_hidden())
                                 .child(
                                     text("Couldn't load image preview")
                                         .font(k.ty.small)
@@ -920,28 +938,23 @@ pub(super) fn render_file_viewer(
                     format!("{}/{}", view.path.trim_end_matches('/'), entry.name)
                 };
                 let entry_key = format!("file-viewer-entry-{next_path}");
-                content_col = content_col.child(
-                    row()
-                        .key(entry_key)
-                        .w_full()
-                        .px(7.0)
-                        .py(4.0)
-                        .gap(6.0)
-                        .items_center()
-                        .radius(t.r_row)
-                        .hover_fill(k.c.hover)
-                        .cursor(Cursor::Pointer)
-                        .hit()
-                        .on_press(move |st: &mut DesktopState| {
-                            if let Some(r) = st.app.rooms.get_mut(&cid) {
-                                r.selected_file_line = None;
-                            }
-                            st.dispatch(AppAction::ViewFile {
-                                id: cid,
-                                path: next_path.clone(),
-                            });
-                        })
-                        .child(icons::svg(
+                let entry_label = if entry.dir {
+                    format!("{}, folder", entry.name)
+                } else {
+                    entry.name.clone()
+                };
+                let entry_row = row()
+                    .key(entry_key)
+                    .w_full()
+                    .min_h(24.0)
+                    .px(7.0)
+                    .py(4.0)
+                    .gap(6.0)
+                    .items_center()
+                    .radius(t.r_row)
+                    .hover_fill(k.c.hover)
+                    .child(
+                        icons::svg(
                             if entry.dir {
                                 &icons::FOLDER
                             } else {
@@ -949,16 +962,32 @@ pub(super) fn render_file_viewer(
                             },
                             13.5,
                             if entry.dir { t.link } else { t.muted },
-                        ))
-                        .child(
-                            text(&entry.name)
-                                .font(k.ty.mono)
-                                .color(if entry.dir { t.link } else { t.body })
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .truncate(),
-                        ),
-                );
+                        )
+                        .a11y_hidden(),
+                    )
+                    .child(
+                        text(&entry.name)
+                            .font(k.ty.mono)
+                            .color(if entry.dir { t.link } else { t.body })
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    );
+                content_col = content_col.child(sheet_button(
+                    entry_row,
+                    entry_label,
+                    false,
+                    k,
+                    move |st: &mut DesktopState| {
+                        if let Some(r) = st.app.rooms.get_mut(&cid) {
+                            r.selected_file_line = None;
+                        }
+                        st.dispatch(AppAction::ViewFile {
+                            id: cid,
+                            path: next_path.clone(),
+                        });
+                    },
+                ));
             }
         } else {
             content_col = content_col.child(
@@ -2066,6 +2095,270 @@ mod tests {
             "duplicate keys: {:?}",
             rt.duplicate_keys()
         );
+    }
+
+    fn a11y8_color_close(a: rune::Color, b: rune::Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn a11y8_has_kit_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: rune::Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && a11y8_color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn a11y8_tab_to(
+        rt: &mut Runtime<DesktopState>,
+        target_key: &str,
+        clock: &mut f64,
+        ring_color: rune::Color,
+    ) -> usize {
+        let mut seen = Vec::new();
+        for step in 1..=400 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+            if let Some(k) = rt.presented_focus_key().map(str::to_string) {
+                if k == target_key {
+                    *clock += 0.05;
+                    assert!(
+                        a11y8_has_kit_focus_ring(rt, *clock, ring_color),
+                        "A11Y-8: focused `{target_key}` must paint the kit focus ring"
+                    );
+                    eprintln!("A11Y-8 tab_to `{target_key}` reached in {step} presses");
+                    return step;
+                }
+                seen.push(k);
+            }
+        }
+        panic!(
+            "A11Y-8: Tab did not reach `{target_key}` within 400 presses; visited {} keys: {:?}",
+            seen.len(),
+            seen
+        );
+    }
+
+    #[inline(never)]
+    fn a11y8_check_text_file_viewer() {
+        let counts = crate::ui::a11y_budget_tests::measure_prefixes(
+            crate::ui::a11y_budget_tests::View::InspectorFiles,
+            (1280.0, 800.0),
+            &["file-viewer-"],
+        );
+        assert_eq!(
+            counts,
+            crate::ui::a11y_budget_tests::Counts::default(),
+            "A11Y-8: InspectorFiles must have zero file-viewer-* a11y issues"
+        );
+
+        let view = FileViewResponse {
+            path: "/workspace/src/main.rs".into(),
+            display: "src/main.rs".into(),
+            kind: "text".into(),
+            size: 24,
+            text: Some("fn main() { println!(); }\n".into()),
+            truncated: Some(false),
+            entries: None,
+        };
+        let (mut rt, _rx) = files_viewer_runtime(view, (1280.0, 800.0));
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&rt.state)
+            .c
+            .border_focus;
+
+        let audit_issues: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("file-viewer-")))
+            .collect();
+        assert!(
+            audit_issues.is_empty(),
+            "A11Y-8: file-viewer-* must have zero a11y_audit issues, got {audit_issues:#?}"
+        );
+
+        let all = rt.elements();
+        for key in [
+            "file-viewer-wrap-toggle",
+            "file-viewer-close",
+            "file-viewer-copy",
+            "file-viewer-copy-path",
+            "file-viewer-download",
+            "file-viewer-attach",
+            "file-viewer-reveal",
+        ] {
+            let el = all
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("A11Y-8: missing `{key}`"));
+            assert_eq!(el.role, "button", "A11Y-8: `{key}` must have role button");
+            assert!(el.focusable, "A11Y-8: `{key}` must be a Tab stop");
+            assert!(
+                el.target[2] >= 24.0 && el.target[3] >= 24.0,
+                "A11Y-8: `{key}` must be >= 24x24 pt, got {:.1}x{:.1}",
+                el.target[2],
+                el.target[3]
+            );
+        }
+
+        // Keyboard activate Wrap toggle with Space and Close with Return.
+        let mut clock = 3.0;
+        let cid = rt.state.app.active_session.expect("active session");
+        a11y8_tab_to(&mut rt, "file-viewer-wrap-toggle", &mut clock, ring_color);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(" ".into()),
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.file_viewer_wrap.get(&cid).copied(),
+            Some(true),
+            "A11Y-8: Space on file-viewer-wrap-toggle must enable wrap"
+        );
+
+        a11y8_tab_to(&mut rt, "file-viewer-close", &mut clock, ring_color);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.05;
+        rt.frame(clock);
+        assert!(
+            rt.state
+                .app
+                .rooms
+                .get(&cid)
+                .and_then(|r| r.selected_file_view.as_ref())
+                .is_none(),
+            "A11Y-8: Return on file-viewer-close must close the file preview"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y8_check_markdown_image_and_dir_viewer() {
+        // Markdown Preview/Source toggle: >= 24pt and label-in-name match in both states.
+        let md_view = FileViewResponse {
+            path: "/workspace/README.md".into(),
+            display: "README.md".into(),
+            kind: "text".into(),
+            size: 16,
+            text: Some("# Hello\n\nWorld\n".into()),
+            truncated: Some(false),
+            entries: None,
+        };
+        let (mut rt, _rx) = files_viewer_runtime(md_view, (1280.0, 800.0));
+        let md_issues: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("file-viewer-preview-toggle"))
+            .collect();
+        assert!(
+            md_issues.is_empty(),
+            "A11Y-8: Markdown preview toggle must have zero a11y issues in preview mode, got {md_issues:#?}"
+        );
+        rt.click("file-viewer-preview-toggle");
+        rt.frame(2.5);
+        let md_issues_src: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("file-viewer-preview-toggle"))
+            .collect();
+        assert!(
+            md_issues_src.is_empty(),
+            "A11Y-8: Markdown preview toggle must have zero a11y issues in source mode, got {md_issues_src:#?}"
+        );
+
+        // Directory listing entries in the file viewer are 24pt keyboard buttons.
+        let dir_view = FileViewResponse {
+            path: "/workspace/src".into(),
+            display: "src".into(),
+            kind: "folder".into(),
+            size: 0,
+            text: None,
+            truncated: None,
+            entries: Some(vec![pp_protocol::types::FolderEntry {
+                name: "lib.rs".into(),
+                dir: false,
+            }]),
+        };
+        let (rt_dir, _rx_dir) = files_viewer_runtime(dir_view, (1280.0, 800.0));
+        let entry_el = rt_dir
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("file-viewer-entry-/workspace/src/lib.rs"))
+            .expect("A11Y-8: expected file-viewer-entry-* element");
+        assert_eq!(entry_el.role, "button");
+        assert!(entry_el.focusable, "A11Y-8: file-viewer-entry-* must be a Tab stop");
+        assert!(
+            entry_el.target[2] >= 24.0 && entry_el.target[3] >= 24.0,
+            "A11Y-8: file-viewer-entry-* must be >= 24x24 pt"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y8_check_image_preview_viewer() {
+        let img_view = FileViewResponse {
+            path: "/workspace/assets/logo.png".into(),
+            display: "assets/logo.png".into(),
+            kind: "image".into(),
+            size: PNG_1X1.len() as u64,
+            text: None,
+            truncated: Some(false),
+            entries: None,
+        };
+        let (mut rt, _rx) = files_viewer_runtime(img_view, (1280.0, 800.0));
+        let cid = rt.state.app.active_session.expect("active session");
+        let img_key = format!("file:{cid}:/workspace/assets/logo.png");
+        rt.update(|st, _| {
+            st.cache_image_bytes(img_key.clone(), PNG_1X1.to_vec());
+            st.bump_file_viewer_ui();
+        });
+        if let Some(img) = rt.state.decoded_images.get(&img_key) {
+            let _ = img.wait();
+        }
+        for step in 4..7 {
+            rt.frame(step as f64 * 0.5);
+        }
+        let preview_key = format!("file-img-preview-{img_key}");
+        let el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(preview_key.as_str()))
+            .unwrap_or_else(|| panic!("A11Y-8: missing `{preview_key}`"));
+        assert_eq!(el.role, "button", "A11Y-8: `{preview_key}` must expose role button");
+        assert!(el.focusable, "A11Y-8: `{preview_key}` must be a Tab stop");
+        let name = el.accessible_name.or(el.label).unwrap_or_default();
+        assert!(
+            !name.is_empty(),
+            "A11Y-8: `{preview_key}` must have an accessible name"
+        );
+    }
+
+    #[test]
+    fn a11y8_file_viewer_icon_named_or_hidden() {
+        a11y8_check_text_file_viewer();
+        a11y8_check_markdown_image_and_dir_viewer();
+        a11y8_check_image_preview_viewer();
     }
 }
 

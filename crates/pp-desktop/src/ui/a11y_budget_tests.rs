@@ -583,10 +583,10 @@ const BUDGET_A11Y_8: PkgBudget = PkgBudget {
         "file-viewer-",
     ],
     rows: &[
-        (View::InspectorFiles, WIDE, budget(0, 0, 7, 0, 1, 0, 0)),
-        (View::InspectorPeople, WIDE, budget(0, 0, 3, 0, 0, 0, 5)),
-        (View::InspectorSubagents, WIDE, budget(0, 0, 0, 0, 0, 0, 10)),
-        (View::InspectorRunning, WIDE, budget(0, 0, 0, 0, 0, 0, 10)),
+        (View::InspectorFiles, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorPeople, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorSubagents, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorRunning, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     ],
 };
 
