@@ -3309,3 +3309,132 @@ async fn t36_x56_revert_change_worker_emits_completion_notice_with_is_new() {
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn t59_x138_load_worktree_preview_emits_requested_cwd() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let _ = read_request(&mut sock).await;
+            // Real server response shape: omits top-level `cwd` and `path`.
+            let body = r#"{"ok":true,"status":"ready","branch":"main"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+
+    let client = PocketClient::new(format!("http://{addr}"), "test-token").expect("client");
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        1,
+        Arc::new(Mutex::new(HashMap::new())),
+        BackendCommand::LoadWorktreePreview {
+            conv_id: None,
+            cwd: Some("/proj/first".into()),
+        },
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    let captured = events.lock().unwrap().clone();
+    assert!(
+        captured.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::WorktreePreviewLoaded {
+                conversation_id: None,
+                cwd: Some(cwd),
+                preview,
+            }) if cwd == "/proj/first" && preview.ok && preview.status == "ready"
+        )),
+        "LoadWorktreePreview must echo requested cwd on WorktreePreviewLoaded, got {captured:?}"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn t59_x140_history_and_full_entry_errors_emit_quiet_failure_events() {
+    let (base_url, server_task) = spawn_mock_404_server().await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+    let bg_map = Arc::new(Mutex::new(HashMap::new()));
+
+    for cmd in [
+        BackendCommand::LoadEarlierHistory {
+            id: 77,
+            before: Some(10),
+            around: None,
+            until: None,
+        },
+        BackendCommand::LoadFullEntry {
+            id: 77,
+            entry_id: 20,
+        },
+    ] {
+        assert!(cmd.is_passive());
+        execute_command(
+            client.clone(),
+            Some("conn-1".into()),
+            1,
+            bg_map.clone(),
+            cmd,
+            &emit,
+            &emit_srv,
+        )
+        .await;
+    }
+
+    let captured = events.lock().unwrap().clone();
+    assert!(
+        !captured
+            .iter()
+            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
+        "history and full-entry load failures must stay quiet, got {captured:?}"
+    );
+    assert!(
+        captured
+            .iter()
+            .any(|e| matches!(e, BackendEvent::HistoryPageFailed { conv_id: 77 })),
+        "LoadEarlierHistory error must emit HistoryPageFailed, got {captured:?}"
+    );
+    assert!(
+        captured.iter().any(|e| matches!(
+            e,
+            BackendEvent::FullEntryFailed {
+                conv_id: 77,
+                entry_id: 20
+            }
+        )),
+        "LoadFullEntry error must emit FullEntryFailed, got {captured:?}"
+    );
+
+    server_task.abort();
+}

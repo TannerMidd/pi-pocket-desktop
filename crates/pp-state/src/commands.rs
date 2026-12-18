@@ -223,6 +223,11 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         args_hint: "[trust|distrust]",
         description: "Manage project trust for local skills in this workspace",
     },
+    SlashCommand {
+        name: "cwd",
+        args_hint: "[folder]",
+        description: "Change the working directory",
+    },
 ];
 
 /// Filters slash commands matching `prefix` (with or without leading `/`).
@@ -745,4 +750,23 @@ pub fn query_launcher(state: &AppState, query: &str) -> Vec<LauncherItem> {
 
     scored.sort_by_key(|a| std::cmp::Reverse(a.0));
     scored.into_iter().map(|(_, item)| item).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn t59_b111b_slash_commands_offers_cwd() {
+        let by_prefix = filter_slash_commands("/c");
+        let cwd = by_prefix
+            .iter()
+            .find(|c| c.name == "cwd")
+            .expect("/c autocomplete must include /cwd");
+        assert_eq!(cwd.args_hint, "[folder]");
+        assert_eq!(cwd.description, "Change the working directory");
+
+        let exact = filter_slash_commands("/cwd");
+        assert_eq!(exact.first().map(|c| c.name), Some("cwd"));
+    }
 }

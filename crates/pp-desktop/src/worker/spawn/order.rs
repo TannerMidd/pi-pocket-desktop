@@ -103,7 +103,8 @@ fn conversation_of(cmd: &BackendCommand) -> Option<ConversationId> {
             | AppAction::TogglePin { id, .. }
             | AppAction::SaveNotes { id, .. }
             | AppAction::RunExtensionCommand { id, .. }
-            | AppAction::StopExtensionCommand { id, .. },
+            | AppAction::StopExtensionCommand { id, .. }
+            | AppAction::RemoveWorktree { id, .. },
         ) => Some(*id),
         B::ForkSession { id, .. }
         | B::ResendEntry { id, .. }
@@ -406,6 +407,25 @@ mod tests {
         assert_eq!(
             lane_of(&BackendCommand::RetryLimit { conv_id: 5 }),
             lane_of(&BackendCommand::App(AppAction::Abort(5)))
+        );
+    }
+
+    #[test]
+    fn t59_b111b_remove_worktree_uses_conversation_lane() {
+        assert_eq!(
+            lane_of(&BackendCommand::App(AppAction::RemoveWorktree {
+                id: 12,
+                force: false,
+            })),
+            Some(Lane::Conversation(12)),
+            "RemoveWorktree must run in its conversation lane, not Global"
+        );
+        assert_eq!(
+            lane_of(&BackendCommand::App(AppAction::RemoveWorktree {
+                id: 12,
+                force: true,
+            })),
+            Some(Lane::Conversation(12))
         );
     }
 }

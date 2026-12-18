@@ -230,7 +230,11 @@ pub enum ServerEvent {
     // ── lane: sessions.actions ────────────────────────────────────────────
     //    sessions.actions: add new items at the end of this lane.
     // ── end of sessions.actions lane header ──
-    WorktreePreviewLoaded { conversation_id: Option<ConversationId>, preview: WorktreePreview },
+    WorktreePreviewLoaded {
+        conversation_id: Option<ConversationId>,
+        cwd: Option<String>,
+        preview: WorktreePreview,
+    },
     FolderFavorites(Vec<String>),
     // ── lane: sessions.find ───────────────────────────────────────────────
     //    sessions.find: add new items at the end of this lane.

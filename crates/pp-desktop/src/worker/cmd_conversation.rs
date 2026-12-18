@@ -23,6 +23,7 @@ pub(super) async fn handle(
             let preview = client.get_worktree_preview(conv_id, cwd.as_deref()).await?;
             emit_srv(ServerEvent::WorktreePreviewLoaded {
                 conversation_id: conv_id,
+                cwd,
                 preview,
             });
         }
@@ -47,17 +48,32 @@ pub(super) async fn handle(
             before,
             around,
             until,
-        } => {
-            let mut page = client.load_history(id, before, around, until).await?;
-            pp_state::tag_history_page(&mut page, before, around);
-            emit_srv(ServerEvent::HistoryLoaded {
-                conversation_id: id,
-                page,
-            });
-        }
+        } => match client.load_history(id, before, around, until).await {
+            Ok(mut page) => {
+                pp_state::tag_history_page(&mut page, before, around);
+                emit_srv(ServerEvent::HistoryLoaded {
+                    conversation_id: id,
+                    page,
+                });
+            }
+            Err(err) => {
+                warn!("LoadEarlierHistory failed for {id}: {err}");
+                emit(BackendEvent::HistoryPageFailed { conv_id: id });
+            }
+        },
         BackendCommand::LoadFullEntry { id, entry_id } => {
-            let entry = client.load_full_entry(id, entry_id).await?;
-            emit(BackendEvent::FullEntryLoaded { conv_id: id, entry });
+            match client.load_full_entry(id, entry_id).await {
+                Ok(entry) => {
+                    emit(BackendEvent::FullEntryLoaded { conv_id: id, entry });
+                }
+                Err(err) => {
+                    warn!("LoadFullEntry failed for {id}:{entry_id}: {err}");
+                    emit(BackendEvent::FullEntryFailed {
+                        conv_id: id,
+                        entry_id,
+                    });
+                }
+            }
         }
         BackendCommand::ExportMarkdown { id } => {
             let markdown = client.export_markdown(id).await?;
