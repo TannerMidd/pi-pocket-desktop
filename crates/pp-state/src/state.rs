@@ -1518,6 +1518,40 @@ impl AppState {
             self.sessions_rev = self.sessions_rev.wrapping_add(1);
         }
     }
+
+    /// Replaces the sidebar fold keys (`"sb-*"`) in `expanded_groups` without touching
+    /// transcript activity fold keys, bumping `sessions_rev` when any key changed (X-329).
+    pub fn set_sidebar_closed_groups(&mut self, keys: impl IntoIterator<Item = String>) -> bool {
+        let next: HashSet<String> = keys
+            .into_iter()
+            .filter(|k| k.starts_with(crate::prefs::SIDEBAR_GROUP_KEY_PREFIX))
+            .collect();
+        let current_count = self
+            .expanded_groups
+            .iter()
+            .filter(|k| k.starts_with(crate::prefs::SIDEBAR_GROUP_KEY_PREFIX))
+            .count();
+        if current_count == next.len() && next.iter().all(|k| self.expanded_groups.contains(k)) {
+            return false;
+        }
+        self.expanded_groups
+            .retain(|k| !k.starts_with(crate::prefs::SIDEBAR_GROUP_KEY_PREFIX));
+        self.expanded_groups.extend(next);
+        self.sessions_rev = self.sessions_rev.wrapping_add(1);
+        true
+    }
+
+    /// Sorted sidebar fold keys (`"sb-*"`) currently closed in `expanded_groups` (X-329).
+    pub fn sidebar_closed_groups(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .expanded_groups
+            .iter()
+            .filter(|k| k.starts_with(crate::prefs::SIDEBAR_GROUP_KEY_PREFIX))
+            .cloned()
+            .collect();
+        out.sort();
+        out
+    }
 }
 
 impl std::fmt::Debug for AppState {

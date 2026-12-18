@@ -23,6 +23,16 @@ pub const MAX_SCOPED_UNREAD: usize = 1_000;
 /// Most pinned sessions kept in user order for one scope (P-016).
 pub const MAX_SCOPED_PINS: usize = 1_000;
 
+/// Most sidebar fold-state keys kept for one scope (X-329).
+pub const MAX_SCOPED_CLOSED_GROUPS: usize = 512;
+
+/// Prefix of sidebar fold keys stored in [`crate::AppState::expanded_groups`] (X-329).
+pub const SIDEBAR_GROUP_KEY_PREFIX: &str = "sb-";
+
+/// Key stored in [`ScopedPrefs::closed_groups`] when Priority's Quiet group (which starts
+/// folded by default) was opened by the user (web `!key` convention, X-329).
+pub const QUIET_OPEN_PREF_KEY: &str = "!sb-group:quiet";
+
 /// Most scopes kept in the file: the newest stay (X-154).
 pub const MAX_PREF_SCOPES: usize = 32;
 
@@ -275,6 +285,10 @@ pub struct ScopedPrefs {
     /// Pinned sessions in user order for this server and person (P-016).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned_sessions: Vec<ConversationId>,
+    /// Sidebar fold state for this server and person (web `pocket.closedGroups`, X-329):
+    /// `"sb-*"` keys mark folded groups; `"!sb-group:quiet"` marks Quiet opened.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed_groups: Vec<String>,
 }
 
 fn dedup_pinned_in_order(list: &mut Vec<ConversationId>) {
@@ -282,6 +296,21 @@ fn dedup_pinned_in_order(list: &mut Vec<ConversationId>) {
     list.retain(|id| seen.insert(*id));
     if list.len() > MAX_SCOPED_PINS {
         list.truncate(MAX_SCOPED_PINS);
+    }
+}
+
+fn trim_closed_groups(list: &mut Vec<String>) {
+    let mut seen = std::collections::HashSet::with_capacity(list.len());
+    list.retain(|key| {
+        let valid = key.starts_with(SIDEBAR_GROUP_KEY_PREFIX)
+            || key
+                .strip_prefix('!')
+                .is_some_and(|rest| rest.starts_with(SIDEBAR_GROUP_KEY_PREFIX));
+        valid && seen.insert(key.clone())
+    });
+    if list.len() > MAX_SCOPED_CLOSED_GROUPS {
+        let excess = list.len() - MAX_SCOPED_CLOSED_GROUPS;
+        list.drain(0..excess);
     }
 }
 
@@ -297,6 +326,7 @@ impl ScopedPrefs {
             && self.viewed_diff_keys.is_empty()
             && self.look.is_none()
             && self.pinned_sessions.is_empty()
+            && self.closed_groups.is_empty()
     }
 
     /// `true` when `origin` is a bare `scheme://host:port` origin and `person` is set, so the
@@ -318,6 +348,7 @@ impl ScopedPrefs {
         keep_last(&mut self.viewed_diffs, MAX_SCOPED_VIEWED);
         keep_last(&mut self.viewed_diff_keys, MAX_SCOPED_VIEWED);
         dedup_pinned_in_order(&mut self.pinned_sessions);
+        trim_closed_groups(&mut self.closed_groups);
         self.attachments.retain(|_, list| {
             list.retain(|a| !a.path.is_empty());
             !list.is_empty()
@@ -1716,6 +1747,47 @@ mod tests {
             hidden_strs,
             vec!["core:cache", "desktop:help"],
             "B3-29d: statusHidden must persist non-empty ids in sorted order"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a11y26_x329_scoped_closed_groups_roundtrip_and_trim() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-a11y26-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+
+        let mut prefs = LocalPrefs::default();
+        prefs
+            .scope_mut("http://127.0.0.1:4001", "alice")
+            .closed_groups = vec![
+            "sb-bucket:today".into(),
+            "sb-folder:/work/app".into(),
+            "sb-bucket:today".into(),
+            QUIET_OPEN_PREF_KEY.into(),
+            "42:ag-1".into(),
+            String::new(),
+        ];
+        prefs.save_to(&path).expect("save closed_groups prefs");
+
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(
+            raw.contains("\"closedGroups\""),
+            "X-329: ScopedPrefs must serialize closed_groups as camelCase `closedGroups`"
+        );
+        let loaded = LocalPrefs::load_from(&path);
+        let scope = loaded
+            .scope("http://127.0.0.1:4001", "alice")
+            .expect("scope kept");
+        assert_eq!(
+            scope.closed_groups,
+            vec![
+                "sb-bucket:today".to_string(),
+                "sb-folder:/work/app".to_string(),
+                QUIET_OPEN_PREF_KEY.to_string(),
+            ],
+            "X-329: closed_groups must deduplicate and drop non-sidebar keys"
         );
 
         let _ = fs::remove_dir_all(&dir);
