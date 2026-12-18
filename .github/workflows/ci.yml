@@ -62,8 +62,19 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      - name: Verify release build excludes Rune dev tooling (SEC-03)
+        shell: bash
+        run: |
+          set -euo pipefail
+          count="$(cargo tree --locked -p pp-desktop -e features -i rune --edges normal | { grep -c 'feature "tooling"' || true; })"
+          echo "rune tooling feature edges (normal): $count"
+          test "$count" -eq 0
+
+      - name: Check default release feature set
+        run: cargo check --locked -p pp-desktop --bin pi-pocket-desktop
+
       - name: Clippy (strict)
-        run: cargo clippy --locked -p pp-protocol -p pp-state -p pp-desktop --no-deps --all-targets -- -D warnings
+        run: cargo clippy --locked -p pp-protocol -p pp-state -p pp-desktop --features pp-desktop/dev-tooling --no-deps --all-targets -- -D warnings
 
       - name: Test workspace
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --features pp-desktop/dev-tooling

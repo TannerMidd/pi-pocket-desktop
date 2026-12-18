@@ -61,6 +61,7 @@ jobs:
         with:
           toolchain: stable
 
+      # Built without `--features dev-tooling` so Rune's inspect socket stays out of releases (SEC-03).
       - name: Build release binary
         run: cargo build --locked --release -p pp-desktop --bin pi-pocket-desktop
 
@@ -102,6 +103,7 @@ jobs:
         with:
           toolchain: stable
 
+      # Built without `--features dev-tooling` so Rune's inspect socket stays out of releases (SEC-03).
       - name: Build release binary
         run: cargo build --locked --release -p pp-desktop --bin pi-pocket-desktop
 
