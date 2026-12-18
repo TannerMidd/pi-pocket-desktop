@@ -94,31 +94,51 @@ pub(crate) fn push_change_folder_modal(
         })
         .build(k);
 
-    let star_cwd_btn = row()
-        .key("change-folder-star-cwd")
-        .role("button")
-        .label(if current_is_fav {
-            "Unstar folder"
+    // X-265: named keyboard buttons with kit focus ring, Return/Space, and >=24x24 pt hit targets.
+    let star_label = if current_cwd.is_empty() {
+        if current_is_fav {
+            "Unstar folder".to_string()
         } else {
-            "Star folder"
-        })
-        .focusable(true)
-        .size(30.0, 30.0)
-        .center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(
-            1.0,
-            if current_is_fav {
-                t.warn.alpha(0.55)
-            } else {
-                t.hair_strong
-            },
-        )
-        .hover_fill(k.c.hover)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(move |st: &mut DesktopState| {
+            "Star folder".to_string()
+        }
+    } else {
+        let short = path_basename(&current_cwd);
+        if current_is_fav {
+            format!("Unstar {short}")
+        } else {
+            format!("Star {short}")
+        }
+    };
+    let star_cwd_btn = sheet_toggle(
+        row()
+            .key("change-folder-star-cwd")
+            .size(30.0, 30.0)
+            .center()
+            .radius(t.r_control)
+            .fill(t.card)
+            .border(
+                1.0,
+                if current_is_fav {
+                    t.warn.alpha(0.55)
+                } else {
+                    t.hair_strong
+                },
+            )
+            .hover_fill(k.c.hover)
+            .help(star_label.clone())
+            .child(
+                icons::svg(
+                    &icons::STAR,
+                    14.0,
+                    if current_is_fav { t.warn } else { t.muted },
+                )
+                .a11y_hidden(),
+            ),
+        star_label,
+        None,
+        current_is_fav,
+        k,
+        move |st: &mut DesktopState| {
             let p = if cwd_for_star.is_empty() {
                 st.new_session_cwd_edit.text.trim().to_string()
             } else {
@@ -134,34 +154,32 @@ pub(crate) fn push_change_folder_modal(
                 st.app.folder_favorites.retain(|f| f != &p);
             }
             st.send_command(BackendCommand::SetFolderFavorite { path: p, starred });
-        })
-        .child(icons::svg(
-            &icons::STAR,
-            14.0,
-            if current_is_fav { t.warn } else { t.muted },
-        ));
+        },
+    );
 
-    let browse_btn = row()
-        .key("change-folder-browse")
-        .role("button")
-        .label("Browse")
-        .focusable(true)
-        .px(11.0)
-        .py(6.0)
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .hover_fill(k.c.hover)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(|st: &mut DesktopState| {
+    let browse_btn = sheet_button(
+        row()
+            .key("change-folder-browse")
+            .min_h(24.0)
+            .items_center()
+            .px(11.0)
+            .py(6.0)
+            .radius(t.r_control)
+            .fill(t.card)
+            .border(1.0, t.hair_strong)
+            .hover_fill(k.c.hover)
+            .child(text("Browse").font(k.ty.small_medium).color(t.text)),
+        "Browse",
+        false,
+        k,
+        |st: &mut DesktopState| {
             let p = st.new_session_cwd_edit.text.trim().to_string();
             st.dispatch(AppAction::BrowseFs {
                 path: (!p.is_empty()).then_some(p),
                 hidden: false,
             });
-        })
-        .child(text("Browse").font(k.ty.small_medium).color(t.text));
+        },
+    );
 
     let cwd_field = col()
         .w_full()
@@ -204,67 +222,71 @@ pub(crate) fn push_change_folder_modal(
     let already_here = !chosen.is_empty() && !session_cwd.is_empty() && chosen == session_cwd;
     let can_apply = !chosen.is_empty() && !already_here;
 
-    let cancel_btn = row()
-        .key("change-folder-cancel")
-        .role("button")
-        .label("Cancel")
-        .focusable(true)
-        .px(11.0)
-        .py(6.0)
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair_strong)
-        .hover_fill(k.c.hover)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(close_change_folder)
-        .child(text("Cancel").font(k.ty.small_medium).color(t.text));
+    let cancel_btn = sheet_button(
+        row()
+            .key("change-folder-cancel")
+            .min_h(24.0)
+            .items_center()
+            .px(11.0)
+            .py(6.0)
+            .radius(t.r_control)
+            .fill(t.card)
+            .border(1.0, t.hair_strong)
+            .hover_fill(k.c.hover)
+            .child(text("Cancel").font(k.ty.small_medium).color(t.text)),
+        "Cancel",
+        false,
+        k,
+        close_change_folder,
+    );
 
-    let mut submit_btn = row()
+    let submit_body = row()
         .key("change-folder-submit")
-        .role("button")
-        .label("Change folder")
+        .min_h(24.0)
+        .items_center()
         .px(12.0)
         .py(6.0)
-        .radius(t.r_control)
-        .hit();
-    if can_apply {
-        submit_btn = submit_btn
-            .focusable(true)
+        .radius(t.r_control);
+    let submit_body = if can_apply {
+        submit_body
             .fill(t.brand_fill)
             .hover_fill(t.brand_fill_hover)
-            .cursor(Cursor::Pointer)
-            .on_press(move |st: &mut DesktopState| {
-                let raw = st.new_session_cwd_edit.text.trim().to_string();
-                let path = if raw.is_empty() {
-                    st.app.new_session_cwd.trim().to_string()
-                } else {
-                    raw
-                };
-                if path.is_empty() {
-                    return;
-                }
-                st.dispatch(AppAction::Configure {
-                    id: conv_id,
-                    model: None,
-                    thinking_level: None,
-                    cwd: Some(path),
-                });
-                close_change_folder(st);
-            })
             .child(
                 text("Change folder")
                     .font(k.ty.small_medium)
                     .color(t.brand_fill_ink),
-            );
+            )
     } else {
-        submit_btn = submit_btn
-            .disabled(true)
+        submit_body
             .fill(t.well)
             .border(1.0, t.hair)
             .cursor(Cursor::Default)
-            .child(text("Change folder").font(k.ty.small_medium).color(t.faint));
-    }
+            .child(text("Change folder").font(k.ty.small_medium).color(t.faint))
+    };
+    let submit_btn = sheet_button(
+        submit_body,
+        "Change folder",
+        !can_apply,
+        k,
+        move |st: &mut DesktopState| {
+            let raw = st.new_session_cwd_edit.text.trim().to_string();
+            let path = if raw.is_empty() {
+                st.app.new_session_cwd.trim().to_string()
+            } else {
+                raw
+            };
+            if path.is_empty() {
+                return;
+            }
+            st.dispatch(AppAction::Configure {
+                id: conv_id,
+                model: None,
+                thinking_level: None,
+                cwd: Some(path),
+            });
+            close_change_folder(st);
+        },
+    );
 
     let mut footer = row()
         .w_full()
@@ -466,38 +488,43 @@ pub(super) fn append_folder_picker_sections(
         let mut dir_rows = col().w_full().padding(6.0).gap(2.0);
         if let Some(parent) = browse.parent.as_ref() {
             let parent_path = parent.clone();
-            dir_rows = dir_rows.child(
+            // X-265: named keyboard button with kit focus ring for navigating up one folder.
+            dir_rows = dir_rows.child(sheet_button(
                 row()
                     .key("fs-parent-row")
                     .w_full()
+                    .min_h(24.0)
                     .px(8.0)
                     .py(5.0)
                     .gap(6.0)
                     .items_center()
                     .radius(t.r_row)
                     .hover_fill(k.c.hover)
-                    .cursor(Cursor::Pointer)
-                    .hit()
-                    .on_press(move |st: &mut DesktopState| {
-                        st.app.new_session_cwd = parent_path.clone();
-                        st.new_session_cwd_edit.replace_text(&parent_path);
-                        st.dispatch(AppAction::BrowseFs {
-                            path: Some(parent_path.clone()),
-                            hidden: false,
-                        });
-                        maybe_reload_worktree_preview(st, &parent_path);
-                    })
-                    .child(icons::svg(&icons::ARROW_LEFT, 12.0, t.link))
-                    .child(text("..").font(k.ty.mono).color(t.link))
+                    .help(format!("Up one folder ({parent})"))
+                    .child(icons::svg(&icons::ARROW_LEFT, 12.0, t.link).a11y_hidden())
+                    .child(text("..").font(k.ty.mono).color(t.link).a11y_hidden())
                     .child(
                         text(parent)
                             .font(k.ty.small)
                             .color(t.faint)
                             .grow(1.0)
                             .min_w(0.0)
-                            .truncate(),
+                            .truncate()
+                            .a11y_hidden(),
                     ),
-            );
+                "Up one folder",
+                false,
+                k,
+                move |st: &mut DesktopState| {
+                    st.app.new_session_cwd = parent_path.clone();
+                    st.new_session_cwd_edit.replace_text(&parent_path);
+                    st.dispatch(AppAction::BrowseFs {
+                        path: Some(parent_path.clone()),
+                        hidden: false,
+                    });
+                    maybe_reload_worktree_preview(st, &parent_path);
+                },
+            ));
         }
         if browse.dirs.is_empty() {
             dir_rows = dir_rows.child(
@@ -512,6 +539,17 @@ pub(super) fn append_folder_picker_sections(
                 let target_path = dir.path.clone();
                 let fav_path = dir.path.clone();
                 let is_fav = s.app.folder_favorites.iter().any(|f| f == &dir.path);
+                let dir_label = if dir.name.trim().is_empty() {
+                    path_basename(&dir.path)
+                } else {
+                    dir.name.as_str()
+                };
+                let open_label = format!("Open {dir_label}");
+                let star_label = if is_fav {
+                    format!("Unstar {dir_label}")
+                } else {
+                    format!("Star {dir_label}")
+                };
 
                 dir_rows = dir_rows.child(
                     row()
@@ -523,19 +561,32 @@ pub(super) fn append_folder_picker_sections(
                         .items_center()
                         .radius(t.r_row)
                         .child(
-                            row()
-                                .key(format!("fs-dir-open-{}", dir.path))
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .px(6.0)
-                                .py(4.0)
-                                .gap(6.0)
-                                .items_center()
-                                .radius(t.r_row)
-                                .hover_fill(k.c.hover)
-                                .cursor(Cursor::Pointer)
-                                .hit()
-                                .on_press(move |st: &mut DesktopState| {
+                            // X-265: named keyboard button with kit focus ring for opening a folder.
+                            sheet_button(
+                                row()
+                                    .key(format!("fs-dir-open-{}", dir.path))
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .min_h(24.0)
+                                    .px(6.0)
+                                    .py(4.0)
+                                    .gap(6.0)
+                                    .items_center()
+                                    .radius(t.r_row)
+                                    .hover_fill(k.c.hover)
+                                    .help(open_label.clone())
+                                    .child(icons::svg(&icons::FOLDER, 12.5, t.muted).a11y_hidden())
+                                    .child(
+                                        text(&dir.name)
+                                            .font(k.ty.ui_compact)
+                                            .color(t.text)
+                                            .truncate()
+                                            .a11y_hidden(),
+                                    ),
+                                open_label,
+                                false,
+                                k,
+                                move |st: &mut DesktopState| {
                                     st.app.new_session_cwd = target_path.clone();
                                     st.new_session_cwd_edit.replace_text(&target_path);
                                     st.dispatch(AppAction::BrowseFs {
@@ -543,25 +594,32 @@ pub(super) fn append_folder_picker_sections(
                                         hidden: false,
                                     });
                                     maybe_reload_worktree_preview(st, &target_path);
-                                })
-                                .child(icons::svg(&icons::FOLDER, 12.5, t.muted))
-                                .child(
-                                    text(&dir.name)
-                                        .font(k.ty.ui_compact)
-                                        .color(t.text)
-                                        .truncate(),
-                                ),
+                                },
+                            ),
                         )
                         .child(
-                            row()
-                                .key(format!("fs-dir-star-{}", dir.path))
-                                .size(24.0, 24.0)
-                                .center()
-                                .radius(t.r_row)
-                                .hover_fill(k.c.hover)
-                                .cursor(Cursor::Pointer)
-                                .hit()
-                                .on_press(move |st: &mut DesktopState| {
+                            // SK-03: named, focusable keyboard button with kit focus ring for folder star.
+                            sheet_toggle(
+                                row()
+                                    .key(format!("fs-dir-star-{}", dir.path))
+                                    .size(24.0, 24.0)
+                                    .center()
+                                    .radius(t.r_row)
+                                    .hover_fill(k.c.hover)
+                                    .help(star_label.clone())
+                                    .child(
+                                        icons::svg(
+                                            &icons::STAR,
+                                            12.5,
+                                            if is_fav { t.warn } else { t.faint },
+                                        )
+                                        .a11y_hidden(),
+                                    ),
+                                star_label,
+                                None,
+                                is_fav,
+                                k,
+                                move |st: &mut DesktopState| {
                                     let starred =
                                         !st.app.folder_favorites.iter().any(|f| f == &fav_path);
                                     if starred {
@@ -573,12 +631,8 @@ pub(super) fn append_folder_picker_sections(
                                         path: fav_path.clone(),
                                         starred,
                                     });
-                                })
-                                .child(icons::svg(
-                                    &icons::STAR,
-                                    12.5,
-                                    if is_fav { t.warn } else { t.faint },
-                                )),
+                                },
+                            ),
                         ),
                 );
             }
@@ -992,6 +1046,592 @@ mod tests {
             rt.state.app.new_session_cwd, "/home/dev/shop-web",
             "X-243: Space on `{other_key}` must pick that favorite directory"
         );
+    }
+
+    #[inline(never)]
+    fn t115_new_session_state() -> (DesktopState, mpsc::UnboundedReceiver<BackendCommand>) {
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        let (tx, rx) = mpsc::unbounded_channel();
+        st.cmd_tx = Some(tx);
+        st.app.active_modal = Some(ActiveModal::NewSession);
+        st.app.new_session_cwd = "/home/dev/shop-web".into();
+        st.new_session_cwd_edit.replace_text("/home/dev/shop-web");
+        st.app.new_session_worktree = false;
+        st.app.folder_favorites = vec![
+            "/home/dev/shop-web".into(),
+            "/home/dev/shop-web/test".into(),
+        ];
+        st.app.fs_browse = Some(FsBrowseResponse {
+            path: "/home/dev/shop-web".into(),
+            parent: Some("/home/dev".into()),
+            home: "/home/dev".into(),
+            dirs: vec![
+                FsDir {
+                    name: "src".into(),
+                    path: "/home/dev/shop-web/src".into(),
+                },
+                FsDir {
+                    name: "test".into(),
+                    path: "/home/dev/shop-web/test".into(),
+                },
+            ],
+            recent: Vec::new(),
+        });
+        (st, rx)
+    }
+
+    #[inline(never)]
+    fn t115_change_folder_state() -> (DesktopState, mpsc::UnboundedReceiver<BackendCommand>) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        let (tx, rx) = mpsc::unbounded_channel();
+        st.cmd_tx = Some(tx);
+        let cid = st.app.active_session.expect("demo active session");
+        if let Some(room) = st.app.rooms.get_mut(&cid) {
+            room.header.cwd = "/home/dev/current-proj".into();
+            room.agent.cwd = "/home/dev/current-proj".into();
+        }
+        st.overlay = Some(crate::app_state::Overlay::Worktree);
+        st.change_folder_session = Some(cid);
+        st.app.new_session_cwd = "/home/dev/shop-web".into();
+        st.new_session_cwd_edit.replace_text("/home/dev/shop-web");
+        st.app.folder_favorites = vec!["/home/dev/shop-web/test".into()];
+        st.app.fs_browse = Some(FsBrowseResponse {
+            path: "/home/dev/shop-web".into(),
+            parent: Some("/home/dev".into()),
+            home: "/home/dev".into(),
+            dirs: vec![
+                FsDir {
+                    name: "src".into(),
+                    path: "/home/dev/shop-web/src".into(),
+                },
+                FsDir {
+                    name: "test".into(),
+                    path: "/home/dev/shop-web/test".into(),
+                },
+            ],
+            recent: Vec::new(),
+        });
+        (st, rx)
+    }
+
+    fn t115_tab_to(rt: &mut Runtime<DesktopState>, target_key: &str, clock: &mut f64) -> bool {
+        for _ in 0..80 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            *clock += 0.25;
+            rt.frame(*clock);
+            if rt.presented_focus_key() == Some(target_key) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn t115_find_live(rt: &Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("T-115: expected live element `{key}`"))
+    }
+
+    #[test]
+    fn t115_sk03_folder_stars_named_and_focusable() {
+        let (st, mut rx) = t115_new_session_state();
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        while rx.try_recv().is_ok() {}
+
+        let issues = rt.a11y_audit();
+        let unnamed: Vec<String> = issues
+            .iter()
+            .filter(|i| i.rule == rune::A11yAuditRule::UnnamedControl)
+            .map(|i| format!("{i:?}"))
+            .collect();
+        let star_bad: Vec<String> = issues
+            .iter()
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("fs-dir-star-")))
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    rune::A11yAuditRule::UnnamedControl
+                        | rune::A11yAuditRule::FocusRoleMismatch
+                        | rune::A11yAuditRule::LabelInNameMismatch
+                        | rune::A11yAuditRule::SmallTarget
+                )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        eprintln!(
+            "T115-A11Y [new-session]: total={} unnamed={} star_bad={}",
+            issues.len(),
+            unnamed.len(),
+            star_bad.len()
+        );
+        assert!(
+            unnamed.is_empty(),
+            "SK-03: New Session must have 0 unnamed controls, got {}: {unnamed:#?}",
+            unnamed.len()
+        );
+        assert!(
+            star_bad.is_empty(),
+            "SK-03: fs-dir-star-* must have 0 a11y issues: {star_bad:#?}"
+        );
+
+        let src_key = "fs-dir-star-/home/dev/shop-web/src";
+        let test_key = "fs-dir-star-/home/dev/shop-web/test";
+        for (key, expected_name) in [(src_key, "Star src"), (test_key, "Unstar test")] {
+            let el = t115_find_live(&rt, key);
+            assert_eq!(el.role, "button", "SK-03: `{key}` must expose role button");
+            assert!(el.focusable, "SK-03: `{key}` must be focusable");
+            assert!(
+                el.rect[2] >= 24.0 && el.rect[3] >= 24.0,
+                "SK-03: `{key}` must be at least 24x24 pt, got {:?}",
+                el.rect
+            );
+            let name = el.accessible_name.or(el.label).unwrap_or_default();
+            assert_eq!(
+                name, expected_name,
+                "SK-03: `{key}` accessible name mismatch"
+            );
+        }
+
+        // Tab to unstarred `src`, verify focus ring, Return stars it, Space unstars it.
+        assert!(
+            t115_tab_to(&mut rt, src_key, &mut clock),
+            "SK-03: Tab must reach `{src_key}`; focus = {:?}",
+            rt.presented_focus_key()
+        );
+        clock += 0.25;
+        assert!(
+            t105_has_kit_focus_ring(&mut rt, clock, ring_color),
+            "SK-03: focused `{src_key}` must paint the kit focus ring"
+        );
+
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert!(
+            rt.state
+                .app
+                .folder_favorites
+                .iter()
+                .any(|f| f == "/home/dev/shop-web/src"),
+            "SK-03: Return on `{src_key}` must star `/home/dev/shop-web/src`"
+        );
+        let starred_el = t115_find_live(&rt, src_key);
+        assert_eq!(
+            starred_el.accessible_name.or(starred_el.label).as_deref(),
+            Some("Unstar src"),
+            "SK-03: starring `{src_key}` must update accessible name to `Unstar src`"
+        );
+        let mut saw_star_cmd = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(
+                cmd,
+                BackendCommand::SetFolderFavorite { ref path, starred: true }
+                    if path == "/home/dev/shop-web/src"
+            ) {
+                saw_star_cmd = true;
+            }
+        }
+        assert!(
+            saw_star_cmd,
+            "SK-03: Return on `{src_key}` must send SetFolderFavorite(starred: true)"
+        );
+
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(" ".into()),
+            mods: rune::Mods::NONE,
+        });
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert!(
+            !rt.state
+                .app
+                .folder_favorites
+                .iter()
+                .any(|f| f == "/home/dev/shop-web/src"),
+            "SK-03: Space on `{src_key}` must unstar `/home/dev/shop-web/src`"
+        );
+        let unstarred_el = t115_find_live(&rt, src_key);
+        assert_eq!(
+            unstarred_el.accessible_name.or(unstarred_el.label).as_deref(),
+            Some("Star src"),
+            "SK-03: unstarring `{src_key}` must update accessible name back to `Star src`"
+        );
+    }
+
+    #[inline(never)]
+    fn t115_assert_fs_rows_are_tab_stops() {
+        let (st, mut rx) = t115_new_session_state();
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        while rx.try_recv().is_ok() {}
+
+        assert!(
+            rt.duplicate_keys().is_empty(),
+            "X-265: New Session must have no duplicate keys"
+        );
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "new-session",
+            "T-115 New Session 1280x800",
+        );
+
+        let issues = rt.a11y_audit();
+        let fs_bad: Vec<String> = issues
+            .iter()
+            .filter(|i| {
+                i.key
+                    .as_deref()
+                    .is_some_and(|k| k == "fs-parent-row" || k.starts_with("fs-dir-"))
+            })
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    rune::A11yAuditRule::UnnamedControl
+                        | rune::A11yAuditRule::FocusRoleMismatch
+                        | rune::A11yAuditRule::LabelInNameMismatch
+                        | rune::A11yAuditRule::SmallTarget
+                )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            fs_bad.is_empty(),
+            "X-265: fs-* rows must have zero a11y audit issues: {fs_bad:#?}"
+        );
+
+        let src_open = "fs-dir-open-/home/dev/shop-web/src";
+        let test_open = "fs-dir-open-/home/dev/shop-web/test";
+        for (key, expected_name) in [
+            ("fs-parent-row", "Up one folder"),
+            (src_open, "Open src"),
+            (test_open, "Open test"),
+        ] {
+            let el = t115_find_live(&rt, key);
+            assert_eq!(el.role, "button", "X-265: `{key}` must expose role button");
+            assert!(el.focusable, "X-265: `{key}` must be a Tab stop");
+            assert!(
+                el.rect[2] >= 24.0 && el.rect[3] >= 24.0,
+                "X-265: `{key}` must be at least 24x24 pt, got {:?}",
+                el.rect
+            );
+            let name = el.accessible_name.or(el.label).unwrap_or_default();
+            assert_eq!(
+                name, expected_name,
+                "X-265: `{key}` accessible name mismatch"
+            );
+        }
+
+        // Tab to `fs-dir-open-*/src` -> focus ring -> Return opens it.
+        assert!(
+            t115_tab_to(&mut rt, src_open, &mut clock),
+            "X-265: Tab must reach `{src_open}`; focus = {:?}",
+            rt.presented_focus_key()
+        );
+        clock += 0.25;
+        assert!(
+            t105_has_kit_focus_ring(&mut rt, clock, ring_color),
+            "X-265: focused `{src_open}` must paint the kit focus ring"
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert_eq!(
+            rt.state.app.new_session_cwd, "/home/dev/shop-web/src",
+            "X-265: Return on `{src_open}` must navigate to `/home/dev/shop-web/src`"
+        );
+        assert_eq!(
+            rt.state.new_session_cwd_edit.text, "/home/dev/shop-web/src",
+            "X-265: Return on `{src_open}` must update cwd input"
+        );
+
+        // Tab to `fs-parent-row` -> focus ring -> Space navigates up one folder.
+        assert!(
+            t115_tab_to(&mut rt, "fs-parent-row", &mut clock),
+            "X-265: Tab must reach `fs-parent-row`; focus = {:?}",
+            rt.presented_focus_key()
+        );
+        clock += 0.25;
+        assert!(
+            t105_has_kit_focus_ring(&mut rt, clock, ring_color),
+            "X-265: focused `fs-parent-row` must paint the kit focus ring"
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(" ".into()),
+            mods: rune::Mods::NONE,
+        });
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert_eq!(
+            rt.state.app.new_session_cwd, "/home/dev",
+            "X-265: Space on `fs-parent-row` must navigate to parent `/home/dev`"
+        );
+    }
+
+    #[inline(never)]
+    fn t115_assert_change_folder_controls_keyboard() {
+        let (st, mut rx) = t115_change_folder_state();
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        while rx.try_recv().is_ok() {}
+
+        assert!(
+            rt.duplicate_keys().is_empty(),
+            "X-265: Change folder modal must have no duplicate keys"
+        );
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "change-folder",
+            "T-115 Change folder 1280x800",
+        );
+
+        let issues = rt.a11y_audit();
+        let cf_bad: Vec<String> = issues
+            .iter()
+            .filter(|i| {
+                i.key.as_deref().is_some_and(|k| {
+                    k.starts_with("change-folder-")
+                        || k == "fs-parent-row"
+                        || k.starts_with("fs-dir-")
+                })
+            })
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    rune::A11yAuditRule::UnnamedControl
+                        | rune::A11yAuditRule::FocusRoleMismatch
+                        | rune::A11yAuditRule::LabelInNameMismatch
+                        | rune::A11yAuditRule::SmallTarget
+                )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            cf_bad.is_empty(),
+            "X-265: change-folder-* and fs-* must have zero a11y issues: {cf_bad:#?}"
+        );
+
+        for (key, expected_name) in [
+            ("change-folder-star-cwd", "Star shop-web"),
+            ("change-folder-browse", "Browse"),
+            ("change-folder-cancel", "Cancel"),
+            ("change-folder-submit", "Change folder"),
+        ] {
+            let el = t115_find_live(&rt, key);
+            assert_eq!(el.role, "button", "X-265: `{key}` must expose role button");
+            assert!(el.focusable, "X-265: `{key}` must be focusable");
+            assert!(
+                el.rect[2] >= 24.0 && el.rect[3] >= 24.0,
+                "X-265: `{key}` must be at least 24x24 pt, got {:?}",
+                el.rect
+            );
+            let name = el.accessible_name.or(el.label).unwrap_or_default();
+            assert_eq!(
+                name, expected_name,
+                "X-265: `{key}` accessible name mismatch"
+            );
+        }
+
+        // 1) `change-folder-star-cwd`: Tab -> focus ring -> Return stars, Space unstars.
+        assert!(
+            t115_tab_to(&mut rt, "change-folder-star-cwd", &mut clock),
+            "X-265: Tab must reach `change-folder-star-cwd`"
+        );
+        clock += 0.25;
+        assert!(
+            t105_has_kit_focus_ring(&mut rt, clock, ring_color),
+            "X-265: focused `change-folder-star-cwd` must paint kit focus ring"
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert!(
+            rt.state
+                .app
+                .folder_favorites
+                .iter()
+                .any(|f| f == "/home/dev/shop-web"),
+            "X-265: Return on `change-folder-star-cwd` must star `/home/dev/shop-web`"
+        );
+        assert_eq!(
+            t115_find_live(&rt, "change-folder-star-cwd")
+                .accessible_name
+                .as_deref(),
+            Some("Unstar shop-web"),
+            "X-265: starred `change-folder-star-cwd` must update name to `Unstar shop-web`"
+        );
+
+        // 2) `change-folder-browse`: Tab -> focus ring -> Return dispatches BrowseFs.
+        while rx.try_recv().is_ok() {}
+        assert!(
+            t115_tab_to(&mut rt, "change-folder-browse", &mut clock),
+            "X-265: Tab must reach `change-folder-browse`"
+        );
+        clock += 0.25;
+        assert!(
+            t105_has_kit_focus_ring(&mut rt, clock, ring_color),
+            "X-265: focused `change-folder-browse` must paint kit focus ring"
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        let mut saw_browse = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(
+                cmd,
+                BackendCommand::App(AppAction::BrowseFs { path: Some(ref p), .. })
+                    if p == "/home/dev/shop-web"
+            ) {
+                saw_browse = true;
+            }
+        }
+        assert!(
+            saw_browse,
+            "X-265: Return on `change-folder-browse` must dispatch BrowseFs"
+        );
+
+        // 3) `change-folder-submit`: Tab -> focus ring -> Return dispatches Configure and closes.
+        assert!(
+            t115_tab_to(&mut rt, "change-folder-submit", &mut clock),
+            "X-265: Tab must reach `change-folder-submit`"
+        );
+        clock += 0.25;
+        assert!(
+            t105_has_kit_focus_ring(&mut rt, clock, ring_color),
+            "X-265: focused `change-folder-submit` must paint kit focus ring"
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        let mut saw_configure = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(
+                cmd,
+                BackendCommand::App(AppAction::Configure { cwd: Some(ref p), .. })
+                    if p == "/home/dev/shop-web"
+            ) {
+                saw_configure = true;
+            }
+        }
+        assert!(
+            saw_configure,
+            "X-265: Return on `change-folder-submit` must dispatch Configure(cwd)"
+        );
+        assert_eq!(
+            rt.state.change_folder_session, None,
+            "X-265: Return on `change-folder-submit` must close change-folder modal"
+        );
+    }
+
+    #[inline(never)]
+    fn t115_assert_change_folder_cancel_keyboard() {
+        let (st, _rx) = t115_change_folder_state();
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+
+        assert!(
+            t115_tab_to(&mut rt, "change-folder-cancel", &mut clock),
+            "X-265: Tab must reach `change-folder-cancel`"
+        );
+        clock += 0.25;
+        assert!(
+            t105_has_kit_focus_ring(&mut rt, clock, ring_color),
+            "X-265: focused `change-folder-cancel` must paint kit focus ring"
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(" ".into()),
+            mods: rune::Mods::NONE,
+        });
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert_eq!(
+            rt.state.change_folder_session, None,
+            "X-265: Space on `change-folder-cancel` must close change-folder modal"
+        );
+    }
+
+    #[test]
+    fn t115_x265_folder_browser_rows_are_tab_stops() {
+        t115_assert_fs_rows_are_tab_stops();
+        t115_assert_change_folder_controls_keyboard();
+        t115_assert_change_folder_cancel_keyboard();
     }
 }
 
