@@ -251,6 +251,7 @@ pub(super) fn render_search_and_filters(
     let mut tag_filter_btn = row()
         .key("sidebar-tag-filter-btn")
         .h(30.0)
+        .min_w(28.0)
         .px(7.0)
         .gap(4.0)
         .center()
@@ -273,28 +274,24 @@ pub(super) fn render_search_and_filters(
         } else {
             t.card_raised
         })
-        .cursor(Cursor::Pointer)
-        .hit()
         .help("Filter sessions by tags")
-        .on_press(|st: &mut DesktopState| {
-            if st.app.session_tags.is_empty() {
-                st.send_command(BackendCommand::LoadSessionTags);
-            }
-            st.open_overlay(Overlay::FilterTags);
-        })
-        .child(icons::svg(
-            &icons::TAG,
-            13.5,
-            if tag_filter_count > 0 {
-                t.brand
-            } else {
-                t.muted
-            },
-        ));
+        .child(
+            icons::svg(
+                &icons::TAG,
+                13.5,
+                if tag_filter_count > 0 {
+                    t.brand
+                } else {
+                    t.muted
+                },
+            )
+            .a11y_hidden(),
+        );
 
     if tag_filter_count > 0 {
         tag_filter_btn = tag_filter_btn.child(
-            el().px(4.0)
+            el().a11y_hidden()
+                .px(4.0)
                 .py(0.5)
                 .radius(t.r_pill)
                 .fill(t.brand_fill)
@@ -305,6 +302,50 @@ pub(super) fn render_search_and_filters(
                 ),
         );
     }
+
+    // AY-02: a keyboard button (web `search-filter` "Filter by tag, <n>, on").
+    let tag_filter_name = match tag_filter_count {
+        0 => "Filter by tag".to_string(),
+        1 => "Filter by tag, 1 tag on".to_string(),
+        n => format!("Filter by tag, {n} tags on"),
+    };
+    let tag_filter_btn = sheet_button(
+        tag_filter_btn,
+        tag_filter_name,
+        false,
+        k,
+        |st: &mut DesktopState| {
+            if st.app.session_tags.is_empty() {
+                st.send_command(BackendCommand::LoadSessionTags);
+            }
+            st.open_overlay(Overlay::FilterTags);
+        },
+    );
+
+    // AY-02: a keyboard button whose name starts with its visible chord (web "Open the launcher").
+    let launcher_btn = sheet_button(
+        el().key("sidebar-launcher-btn")
+            .h(30.0)
+            .min_w(28.0)
+            .px(7.0)
+            .center()
+            .radius(t.r_control)
+            .fill(t.well)
+            .border(1.0, t.hair)
+            .hover_fill(t.card_raised)
+            .help(format!("Open Command Palette ({cmd_chord})"))
+            .child(
+                text(cmd_chord.clone())
+                    .font(TextStyle::new(10.5, 540.0).mono().lh(14.0))
+                    .color(t.muted),
+            ),
+        format!("{cmd_chord}, Open Command Palette"),
+        false,
+        k,
+        |st: &mut DesktopState| {
+            st.open_launcher("");
+        },
+    );
 
     let search_row = row()
         .key("sidebar-search-row")
@@ -322,27 +363,7 @@ pub(super) fn render_search_and_filters(
                 .child(search_input.build(k).key("sidebar-search-input")),
         )
         .child(tag_filter_btn)
-        .child(
-            el().key("sidebar-launcher-btn")
-                .h(30.0)
-                .px(7.0)
-                .center()
-                .radius(t.r_control)
-                .fill(t.well)
-                .border(1.0, t.hair)
-                .hover_fill(t.card_raised)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .help(format!("Open Command Palette ({cmd_chord})"))
-                .on_press(|st: &mut DesktopState| {
-                    st.open_launcher("");
-                })
-                .child(
-                    text(cmd_chord)
-                        .font(TextStyle::new(10.5, 540.0).mono().lh(14.0))
-                        .color(t.muted),
-                ),
-        );
+        .child(launcher_btn);
 
     // Removable active tag filter pills (AND filter)
     let active_tag_pills = if !s.app.tag_filter.is_empty() {
