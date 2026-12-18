@@ -166,6 +166,8 @@ pub(super) fn status_version(s: &DesktopState, room: Option<&RoomState>) -> u64 
     )
         .hash(&mut h);
     s.app.demo_mode.hash(&mut h);
+    s.app.status_order.hash(&mut h);
+    s.app.status_hidden.hash(&mut h);
     super::server_compat::feature_mask(s).hash(&mut h);
     (s.app.guard.enabled, s.app.guard.ready, s.app.guard.available).hash(&mut h);
     if let Some(snap) = &s.app.usage_snapshot {

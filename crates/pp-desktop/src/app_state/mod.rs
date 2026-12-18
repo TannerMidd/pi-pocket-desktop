@@ -1253,6 +1253,8 @@ impl DesktopState {
         self.app.quote_reply = prefs.quote_reply;
         self.app.ask_pip_quote = prefs.ask_pip_quote;
         self.app.quote_style = prefs.quote_style;
+        self.app.status_order = prefs.status_order;
+        self.app.status_hidden = prefs.status_hidden;
         // ── lane: extensions.ui ───────────────────────────────────────────
         //    extensions.ui: add new items at the end of this lane.
         // ── end of extensions.ui lane header ──
@@ -1400,6 +1402,8 @@ impl DesktopState {
             quote_reply: self.app.quote_reply,
             ask_pip_quote: self.app.ask_pip_quote,
             quote_style: self.app.quote_style,
+            status_order: self.app.status_order.clone(),
+            status_hidden: self.app.status_hidden.clone(),
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
