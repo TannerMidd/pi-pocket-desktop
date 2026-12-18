@@ -1276,6 +1276,7 @@ impl DesktopState {
         // ── lane: notify ──────────────────────────────────────────────────
         //    notify: add new items at the end of this lane.
         // ── end of notify lane header ──
+        self.app.notify_prefs = prefs.notify;
         // ── lane: protocol ────────────────────────────────────────────────
         //    protocol: add new items at the end of this lane.
         // ── end of protocol lane header ──
@@ -1421,6 +1422,7 @@ impl DesktopState {
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
+            notify: self.app.notify_prefs,
             // ── lane: protocol ────────────────────────────────────────────────
             //    protocol: add new items at the end of this lane.
             // ── end of protocol lane header ──

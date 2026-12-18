@@ -241,6 +241,7 @@ pub enum ActiveModal {
     Background,
     Artifacts,
     Hooks,
+    Notifications,
     Relay,
     Sandbox,
     PiSessions,
@@ -850,6 +851,8 @@ pub struct AppState {
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
+    /// Per-device OS notification settings (`LocalPrefs::notify`, P-165).
+    pub notify_prefs: crate::prefs::NotifyPrefs,
     // ── lane: protocol ────────────────────────────────────────────────
     //    protocol: add new items at the end of this lane.
     // ── end of protocol lane header ──
@@ -1087,6 +1090,7 @@ impl Default for AppState {
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
+            notify_prefs: crate::prefs::NotifyPrefs::default(),
             // ── lane: protocol ────────────────────────────────────────────────
             //    protocol: add new items at the end of this lane.
             // ── end of protocol lane header ──

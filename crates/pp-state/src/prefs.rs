@@ -406,6 +406,48 @@ where
         .unwrap_or_default())
 }
 
+/// Per-device OS notification settings (`web/notify.js`, P-165, owner decision A6).
+/// Every switch defaults to `true`, matching `pi-pocket/src/server/push.ts` `DEFAULT_PREFS`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NotifyPrefs {
+    /// Master switch: "Notifications on this device".
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// "Pi finished": runs you took part in.
+    #[serde(default = "default_true")]
+    pub done: bool,
+    /// "Approvals": Lancet Guard prompts, ask questions, and waiting cards.
+    #[serde(default = "default_true")]
+    pub approval: bool,
+    /// "Waiting to retry": waits 10+ minutes to retry.
+    #[serde(default = "default_true")]
+    pub limit: bool,
+    /// "Stalled work": subagent or linked session hits its stall limit.
+    #[serde(default = "default_true")]
+    pub stalled: bool,
+    /// "Mentions": when someone @mentions you in a chat.
+    #[serde(default = "default_true")]
+    pub mention: bool,
+    /// "Chat messages": in sessions you take part in.
+    #[serde(default = "default_true")]
+    pub chat: bool,
+}
+
+impl Default for NotifyPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            done: true,
+            approval: true,
+            limit: true,
+            stalled: true,
+            mention: true,
+            chat: true,
+        }
+    }
+}
+
 /// Persistent local desktop preferences saved to `~/.config/pi-pocket-rune/prefs.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -557,6 +599,9 @@ pub struct LocalPrefs {
     // ── lane: notify ──────────────────────────────────────────────────
     //    notify: add new items at the end of this lane.
     // ── end of notify lane header ──
+    /// Per-device OS notification settings (P-165, owner decision A6).
+    #[serde(default)]
+    pub notify: NotifyPrefs,
     // ── lane: protocol ────────────────────────────────────────────────
     //    protocol: add new items at the end of this lane.
     // ── end of protocol lane header ──
@@ -682,6 +727,7 @@ impl Default for LocalPrefs {
             // ── lane: notify ──────────────────────────────────────────────────
             //    notify: add new items at the end of this lane.
             // ── end of notify lane header ──
+            notify: NotifyPrefs::default(),
             // ── lane: protocol ────────────────────────────────────────────────
             //    protocol: add new items at the end of this lane.
             // ── end of protocol lane header ──
@@ -1514,6 +1560,75 @@ mod tests {
         assert!(!unknown.ask_pip_quote);
         assert_eq!(unknown.quote_style, QuoteStyle::Fade);
         assert!(!dir.join("prefs.json.bak").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn b2_21c_prefs_default_all_on_and_old_file_loads() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-b221c-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+
+        // Defaults: master switch and all 6 kinds on (`src/server/push.ts:34`).
+        let defaults = LocalPrefs::default();
+        assert_eq!(defaults.notify, NotifyPrefs::default());
+        assert!(defaults.notify.enabled);
+        assert!(defaults.notify.done);
+        assert!(defaults.notify.approval);
+        assert!(defaults.notify.limit);
+        assert!(defaults.notify.stalled);
+        assert!(defaults.notify.mention);
+        assert!(defaults.notify.chat);
+
+        let raw: serde_json::Value =
+            serde_json::to_value(&defaults).expect("LocalPrefs serializes");
+        let notify = raw
+            .get("notify")
+            .and_then(|v| v.as_object())
+            .expect("B2-21c: LocalPrefs must have a `notify` object (P-165)");
+        for key in ["enabled", "done", "approval", "limit", "stalled", "mention", "chat"] {
+            assert_eq!(
+                notify.get(key),
+                Some(&serde_json::Value::Bool(true)),
+                "B2-21c: notify.{key} must default to true"
+            );
+        }
+
+        // An old prefs.json without `notify` loads with every switch on and writes no .bak.
+        fs::write(&path, br#"{"themeId":"gruvbox"}"#).unwrap();
+        let from_old = LocalPrefs::load_from(&path);
+        assert_eq!(from_old.notify, NotifyPrefs::default());
+        assert!(!dir.join("prefs.json.bak").exists());
+
+        // A partial `notify` object keeps omitted fields on.
+        fs::write(&path, br#"{"notify":{"done":false,"mention":false}}"#).unwrap();
+        let partial = LocalPrefs::load_from(&path);
+        assert!(partial.notify.enabled);
+        assert!(!partial.notify.done);
+        assert!(partial.notify.approval);
+        assert!(partial.notify.limit);
+        assert!(partial.notify.stalled);
+        assert!(!partial.notify.mention);
+        assert!(partial.notify.chat);
+        assert!(!dir.join("prefs.json.bak").exists());
+
+        // Round-trip save/load preserves non-default settings.
+        let custom = LocalPrefs {
+            notify: NotifyPrefs {
+                enabled: false,
+                done: false,
+                approval: true,
+                limit: false,
+                stalled: false,
+                mention: true,
+                chat: false,
+            },
+            ..LocalPrefs::default()
+        };
+        custom.save_to(&path).expect("save custom notify prefs");
+        let loaded = LocalPrefs::load_from(&path);
+        assert_eq!(loaded.notify, custom.notify);
 
         let _ = fs::remove_dir_all(&dir);
     }
