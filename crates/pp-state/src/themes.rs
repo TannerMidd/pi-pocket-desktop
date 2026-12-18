@@ -174,17 +174,21 @@ impl PaletteDef {
 /// Parses `#rgb`, `#rrggbb`, `#rrggbbaa`, or `rgb(r, g, b)` into a packed `0xRRGGBB` value.
 pub fn parse_css_hex_color(raw: &str) -> Option<u32> {
     let s = raw.trim();
+    if !s.is_ascii() {
+        return None;
+    }
     if let Some(hex) = s.strip_prefix('#') {
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
         match hex.len() {
             3 | 4 => {
-                let bytes = hex.as_bytes();
-                let r = u32::from_str_radix(std::str::from_utf8(&bytes[0..1]).ok()?, 16).ok()?;
-                let g = u32::from_str_radix(std::str::from_utf8(&bytes[1..2]).ok()?, 16).ok()?;
-                let b = u32::from_str_radix(std::str::from_utf8(&bytes[2..3]).ok()?, 16).ok()?;
+                let r = u32::from_str_radix(&hex[0..1], 16).ok()?;
+                let g = u32::from_str_radix(&hex[1..2], 16).ok()?;
+                let b = u32::from_str_radix(&hex[2..3], 16).ok()?;
                 Some(((r * 17) << 16) | ((g * 17) << 8) | (b * 17))
             }
-            6 => u32::from_str_radix(hex, 16).ok(),
-            8 => u32::from_str_radix(&hex[..6], 16).ok(),
+            6 | 8 => u32::from_str_radix(&hex[..6], 16).ok(),
             _ => None,
         }
     } else if let Some(inner) = s
@@ -2120,6 +2124,38 @@ mod server_theme_tests {
         .expect("the protocol type parses the list");
         let converted: Vec<ServerTheme> = wire.iter().filter_map(ServerTheme::from_wire).collect();
         assert_eq!(converted, list());
+    }
+
+    #[test]
+    fn t24_sec13_non_ascii_hex_returns_none() {
+        // Existing valid formats continue to parse.
+        assert_eq!(parse_css_hex_color("#abc"), Some(0xaabbcc));
+        assert_eq!(parse_css_hex_color("#abcd"), Some(0xaabbcc));
+        assert_eq!(parse_css_hex_color("#123456"), Some(0x123456));
+        assert_eq!(parse_css_hex_color("#12345680"), Some(0x123456));
+        assert_eq!(parse_css_hex_color("rgb(18, 52, 86)"), Some(0x123456));
+        assert_eq!(parse_css_hex_color("rgba(18, 52, 86, 0.5)"), Some(0x123456));
+
+        for bad in [
+            "#ä12345",
+            "#12345é",
+            "#é1",
+            "#12345éa",
+            "#aéééb",
+            "#ééé\u{0}a",
+            "#😀",
+            "#😀12",
+            "#1234😀",
+            "#fffz",
+            "#+12345",
+            "rgb(1, 2, é)",
+        ] {
+            assert_eq!(
+                parse_css_hex_color(bad),
+                None,
+                "expected None for non-ASCII or invalid color {bad:?}"
+            );
+        }
     }
 }
 
