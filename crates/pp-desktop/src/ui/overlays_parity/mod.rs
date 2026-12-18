@@ -28,6 +28,9 @@ use crate::ui::overlays::{
 
 use self::agy::{push_agy_run_view, push_agy_runs};
 use self::artifacts::push_artifact_viewer;
+pub(crate) use self::artifacts::{
+    artifact_browser_url, normalize_artifact_kind, open_artifact_in_viewer,
+};
 use self::ask_someone::push_ask_someone;
 use self::cleanup::push_session_cleanup;
 use self::find::push_find;
