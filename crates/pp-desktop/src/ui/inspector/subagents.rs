@@ -8,6 +8,7 @@ use rune::{
 use rune_kit::{Kit, ScrollBar};
 
 use crate::app_state::{DesktopState, WorkspaceBoard};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -55,9 +56,11 @@ pub(super) fn render_subagents_tab(
     let board_bar = row()
         .key("subagents-board-bar")
         .w_full()
+        .min_w(0.0)
         .px(10.0)
         .py(8.0)
-        .gap(6.0)
+        .flex_wrap()
+        .gaps(6.0, 6.0)
         .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
         .child(trailing_icon_primary_button(
@@ -83,6 +86,7 @@ pub(super) fn render_subagents_tab(
         return col()
             .key("subagents-tab-empty")
             .w_full()
+            .min_w(0.0)
             .grow(1.0)
             .min_h(0.0)
             .child(board_bar)
@@ -94,11 +98,12 @@ pub(super) fn render_subagents_tab(
             ));
     }
 
-    let mut content = col().w_full().padding(10.0).gap(12.0);
+    let mut content = col().w_full().min_w(0.0).padding(10.0).gap(12.0);
 
     if !room_subs.is_empty() {
         let mut group = col()
             .w_full()
+            .min_w(0.0)
             .radius(t.r_card)
             .fill(t.card)
             .border(1.0, t.hair)
@@ -112,16 +117,21 @@ pub(super) fn render_subagents_tab(
         content = content.child(
             col()
                 .w_full()
+                .min_w(0.0)
                 .gap(6.0)
                 .child(
                     row()
+                        .w_full()
+                        .min_w(0.0)
                         .gap(5.0)
                         .items_center()
                         .child(icons::svg(&icons::CPU, 12.0, t.faint))
                         .child(
                             text(format!("ROOM SUBAGENTS ({})", room_subs.len()))
                                 .font(k.ty.small_medium)
-                                .color(t.faint),
+                                .color(t.faint)
+                                .truncate()
+                                .fluid(),
                         ),
                 )
                 .child(group),
@@ -131,6 +141,7 @@ pub(super) fn render_subagents_tab(
     if !board_subs.is_empty() {
         let mut group = col()
             .w_full()
+            .min_w(0.0)
             .radius(t.r_card)
             .fill(t.card)
             .border(1.0, t.hair)
@@ -144,16 +155,21 @@ pub(super) fn render_subagents_tab(
         content = content.child(
             col()
                 .w_full()
+                .min_w(0.0)
                 .gap(6.0)
                 .child(
                     row()
+                        .w_full()
+                        .min_w(0.0)
                         .gap(5.0)
                         .items_center()
                         .child(icons::svg(&icons::LAYERS, 12.0, t.faint))
                         .child(
                             text(format!("WORKSPACE SUBAGENTS ({})", board_subs.len()))
                                 .font(k.ty.small_medium)
-                                .color(t.faint),
+                                .color(t.faint)
+                                .truncate()
+                                .fluid(),
                         ),
                 )
                 .child(group),
@@ -163,6 +179,7 @@ pub(super) fn render_subagents_tab(
     if !running_sessions.is_empty() {
         let mut group = col()
             .w_full()
+            .min_w(0.0)
             .radius(t.r_card)
             .fill(t.card)
             .border(1.0, t.hair)
@@ -176,16 +193,21 @@ pub(super) fn render_subagents_tab(
         content = content.child(
             col()
                 .w_full()
+                .min_w(0.0)
                 .gap(6.0)
                 .child(
                     row()
+                        .w_full()
+                        .min_w(0.0)
                         .gap(5.0)
                         .items_center()
                         .child(icons::svg(&icons::PULSE, 12.0, t.faint))
                         .child(
                             text(format!("RUNNING SESSIONS ({})", running_sessions.len()))
                                 .font(k.ty.small_medium)
-                                .color(t.faint),
+                                .color(t.faint)
+                                .truncate()
+                                .fluid(),
                         ),
                 )
                 .child(group),
@@ -195,6 +217,7 @@ pub(super) fn render_subagents_tab(
     col()
         .key("subagents-tab")
         .w_full()
+        .min_w(0.0)
         .grow(1.0)
         .min_h(0.0)
         .child(board_bar)
@@ -202,6 +225,7 @@ pub(super) fn render_subagents_tab(
             col()
                 .key("subagents-scroll")
                 .w_full()
+                .min_w(0.0)
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
@@ -245,14 +269,33 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
         sub.name.clone()
     };
 
-    // Line 1: crisp state icon + bold name + optional model badge + right actions
-    let mut title_click = row()
+    // Line 1: crisp state icon + wrapped bold name + optional model badge + right actions
+    let mut title_col = col()
+        .grow(1.0)
+        .fluid()
+        .gap(3.0)
+        .child(
+            text(name)
+                .font(TextStyle::new(12.5, 600.0).lh(16.0))
+                .color(t.text)
+                .flow(),
+        );
+
+    if let Some(model) = sub.model.as_deref().filter(|m| !m.is_empty()) {
+        title_col = title_col.child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .child(badge_pill(model, t.muted, t.well, k, t)),
+        );
+    }
+
+    let title_click = row()
         .key(format!("subagent-open-title-{cid}"))
         .grow(1.0)
-        .shrink()
-        .min_w(0.0)
+        .fluid()
         .gap(6.0)
-        .items_center()
+        .items_start()
         .cursor(Cursor::Pointer)
         .hit()
         .on_press(move |st: &mut DesktopState| {
@@ -260,21 +303,11 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
         })
         .child(
             el().size(16.0, 16.0)
+                .mt(1.0)
                 .center()
                 .child(state_icon_for_derived(derived, 13.5, t)),
         )
-        .child(
-            text(name)
-                .font(TextStyle::new(12.5, 600.0).lh(16.0))
-                .color(t.text)
-                .truncate()
-                .shrink()
-                .min_w(0.0),
-        );
-
-    if let Some(model) = sub.model.as_deref().filter(|m| !m.is_empty()) {
-        title_click = title_click.child(badge_pill(model, t.muted, t.well, k, t));
-    }
+        .child(title_col);
 
     let mut actions = row().gap(4.0).items_center();
     if is_active {
@@ -319,7 +352,7 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
         .w_full()
         .min_w(0.0)
         .gap(6.0)
-        .items_center()
+        .items_start()
         .child(title_click)
         .child(actions);
 
@@ -328,6 +361,7 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| sub.task.as_deref().filter(|s| !s.trim().is_empty()))
+        .or_else(|| sub.asked.as_deref().filter(|s| !s.trim().is_empty()))
         .unwrap_or("");
     let snippet = strip_markdown_preview(raw_preview);
     let snippet_color = if is_failed {
@@ -363,9 +397,7 @@ fn render_subagent_row(sub: &SubagentSummary, k: &Kit, t: &PocketTokens) -> El {
                     text(snippet)
                         .font(TextStyle::new(11.5, 420.0).lh(15.0))
                         .color(snippet_color)
-                        .truncate()
-                        .shrink()
-                        .min_w(0.0),
+                        .flow(),
                 ),
         );
     }
@@ -395,10 +427,9 @@ fn render_board_subagent_row(sub: &SubagentBoardEntry, _k: &Kit, t: &PocketToken
     let title_click = row()
         .key(format!("board-sub-title-{cid}"))
         .grow(1.0)
-        .shrink()
-        .min_w(0.0)
+        .fluid()
         .gap(6.0)
-        .items_center()
+        .items_start()
         .cursor(Cursor::Pointer)
         .hit()
         .on_press(move |st: &mut DesktopState| {
@@ -406,16 +437,17 @@ fn render_board_subagent_row(sub: &SubagentBoardEntry, _k: &Kit, t: &PocketToken
         })
         .child(
             el().size(16.0, 16.0)
+                .mt(1.0)
                 .center()
                 .child(state_icon_for_derived(derived, 13.5, t)),
         )
         .child(
-            text(name)
-                .font(TextStyle::new(12.5, 600.0).lh(16.0))
-                .color(t.text)
-                .truncate()
-                .shrink()
-                .min_w(0.0),
+            col().grow(1.0).fluid().child(
+                text(name)
+                    .font(TextStyle::new(12.5, 600.0).lh(16.0))
+                    .color(t.text)
+                    .flow(),
+            ),
         );
 
     let mut actions = row().gap(4.0).items_center();
@@ -461,7 +493,7 @@ fn render_board_subagent_row(sub: &SubagentBoardEntry, _k: &Kit, t: &PocketToken
         .w_full()
         .min_w(0.0)
         .gap(6.0)
-        .items_center()
+        .items_start()
         .child(title_click)
         .child(actions);
 
@@ -505,9 +537,7 @@ fn render_board_subagent_row(sub: &SubagentBoardEntry, _k: &Kit, t: &PocketToken
                     text(snippet)
                         .font(TextStyle::new(11.5, 420.0).lh(15.0))
                         .color(snippet_color)
-                        .truncate()
-                        .shrink()
-                        .min_w(0.0),
+                        .flow(),
                 ),
         );
     }
@@ -530,13 +560,32 @@ fn render_running_session_row(sess: &SessionListItem, k: &Kit, t: &PocketTokens)
     };
     let is_waiting = sess.approval.is_some() || sess.waiting;
 
-    let mut title_click = row()
+    let mut title_col = col()
+        .grow(1.0)
+        .fluid()
+        .gap(3.0)
+        .child(
+            text(sess.display_title())
+                .font(TextStyle::new(12.5, 600.0).lh(16.0))
+                .color(t.text)
+                .flow(),
+        );
+
+    if let Some(model) = sess.model.as_deref().filter(|m| !m.is_empty()) {
+        title_col = title_col.child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .child(badge_pill(model, t.muted, t.well, k, t)),
+        );
+    }
+
+    let title_click = row()
         .key(format!("running-sess-title-{sid}"))
         .grow(1.0)
-        .shrink()
-        .min_w(0.0)
+        .fluid()
         .gap(6.0)
-        .items_center()
+        .items_start()
         .cursor(Cursor::Pointer)
         .hit()
         .on_press(move |st: &mut DesktopState| {
@@ -544,21 +593,11 @@ fn render_running_session_row(sess: &SessionListItem, k: &Kit, t: &PocketTokens)
         })
         .child(
             el().size(16.0, 16.0)
+                .mt(1.0)
                 .center()
                 .child(state_icon_for_derived(derived, 13.5, t)),
         )
-        .child(
-            text(sess.display_title())
-                .font(TextStyle::new(12.5, 600.0).lh(16.0))
-                .color(t.text)
-                .truncate()
-                .shrink()
-                .min_w(0.0),
-        );
-
-    if let Some(model) = sess.model.as_deref().filter(|m| !m.is_empty()) {
-        title_click = title_click.child(badge_pill(model, t.muted, t.well, k, t));
-    }
+        .child(title_col);
 
     let mut actions = row().gap(4.0).items_center();
     if sess.busy || sess.waiting {
@@ -588,7 +627,7 @@ fn render_running_session_row(sess: &SessionListItem, k: &Kit, t: &PocketTokens)
         .w_full()
         .min_w(0.0)
         .gap(6.0)
-        .items_center()
+        .items_start()
         .child(title_click)
         .child(actions);
 
@@ -625,10 +664,193 @@ fn render_running_session_row(sess: &SessionListItem, k: &Kit, t: &PocketTokens)
                     text(subtitle)
                         .font(TextStyle::new(11.5, 420.0).lh(15.0))
                         .color(if is_waiting { t.warn } else { t.muted })
-                        .truncate()
-                        .shrink()
-                        .min_w(0.0),
+                        .flow(),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{SessionListItem, SessionStep, SubagentBoardEntry, SubagentSummary};
+    use pp_state::InspectorTab;
+    use rune::{Env, Runtime};
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+
+    fn run_inspector(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn agents_inspector_state(inspector_width: f32) -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.inspector = InspectorTab::Subagents;
+        st.inspector_pane.set_width(inspector_width);
+
+        // 120-character unbroken token + 600-character multi-word prompt.
+        let unbroken_120 = format!("tok_{}", "0123456789abcdef".repeat(7)) + "wxyz";
+        assert_eq!(unbroken_120.len(), 120);
+
+        let mut prompt_600 = String::from(
+            "Audit the desktop app repository for wrapping bugs, layout overflow, and subagent API \
+             errors across narrow inspector panes and small desktop windows. ",
+        );
+        while prompt_600.len() < 480 {
+            prompt_600.push_str(
+                "Verify every prompt paragraph, error line, and session subtitle wraps cleanly \
+                 within its card bounds without pushing the inspector wider. ",
+            );
+        }
+        prompt_600.push_str(&unbroken_120);
+        assert!(prompt_600.len() >= 600);
+
+        if let Some(room) = st.app.rooms.get_mut(&101) {
+            room.subagents = vec![SubagentSummary {
+                conversation_id: 8001,
+                name: format!("room-subagent-{unbroken_120}"),
+                model: Some("claude-sonnet-4-6-with-extra-model-qualifier".into()),
+                task: Some(prompt_600.clone()),
+                busy: true,
+                ..Default::default()
+            }];
+        }
+
+        st.app.subagents_board = vec![SubagentBoardEntry {
+            id: 101,
+            conversation_id: 8002,
+            name: format!("workspace-subagent-{unbroken_120}"),
+            asked: Some(prompt_600.clone()),
+            failed: Some(true),
+            answered_at: Some(1_797_536_470_000),
+            ..Default::default()
+        }];
+
+        st.app.sessions.push(SessionListItem {
+            id: 8003,
+            title: Some(format!("Running session with {unbroken_120}")),
+            cwd: "/mnt/games/Development/pi-pocket-desktop-polish".into(),
+            busy: true,
+            model: Some("claude-sonnet-4-6".into()),
+            step: Some(SessionStep {
+                text: prompt_600,
+                at: 1_797_536_470_000,
+                eta: None,
+            }),
+            ..Default::default()
+        });
+
+        st
+    }
+
+    #[test]
+    fn b108d_l015_agents_inspector_wraps_long_prompt_and_unbroken_token() {
+        for insp_w in [280.0_f32, 420.0_f32] {
+            let label = format!("L-015 agents inspector width={insp_w}");
+            let rt = run_inspector(agents_inspector_state(insp_w), (1280.0, 900.0));
+
+            let slot = rect_of(&rt, "inspector-slot");
+            assert!(
+                (slot[2] - insp_w).abs() <= 1.0,
+                "{label}: tab content forced inspector wider: slot={slot:?}, expected w={insp_w}"
+            );
+
+            assert_no_horizontal_overflow(&rt, "subagents-tab", &label);
+
+            let tab = rect_of(&rt, "subagents-tab");
+            for key in [
+                "subagent-open-8001",
+                "subagent-stop-8001",
+                "board-sub-open-8002",
+                "board-sub-dismiss-8002",
+                "running-sess-open-8003",
+                "running-sess-stop-8003",
+            ] {
+                let r = rect_of(&rt, key);
+                assert!(
+                    r[0] >= tab[0] - 1.0 && r[0] + r[2] <= tab[0] + tab[2] + 1.0,
+                    "{label}: button `{key}` {r:?} escapes tab {tab:?}"
+                );
+            }
+
+            // Prompts and long unbroken titles inside `subagents-tab` must wrap onto multiple lines.
+            let prompt_rects: Vec<[f32; 4]> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| {
+                    !e.exiting
+                        && e.rect[0] >= tab[0] - 1.0
+                        && e.text
+                            .as_deref()
+                            .is_some_and(|t| t.starts_with("Audit the desktop app repository"))
+                })
+                .map(|e| e.rect)
+                .collect();
+            assert!(
+                prompt_rects.len() >= 2,
+                "{label}: expected room & workspace prompt texts inside tab, got {}",
+                prompt_rects.len()
+            );
+            for pr in prompt_rects {
+                assert!(
+                    pr[3] >= 40.0,
+                    "{label}: 600-char prompt was clipped to single line instead of wrapping: {pr:?}"
+                );
+                assert!(
+                    pr[0] + pr[2] <= tab[0] + tab[2] + 1.0,
+                    "{label}: prompt {pr:?} overflows tab {tab:?}"
+                );
+            }
+
+            for title_prefix in ["room-subagent-tok_", "workspace-subagent-tok_"] {
+                let tr = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| {
+                        !e.exiting
+                            && e.rect[0] >= tab[0] - 1.0
+                            && e.text
+                                .as_deref()
+                                .is_some_and(|t| t.starts_with(title_prefix))
+                    })
+                    .unwrap_or_else(|| panic!("{label}: missing title `{title_prefix}`"))
+                    .rect;
+                assert!(
+                    tr[3] >= 28.0,
+                    "{label}: long unbroken title `{title_prefix}` did not wrap: {tr:?}"
+                );
+                assert!(
+                    tr[0] + tr[2] <= tab[0] + tab[2] + 1.0,
+                    "{label}: title `{title_prefix}` {tr:?} overflows tab {tab:?}"
+                );
+            }
+        }
+
+        // Also check Running tab mode and empty tab at 280pt inspector width.
+        let mut running_st = agents_inspector_state(280.0);
+        running_st.app.inspector = InspectorTab::Running;
+        let rt_running = run_inspector(running_st, (1280.0, 900.0));
+        assert_no_horizontal_overflow(&rt_running, "subagents-tab", "L-015 running tab 280pt");
+
+        let mut empty_st = DesktopState::new_with_demo(None, None, true);
+        empty_st.apply_scene("chat");
+        empty_st.app.inspector = InspectorTab::Subagents;
+        empty_st.inspector_pane.set_width(280.0);
+        empty_st.app.subagents_board.clear();
+        empty_st.app.sessions.iter_mut().for_each(|s| {
+            s.busy = false;
+            s.waiting = false;
+            s.approval = None;
+        });
+        if let Some(room) = empty_st.app.rooms.get_mut(&101) {
+            room.subagents.clear();
+        }
+        let rt_empty = run_inspector(empty_st, (1280.0, 900.0));
+        assert_no_horizontal_overflow(&rt_empty, "subagents-tab-empty", "L-015 empty tab 280pt");
+    }
 }
 

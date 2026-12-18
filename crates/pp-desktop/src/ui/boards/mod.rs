@@ -376,11 +376,14 @@ pub(super) fn model_badge(name: String, other: bool, t: &PocketTokens) -> El {
         .radius(5.0)
         .fill(t.well)
         .border(1.0, t.hair)
+        .fluid()
+        .max_w_full()
         .child(
             text(name)
                 .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
                 .color(t.muted)
                 .truncate()
+                .fluid()
                 .max_w(160.0),
         );
     if other {
