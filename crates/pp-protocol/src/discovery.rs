@@ -26,7 +26,6 @@ pub const BUNDLED_NODE_SHA256_WIN_ARM64: &str =
 
 pub type DiscoveryError = ProtocolError;
 
-const DEFAULT_DEV_REPO_PATH: &str = "/mnt/games/Development/pi-pocket";
 const GITHUB_REPO_URL: &str = "https://github.com/TannerMidd/pi-pocket.git";
 const MIN_NODE_VERSION: (u32, u32) = (22, 19);
 
@@ -697,39 +696,14 @@ fn locate_global_bin(path_env: Option<&OsStr>) -> Option<PathBuf> {
     None
 }
 
-fn locate_dev_checkout(
-    dev_repo_hint: Option<&Path>,
-    default_dev_repo: Option<&Path>,
-    cwd: Option<&Path>,
-) -> Option<PathBuf> {
-    let mut candidates = Vec::with_capacity(4);
-
-    if let Some(hint) = dev_repo_hint {
-        if hint.is_file() && hint.file_name() == Some(OsStr::new("pi-pocket.js")) {
-            candidates.push(hint.to_path_buf());
-        } else {
-            candidates.push(hint.join("bin").join("pi-pocket.js"));
-        }
-    }
-
-    if let Some(default_repo) = default_dev_repo {
-        candidates.push(default_repo.join("bin").join("pi-pocket.js"));
-    }
-
-    if let Some(cwd) = cwd {
-        if let Some(parent) = cwd.parent() {
-            candidates.push(parent.join("pi-pocket").join("bin").join("pi-pocket.js"));
-        } else {
-            candidates.push(
-                cwd.join("..")
-                    .join("pi-pocket")
-                    .join("bin")
-                    .join("pi-pocket.js"),
-            );
-        }
-    }
-
-    candidates.into_iter().find(|p| p.is_file())
+fn locate_dev_checkout(dev_repo_hint: Option<&Path>) -> Option<PathBuf> {
+    let hint = dev_repo_hint.filter(|p| !p.as_os_str().is_empty())?;
+    let candidate = if hint.is_file() && hint.file_name() == Some(OsStr::new("pi-pocket.js")) {
+        hint.to_path_buf()
+    } else {
+        hint.join("bin").join("pi-pocket.js")
+    };
+    candidate.is_file().then_some(candidate)
 }
 
 fn locate_server_runtime_with(
@@ -737,8 +711,6 @@ fn locate_server_runtime_with(
     managed_dir: &Path,
     path_env: Option<&OsStr>,
     dev_repo_hint: Option<&Path>,
-    default_dev_repo: Option<&Path>,
-    cwd: Option<&Path>,
 ) -> Option<ServerInstallSource> {
     if let Some(dir) = exe_dir
         && let Some(entry) = locate_bundled(dir)
@@ -754,33 +726,44 @@ fn locate_server_runtime_with(
         return Some(ServerInstallSource::GlobalBin(bin));
     }
 
-    if let Some(entry) = locate_dev_checkout(dev_repo_hint, default_dev_repo, cwd) {
+    if let Some(entry) = locate_dev_checkout(dev_repo_hint) {
         return Some(ServerInstallSource::DevCheckout(entry));
     }
 
     None
 }
 
+fn locate_existing_for_install_with(
+    exe_dir: Option<&Path>,
+    managed_dir: &Path,
+    path_env: Option<&OsStr>,
+    dev_repo_hint: Option<&Path>,
+) -> Option<ServerInstallSource> {
+    if let Some(entry) = locate_dev_checkout(dev_repo_hint) {
+        return Some(ServerInstallSource::DevCheckout(entry));
+    }
+
+    locate_server_runtime_with(exe_dir, managed_dir, path_env, None)
+}
+
 /// Locates an installed Pi Pocket server runtime in strict priority order:
 /// 1. Bundled alongside the current executable
 /// 2. Managed install under `managed_server_dir()`
 /// 3. Global `pi-pocket` executable on `PATH`
-/// 4. Local development checkout (`dev_repo_hint`, `/mnt/games/Development/pi-pocket`, or `../pi-pocket`)
+/// 4. Local development checkout, only when explicitly requested via `dev_repo_hint`
+///    (`--dev-repo` or `PI_POCKET_REPO`)
 pub fn locate_server_runtime(dev_repo_hint: Option<&Path>) -> Option<ServerInstallSource> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf));
     let managed_dir = managed_server_dir();
     let path_env = std::env::var_os("PATH");
-    let cwd = std::env::current_dir().ok();
 
     locate_server_runtime_with(
         exe_dir.as_deref(),
         &managed_dir,
         path_env.as_deref(),
         dev_repo_hint,
-        Some(Path::new(DEFAULT_DEV_REPO_PATH)),
-        cwd.as_deref(),
     )
 }
 
@@ -1266,12 +1249,15 @@ where
 /// Ensures a Pi Pocket server runtime is installed and ready to run.
 ///
 /// Ensures a usable Node.js runtime is available first via [`ensure_node_installed`] (downloading
-/// pinned Node.js `v26.13.1` automatically on Linux if needed). If an existing server runtime is
-/// already found via [`locate_server_runtime`], it is returned immediately, except a managed
-/// install whose version is outside [`compat::SUPPORTED_SERVER_RANGE`]: that one is replaced.
-/// Otherwise installs the tested release (`pi-pocket@<TESTED_SERVER_VERSION>`, never `@latest`)
-/// into [`managed_server_dir`] using upstream's global npm prefix layout (`--global --prefix`),
-/// falling back to cloning the matching `v<TESTED_SERVER_VERSION>` tag from GitHub if `npm` fails.
+/// pinned Node.js `v26.13.1` automatically on Linux if needed). If an explicit `dev_repo_hint`
+/// (`--dev-repo` or `PI_POCKET_REPO`) points to a valid checkout, that checkout is returned
+/// immediately. Otherwise, if an existing server runtime is already found via
+/// [`locate_server_runtime`] (without any dev checkout fallback), it is returned immediately,
+/// except a managed install whose version is outside [`compat::SUPPORTED_SERVER_RANGE`]: that one
+/// is replaced. Otherwise installs the tested release (`pi-pocket@<TESTED_SERVER_VERSION>`, never
+/// `@latest`) into [`managed_server_dir`] using upstream's global npm prefix layout (`--global
+/// --prefix`), falling back to cloning the matching `v<TESTED_SERVER_VERSION>` tag from GitHub if
+/// `npm` fails.
 pub async fn ensure_server_installed<F>(
     dev_repo_hint: Option<&Path>,
     on_status: F,
@@ -1280,10 +1266,19 @@ where
     F: Fn(&str),
 {
     let node_bin = ensure_node_installed(&on_status).await?;
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
     let managed_dir = managed_server_dir();
+    let path_env = std::env::var_os("PATH");
 
     let mut stale_managed: Option<ServerInstallSource> = None;
-    if let Some(src) = locate_server_runtime(dev_repo_hint) {
+    if let Some(src) = locate_existing_for_install_with(
+        exe_dir.as_deref(),
+        &managed_dir,
+        path_env.as_deref(),
+        dev_repo_hint,
+    ) {
         match &src {
             ServerInstallSource::Managed(entry)
                 if managed_install_is_stale(&managed_dir, entry) =>
@@ -1431,7 +1426,7 @@ where
         }
     }
 
-    if let Some(src) = locate_server_runtime(dev_repo_hint) {
+    if let Some(src) = locate_server_runtime(None) {
         if stale_managed.is_some() && managed_install_is_stale(&managed_dir, src.entry_path()) {
             let repo_dir = managed_dir.join("repo");
             let repo_entry = repo_dir.join("bin").join("pi-pocket.js");
@@ -2049,13 +2044,11 @@ mod tests {
                 &managed_dir,
                 Some(path_env.as_os_str()),
                 Some(&dev_repo),
-                None,
-                Some(&fake_cwd),
             )
             .is_none()
         );
 
-        // Add sibling ../pi-pocket/bin/pi-pocket.js -> DevCheckout
+        // Sibling ../pi-pocket/bin/pi-pocket.js present without an explicit hint -> None (SEC-04)
         let sibling_entry = root
             .0
             .join("workspace")
@@ -2063,20 +2056,27 @@ mod tests {
             .join("bin")
             .join("pi-pocket.js");
         write_stub_file(&sibling_entry);
-        let found = locate_server_runtime_with(
-            Some(&exe_dir),
-            &managed_dir,
-            Some(path_env.as_os_str()),
-            Some(&dev_repo),
-            None,
-            Some(&fake_cwd),
-        )
-        .unwrap();
-        assert_eq!(found, ServerInstallSource::DevCheckout(sibling_entry.clone()));
-        assert_eq!(found.entry_path(), sibling_entry.as_path());
-        assert_eq!(found.label(), "dev-checkout");
+        assert!(
+            locate_server_runtime_with(
+                Some(&exe_dir),
+                &managed_dir,
+                Some(path_env.as_os_str()),
+                None,
+            )
+            .is_none()
+        );
+        // Non-existent explicit hint also stays None (never falls back to sibling)
+        assert!(
+            locate_server_runtime_with(
+                Some(&exe_dir),
+                &managed_dir,
+                Some(path_env.as_os_str()),
+                Some(&dev_repo),
+            )
+            .is_none()
+        );
 
-        // Explicit dev_repo_hint takes precedence over sibling
+        // Explicit dev_repo_hint -> DevCheckout
         let hint_entry = dev_repo.join("bin").join("pi-pocket.js");
         write_stub_file(&hint_entry);
         let found = locate_server_runtime_with(
@@ -2084,11 +2084,11 @@ mod tests {
             &managed_dir,
             Some(path_env.as_os_str()),
             Some(&dev_repo),
-            None,
-            Some(&fake_cwd),
         )
         .unwrap();
-        assert_eq!(found, ServerInstallSource::DevCheckout(hint_entry));
+        assert_eq!(found, ServerInstallSource::DevCheckout(hint_entry.clone()));
+        assert_eq!(found.entry_path(), hint_entry.as_path());
+        assert_eq!(found.label(), "dev-checkout");
 
         // Add global CLI in PATH -> GlobalBin beats DevCheckout
         let global_bin = path_bin_dir.join("pi-pocket");
@@ -2101,8 +2101,6 @@ mod tests {
                 &managed_dir,
                 Some(path_env.as_os_str()),
                 Some(&dev_repo),
-                None,
-                Some(&fake_cwd),
             )
             .unwrap();
             assert_eq!(found.label(), "dev-checkout");
@@ -2114,8 +2112,6 @@ mod tests {
             &managed_dir,
             Some(path_env.as_os_str()),
             Some(&dev_repo),
-            None,
-            Some(&fake_cwd),
         )
         .unwrap();
         assert_eq!(found, ServerInstallSource::GlobalBin(global_bin.clone()));
@@ -2130,8 +2126,6 @@ mod tests {
             &managed_dir,
             Some(path_env.as_os_str()),
             Some(&dev_repo),
-            None,
-            Some(&fake_cwd),
         )
         .unwrap();
         assert_eq!(found, ServerInstallSource::Managed(managed_repo_entry));
@@ -2149,8 +2143,6 @@ mod tests {
             &managed_dir,
             Some(path_env.as_os_str()),
             Some(&dev_repo),
-            None,
-            Some(&fake_cwd),
         )
         .unwrap();
         assert_eq!(found, ServerInstallSource::Managed(managed_npm_entry));
@@ -2171,8 +2163,6 @@ mod tests {
             &managed_dir,
             Some(path_env.as_os_str()),
             Some(&dev_repo),
-            None,
-            Some(&fake_cwd),
         )
         .unwrap();
         assert_eq!(found, ServerInstallSource::Bundled(bundled_share_entry));
@@ -2186,8 +2176,6 @@ mod tests {
             &managed_dir,
             Some(path_env.as_os_str()),
             Some(&dev_repo),
-            None,
-            Some(&fake_cwd),
         )
         .unwrap();
         assert_eq!(
@@ -2375,9 +2363,7 @@ mod tests {
             .join("bin")
             .join("pi-pocket.js");
         write_stub_file(&managed_global_entry);
-        let found =
-            locate_server_runtime_with(Some(&exe_dir), &managed_dir, None, None, None, None)
-                .unwrap();
+        let found = locate_server_runtime_with(Some(&exe_dir), &managed_dir, None, None).unwrap();
         assert_eq!(
             found,
             ServerInstallSource::Managed(managed_global_entry.clone())
@@ -2400,9 +2386,7 @@ mod tests {
             .join("bin")
             .join("pi-pocket.js");
         write_stub_file(&bundled_share_global_entry);
-        let found =
-            locate_server_runtime_with(Some(&exe_dir), &managed_dir, None, None, None, None)
-                .unwrap();
+        let found = locate_server_runtime_with(Some(&exe_dir), &managed_dir, None, None).unwrap();
         assert_eq!(
             found,
             ServerInstallSource::Bundled(bundled_share_global_entry.clone())
@@ -2421,9 +2405,7 @@ mod tests {
             .join("bin")
             .join("pi-pocket.js");
         write_stub_file(&bundled_direct_global_entry);
-        let found =
-            locate_server_runtime_with(Some(&exe_dir), &managed_dir, None, None, None, None)
-                .unwrap();
+        let found = locate_server_runtime_with(Some(&exe_dir), &managed_dir, None, None).unwrap();
         assert_eq!(
             found,
             ServerInstallSource::Bundled(bundled_direct_global_entry.clone())
@@ -2738,6 +2720,79 @@ mod tests {
         assert!(
             log.contains("launcher diagnostic line"),
             "launcher.log did not capture stderr: {log:?}"
+        );
+    }
+
+    #[test]
+    fn t21_sec04_dev_checkout_requires_explicit_hint() {
+        let root = TempDir::new();
+        let dev_repo = root.0.join("my-dev-repo");
+        let entry = dev_repo.join("bin").join("pi-pocket.js");
+
+        assert_eq!(locate_dev_checkout(None), None);
+        assert_eq!(locate_dev_checkout(Some(Path::new(""))), None);
+        assert_eq!(locate_dev_checkout(Some(&dev_repo)), None);
+
+        write_stub_file(&entry);
+        assert_eq!(locate_dev_checkout(None), None);
+        assert_eq!(locate_dev_checkout(Some(&dev_repo)), Some(entry.clone()));
+        assert_eq!(locate_dev_checkout(Some(&entry)), Some(entry));
+    }
+
+    #[test]
+    fn t21_sec04_ensure_server_installed_dev_checkout_wins_only_with_hint() {
+        let root = TempDir::new();
+        let exe_dir = root.0.join("app").join("bin");
+        let managed_dir = root.0.join("managed");
+        let dev_repo = root.0.join("dev-repo");
+        let dev_entry = dev_repo.join("bin").join("pi-pocket.js");
+        let missing_repo = root.0.join("does-not-exist");
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::create_dir_all(&managed_dir).unwrap();
+        write_stub_file(&dev_entry);
+
+        // No bundled/managed/global and no hint -> None (installs managed server)
+        assert_eq!(
+            locate_existing_for_install_with(Some(&exe_dir), &managed_dir, None, None),
+            None
+        );
+
+        // Explicit hint without managed install -> DevCheckout wins
+        assert_eq!(
+            locate_existing_for_install_with(Some(&exe_dir), &managed_dir, None, Some(&dev_repo)),
+            Some(ServerInstallSource::DevCheckout(dev_entry.clone()))
+        );
+
+        // Add managed server install
+        let managed_entry = managed_dir
+            .join("lib")
+            .join("node_modules")
+            .join("pi-pocket")
+            .join("bin")
+            .join("pi-pocket.js");
+        write_stub_file(&managed_entry);
+
+        // Without hint -> Managed
+        assert_eq!(
+            locate_existing_for_install_with(Some(&exe_dir), &managed_dir, None, None),
+            Some(ServerInstallSource::Managed(managed_entry.clone()))
+        );
+
+        // With explicit valid hint -> DevCheckout wins over Managed
+        assert_eq!(
+            locate_existing_for_install_with(Some(&exe_dir), &managed_dir, None, Some(&dev_repo)),
+            Some(ServerInstallSource::DevCheckout(dev_entry))
+        );
+
+        // With nonexistent hint -> falls back to Managed
+        assert_eq!(
+            locate_existing_for_install_with(
+                Some(&exe_dir),
+                &managed_dir,
+                None,
+                Some(&missing_repo),
+            ),
+            Some(ServerInstallSource::Managed(managed_entry))
         );
     }
 }
