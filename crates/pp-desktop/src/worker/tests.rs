@@ -274,7 +274,10 @@ async fn spawn_mock_switch_server(
                 let route = path.strip_prefix("/api").unwrap_or(path);
                 let (status, json) = if route == "/switch" {
                     let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
-                    let seq = v.get("seq").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    let seq = v
+                        .get("seq")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0);
                     let c = v.get("c").and_then(serde_json::Value::as_u64);
                     let mut log = log.lock().unwrap();
                     log.posted.push((seq, c));
@@ -485,7 +488,11 @@ async fn t01_tr01_switch_after_fork_or_continue_is_not_dropped() {
         rig.pump(&mut st, &mut rx).await;
         st.dispatch(make.clone());
         rig.pump(&mut st, &mut rx).await;
-        assert_eq!(st.app.active_session, Some(NEW), "{make:?} opens the new session");
+        assert_eq!(
+            st.app.active_session,
+            Some(NEW),
+            "{make:?} opens the new session"
+        );
         st.select_session(B);
         rig.pump(&mut st, &mut rx).await;
         let log = rig.log.lock().unwrap();
@@ -495,7 +502,11 @@ async fn t01_tr01_switch_after_fork_or_continue_is_not_dropped() {
             "{make:?}: posted {:?}",
             log.posted
         );
-        assert_eq!(log.posted.len(), log.accepted.len(), "{make:?}: a switch was dropped");
+        assert_eq!(
+            log.posted.len(),
+            log.accepted.len(),
+            "{make:?}: a switch was dropped"
+        );
         drop(log);
         server.abort();
     }
@@ -521,7 +532,10 @@ async fn t01_tr09_create_session_swaps_draft_and_loads_panels() {
     rig.pump(&mut st, &mut rx).await;
 
     assert_eq!(st.app.active_session, Some(NEW));
-    assert_eq!(st.composer_edit.text, "", "the new session has its own (empty) draft");
+    assert_eq!(
+        st.composer_edit.text, "",
+        "the new session has its own (empty) draft"
+    );
     assert_eq!(st.app.drafts.get(&A).map(String::as_str), Some("draft A"));
     let queued = |f: fn(&AppAction) -> bool| {
         rig.others

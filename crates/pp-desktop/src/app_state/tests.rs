@@ -589,7 +589,10 @@ fn t01_st17_select_open_session_twice_switches_once() {
             switches += 1;
         }
     }
-    assert_eq!(switches, 1, "one SwitchSession for two clicks on the same session");
+    assert_eq!(
+        switches, 1,
+        "one SwitchSession for two clicks on the same session"
+    );
     assert_eq!(st.app.active_session, Some(2));
     assert_eq!(st.workspace_board, None, "the click still closes the board");
 }
