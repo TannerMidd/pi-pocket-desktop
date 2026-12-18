@@ -946,3 +946,391 @@ fn t138_p219_browser_url_has_no_token() {
         "P-219/T-29: refusing an invalid server URL must notify the user"
     );
 }
+
+const A11Y9_MAX_TABS: usize = 400;
+
+fn a11y9_find_el(rt: &Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("AY-09: expected element `{key}`"))
+}
+
+fn a11y9_find_a11y_node(rt: &Runtime<DesktopState>, key: &str) -> serde_json::Value {
+    fn walk(node: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
+        if node.get("key").and_then(serde_json::Value::as_str) == Some(key) {
+            return Some(node.clone());
+        }
+        node.get("children")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|kids| kids.iter().find_map(|c| walk(c, key)))
+    }
+    let tree: serde_json::Value = serde_json::from_str(&rt.accessibility_json().to_string())
+        .expect("valid accessibility json");
+    walk(&tree, key).unwrap_or_else(|| panic!("AY-09: `{key}` missing from accessibility tree"))
+}
+
+fn a11y9_has_state(rt: &Runtime<DesktopState>, key: &str, state: &str) -> bool {
+    a11y9_find_a11y_node(rt, key)
+        .get("states")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|s| s.iter().any(|v| v.as_str() == Some(state)))
+}
+
+fn a11y9_press_key(rt: &mut Runtime<DesktopState>, key: rune::Key, clock: &mut f64) {
+    rt.key(rune::KeyEvent {
+        key,
+        mods: rune::Mods::NONE,
+    });
+    *clock += 0.05;
+    rt.frame(*clock);
+}
+
+fn a11y9_tab_until_focused(
+    rt: &mut Runtime<DesktopState>,
+    target_key: &str,
+    clock: &mut f64,
+) -> Option<usize> {
+    for count in 0..=A11Y9_MAX_TABS {
+        if rt.presented_focus_key() == Some(target_key) {
+            eprintln!("A11Y-9 design tab_until_focused({target_key}): {count} tabs");
+            return Some(count);
+        }
+        if count == A11Y9_MAX_TABS {
+            break;
+        }
+        a11y9_press_key(rt, rune::Key::Tab, clock);
+    }
+    eprintln!(
+        "A11Y-9 design tab_until_focused({target_key}): NOT reached after {A11Y9_MAX_TABS} tabs (last={:?})",
+        rt.presented_focus_key()
+    );
+    None
+}
+
+fn a11y9_assert_button(rt: &Runtime<DesktopState>, key: &str, expected_name_prefix: &str) {
+    let el = a11y9_find_el(rt, key);
+    assert_eq!(el.role, "button", "AY-09: `{key}` must expose role=\"button\"");
+    assert!(el.focusable, "AY-09: `{key}` must be a Tab stop");
+    let acc = el
+        .accessible_name
+        .clone()
+        .or(el.label.clone())
+        .unwrap_or_default();
+    assert!(
+        acc.starts_with(expected_name_prefix),
+        "AY-09: `{key}` name {acc:?} must start with {expected_name_prefix:?}"
+    );
+    assert!(
+        el.target[2] >= 24.0 && el.target[3] >= 24.0,
+        "AY-09: `{key}` hit target {:?} must be at least 24x24 pt",
+        el.target
+    );
+}
+
+#[inline(never)]
+fn a11y9_check_design_tab_list() {
+    let s = seeded_design_state(false);
+    let ring = build_kit_cached_for_state(&s).c.border_focus;
+    let mut rt = run_studio_at(s, INSPECTOR_W, 900.0);
+    assert_fits_pane(&rt, PANE_KEY, "A11Y-9 design tab list");
+
+    let strip = a11y9_find_a11y_node(&rt, "design-mode-tabs");
+    assert_eq!(
+        strip["role"], "tab-list",
+        "AY-09: `design-mode-tabs` must use tab_list (role=\"tab-list\"), got {strip:?}"
+    );
+
+    let tabs = [
+        ("design-tab-Canvas", DesignTab::Canvas, "Canvas"),
+        ("design-tab-Versions", DesignTab::Versions, "Versions"),
+        ("design-tab-Comments", DesignTab::Comments, "Comments"),
+        ("design-tab-System", DesignTab::System, "System"),
+        ("design-tab-Check", DesignTab::Check, "Check"),
+    ];
+
+    let mut clock = 2.0;
+    assert!(
+        a11y9_tab_until_focused(&mut rt, tabs[0].0, &mut clock).is_some(),
+        "AY-09: Tab must reach `design-tab-Canvas`"
+    );
+    assert!(
+        t138_has_kit_focus_ring(&mut rt, clock, ring),
+        "AY-09: focused `design-tab-Canvas` must paint the kit focus ring"
+    );
+
+    for (i, &(key, tab, name)) in tabs.iter().enumerate() {
+        if i > 0 {
+            a11y9_press_key(&mut rt, rune::Key::Tab, &mut clock);
+        }
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some(key),
+            "AY-09: Tab stop {} in design tabs must be `{key}`",
+            i + 1
+        );
+        let el = a11y9_find_el(&rt, key);
+        assert_eq!(el.role, "tab", "AY-09: `{key}` must expose role=\"tab\"");
+        assert!(el.focusable, "AY-09: `{key}` must be focusable");
+        let acc = el
+            .accessible_name
+            .clone()
+            .or(el.label.clone())
+            .unwrap_or_default();
+        assert!(
+            acc.starts_with(name),
+            "AY-09: `{key}` name {acc:?} must start with {name:?}"
+        );
+        assert!(
+            el.target[2] >= 24.0 && el.target[3] >= 24.0,
+            "AY-09: `{key}` hit target {:?} must be at least 24x24 pt",
+            el.target
+        );
+
+        let activate = if i % 2 == 0 {
+            rune::Key::Enter
+        } else {
+            rune::Key::Text(" ".into())
+        };
+        a11y9_press_key(&mut rt, activate, &mut clock);
+        assert_eq!(
+            rt.state.design.tab, tab,
+            "AY-09: activating `{key}` by keyboard must select {tab:?}"
+        );
+        assert!(
+            a11y9_has_state(&rt, key, "selected"),
+            "AY-09: active tab `{key}` must expose selected state"
+        );
+        let other = tabs[(i + 1) % tabs.len()].0;
+        assert!(
+            a11y9_has_state(&rt, other, "unselected"),
+            "AY-09: inactive tab `{other}` must expose unselected state"
+        );
+    }
+
+    // Arrow, Home, and End navigation from Check (last tab).
+    for (k, want) in [
+        (rune::Key::Right, tabs[0].0),
+        (rune::Key::End, tabs[4].0),
+        (rune::Key::Home, tabs[0].0),
+        (rune::Key::Left, tabs[4].0),
+        (rune::Key::Left, tabs[3].0),
+    ] {
+        a11y9_press_key(&mut rt, k.clone(), &mut clock);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some(want),
+            "AY-09: {k:?} in design tab list must move focus to `{want}`"
+        );
+    }
+}
+
+#[test]
+fn a11y9_design_tabs_use_tab_list() {
+    a11y9_check_design_tab_list();
+}
+
+#[inline(never)]
+fn a11y9_check_design_header_close_and_canvas_controls() {
+    let mut s = seeded_design_state(false);
+    // Non-inspector context renders `design-hdr-close`.
+    s.app.inspector = InspectorTab::None;
+    s.design.last_export = Some(DesignExportResponse {
+        path: "/tmp/design-export/landing.png".into(),
+        relative: "landing.png".into(),
+        name: "landing.png".into(),
+        size: 4096,
+    });
+    let ring = build_kit_cached_for_state(&s).c.border_focus;
+    let mut rt = run_studio_at(s, INSPECTOR_W, 900.0);
+    assert_fits_pane(&rt, PANE_KEY, "A11Y-9 design header + canvas controls");
+
+    let expected: &[(&str, &str)] = &[
+        ("design-hdr-refresh", "Refresh"),
+        ("design-hdr-browser", "Open in Browser"),
+        ("design-hdr-close", "Close Design Studio"),
+        ("design-pick-landing", "Coffee landing page"),
+        ("design-vp-Desktop", "Desktop"),
+        ("design-vp-Tablet", "Tablet"),
+        ("design-vp-Mobile", "Mobile"),
+        ("design-bd-Auto", "Auto"),
+        ("design-bd-Light", "Light"),
+        ("design-bd-Dark", "Dark"),
+        ("design-render-btn", "Render"),
+        ("design-exp-png", "PNG"),
+        ("design-exp-pdf", "PDF"),
+        ("design-exp-html", "HTML Zip"),
+        ("design-copy-export-path", "Copy path"),
+    ];
+    for &(key, name) in expected {
+        a11y9_assert_button(&rt, key, name);
+    }
+
+    let audit_bad: Vec<String> = rt
+        .a11y_audit()
+        .into_iter()
+        .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("design-")))
+        .map(|i| format!("{i:?}"))
+        .collect();
+    assert!(
+        audit_bad.is_empty(),
+        "AY-09: populated Design canvas must have zero a11y_audit issues for `design-*`, got {audit_bad:#?}"
+    );
+
+    let mut clock = 2.0;
+    assert!(
+        a11y9_tab_until_focused(&mut rt, "design-hdr-close", &mut clock).is_some(),
+        "AY-09: Tab must reach `design-hdr-close`"
+    );
+    assert!(
+        t138_has_kit_focus_ring(&mut rt, clock, ring),
+        "AY-09: focused `design-hdr-close` must paint the kit focus ring"
+    );
+
+    assert!(
+        a11y9_tab_until_focused(&mut rt, "design-vp-Tablet", &mut clock).is_some(),
+        "AY-09: Tab must reach `design-vp-Tablet`"
+    );
+    a11y9_press_key(&mut rt, rune::Key::Enter, &mut clock);
+    assert_eq!(
+        rt.state.design.viewport,
+        crate::app_state::DesignViewport::Tablet,
+        "AY-09: Return on `design-vp-Tablet` must switch viewport to Tablet"
+    );
+
+    assert!(
+        a11y9_tab_until_focused(&mut rt, "design-bd-Dark", &mut clock).is_some(),
+        "AY-09: Tab must reach `design-bd-Dark`"
+    );
+    a11y9_press_key(&mut rt, rune::Key::Text(" ".into()), &mut clock);
+    assert_eq!(
+        rt.state.design.backdrop,
+        crate::app_state::DesignBackdrop::Dark,
+        "AY-09: Space on `design-bd-Dark` must switch backdrop to Dark"
+    );
+
+    assert!(
+        a11y9_tab_until_focused(&mut rt, "design-copy-export-path", &mut clock).is_some(),
+        "AY-09: Tab must reach `design-copy-export-path`"
+    );
+    a11y9_press_key(&mut rt, rune::Key::Enter, &mut clock);
+    assert!(
+        rt.state
+            .app
+            .notices
+            .iter()
+            .any(|n| n.message.contains("Copied export path")),
+        "AY-09: Return on `design-copy-export-path` must copy path and push notice"
+    );
+
+    // Activate `design-hdr-close` via Return.
+    assert!(
+        a11y9_tab_until_focused(&mut rt, "design-hdr-close", &mut clock).is_some(),
+        "AY-09: Tab must reach `design-hdr-close` again"
+    );
+    a11y9_press_key(&mut rt, rune::Key::Enter, &mut clock);
+    assert_eq!(
+        rt.state.app.inspector,
+        InspectorTab::Design,
+        "AY-09: Return on `design-hdr-close` must invoke its close handler"
+    );
+}
+
+#[inline(never)]
+fn a11y9_check_design_starters() {
+    let mut s = DesktopState::new_with_demo(None, None, true);
+    s.apply_scene("chat");
+    let conv_id = s.app.active_session.unwrap_or(101);
+    s.design.artifacts_by_room.insert(conv_id, Vec::new());
+    if let Some(room) = s.app.rooms.get_mut(&conv_id) {
+        room.artifacts.clear();
+    }
+    s.app.inspector = InspectorTab::Design;
+    s.design.tab = DesignTab::Canvas;
+    let mut rt = run_studio_at(s, INSPECTOR_W, 900.0);
+
+    for (key, name) in [
+        ("design-starter-page", "Design a landing page"),
+        ("design-starter-deck", "Design a slide deck"),
+        ("design-starter-system", "Build Design System"),
+    ] {
+        a11y9_assert_button(&rt, key, name);
+    }
+
+    let mut clock = 2.0;
+    assert!(
+        a11y9_tab_until_focused(&mut rt, "design-starter-system", &mut clock).is_some(),
+        "AY-09: Tab must reach `design-starter-system`"
+    );
+    a11y9_press_key(&mut rt, rune::Key::Enter, &mut clock);
+    assert_eq!(
+        rt.state.design.tab,
+        DesignTab::System,
+        "AY-09: Return on `design-starter-system` must open System tab"
+    );
+}
+
+#[inline(never)]
+fn a11y9_check_design_comments_delete() {
+    let mut s = seeded_design_state(false);
+    let conv_id = s.app.active_session.unwrap_or(101);
+    s.design.tab = DesignTab::Comments;
+    s.design.detail_by_key.insert(
+        (conv_id, "landing".into()),
+        DesignDetailResponse {
+            comments: vec![DesignComment {
+                id: "c-a11y9".into(),
+                version: 3,
+                text: "Make the headline clearer".into(),
+                by: "u-me".into(),
+                by_name: "Tanner".into(),
+                at: 1000,
+                resolved: None,
+                target: DesignCommentTarget {
+                    selector: "h1".into(),
+                    ..Default::default()
+                },
+            }],
+            tweaks: None,
+            accepted: HashMap::new(),
+        },
+    );
+    let mut rt = run_studio_at(s, INSPECTOR_W, 900.0);
+    a11y9_assert_button(&rt, "design-comment-toggle-c-a11y9", "Resolve");
+    a11y9_assert_button(&rt, "design-comment-del-c-a11y9", "Delete comment");
+
+    let audit_bad: Vec<String> = rt
+        .a11y_audit()
+        .into_iter()
+        .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("design-")))
+        .map(|i| format!("{i:?}"))
+        .collect();
+    assert!(
+        audit_bad.is_empty(),
+        "AY-09: populated Design comments tab must have zero a11y_audit issues for `design-*`, got {audit_bad:#?}"
+    );
+
+    let mut clock = 2.0;
+    assert!(
+        a11y9_tab_until_focused(&mut rt, "design-comment-del-c-a11y9", &mut clock).is_some(),
+        "AY-09: Tab must reach `design-comment-del-c-a11y9`"
+    );
+}
+
+#[test]
+fn a11y9_design_close_and_controls_are_tab_stops() {
+    a11y9_check_design_header_close_and_canvas_controls();
+    a11y9_check_design_starters();
+    a11y9_check_design_comments_delete();
+    let got = crate::ui::a11y_budget_tests::measure_prefixes(
+        crate::ui::a11y_budget_tests::View::InspectorDesign,
+        (1280.0, 800.0),
+        &["design-"],
+    );
+    assert_eq!(
+        got,
+        crate::ui::a11y_budget_tests::Counts::default(),
+        "AY-09: Design panel `design-*` prefix must have zero a11y audit/raw issues"
+    );
+}
+

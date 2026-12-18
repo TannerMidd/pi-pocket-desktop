@@ -7,7 +7,8 @@ use crate::app_state::{DesignTab, DesktopState};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::kit_focus_ring;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
+use crate::ui::tab_list::{TabNav, tab_list};
 use crate::worker::BackendCommand;
 
 use super::widgets::{pill_badge, small_action_btn};
@@ -115,20 +116,22 @@ pub(super) fn render_studio_header(
         })
         .build();
 
-    let close_btn = el()
-        .key("design-hdr-close")
-        .size(26.0, 26.0)
-        .center()
-        .radius(t.r_control)
-        .fill(Color::TRANSPARENT)
-        .hover_fill(t.card_raised)
-        .cursor(Cursor::Pointer)
-        .help("Close Design Studio")
-        .hit()
-        .on_press(|st: &mut DesktopState| {
+    let close_btn = sheet_button(
+        el().key("design-hdr-close")
+            .size(26.0, 26.0)
+            .center()
+            .radius(t.r_control)
+            .fill(Color::TRANSPARENT)
+            .hover_fill(t.card_raised)
+            .help("Close Design Studio")
+            .child(icons::svg(&icons::CLOSE, 14.0, t.muted).a11y_hidden()),
+        "Close Design Studio",
+        false,
+        k,
+        |st: &mut DesktopState| {
             st.open_inspector(InspectorTab::Design);
-        })
-        .child(icons::svg(&icons::CLOSE, 14.0, t.muted));
+        },
+    );
 
     let title_group = row()
         .key("design-hdr-title")
@@ -190,6 +193,8 @@ pub(super) fn render_studio_header(
     if !artifacts.is_empty() {
         let mut picker = row()
             .key("design-artifact-picker")
+            .role("group")
+            .label("Design artifacts")
             .w_full()
             .min_w(0.0)
             .gap(5.0)
@@ -205,8 +210,18 @@ pub(super) fn render_studio_header(
                 art.title.as_str()
             };
             let latest = art.latest_version();
+            let kind_label = if art.is_deck() { "deck" } else { "page" };
+            let grp_opt = art.group.as_deref().filter(|g| !g.trim().is_empty());
+            let mut accessible_name = format!("{title} {kind_label}");
+            if let Some(grp) = grp_opt {
+                accessible_name.push(' ');
+                accessible_name.push_str(grp);
+            }
+            accessible_name.push_str(&format!(" v{latest}"));
+
             let mut pill = row()
                 .key(format!("design-pick-{}", art.id))
+                .min_w(24.0)
                 .h(25.0)
                 .px(8.0)
                 .gap(5.0)
@@ -223,11 +238,6 @@ pub(super) fn render_studio_header(
                     },
                 )
                 .hover_fill(if is_sel { t.brand_soft } else { t.card_raised })
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState| {
-                    st.select_design_artifact(art_id.clone(), None);
-                })
                 .child(
                     text(title)
                         .font(if is_sel { k.ty.small_medium } else { k.ty.small })
@@ -237,7 +247,7 @@ pub(super) fn render_studio_header(
                         .max_w(160.0),
                 )
                 .child(pill_badge(
-                    if art.is_deck() { "deck" } else { "page" },
+                    kind_label,
                     if art.is_deck() { t.spark } else { t.muted },
                     t.well,
                     t.hair,
@@ -245,7 +255,7 @@ pub(super) fn render_studio_header(
                     t,
                 ));
 
-            if let Some(grp) = art.group.as_deref().filter(|g| !g.trim().is_empty()) {
+            if let Some(grp) = grp_opt {
                 pill = pill.child(
                     pill_badge(grp, t.link, t.well, t.link.alpha(0.35), k, t).max_w(96.0),
                 );
@@ -257,7 +267,16 @@ pub(super) fn render_studio_header(
                     .color(if is_sel { t.brand } else { t.faint }),
             );
 
-            picker = picker.child(pill);
+            picker = picker.child(sheet_toggle(
+                pill,
+                accessible_name,
+                None,
+                is_sel,
+                k,
+                move |st: &mut DesktopState| {
+                    st.select_design_artifact(art_id.clone(), None);
+                },
+            ));
         }
 
         header = header.child(picker);
@@ -278,10 +297,60 @@ pub(super) fn render_mode_tabs(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
-    let tab_btn = |tab: DesignTab, label: String, badge: Option<(String, Color, Color)>| -> El {
+    let check_badge = if check_errors > 0 {
+        Some((format!("{check_errors}E"), t.err, t.err_soft))
+    } else if check_warnings > 0 {
+        Some((format!("{check_warnings}W"), t.warn, t.warn_soft))
+    } else {
+        None
+    };
+
+    type TabBadge = (String, Color, Color);
+    let mut specs: Vec<(DesignTab, &'static str, Option<TabBadge>)> = vec![
+        (DesignTab::Canvas, "Canvas", None),
+        (
+            DesignTab::Versions,
+            "Versions",
+            (version_count > 0).then(|| (version_count.to_string(), t.muted, t.card)),
+        ),
+        (
+            DesignTab::Comments,
+            "Comments",
+            (open_comments > 0).then(|| (open_comments.to_string(), t.brand, t.brand_soft)),
+        ),
+    ];
+    if design_system_available {
+        specs.push((
+            DesignTab::System,
+            "System",
+            has_system.then(|| ("DS".into(), t.ok, t.ok_soft)),
+        ));
+        specs.push((DesignTab::Check, "Check", check_badge));
+    }
+
+    let nav = TabNav::new(specs.iter().map(|(tab, _, _)| format!("design-tab-{tab:?}")));
+
+    let mut strip = row()
+        .key("design-mode-tabs")
+        .w_full()
+        .min_w(0.0)
+        .px(12.0)
+        .py(6.0)
+        .gap(4.0)
+        .flex_wrap()
+        .items_center()
+        .fill(t.well)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair);
+
+    for (index, (tab, label, badge)) in specs.into_iter().enumerate() {
         let is_on = active == tab;
+        let name = match &badge {
+            Some((btxt, _, _)) => format!("{label} {btxt}"),
+            None => label.to_string(),
+        };
         let mut item = row()
             .key(format!("design-tab-{tab:?}"))
+            .min_w(24.0)
             .h(26.0)
             .px(9.0)
             .gap(5.0)
@@ -297,11 +366,6 @@ pub(super) fn render_mode_tabs(
                 },
             )
             .hover_fill(if is_on { t.card_raised } else { t.card })
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(move |st: &mut DesktopState| {
-                st.design.tab = tab;
-            })
             .child(
                 text(label)
                     .font(if is_on { k.ty.small_medium } else { k.ty.small })
@@ -311,47 +375,11 @@ pub(super) fn render_mode_tabs(
         if let Some((btxt, bfg, bbg)) = badge {
             item = item.child(pill_badge(btxt, bfg, bbg, bfg.alpha(0.35), k, t));
         }
-        item
-    };
 
-    let check_badge = if check_errors > 0 {
-        Some((format!("{check_errors}E"), t.err, t.err_soft))
-    } else if check_warnings > 0 {
-        Some((format!("{check_warnings}W"), t.warn, t.warn_soft))
-    } else {
-        None
-    };
+        strip = strip.child(nav.tab(index, item, name, is_on, k, move |st: &mut DesktopState| {
+            st.design.tab = tab;
+        }));
+    }
 
-    row()
-        .key("design-mode-tabs")
-        .w_full()
-        .min_w(0.0)
-        .px(12.0)
-        .py(6.0)
-        .gap(4.0)
-        .flex_wrap()
-        .items_center()
-        .fill(t.well)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-        .child(tab_btn(DesignTab::Canvas, "Canvas".into(), None))
-        .child(tab_btn(
-            DesignTab::Versions,
-            "Versions".into(),
-            (version_count > 0).then(|| (version_count.to_string(), t.muted, t.card)),
-        ))
-        .child(tab_btn(
-            DesignTab::Comments,
-            "Comments".into(),
-            (open_comments > 0).then(|| (open_comments.to_string(), t.brand, t.brand_soft)),
-        ))
-        .children(design_system_available.then(|| {
-            tab_btn(
-                DesignTab::System,
-                "System".into(),
-                has_system.then(|| ("DS".into(), t.ok, t.ok_soft)),
-            )
-        }))
-        .children(
-            design_system_available.then(|| tab_btn(DesignTab::Check, "Check".into(), check_badge)),
-        )
+    tab_list(strip, "Design modes")
 }

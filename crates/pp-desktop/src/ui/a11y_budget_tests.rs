@@ -594,8 +594,8 @@ const BUDGET_A11Y_8: PkgBudget = PkgBudget {
 const BUDGET_A11Y_9: PkgBudget = PkgBudget {
     prefixes: &["browser-", "design-"],
     rows: &[
-        (View::InspectorBrowser, WIDE, budget(0, 0, 4, 0, 0, 0, 6)),
-        (View::InspectorDesign, WIDE, budget(0, 0, 0, 0, 0, 0, 16)),
+        (View::InspectorBrowser, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorDesign, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     ],
 };
 
