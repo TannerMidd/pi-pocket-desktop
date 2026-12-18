@@ -1,6 +1,8 @@
+use std::rc::Rc;
+
 use pp_protocol::types::{AgyRunSummary, AskSomeoneQuestion, ConversationId, UsageSnapshot};
 use pp_state::{ActiveModal, ConnectionStatus, InspectorTab, RoomState};
-use rune::{Color, Cursor, El, col, el, row, spacer, text};
+use rune::{Color, Cursor, El, Icon, TextStyle, col, el, row, spacer, text};
 use rune_kit::Kit;
 
 use crate::app_state::{AgyRunViewerState, DesktopState, Overlay};
@@ -8,167 +10,37 @@ use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::worker::BackendCommand;
 
-/// Renders the crisp single-line bottom status footer with interactive pills for
-/// connection, context window, Antigravity runs, Ask-Someone, throughput & cache,
-/// provider usage, session spend/budget, background jobs, schedules, guard, and shortcuts.
+/// Renders the single-line status footer: connection, context window, Antigravity runs,
+/// Ask-Someone, people here, reply speed, cache, provider usage, session spend, background
+/// jobs, schedules, guard, and shortcuts.
+///
+/// The line never cuts an item. When the items do not fit the width of the bar, the line
+/// takes shorter forms and then drops whole items in the order of [`MOVES`] (as the web
+/// app's `fitStatus` in `web/status-line.js` does), until the items fit. The connection
+/// and the context window always stay.
 pub fn render_status_line(s: &DesktopState, room: Option<&RoomState>, k: &Kit) -> El {
     let t = *k.ext::<PocketTokens>();
-    let narrow = s.app.inspector.is_open();
+    let (form, items) = fit(s, room, k, &t, bar_width());
 
-    // Left cluster: connection dot+host, context pill, AGY runs pill, Ask-Someone pill, presence
-    let mut left = row()
-        .key("status-left")
-        .items_center()
-        .gap(if narrow { 7.0 } else { 10.0 })
-        .shrink()
-        .min_w(0.0)
-        .clip_x();
-
-    left = left.child(render_connection_pill(s, k, &t));
-
-    if let Some(r) = room {
-        if let Some(pct) = r.context_percent() {
-            left = left.child(render_context_pill(pct, k, &t));
-        } else if let Some(tokens) = r.stats.context_tokens
-            && tokens > 0
-        {
-            left = left.child(render_context_tokens_pill(tokens, k, &t));
-        }
-
-        if let Some(agy_pill) = render_agy_pill(r.header.id, &r.agy_runs, k, &t) {
-            left = left.child(agy_pill);
-        }
-
-        if let Some(ask_pill) =
-            render_ask_someone_pill(r.header.id, &r.ask_someone_questions, k, &t)
-        {
-            left = left.child(ask_pill);
-        }
-
-        if !narrow && r.presence.len() > 1 {
-            let count = r.presence.len();
-            left = left.child(
-                row()
-                    .key("status-people")
-                    .role("button")
-                    .label(format!("{count} people in session"))
-                    .help("Open People & side chat")
-                    .cursor(Cursor::Pointer)
-                    .hit()
-                    .items_center()
-                    .h(20.0)
-                    .gap(5.0)
-                    .px(6.0)
-                    .radius(t.r_pill)
-                    .fill(Color::TRANSPARENT)
-                    .hover_fill(k.c.hover)
-                    .on_press(|s: &mut DesktopState| {
-                        s.open_inspector(InspectorTab::People);
-                    })
-                    .child(icons::svg(&icons::USERS, 11.5, t.link))
-                    .child(
-                        text(format!("{count} here"))
-                            .font(k.ty.small_medium)
-                            .color(t.muted),
-                    ),
-            );
+    let gap = form.gap();
+    let mut left = row().key("status-left").items_center().gap(gap);
+    let mut right = row().key("status-right").items_center().gap(gap);
+    for (slot, item) in items {
+        if slot.is_left() {
+            left = left.child(item.into_el(k));
+        } else {
+            right = right.child(item.into_el(k));
         }
     }
-
-    // Right cluster: TTFT & tok/s, cache %, provider usage, spend/budget, bg jobs, schedules, guard, shortcuts
-    let mut right = row()
-        .key("status-right")
-        .items_center()
-        .gap(if narrow { 7.0 } else { 10.0 });
-
-    if let Some(r) = room {
-        // TTFT & tok/s (e.g. `1.1s · 64 t/s`)
-        if !narrow
-            && let Some(perf) = format_perf_readout(r.stats.ttft_ms, r.stats.tokens_per_sec)
-        {
-            right = right.child(
-                text(perf)
-                    .font(k.ty.small.mono())
-                    .color(t.muted),
-            );
-        }
-
-        // Cache % (`cache 61%`)
-        if !narrow
-            && let Some(rate) = r.stats.cache_rate
-            && rate.is_finite()
-            && rate >= 0.0
-        {
-            let pct = if rate <= 1.0 { rate * 100.0 } else { rate };
-            right = right.child(
-                text(format!("cache {:.0}%", pct.clamp(0.0, 100.0).round()))
-                    .font(k.ty.small.mono())
-                    .color(t.muted),
-            );
-        }
-    }
-
-    // Provider Usage tightest window pill (e.g. `5h 42%`)
-    if let Some(snap) = &s.app.usage_snapshot
-        && let Some(usage_pill) = render_usage_tightest_pill(snap, k, &t)
-    {
-        right = right.child(usage_pill);
-    }
-
-    if let Some(r) = room {
-        // Spend / Budget pill (`$810.59` or `$12.40/$50.00`)
-        let spent = r.header.spend.spent.max(r.stats.cost);
-        let budget = r
-            .header
-            .spend
-            .budget
-            .or_else(|| s.app.active_session_item().and_then(|item| item.budget));
-        if spent > 0.0 || budget.is_some_and(|b| b > 0.0) {
-            right = right.child(render_spend_pill(spent, budget, k, &t));
-        }
-
-        // Background Jobs pill (`4 jobs`)
-        if let Some(jobs_pill) = render_background_jobs_pill(s, r, k, &t) {
-            right = right.child(jobs_pill);
-        }
-
-        // Scheduled Messages pill (`N sched`)
-        if let Some(sched_pill) = render_schedules_pill(r, k, &t) {
-            right = right.child(sched_pill);
-        }
-    }
-
-    // Clickable Guard pill (`guard active` / `guard off`)
-    right = right.child(render_guard_pill(s, k, &t));
-
-    // Shortcuts button (platform Mod+/)
-    let shortcuts_help = format!("Show keyboard shortcuts ({})", icons::mod_chord("/"));
-    right = right.child(
-        row()
-            .key("status-shortcuts")
-            .role("button")
-            .label("Keyboard shortcuts")
-            .help(shortcuts_help)
-            .cursor(Cursor::Pointer)
-            .hit()
-            .center()
-            .size(22.0, 22.0)
-            .radius(11.0)
-            .fill(Color::TRANSPARENT)
-            .hover_fill(k.c.hover)
-            .on_press(|s: &mut DesktopState| {
-                s.open_overlay(Overlay::Shortcuts);
-            })
-            .child(icons::svg(&icons::HELP, 13.0, t.muted)),
-    );
 
     row()
-        .key("status-line")
+        .key(BAR_KEY)
         .w_full()
         .h(28.0)
         .items_center()
-        .gap(10.0)
-        .px(12.0)
+        .gap(gap)
+        .px(BAR_PAD_X)
+        .clip_x()
         .fill(t.rail)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
         .child(left)
@@ -176,153 +48,556 @@ pub fn render_status_line(s: &DesktopState, room: Option<&RoomState>, k: &Kit) -
         .child(right)
 }
 
+const BAR_KEY: &str = "status-line";
+const BAR_PAD_X: f32 = 12.0;
+/// Space kept free at the end of the line, so that rounding never puts an item past the bar.
+const SLACK: f32 = 1.0;
+/// The widest text a connection pill shows: a longer host or error gets its short form.
+const CONNECTION_TEXT_MAX: f32 = 180.0;
+
+/// The form and items of the line for a bar `avail` points wide: the first form in [`MOVES`]
+/// whose items fit.
+fn fit(
+    s: &DesktopState,
+    room: Option<&RoomState>,
+    k: &Kit,
+    t: &PocketTokens,
+    avail: f32,
+) -> (Form, Vec<(Slot, Pill)>) {
+    let mut form = Form::FULL;
+    let mut items = build_items(s, room, k, t, form);
+    for step in MOVES {
+        if line_width(&items, form) <= avail {
+            break;
+        }
+        let next = form.with(*step);
+        if next == form {
+            continue;
+        }
+        form = next;
+        if matches!(step, Move::Drop(slot) if !items.iter().any(|(s, _)| s == slot)) {
+            continue;
+        }
+        items = build_items(s, room, k, t, form);
+    }
+    (form, items)
+}
+
+/// The width of the bar in the last layout: the window width before the first layout, and no
+/// limit outside a view build.
+fn bar_width() -> f32 {
+    rune::memo::layout_with(BAR_KEY, |r: [f32; 4]| (r[2] * 2.0).round() / 2.0)
+        .or_else(rune::memo::window_width)
+        .unwrap_or(f32::INFINITY)
+}
+
+/// The width the items take on one row, with the padding of the bar.
+fn line_width(items: &[(Slot, Pill)], form: Form) -> f32 {
+    let gap = form.gap();
+    let cluster = |left: bool| {
+        let widths: Vec<f32> = items
+            .iter()
+            .filter(|(slot, _)| slot.is_left() == left)
+            .map(|(_, item)| item.width())
+            .collect();
+        widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32
+    };
+    // Left cluster, spacer, right cluster: two gaps.
+    BAR_PAD_X * 2.0 + cluster(true) + cluster(false) + gap * 2.0 + SLACK
+}
+
 // ---------------------------------------------------------------------------
-// Left Cluster Pills
+// Priority: shorter forms, then whole items
 // ---------------------------------------------------------------------------
 
-fn render_connection_pill(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
-    let (dot_color, label) = match &s.app.connection {
+/// The items of the line, in their order on it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Slot {
+    Connection,
+    Context,
+    Agy,
+    Ask,
+    People,
+    Perf,
+    Cache,
+    Usage,
+    Spend,
+    Jobs,
+    Schedules,
+    Guard,
+    Help,
+}
+
+impl Slot {
+    fn is_left(self) -> bool {
+        matches!(
+            self,
+            Self::Connection | Self::Context | Self::Agy | Self::Ask | Self::People
+        )
+    }
+
+    fn bit(self) -> u16 {
+        1 << self as u16
+    }
+}
+
+/// A shorter form of one or more items.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Short {
+    /// Smaller gaps; jobs and schedules show only their count next to the icon.
+    Words,
+    /// People: the count, without "here".
+    Here,
+    /// Provider usage: the percentage, without the window tag.
+    Window,
+    /// Context: the meter and the percentage, without the word.
+    Context,
+    /// Connection: the dot only when connected, a short word otherwise.
+    Host,
+    /// Guard: the shield only.
+    Guard,
+    /// Context: the percentage only.
+    Bare,
+}
+
+impl Short {
+    fn bit(self) -> u16 {
+        1 << self as u16
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Move {
+    Short(Short),
+    Drop(Slot),
+}
+
+/// The order in which a narrow line gets shorter: shorter forms first, then whole items, the
+/// least needed first. The connection and the context are never dropped.
+const MOVES: &[Move] = &[
+    Move::Drop(Slot::Help),
+    Move::Short(Short::Words),
+    Move::Short(Short::Here),
+    Move::Drop(Slot::Cache),
+    Move::Drop(Slot::Perf),
+    Move::Short(Short::Window),
+    Move::Short(Short::Context),
+    Move::Short(Short::Host),
+    Move::Short(Short::Guard),
+    Move::Drop(Slot::People),
+    Move::Drop(Slot::Usage),
+    Move::Drop(Slot::Spend),
+    Move::Drop(Slot::Jobs),
+    Move::Drop(Slot::Schedules),
+    Move::Drop(Slot::Guard),
+    Move::Drop(Slot::Agy),
+    Move::Drop(Slot::Ask),
+    Move::Short(Short::Bare),
+];
+
+/// The shorter forms and dropped items that the line uses.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Form {
+    shorts: u16,
+    drops: u16,
+}
+
+impl Form {
+    const FULL: Form = Form {
+        shorts: 0,
+        drops: 0,
+    };
+
+    fn with(self, step: Move) -> Self {
+        match step {
+            Move::Short(short) => Form {
+                shorts: self.shorts | short.bit(),
+                ..self
+            },
+            Move::Drop(slot) => Form {
+                drops: self.drops | slot.bit(),
+                ..self
+            },
+        }
+    }
+
+    fn short(self, short: Short) -> bool {
+        self.shorts & short.bit() != 0
+    }
+
+    fn shows(self, slot: Slot) -> bool {
+        self.drops & slot.bit() == 0
+    }
+
+    fn gap(self) -> f32 {
+        if self.short(Short::Words) { 6.0 } else { 10.0 }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Item model: one description gives both the element and its width
+// ---------------------------------------------------------------------------
+
+enum Part {
+    Text(String, TextStyle, Color),
+    Dot(f32, Color),
+    Icon(&'static Icon, f32, Color),
+    Meter { w: f32, frac: f32, fill: Color },
+}
+
+impl Part {
+    fn width(&self) -> f32 {
+        match self {
+            Part::Text(s, style, _) => text_width(s, *style),
+            Part::Dot(size, _) | Part::Icon(_, size, _) => *size,
+            Part::Meter { w, .. } => *w,
+        }
+    }
+
+    fn into_el(self, t: &PocketTokens) -> El {
+        match self {
+            Part::Text(s, style, color) => text(s).font(style).color(color),
+            Part::Dot(size, color) => el().size(size, size).radius(size / 2.0).fill(color),
+            Part::Icon(glyph, size, color) => icons::svg(glyph, size, color),
+            Part::Meter { w, frac, fill } => col()
+                .w(w)
+                .h(3.5)
+                .radius(1.75)
+                .fill(t.hair_strong)
+                .clip_rounded(1.75)
+                .child(el().w_frac(frac).h_full().fill(fill)),
+        }
+    }
+}
+
+type Press = Rc<dyn Fn(&mut DesktopState)>;
+
+struct Action {
+    label: String,
+    help: String,
+    press: Press,
+}
+
+/// One item of the line: a row of parts, or a square button when `square` is set.
+struct Pill {
+    key: &'static str,
+    action: Option<Action>,
+    px: f32,
+    gap: f32,
+    radius: f32,
+    fill: Color,
+    hover: Color,
+    border: Option<Color>,
+    square: Option<f32>,
+    parts: Vec<Part>,
+    tokens: PocketTokens,
+}
+
+const BORDER_W: f32 = 1.0;
+
+impl Pill {
+    fn new(key: &'static str, t: &PocketTokens) -> Self {
+        Pill {
+            key,
+            action: None,
+            px: 0.0,
+            gap: 0.0,
+            radius: t.r_row,
+            fill: Color::TRANSPARENT,
+            hover: Color::TRANSPARENT,
+            border: None,
+            square: None,
+            parts: Vec::new(),
+            tokens: *t,
+        }
+    }
+
+    fn button(
+        mut self,
+        label: impl Into<String>,
+        help: impl Into<String>,
+        press: impl Fn(&mut DesktopState) + 'static,
+    ) -> Self {
+        self.action = Some(Action {
+            label: label.into(),
+            help: help.into(),
+            press: Rc::new(press),
+        });
+        self
+    }
+
+    fn px(mut self, px: f32) -> Self {
+        self.px = px;
+        self
+    }
+
+    fn gap(mut self, gap: f32) -> Self {
+        self.gap = gap;
+        self
+    }
+
+    fn radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
+    }
+
+    fn fill(mut self, fill: Color) -> Self {
+        self.fill = fill;
+        self
+    }
+
+    fn hover(mut self, hover: Color) -> Self {
+        self.hover = hover;
+        self
+    }
+
+    fn border(mut self, border: Option<Color>) -> Self {
+        self.border = border;
+        self
+    }
+
+    fn part(mut self, part: Part) -> Self {
+        self.parts.push(part);
+        self
+    }
+
+    fn width(&self) -> f32 {
+        if let Some(side) = self.square {
+            return side;
+        }
+        let parts: f32 = self.parts.iter().map(Part::width).sum();
+        let gaps = self.gap * self.parts.len().saturating_sub(1) as f32;
+        // Rune draws a border inside the box: it takes no width.
+        self.px * 2.0 + parts + gaps
+    }
+
+    fn into_el(self, _k: &Kit) -> El {
+        let t = self.tokens;
+        let mut out = row()
+            .key(self.key)
+            .items_center()
+            .radius(self.radius)
+            .fill(self.fill);
+        out = match self.square {
+            Some(side) => out.center().size(side, side),
+            None => out.h(20.0).gap(self.gap).px(self.px),
+        };
+        if let Some(border) = self.border {
+            out = out.border(BORDER_W, border);
+        }
+        if let Some(action) = self.action {
+            let press = action.press;
+            out = out
+                .role("button")
+                .label(action.label)
+                .help(action.help)
+                .cursor(Cursor::Pointer)
+                .hit()
+                .hover_fill(self.hover)
+                .on_press(move |s: &mut DesktopState| press(s));
+        }
+        for part in self.parts {
+            out = out.child(part.into_el(&t));
+        }
+        out
+    }
+}
+
+fn text_width(s: &str, style: TextStyle) -> f32 {
+    rune::text::measure(s, &[], style, None).0
+}
+
+// ---------------------------------------------------------------------------
+// Items
+// ---------------------------------------------------------------------------
+
+fn build_items(
+    s: &DesktopState,
+    room: Option<&RoomState>,
+    k: &Kit,
+    t: &PocketTokens,
+    form: Form,
+) -> Vec<(Slot, Pill)> {
+    let mut out: Vec<(Slot, Pill)> = Vec::new();
+    let mut add = |slot: Slot, item: Option<Pill>| {
+        if form.shows(slot)
+            && let Some(item) = item
+        {
+            out.push((slot, item));
+        }
+    };
+
+    add(Slot::Connection, Some(connection_pill(s, k, t, form)));
+    if let Some(r) = room {
+        add(Slot::Context, context_pill(r, k, t, form));
+        add(Slot::Agy, agy_pill(r.header.id, &r.agy_runs, k, t));
+        add(
+            Slot::Ask,
+            ask_someone_pill(r.header.id, &r.ask_someone_questions, k, t),
+        );
+        add(Slot::People, people_pill(r, k, t, form));
+        add(
+            Slot::Perf,
+            format_perf_readout(r.stats.ttft_ms, r.stats.tokens_per_sec).map(|perf| {
+                Pill::new("status-perf", t).part(Part::Text(perf, k.ty.small.mono(), t.muted))
+            }),
+        );
+        add(Slot::Cache, cache_readout(r, k, t));
+    }
+    if let Some(snap) = &s.app.usage_snapshot {
+        add(Slot::Usage, usage_tightest_pill(snap, k, t, form));
+    }
+    if let Some(r) = room {
+        add(Slot::Spend, spend_pill(s, r, k, t));
+        add(Slot::Jobs, background_jobs_pill(s, r, k, t, form));
+        add(Slot::Schedules, schedules_pill(r, k, t, form));
+    }
+    add(Slot::Guard, Some(guard_pill(s, k, t, form)));
+    add(Slot::Help, Some(shortcuts_button(t)));
+    out
+}
+
+fn connection_pill(s: &DesktopState, k: &Kit, t: &PocketTokens, form: Form) -> Pill {
+    let demo = s.app.demo_mode;
+    let (dot_color, label, short) = match &s.app.connection {
         ConnectionStatus::Connected { url } => {
-            let text_label = if s.app.demo_mode {
+            let label = if demo {
                 "Demo Mode".to_string()
             } else {
                 display_host(url)
             };
-            (t.ok, text_label)
+            (t.ok, label, String::new())
         }
-        ConnectionStatus::Discovering => (t.warn, "Discovering…".to_string()),
-        ConnectionStatus::Connecting { url } => {
-            (t.warn, format!("Connecting · {}", display_host(url)))
+        ConnectionStatus::Discovering => {
+            (t.warn, "Discovering…".to_string(), "Discovering…".into())
         }
-        ConnectionStatus::Reconnecting { attempt, .. } => {
-            (t.warn, format!("Reconnecting ({attempt})…"))
-        }
+        ConnectionStatus::Connecting { url } => (
+            t.warn,
+            format!("Connecting · {}", display_host(url)),
+            "Connecting…".into(),
+        ),
+        ConnectionStatus::Reconnecting { attempt, .. } => (
+            t.warn,
+            format!("Reconnecting ({attempt})…"),
+            "Reconnecting…".into(),
+        ),
         ConnectionStatus::Disconnected => {
-            let text_label = if s.app.demo_mode {
-                "Demo Mode".to_string()
-            } else {
-                "Offline".to_string()
-            };
-            (t.err, text_label)
+            let label = if demo { "Demo Mode" } else { "Offline" };
+            (t.err, label.to_string(), label.to_string())
         }
         ConnectionStatus::Error { message } => {
-            let text_label = if message.trim().is_empty() {
+            let label = if message.trim().is_empty() {
                 "Connection error".to_string()
             } else {
                 format!("Error · {}", message.trim())
             };
-            (t.err, text_label)
+            (t.err, label, "Error".into())
         }
     };
 
-    row()
-        .key("status-connection-pill")
-        .role("button")
-        .label(format!("Server connection: {label}"))
-        .help("Configure Pi Pocket server connection")
-        .cursor(Cursor::Pointer)
-        .hit()
-        .items_center()
-        .h(20.0)
-        .gap(6.0)
-        .px(6.0)
-        .radius(t.r_row)
-        .fill(Color::TRANSPARENT)
-        .hover_fill(k.c.hover)
-        .shrink()
-        .min_w(0.0)
-        .max_w(210.0)
-        .on_press(|s: &mut DesktopState| {
-            s.run_named_action("connect");
-        })
-        .child(el().size(6.5, 6.5).radius(3.25).fill(dot_color))
-        .child(
-            text(label)
-                .font(k.ty.small.mono())
-                .color(t.muted)
-                .truncate(),
-        )
-}
-
-fn render_context_pill(pct: f32, k: &Kit, t: &PocketTokens) -> El {
-    let clamped = pct.clamp(0.0, 100.0);
-    let fill_color = if clamped >= 90.0 {
-        t.err
-    } else if clamped >= 75.0 {
-        t.warn
+    let style = k.ty.small.mono();
+    let shown = if form.short(Short::Host) || text_width(&label, style) > CONNECTION_TEXT_MAX {
+        short
     } else {
-        t.brand
+        label.clone()
     };
-    let pct_color = if clamped >= 75.0 { fill_color } else { t.text };
-    let frac = (clamped / 100.0).clamp(0.0, 1.0);
 
-    let bar_track = col()
-        .w(38.0)
-        .h(3.5)
-        .radius(1.75)
-        .fill(t.hair_strong)
-        .clip_rounded(1.75)
-        .child(el().w_frac(frac.max(if clamped > 0.0 { 0.04 } else { 0.0 })).h_full().fill(fill_color));
-
-    row()
-        .key("status-context-meter")
-        .role("button")
-        .label(format!("Context window {:.0}% used", clamped.round()))
-        .help("Inspect context window, auto-compact & token breakdown")
-        .cursor(Cursor::Pointer)
-        .hit()
-        .items_center()
-        .h(20.0)
+    let name = if shown.is_empty() {
+        format!("Server connection: {label}")
+    } else {
+        format!("{shown}: server connection")
+    };
+    let mut pill = Pill::new("status-connection-pill", t)
+        .button(
+            name,
+            "Configure Pi Pocket server connection",
+            |s: &mut DesktopState| s.run_named_action("connect"),
+        )
+        .px(6.0)
         .gap(6.0)
-        .px(6.0)
-        .radius(t.r_row)
-        .fill(Color::TRANSPARENT)
-        .hover_fill(k.c.hover)
-        .on_press(|s: &mut DesktopState| {
-            s.sync_auto_compact_edit();
-            s.app.active_modal = Some(ActiveModal::ContextInfo);
-        })
-        .child(text("context").font(k.ty.small).color(t.muted))
-        .child(bar_track)
-        .child(
-            text(format!("{:.0}%", clamped.round()))
-                .font(k.ty.small_medium.mono())
-                .color(pct_color),
-        )
+        .hover(k.c.hover)
+        .part(Part::Dot(6.5, dot_color));
+    if !shown.is_empty() {
+        pill = pill.part(Part::Text(shown, style, t.muted));
+    }
+    pill
 }
 
-fn render_context_tokens_pill(tokens: u64, k: &Kit, t: &PocketTokens) -> El {
-    row()
-        .key("status-context-tokens")
-        .role("button")
-        .label("Inspect context usage")
-        .help("Inspect context window & token breakdown")
-        .cursor(Cursor::Pointer)
-        .hit()
-        .items_center()
-        .h(20.0)
-        .gap(5.0)
-        .px(6.0)
-        .radius(t.r_row)
-        .fill(Color::TRANSPARENT)
-        .hover_fill(k.c.hover)
-        .on_press(|s: &mut DesktopState| {
-            s.sync_auto_compact_edit();
-            s.app.active_modal = Some(ActiveModal::ContextInfo);
-        })
-        .child(
-            text(format!("context — {}", format_compact_tokens(tokens)))
-                .font(k.ty.small.mono())
-                .color(t.muted),
-        )
+fn context_pill(r: &RoomState, k: &Kit, t: &PocketTokens, form: Form) -> Option<Pill> {
+    let open_context = |s: &mut DesktopState| {
+        s.sync_auto_compact_edit();
+        s.app.active_modal = Some(ActiveModal::ContextInfo);
+    };
+
+    if let Some(pct) = r.context_percent() {
+        let clamped = pct.clamp(0.0, 100.0);
+        let fill_color = if clamped >= 90.0 {
+            t.err
+        } else if clamped >= 75.0 {
+            t.warn
+        } else {
+            t.brand
+        };
+        let pct_color = if clamped >= 75.0 { fill_color } else { t.text };
+        let frac = (clamped / 100.0).clamp(0.0, 1.0);
+
+        let mut pill = Pill::new("status-context-meter", t)
+            .button(
+                if form.short(Short::Context) {
+                    format!("{:.0}% of the context window used", clamped.round())
+                } else {
+                    format!("context {:.0}% used", clamped.round())
+                },
+                "Inspect context window, auto-compact & token breakdown",
+                open_context,
+            )
+            .px(6.0)
+            .gap(6.0)
+            .hover(k.c.hover);
+        if !form.short(Short::Context) {
+            pill = pill.part(Part::Text("context".into(), k.ty.small, t.muted));
+        }
+        if !form.short(Short::Bare) {
+            pill = pill.part(Part::Meter {
+                w: 38.0,
+                frac: frac.max(if clamped > 0.0 { 0.04 } else { 0.0 }),
+                fill: fill_color,
+            });
+        }
+        return Some(pill.part(Part::Text(
+            format!("{:.0}%", clamped.round()),
+            k.ty.small_medium.mono(),
+            pct_color,
+        )));
+    }
+
+    let tokens = r.stats.context_tokens.filter(|&n| n > 0)?;
+    let amount = format_compact_tokens(tokens);
+    let label = if form.short(Short::Context) {
+        amount
+    } else {
+        format!("context — {amount}")
+    };
+    Some(
+        Pill::new("status-context-tokens", t)
+            .button(
+                format!("{label}: inspect context usage"),
+                "Inspect context window & token breakdown",
+                open_context,
+            )
+            .px(6.0)
+            .gap(5.0)
+            .hover(k.c.hover)
+            .part(Part::Text(label, k.ty.small.mono(), t.muted)),
+    )
 }
 
-fn render_agy_pill(
+fn agy_pill(
     room_id: ConversationId,
     runs: &[AgyRunSummary],
     k: &Kit,
     t: &PocketTokens,
-) -> Option<El> {
+) -> Option<Pill> {
     if runs.is_empty() {
         return None;
     }
@@ -348,76 +623,55 @@ fn render_agy_pill(
         format!("{count} Antigravity run(s) — click to view")
     };
 
-    let mut pill = row()
-        .key("status-agy-pill")
-        .role("button")
-        .label(label.clone())
-        .help(help)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .items_center()
-        .h(20.0)
-        .gap(5.0)
-        .px(7.0)
-        .radius(t.r_pill)
-        .fill(if is_active {
-            t.brand_soft
-        } else {
-            Color::TRANSPARENT
+    let mut pill = Pill::new("status-agy-pill", t)
+        .button(label.clone(), help, move |s: &mut DesktopState| {
+            if let Some(run_id) = direct_run_id.clone() {
+                s.agy_run_viewer = Some(AgyRunViewerState {
+                    conv_id: room_id,
+                    run_id: run_id.clone(),
+                    steps: None,
+                    raw_mode: false,
+                    raw_output: None,
+                    steer_draft: String::new(),
+                });
+                s.open_overlay(Overlay::AgyRunView);
+                s.send_command(BackendCommand::LoadAgySteps {
+                    conv_id: room_id,
+                    run_id,
+                    since: 0,
+                    r#gen: String::new(),
+                    tail: 200,
+                });
+            } else {
+                s.open_overlay(Overlay::AgyRuns);
+                s.send_command(BackendCommand::LoadAgyRuns { conv_id: room_id });
+            }
         })
-        .hover_fill(if is_active {
-            t.brand.alpha(0.22)
-        } else {
-            k.c.hover
-        });
+        .px(7.0)
+        .gap(5.0)
+        .radius(t.r_pill);
 
     if is_active {
         pill = pill
-            .border(1.0, t.brand.alpha(0.38))
-            .child(el().size(5.5, 5.5).radius(2.75).fill(t.brand));
+            .fill(t.brand_soft)
+            .hover(t.brand.alpha(0.22))
+            .border(Some(t.brand.alpha(0.38)))
+            .part(Part::Dot(5.5, t.brand))
+            .part(Part::Text(label, k.ty.small_medium.mono(), t.brand));
+    } else {
+        pill = pill
+            .hover(k.c.hover)
+            .part(Part::Text(label, k.ty.small.mono(), t.muted));
     }
-
-    pill = pill.child(
-        text(label)
-            .font(if is_active {
-                k.ty.small_medium.mono()
-            } else {
-                k.ty.small.mono()
-            })
-            .color(if is_active { t.brand } else { t.muted }),
-    );
-
-    Some(pill.on_press(move |s: &mut DesktopState| {
-        if let Some(run_id) = direct_run_id.clone() {
-            s.agy_run_viewer = Some(AgyRunViewerState {
-                conv_id: room_id,
-                run_id: run_id.clone(),
-                steps: None,
-                raw_mode: false,
-                raw_output: None,
-                steer_draft: String::new(),
-            });
-            s.open_overlay(Overlay::AgyRunView);
-            s.send_command(BackendCommand::LoadAgySteps {
-                conv_id: room_id,
-                run_id,
-                since: 0,
-                r#gen: String::new(),
-                tail: 200,
-            });
-        } else {
-            s.open_overlay(Overlay::AgyRuns);
-            s.send_command(BackendCommand::LoadAgyRuns { conv_id: room_id });
-        }
-    }))
+    Some(pill)
 }
 
-fn render_ask_someone_pill(
+fn ask_someone_pill(
     room_id: ConversationId,
     questions: &[AskSomeoneQuestion],
     k: &Kit,
     t: &PocketTokens,
-) -> Option<El> {
+) -> Option<Pill> {
     if questions.is_empty() {
         return None;
     }
@@ -458,51 +712,81 @@ fn render_ask_someone_pill(
         return None;
     };
 
-    let mut pill = row()
-        .key("status-ask-someone-pill")
-        .role("button")
-        .label(format!("Ask someone: {label}"))
-        .help("Open Ask Someone questions & answers")
-        .cursor(Cursor::Pointer)
-        .hit()
-        .items_center()
-        .h(20.0)
-        .gap(4.0)
-        .px(7.0)
-        .radius(t.r_pill)
-        .fill(bg)
-        .hover_fill(if unread_answers > 0 {
-            t.brand.alpha(0.22)
-        } else {
-            k.c.hover
-        });
-
-    if let Some(bc) = border {
-        pill = pill.border(1.0, bc);
-    }
-
+    let style = if unread_answers > 0 {
+        k.ty.small_medium.mono()
+    } else {
+        k.ty.small.mono()
+    };
     Some(
-        pill.on_press(move |s: &mut DesktopState| {
-            s.open_overlay(Overlay::AskSomeone);
-            s.send_command(BackendCommand::LoadAskSomeone { conv_id: room_id });
-        })
-        .child(
-            text(label)
-                .font(if unread_answers > 0 {
-                    k.ty.small_medium.mono()
-                } else {
-                    k.ty.small.mono()
-                })
-                .color(fg),
-        ),
+        Pill::new("status-ask-someone-pill", t)
+            .button(
+                format!("{label}: Ask Someone questions"),
+                "Open Ask Someone questions & answers",
+                move |s: &mut DesktopState| {
+                    s.open_overlay(Overlay::AskSomeone);
+                    s.send_command(BackendCommand::LoadAskSomeone { conv_id: room_id });
+                },
+            )
+            .px(7.0)
+            .gap(4.0)
+            .radius(t.r_pill)
+            .fill(bg)
+            .hover(if unread_answers > 0 {
+                t.brand.alpha(0.22)
+            } else {
+                k.c.hover
+            })
+            .border(border)
+            .part(Part::Text(label, style, fg)),
     )
 }
 
-// ---------------------------------------------------------------------------
-// Right Cluster Pills
-// ---------------------------------------------------------------------------
+fn people_pill(r: &RoomState, k: &Kit, t: &PocketTokens, form: Form) -> Option<Pill> {
+    let count = r.presence.len();
+    if count < 2 {
+        return None;
+    }
+    let label = if form.short(Short::Here) {
+        count.to_string()
+    } else {
+        format!("{count} here")
+    };
+    Some(
+        Pill::new("status-people", t)
+            .button(
+                if form.short(Short::Here) {
+                    format!("{count} people in session")
+                } else {
+                    format!("{count} here: people in session")
+                },
+                "Open People & side chat",
+                |s: &mut DesktopState| s.open_inspector(InspectorTab::People),
+            )
+            .px(6.0)
+            .gap(5.0)
+            .radius(t.r_pill)
+            .hover(k.c.hover)
+            .part(Part::Icon(&icons::USERS, 11.5, t.link))
+            .part(Part::Text(label, k.ty.small_medium, t.muted)),
+    )
+}
 
-fn render_usage_tightest_pill(snap: &UsageSnapshot, k: &Kit, t: &PocketTokens) -> Option<El> {
+fn cache_readout(r: &RoomState, k: &Kit, t: &PocketTokens) -> Option<Pill> {
+    let rate = r.stats.cache_rate.filter(|v| v.is_finite() && *v >= 0.0)?;
+    let pct = if rate <= 1.0 { rate * 100.0 } else { rate };
+    Some(Pill::new("status-cache", t).part(Part::Text(
+        format!("cache {:.0}%", pct.clamp(0.0, 100.0).round()),
+        k.ty.small.mono(),
+        t.muted,
+    )))
+}
+
+fn usage_tightest_pill(
+    snap: &UsageSnapshot,
+    k: &Kit,
+    t: &PocketTokens,
+    form: Form,
+) -> Option<Pill> {
     let mut best: Option<(u32, String, String, String)> = None;
 
     for prov in &snap.providers {
@@ -547,41 +831,43 @@ fn render_usage_tightest_pill(snap: &UsageSnapshot, k: &Kit, t: &PocketTokens) -
     };
 
     let label = format!("{short_tag} {used_pct}%");
-    let mut pill = row()
-        .key("status-usage-pill")
-        .role("button")
-        .label(format!("Provider usage ({prov_name}): {label}"))
-        .help("Inspect provider rate-limit windows & spend")
-        .cursor(Cursor::Pointer)
-        .hit()
-        .items_center()
-        .h(20.0)
-        .px(6.0)
-        .radius(t.r_pill)
-        .fill(bg)
-        .hover_fill(k.c.hover);
-
-    if let Some(bc) = border {
-        pill = pill.border(1.0, bc);
-    }
-
+    let shown = if form.short(Short::Window) {
+        format!("{used_pct}%")
+    } else {
+        label.clone()
+    };
+    let style = if is_red || is_amber {
+        k.ty.small_medium.mono()
+    } else {
+        k.ty.small.mono()
+    };
     Some(
-        pill.on_press(|s: &mut DesktopState| {
-            s.run_named_action("usage-spend");
-        })
-        .child(
-            text(label)
-                .font(if is_red || is_amber {
-                    k.ty.small_medium.mono()
-                } else {
-                    k.ty.small.mono()
-                })
-                .color(fg),
-        ),
+        Pill::new("status-usage-pill", t)
+            .button(
+                format!("{shown}: provider usage ({prov_name}, {label})"),
+                "Inspect provider rate-limit windows & spend",
+                |s: &mut DesktopState| s.run_named_action("usage-spend"),
+            )
+            .px(6.0)
+            .radius(t.r_pill)
+            .fill(bg)
+            .hover(k.c.hover)
+            .border(border)
+            .part(Part::Text(shown, style, fg)),
     )
 }
 
-fn render_spend_pill(spent: f64, budget: Option<f64>, k: &Kit, t: &PocketTokens) -> El {
+fn spend_pill(s: &DesktopState, r: &RoomState, k: &Kit, t: &PocketTokens) -> Option<Pill> {
+    let spent = r.header.spend.spent.max(r.stats.cost);
+    let budget = r
+        .header
+        .spend
+        .budget
+        .or_else(|| s.app.active_session_item().and_then(|item| item.budget));
+    if spent <= 0.0 && !budget.is_some_and(|b| b > 0.0) {
+        return None;
+    }
+
     let (spend_text, color) = match budget {
         Some(b) if b > 0.0 => {
             let col = if spent >= b {
@@ -596,31 +882,26 @@ fn render_spend_pill(spent: f64, budget: Option<f64>, k: &Kit, t: &PocketTokens)
         _ => (format_usd(spent), t.text),
     };
 
-    row()
-        .key("status-spend")
-        .role("button")
-        .label(format!("Session spend: {spend_text}"))
-        .help("View session spend, budgets & provider usage")
-        .cursor(Cursor::Pointer)
-        .hit()
-        .items_center()
-        .h(20.0)
-        .px(6.0)
-        .radius(t.r_row)
-        .fill(Color::TRANSPARENT)
-        .hover_fill(k.c.hover)
-        .on_press(|s: &mut DesktopState| {
-            s.run_named_action("usage-spend");
-        })
-        .child(text(spend_text).font(k.ty.small_medium.mono()).color(color))
+    Some(
+        Pill::new("status-spend", t)
+            .button(
+                format!("{spend_text}: session spend"),
+                "View session spend, budgets & provider usage",
+                |s: &mut DesktopState| s.run_named_action("usage-spend"),
+            )
+            .px(6.0)
+            .hover(k.c.hover)
+            .part(Part::Text(spend_text, k.ty.small_medium.mono(), color)),
+    )
 }
 
-fn render_background_jobs_pill(
+fn background_jobs_pill(
     s: &DesktopState,
     room: &RoomState,
     k: &Kit,
     t: &PocketTokens,
-) -> Option<El> {
+    form: Form,
+) -> Option<Pill> {
     let running_in_room = room
         .background
         .iter()
@@ -630,7 +911,9 @@ fn render_background_jobs_pill(
     let header_jobs = s
         .app
         .active_session_item()
-        .map(|item| item.background.unwrap_or(0) as usize + item.background_queued.unwrap_or(0) as usize)
+        .map(|item| {
+            item.background.unwrap_or(0) as usize + item.background_queued.unwrap_or(0) as usize
+        })
         .unwrap_or(0);
 
     let running_count = if room.background.is_empty() {
@@ -654,40 +937,39 @@ fn render_background_jobs_pill(
     } else {
         format!("{display_count} jobs")
     };
+    let shown = if form.short(Short::Words) {
+        display_count.to_string()
+    } else {
+        label.clone()
+    };
 
-    let pill = row()
-        .key("status-jobs-pill")
-        .role("button")
-        .label(format!("Background jobs: {label}"))
-        .help("Inspect and control background jobs")
-        .cursor(Cursor::Pointer)
-        .hit()
-        .items_center()
-        .h(20.0)
-        .gap(5.0)
-        .px(8.0)
-        .radius(t.r_pill)
-        .fill(t.card)
-        .hover_fill(k.c.hover)
-        .border(1.0, t.hair_strong)
-        .on_press(|s: &mut DesktopState| {
-            s.run_named_action("background");
-        })
-        .child(icons::svg(
-            &icons::TERMINAL,
-            11.5,
-            if running_count > 0 { t.ok } else { t.muted },
-        ))
-        .child(
-            text(label)
-                .font(k.ty.small_medium.mono())
-                .color(if running_count > 0 { t.body } else { t.muted }),
-        );
-
-    Some(pill)
+    Some(
+        Pill::new("status-jobs-pill", t)
+            .button(
+                format!("{label} in the background"),
+                "Inspect and control background jobs",
+                |s: &mut DesktopState| s.run_named_action("background"),
+            )
+            .px(8.0)
+            .gap(5.0)
+            .radius(t.r_pill)
+            .fill(t.card)
+            .hover(k.c.hover)
+            .border(Some(t.hair_strong))
+            .part(Part::Icon(
+                &icons::TERMINAL,
+                11.5,
+                if running_count > 0 { t.ok } else { t.muted },
+            ))
+            .part(Part::Text(
+                shown,
+                k.ty.small_medium.mono(),
+                if running_count > 0 { t.body } else { t.muted },
+            )),
+    )
 }
 
-fn render_schedules_pill(room: &RoomState, k: &Kit, t: &PocketTokens) -> Option<El> {
+fn schedules_pill(room: &RoomState, k: &Kit, t: &PocketTokens, form: Form) -> Option<Pill> {
     let active_count = room
         .schedules
         .iter()
@@ -702,32 +984,35 @@ fn render_schedules_pill(room: &RoomState, k: &Kit, t: &PocketTokens) -> Option<
         return None;
     }
 
-    let label = format!("{active_count} sched");
+    let shown = if form.short(Short::Words) {
+        active_count.to_string()
+    } else {
+        format!("{active_count} sched")
+    };
+    let name = if form.short(Short::Words) {
+        format!("{active_count} active scheduled message(s)")
+    } else {
+        format!("{shown}: active scheduled messages")
+    };
     Some(
-        row()
-            .key("status-schedules-pill")
-            .role("button")
-            .label(format!("{active_count} active scheduled message(s)"))
-            .help("Manage scheduled prompts for this session")
-            .cursor(Cursor::Pointer)
-            .hit()
-            .items_center()
-            .h(20.0)
-            .gap(5.0)
+        Pill::new("status-schedules-pill", t)
+            .button(
+                name,
+                "Manage scheduled prompts for this session",
+                |s: &mut DesktopState| s.run_named_action("schedules"),
+            )
             .px(7.0)
+            .gap(5.0)
             .radius(t.r_pill)
             .fill(t.card)
-            .hover_fill(k.c.hover)
-            .border(1.0, t.hair)
-            .on_press(|s: &mut DesktopState| {
-                s.run_named_action("schedules");
-            })
-            .child(icons::svg(&icons::CLOCK, 11.5, t.muted))
-            .child(text(label).font(k.ty.small_medium.mono()).color(t.muted)),
+            .hover(k.c.hover)
+            .border(Some(t.hair))
+            .part(Part::Icon(&icons::CLOCK, 11.5, t.muted))
+            .part(Part::Text(shown, k.ty.small_medium.mono(), t.muted)),
     )
 }
 
-fn render_guard_pill(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
+fn guard_pill(s: &DesktopState, k: &Kit, t: &PocketTokens, form: Form) -> Pill {
     let (label, fg, bg, border) = if s.app.guard.enabled {
         if s.app.guard.ready || s.app.guard.available {
             ("guard active", t.ok, t.ok_soft, t.ok.alpha(0.35))
@@ -743,30 +1028,40 @@ fn render_guard_pill(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
         )
     };
 
-    row()
-        .key("status-guard")
-        .role("button")
-        .label(format!("Guard status: {label}"))
-        .help("Configure safety guard & extensions")
-        .cursor(Cursor::Pointer)
-        .hit()
-        .items_center()
-        .h(20.0)
-        .gap(5.0)
+    let mut pill = Pill::new("status-guard", t)
+        .button(
+            format!("{label}: guard status"),
+            "Configure safety guard & extensions",
+            |s: &mut DesktopState| s.run_named_action("extensions"),
+        )
         .px(8.0)
+        .gap(5.0)
         .radius(t.r_pill)
         .fill(bg)
-        .hover_fill(if s.app.guard.enabled {
+        .hover(if s.app.guard.enabled {
             t.ok.alpha(0.20)
         } else {
             t.warn.alpha(0.16)
         })
-        .border(1.0, border)
-        .on_press(|s: &mut DesktopState| {
-            s.run_named_action("extensions");
-        })
-        .child(icons::svg(&icons::SHIELD, 12.0, fg))
-        .child(text(label).font(k.ty.small_medium).color(fg))
+        .border(Some(border))
+        .part(Part::Icon(&icons::SHIELD, 12.0, fg));
+    if !form.short(Short::Guard) {
+        pill = pill.part(Part::Text(label.into(), k.ty.small_medium, fg));
+    }
+    pill
+}
+
+fn shortcuts_button(t: &PocketTokens) -> Pill {
+    let mut pill = Pill::new("status-shortcuts", t)
+        .button(
+            "Keyboard shortcuts",
+            format!("Show keyboard shortcuts ({})", icons::mod_chord("/")),
+            |s: &mut DesktopState| s.open_overlay(Overlay::Shortcuts),
+        )
+        .radius(11.0)
+        .part(Part::Icon(&icons::HELP, 13.0, t.muted));
+    pill.square = Some(22.0);
+    pill
 }
 
 // ---------------------------------------------------------------------------
@@ -783,7 +1078,14 @@ fn is_agy_run_active(run: &AgyRunSummary) -> bool {
     }
     if matches!(
         st.as_str(),
-        "done" | "finished" | "completed" | "failed" | "error" | "stopped" | "cancelled" | "canceled"
+        "done"
+            | "finished"
+            | "completed"
+            | "failed"
+            | "error"
+            | "stopped"
+            | "cancelled"
+            | "canceled"
     ) {
         return false;
     }
@@ -838,5 +1140,260 @@ fn format_compact_tokens(tokens: u64) -> String {
         format!("{:.1}k tok", tokens as f64 / 1_000.0)
     } else {
         format!("{tokens} tok")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text_flow::check::horizontal_overflows;
+    use rune::{Cx, Env, Runtime};
+    use serde_json::{from_value, json};
+
+    const HOST: &str = "127.0.0.2:41234";
+
+    /// A session with every item of the line: the widest line there is.
+    fn busy_state() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.connection = ConnectionStatus::Connected {
+            url: format!("http://{HOST}"),
+        };
+        st.app.guard.enabled = false;
+        st.app.usage_snapshot = Some(
+            from_value(json!({
+                "at": 1,
+                "providers": [{"id": "anthropic", "name": "Anthropic",
+                    "windows": [{"tag": "5h", "label": "5 hours", "left": 58}]}]
+            }))
+            .expect("usage"),
+        );
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.agent.context_window = Some(200_000);
+        room.stats.context_tokens = Some(84_000);
+        room.stats.ttft_ms = Some(1100);
+        room.stats.tokens_per_sec = Some(64.0);
+        room.stats.cache_rate = Some(0.61);
+        room.header.spend.spent = 12.4;
+        room.header.spend.budget = Some(50.0);
+        room.presence = from_value(json!([
+            {"id": "a", "name": "Owner"}, {"id": "b", "name": "Alex"}, {"id": "c", "name": "Sam"}
+        ]))
+        .expect("presence");
+        room.background = from_value(json!([
+            {"id": "1", "status": "running"}, {"id": "2", "status": "running"},
+            {"id": "3", "status": "running"}, {"id": "4", "status": "running"}
+        ]))
+        .expect("background");
+        room.schedules = from_value(json!([{"id": "s1"}, {"id": "s2"}])).expect("schedules");
+        room.agy_runs = from_value(json!([{"id": "r1", "status": "running"}])).expect("agy");
+        room.ask_someone_questions =
+            from_value(json!([{"id": "q1", "status": "answered", "answer": "yes"}])).expect("ask");
+        st.app.active_session = Some(101);
+        st
+    }
+
+    fn line_only(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
+        let k = crate::theme_kit::build_kit_cached_for_state(s);
+        col()
+            .key("test-root")
+            .w_full()
+            .child(render_status_line(s, s.app.active_room(), &k))
+    }
+
+    fn run(
+        st: DesktopState,
+        view: fn(&DesktopState, &mut Cx<DesktopState>) -> El,
+        viewport: (f32, f32),
+    ) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, view, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn live(rt: &Runtime<DesktopState>) -> Vec<rune::runtime::ElementInfo> {
+        rt.elements().into_iter().filter(|e| !e.exiting).collect()
+    }
+
+    fn rect(rt: &Runtime<DesktopState>, key: &str) -> Option<[f32; 4]> {
+        live(rt)
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .map(|e| e.rect)
+    }
+
+    /// The slots the line shows, and checks that each item is whole and inside the bar.
+    fn check_line(rt: &Runtime<DesktopState>, label: &str) -> Vec<Slot> {
+        let bar = rect(rt, BAR_KEY).unwrap_or_else(|| panic!("{label}: no status line"));
+        let st = &rt.state;
+        let k = crate::theme_kit::build_kit_cached_for_state(st);
+        let t = *k.ext::<PocketTokens>();
+        let room = st.app.active_room();
+
+        // The items that the fit chose for this width, with their whole widths.
+        let (_, items) = fit(st, room, &k, &t, (bar[2] * 2.0).round() / 2.0);
+
+        let right_edge = bar[0] + bar[2] - BAR_PAD_X;
+        let mut slots = Vec::new();
+        for (slot, item) in &items {
+            let r = rect(rt, item.key)
+                .unwrap_or_else(|| panic!("{label}: item {:?} is not drawn", item.key));
+            assert!(
+                r[2] + 0.5 >= item.width(),
+                "{label}: {} is {:.1} pt wide, narrower than its {:.1} pt",
+                item.key,
+                r[2],
+                item.width()
+            );
+            assert!(
+                r[0] >= bar[0] + BAR_PAD_X - 0.5 && r[0] + r[2] <= right_edge + 0.5,
+                "{label}: {} at {:?} is outside the bar {:?}",
+                item.key,
+                r,
+                bar
+            );
+            // The accessible name starts with the visible text (WCAG 2.5.3, label in name).
+            let visible: Vec<&str> = item
+                .parts
+                .iter()
+                .filter_map(|p| match p {
+                    Part::Text(s, ..) => Some(s.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if let Some(action) = &item.action
+                && !visible.is_empty()
+            {
+                let visible = visible.join(" ");
+                assert!(
+                    action.label.starts_with(&visible),
+                    "{label}: name {:?} of {} does not start with {visible:?}",
+                    action.label,
+                    item.key
+                );
+            }
+            slots.push(*slot);
+        }
+
+        // Every element of the line, text included, is inside the bar.
+        let all = rt.elements();
+        let in_bar = |mut idx: Option<usize>| {
+            while let Some(i) = idx {
+                if all[i].key.as_deref() == Some(BAR_KEY) {
+                    return true;
+                }
+                idx = all[i].parent;
+            }
+            false
+        };
+        for e in all.iter().filter(|e| !e.exiting && e.rect[2] > 0.0) {
+            if e.key.as_deref() != Some(BAR_KEY) && in_bar(e.parent) {
+                assert!(
+                    e.rect[0] >= bar[0] - 0.5 && e.rect[0] + e.rect[2] <= bar[0] + bar[2] + 0.5,
+                    "{label}: {:?} {:?} runs past the bar",
+                    e.key,
+                    e.text
+                );
+            }
+        }
+        slots
+    }
+
+    fn priority(slot: Slot) -> usize {
+        MOVES
+            .iter()
+            .position(|m| *m == Move::Drop(slot))
+            .unwrap_or(usize::MAX)
+    }
+
+    #[test]
+    fn narrow_line_drops_whole_items_by_priority() {
+        let mut shown_before: Option<Vec<Slot>> = None;
+        for width in [320.0, 480.0, 640.0, 900.0, 1400.0] {
+            let rt = run(busy_state(), line_only, (width, 120.0));
+            let label = format!("{width} pt");
+            let shown = check_line(&rt, &label);
+
+            assert!(shown.contains(&Slot::Connection), "{label}: no connection");
+            assert!(shown.contains(&Slot::Context), "{label}: no context");
+
+            // A dropped item goes with every item of lower priority.
+            for slot in &shown {
+                for gone in MOVES.iter().filter_map(|m| match m {
+                    Move::Drop(s) if !shown.contains(s) => Some(*s),
+                    _ => None,
+                }) {
+                    assert!(
+                        priority(gone) < priority(*slot),
+                        "{label}: {gone:?} dropped but {slot:?} kept"
+                    );
+                }
+            }
+
+            // A wider line shows at least what a narrower one shows.
+            if let Some(before) = &shown_before {
+                for slot in before {
+                    assert!(
+                        shown.contains(slot),
+                        "{label}: {slot:?} shows only narrower"
+                    );
+                }
+            }
+            shown_before = Some(shown);
+        }
+
+        let rt = run(busy_state(), line_only, (1400.0, 120.0));
+        let elements = live(&rt);
+        for whole in [
+            HOST,
+            "context",
+            "42%",
+            "5h 42%",
+            "4 jobs",
+            "2 sched",
+            "guard off",
+        ] {
+            assert!(
+                elements.iter().any(|e| e.text.as_deref() == Some(whole)),
+                "wide line lacks {whole:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn narrow_line_never_cuts_the_host() {
+        for width in [320.0, 360.0, 400.0, 480.0] {
+            let rt = run(busy_state(), line_only, (width, 120.0));
+            for e in live(&rt) {
+                if let Some(text) = e.text.as_deref()
+                    && text.starts_with("127.")
+                {
+                    assert_eq!(text, HOST, "{width} pt: the host is cut");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn status_line_fits_the_window_with_an_inspector_open() {
+        for (size, inspector) in [((1280.0, 800.0), true), ((900.0, 700.0), false)] {
+            let mut st = busy_state();
+            if inspector {
+                st.open_inspector(InspectorTab::Changes);
+            }
+            let rt = run(st, crate::ui::render_root, size);
+            let label = format!("{size:?}, inspector {inspector}");
+            let shown = check_line(&rt, &label);
+            assert!(shown.contains(&Slot::Connection) && shown.contains(&Slot::Context));
+            let over: Vec<String> = horizontal_overflows(&rt)
+                .into_iter()
+                .filter(|o| o.within(BAR_KEY))
+                .map(|o| o.to_string())
+                .collect();
+            assert!(over.is_empty(), "{label}: {}", over.join("\n"));
+        }
     }
 }
