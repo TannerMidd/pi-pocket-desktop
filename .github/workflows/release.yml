@@ -17,6 +17,8 @@ jobs:
   build-linux:
     name: Linux x86_64 Bundle
     runs-on: ubuntu-latest
+    # A cold release build (no build cache in this workflow) takes about 30 minutes.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -53,6 +55,7 @@ jobs:
             os: macos-15-intel
             node_sha: 82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -69,6 +72,8 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
           NODE_SHA: ${{ matrix.node_sha }}
+          # macOS tar must not add AppleDouble (`._*`) files or xattr headers to the archive.
+          COPYFILE_DISABLE: "1"
         run: |
           set -euo pipefail
           STAGE="dist/pi-pocket-desktop-macos-${ARCH}"
@@ -95,6 +100,8 @@ jobs:
   build-windows:
     name: Windows x64 Bundle
     runs-on: windows-latest
+    # The Windows release build is the slowest: 50 minutes or more when cold.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -145,9 +152,32 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build-linux, build-macos, build-windows]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/release-notes
+
+      # The release text is `.github/release-notes/<tag>.md` when it exists, followed by the
+      # notes that GitHub generates (the merged pull requests since the last tag).
+      - name: Find the release notes
+        id: notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          notes=".github/release-notes/${TAG}.md"
+          if [[ -s "$notes" ]]; then
+            echo "Release notes: $notes"
+          else
+            echo "::warning::No $notes: the release text is only the generated notes."
+            notes=""
+          fi
+          echo "path=$notes" >> "$GITHUB_OUTPUT"
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: release-artifacts
@@ -163,4 +193,8 @@ jobs:
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: release-artifacts/*
+          body_path: ${{ steps.notes.outputs.path }}
           generate_release_notes: true
+          # A tag with a hyphen (`v0.1.0-alpha.1`, `v0.2.0-rc.1`) is a pre-release, not "Latest".
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
