@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use pp_protocol::{ConversationId, PocketClient, ServerEvent};
@@ -14,13 +13,14 @@ use super::{
 /// Runs a single [`BackendCommand`], turning errors into `ServerEvent::ActionError` ONLY for
 /// user-initiated commands. Passive/background commands log with `warn!` and emit per-feature
 /// quiet failure events where applicable.
+///
+/// `seq` is the order number of the command: the PiP, peeks, or subagents counter for a
+/// subscription (TR-05), else the switch counter.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_command(
     client: PocketClient,
     conn_id: Option<String>,
-    tab_id: String,
     seq: u64,
-    subagents_seq: Arc<AtomicU64>,
     bg_attempt_ids: Arc<Mutex<HashMap<(ConversationId, u64), String>>>,
     cmd: BackendCommand,
     emit: &Arc<dyn Fn(BackendEvent) + Send + Sync>,
@@ -30,9 +30,7 @@ pub(crate) async fn execute_command(
     if let Err(err) = handle_command(
         client,
         conn_id,
-        tab_id,
         seq,
-        subagents_seq,
         bg_attempt_ids,
         cmd,
         emit,
@@ -56,9 +54,7 @@ pub(crate) async fn execute_command(
 async fn handle_command(
     client: PocketClient,
     conn_id: Option<String>,
-    tab_id: String,
     seq: u64,
-    subagents_seq: Arc<AtomicU64>,
     bg_attempt_ids: Arc<Mutex<HashMap<(ConversationId, u64), String>>>,
     cmd: BackendCommand,
     emit: &Arc<dyn Fn(BackendEvent) + Send + Sync>,
@@ -153,7 +149,7 @@ async fn handle_command(
         | BackendCommand::LoadShares { .. }
         | BackendCommand::CreateShare { .. }
         | BackendCommand::RevokeShare { .. }) => {
-            cmd_tools::handle(client, conn_id, tab_id, subagents_seq, emit, emit_srv, cmd).await?;
+            cmd_tools::handle(client, emit, emit_srv, cmd).await?;
         }
         cmd @ (BackendCommand::LoadAskSomeone { .. }
         | BackendCommand::CreateAskSomeoneLink { .. }
@@ -189,7 +185,7 @@ async fn handle_command(
         //    boards.running: add new items at the end of this lane.
         // ── end of boards.running lane header ──
         cmd @ BackendCommand::LoadRunningBoard => {
-            cmd_tools::handle(client, conn_id, tab_id, subagents_seq, emit, emit_srv, cmd).await?;
+            cmd_tools::handle(client, emit, emit_srv, cmd).await?;
         }
         cmd @ BackendCommand::StopTask { .. } => {
             cmd_tasks::handle(client, emit_srv, cmd).await?;
@@ -199,9 +195,11 @@ async fn handle_command(
         // ── end of boards.team lane header ──
         cmd @ (BackendCommand::DismissSubagent { .. }
         | BackendCommand::SetSubagentHidden { .. }
-        | BackendCommand::SubscribeSubagents { .. }
         | BackendCommand::LoadSubagentsBoard) => {
-            cmd_tools::handle(client, conn_id, tab_id, subagents_seq, emit, emit_srv, cmd).await?;
+            cmd_tools::handle(client, emit, emit_srv, cmd).await?;
+        }
+        BackendCommand::SubscribeSubagents { on } => {
+            cmd_panels::subscribe_subagents(&client, conn_id.as_deref(), on, seq).await?;
         }
         // ── lane: panels.changes ──────────────────────────────────────────
         //    panels.changes: add new items at the end of this lane.

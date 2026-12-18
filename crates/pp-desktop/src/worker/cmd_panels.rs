@@ -66,6 +66,48 @@ pub(super) async fn handle(
     Ok(())
 }
 
+/// The order numbers of the three connection subscriptions: PiP, peeks, and the subagents board
+/// (TR-05).
+///
+/// Each command runs in its own task, so an "on" can reach the server after a later "off". The
+/// server drops a request whose `seq` is not above the last one that it took. The worker loop
+/// takes the number here, in the order of the commands, before it starts the task.
+#[derive(Debug, Default)]
+pub(super) struct SubscriptionSeqs {
+    pip: u64,
+    peeks: u64,
+    subagents: u64,
+}
+
+impl SubscriptionSeqs {
+    /// The next order number of the kind of `cmd`, or `None` when `cmd` is no subscription.
+    pub(super) fn next(&mut self, cmd: &BackendCommand) -> Option<u64> {
+        let counter = match cmd {
+            BackendCommand::App(AppAction::TogglePip(_)) => &mut self.pip,
+            BackendCommand::App(AppAction::SubscribePeeks(_)) => &mut self.peeks,
+            BackendCommand::SubscribeSubagents { .. } => &mut self.subagents,
+            _ => return None,
+        };
+        *counter += 1;
+        Some(*counter)
+    }
+}
+
+/// Turns the live subagents board of the open connection on or off, with order number `seq`.
+///
+/// With no open connection it sends nothing: the next `hello` subscribes again (TR-04).
+pub(super) async fn subscribe_subagents(
+    client: &PocketClient,
+    conn_id: Option<&str>,
+    on: bool,
+    seq: u64,
+) -> Result<(), pp_protocol::ProtocolError> {
+    if let Some(connection) = conn_id {
+        client.subscribe_subagents(connection, on, seq).await?;
+    }
+    Ok(())
+}
+
 /// Polls live browser JPEG frames for `conv_id` until `sd_rx` turns `true`.
 pub(super) fn spawn_browser_frames(
     client: PocketClient,

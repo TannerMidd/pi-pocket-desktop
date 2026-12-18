@@ -49,6 +49,11 @@ impl DesktopState {
                 } else {
                     None
                 };
+                let prev_connection_id = if is_hello {
+                    self.app.connection_id.clone()
+                } else {
+                    None
+                };
                 let clear_surface_pending = matches!(sev, ServerEvent::View(_));
                 apply_server_event(&mut self.app, sev);
                 if is_hello {
@@ -79,6 +84,22 @@ impl DesktopState {
                     }
                     if let Some(cid) = self.app.active_session {
                         self.maybe_load_room_extensions(cid, true);
+                    }
+                    if self.app.connection_id.is_some()
+                        && self.app.connection_id != prev_connection_id
+                    {
+                        self.resubscribe_open_panels();
+                    }
+                    // Once per launch: the extension screens that only the web app can show (X-80).
+                    if let Some(notice) =
+                        crate::ext_ui::unseen_unsupported_notice(&self.app.server_meta.ui)
+                    {
+                        crate::ext_ui::mark_unsupported_notice_seen(&notice);
+                        self.app.push_action_notice(
+                            "info",
+                            notice.body(),
+                            notice.action_label(),
+                        );
                     }
                 }
                 if is_invite_created {

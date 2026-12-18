@@ -206,7 +206,7 @@ impl DesktopState {
     pub fn open_workspace_board(&mut self, board: WorkspaceBoard) {
         let was_subagents = matches!(self.workspace_board, Some(WorkspaceBoard::Subagents));
         let now_subagents = matches!(board, WorkspaceBoard::Subagents);
-        if was_subagents && !now_subagents {
+        if was_subagents && !now_subagents && self.app.inspector != InspectorTab::Subagents {
             self.send_command(BackendCommand::SubscribeSubagents { on: false });
         }
         match &board {
@@ -227,7 +227,9 @@ impl DesktopState {
 
     /// Closes any open workspace board and unsubscribes live subagent updates if needed.
     pub fn close_workspace_board(&mut self) {
-        if matches!(self.workspace_board, Some(WorkspaceBoard::Subagents)) {
+        if matches!(self.workspace_board, Some(WorkspaceBoard::Subagents))
+            && self.app.inspector != InspectorTab::Subagents
+        {
             self.send_command(BackendCommand::SubscribeSubagents { on: false });
         }
         self.workspace_board = None;
@@ -237,17 +239,26 @@ impl DesktopState {
         let was_browser = self.app.inspector == InspectorTab::Browser;
         let was_subagents = self.app.inspector == InspectorTab::Subagents;
         let was_pip = self.app.inspector == InspectorTab::Pip;
+        let was_peeks = self.app.inspector == InspectorTab::Peeks;
         self.app.toggle_inspector(tab);
         let now = self.app.inspector;
 
         if was_browser && now != InspectorTab::Browser {
             self.send_command(BackendCommand::StopBrowserFrames);
         }
-        if was_subagents && now != InspectorTab::Subagents {
+        // The board and the tab share one server subscription: it ends when neither shows.
+        if was_subagents
+            && now != InspectorTab::Subagents
+            && !matches!(self.workspace_board, Some(WorkspaceBoard::Subagents))
+        {
             self.send_command(BackendCommand::SubscribeSubagents { on: false });
         }
         if was_pip && now != InspectorTab::Pip {
             self.dispatch(AppAction::TogglePip(false));
+        }
+        if was_peeks && now != InspectorTab::Peeks {
+            // An empty list ends the peeks of this connection (TR-14, `web/peeks.js`).
+            self.dispatch(AppAction::SubscribePeeks(Vec::new()));
         }
 
         if now == InspectorTab::None {
@@ -283,20 +294,48 @@ impl DesktopState {
             }
             InspectorTab::People => self.sync_notes_editor(),
             InspectorTab::Peeks => {
-                let ids: Vec<ConversationId> = self
-                    .app
-                    .sessions
-                    .iter()
-                    .filter(|s| !s.is_archived() && Some(s.id) != self.app.active_session)
-                    .take(12)
-                    .map(|s| s.id)
-                    .collect();
+                let ids = self.peek_candidate_ids();
                 self.dispatch(AppAction::SubscribePeeks(ids));
             }
             InspectorTab::Design => {
                 self.open_design_studio(self.design.selected_artifact.clone());
             }
             InspectorTab::None => {}
+        }
+    }
+
+    /// The sessions that the Peeks tab shows: up to 12 sessions that are not archived, other
+    /// than the open one.
+    fn peek_candidate_ids(&self) -> Vec<ConversationId> {
+        self.app
+            .sessions
+            .iter()
+            .filter(|s| !s.is_archived() && Some(s.id) != self.app.active_session)
+            .take(12)
+            .map(|s| s.id)
+            .collect()
+    }
+
+    /// Subscribes the new connection again for the panels that are open (TR-04).
+    ///
+    /// The server keeps the PiP view, the live subagents board, and the peeks per connection,
+    /// and a new connection (a reconnect, a server restart) starts with none. The web app sends
+    /// them again when its `streamId` changes (`web/pip.js`, `web/subagents-board.js`,
+    /// `web/peeks.js`).
+    pub(super) fn resubscribe_open_panels(&mut self) {
+        if self.app.inspector == InspectorTab::Pip {
+            self.dispatch(AppAction::TogglePip(true));
+        }
+        if self.app.inspector == InspectorTab::Subagents
+            || matches!(self.workspace_board, Some(WorkspaceBoard::Subagents))
+        {
+            self.send_command(BackendCommand::SubscribeSubagents { on: true });
+        }
+        if self.app.inspector == InspectorTab::Peeks {
+            let ids = self.peek_candidate_ids();
+            if !ids.is_empty() {
+                self.dispatch(AppAction::SubscribePeeks(ids));
+            }
         }
     }
 

@@ -613,7 +613,7 @@ mod tests {
 
         let (base, server) = spawn_mock_once(r#"{"pip":{"id":99,"busy":false}}"#).await;
         let client = PocketClient::new(base, "tok").unwrap();
-        let pip = client.toggle_pip("conn-1", true).await.unwrap().unwrap();
+        let pip = client.toggle_pip("conn-1", true, 1).await.unwrap().unwrap();
         assert_eq!(pip.id, 99);
         assert!(!pip.busy);
         let raw_req = server.await.unwrap();

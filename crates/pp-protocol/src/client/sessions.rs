@@ -33,6 +33,8 @@ struct SwitchBody<'a> {
 struct PeeksBody<'a> {
     connection: &'a str,
     ids: &'a [ConversationId],
+    /// The order number of the request: the server drops one below a number that it took (TR-05).
+    seq: u64,
 }
 
 #[derive(Serialize)]
@@ -137,14 +139,23 @@ impl PocketClient {
         Ok(())
     }
 
-    /// POST `/api/peeks`
+    /// POST `/api/peeks`: the sessions whose peeks `connection` wants; an empty list ends them.
+    /// `seq` must grow with each request, so that the server drops a request that arrives late.
     pub async fn subscribe_peeks(
         &self,
         connection: &str,
         ids: &[ConversationId],
+        seq: u64,
     ) -> Result<(), ProtocolError> {
         let _: Value = self
-            .post_json("/api/peeks", &PeeksBody { connection, ids })
+            .post_json(
+                "/api/peeks",
+                &PeeksBody {
+                    connection,
+                    ids,
+                    seq,
+                },
+            )
             .await?;
         Ok(())
     }
@@ -308,6 +319,18 @@ mod tests {
             "GET",
             "/api/pi-sessions/preview?path=%2Fh%2F.pi%2Fs+1.jsonl",
             None,
+        );
+    }
+
+    /// TR-05: the peeks body carries its order number.
+    #[tokio::test]
+    async fn t19_tr05_peeks_body_carries_seq() {
+        let (client, server) = mock("{}").await;
+        client.subscribe_peeks("conn-1", &[4, 9], 3).await.unwrap();
+        server.await.unwrap().assert_call(
+            "POST",
+            "/api/peeks",
+            Some(serde_json::json!({"connection": "conn-1", "ids": [4, 9], "seq": 3})),
         );
     }
 }

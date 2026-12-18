@@ -12,6 +12,8 @@ struct PipResponse {
 struct ConnectionToggleBody<'a> {
     connection: &'a str,
     on: bool,
+    /// The order number of the request: the server drops one below a number that it took (TR-05).
+    seq: u64,
 }
 
 impl PocketClient {
@@ -25,26 +27,44 @@ impl PocketClient {
         self.get_json("/api/subagents").await
     }
 
-    /// POST `/api/subagents`
+    /// POST `/api/subagents`: turns the live board of `connection` on or off. `seq` must grow with
+    /// each request, so that the server drops a request that arrives late.
     pub async fn subscribe_subagents(
         &self,
         connection: &str,
         on: bool,
+        seq: u64,
     ) -> Result<(), ProtocolError> {
         let _: Value = self
-            .post_json("/api/subagents", &ConnectionToggleBody { connection, on })
+            .post_json(
+                "/api/subagents",
+                &ConnectionToggleBody {
+                    connection,
+                    on,
+                    seq,
+                },
+            )
             .await?;
         Ok(())
     }
 
-    /// POST `/api/pip`
+    /// POST `/api/pip`: turns the PiP view of `connection` on or off. `seq` must grow with each
+    /// request, so that the server drops a request that arrives late.
     pub async fn toggle_pip(
         &self,
         connection: &str,
         on: bool,
+        seq: u64,
     ) -> Result<Option<PipStatus>, ProtocolError> {
         let resp: PipResponse = self
-            .post_json("/api/pip", &ConnectionToggleBody { connection, on })
+            .post_json(
+                "/api/pip",
+                &ConnectionToggleBody {
+                    connection,
+                    on,
+                    seq,
+                },
+            )
             .await?;
         Ok(resp.pip)
     }
@@ -122,5 +142,25 @@ mod tests {
             .await
             .unwrap()
             .assert_call("GET", "/api/pip/turns/77?have=0", None);
+    }
+
+    /// TR-05: the PiP and subagents bodies carry their order number.
+    #[tokio::test]
+    async fn t19_tr05_pip_and_subagents_bodies_carry_seq() {
+        let (client, server) = mock(r#"{"pip":null}"#).await;
+        client.toggle_pip("conn-1", true, 7).await.unwrap();
+        server.await.unwrap().assert_call(
+            "POST",
+            "/api/pip",
+            Some(json!({"connection": "conn-1", "on": true, "seq": 7})),
+        );
+
+        let (client, server) = mock("{}").await;
+        client.subscribe_subagents("conn-1", false, 8).await.unwrap();
+        server.await.unwrap().assert_call(
+            "POST",
+            "/api/subagents",
+            Some(json!({"connection": "conn-1", "on": false, "seq": 8})),
+        );
     }
 }

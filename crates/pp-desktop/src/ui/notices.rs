@@ -112,6 +112,8 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
         (0u64, msg, "info".to_string(), true, None)
     };
 
+    let is_open_in_web =
+        front.is_some_and(|n| n.label.as_deref() == Some(crate::ext_ui::OPEN_IN_WEB_LABEL));
     let stacked_count = s.app.notices.len();
     let (accent, border, is_alert) = if level_lower.contains("err") || level_lower == "danger" {
         (t.err, t.err.alpha(0.45), true)
@@ -220,6 +222,27 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
                     }
                 })
                 .child(text("Undo").font(k.ty.small_medium).color(t.brand)),
+        );
+    } else if is_open_in_web {
+        let label = crate::ext_ui::OPEN_IN_WEB_LABEL;
+        top_row = top_row.child(
+            el().key(format!("notice-open-web-{notice_id}"))
+                .px(8.0)
+                .py(2.0)
+                .radius(t.r_pill)
+                .fill(t.brand_soft)
+                .border(1.0, t.brand.alpha(0.48))
+                .hover_fill(t.brand.alpha(0.24))
+                .cursor(Cursor::Pointer)
+                .hit()
+                .role("button")
+                .label(label)
+                .help("Open the web app to use these extension screens")
+                .on_press(move |st: &mut DesktopState| {
+                    crate::ext_ui::open_in_web_app(st);
+                    st.dismiss_notice_by_id(notice_id);
+                })
+                .child(text(label).font(k.ty.small_medium).color(t.brand)),
         );
     } else if let Some(link) = notice_link {
         let action_label = if link.sheet.as_deref() == Some("chat") {
@@ -511,5 +534,45 @@ mod tests {
         assert_eq!(rt.state.app.inspector, InspectorTab::People);
         assert_eq!(rt.state.app.people_tab, PeopleTab::Chat);
         assert!(rt.state.app.notices.is_empty());
+    }
+
+    /// X-80: the unsupported-extension notice draws "Open in web app"; a press opens the web
+    /// app and dismisses the notice.
+    #[test]
+    fn t19_x80_open_in_web_button_opens_web_app_and_dismisses() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.push_action_notice(
+            "info",
+            "Fancy Board, Other Board, and Third Board add screens that the desktop app cannot \
+             show. Open the web app to use them.",
+            crate::ext_ui::OPEN_IN_WEB_LABEL,
+        );
+        let id = st.app.notices.last().expect("action notice").id;
+
+        let mut rt = run(st, (900.0, 700.0));
+        let btn_key = format!("notice-open-web-{id}");
+        let btn = rect_of(&rt, &btn_key);
+        let toast = rect_of(&rt, &format!("notice-{id}"));
+        assert!(
+            btn[0] >= toast[0] && btn[0] + btn[2] <= toast[0] + toast[2] + 0.5,
+            "button {btn:?} inside toast {toast:?}"
+        );
+        assert_no_horizontal_overflow(&rt, "notices-overlay", "open-in-web notice");
+
+        rt.click(&btn_key);
+        rt.frame(2.5);
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            cmds.push(cmd);
+        }
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, crate::worker::BackendCommand::OpenInWebApp { .. })),
+            "{cmds:?}"
+        );
+        assert!(rt.state.app.notices.iter().all(|n| n.id != id));
     }
 }
