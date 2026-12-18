@@ -69,6 +69,42 @@ fn processes_under(pid: u32) -> Vec<u32> {
     }
 }
 
+/// Kills a process and every process under it when it drops, unless it was disarmed
+/// (CONN-FIX-8): for a command whose task can stop or time out, such as the managed npm install.
+/// The list of the tree is read before the kill, so no child is left to run on.
+pub(in crate::worker) struct ProcessTreeGuard(Option<u32>);
+
+impl ProcessTreeGuard {
+    pub(in crate::worker) fn new(pid: Option<u32>) -> Self {
+        Self(pid)
+    }
+
+    /// The process ended by itself: the drop kills nothing.
+    pub(in crate::worker) fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for ProcessTreeGuard {
+    fn drop(&mut self) {
+        let Some(pid) = self.0.take() else {
+            return;
+        };
+        let mut pids = processes_under(pid);
+        pids.insert(0, pid);
+        #[cfg(unix)]
+        let _ = std::process::Command::new("kill")
+            .arg("-KILL")
+            .args(pids.iter().map(u32::to_string))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        #[cfg(not(unix))]
+        let _ = pids;
+    }
+}
+
 /// `true` while `pid` runs (Linux); a zombie does not run.
 #[cfg(target_os = "linux")]
 pub(super) fn process_runs(pid: u32) -> bool {
