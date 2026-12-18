@@ -15,6 +15,9 @@ mod quit_signals;
 mod text_flow;
 mod theme_kit;
 mod ui;
+// Wired in the UPD core commits; the skeleton is used only by its tests until then.
+#[allow(dead_code)]
+mod updater;
 mod win_console;
 mod worker;
 #[cfg(test)]

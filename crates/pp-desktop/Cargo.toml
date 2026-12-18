@@ -35,3 +35,4 @@ serde_json.workspace = true
 uuid.workspace = true
 iana-time-zone = "0.1"
 url = "2.5.9"
+dirs.workspace = true
