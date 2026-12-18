@@ -55,7 +55,7 @@ pub struct LocalPrefs {
     pub inspector_width: Option<f32>,
     #[serde(default)]
     pub presentation_mode: HashMap<String, String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_mode: Option<String>,
 
     // Lanes: a package appends new items only at the end of its own lane.
@@ -294,8 +294,52 @@ pub fn default_prefs_path() -> Option<PathBuf> {
     )
 }
 
+/// Returns `<path>.bak` alongside `path` (e.g. `prefs.json` -> `prefs.json.bak`).
+fn backup_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".bak");
+    PathBuf::from(name)
+}
+
+#[cfg(unix)]
+fn ensure_private_dir(parent: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)?;
+    // Tighten an existing directory left at 0755 by an earlier version (SEC-09).
+    if let Ok(meta) = fs::metadata(parent)
+        && meta.permissions().mode() & 0o077 != 0
+    {
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn ensure_private_dir(parent: &Path) -> io::Result<()> {
+    fs::create_dir_all(parent)
+}
+
+fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    file.write_all(bytes)?;
+    Ok(())
+}
+
 impl LocalPrefs {
-    /// Loads preferences from the default config path, silently returning defaults if missing or corrupt.
+    /// Loads preferences from the default config path, returning defaults if missing or corrupt.
     pub fn load() -> Self {
         match default_prefs_path() {
             Some(path) => Self::load_from(&path),
@@ -303,13 +347,51 @@ impl LocalPrefs {
         }
     }
 
-    /// Loads preferences from `path`, silently falling back to defaults on missing or invalid files.
+    /// Loads preferences from `path`, falling back to defaults on missing or invalid files.
+    ///
+    /// If the file exists but fails to parse, it is renamed to `<path>.bak` (keeping one backup)
+    /// and logged before returning defaults so a later save does not overwrite the corrupt file.
     pub fn load_from(path: &Path) -> Self {
-        let Ok(raw) = fs::read_to_string(path) else {
-            return Self::default();
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Self::default(),
+            Err(err) => {
+                eprintln!(
+                    "pp-state: failed to read preferences at {}: {err}",
+                    path.display()
+                );
+                return Self::default();
+            }
         };
-        let Ok(mut prefs) = serde_json::from_str::<Self>(&raw) else {
-            return Self::default();
+        let mut prefs = match serde_json::from_slice::<Self>(&bytes) {
+            Ok(prefs) => prefs,
+            Err(err) => {
+                let bak = backup_path(path);
+                #[cfg(not(unix))]
+                let _ = fs::remove_file(&bak);
+                match fs::rename(path, &bak) {
+                    Ok(()) => {
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            let _ = fs::set_permissions(&bak, fs::Permissions::from_mode(0o600));
+                        }
+                        eprintln!(
+                            "pp-state: corrupt preferences at {} ({err}); backed up to {}",
+                            path.display(),
+                            bak.display()
+                        );
+                    }
+                    Err(rename_err) => {
+                        eprintln!(
+                            "pp-state: corrupt preferences at {} ({err}); failed to back up to {}: {rename_err}",
+                            path.display(),
+                            bak.display()
+                        );
+                    }
+                }
+                return Self::default();
+            }
         };
         prefs.trim_sent_history();
         prefs
@@ -327,9 +409,14 @@ impl LocalPrefs {
     }
 
     /// Atomically writes preferences to `path` via a sibling temporary file + rename.
+    ///
+    /// On Unix, creates the parent directory with mode `0700` and the temp file with mode `0600`
+    /// so drafts and sent prompt history are never world-readable (SEC-09).
     pub fn save_to(&self, path: &Path) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            ensure_private_dir(parent)?;
         }
 
         let mut normalized = self.clone();
@@ -346,7 +433,7 @@ impl LocalPrefs {
         );
         let tmp_path = path.with_file_name(tmp_name);
 
-        if let Err(err) = fs::write(&tmp_path, &bytes) {
+        if let Err(err) = write_private_file(&tmp_path, &bytes) {
             let _ = fs::remove_file(&tmp_path);
             return Err(err);
         }
@@ -449,6 +536,105 @@ mod tests {
         let loaded = LocalPrefs::load_from(&path);
         assert_eq!(loaded.theme_id, "lantern");
         assert_eq!(loaded.font_size, 16.0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn t17_sec09_save_to_uses_private_modes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("pp-prefs-sec09-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("pi-pocket-rune");
+        let path = dir.join("prefs.json");
+
+        let mut prefs = LocalPrefs::default();
+        prefs.drafts.insert(1, "secret draft".into());
+        prefs.push_sent_history("secret prompt");
+        prefs.save_to(&path).expect("save_to should succeed");
+
+        let dir_mode = fs::metadata(&dir).unwrap().permissions().mode();
+        let file_mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(
+            dir_mode & 0o077,
+            0,
+            "prefs directory must not be group/world readable: {:o}",
+            dir_mode & 0o777
+        );
+        assert_eq!(
+            file_mode & 0o077,
+            0,
+            "prefs file must not be group/world readable: {:o}",
+            file_mode & 0o777
+        );
+
+        // Even if an older version left 0755 dir and 0644 file, the next save tightens both.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        prefs.save_to(&path).expect("resave should succeed");
+
+        let dir_mode_after = fs::metadata(&dir).unwrap().permissions().mode();
+        let file_mode_after = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(
+            dir_mode_after & 0o077,
+            0,
+            "existing prefs directory must be tightened: {:o}",
+            dir_mode_after & 0o777
+        );
+        assert_eq!(
+            file_mode_after & 0o077,
+            0,
+            "overwritten prefs file must be 0600: {:o}",
+            file_mode_after & 0o777
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn t17_st13_corrupt_prefs_renamed_to_bak_keeping_one() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-bak-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+        let bak_path = dir.join("prefs.json.bak");
+
+        let first_corrupt = b"{ not valid json: first";
+        fs::write(&path, first_corrupt).unwrap();
+        assert_eq!(LocalPrefs::load_from(&path), LocalPrefs::default());
+        assert!(
+            bak_path.exists(),
+            "corrupt prefs must be moved to prefs.json.bak"
+        );
+        assert_eq!(fs::read(&bak_path).unwrap(), first_corrupt);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let bak_mode = fs::metadata(&bak_path).unwrap().permissions().mode();
+            assert_eq!(
+                bak_mode & 0o077,
+                0,
+                "backup prefs file must not be group/world readable: {:o}",
+                bak_mode & 0o777
+            );
+        }
+        assert!(
+            !path.exists(),
+            "corrupt prefs.json should be renamed aside, not left in place"
+        );
+
+        // A second corrupt file replaces the single .bak rather than piling up backups.
+        let second_corrupt = b"\xff\xfe not utf8 or json: second";
+        fs::write(&path, second_corrupt).unwrap();
+        assert_eq!(LocalPrefs::load_from(&path), LocalPrefs::default());
+        assert_eq!(fs::read(&bak_path).unwrap(), second_corrupt);
+
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("prefs.json.bak")]);
 
         let _ = fs::remove_dir_all(&dir);
     }
