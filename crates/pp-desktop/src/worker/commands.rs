@@ -68,10 +68,13 @@ pub enum BackendCommand {
         conv_id: Option<ConversationId>,
         cwd: Option<String>,
     },
+    /// Loads earlier entries of the active context: `rows` rows (default
+    /// [`pp_state::EARLIER_CONTEXT_ROWS`]) before the entry `before`, the first loaded id
+    /// (`pp_state::earlier_anchor`).
     LoadEarlierContext {
         id: ConversationId,
         before: u64,
-        from: Option<u64>,
+        rows: Option<u32>,
     },
     LoadFullEntry {
         id: ConversationId,
@@ -798,6 +801,8 @@ pub enum BackendEvent {
     // ── end of conversation lane header ──
     ContextPageLoaded {
         conv_id: ConversationId,
+        /// The anchor the page was asked for: a page for an old anchor is stale.
+        before: u64,
         entries: Vec<ClientEntry>,
     },
     ContextPageFailed {

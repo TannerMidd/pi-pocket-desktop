@@ -1,7 +1,5 @@
 //! Applies [`BackendEvent`]s from the worker to the desktop state.
 
-use std::collections::HashSet;
-
 use pp_protocol::types::ServerEvent;
 use pp_state::{ActiveModal, AppAction, InspectorTab, apply_server_event};
 
@@ -150,28 +148,14 @@ impl DesktopState {
             // ── lane: conversation ────────────────────────────────────────────
             //    conversation: add new items at the end of this lane.
             // ── end of conversation lane header ──
-            BackendEvent::ContextPageLoaded { conv_id, entries } => {
+            BackendEvent::ContextPageLoaded {
+                conv_id,
+                before,
+                entries,
+            } => {
                 self.find_loading_history = false;
-                if !entries.is_empty() {
-                    let room = self.app.rooms.entry(conv_id).or_default();
-                    let existing: HashSet<u64> = room.order.iter().copied().collect();
-                    let mut prepend_ids = Vec::new();
-                    for entry in entries {
-                        let eid = entry.id();
-                        if !existing.contains(&eid) {
-                            prepend_ids.push(eid);
-                        }
-                        let rev = room.entry_revs.entry(eid).or_insert(0);
-                        *rev = rev.wrapping_add(1);
-                        room.entries.insert(eid, entry);
-                    }
-                    if !prepend_ids.is_empty() {
-                        prepend_ids.sort_unstable();
-                        prepend_ids.dedup();
-                        prepend_ids.extend(room.order.iter().copied());
-                        room.order = prepend_ids;
-                    }
-                    room.entries_rev = room.entries_rev.wrapping_add(1);
+                if let Some(room) = self.app.rooms.get_mut(&conv_id) {
+                    pp_state::apply_context_page(room, before, entries);
                 }
             }
             BackendEvent::ContextPageFailed { conv_id: _ } => {

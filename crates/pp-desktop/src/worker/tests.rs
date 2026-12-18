@@ -96,7 +96,7 @@ async fn passive_commands_never_emit_action_error_while_user_actions_do() {
         BackendCommand::LoadEarlierContext {
             id: 77,
             before: 5,
-            from: Some(20),
+            rows: Some(20),
         },
         BackendCommand::LoadArtifactContent {
             conv_id: 77,

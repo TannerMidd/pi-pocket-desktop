@@ -26,12 +26,13 @@ pub(super) async fn handle(
                 preview,
             });
         }
-        BackendCommand::LoadEarlierContext { id, before, from } => {
-            let rows = from.unwrap_or(60).clamp(1, 500) as u32;
+        BackendCommand::LoadEarlierContext { id, before, rows } => {
+            let rows = rows.unwrap_or(pp_state::EARLIER_CONTEXT_ROWS).clamp(1, 500);
             match client.load_context(id, before, rows).await {
                 Ok(entries) => {
                     emit(BackendEvent::ContextPageLoaded {
                         conv_id: id,
+                        before,
                         entries,
                     });
                 }
@@ -47,7 +48,8 @@ pub(super) async fn handle(
             around,
             until,
         } => {
-            let page = client.load_history(id, before, around, until).await?;
+            let mut page = client.load_history(id, before, around, until).await?;
+            pp_state::tag_history_page(&mut page, before, around);
             emit_srv(ServerEvent::HistoryLoaded {
                 conversation_id: id,
                 page,
