@@ -3003,7 +3003,7 @@ async fn b111b_p026_remove_worktree_posts_payload_and_409_uncommitted_leads_to_r
         }
     });
 
-    let client = PocketClient::new(&format!("http://{addr}"), "test-token").expect("client");
+    let client = PocketClient::new(format!("http://{addr}"), "test-token").expect("client");
     let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
     let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
         let events = events.clone();
