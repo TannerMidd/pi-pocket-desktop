@@ -137,6 +137,12 @@ async fn handle_command(
         // ── lane: composer.slash ──────────────────────────────────────────
         //    composer.slash: add new items at the end of this lane.
         // ── end of composer.slash lane header ──
+        cmd @ (BackendCommand::SetGoal { .. }
+        | BackendCommand::ClearGoal { .. }
+        | BackendCommand::WatchPr { .. }
+        | BackendCommand::UnwatchPr { .. }) => {
+            super::cmd_goal::handle(client, emit, emit_srv, cmd).await?;
+        }
         // ── lane: transcript.view ─────────────────────────────────────────
         //    transcript.view: add new items at the end of this lane.
         // ── end of transcript.view lane header ──

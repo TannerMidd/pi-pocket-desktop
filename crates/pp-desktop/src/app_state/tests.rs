@@ -1451,33 +1451,61 @@ fn t39_x72_goal_and_watch_offline_refused_and_text_stays() {
     }
 }
 
-/// X-72: `/goal` and `/watch` with no extension go through `SubmitWithAttachments` with a sending
-/// record, so a failure restores the text into the box.
+/// X-72 (updated for B2-23a): `/goal` and `/watch` go through `SetGoal` / `WatchPr` with a
+/// sending record (never a chat message), so a failure restores the text into the box.
 #[test]
 fn t39_x72_goal_and_watch_online_use_submit_with_attachments_and_restore_on_failure() {
-    for raw in ["/goal npm test", "/watch 42"] {
+    for (raw, expect_goal) in [("/goal npm test", true), ("/watch 42", false)] {
         let (mut st, mut rx) = b107a_connected(1);
         st.app.server_meta.extension_commands.clear();
         st.composer_edit.replace_text(raw);
         st.submit_composer();
 
         assert!(st.is_sending(1), "{raw}: must create a sending record");
-        let sends = b107a_sends(&mut rx);
-        assert_eq!(sends.len(), 1, "{raw}: expected one send");
-        assert_eq!(sends[0].1, raw);
-        let request_id = sends[0]
-            .3
-            .clone()
-            .expect("must go through SubmitWithAttachments with a request_id");
+        let mut cmds = Vec::new();
+        while let Ok(c) = rx.try_recv() {
+            cmds.push(c);
+        }
+        assert!(
+            !cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::SubmitWithAttachments { .. }
+                    | BackendCommand::App(AppAction::Submit { .. })
+            )),
+            "{raw}: must not send a chat message, got {cmds:?}"
+        );
+        let request_id = if expect_goal {
+            cmds.iter()
+                .find_map(|c| match c {
+                    BackendCommand::SetGoal {
+                        id: 1,
+                        command,
+                        request_id,
+                    } if command == "npm test" => request_id.clone(),
+                    _ => None,
+                })
+                .expect("must send SetGoal with a request_id")
+        } else {
+            cmds.iter()
+                .find_map(|c| match c {
+                    BackendCommand::WatchPr {
+                        id: 1,
+                        pr,
+                        request_id,
+                    } if pr.as_deref() == Some("42") => request_id.clone(),
+                    _ => None,
+                })
+                .expect("must send WatchPr with a request_id")
+        };
 
-        st.apply_backend_event(BackendEvent::SubmitFailed {
+        st.apply_backend_event(BackendEvent::SlashCommandFailed {
             conv_id: 1,
             request_id,
             error: "HTTP 503".into(),
         });
         assert_eq!(
             st.composer_edit.text, raw,
-            "{raw}: failed send must restore text into the composer box"
+            "{raw}: failed command must restore text into the composer box"
         );
         assert!(!st.is_sending(1));
     }
@@ -2653,4 +2681,241 @@ fn b324c_p140_legacy_drafts_migrate_once_to_current_server_only() {
 
     st.select_session(7);
     assert_eq!(st.composer_edit.text, "migrated legacy draft");
+}
+
+#[test]
+fn b223a_p130_goal_no_arg_shows_current_goal() {
+    let (mut st, mut rx) = b107a_connected(1);
+    st.app.rooms.entry(1).or_default().goal = Some(pp_protocol::types::GoalState {
+        command: "cargo test".into(),
+        by: Some("Owner".into()),
+        status: "working".into(),
+        tries: 2,
+        max: 5,
+    });
+    st.composer_edit.replace_text("/goal");
+    st.submit_composer();
+
+    let mut cmds = Vec::new();
+    while let Ok(c) = rx.try_recv() {
+        cmds.push(c);
+    }
+    assert!(
+        !cmds.iter().any(|c| matches!(
+            c,
+            BackendCommand::SetGoal { .. }
+                | BackendCommand::SubmitWithAttachments { .. }
+                | BackendCommand::App(AppAction::Submit { .. })
+        )),
+        "/goal with no arg must not send SetGoal or a chat message, got {cmds:?}"
+    );
+    let notice = st.app.notices.last().expect("current goal notice");
+    assert!(
+        notice.message.contains("cargo test"),
+        "expected current goal command in notice, got: {}",
+        notice.message
+    );
+    assert!(
+        notice.message.contains("2 of 5"),
+        "expected check count in notice, got: {}",
+        notice.message
+    );
+    assert_eq!(st.composer_edit.text, "");
+
+    // With no goal set, `/goal` explains how to set one.
+    st.app.rooms.get_mut(&1).unwrap().goal = None;
+    st.composer_edit.replace_text("/goal");
+    st.submit_composer();
+    let empty_notice = st.app.notices.last().expect("no-goal notice");
+    assert!(
+        empty_notice.message.contains("No goal"),
+        "expected no-goal notice, got: {}",
+        empty_notice.message
+    );
+}
+
+#[test]
+fn b223a_p130_until_does_not_send_chat_message() {
+    let (mut st, mut rx) = b107a_connected(1);
+    st.composer_edit.replace_text("/until npm test");
+    st.submit_composer();
+
+    let mut cmds = Vec::new();
+    while let Ok(c) = rx.try_recv() {
+        cmds.push(c);
+    }
+    assert!(
+        !cmds.iter().any(|c| matches!(
+            c,
+            BackendCommand::SubmitWithAttachments { .. }
+                | BackendCommand::App(AppAction::Submit { .. })
+        )),
+        "/until npm test must never send a chat message, got {cmds:?}"
+    );
+    let req_id = cmds
+        .iter()
+        .find_map(|c| match c {
+            BackendCommand::SetGoal {
+                id: 1,
+                command,
+                request_id,
+            } if command == "npm test" => request_id.clone(),
+            _ => None,
+        })
+        .expect("expected SetGoal { id: 1, command: \"npm test\" }");
+    assert!(st.is_sending(1));
+    assert_eq!(st.composer_edit.text, "");
+
+    st.apply_backend_event(BackendEvent::SlashCommandAccepted {
+        conv_id: 1,
+        request_id: req_id,
+    });
+    assert!(!st.is_sending(1));
+
+    // `/until` with no command is refused and keeps text in the box.
+    st.composer_edit.replace_text("/until");
+    st.submit_composer();
+    assert_eq!(st.composer_edit.text, "/until");
+    assert!(rx.try_recv().is_err(), "/until without args must not send");
+    let notice = st.app.notices.last().expect("missing-arg notice");
+    assert_eq!(notice.level, "error");
+    assert!(notice.message.contains("/until npm test"));
+}
+
+#[test]
+fn b223a_p132_watch_does_not_send_chat_message() {
+    let (mut st, mut rx) = b107a_connected(1);
+    st.composer_edit.replace_text("/watch 12");
+    st.submit_composer();
+
+    let mut cmds = Vec::new();
+    while let Ok(c) = rx.try_recv() {
+        cmds.push(c);
+    }
+    assert!(
+        !cmds.iter().any(|c| matches!(
+            c,
+            BackendCommand::SubmitWithAttachments { .. }
+                | BackendCommand::App(AppAction::Submit { .. })
+        )),
+        "/watch 12 must never send a chat message, got {cmds:?}"
+    );
+    let req_id = cmds
+        .iter()
+        .find_map(|c| match c {
+            BackendCommand::WatchPr {
+                id: 1,
+                pr,
+                request_id,
+            } if pr.as_deref() == Some("12") => request_id.clone(),
+            _ => None,
+        })
+        .expect("expected WatchPr { id: 1, pr: Some(\"12\") }");
+    st.apply_backend_event(BackendEvent::SlashCommandAccepted {
+        conv_id: 1,
+        request_id: req_id,
+    });
+
+    // `/watch` with no argument watches the branch's PR (`pr: None`).
+    st.composer_edit.replace_text("/watch");
+    st.submit_composer();
+    let mut cmds2 = Vec::new();
+    while let Ok(c) = rx.try_recv() {
+        cmds2.push(c);
+    }
+    let req_id2 = cmds2
+        .iter()
+        .find_map(|c| match c {
+            BackendCommand::WatchPr {
+                id: 1,
+                pr: None,
+                request_id,
+            } => request_id.clone(),
+            _ => None,
+        })
+        .expect("expected WatchPr { id: 1, pr: None }");
+    st.apply_backend_event(BackendEvent::SlashCommandAccepted {
+        conv_id: 1,
+        request_id: req_id2,
+    });
+
+    // Clear and Stop helpers dispatch ClearGoal and UnwatchPr.
+    st.clear_goal(1);
+    st.unwatch_pr(1);
+    let mut cmds3 = Vec::new();
+    while let Ok(c) = rx.try_recv() {
+        cmds3.push(c);
+    }
+    assert!(
+        cmds3.iter().any(|c| matches!(c, BackendCommand::ClearGoal { id: 1 })),
+        "clear_goal must dispatch ClearGoal, got {cmds3:?}"
+    );
+    assert!(
+        cmds3.iter().any(|c| matches!(c, BackendCommand::UnwatchPr { id: 1 })),
+        "unwatch_pr must dispatch UnwatchPr, got {cmds3:?}"
+    );
+}
+
+#[test]
+fn b223a_p130_p132_offline_refuses_and_keeps_text_and_failure_restores_text() {
+    for raw in ["/until npm test", "/goal npm test", "/watch 12", "/watch"] {
+        let (mut st, mut rx) = b107a_connected(1);
+        st.app.connection = pp_state::ConnectionStatus::Reconnecting {
+            url: "http://127.0.0.1:1".into(),
+            attempt: 1,
+            reason: "offline".into(),
+        };
+        st.composer_edit.replace_text(raw);
+        st.submit_composer();
+
+        let mut cmds = Vec::new();
+        while let Ok(c) = rx.try_recv() {
+            cmds.push(c);
+        }
+        assert!(
+            !cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::SetGoal { .. }
+                    | BackendCommand::WatchPr { .. }
+                    | BackendCommand::SubmitWithAttachments { .. }
+                    | BackendCommand::App(AppAction::Submit { .. })
+            )),
+            "{raw}: offline must refuse without sending any goal/watch/chat command, got {cmds:?}"
+        );
+        assert_eq!(
+            st.composer_edit.text, raw,
+            "{raw}: text must stay in the box when offline"
+        );
+        let notice = st.app.notices.last().expect("offline notice");
+        assert_eq!(notice.level, "error");
+        assert!(notice.message.contains("offline"), "{}", notice.message);
+    }
+
+    // Online failure restores `/until npm test` into the composer box (T-39 send path rule).
+    let (mut st, mut rx) = b107a_connected(1);
+    st.composer_edit.replace_text("/until npm test");
+    st.submit_composer();
+    assert!(st.is_sending(1));
+    assert_eq!(st.composer_edit.text, "");
+    let mut cmds = Vec::new();
+    while let Ok(c) = rx.try_recv() {
+        cmds.push(c);
+    }
+    let request_id = cmds
+        .iter()
+        .find_map(|c| match c {
+            BackendCommand::SetGoal { request_id, .. } => request_id.clone(),
+            _ => None,
+        })
+        .expect("SetGoal request_id");
+    st.apply_backend_event(BackendEvent::SlashCommandFailed {
+        conv_id: 1,
+        request_id,
+        error: "Goals are turned off in Extensions.".into(),
+    });
+    assert!(!st.is_sending(1));
+    assert_eq!(st.composer_edit.text, "/until npm test");
+    let err_notice = st.app.notices.last().expect("failure notice");
+    assert_eq!(err_notice.level, "error");
+    assert!(err_notice.message.contains("Goals are turned off"));
 }

@@ -175,8 +175,12 @@ pub(super) fn push_session_menu(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
                 .pb(4.0)
                 .child(text("THIS SESSION").font(k.ty.small_medium).color(t.muted)),
         );
+    let show_watch_pr = watch_pr_menu_available(s);
     for &(action_id, label, desc) in session_items {
         left_col = left_col.child(session_menu_row(action_id, label, desc, has_session, k, t));
+        if action_id == "schedules" && show_watch_pr {
+            left_col = left_col.child(watch_pr_menu_row(k, t));
+        }
     }
 
     let mut right_col = col()
@@ -338,5 +342,68 @@ fn session_menu_row(
     }
 
     row_el
+}
+
+/// Whether the active session may start watching a pull request (`web/sheets/menu.js:659-669`).
+fn watch_pr_menu_available(s: &DesktopState) -> bool {
+    let Some(room) = s.app.active_room() else {
+        return false;
+    };
+    if !crate::ui::boards::can_steer(s) {
+        return false;
+    }
+    if !room.header.kind.is_empty() && room.header.kind != "session" {
+        return false;
+    }
+    if room.header.pip == Some(true) || room.header.worktree_released.is_some() {
+        return false;
+    }
+    if room.watch.as_ref().is_some_and(|w| w.status == "watching") {
+        return false;
+    }
+    s.app.server_meta.extensions.is_empty()
+        || crate::app_state::has_extension_named(&s.app.server_meta.extensions, "triggers")
+}
+
+fn watch_pr_menu_row(k: &Kit, t: &PocketTokens) -> El {
+    let content = row()
+        .w_full()
+        .px(10.0)
+        .py(7.0)
+        .gap(8.0)
+        .items_center()
+        .radius(t.r_row)
+        .hover_fill(k.c.hover)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    text("Watch pull request")
+                        .font(k.ty.ui_medium)
+                        .color(t.text)
+                        .truncate(),
+                )
+                .child(
+                    text("Fix CI, answer reviews")
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .truncate(),
+                ),
+        )
+        .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint));
+
+    crate::ui::sheets_settings::widgets::sheet_button(
+        content,
+        "Watch pull request",
+        false,
+        k,
+        |st: &mut DesktopState| {
+            st.app.active_modal = None;
+            run_parity_or_named_action(st, "watch-pr");
+        },
+    )
+    .key("smenu-act-watch-pr")
 }
 

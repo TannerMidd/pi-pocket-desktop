@@ -4126,3 +4126,275 @@ async fn b212b_p169_p170_p171_custom_providers_discover_create_and_edit() {
 
     server.abort();
 }
+
+/// P-130 & P-132 (B2-23a): `SetGoal`, `ClearGoal`, `WatchPr`, and `UnwatchPr` call the real
+/// conversation goal/watch endpoints, emit notices/acceptance events, and turn server errors into
+/// `SlashCommandFailed` via `user_facing_error` so the composer restores the text.
+#[tokio::test]
+async fn b223a_p130_p132_goal_and_watch_worker_roundtrip() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().unwrap();
+
+    let recorded: Arc<Mutex<Vec<(String, String, serde_json::Value)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let fail_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let recorded_srv = recorded.clone();
+    let fail_srv = fail_next.clone();
+
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let recorded = recorded_srv.clone();
+            let fail_next = fail_srv.clone();
+            tokio::spawn(async move {
+                let (head, body) = read_request(&mut sock).await;
+                let first_line = head.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("").to_string();
+                let parsed: serde_json::Value =
+                    serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push((method.clone(), path.clone(), parsed.clone()));
+
+                let should_fail = fail_next.swap(false, std::sync::atomic::Ordering::SeqCst);
+                let (status, json) = if should_fail {
+                    (
+                        "409 Conflict",
+                        r#"{"error":"Triggers are turned off in Extensions."}"#.to_string(),
+                    )
+                } else if method == "POST" && path.ends_with("/c/9/goal") {
+                    ("200 OK", r#"{"ok":true}"#.to_string())
+                } else if method == "POST" && path.ends_with("/c/9/watch") {
+                    if parsed.get("stop") == Some(&serde_json::Value::Bool(true)) {
+                        ("200 OK", r#"{"ok":true}"#.to_string())
+                    } else if parsed.get("pr") == Some(&serde_json::Value::String("12".into())) {
+                        ("200 OK", r#"{"number":12}"#.to_string())
+                    } else {
+                        ("200 OK", r#"{"number":77}"#.to_string())
+                    }
+                } else {
+                    ("404 Not Found", r#"{"error":"Not found"}"#.to_string())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+
+    let client = PocketClient::new(format!("http://{addr}"), "test-token").expect("client");
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+    let bg_map = Arc::new(Mutex::new(HashMap::new()));
+
+    // 1) SetGoal
+    let set_goal = BackendCommand::SetGoal {
+        id: 9,
+        command: "npm test".into(),
+        request_id: Some("req-g1".into()),
+    };
+    assert!(!set_goal.is_passive());
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        1,
+        bg_map.clone(),
+        set_goal,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs1: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs1.iter().any(|e| matches!(
+            e,
+            BackendEvent::SlashCommandAccepted {
+                conv_id: 9,
+                request_id,
+            } if request_id == "req-g1"
+        )),
+        "SetGoal must emit SlashCommandAccepted, got {evs1:?}"
+    );
+    assert!(
+        evs1.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::Notice(n))
+                if n.level == "info"
+                    && n.message.contains("npm test")
+                    && n.link.is_none()
+        )),
+        "SetGoal must emit info notice, got {evs1:?}"
+    );
+
+    // 2) ClearGoal
+    let clear_goal = BackendCommand::ClearGoal { id: 9 };
+    assert!(!clear_goal.is_passive());
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        2,
+        bg_map.clone(),
+        clear_goal,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs2: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        !evs2
+            .iter()
+            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
+        "ClearGoal must succeed without ActionError, got {evs2:?}"
+    );
+
+    // 3) WatchPr with explicit PR number
+    let watch_12 = BackendCommand::WatchPr {
+        id: 9,
+        pr: Some("12".into()),
+        request_id: Some("req-w1".into()),
+    };
+    assert!(!watch_12.is_passive());
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        3,
+        bg_map.clone(),
+        watch_12,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs3: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs3.iter().any(|e| matches!(
+            e,
+            BackendEvent::SlashCommandAccepted {
+                conv_id: 9,
+                request_id,
+            } if request_id == "req-w1"
+        )),
+        "WatchPr must emit SlashCommandAccepted, got {evs3:?}"
+    );
+    assert!(
+        evs3.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::Notice(n))
+                if n.level == "info" && n.message.contains("PR #12") && n.link.is_none()
+        )),
+        "WatchPr must emit PR #12 notice, got {evs3:?}"
+    );
+
+    // 4) WatchPr from menu (no explicit PR, no composer request_id)
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        4,
+        bg_map.clone(),
+        BackendCommand::WatchPr {
+            id: 9,
+            pr: None,
+            request_id: None,
+        },
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs4: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs4.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::Notice(n))
+                if n.level == "info" && n.message.contains("PR #77") && n.link.is_none()
+        )),
+        "WatchPr(None) must emit PR #77 notice, got {evs4:?}"
+    );
+
+    // 5) UnwatchPr
+    let unwatch = BackendCommand::UnwatchPr { id: 9 };
+    assert!(!unwatch.is_passive());
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        5,
+        bg_map.clone(),
+        unwatch,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs5: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        !evs5
+            .iter()
+            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
+        "UnwatchPr must succeed without ActionError, got {evs5:?}"
+    );
+
+    // 6) Failure on composer slash command emits SlashCommandFailed (no duplicate ActionError)
+    fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        6,
+        bg_map,
+        BackendCommand::WatchPr {
+            id: 9,
+            pr: Some("12".into()),
+            request_id: Some("req-w2".into()),
+        },
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs6: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs6.iter().any(|e| matches!(
+            e,
+            BackendEvent::SlashCommandFailed {
+                conv_id: 9,
+                request_id,
+                error,
+            } if request_id == "req-w2" && error == "Triggers are turned off in Extensions."
+        )),
+        "WatchPr failure must emit SlashCommandFailed with user_facing_error, got {evs6:?}"
+    );
+    assert!(
+        !evs6
+            .iter()
+            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ActionError(_)))),
+        "composer SlashCommandFailed must not also push ActionError, got {evs6:?}"
+    );
+
+    // Verify wire bodies
+    let calls = recorded.lock().unwrap().clone();
+    assert_eq!(calls.len(), 6);
+    assert!(calls[0].0 == "POST" && calls[0].1.ends_with("/c/9/goal"));
+    assert_eq!(calls[0].2["command"], "npm test");
+    assert!(calls[1].0 == "POST" && calls[1].1.ends_with("/c/9/goal"));
+    assert_eq!(calls[1].2["clear"], true);
+    assert!(calls[2].0 == "POST" && calls[2].1.ends_with("/c/9/watch"));
+    assert_eq!(calls[2].2["pr"], "12");
+    assert!(calls[3].0 == "POST" && calls[3].1.ends_with("/c/9/watch"));
+    assert!(calls[3].2.get("pr").is_none() && calls[3].2.get("stop").is_none());
+    assert!(calls[4].0 == "POST" && calls[4].1.ends_with("/c/9/watch"));
+    assert_eq!(calls[4].2["stop"], true);
+
+    server.abort();
+}

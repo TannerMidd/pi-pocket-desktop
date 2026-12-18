@@ -85,6 +85,8 @@ pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
 
     if room.goal.is_some() || room.watch.is_some() {
         column = column.child(render_goal_watch_bar(
+            s,
+            room_id,
             room.goal.as_ref(),
             room.watch.as_ref(),
             k,

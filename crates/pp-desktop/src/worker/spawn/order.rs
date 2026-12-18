@@ -108,7 +108,11 @@ fn conversation_of(cmd: &BackendCommand) -> Option<ConversationId> {
         ) => Some(*id),
         B::ForkSession { id, .. }
         | B::ResendEntry { id, .. }
-        | B::SubmitWithAttachments { id, .. } => Some(*id),
+        | B::SubmitWithAttachments { id, .. }
+        | B::SetGoal { id, .. }
+        | B::ClearGoal { id }
+        | B::WatchPr { id, .. }
+        | B::UnwatchPr { id } => Some(*id),
         B::CreateShare { conv_id, .. }
         | B::RevokeShare { conv_id, .. }
         | B::CreateAskSomeoneLink { conv_id, .. }
@@ -428,5 +432,29 @@ mod tests {
             })),
             Some(Lane::Conversation(12))
         );
+    }
+
+    #[test]
+    fn b223a_p130_p132_goal_and_watch_use_conversation_lane() {
+        for cmd in [
+            BackendCommand::SetGoal {
+                id: 15,
+                command: "npm test".into(),
+                request_id: Some("r1".into()),
+            },
+            BackendCommand::ClearGoal { id: 15 },
+            BackendCommand::WatchPr {
+                id: 15,
+                pr: Some("12".into()),
+                request_id: Some("r2".into()),
+            },
+            BackendCommand::UnwatchPr { id: 15 },
+        ] {
+            assert_eq!(
+                lane_of(&cmd),
+                Some(Lane::Conversation(15)),
+                "goal/watch command must run in its conversation lane: {cmd:?}"
+            );
+        }
     }
 }

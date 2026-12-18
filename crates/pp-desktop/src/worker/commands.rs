@@ -155,6 +155,28 @@ pub enum BackendCommand {
     // ── lane: composer.slash ──────────────────────────────────────────
     //    composer.slash: add new items at the end of this lane.
     // ── end of composer.slash lane header ──
+    /// Sets the session's verification goal (`POST /api/c/:id/goal { command }`, P-130).
+    SetGoal {
+        id: ConversationId,
+        command: String,
+        /// Composer sending record id so a failure restores the typed command (T-39).
+        request_id: Option<String>,
+    },
+    /// Drops or dismisses the session's goal (`POST /api/c/:id/goal { clear: true }`, P-130).
+    ClearGoal {
+        id: ConversationId,
+    },
+    /// Starts watching a pull request for this session (`POST /api/c/:id/watch`, P-132).
+    WatchPr {
+        id: ConversationId,
+        pr: Option<String>,
+        /// Composer sending record id so a failure restores the typed command (T-39).
+        request_id: Option<String>,
+    },
+    /// Stops or dismisses the session's pull request watch (`POST /api/c/:id/watch { stop: true }`, P-132).
+    UnwatchPr {
+        id: ConversationId,
+    },
     // ── lane: transcript.view ─────────────────────────────────────────
     //    transcript.view: add new items at the end of this lane.
     // ── end of transcript.view lane header ──
@@ -775,6 +797,10 @@ impl BackendCommand {
             // ── lane: composer.slash ──────────────────────────────────────────
             //    composer.slash: add new items at the end of this lane.
             // ── end of composer.slash lane header ──
+            Self::SetGoal { .. }
+            | Self::ClearGoal { .. }
+            | Self::WatchPr { .. }
+            | Self::UnwatchPr { .. } => false,
             // ── lane: transcript.view ─────────────────────────────────────────
             //    transcript.view: add new items at the end of this lane.
             // ── end of transcript.view lane header ──
@@ -1041,6 +1067,17 @@ pub enum BackendEvent {
     // ── lane: composer.slash ──────────────────────────────────────────
     //    composer.slash: add new items at the end of this lane.
     // ── end of composer.slash lane header ──
+    /// A composer slash command (`SetGoal` / `WatchPr`) succeeded (P-130, P-132, T-39).
+    SlashCommandAccepted {
+        conv_id: ConversationId,
+        request_id: String,
+    },
+    /// A composer slash command (`SetGoal` / `WatchPr`) failed: restore its text to the box (T-39).
+    SlashCommandFailed {
+        conv_id: ConversationId,
+        request_id: String,
+        error: String,
+    },
     // ── lane: transcript.view ─────────────────────────────────────────
     //    transcript.view: add new items at the end of this lane.
     // ── end of transcript.view lane header ──
