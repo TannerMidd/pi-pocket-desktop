@@ -154,14 +154,14 @@ fn render_artifact_row(idx: usize, art: &ArtifactOverviewEntry, k: &Kit, t: &Poc
         .gap(5.0)
         .items_center()
         .radius(t.r_control)
-        .fill(t.brand)
+        .fill(t.brand_fill)
         .cursor(Cursor::Pointer)
         .hit()
         .on_press(move |st: &mut DesktopState| {
             open_artifact_overview_in_viewer(st, &art_for_view);
         })
-        .child(text("View").font(k.ty.small_medium).color(t.brand_ink))
-        .child(icons::svg(&icons::ARROW_UP_RIGHT, 13.0, t.brand_ink));
+        .child(text("View").font(k.ty.small_medium).color(t.brand_fill_ink))
+        .child(icons::svg(&icons::ARROW_UP_RIGHT, 13.0, t.brand_fill_ink));
 
     let open_btn = secondary_icon_button(
         &format!("art-open-{idx}-{}", art.id),

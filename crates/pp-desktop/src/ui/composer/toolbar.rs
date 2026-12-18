@@ -549,7 +549,7 @@ pub(super) fn render_composer_toolbar(
     } else {
         15.0
     };
-    let active_fill = if is_shell { t.warn } else { t.brand };
+    let active_fill = if is_shell { t.warn } else { t.brand_fill };
 
     let mut send_btn = row()
         .key("composer-send-btn")
@@ -580,7 +580,7 @@ pub(super) fn render_composer_toolbar(
                     s.submit_composer();
                 }
             })
-            .child(icons::svg(send_icon, send_icon_size, t.brand_ink));
+            .child(icons::svg(send_icon, send_icon_size, t.ink_on(active_fill)));
     } else {
         send_btn = send_btn
             .cursor(if blocked_by_attachments {

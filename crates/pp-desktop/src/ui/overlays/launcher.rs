@@ -7,7 +7,7 @@ use rune::{Color, Cursor, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text}
 use rune_kit::{Kit, ScrollBar, TextInput};
 
 use crate::app_state::DesktopState;
-use crate::theme_kit::{PocketTokens, color_u32};
+use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
 use super::widgets::{push_modal, badge_pill};
@@ -290,18 +290,7 @@ fn render_launcher_row(
 ) -> El {
     let leading = match item.kind {
         LauncherItemKind::Theme(palette_idx) => {
-            let p = palette_at(palette_idx);
-            row()
-                .gap(3.0)
-                .items_center()
-                .px(5.0)
-                .py(4.0)
-                .radius(t.r_row)
-                .fill(color_u32(p.bg))
-                .border(1.0, t.hair)
-                .child(el().size(8.0, 8.0).radius(t.r_pill).fill(color_u32(p.brand)))
-                .child(el().size(8.0, 8.0).radius(t.r_pill).fill(color_u32(p.accent)))
-                .child(el().size(8.0, 8.0).radius(t.r_pill).fill(color_u32(p.fg)))
+            super::appearance::launcher_swatch(palette_at(palette_idx), t)
         }
         LauncherItemKind::Look(_) => row()
             .size(22.0, 22.0)

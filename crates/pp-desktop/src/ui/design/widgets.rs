@@ -98,7 +98,7 @@ pub(super) fn small_action_btn(
     on_click: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
     let (fill, border, hover, fg, icon_fg) = if primary {
-        (t.brand, t.brand, t.brand.alpha(0.88), t.brand_ink, t.brand_ink)
+        (t.brand_fill, t.brand_fill, t.brand_fill_hover, t.brand_fill_ink, t.brand_fill_ink)
     } else {
         (t.card, t.hair_strong, t.card_raised, t.text, t.muted)
     };

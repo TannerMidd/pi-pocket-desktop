@@ -1152,10 +1152,10 @@ fn render_team_item_row(
             actions = actions.child(action_chip(
                 format!("team-approval-open-{item_id}"),
                 "Open",
-                t.ink_on(t.brand),
-                t.brand,
-                t.brand,
-                t.brand.alpha(0.85),
+                t.brand_fill_ink,
+                t.brand_fill,
+                t.brand_fill,
+                t.brand_fill_hover,
                 t,
                 k,
                 move |s: &mut DesktopState| open_team_target(s, kind, item_id, target_cid),
@@ -1183,10 +1183,10 @@ fn render_team_item_row(
                 .child(action_chip(
                     format!("team-approval-open-{item_id}"),
                     "Open",
-                    t.ink_on(t.brand),
-                    t.brand,
-                    t.brand,
-                    t.brand.alpha(0.85),
+                    t.brand_fill_ink,
+                    t.brand_fill,
+                    t.brand_fill,
+                    t.brand_fill_hover,
                     t,
                     k,
                     move |s: &mut DesktopState| open_team_target(s, kind, item_id, target_cid),
@@ -1214,10 +1214,10 @@ fn render_team_item_row(
                 .child(action_chip(
                     format!("team-approval-open-{item_id}"),
                     "Open",
-                    t.ink_on(t.brand),
-                    t.brand,
-                    t.brand,
-                    t.brand.alpha(0.85),
+                    t.brand_fill_ink,
+                    t.brand_fill,
+                    t.brand_fill,
+                    t.brand_fill_hover,
                     t,
                     k,
                     move |s: &mut DesktopState| open_team_target(s, kind, item_id, target_cid),
@@ -1281,10 +1281,10 @@ fn render_team_item_row(
             actions = actions.child(action_chip(
                 format!("team-card-open-{item_id}"),
                 "Open card",
-                t.ink_on(t.brand),
-                t.brand,
-                t.brand,
-                t.brand.alpha(0.85),
+                t.brand_fill_ink,
+                t.brand_fill,
+                t.brand_fill,
+                t.brand_fill_hover,
                 t,
                 k,
                 move |s: &mut DesktopState| s.switch_to_session(card_cid),
@@ -1293,10 +1293,10 @@ fn render_team_item_row(
             actions = actions.child(action_chip(
                 format!("team-approval-open-{item_id}"),
                 "Open",
-                t.ink_on(t.brand),
-                t.brand,
-                t.brand,
-                t.brand.alpha(0.85),
+                t.brand_fill_ink,
+                t.brand_fill,
+                t.brand_fill,
+                t.brand_fill_hover,
                 t,
                 k,
                 move |s: &mut DesktopState| open_team_target(s, kind, item_id, item_id),
@@ -1468,11 +1468,11 @@ fn render_team_item_row(
                 .mt(1.0)
                 .center()
                 .radius(3.5)
-                .fill(if checked { t.brand } else { t.card })
-                .border(1.0, if checked { t.brand } else { t.hair_strong });
+                .fill(if checked { t.brand_fill } else { t.card })
+                .border(1.0, if checked { t.brand_fill } else { t.hair_strong });
             if checked {
                 checkbox = checkbox.child(
-                    icons::svg(&icons::CHECK, 10.0, t.ink_on(t.brand))
+                    icons::svg(&icons::CHECK, 10.0, t.brand_fill_ink)
                         .key(format!("team-stop-also-jobs-check-{item_id}")),
                 );
             }

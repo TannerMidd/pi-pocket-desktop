@@ -134,11 +134,11 @@ pub(super) fn render_sessions_page(s: &DesktopState, t: &PocketTokens, k: &Kit) 
                 el().px(4.0)
                     .py(0.5)
                     .radius(t.r_pill)
-                    .fill(t.brand)
+                    .fill(t.brand_fill)
                     .child(
                         text(needs_you_count.to_string())
                             .font(TextStyle::new(9.5, 650.0).mono().lh(11.0))
-                            .color(t.brand_ink),
+                            .color(t.brand_fill_ink),
                     ),
             );
         }

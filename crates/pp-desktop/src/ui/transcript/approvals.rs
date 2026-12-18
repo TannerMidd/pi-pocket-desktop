@@ -163,24 +163,24 @@ pub(super) fn render_approval_card(
         .fill(if own_call {
             t.card_raised.alpha(0.55)
         } else {
-            t.brand
+            t.brand_fill
         })
         .child(text("Allow").font(k.ty.ui_medium).color(if own_call {
             t.faint
         } else {
-            t.brand_ink
+            t.brand_fill_ink
         }));
 
     if !own_call {
         let brand_hover = if t.is_light {
-            mix(t.brand, t.text, 0.12)
+            mix(t.brand_fill, t.text, 0.12)
         } else {
-            mix(t.brand, t.text, 0.10)
+            mix(t.brand_fill, t.text, 0.10)
         };
         let brand_press = if t.is_light {
-            mix(t.brand, t.text, 0.22)
+            mix(t.brand_fill, t.text, 0.22)
         } else {
-            mix(t.brand, t.desk, 0.14)
+            mix(t.brand_fill, t.desk, 0.14)
         };
         allow_btn = allow_btn
             .hover_fill(brand_hover)

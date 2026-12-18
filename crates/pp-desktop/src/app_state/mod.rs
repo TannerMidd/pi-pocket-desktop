@@ -1169,15 +1169,15 @@ impl DesktopState {
     }
 
     /// Selects a theme by ID (including `"desktop"` for Omarchy live theme sync),
-    /// updates desktop theme polling, and persists preferences.
+    /// updates desktop theme polling, and persists preferences. The look stays: as the web
+    /// app's `chooseTheme`, a palette changes only the colors.
     pub fn select_theme_id(&mut self, theme_id: impl Into<String>) {
         let id = theme_id.into();
         let is_desktop = id == "desktop";
         if !is_desktop
-            && let Some((idx, def)) = palette_by_id(&id)
+            && let Some((idx, _)) = palette_by_id(&id)
         {
             self.app.palette_index = idx;
-            self.app.look = def.look_hint;
         }
         self.theme_id = id;
         self.app.preview_palette_index = None;

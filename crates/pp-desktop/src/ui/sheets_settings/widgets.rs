@@ -280,13 +280,13 @@ pub(crate) fn toggle_row(
         .items_center()
         .justify_start()
         .radius(t.r_pill)
-        .fill(if on { t.brand } else { t.card })
-        .border(1.0, if on { t.brand } else { t.hair_strong })
+        .fill(if on { t.brand_fill } else { t.card })
+        .border(1.0, if on { t.brand_fill } else { t.hair_strong })
         .child(if on { el().grow(1.0) } else { el() })
         .child(
             el().size(14.0, 14.0)
                 .radius(t.r_pill)
-                .fill(if on { t.brand_ink } else { t.muted }),
+                .fill(if on { t.brand_fill_ink } else { t.muted }),
         );
 
     row()
@@ -357,11 +357,11 @@ pub(crate) fn primary_btn(
         .py(6.0)
         .items_center()
         .radius(t.r_control)
-        .fill(t.brand)
+        .fill(t.brand_fill)
         .cursor(Cursor::Pointer)
         .hit()
         .on_press(on_press)
-        .child(text(label).font(k.ty.small_medium).color(t.brand_ink))
+        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink))
 }
 
 pub(crate) fn primary_icon_btn(
@@ -380,12 +380,12 @@ pub(crate) fn primary_icon_btn(
         .gap(6.0)
         .items_center()
         .radius(t.r_control)
-        .fill(t.brand)
+        .fill(t.brand_fill)
         .cursor(Cursor::Pointer)
         .hit()
         .on_press(on_press)
-        .child(icons::svg(icon, icon_size, t.brand_ink))
-        .child(text(label).font(k.ty.small_medium).color(t.brand_ink))
+        .child(icons::svg(icon, icon_size, t.brand_fill_ink))
+        .child(text(label).font(k.ty.small_medium).color(t.brand_fill_ink))
 }
 
 pub(crate) fn secondary_btn(

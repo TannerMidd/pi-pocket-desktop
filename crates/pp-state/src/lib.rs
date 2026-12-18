@@ -45,14 +45,16 @@ mod tests {
 
     #[test]
     fn palettes_and_folder_colors_are_complete_and_deterministic() {
-        assert_eq!(PALETTES.len(), 14);
+        assert_eq!(PALETTES.len(), 25);
         assert_eq!(PALETTES[0].id, "pocket-dark");
         assert_eq!(PALETTES[0].bg, 0x14161b);
         assert_eq!(PALETTES[0].brand, 0xff7a5c);
-        assert_eq!(PALETTES[1].id, "pocket-light");
-        assert!(PALETTES[1].is_light);
-        assert_eq!(PALETTES[2].id, "lantern");
-        assert_eq!(PALETTES[2].look_hint, ThemeLook::Lantern);
+        let (light_idx, light) = palette_by_id("pocket-light").unwrap();
+        assert_eq!(light_idx, 18, "the first light palette, after the 18 dark ones");
+        assert!(light.is_light);
+        let (lantern_idx, lantern) = palette_by_id("lantern").unwrap();
+        assert_eq!(lantern_idx, PALETTES.len() - 1);
+        assert_eq!(lantern.look_hint, ThemeLook::Lantern);
 
         for id in [
             "pocket-dark",
@@ -69,6 +71,17 @@ mod tests {
             "matte-black",
             "osaka-jade",
             "lumon",
+            "ethereal",
+            "flexoki-light",
+            "hackerman",
+            "last-horizon",
+            "lupine",
+            "miasma",
+            "retro-82",
+            "ristretto",
+            "solitude",
+            "vantablack",
+            "white",
         ] {
             assert!(palette_by_id(id).is_some(), "missing palette {id}");
         }

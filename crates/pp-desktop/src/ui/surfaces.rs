@@ -659,12 +659,12 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
     } else if style == "primary" {
         el().size(14.0, 14.0)
             .radius(ctx.t.r_pill)
-            .border(1.5, ctx.t.brand_ink.alpha(0.85))
+            .border(1.5, ctx.t.brand_fill_ink.alpha(0.85))
             .center()
             .child(
                 el().size(5.0, 5.0)
                     .radius(ctx.t.r_pill)
-                    .fill(ctx.t.brand_ink),
+                    .fill(ctx.t.brand_fill_ink),
             )
     } else if style == "danger" {
         el().size(14.0, 14.0)
@@ -697,7 +697,7 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
 
     if enabled {
         let (hover_bg, hover_bd) = match style {
-            "primary" => (ctx.t.brand.alpha(0.88), ctx.t.brand),
+            "primary" => (ctx.t.brand_fill_hover, ctx.t.brand_fill),
             "danger" => (ctx.t.err.alpha(0.22), ctx.t.err.alpha(0.65)),
             _ => (ctx.t.brand_soft, ctx.t.brand.alpha(0.45)),
         };
@@ -881,7 +881,7 @@ fn button_palette(style: &str, enabled: bool, t: &PocketTokens) -> (Color, Color
         return (t.well.alpha(0.50), t.hair.alpha(0.60), t.faint.alpha(0.72));
     }
     match style {
-        "primary" => (t.brand, t.brand, t.brand_ink),
+        "primary" => (t.brand_fill, t.brand_fill, t.brand_fill_ink),
         "danger" => (t.err_soft, t.err.alpha(0.48), t.err),
         _ => (t.card_raised, t.hair_strong, t.text),
     }
@@ -1156,12 +1156,12 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
                 el().size(14.0, 14.0)
                     .radius(ctx.t.r_pill)
                     .fill(if enabled {
-                        ctx.t.brand
+                        ctx.t.brand_fill
                     } else {
-                        ctx.t.brand.alpha(0.55)
+                        ctx.t.brand_fill.alpha(0.55)
                     })
                     .center()
-                    .child(icons::svg(&icons::CHECK, 9.5, ctx.t.brand_ink))
+                    .child(icons::svg(&icons::CHECK, 9.5, ctx.t.brand_fill_ink))
             } else {
                 el().size(14.0, 14.0).radius(ctx.t.r_pill).border(
                     1.4,
@@ -1848,9 +1848,9 @@ fn extract_https_host(raw: &str) -> Option<(String, String)> {
 fn checkbox_glyph(checked: bool, enabled: bool, _k: &Kit, t: &PocketTokens) -> El {
     let fill = if checked {
         if enabled {
-            t.brand
+            t.brand_fill
         } else {
-            t.brand.alpha(0.45)
+            t.brand_fill.alpha(0.45)
         }
     } else {
         t.well
@@ -1869,7 +1869,7 @@ fn checkbox_glyph(checked: bool, enabled: bool, _k: &Kit, t: &PocketTokens) -> E
         .fill(fill)
         .border(1.0, border)
         .child(if checked {
-            icons::svg(&icons::CHECK, 10.5, t.brand_ink)
+            icons::svg(&icons::CHECK, 10.5, t.brand_fill_ink)
         } else {
             el()
         })

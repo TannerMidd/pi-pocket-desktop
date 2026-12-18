@@ -412,15 +412,15 @@ fn render_people_chat(
         .size(32.0, 32.0)
         .center()
         .radius(t.r_pill)
-        .fill(t.brand)
-        .hover_fill(t.brand.alpha(0.88))
+        .fill(t.brand_fill)
+        .hover_fill(t.brand_fill_hover)
         .cursor(Cursor::Pointer)
         .hit()
         .help("Send side-chat message")
         .on_press(move |st: &mut DesktopState| {
             send_chat_message(st, cid);
         })
-        .child(icons::svg(&icons::SEND, 14.5, t.brand_ink));
+        .child(icons::svg(&icons::SEND, 14.5, t.brand_fill_ink));
 
     let input_bar = row()
         .key("people-chat-input")

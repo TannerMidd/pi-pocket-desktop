@@ -232,7 +232,7 @@ pub(super) fn push_session_menu(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
                         .px(10.0)
                         .py(5.0)
                         .radius(t.r_control)
-                        .fill(t.brand)
+                        .fill(t.brand_fill)
                         .cursor(Cursor::Pointer)
                         .hit()
                         .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
@@ -242,7 +242,7 @@ pub(super) fn push_session_menu(overlays: &mut Vec<El>, s: &DesktopState, k: &Ki
                         .child(
                             text("Copy Markdown")
                                 .font(k.ty.small_medium)
-                                .color(t.brand_ink),
+                                .color(t.brand_fill_ink),
                         ),
                 )
                 .child(secondary_button("Clear", k, t, |st| {
