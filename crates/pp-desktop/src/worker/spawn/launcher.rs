@@ -260,7 +260,7 @@ pub(super) fn on_launcher_stopped(
 }
 
 /// Details of an SSE connection whose bearer token was refused (HTTP 401/403, TR-07).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(super) struct AuthRefused {
     pub(super) choice: u64,
     pub(super) url: String,
@@ -268,14 +268,40 @@ pub(super) struct AuthRefused {
     pub(super) local: bool,
 }
 
+/// The key never shows in a log or a panic text (X-224).
+impl std::fmt::Debug for AuthRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthRefused")
+            .field("choice", &self.choice)
+            .field("url", &self.url)
+            .field("token", &crate::worker::HiddenToken(String::new()))
+            .field("local", &self.local)
+            .finish()
+    }
+}
+
 /// Next step after an SSE auth refusal (TR-07).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum AuthRecovery {
     /// Local server with a rotated `config.json` token: reconnect once with the new token.
     Reconnect { url: String, token: String },
     /// Remote server, unchanged/missing token, or second failure: surface `Disconnected` and open
     /// the Connect sheet.
     OpenConnect { url: String },
+}
+
+/// The key never shows in a log or a panic text (X-224).
+impl std::fmt::Debug for AuthRecovery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Reconnect { url, .. } => f
+                .debug_struct("Reconnect")
+                .field("url", url)
+                .field("token", &crate::worker::HiddenToken(String::new()))
+                .finish(),
+            Self::OpenConnect { url } => f.debug_struct("OpenConnect").field("url", url).finish(),
+        }
+    }
 }
 
 /// Wraps `emit_srv` for one SSE connection so an auth refusal (`AUTH_REFUSED_REASON`) is routed

@@ -689,9 +689,10 @@ pub enum BackendCommand {
     // ── end of protocol lane header ──
     /// A Connect while a connection works (SF-01): the worker first asks the new address with
     /// the key (`GET /api/me`), and switches only when it answers. The worker loop runs it.
+    /// Its `Debug` text never shows the key (X-224).
     TryConnect {
         url: String,
-        token: String,
+        token: HiddenToken,
     },
     /// The person closed the Connect dialog: a `TryConnect` that is still under way ends, and
     /// the working connection stays (SF-01). The worker loop runs it.

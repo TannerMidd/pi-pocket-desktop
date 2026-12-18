@@ -590,6 +590,7 @@ impl DesktopState {
         self.app.connect_trial = Some(url.clone());
         self.app.connect_keeps_current = true;
         self.app.active_modal = Some(ActiveModal::Connect);
+        let token = crate::worker::HiddenToken(token);
         self.send_command(BackendCommand::TryConnect { url, token });
     }
 

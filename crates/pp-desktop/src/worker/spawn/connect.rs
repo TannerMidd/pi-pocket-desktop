@@ -112,7 +112,7 @@ pub(super) struct ProbeOutcome {
 }
 
 /// What the worker does when a probe answers.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(super) enum ConnectStep {
     /// The new address answered and took the key: switch to it now. `person` is the id that
     /// the key names.
@@ -123,6 +123,25 @@ pub(super) enum ConnectStep {
     },
     /// The new address did not answer or refused the key. The working connection stays.
     Failed { url: String, reason: String },
+}
+
+/// The key never shows in a log or a panic text (X-224).
+impl std::fmt::Debug for ConnectStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Switch { url, person, .. } => f
+                .debug_struct("Switch")
+                .field("url", url)
+                .field("token", &crate::worker::HiddenToken(String::new()))
+                .field("person", person)
+                .finish(),
+            Self::Failed { url, reason } => f
+                .debug_struct("Failed")
+                .field("url", url)
+                .field("reason", reason)
+                .finish(),
+        }
+    }
 }
 
 /// A probe under way.

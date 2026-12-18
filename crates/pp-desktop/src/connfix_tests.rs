@@ -578,7 +578,7 @@ fn connfix_sd01_empty_key_to_a_remembered_origin_keeps_its_key() {
     let mut sent = Vec::new();
     while let Ok(cmd) = rx.try_recv() {
         if let BackendCommand::TryConnect { url, token } = cmd {
-            sent.push((url, token));
+            sent.push((url, token.0));
         }
     }
     assert_eq!(
@@ -657,7 +657,7 @@ fn drain(rx: &mut UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
 fn tries(cmds: &[BackendCommand]) -> Vec<(String, String)> {
     cmds.iter()
         .filter_map(|cmd| match cmd {
-            BackendCommand::TryConnect { url, token } => Some((url.clone(), token.clone())),
+            BackendCommand::TryConnect { url, token } => Some((url.clone(), token.0.clone())),
             _ => None,
         })
         .collect()
