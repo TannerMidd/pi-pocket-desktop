@@ -416,7 +416,6 @@ impl DesktopState {
                 self.access_switching = false;
                 self.access_switch_error = None;
                 self.access_mode = mode;
-                self.save_prefs();
                 self.app.push_notice("info", message);
             }
             BackendEvent::AccessModeError {
