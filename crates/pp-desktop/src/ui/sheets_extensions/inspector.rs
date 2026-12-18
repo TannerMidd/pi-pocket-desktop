@@ -1,5 +1,5 @@
 use pp_protocol::types::{
-    ExtensionModuleRow, ExtensionsResponse,
+    ExtensionModuleRow, ExtensionsResponse, GuardDisplayState, GuardStatus,
 };
 use pp_state::AppAction;
 use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text};
@@ -484,6 +484,15 @@ fn toggle_confirm_reason(m: &ExtensionModuleRow, next_enabled: bool) -> Option<&
 // Built-in Special Cards: Lancet Guard & PiP
 // ---------------------------------------------------------------------------
 
+fn guard_card_status(guard: &GuardStatus, t: &PocketTokens) -> (&'static str, Color, Color) {
+    match guard.display_state() {
+        GuardDisplayState::Active => ("Active", t.ok, t.ok_soft),
+        GuardDisplayState::Failed => ("Failed to load", t.err, t.err_soft),
+        GuardDisplayState::Off if guard.available || guard.ready => ("Off", t.warn, t.warn_soft),
+        GuardDisplayState::Off => ("Not installed", t.muted, t.well),
+    }
+}
+
 fn render_guard_card(
     s: &DesktopState,
     ext: &ExtensionsResponse,
@@ -491,16 +500,9 @@ fn render_guard_card(
     t: &PocketTokens,
 ) -> El {
     let guard = &ext.guard;
-
-    let (status_label, status_fg, status_bg) = if guard.ready {
-        ("Ready", t.ok, t.ok_soft)
-    } else if guard.enabled {
-        ("Enabled · Needs setup", t.warn, t.warn_soft)
-    } else if guard.available {
-        ("Available", t.muted, t.well)
-    } else {
-        ("Unavailable", t.err, t.err_soft)
-    };
+    let is_active = guard.display_state() == GuardDisplayState::Active;
+    let is_installed = guard.available || guard.ready;
+    let (status_label, status_fg, status_bg) = guard_card_status(guard, t);
 
     let model_state = guard
         .model
@@ -511,7 +513,7 @@ fn render_guard_card(
         .as_ref()
         .and_then(|v| v.get("detail").and_then(|x| x.as_str()));
 
-    let status_pill = if guard.ready {
+    let status_pill = if is_active {
         badge_pill_icon(&icons::CHECK, 12.5, status_label, status_fg, status_bg, k, t)
     } else {
         badge_pill(status_label, status_fg, status_bg, k, t)
@@ -528,7 +530,9 @@ fn render_guard_card(
     if let Some(ms) = model_state.filter(|v| !v.is_empty()) {
         let ms_fg = if ms.eq_ignore_ascii_case("ready") || ms.eq_ignore_ascii_case("installed") {
             t.ok
-        } else if ms.eq_ignore_ascii_case("error") || ms.eq_ignore_ascii_case("missing") {
+        } else if ms.eq_ignore_ascii_case("failed") || ms.eq_ignore_ascii_case("error") {
+            t.err
+        } else if ms.eq_ignore_ascii_case("missing") {
             t.warn
         } else {
             t.link
@@ -592,7 +596,11 @@ fn render_guard_card(
         );
     }
 
-    let install_label = if guard.ready {
+    let model_ready = match model_state {
+        Some(ms) => ms.eq_ignore_ascii_case("ready") || ms.eq_ignore_ascii_case("installed"),
+        None => is_installed,
+    };
+    let install_label = if model_ready {
         "Re-verify / Update LANCET Model"
     } else {
         "Set up / Download LANCET Model"
@@ -786,5 +794,161 @@ fn render_pip_card(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
             t.muted,
         ))
         .child(row().items_center().flex_wrap().child(seg))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pp_protocol::types::GuardStatus;
+    use rune::{Cx, Env, Runtime};
+
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::theme_kit::build_kit_cached_for_state;
+
+    fn t141_guard_card_only(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
+        let k = build_kit_cached_for_state(s);
+        let t = *k.ext::<PocketTokens>();
+        let ext = s
+            .app
+            .extensions
+            .as_ref()
+            .expect("test must populate extensions");
+        col()
+            .w(560.0)
+            .padding(12.0)
+            .child(render_guard_card(s, ext, &k, &t))
+    }
+
+    #[inline(never)]
+    fn t141_guard_card_texts(enabled: bool, available: bool, label: &str) -> Vec<String> {
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        st.app.extensions = Some(ExtensionsResponse {
+            modules: Vec::new(),
+            guard: GuardStatus {
+                enabled,
+                available,
+                ready: false,
+                ..GuardStatus::default()
+            },
+            drop_ins: None,
+        });
+        let mut rt = Runtime::new(st, t141_guard_card_only, (640.0, 480.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        assert_no_horizontal_overflow(&rt, "ext-guard-card", label);
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text)
+            .collect()
+    }
+
+    #[inline(never)]
+    fn t141_assert_guard_card_colors() {
+        let st = DesktopState::new_with_demo(None, None, false);
+        let k = build_kit_cached_for_state(&st);
+        let t = k.ext::<PocketTokens>();
+        let mk = |enabled, available| GuardStatus {
+            enabled,
+            available,
+            ready: false,
+            ..GuardStatus::default()
+        };
+        assert_eq!(
+            guard_card_status(&mk(true, true), &t),
+            ("Active", t.ok, t.ok_soft)
+        );
+        assert_eq!(
+            guard_card_status(&mk(true, false), &t),
+            ("Failed to load", t.err, t.err_soft)
+        );
+        assert_eq!(
+            guard_card_status(&mk(false, true), &t),
+            ("Off", t.warn, t.warn_soft)
+        );
+        assert_eq!(
+            guard_card_status(&mk(false, false), &t),
+            ("Not installed", t.muted, t.well)
+        );
+    }
+
+    #[test]
+    fn t141_extensions_guard_card_tells_active_from_failed() {
+        // Active: enabled = true, available = true, ready = false (as server sends it).
+        let active_texts = t141_guard_card_texts(true, true, "t141 guard card active");
+        assert!(
+            active_texts.iter().any(|t| t == "Active"),
+            "T-141: active guard card must show 'Active'; got {active_texts:?}"
+        );
+        assert!(
+            !active_texts.iter().any(|t| t.contains("Needs setup")),
+            "T-141: active guard card must not say 'Needs setup'; got {active_texts:?}"
+        );
+        assert!(
+            !active_texts
+                .iter()
+                .any(|t| t.to_ascii_lowercase().contains("failed")),
+            "T-141: active guard card must not say failed; got {active_texts:?}"
+        );
+        assert!(
+            active_texts
+                .iter()
+                .any(|t| t == "Re-verify / Update LANCET Model"),
+            "T-141: active guard card must show update/re-verify button label; got {active_texts:?}"
+        );
+
+        // Failed: enabled = true, available = false, ready = false.
+        let failed_texts = t141_guard_card_texts(true, false, "t141 guard card failed");
+        assert!(
+            failed_texts.iter().any(|t| t == "Failed to load"),
+            "T-141: failed guard card must show 'Failed to load'; got {failed_texts:?}"
+        );
+        assert!(
+            !failed_texts
+                .iter()
+                .any(|t| t == "Active" || t.contains("Needs setup")),
+            "T-141: failed guard card must not say 'Active' or 'Needs setup'; got {failed_texts:?}"
+        );
+        assert!(
+            failed_texts
+                .iter()
+                .any(|t| t == "Set up / Download LANCET Model"),
+            "T-141: failed guard card without ready model must show setup button label; got {failed_texts:?}"
+        );
+
+        // Installed but off: enabled = false, available = true, ready = false.
+        let off_texts = t141_guard_card_texts(false, true, "t141 guard card off");
+        assert!(
+            off_texts.iter().any(|t| t == "Off"),
+            "T-141: installed-but-off guard card must show 'Off'; got {off_texts:?}"
+        );
+        assert!(
+            !off_texts
+                .iter()
+                .any(|t| t == "Active"
+                    || t.contains("Needs setup")
+                    || t.to_ascii_lowercase().contains("failed")),
+            "T-141: off guard card must not say active, needs setup, or failed; got {off_texts:?}"
+        );
+
+        // Not installed: enabled = false, available = false, ready = false.
+        let missing_texts = t141_guard_card_texts(false, false, "t141 guard card not installed");
+        assert!(
+            missing_texts.iter().any(|t| t == "Not installed"),
+            "T-141: not-installed guard card must show 'Not installed'; got {missing_texts:?}"
+        );
+        assert!(
+            !missing_texts
+                .iter()
+                .any(|t| t == "Off"
+                    || t == "Active"
+                    || t == "Unavailable"
+                    || t.to_ascii_lowercase().contains("failed")),
+            "T-141: not-installed guard card must be distinct from off/active/failed; got {missing_texts:?}"
+        );
+
+        t141_assert_guard_card_colors();
+    }
 }
 

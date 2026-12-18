@@ -2,6 +2,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
+use pp_protocol::types::{GuardDisplayState, GuardStatus};
 use pp_state::{ActiveModal, AppAction, ConnectionStatus, RailDestination};
 use rune::{
     Color, Cursor, El, FileDialogOptions, Icon, ScrollSpec, SurfaceFit, TextEdit, TextStyle, Tx,
@@ -486,6 +487,26 @@ fn sheet_button_tx(
     }
 }
 
+fn account_guard_status(guard: &GuardStatus, t: &PocketTokens) -> (String, Color) {
+    match guard.display_state() {
+        GuardDisplayState::Active => {
+            let label = match guard
+                .mode
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("active"))
+            {
+                Some(mode) => format!("Active · {mode}"),
+                None => "Active".to_string(),
+            };
+            (label, t.ok)
+        }
+        GuardDisplayState::Failed => ("Failed to load".to_string(), t.err),
+        GuardDisplayState::Off if guard.available || guard.ready => ("Off".to_string(), t.warn),
+        GuardDisplayState::Off => ("Not installed".to_string(), t.muted),
+    }
+}
+
 pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> El {
     let header = row()
         .key("sidebar-account-header")
@@ -526,23 +547,7 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
         s.app.server_url.as_str()
     };
 
-    let guard_status = if s.app.guard.enabled {
-        let mode = s.app.guard.mode.as_deref().unwrap_or("active");
-        if s.app.guard.ready {
-            format!("Ready · {mode}")
-        } else {
-            format!("Enabled · {mode}")
-        }
-    } else {
-        "Disabled".to_string()
-    };
-    let guard_color = if s.app.guard.enabled && s.app.guard.ready {
-        t.ok
-    } else if s.app.guard.enabled {
-        t.warn
-    } else {
-        t.muted
-    };
+    let (guard_status, guard_color) = account_guard_status(&s.app.guard, t);
 
     let avatar_el = render_avatar_circle(
         s,
@@ -824,11 +829,16 @@ pub(super) fn render_account_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -
                 .w_full()
                 .items_center()
                 .justify_between()
+                .gap(8.0)
                 .child(text("Guard").font(k.ty.small).color(t.muted))
                 .child(
                     text(guard_status)
+                        .key("account-guard-status")
                         .font(k.ty.small_medium)
-                        .color(guard_color),
+                        .color(guard_color)
+                        .truncate()
+                        .shrink()
+                        .min_w(0.0),
                 ),
         );
 
@@ -1746,5 +1756,142 @@ mod b329a_tests {
         st_inv.open_overlay(Overlay::Invite);
         let rt_inv = run_ui(st_inv, (1280.0, 800.0));
         assert_no_horizontal_overflow(&rt_inv, "invite-modal", "b329a invite sheet non-collab");
+    }
+
+    fn t141_is_descendant(elements: &[rune::ElementInfo], idx: usize, ancestor: usize) -> bool {
+        let mut cur = Some(idx);
+        while let Some(i) = cur {
+            if i == ancestor {
+                return true;
+            }
+            cur = elements.get(i).and_then(|e| e.parent);
+        }
+        false
+    }
+
+    #[inline(never)]
+    fn t141_account_guard_texts(enabled: bool, available: bool, label: &str) -> Vec<String> {
+        let (mut st, _rx) = connected_account_state("owner", true);
+        st.app.guard = pp_protocol::types::GuardStatus {
+            enabled,
+            available,
+            ready: false,
+            detail: None,
+            mode: None,
+            model: None,
+            extra: HashMap::new(),
+        };
+        let rt = run_ui(st, (1280.0, 800.0));
+        assert_no_horizontal_overflow(&rt, "sidebar-account-page", label);
+        let elements = rt.elements();
+        let page_idx = elements
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("sidebar-account-page"))
+            .expect("sidebar-account-page must be rendered");
+        elements
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| !e.exiting && t141_is_descendant(&elements, *i, page_idx))
+            .filter_map(|(_, e)| e.text.clone())
+            .collect()
+    }
+
+    #[inline(never)]
+    fn t141_assert_account_guard_colors() {
+        let (st, _rx) = connected_account_state("owner", true);
+        let k = crate::theme_kit::build_kit_cached_for_state(&st);
+        let t = k.ext::<crate::theme_kit::PocketTokens>();
+        let mk = |enabled, available, mode: Option<&str>| pp_protocol::types::GuardStatus {
+            enabled,
+            available,
+            ready: false,
+            mode: mode.map(str::to_string),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::account_guard_status(&mk(true, true, None), &t),
+            ("Active".to_string(), t.ok)
+        );
+        assert_eq!(
+            super::account_guard_status(&mk(true, true, Some("strict")), &t),
+            ("Active · strict".to_string(), t.ok)
+        );
+        assert_eq!(
+            super::account_guard_status(&mk(true, false, None), &t),
+            ("Failed to load".to_string(), t.err)
+        );
+        assert_eq!(
+            super::account_guard_status(&mk(false, true, None), &t),
+            ("Off".to_string(), t.warn)
+        );
+        assert_eq!(
+            super::account_guard_status(&mk(false, false, None), &t),
+            ("Not installed".to_string(), t.muted)
+        );
+    }
+
+    #[test]
+    fn t141_account_guard_status_tells_active_from_failed() {
+        // Active: enabled = true, available = true, ready = false (as server sends it).
+        let active_texts = t141_account_guard_texts(true, true, "t141 account guard active");
+        assert!(
+            active_texts.iter().any(|t| t == "Active"),
+            "T-141: active guard must show 'Active' in Account overview; got {active_texts:?}"
+        );
+        assert!(
+            !active_texts
+                .iter()
+                .any(|t| t.to_ascii_lowercase().contains("failed")),
+            "T-141: active guard must not show failed text; got {active_texts:?}"
+        );
+        assert!(
+            !active_texts.iter().any(|t| t.contains("Enabled ·")),
+            "T-141: active guard must not show stale 'Enabled ·' text; got {active_texts:?}"
+        );
+
+        // Failed: enabled = true, available = false, ready = false.
+        let failed_texts = t141_account_guard_texts(true, false, "t141 account guard failed");
+        assert!(
+            failed_texts.iter().any(|t| t == "Failed to load"),
+            "T-141: failed guard must show 'Failed to load' in Account overview; got {failed_texts:?}"
+        );
+        assert!(
+            !failed_texts
+                .iter()
+                .any(|t| t.to_ascii_lowercase().contains("active")),
+            "T-141: failed guard must not say 'active'; got {failed_texts:?}"
+        );
+
+        // Installed but off: enabled = false, available = true, ready = false.
+        let off_texts = t141_account_guard_texts(false, true, "t141 account guard off");
+        assert!(
+            off_texts.iter().any(|t| t == "Off"),
+            "T-141: installed-but-off guard must show 'Off' in Account overview; got {off_texts:?}"
+        );
+        assert!(
+            !off_texts
+                .iter()
+                .any(|t| t.to_ascii_lowercase().contains("active")
+                    || t.to_ascii_lowercase().contains("failed")),
+            "T-141: off guard must not say active or failed; got {off_texts:?}"
+        );
+
+        // Not installed: enabled = false, available = false, ready = false.
+        let missing_texts =
+            t141_account_guard_texts(false, false, "t141 account guard not installed");
+        assert!(
+            missing_texts.iter().any(|t| t == "Not installed"),
+            "T-141: not-installed guard must show 'Not installed' in Account overview; got {missing_texts:?}"
+        );
+        assert!(
+            !missing_texts
+                .iter()
+                .any(|t| t == "Off"
+                    || t.to_ascii_lowercase().contains("active")
+                    || t.to_ascii_lowercase().contains("failed")),
+            "T-141: not-installed guard must be distinct from off/active/failed; got {missing_texts:?}"
+        );
+
+        t141_assert_account_guard_colors();
     }
 }
