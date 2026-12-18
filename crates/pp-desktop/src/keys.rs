@@ -169,8 +169,8 @@ pub(crate) fn on_key_capture(s: &mut DesktopState, ev: &KeyEvent, _tx: &mut Tx) 
         return true;
     }
 
-    // Ctrl+N / Cmd+N: New Session
-    if is_cmd(ev, 'n') {
+    // Ctrl+N / Cmd+N: New Session (yield Ctrl+N to the open Launcher list, X-17)
+    if is_cmd(ev, 'n') && !s.app.launcher_open {
         s.run_named_action("new-session");
         return true;
     }
@@ -296,19 +296,9 @@ pub(crate) fn on_key(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
 
-    // Launcher arrow navigation fallback (when search input isn't focused)
-    if s.app.launcher_open && !mod_key && !ev.mods.alt && !ev.mods.ctrl {
-        match ev.key {
-            Key::Down => {
-                s.app.launcher_selected = s.app.launcher_selected.saturating_add(1);
-                return true;
-            }
-            Key::Up => {
-                s.app.launcher_selected = s.app.launcher_selected.saturating_sub(1);
-                return true;
-            }
-            _ => {}
-        }
+    // Launcher navigation fallback (when search input isn't focused, X-17)
+    if s.app.launcher_open && crate::ui::overlays::handle_launcher_key(s, ev, tx) {
+        return true;
     }
 
     // Find arrow navigation fallback (when search input isn't focused)

@@ -30,7 +30,7 @@ pub(super) fn is_default_model_picker_open() -> bool {
     DEFAULT_MODEL_PICKER_OPEN.get()
 }
 
-pub(super) fn set_default_model_picker_open(open: bool) {
+pub(crate) fn set_default_model_picker_open(open: bool) {
     if DEFAULT_MODEL_PICKER_OPEN.replace(open) != open {
         DEFAULT_MODEL_PICKER_GEN.with(|g| g.set(g.get().wrapping_add(1)));
     }
