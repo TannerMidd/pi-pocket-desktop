@@ -19,6 +19,7 @@ pub mod sheets_tools;
 pub mod sidebar;
 pub mod status_line;
 pub mod surfaces;
+pub(crate) mod tab_list;
 pub mod topbar;
 pub mod transcript;
 #[cfg(test)]
