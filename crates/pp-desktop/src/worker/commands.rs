@@ -877,6 +877,9 @@ pub enum BackendEvent {
     // ── lane: sessions.find ───────────────────────────────────────────
     //    sessions.find: add new items at the end of this lane.
     // ── end of sessions.find lane header ──
+    HistoryPageFailed {
+        conv_id: ConversationId,
+    },
     // ── lane: conversation ────────────────────────────────────────────
     //    conversation: add new items at the end of this lane.
     // ── end of conversation lane header ──
@@ -892,6 +895,10 @@ pub enum BackendEvent {
     FullEntryLoaded {
         conv_id: ConversationId,
         entry: ClientEntry,
+    },
+    FullEntryFailed {
+        conv_id: ConversationId,
+        entry_id: u64,
     },
     ExportedMarkdown {
         conv_id: ConversationId,

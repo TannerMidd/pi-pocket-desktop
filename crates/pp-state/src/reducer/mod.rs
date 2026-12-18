@@ -152,14 +152,21 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
         }
         ServerEvent::WorktreePreviewLoaded {
             conversation_id,
+            cwd,
             preview,
         } => {
-            let folder_cwd = preview
-                .extra
-                .get("cwd")
-                .and_then(Value::as_str)
+            let folder_cwd = cwd
+                .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    preview
+                        .extra
+                        .get("cwd")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
                 .or_else(|| preview.path.as_deref().map(str::trim).filter(|s| !s.is_empty()))
                 .or_else(|| {
                     conversation_id.and_then(|cid| {
@@ -1054,6 +1061,7 @@ mod b111c_tests {
             &mut st,
             ServerEvent::WorktreePreviewLoaded {
                 conversation_id: None,
+                cwd: None,
                 preview,
             },
         );
@@ -1082,6 +1090,7 @@ mod b111c_tests {
             &mut st,
             ServerEvent::WorktreePreviewLoaded {
                 conversation_id: None,
+                cwd: None,
                 preview: with_extra_cwd,
             },
         );
@@ -1099,6 +1108,7 @@ mod b111c_tests {
             &mut st,
             ServerEvent::WorktreePreviewLoaded {
                 conversation_id: None,
+                cwd: None,
                 preview: server_shape,
             },
         );
@@ -1129,6 +1139,7 @@ mod b111c_tests {
             &mut st,
             ServerEvent::WorktreePreviewLoaded {
                 conversation_id: Some(7),
+                cwd: None,
                 preview: WorktreePreview {
                     ok: true,
                     status: "ready".into(),
@@ -1149,6 +1160,39 @@ mod b111c_tests {
                 .get("/proj/alpha")
                 .is_some_and(|p| p.ok && p.status == "ready"),
             "session preview must also be stored under the room's folder"
+        );
+    }
+
+    #[test]
+    fn t59_x138_worktree_preview_loaded_uses_event_cwd_over_new_session_cwd() {
+        let mut st = AppState::default();
+        // User already switched folders to `/proj/second` while the reply for `/proj/first`
+        // was still in flight, and the server payload omits `cwd` and `path`.
+        st.new_session_cwd = "/proj/second".into();
+        let late_reply = WorktreePreview {
+            ok: true,
+            status: "ready".into(),
+            ..Default::default()
+        };
+
+        apply_server_event(
+            &mut st,
+            ServerEvent::WorktreePreviewLoaded {
+                conversation_id: None,
+                cwd: Some("/proj/first".into()),
+                preview: late_reply,
+            },
+        );
+
+        assert!(
+            st.worktree_previews
+                .get("/proj/first")
+                .is_some_and(|p| p.ok && p.status == "ready"),
+            "late reply must be stored under its requested cwd `/proj/first`"
+        );
+        assert!(
+            !st.worktree_previews.contains_key("/proj/second"),
+            "late reply must not overwrite or populate the newly selected folder `/proj/second`"
         );
     }
 }

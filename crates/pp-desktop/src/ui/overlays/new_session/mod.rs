@@ -350,6 +350,7 @@ mod tests {
             &mut st_compact.app,
             ServerEvent::WorktreePreviewLoaded {
                 conversation_id: None,
+                cwd: None,
                 preview: long_prev,
             },
         );
@@ -383,6 +384,7 @@ mod tests {
             &mut st_browse.app,
             ServerEvent::WorktreePreviewLoaded {
                 conversation_id: None,
+                cwd: None,
                 preview: ready_preview("/home/dev/shop-web"),
             },
         );
@@ -438,6 +440,7 @@ mod tests {
             &mut st_1280.app,
             ServerEvent::WorktreePreviewLoaded {
                 conversation_id: None,
+                cwd: None,
                 preview: ready_preview("/home/dev/shop-web"),
             },
         );
@@ -489,6 +492,7 @@ mod tests {
                 &mut st.app,
                 ServerEvent::WorktreePreviewLoaded {
                     conversation_id: None,
+                    cwd: None,
                     preview: ready_preview("/home/dev/other-proj"),
                 },
             );
@@ -505,6 +509,7 @@ mod tests {
                 &mut st.app,
                 ServerEvent::WorktreePreviewLoaded {
                     conversation_id: None,
+                    cwd: None,
                     preview: WorktreePreview {
                         ok: false,
                         status: "blocked".into(),
@@ -536,6 +541,7 @@ mod tests {
                 &mut st.app,
                 ServerEvent::WorktreePreviewLoaded {
                     conversation_id: None,
+                    cwd: None,
                     preview: ready_preview("/home/dev/new-proj"),
                 },
             );

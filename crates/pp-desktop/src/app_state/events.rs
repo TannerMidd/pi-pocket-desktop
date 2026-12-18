@@ -238,6 +238,9 @@ impl DesktopState {
             // ── lane: sessions.find ───────────────────────────────────────────
             //    sessions.find: add new items at the end of this lane.
             // ── end of sessions.find lane header ──
+            BackendEvent::HistoryPageFailed { conv_id } => {
+                self.on_find_history_page_failed(conv_id);
+            }
             // ── lane: conversation ────────────────────────────────────────────
             //    conversation: add new items at the end of this lane.
             // ── end of conversation lane header ──
@@ -276,6 +279,9 @@ impl DesktopState {
                 room.entries.insert(eid, entry);
                 room.entries_rev = room.entries_rev.wrapping_add(1);
                 self.on_find_full_entry_loaded(conv_id, eid);
+            }
+            BackendEvent::FullEntryFailed { conv_id, entry_id } => {
+                self.on_find_full_entry_failed(conv_id, entry_id);
             }
             BackendEvent::ExportedMarkdown {
                 conv_id: _,

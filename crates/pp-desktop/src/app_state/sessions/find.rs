@@ -465,6 +465,21 @@ impl DesktopState {
         }
     }
 
+    /// Ends Find's pre-compaction history wait after `BackendEvent::HistoryPageFailed`.
+    pub(crate) fn on_find_history_page_failed(&mut self, conv_id: ConversationId) {
+        if matches!(
+            self.find.in_flight,
+            Some(FindInFlight::History { conv_id: cid, .. }) if cid == conv_id
+        ) {
+            self.find.in_flight = None;
+            self.find.history_exhausted = true;
+        }
+        if self.find.active_conv == Some(conv_id) {
+            self.find_loading_history =
+                self.find.in_flight.is_some() || !self.find.pending_full_entries.is_empty();
+        }
+    }
+
     /// Clears pending full-entry state and syncs history slots when `FullEntryLoaded` arrives.
     pub(crate) fn on_find_full_entry_loaded(&mut self, conv_id: ConversationId, entry_id: u64) {
         self.find.pending_full_entries.remove(&(conv_id, entry_id));
@@ -479,5 +494,122 @@ impl DesktopState {
             self.find_loading_history =
                 self.find.in_flight.is_some() || !self.find.pending_full_entries.is_empty();
         }
+    }
+
+    /// Clears pending full-entry state after `BackendEvent::FullEntryFailed`.
+    pub(crate) fn on_find_full_entry_failed(&mut self, conv_id: ConversationId, entry_id: u64) {
+        self.find.pending_full_entries.remove(&(conv_id, entry_id));
+        if self.find.active_conv == Some(conv_id) {
+            self.find_loading_history =
+                self.find.in_flight.is_some() || !self.find.pending_full_entries.is_empty();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{ClientEntry, ConversationHeader};
+    use pp_state::RoomState;
+
+    use crate::app_state::DesktopState;
+    use crate::worker::{BackendCommand, BackendEvent};
+
+    #[test]
+    fn t59_x140_history_and_full_entry_failures_end_find_search() {
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        st.cmd_tx = Some(tx);
+
+        let conv_id = 42;
+        let mut room = RoomState {
+            header: ConversationHeader {
+                id: conv_id,
+                ..Default::default()
+            },
+            order: vec![10, 20],
+            ..Default::default()
+        };
+        room.entries.insert(
+            10,
+            ClientEntry::Compaction {
+                id: 10,
+                summary: "earlier summary".into(),
+            },
+        );
+        room.entries.insert(
+            20,
+            ClientEntry::Shell {
+                id: 20,
+                command: "cat big.log".into(),
+                output: "partial".into(),
+                status: "done".into(),
+                code: Some(0),
+                by: None,
+                name: None,
+                context: None,
+                task_id: None,
+                truncated: Some(true),
+            },
+        );
+        st.app.rooms.insert(conv_id, room);
+        st.app.active_session = Some(conv_id);
+
+        st.open_find("needle");
+        assert!(
+            st.find_is_searching(),
+            "Find must be searching while history page and full entry are in flight"
+        );
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            cmds.push(cmd);
+        }
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::LoadEarlierHistory { id: 42, .. }
+            )),
+            "expected LoadEarlierHistory command, got {cmds:?}"
+        );
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::LoadFullEntry {
+                    id: 42,
+                    entry_id: 20
+                }
+            )),
+            "expected LoadFullEntry command for cut entry 20, got {cmds:?}"
+        );
+
+        // Stale failure for another conversation must not stop active Find.
+        st.apply_backend_event(BackendEvent::HistoryPageFailed { conv_id: 99 });
+        st.apply_backend_event(BackendEvent::FullEntryFailed {
+            conv_id: 99,
+            entry_id: 20,
+        });
+        assert!(
+            st.find_is_searching(),
+            "failure events for another conversation must not cancel active Find"
+        );
+
+        // History page error clears in-flight history, but cut entry 20 is still pending.
+        st.apply_backend_event(BackendEvent::HistoryPageFailed { conv_id });
+        assert!(st.find.in_flight.is_none());
+        assert!(st.find.history_exhausted);
+        assert!(
+            st.find_is_searching(),
+            "Find stays searching while cut entry 20 is still pending"
+        );
+
+        // Full entry error clears pending cut entry 20 -> Find exits Searching state cleanly.
+        st.apply_backend_event(BackendEvent::FullEntryFailed {
+            conv_id,
+            entry_id: 20,
+        });
+        assert!(
+            !st.find_is_searching(),
+            "Find must leave Searching state once both history and full-entry errors settle"
+        );
+        assert!(!st.find_loading_history);
     }
 }
