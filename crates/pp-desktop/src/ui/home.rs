@@ -1,4 +1,6 @@
-use pp_protocol::types::SessionListItem;
+use std::collections::HashSet;
+
+use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::{ConnectionStatus, RailDestination, SidebarTab, folder_color_hex};
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
@@ -77,6 +79,75 @@ fn is_session_working(sess: &SessionListItem) -> bool {
         .unwrap_or(0)
         > 0;
     sess.busy || sess.waiting || sess.background.unwrap_or(0) > 0 || subagents_working
+}
+
+/// Returns up to 9 non-archived sessions for the Home RECENT list, independent of
+/// `s.app.sidebar_search` (matching `workspaceOrder().slice(0, 9)` in `web/home.js`).
+fn home_recent_sessions(s: &DesktopState) -> Vec<&SessionListItem> {
+    let mut pinned: Vec<&SessionListItem> = Vec::new();
+    let mut needs_you: Vec<&SessionListItem> = Vec::new();
+    let mut ready_to_read: Vec<&SessionListItem> = Vec::new();
+    let mut working: Vec<&SessionListItem> = Vec::new();
+    let mut quiet: Vec<&SessionListItem> = Vec::new();
+
+    for sess in &s.app.sessions {
+        if sess.is_archived() {
+            continue;
+        }
+        if s.app.pinned_sessions.contains(&sess.id) {
+            pinned.push(sess);
+        }
+        let needs_attention = sess.approval.is_some()
+            || sess.is_failed()
+            || sess.has_failed_agents()
+            || sess.limited.is_some();
+        if needs_attention {
+            needs_you.push(sess);
+            continue;
+        }
+        if is_session_working(sess) {
+            working.push(sess);
+            continue;
+        }
+        let seen = s.app.seen_at.get(&sess.id).copied().unwrap_or(0);
+        let has_unread_finish = sess
+            .ended_at
+            .is_some_and(|ended| ended.max(sess.updated_at) > seen);
+        let has_unread_chat = sess.chat_at.is_some_and(|chat_ts| chat_ts > seen);
+        if has_unread_finish || has_unread_chat {
+            ready_to_read.push(sess);
+        } else {
+            quiet.push(sess);
+        }
+    }
+
+    let sort_desc = |v: &mut Vec<&SessionListItem>| {
+        v.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+    };
+
+    sort_desc(&mut pinned);
+    sort_desc(&mut needs_you);
+    sort_desc(&mut ready_to_read);
+    sort_desc(&mut working);
+    sort_desc(&mut quiet);
+
+    let mut ordered: Vec<&SessionListItem> = Vec::with_capacity(9);
+    let mut seen_ids: HashSet<ConversationId> = HashSet::new();
+    for bucket in [pinned, needs_you, ready_to_read, working, quiet] {
+        for sess in bucket {
+            if seen_ids.insert(sess.id) {
+                ordered.push(sess);
+                if ordered.len() == 9 {
+                    return ordered;
+                }
+            }
+        }
+    }
+    ordered
 }
 
 fn render_keycap(label: &str, t: &PocketTokens) -> El {
@@ -478,12 +549,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .max()
         .unwrap_or(0);
 
-    let top_sessions: Vec<&SessionListItem> = s
-        .app
-        .ordered_sessions_for_shortcuts()
-        .into_iter()
-        .take(9)
-        .collect();
+    let top_sessions = home_recent_sessions(s);
 
     let mut header_right = row().flex_wrap().gaps(4.0, 12.0).items_center();
     if pinned_or_working > 0 {
