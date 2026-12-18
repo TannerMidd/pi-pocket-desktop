@@ -1,16 +1,16 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use pp_protocol::types::{ConversationId, RunningBoardTask, SessionListItem};
 use pp_state::AppAction;
 use pp_state::family::{at_work, relative_age};
-use rune::{Color, Cursor, El, Icon, ScrollSpec, TextStyle, Tx, WakeKey, col, el, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune::{Color, Cursor, El, Icon, ScrollSpec, TextEdit, TextStyle, Tx, WakeKey, col, el, row, text};
+use rune_kit::{Kit, ScrollBar, TextInput};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::sheet_button;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
 use crate::worker::BackendCommand;
 
 use super::{
@@ -26,6 +26,18 @@ use super::{
 /// onto a second line below the title so `Refresh` and `Close` never get pushed out.
 const NARROW_HEADER_WIDTH: f32 = 560.0;
 
+/// Board width at or above which the search field sits inline on the top header row.
+const WIDE_SEARCH_INLINE_WIDTH: f32 = 820.0;
+
+/// Board width below which the session matrix stacks its 3 columns inside each card.
+const NARROW_MATRIX_WIDTH: f32 = 640.0;
+
+/// Namespace inside `DesktopState::surface_text_edits` for the Running Board search box.
+const RUNNING_SEARCH_KEY: &str = "__board:running-search";
+
+/// Namespace inside `DesktopState::surface_pending` for Running Board filter and selection state.
+const RUNNING_UI_SCOPE: &str = "__board:running-ui";
+
 /// Confirmation window in seconds for two-step schedule deletion (`web/running-board.js`).
 const DELETE_SCHEDULE_CONFIRM_SECS: f64 = 4.0;
 
@@ -34,6 +46,123 @@ const RUNNING_SCHED_CONFIRM_SCOPE: &str = "__board:running-sched-delete-confirm"
 
 /// Keyed wake handle for expiring armed schedule-delete confirmations.
 const RUNNING_SCHED_WAKE_KEY: WakeKey = WakeKey::new(0x5255_4E53_4348);
+
+/// Session filter chips matching `FILTERS` in `web/running-board.js:446-457`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunningFilter {
+    All,
+    Running,
+    Scheduled,
+    Approval,
+    Held,
+    Paused,
+}
+
+impl RunningFilter {
+    const ALL: [Self; 6] = [
+        Self::All,
+        Self::Running,
+        Self::Scheduled,
+        Self::Approval,
+        Self::Held,
+        Self::Paused,
+    ];
+
+    fn from_slug(slug: &str) -> Self {
+        match slug {
+            "running" => Self::Running,
+            "scheduled" => Self::Scheduled,
+            "approval" => Self::Approval,
+            "held" => Self::Held,
+            "paused" => Self::Paused,
+            _ => Self::All,
+        }
+    }
+
+    fn slug(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Running => "running",
+            Self::Scheduled => "scheduled",
+            Self::Approval => "approval",
+            Self::Held => "held",
+            Self::Paused => "paused",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Running => "Running",
+            Self::Scheduled => "Scheduled",
+            Self::Approval => "Needs approval",
+            Self::Held => "Held",
+            Self::Paused => "Paused",
+        }
+    }
+
+    fn accent(self, t: &PocketTokens) -> Color {
+        match self {
+            Self::All => t.text,
+            Self::Running => t.brand,
+            Self::Scheduled => t.spark,
+            Self::Approval => t.warn,
+            Self::Held => t.warn,
+            Self::Paused => t.muted,
+        }
+    }
+}
+
+fn running_search_query(s: &DesktopState) -> &str {
+    s.surface_text_edits
+        .get(RUNNING_SEARCH_KEY)
+        .map_or("", |ed| ed.text.as_str())
+}
+
+fn running_filter(s: &DesktopState) -> RunningFilter {
+    s.surface_pending
+        .get(RUNNING_UI_SCOPE)
+        .and_then(|m| m.get("filter"))
+        .and_then(serde_json::Value::as_str)
+        .map_or(RunningFilter::All, RunningFilter::from_slug)
+}
+
+fn set_running_filter(s: &mut DesktopState, filter: RunningFilter) {
+    let entry = s
+        .surface_pending
+        .entry(RUNNING_UI_SCOPE.to_string())
+        .or_default();
+    if filter == RunningFilter::All {
+        entry.remove("filter");
+    } else {
+        entry.insert(
+            "filter".to_string(),
+            serde_json::Value::String(filter.slug().to_string()),
+        );
+    }
+}
+
+fn selected_timeline_row(s: &DesktopState) -> Option<ConversationId> {
+    s.surface_pending
+        .get(RUNNING_UI_SCOPE)
+        .and_then(|m| m.get("selected_row"))
+        .and_then(serde_json::Value::as_u64)
+}
+
+fn contains_ci(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    haystack.to_ascii_lowercase().contains(needle_lower)
+}
+
+fn short_cwd_label(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    trimmed.rsplit('/').next().unwrap_or(trimmed).to_string()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum TaskGroup {
@@ -308,9 +437,68 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
     let now_ms = reference_now_ms(s, None);
     let win_hours = s.running_board_window_hours;
     let window_ms = (win_hours as u64).saturating_mul(3_600_000);
-    let narrow_header = running_board_width(s) < NARROW_HEADER_WIDTH;
+    let board_w = running_board_width(s);
+    let narrow_header = board_w < NARROW_HEADER_WIDTH;
+    let wide_search_inline = board_w >= WIDE_SEARCH_INLINE_WIDTH;
+    let narrow_matrix = board_w < NARROW_MATRIX_WIDTH;
+    let search_query = running_search_query(s).to_string();
+    let needle = search_query.trim().to_ascii_lowercase();
+    let active_filter = running_filter(s);
+    let highlighted_row = selected_timeline_row(s);
 
-    // Header: Title, window selector (24h | 3d | 7d), Refresh, Close
+    // Search field over sessions, tasks, and schedules (P-193)
+    let fallback_edit = TextEdit::new(&search_query);
+    let edit_ref = s
+        .surface_text_edits
+        .get(RUNNING_SEARCH_KEY)
+        .unwrap_or(&fallback_edit);
+    let search_input = TextInput::new(edit_ref)
+        .placeholder("Find a session, task, or schedule")
+        .leading_icon(k.glyph.search)
+        .width(None)
+        .height(28.0)
+        .on_edit(|st: &mut DesktopState| {
+            st.surface_text_edits
+                .entry(RUNNING_SEARCH_KEY.to_string())
+                .or_insert_with(|| TextEdit::new(""))
+        });
+    let mut search_row = row()
+        .key("running-board-search-wrap")
+        .w_full()
+        .min_w(0.0)
+        .gap(4.0)
+        .items_center()
+        .child(
+            search_input
+                .build(k)
+                .key("running-board-search-input")
+                .grow(1.0)
+                .fluid(),
+        );
+    if !search_query.is_empty() {
+        search_row = search_row.child(sheet_button(
+            el().key("running-board-search-clear")
+                .size(26.0, 26.0)
+                .center()
+                .radius(t.r_row)
+                .fill(t.card)
+                .border(1.0, t.hair)
+                .hover_fill(t.card_raised)
+                .help("Clear search")
+                .child(icons::svg(&icons::CLOSE, 12.0, t.muted).a11y_hidden()),
+            "Clear search",
+            false,
+            k,
+            |st: &mut DesktopState| {
+                if let Some(ed) = st.surface_text_edits.get_mut(RUNNING_SEARCH_KEY) {
+                    ed.clear();
+                }
+            },
+        ));
+    }
+    let search_field = search_row;
+
+    // Header: Title, search, window selector (24h | 3d | 7d), Refresh, Close
     let mut win_seg = row()
         .key("running-win-seg")
         .padding(2.0)
@@ -321,7 +509,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
 
     for (hours, label) in [(24u32, "24h"), (72u32, "3d"), (168u32, "7d")] {
         let active = win_hours == hours;
-        win_seg = win_seg.child(
+        win_seg = win_seg.child(sheet_toggle(
             el().key(format!("running-win-{label}"))
                 .h(22.0)
                 .px(8.0)
@@ -341,10 +529,6 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                     },
                 )
                 .hover_fill(t.card)
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut DesktopState| {
-                    s.running_board_window_hours = hours;
-                })
                 .child(
                     text(label)
                         .font(if active {
@@ -354,7 +538,14 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                         })
                         .color(if active { t.text } else { t.muted }),
                 ),
-        );
+            label,
+            None,
+            active,
+            k,
+            move |s: &mut DesktopState| {
+                s.running_board_window_hours = hours;
+            },
+        ));
     }
 
     let title_block = row()
@@ -461,12 +652,19 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                     .key("running-board-header-sub")
                     .w_full()
                     .min_w(0.0)
-                    .gap(8.0)
+                    .gaps(6.0, 8.0)
                     .items_center()
                     .flex_wrap()
-                    .child(win_seg),
+                    .child(win_seg)
+                    .child(
+                        el().grow(1.0)
+                            .flex_basis(180.0)
+                            .min_w(140.0)
+                            .max_w_full()
+                            .child(search_field),
+                    ),
             );
-    } else {
+    } else if wide_search_inline {
         header = header.child(
             row()
                 .key("running-board-header-top")
@@ -475,9 +673,36 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 .gap(10.0)
                 .items_center()
                 .child(title_block)
+                .child(
+                    el().w(240.0)
+                        .min_w(160.0)
+                        .shrink()
+                        .child(search_field),
+                )
                 .child(win_seg)
                 .child(actions_row),
         );
+    } else {
+        header = header
+            .child(
+                row()
+                    .key("running-board-header-top")
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(10.0)
+                    .items_center()
+                    .child(title_block)
+                    .child(win_seg)
+                    .child(actions_row),
+            )
+            .child(
+                row()
+                    .key("running-board-header-sub")
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .child(el().grow(1.0).min_w(0.0).max_w_full().child(search_field)),
+            );
     }
 
     // Collect lanes
@@ -676,13 +901,24 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
     }
 
     // Lane 4: Upcoming schedules
+    #[allow(dead_code)]
     struct SchedRow {
         conv_id: ConversationId,
         sched_id: String,
         session_title: String,
+        session_cwd: Option<String>,
         text: String,
         next: u64,
+        upcoming: Vec<u64>,
         repeat: Option<String>,
+        has_every: bool,
+        zone: String,
+        by: Option<String>,
+        requested_by: Option<String>,
+        created_at: Option<u64>,
+        runs: u32,
+        skipped: u32,
+        held: Option<String>,
         paused: bool,
     }
     let mut sched_rows: Vec<SchedRow> = Vec::new();
@@ -713,6 +949,11 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                         .map(|x| x.display_title().to_string())
                 })
                 .unwrap_or_else(|| format!("Session #{conv_id}"));
+            let session_cwd = sv
+                .get("sessionCwd")
+                .and_then(|v| v.as_str())
+                .filter(|x| !x.trim().is_empty())
+                .map(str::to_string);
             let text_str = sv
                 .get("text")
                 .and_then(|v| v.as_str())
@@ -722,15 +963,67 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             let repeat = sv
                 .get("repeat")
                 .and_then(|v| v.as_str())
+                .filter(|x| !x.trim().is_empty())
+                .map(str::to_string);
+            let has_every = sv.get("every").is_some_and(|v| !v.is_null());
+            let zone = sv
+                .get("zone")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let by = sv
+                .get("by")
+                .and_then(|v| v.as_str())
+                .filter(|x| !x.trim().is_empty())
+                .map(str::to_string);
+            let requested_by = sv
+                .get("requestedBy")
+                .and_then(|v| v.as_str())
+                .filter(|x| !x.trim().is_empty())
+                .map(str::to_string);
+            let created_at = sv.get("createdAt").and_then(|v| v.as_u64());
+            let runs = sv
+                .get("runs")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32;
+            let skipped = sv
+                .get("skipped")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32;
+            let held = sv
+                .get("held")
+                .and_then(|v| v.as_str())
+                .filter(|x| !x.trim().is_empty())
                 .map(str::to_string);
             let paused = sv.get("paused").is_some_and(|v| !v.is_null() && v != false);
+            let mut upcoming: Vec<u64> = if paused {
+                Vec::new()
+            } else {
+                sv.get("upcoming")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|v| v.as_u64()).collect())
+                    .unwrap_or_default()
+            };
+            if !paused && upcoming.is_empty() && next > 0 {
+                upcoming.push(next);
+            }
             sched_rows.push(SchedRow {
                 conv_id,
                 sched_id,
                 session_title,
+                session_cwd,
                 text: text_str,
                 next,
+                upcoming,
                 repeat,
+                has_every,
+                zone,
+                by,
+                requested_by,
+                created_at,
+                runs,
+                skipped,
+                held,
                 paused,
             });
         }
@@ -742,19 +1035,307 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                     .paused
                     .as_ref()
                     .is_some_and(|v| !v.is_null() && v != false);
+                let upcoming = if !paused && sc.next > 0 {
+                    vec![sc.next]
+                } else {
+                    Vec::new()
+                };
                 sched_rows.push(SchedRow {
                     conv_id: cid,
                     sched_id: sc.id.clone(),
                     session_title: room.display_title().to_string(),
+                    session_cwd: (!room.header.cwd.trim().is_empty())
+                        .then(|| room.header.cwd.clone()),
                     text: sc.text.clone(),
                     next: sc.next,
+                    upcoming,
                     repeat: sc.repeat.clone(),
+                    has_every: sc.every.is_some(),
+                    zone: sc.zone.clone(),
+                    by: sc.by.clone(),
+                    requested_by: None,
+                    created_at: sc.created_at,
+                    runs: sc.runs,
+                    skipped: sc.skipped.unwrap_or(0),
+                    held: sc.held.clone().filter(|x| !x.trim().is_empty()),
                     paused,
                 });
             }
         }
     }
     sched_rows.sort_by_key(|x| x.next);
+
+    // Build unified session matrix rows across approvals, working sessions, tasks, and schedules (P-194).
+    struct MatrixSessionRow {
+        id: ConversationId,
+        title: String,
+        folder: String,
+        cwd: String,
+        busy: bool,
+        approvals: usize,
+        approval_notes: Vec<String>,
+        model: Option<String>,
+        spent: f64,
+        step: String,
+        task_indices: Vec<usize>,
+        sched_indices: Vec<usize>,
+        has_held: bool,
+        has_paused: bool,
+        next_active_sched: u64,
+    }
+    let mut matrix_by_id: HashMap<ConversationId, MatrixSessionRow> = HashMap::new();
+    fn ensure_matrix<'a>(
+        map: &'a mut HashMap<ConversationId, MatrixSessionRow>,
+        s: &DesktopState,
+        cid: ConversationId,
+        title: &str,
+        cwd: Option<&str>,
+    ) -> &'a mut MatrixSessionRow {
+        let entry = map.entry(cid).or_insert_with(|| {
+            let sess = s.app.session_by_id(cid);
+            let resolved_cwd = cwd
+                .filter(|x| !x.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| sess.map(|x| x.cwd.clone()))
+                .unwrap_or_default();
+            let resolved_title = if !title.trim().is_empty() {
+                title.to_string()
+            } else if let Some(sess) = sess {
+                sess.display_title().to_string()
+            } else {
+                format!("Session #{cid}")
+            };
+            MatrixSessionRow {
+                id: cid,
+                title: resolved_title,
+                folder: short_cwd_label(&resolved_cwd),
+                cwd: resolved_cwd,
+                busy: false,
+                approvals: 0,
+                approval_notes: Vec::new(),
+                model: sess.and_then(|x| x.model.clone()),
+                spent: sess.and_then(|x| x.spend).unwrap_or(0.0),
+                step: sess
+                    .and_then(|x| x.step.as_ref())
+                    .map(|st| st.text.clone())
+                    .unwrap_or_default(),
+                task_indices: Vec::new(),
+                sched_indices: Vec::new(),
+                has_held: false,
+                has_paused: false,
+                next_active_sched: u64::MAX,
+            }
+        });
+        if entry.cwd.is_empty()
+            && let Some(c) = cwd.filter(|x| !x.trim().is_empty())
+        {
+            entry.cwd = c.to_string();
+            entry.folder = short_cwd_label(c);
+        }
+        entry
+    }
+
+    if let Some(rb) = &s.app.running_board {
+        for rs in &rb.sessions {
+            let has_visible = rs.tasks.iter().any(is_visible_board_task);
+            if rs.busy || rs.approvals > 0 || has_visible {
+                let entry = ensure_matrix(&mut matrix_by_id, s, rs.id, &rs.title, Some(&rs.cwd));
+                entry.busy = entry.busy || rs.busy;
+                entry.approvals = entry.approvals.max(rs.approvals as usize);
+                if rs.model.is_some() {
+                    entry.model = rs.model.clone();
+                }
+                if rs.spent > entry.spent {
+                    entry.spent = rs.spent;
+                }
+            }
+        }
+    }
+    for wr in &working_rows {
+        let entry = ensure_matrix(&mut matrix_by_id, s, wr.id, &wr.title, None);
+        entry.busy = true;
+        if entry.folder.is_empty() && !wr.folder.is_empty() {
+            entry.folder = wr.folder.clone();
+        }
+        if entry.model.is_none() && wr.model.is_some() {
+            entry.model = wr.model.clone();
+        }
+        if wr.spent > entry.spent {
+            entry.spent = wr.spent;
+        }
+        if entry.step.is_empty() && !wr.step.is_empty() {
+            entry.step = wr.step.clone();
+        }
+    }
+    for ar in &approval_rows {
+        let entry = ensure_matrix(&mut matrix_by_id, s, ar.conv_id, &ar.session_title, None);
+        entry.approvals = entry.approvals.max(1);
+        entry
+            .approval_notes
+            .push(format!("{} · {}", ar.tool, ar.subject));
+    }
+    for (idx, tk) in task_rows.iter().enumerate() {
+        let entry = ensure_matrix(&mut matrix_by_id, s, tk.conv_id, &tk.session_title, None);
+        entry.task_indices.push(idx);
+        if is_task_held(&tk.status, &tk.label) {
+            entry.has_held = true;
+        }
+    }
+    for (idx, sc) in sched_rows.iter().enumerate() {
+        let entry = ensure_matrix(
+            &mut matrix_by_id,
+            s,
+            sc.conv_id,
+            &sc.session_title,
+            sc.session_cwd.as_deref(),
+        );
+        entry.sched_indices.push(idx);
+        if sc.held.is_some() {
+            entry.has_held = true;
+        }
+        if sc.paused {
+            entry.has_paused = true;
+        } else if sc.next > 0 {
+            entry.next_active_sched = entry.next_active_sched.min(sc.next);
+        }
+    }
+
+    let mut matrix_rows: Vec<MatrixSessionRow> = matrix_by_id.into_values().collect();
+    matrix_rows.sort_by(|a, b| {
+        b.approvals
+            .cmp(&a.approvals)
+            .then_with(|| b.busy.cmp(&a.busy))
+            .then_with(|| (!b.task_indices.is_empty()).cmp(&(!a.task_indices.is_empty())))
+            .then_with(|| a.next_active_sched.cmp(&b.next_active_sched))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let matches_filter = |row: &MatrixSessionRow, f: RunningFilter| -> bool {
+        match f {
+            RunningFilter::All => true,
+            RunningFilter::Running => {
+                row.busy
+                    || row
+                        .task_indices
+                        .iter()
+                        .any(|&i| task_rows[i].status.eq_ignore_ascii_case("running"))
+            }
+            RunningFilter::Scheduled => !row.sched_indices.is_empty(),
+            RunningFilter::Approval => row.approvals > 0,
+            RunningFilter::Held => row.has_held,
+            RunningFilter::Paused => row.has_paused,
+        }
+    };
+    let matches_matrix_search = |row: &MatrixSessionRow| -> bool {
+        if needle.is_empty() {
+            return true;
+        }
+        contains_ci(&row.title, &needle)
+            || contains_ci(&row.folder, &needle)
+            || contains_ci(&row.cwd, &needle)
+            || contains_ci(&row.step, &needle)
+            || row
+                .model
+                .as_deref()
+                .is_some_and(|m| contains_ci(m, &needle))
+            || row
+                .approval_notes
+                .iter()
+                .any(|note| contains_ci(note, &needle))
+            || row.task_indices.iter().any(|&i| {
+                let tk = &task_rows[i];
+                contains_ci(&tk.label, &needle)
+                    || contains_ci(&tk.kind, &needle)
+                    || tk
+                        .subagent
+                        .as_deref()
+                        .is_some_and(|sub| contains_ci(sub, &needle))
+            })
+            || row.sched_indices.iter().any(|&i| {
+                let sc = &sched_rows[i];
+                contains_ci(&sc.text, &needle)
+                    || contains_ci(&sc.sched_id, &needle)
+                    || contains_ci(&sc.zone, &needle)
+                    || sc
+                        .repeat
+                        .as_deref()
+                        .is_some_and(|rep| contains_ci(rep, &needle))
+                    || sc
+                        .held
+                        .as_deref()
+                        .is_some_and(|h| contains_ci(h, &needle))
+            })
+    };
+
+    let shown_matrix_indices: Vec<usize> = matrix_rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches_filter(r, active_filter) && matches_matrix_search(r))
+        .map(|(i, _)| i)
+        .collect();
+    let shown_session_ids: HashSet<ConversationId> = shown_matrix_indices
+        .iter()
+        .map(|&i| matrix_rows[i].id)
+        .collect();
+
+    // Apply search and session filter chips consistently across every lane.
+    let approval_rows: Vec<ApprovalRow> = approval_rows
+        .into_iter()
+        .filter(|ar| {
+            shown_session_ids.contains(&ar.conv_id)
+                && (needle.is_empty()
+                    || contains_ci(&ar.session_title, &needle)
+                    || contains_ci(&ar.tool, &needle)
+                    || contains_ci(&ar.subject, &needle))
+        })
+        .collect();
+
+    let working_rows: Vec<WorkingRow> = working_rows
+        .into_iter()
+        .filter(|wr| shown_session_ids.contains(&wr.id))
+        .collect();
+
+    let filtered_task_indices: Vec<usize> = task_rows
+        .iter()
+        .enumerate()
+        .filter(|(_, tk)| {
+            shown_session_ids.contains(&tk.conv_id)
+                && (active_filter != RunningFilter::Held || is_task_held(&tk.status, &tk.label))
+                && (needle.is_empty()
+                    || contains_ci(&tk.label, &needle)
+                    || contains_ci(&tk.session_title, &needle)
+                    || contains_ci(&tk.kind, &needle)
+                    || tk
+                        .subagent
+                        .as_deref()
+                        .is_some_and(|sub| contains_ci(sub, &needle)))
+        })
+        .map(|(i, _)| i)
+        .collect();
+
+    let filtered_sched_indices: Vec<usize> = sched_rows
+        .iter()
+        .enumerate()
+        .filter(|(_, sc)| {
+            shown_session_ids.contains(&sc.conv_id)
+                && (active_filter != RunningFilter::Paused || sc.paused)
+                && (active_filter != RunningFilter::Held || sc.held.is_some())
+                && (needle.is_empty()
+                    || contains_ci(&sc.text, &needle)
+                    || contains_ci(&sc.session_title, &needle)
+                    || contains_ci(&sc.sched_id, &needle)
+                    || contains_ci(&sc.zone, &needle)
+                    || sc
+                        .repeat
+                        .as_deref()
+                        .is_some_and(|rep| contains_ci(rep, &needle))
+                    || sc
+                        .held
+                        .as_deref()
+                        .is_some_and(|h| contains_ci(h, &needle)))
+        })
+        .map(|(i, _)| i)
+        .collect();
 
     // Lane 5: Recent runs within window_ms
     let cutoff = now_ms.saturating_sub(window_ms);
@@ -766,6 +1347,20 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
         .filter(|x| {
             let ts = x.ended_at.unwrap_or(x.updated_at);
             cutoff == 0 || ts >= cutoff
+        })
+        .filter(|x| {
+            if active_filter != RunningFilter::All {
+                return shown_session_ids.contains(&x.id);
+            }
+            if needle.is_empty() {
+                return true;
+            }
+            shown_session_ids.contains(&x.id)
+                || contains_ci(x.display_title(), &needle)
+                || contains_ci(&x.cwd, &needle)
+                || x.model
+                    .as_deref()
+                    .is_some_and(|m| contains_ci(m, &needle))
         })
         .collect();
     recent_runs.sort_by(|a, b| {
@@ -785,6 +1380,442 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
         .scroll(ScrollSpec::default())
         .padding(if narrow_header { 14.0 } else { 20.0 })
         .gap(16.0);
+
+    // Session filter chips bar (P-194)
+    let mut filter_bar = row()
+        .key("running-board-filters")
+        .w_full()
+        .min_w(0.0)
+        .flex_wrap()
+        .gaps(6.0, 6.0)
+        .items_center();
+
+    for f in RunningFilter::ALL {
+        let count = matrix_rows
+            .iter()
+            .filter(|r| matches_filter(r, f))
+            .count();
+        let active = active_filter == f;
+        let accent = f.accent(&t);
+        let next_filter = if active && f != RunningFilter::All {
+            RunningFilter::All
+        } else {
+            f
+        };
+        let chip_visual = row()
+            .key(format!("running-filter-{}", f.slug()))
+            .h(26.0)
+            .px(10.0)
+            .gap(5.5)
+            .items_center()
+            .radius(t.r_pill)
+            .fill(if active { t.card_raised } else { t.card })
+            .border(
+                1.0,
+                if active {
+                    accent.alpha(0.55)
+                } else {
+                    t.hair
+                },
+            )
+            .hover_fill(t.card_raised)
+            .child(
+                text(f.label())
+                    .font(if active {
+                        k.ty.small_medium
+                    } else {
+                        k.ty.small
+                    })
+                    .color(if active {
+                        accent
+                    } else if count == 0 {
+                        t.faint
+                    } else {
+                        t.muted
+                    }),
+            )
+            .child(
+                text(count.to_string())
+                    .font(TextStyle::new(10.0, 560.0).mono().lh(12.0))
+                    .color(if active { t.text } else { t.faint }),
+            );
+        filter_bar = filter_bar.child(sheet_toggle(
+            chip_visual,
+            format!("{} {}", f.label(), count),
+            None,
+            active,
+            k,
+            move |s: &mut DesktopState| {
+                set_running_filter(s, next_filter);
+            },
+        ));
+    }
+    body = body.child(filter_bar);
+
+    // Session matrix (P-194): unified view per session (Session | Status | Now & schedule)
+    let mut matrix_sec = col()
+        .key("running-matrix")
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .child(render_lane_header(
+            "running-matrix-hdr",
+            &icons::LAYERS,
+            "Sessions",
+            shown_matrix_indices.len(),
+            t.brand,
+            &t,
+            k,
+        ));
+
+    if shown_matrix_indices.is_empty() {
+        let empty_msg = if matrix_rows.is_empty() {
+            "All quiet — nothing runs, and nothing is scheduled."
+        } else {
+            "Nothing matches."
+        };
+        matrix_sec = matrix_sec.child(render_empty_card(
+            "running-matrix-empty",
+            empty_msg,
+            &t,
+            k,
+        ));
+    } else {
+        if !narrow_matrix {
+            matrix_sec = matrix_sec.child(
+                row()
+                    .key("running-matrix-head")
+                    .w_full()
+                    .min_w(0.0)
+                    .px(12.0)
+                    .py(4.0)
+                    .gap(12.0)
+                    .items_center()
+                    .child(
+                        text("SESSION")
+                            .font(TextStyle::new(10.0, 620.0).mono().lh(12.0))
+                            .color(t.faint)
+                            .w(210.0)
+                            .shrink()
+                            .min_w(0.0),
+                    )
+                    .child(
+                        text("STATUS")
+                            .font(TextStyle::new(10.0, 620.0).mono().lh(12.0))
+                            .color(t.faint)
+                            .w(120.0)
+                            .shrink()
+                            .min_w(0.0),
+                    )
+                    .child(
+                        text("NOW & SCHEDULE")
+                            .font(TextStyle::new(10.0, 620.0).mono().lh(12.0))
+                            .color(t.faint)
+                            .grow(1.0)
+                            .fluid(),
+                    ),
+            );
+        }
+
+        for &idx in &shown_matrix_indices {
+            let mr = &matrix_rows[idx];
+            let cid = mr.id;
+            let lit = highlighted_row == Some(cid);
+
+            let mut who_col = col()
+                .grow(1.0)
+                .fluid()
+                .gap(2.0)
+                .child(
+                    text(&mr.title)
+                        .font(k.ty.ui_medium)
+                        .color(t.text)
+                        .truncate()
+                        .fluid(),
+                );
+            if !mr.folder.is_empty() {
+                who_col = who_col.child(
+                    text(&mr.folder)
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .truncate()
+                        .fluid(),
+                );
+            }
+            let session_cell = sheet_button(
+                who_col
+                    .key(format!("running-matrix-open-{cid}"))
+                    .radius(t.r_row)
+                    .px(4.0)
+                    .py(2.0)
+                    .hover_fill(t.well),
+                mr.title.clone(),
+                false,
+                k,
+                move |s: &mut DesktopState| s.switch_to_session(cid),
+            );
+
+            let mut status_cell = row()
+                .w_full()
+                .min_w(0.0)
+                .gaps(4.0, 5.0)
+                .items_center()
+                .flex_wrap();
+            if mr.approvals > 0 {
+                let lbl = if mr.approvals > 1 {
+                    format!("{} waiting", mr.approvals)
+                } else {
+                    "Needs approval".to_string()
+                };
+                status_cell = status_cell.child(small_pill(
+                    lbl,
+                    t.warn,
+                    t.warn_soft,
+                    t.warn.alpha(0.42),
+                    &t,
+                ));
+            }
+            if mr.has_held {
+                status_cell = status_cell.child(small_pill(
+                    "Held".to_string(),
+                    t.warn,
+                    t.warn_soft,
+                    t.warn.alpha(0.42),
+                    &t,
+                ));
+            }
+            if mr.busy {
+                status_cell = status_cell.child(small_pill(
+                    "Working".to_string(),
+                    t.brand,
+                    t.brand_soft,
+                    t.brand.alpha(0.38),
+                    &t,
+                ));
+                status_cell = status_cell.child(sheet_button(
+                    el().key(format!("running-matrix-stop-{cid}"))
+                        .h(22.0)
+                        .px(7.0)
+                        .center()
+                        .radius(t.r_row)
+                        .fill(t.err_soft)
+                        .border(1.0, t.err.alpha(0.40))
+                        .hover_fill(t.err.alpha(0.22))
+                        .child(text("Stop").font(k.ty.small_medium).color(t.err)),
+                    format!("Stop {}", mr.title),
+                    false,
+                    k,
+                    move |s: &mut DesktopState| {
+                        s.dispatch(AppAction::Abort(cid));
+                    },
+                ));
+            } else if !mr.sched_indices.is_empty() {
+                let has_active_sched = mr.sched_indices.iter().any(|&si| !sched_rows[si].paused);
+                if has_active_sched {
+                    status_cell = status_cell.child(small_pill(
+                        "Scheduled".to_string(),
+                        t.spark,
+                        t.spark.alpha(0.14),
+                        t.spark.alpha(0.35),
+                        &t,
+                    ));
+                } else if mr.has_paused {
+                    status_cell = status_cell.child(small_pill(
+                        "Paused".to_string(),
+                        t.muted,
+                        t.well,
+                        t.hair,
+                        &t,
+                    ));
+                }
+            } else if mr.approvals == 0 && !mr.has_held {
+                status_cell = status_cell.child(small_pill(
+                    "Pending".to_string(),
+                    t.muted,
+                    t.well,
+                    t.hair,
+                    &t,
+                ));
+            }
+
+            let mut detail_cell = col().grow(1.0).fluid().gap(4.0);
+            if !mr.step.is_empty() {
+                detail_cell = detail_cell.child(
+                    text(strip_markdown_preview(&mr.step))
+                        .font(TextStyle::new(11.0, 500.0).mono().lh(14.0))
+                        .color(t.faint)
+                        .truncate()
+                        .fluid(),
+                );
+            }
+            for &ti in &mr.task_indices {
+                let tk = &task_rows[ti];
+                let task_cid = tk.task_conv_id;
+                let tid = tk.task_id;
+                let preview = strip_markdown_preview(&tk.label);
+                let label_line = match tk.subagent.as_deref().filter(|x| !x.trim().is_empty()) {
+                    Some(sub) => format!("{sub}: {preview}"),
+                    None => preview,
+                };
+                detail_cell = detail_cell.child(sheet_button(
+                    row()
+                        .key(format!("running-matrix-task-{cid}-{task_cid}-{tid}"))
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .items_center()
+                        .px(6.0)
+                        .py(3.0)
+                        .radius(t.r_row)
+                        .fill(t.well)
+                        .hover_fill(t.card_raised)
+                        .child(
+                            text(&label_line)
+                                .font(TextStyle::new(11.5, 500.0).mono().lh(14.5))
+                                .color(t.text)
+                                .truncate()
+                                .grow(1.0)
+                                .fluid(),
+                        )
+                        .child(small_pill(
+                            tk.status.clone(),
+                            tk.group.accent(&t),
+                            tk.group.accent(&t).alpha(0.14),
+                            tk.group.accent(&t).alpha(0.35),
+                            &t,
+                        )),
+                    label_line.clone(),
+                    false,
+                    k,
+                    move |s: &mut DesktopState| s.switch_to_session(task_cid),
+                ));
+            }
+            for &si in &mr.sched_indices {
+                let sc = &sched_rows[si];
+                let sc_cid = sc.conv_id;
+                let when_lbl = if sc.paused {
+                    "Paused".to_string()
+                } else if sc.held.is_some() {
+                    "Held".to_string()
+                } else {
+                    format_future_delta(sc.next, now_ms)
+                };
+                let sc_preview = strip_markdown_preview(&sc.text);
+                detail_cell = detail_cell.child(sheet_button(
+                    row()
+                        .key(format!("running-matrix-sched-{sc_cid}-{}", sc.sched_id))
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .items_center()
+                        .px(6.0)
+                        .py(3.0)
+                        .radius(t.r_row)
+                        .fill(t.well)
+                        .hover_fill(t.card_raised)
+                        .child(
+                            text(&sc_preview)
+                                .font(k.ty.small)
+                                .color(t.text)
+                                .truncate()
+                                .grow(1.0)
+                                .fluid(),
+                        )
+                        .child(small_pill(
+                            when_lbl,
+                            if sc.paused {
+                                t.muted
+                            } else if sc.held.is_some() {
+                                t.warn
+                            } else {
+                                t.spark
+                            },
+                            if sc.paused {
+                                t.card
+                            } else if sc.held.is_some() {
+                                t.warn_soft
+                            } else {
+                                t.spark.alpha(0.14)
+                            },
+                            if sc.paused {
+                                t.hair
+                            } else if sc.held.is_some() {
+                                t.warn.alpha(0.42)
+                            } else {
+                                t.spark.alpha(0.35)
+                            },
+                            &t,
+                        )),
+                    sc_preview.clone(),
+                    false,
+                    k,
+                    move |s: &mut DesktopState| {
+                        if sc_cid != 0 {
+                            s.switch_to_session(sc_cid);
+                        }
+                    },
+                ));
+            }
+            let mut foot_parts = Vec::new();
+            if let Some(m) = mr.model.as_deref().filter(|x| !x.is_empty()) {
+                foot_parts.push(m.to_string());
+            }
+            if mr.spent >= 0.01 {
+                foot_parts.push(format!("${:.2} spent", mr.spent));
+            }
+            if !foot_parts.is_empty() {
+                detail_cell = detail_cell.child(
+                    text(foot_parts.join(" · "))
+                        .font(TextStyle::new(10.5, 500.0).mono().lh(13.0))
+                        .color(t.faint)
+                        .truncate()
+                        .fluid(),
+                );
+            }
+
+            let row_border = if lit { t.brand.alpha(0.55) } else { t.hair };
+            let matrix_row_el = if narrow_matrix {
+                col()
+                    .key(format!("running-matrix-row-{cid}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .px(12.0)
+                    .py(10.0)
+                    .gap(6.0)
+                    .radius(t.r_card)
+                    .fill(t.card)
+                    .border(1.0, row_border)
+                    .child(
+                        row()
+                            .w_full()
+                            .min_w(0.0)
+                            .gap(8.0)
+                            .items_center()
+                            .flex_wrap()
+                            .child(session_cell)
+                            .child(status_cell),
+                    )
+                    .child(detail_cell)
+            } else {
+                row()
+                    .key(format!("running-matrix-row-{cid}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .px(12.0)
+                    .py(10.0)
+                    .gap(12.0)
+                    .items_start()
+                    .radius(t.r_card)
+                    .fill(t.card)
+                    .border(1.0, row_border)
+                    .child(col().w(210.0).shrink().min_w(0.0).child(session_cell))
+                    .child(col().w(120.0).shrink().min_w(0.0).child(status_cell))
+                    .child(detail_cell)
+            };
+            matrix_sec = matrix_sec.child(matrix_row_el);
+        }
+    }
+    body = body.child(matrix_sec);
 
     // Render Waiting for approval lane (if non-empty, place at top for urgency)
     if !approval_rows.is_empty() {
@@ -994,7 +2025,7 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
     body = body.child(working_lane);
 
     // Render Active Tasks lanes grouped by kind (Shell, Background, Extension commands, Other)
-    if task_rows.is_empty() {
+    if filtered_task_indices.is_empty() {
         let bg_empty = col()
             .key("running-lane-bg")
             .w_full()
@@ -1018,8 +2049,11 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
         body = body.child(bg_empty);
     } else {
         for group in TaskGroup::ALL {
-            let group_items: Vec<&TaskRow> =
-                task_rows.iter().filter(|r| r.group == group).collect();
+            let group_items: Vec<&TaskRow> = filtered_task_indices
+                .iter()
+                .map(|&i| &task_rows[i])
+                .filter(|r| r.group == group)
+                .collect();
             if group_items.is_empty() {
                 continue;
             }
@@ -1137,13 +2171,13 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             "running-lane-schedules-hdr",
             &icons::CLOCK,
             "Upcoming schedules",
-            sched_rows.len(),
+            filtered_sched_indices.len(),
             t.spark,
             &t,
             k,
         ));
 
-    if sched_rows.is_empty() {
+    if filtered_sched_indices.is_empty() {
         sched_lane = sched_lane.child(render_empty_card(
             "running-lane-schedules-empty",
             "No upcoming scheduled runs.",
@@ -1151,7 +2185,8 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             k,
         ));
     } else {
-        for sc in sched_rows {
+        for &sc_idx in &filtered_sched_indices {
+            let sc = &sched_rows[sc_idx];
             let cid = sc.conv_id;
             let sid_pause = sc.sched_id.clone();
             let sid_cancel = sc.sched_id.clone();
@@ -1159,6 +2194,8 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
             let confirming = is_schedule_delete_armed(s, cid, &sc.sched_id);
             let when_txt = if sc.paused {
                 "paused".to_string()
+            } else if sc.held.is_some() {
+                "held".to_string()
             } else {
                 format_future_delta(sc.next, now_ms)
             };
@@ -1180,37 +2217,39 @@ pub(super) fn render_running_board(s: &DesktopState, k: &Kit) -> El {
                 "Delete this schedule (press twice to confirm)"
             };
 
-            let delete_btn = el()
-                .key(format!("running-sched-cancel-{cid}-{}", sc.sched_id))
-                .h(24.0)
-                .px(8.0)
-                .center()
-                .radius(t.r_row)
-                .fill(if confirming { t.err_soft } else { t.well })
-                .border(
-                    1.0,
-                    if confirming {
-                        t.err.alpha(0.55)
+            let delete_btn = kit_focus_ring(
+                el().key(format!("running-sched-cancel-{cid}-{}", sc.sched_id))
+                    .h(24.0)
+                    .px(8.0)
+                    .center()
+                    .radius(t.r_row)
+                    .fill(if confirming { t.err_soft } else { t.well })
+                    .border(
+                        1.0,
+                        if confirming {
+                            t.err.alpha(0.55)
+                        } else {
+                            t.hair
+                        },
+                    )
+                    .hover_fill(if confirming {
+                        t.err.alpha(0.24)
                     } else {
-                        t.hair
-                    },
-                )
-                .hover_fill(if confirming {
-                    t.err.alpha(0.24)
-                } else {
-                    t.err_soft
-                })
-                .cursor(Cursor::Pointer)
-                .hit()
-                .role("button")
-                .focusable(true)
-                .press_on_return()
-                .label(delete_a11y)
-                .help(delete_help)
-                .on_press(move |s: &mut DesktopState, tx: &mut Tx| {
-                    press_delete_schedule(s, cid, &sid_cancel, Some(tx));
-                })
-                .child(text(delete_label).font(k.ty.small_medium).color(t.err));
+                        t.err_soft
+                    })
+                    .cursor(Cursor::Pointer)
+                    .hit()
+                    .role("button")
+                    .focusable(true)
+                    .press_on_return()
+                    .label(delete_a11y)
+                    .help(delete_help)
+                    .on_press(move |s: &mut DesktopState, tx: &mut Tx| {
+                        press_delete_schedule(s, cid, &sid_cancel, Some(tx));
+                    })
+                    .child(text(delete_label).font(k.ty.small_medium).color(t.err)),
+                k,
+            );
 
             sched_lane = sched_lane.child(
                 col()
@@ -2204,5 +3243,326 @@ mod tests {
             )),
             "X-133: fallback task click must dispatch SwitchSession(Some(101)), got: {cmds_parent:?}"
         );
+    }
+
+    #[inline(never)]
+    fn b335c_p193_search_board() -> Runtime<DesktopState> {
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        st.workspace_board = Some(WorkspaceBoard::Running);
+        let now = 1_760_000_000_000u64;
+        st.app.running_board = Some(RunningBoard {
+            now,
+            sessions: vec![
+                RunningBoardSession {
+                    id: 101,
+                    title: "Alpha Build".into(),
+                    busy: true,
+                    approvals: 0,
+                    cwd: "/repo/alpha".into(),
+                    model: Some("faux-1".into()),
+                    spent: 0.10,
+                    tasks: vec![RunningBoardTask {
+                        id: 11,
+                        kind: "pocket.shell".into(),
+                        label: "!cargo check alpha".into(),
+                        status: "running".into(),
+                        conversation_id: Some(101),
+                        subagent: None,
+                    }],
+                },
+                RunningBoardSession {
+                    id: 102,
+                    title: "Beta Deploy".into(),
+                    busy: true,
+                    approvals: 0,
+                    cwd: "/repo/beta".into(),
+                    model: Some("faux-1".into()),
+                    spent: 0.20,
+                    tasks: vec![RunningBoardTask {
+                        id: 12,
+                        kind: "pocket.background".into(),
+                        label: "npm run deploy-beta".into(),
+                        status: "running".into(),
+                        conversation_id: Some(102),
+                        subagent: None,
+                    }],
+                },
+            ],
+            schedules: vec![
+                json!({
+                    "id": "sched-alpha",
+                    "session": 101,
+                    "sessionTitle": "Alpha Build",
+                    "text": "Nightly audit summary",
+                    "next": now + 3_600_000,
+                    "zone": "UTC"
+                }),
+                json!({
+                    "id": "sched-beta",
+                    "session": 102,
+                    "sessionTitle": "Beta Deploy",
+                    "text": "Weekly release digest",
+                    "next": now + 7_200_000,
+                    "zone": "UTC"
+                }),
+            ],
+        });
+        st.app.sessions = vec![
+            SessionListItem {
+                id: 101,
+                title: Some("Alpha Build".into()),
+                cwd: "/repo/alpha".into(),
+                updated_at: now - 10_000,
+                ended_at: Some(now - 10_000),
+                ..Default::default()
+            },
+            SessionListItem {
+                id: 102,
+                title: Some("Beta Deploy".into()),
+                cwd: "/repo/beta".into(),
+                updated_at: now - 20_000,
+                ended_at: Some(now - 20_000),
+                ..Default::default()
+            },
+        ];
+        run_board(st, (1440.0, 900.0))
+    }
+
+    #[test]
+    fn b335c_p193_search_filters_rows() {
+        use rune::{Key, KeyEvent, Mods};
+
+        let mut rt = b335c_p193_search_board();
+        assert!(
+            has_key(&rt, "running-board-search-input"),
+            "P-193: Running board must render search input"
+        );
+        assert!(
+            rt.duplicate_keys().is_empty(),
+            "duplicate keys: {:?}",
+            rt.duplicate_keys()
+        );
+        assert!(
+            has_key(&rt, "running-working-101") && has_key(&rt, "running-working-102"),
+            "both sessions must show before searching"
+        );
+        assert!(
+            has_key(&rt, "running-sched-101-sched-alpha")
+                && has_key(&rt, "running-sched-102-sched-beta"),
+            "both schedules must show before searching"
+        );
+
+        // Search by schedule text ("Nightly") filters sessions, tasks, and schedules.
+        rt.click("running-board-search-input");
+        rt.key(KeyEvent {
+            key: Key::Text("Nightly".into()),
+            mods: Mods::NONE,
+        });
+        rt.frame(0.1);
+
+        assert!(
+            has_key(&rt, "running-sched-101-sched-alpha"),
+            "P-193: matching schedule must remain visible"
+        );
+        assert!(
+            !has_key(&rt, "running-sched-102-sched-beta"),
+            "P-193: non-matching schedule must be filtered out"
+        );
+        assert!(
+            !has_key(&rt, "running-working-102"),
+            "P-193: non-matching working session must be filtered out"
+        );
+        assert!(
+            !has_key(&rt, "running-task-bg-102-12"),
+            "P-193: non-matching task must be filtered out"
+        );
+        assert!(
+            !has_key(&rt, "running-recent-102"),
+            "P-193: non-matching recent run must be filtered out"
+        );
+        assert_no_horizontal_overflow(&rt, "workspace-board-running", "P-193 search");
+
+        // Clearing search restores both sessions and schedules.
+        rt.click("running-board-search-clear");
+        rt.frame(0.1);
+        assert!(
+            has_key(&rt, "running-working-101")
+                && has_key(&rt, "running-working-102")
+                && has_key(&rt, "running-sched-102-sched-beta"),
+            "P-193: clearing search must restore all sessions and schedules"
+        );
+    }
+
+    #[inline(never)]
+    fn b335c_p194_filter_board() -> Runtime<DesktopState> {
+        use pp_protocol::types::SessionApprovalBrief;
+
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        st.workspace_board = Some(WorkspaceBoard::Running);
+        let now = 1_760_000_000_000u64;
+        st.app.running_board = Some(RunningBoard {
+            now,
+            sessions: vec![
+                RunningBoardSession {
+                    id: 101,
+                    title: "Active Worker".into(),
+                    busy: true,
+                    approvals: 0,
+                    cwd: "/repo/worker".into(),
+                    model: Some("faux-1".into()),
+                    spent: 0.42,
+                    tasks: vec![RunningBoardTask {
+                        id: 21,
+                        kind: "pocket.shell".into(),
+                        label: "!cargo check".into(),
+                        status: "running".into(),
+                        conversation_id: Some(101),
+                        subagent: None,
+                    }],
+                },
+                RunningBoardSession {
+                    id: 105,
+                    title: "Approval Needed".into(),
+                    busy: false,
+                    approvals: 1,
+                    cwd: "/repo/appr".into(),
+                    model: None,
+                    spent: 0.0,
+                    tasks: vec![],
+                },
+            ],
+            schedules: vec![
+                json!({
+                    "id": "sched-daily",
+                    "session": 102,
+                    "sessionTitle": "Scheduled Job",
+                    "text": "Daily backup check",
+                    "next": now + 3_600_000,
+                    "zone": "UTC"
+                }),
+                json!({
+                    "id": "sched-paused",
+                    "session": 103,
+                    "sessionTitle": "Paused Job",
+                    "text": "Paused sync",
+                    "next": now + 7_200_000,
+                    "paused": now - 60_000,
+                    "zone": "UTC"
+                }),
+                json!({
+                    "id": "sched-held",
+                    "session": 104,
+                    "sessionTitle": "Held Job",
+                    "text": "Held release",
+                    "next": now + 10_800_000,
+                    "held": "spend limit reached",
+                    "zone": "UTC"
+                }),
+            ],
+        });
+        st.app.sessions = vec![
+            SessionListItem {
+                id: 101,
+                title: Some("Active Worker".into()),
+                cwd: "/repo/worker".into(),
+                busy: true,
+                updated_at: now - 5_000,
+                ..Default::default()
+            },
+            SessionListItem {
+                id: 105,
+                title: Some("Approval Needed".into()),
+                cwd: "/repo/appr".into(),
+                approval: Some(SessionApprovalBrief {
+                    id: "appr-105".into(),
+                    conversation_id: 105,
+                    tool: "bash".into(),
+                    subject: "deploy.sh".into(),
+                    reason: "Needs approval".into(),
+                    requested_by: None,
+                    form: None,
+                    at: now - 1_000,
+                    count: 1,
+                }),
+                updated_at: now - 2_000,
+                ..Default::default()
+            },
+        ];
+        run_board(st, (1440.0, 900.0))
+    }
+
+    #[test]
+    fn b335c_p194_chip_filters_lane() {
+        let mut rt = b335c_p194_filter_board();
+        for chip in [
+            "running-filter-all",
+            "running-filter-running",
+            "running-filter-scheduled",
+            "running-filter-approval",
+            "running-filter-held",
+            "running-filter-paused",
+        ] {
+            assert!(has_key(&rt, chip), "P-194: expected filter chip `{chip}`");
+        }
+        assert!(
+            rt.duplicate_keys().is_empty(),
+            "duplicate keys: {:?}",
+            rt.duplicate_keys()
+        );
+        assert!(
+            has_key(&rt, "running-matrix"),
+            "P-194: expected session matrix"
+        );
+        assert!(
+            has_key(&rt, "running-matrix-row-101") && has_key(&rt, "running-matrix-row-102"),
+            "P-194: matrix must show sessions before filtering"
+        );
+
+        // Clicking "Running" keeps session 101 and filters out scheduled-only session 102.
+        rt.click("running-filter-running");
+        rt.frame(0.1);
+        assert!(
+            has_key(&rt, "running-matrix-row-101") && has_key(&rt, "running-working-101"),
+            "P-194: Running chip must keep working session 101"
+        );
+        assert!(
+            !has_key(&rt, "running-matrix-row-102")
+                && !has_key(&rt, "running-sched-102-sched-daily"),
+            "P-194: Running chip must filter out scheduled-only session 102"
+        );
+
+        // Clicking "Scheduled" keeps 102/103/104 and filters out 101.
+        rt.click("running-filter-scheduled");
+        rt.frame(0.1);
+        assert!(
+            has_key(&rt, "running-matrix-row-102")
+                && has_key(&rt, "running-sched-102-sched-daily"),
+            "P-194: Scheduled chip must keep scheduled session 102"
+        );
+        assert!(
+            !has_key(&rt, "running-matrix-row-101") && !has_key(&rt, "running-working-101"),
+            "P-194: Scheduled chip must filter out running-only session 101"
+        );
+
+        // Clicking "Paused" keeps 103 and filters out 102.
+        rt.click("running-filter-paused");
+        rt.frame(0.1);
+        assert!(
+            has_key(&rt, "running-matrix-row-103"),
+            "P-194: Paused chip must keep paused session 103"
+        );
+        assert!(
+            !has_key(&rt, "running-matrix-row-102"),
+            "P-194: Paused chip must filter out non-paused session 102"
+        );
+
+        // Clicking the active "Paused" chip again resets to All.
+        rt.click("running-filter-paused");
+        rt.frame(0.1);
+        assert!(
+            has_key(&rt, "running-matrix-row-101") && has_key(&rt, "running-matrix-row-102"),
+            "P-194: re-clicking active chip must reset filter to All"
+        );
+        assert_no_horizontal_overflow(&rt, "workspace-board-running", "P-194 filter chips");
     }
 }
