@@ -304,7 +304,7 @@ pub(super) fn push_launcher(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t
         .on_change(|st: &mut DesktopState, _tx: &mut Tx| {
             st.app.launcher_query = st.launcher_edit.text.clone();
             st.app.launcher_selected = 0;
-            st.app.preview_palette_index = None;
+            st.app.preview_palette_id = None;
         })
         .on_submit(|st: &mut DesktopState, tx: &mut Tx| {
             let list = query_launcher_augmented(st, &st.app.launcher_query);
@@ -405,10 +405,10 @@ fn sync_launcher_theme_preview(st: &mut DesktopState, items: &[LauncherItem]) {
     if let Some(item) = items.get(st.app.launcher_selected)
         && let LauncherItemKind::Theme(palette_idx) = item.kind
     {
-        st.app.preview_palette_index = Some(palette_idx);
+        st.app.preview_palette_id = Some(palette_at(palette_idx).id.to_string());
         return;
     }
-    st.app.preview_palette_index = None;
+    st.app.preview_palette_id = None;
 }
 
 fn render_launcher_row(
@@ -524,12 +524,13 @@ fn render_launcher_row(
     }
 
     if let LauncherItemKind::Theme(palette_idx) = item.kind {
+        let pal_id = palette_at(palette_idx).id;
         row_el = row_el.on_hover_change(move |st: &mut DesktopState, inside: bool, _tx: &mut Tx| {
             if inside {
-                st.app.preview_palette_index = Some(palette_idx);
+                st.app.preview_palette_id = Some(pal_id.to_string());
                 st.app.launcher_selected = idx;
-            } else if st.app.preview_palette_index == Some(palette_idx) {
-                st.app.preview_palette_index = None;
+            } else if st.app.preview_palette_id.as_deref() == Some(pal_id) {
+                st.app.preview_palette_id = None;
             }
         });
     }

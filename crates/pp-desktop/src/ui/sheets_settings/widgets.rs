@@ -68,7 +68,7 @@ pub(crate) fn sheet_toggle(
 
 pub(crate) fn close_modal(st: &mut DesktopState) {
     st.app.active_modal = None;
-    st.app.preview_palette_index = None;
+    st.app.preview_palette_id = None;
 }
 
 pub(crate) fn modal_shell(key: &str, width: f32, max_h: f32, t: &PocketTokens, card: El) -> El {

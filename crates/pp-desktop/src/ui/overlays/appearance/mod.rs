@@ -9,6 +9,7 @@ use rune::{El, ScrollSpec, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::sheet_toggle;
@@ -32,10 +33,11 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
         .map(|dt| dt.name.as_str())
         .filter(|n| !n.trim().is_empty())
         .unwrap_or("System colors.toml");
+    let look_label = s.active_look_label();
     let subtitle = if is_desktop_theme {
-        format!("Desktop ({desktop_name}) · {} look", s.app.look.label())
+        format!("Desktop ({desktop_name}) · {look_label} look")
     } else {
-        format!("{} · {} look", s.app.active_palette().name, s.app.look.label())
+        format!("{} · {look_label} look", s.app.active_palette().name)
     };
     let header = modal_header_with_icon(
         &icons::PALETTE,
@@ -46,13 +48,17 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
         close_active_modal,
     );
 
-    // 1. Look selector cards (Pocket vs Lantern)
-    let mut look_row = row().w_full().gap(10.0);
+    // 1. Look selector cards (built-in Pocket / Lantern, plus usable stylesheet-only server looks: X-181)
+    let active_server_look_id = s.active_server_look().map(|theme| theme.id.as_str());
+    let mut look_grid = el()
+        .key("look-grid")
+        .w_full()
+        .auto_fill_columns(180.0)
+        .gap(10.0);
     for &look in ThemeLook::ALL {
-        let active = s.app.look == look;
+        let active = active_server_look_id.is_none() && s.app.look == look;
         let card = col()
             .key(format!("look-card-{}", look.id()))
-            .grow(1.0)
             .min_w(0.0)
             .padding(12.0)
             .gap(4.0)
@@ -70,12 +76,16 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
             .child(
                 row()
                     .w_full()
+                    .min_w(0.0)
+                    .gap(6.0)
                     .items_center()
                     .justify_between()
                     .child(
                         text(look.label())
                             .font(k.ty.ui_medium)
-                            .color(if active { t.brand } else { t.text }),
+                            .color(if active { t.brand } else { t.text })
+                            .truncate()
+                            .fluid(),
                     )
                     .child(if active {
                         badge_pill("Active", t.brand, t.brand.alpha(0.18), k, t)
@@ -87,9 +97,9 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                 text(look.description())
                     .font(k.ty.small)
                     .color(t.muted)
-                    .wrap(),
+                    .flow(),
             );
-        look_row = look_row.child(sheet_toggle(
+        look_grid = look_grid.child(sheet_toggle(
             card,
             look.label(),
             Some(look.description()),
@@ -99,6 +109,81 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                 st.choose_look(look);
             },
         ));
+    }
+    if let Some(themes) = s.app.server_themes.as_deref() {
+        for theme in themes.iter().filter(|theme| {
+            theme.usable
+                && !theme.css.is_empty()
+                && !theme.has_palette()
+                && ThemeLook::from_id(&theme.id).is_none()
+        }) {
+            let active = active_server_look_id == Some(theme.id.as_str());
+            let label = theme.display_name().to_string();
+            let desc = theme
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+                .unwrap_or(if theme.has_palette() {
+                    "Server theme with own colors"
+                } else {
+                    "Server stylesheet look"
+                })
+                .to_string();
+            let id = theme.id.clone();
+            let card = col()
+                .key(format!("look-card-{}", theme.id))
+                .min_w(0.0)
+                .padding(12.0)
+                .gap(4.0)
+                .radius(t.r_card)
+                .fill(if active { t.brand_soft } else { t.card })
+                .border(
+                    1.0,
+                    if active {
+                        t.brand.alpha(0.55)
+                    } else {
+                        t.hair
+                    },
+                )
+                .hover_fill(if active { t.brand_soft } else { k.c.hover })
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            text(label.clone())
+                                .font(k.ty.ui_medium)
+                                .color(if active { t.brand } else { t.text })
+                                .truncate()
+                                .fluid(),
+                        )
+                        .child(if active {
+                            badge_pill("Active", t.brand, t.brand.alpha(0.18), k, t)
+                        } else {
+                            el()
+                        }),
+                )
+                .child(
+                    text(desc.clone())
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .flow(),
+                );
+            look_grid = look_grid.child(sheet_toggle(
+                card,
+                label,
+                Some(desc.as_str()),
+                active,
+                k,
+                move |st: &mut DesktopState| {
+                    st.choose_server_look(&id);
+                },
+            ));
+        }
     }
 
     let palette_grid = render_palette_grid(s, is_desktop_theme, desktop_name, k, t);
@@ -114,7 +199,7 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
                 .w_full()
                 .gap(8.0)
                 .child(text("LOOK").font(k.ty.small_medium).color(t.faint))
-                .child(look_row),
+                .child(look_grid),
         )
         .children(self::themes::render_server_themes(s, k, t))
         .child(
@@ -424,6 +509,158 @@ mod t75_tests {
             .unwrap_or_default();
         assert_eq!(pocket_name, "Pocket");
         assert_eq!(lantern_name, "Lantern");
+    }
+}
+
+#[cfg(test)]
+mod t80_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use pp_protocol::types::{ServerEvent, ThemeInfo};
+    use pp_state::ThemeLook;
+    use rune::{Env, Runtime};
+    use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::theme_kit::{PocketTheme, ThemeFonts};
+    use crate::worker::{BackendCommand, BackendEvent};
+
+    const THEMES_WITH_STYLESHEET_LOOK: &str = r##"[
+      {"id": "pocket", "name": "Pocket", "builtIn": true, "css": ["/themes/pocket/r1/theme.css"],
+       "fonts": [], "rev": "r1", "usable": true},
+      {"id": "lantern", "name": "Lantern", "builtIn": true, "css": ["/themes/lantern/r1/theme.css"],
+       "colors": {"mode": "dark", "background": "#211e1b", "foreground": "#ddd3c4", "accent": "#d0a463"},
+       "fonts": [], "rev": "r1", "usable": true},
+      {"id": "gallery-look", "name": "Gallery Look",
+       "description": "A stylesheet-only look from the gallery without colors.toml",
+       "builtIn": false, "css": ["/themes/gallery-look/g1/theme.css"],
+       "fonts": [], "typography": {"sans": "Pocket Inter", "mono": "Pocket Iosevka", "ligatures": true},
+       "rev": "g1", "usable": true}
+    ]"##;
+
+    fn make_state() -> (DesktopState, UnboundedReceiver<BackendCommand>) {
+        let mut st = DesktopState::default();
+        st.apply_scene("appearance");
+        st.app.demo_mode = false;
+        st.set_prefs_saver_for_test(Duration::from_secs(3600), Arc::new(|_| Ok(())));
+        let (tx, rx) = unbounded_channel();
+        st.cmd_tx = Some(tx);
+        let list: Vec<ThemeInfo> =
+            serde_json::from_str(THEMES_WITH_STYLESHEET_LOOK).expect("theme list parses");
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::Themes(list)));
+        (st, rx)
+    }
+
+    fn run(st: DesktopState) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        rt
+    }
+
+    fn drain(rx: &mut UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
+        let mut out = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            out.push(cmd);
+        }
+        out
+    }
+
+    #[test]
+    fn t80_x181_stylesheet_theme_applies() {
+        let (mut st, mut rx) = make_state();
+        st.app.look = ThemeLook::Pocket;
+        st.select_theme_id("gruvbox");
+
+        // 1. Stylesheet-only server theme's CSS must be requested so its `--o-*` tokens load.
+        let asked: Vec<_> = drain(&mut rx)
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                BackendCommand::LoadThemeStylesheets { sheets } => Some(sheets),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(
+            asked.iter().any(|(id, rev, paths)| {
+                id == "gallery-look"
+                    && rev.as_deref() == Some("g1")
+                    && paths == &vec!["/themes/gallery-look/g1/theme.css".to_string()]
+            }),
+            "X-181: stylesheet-only server theme must request its stylesheets: {asked:?}"
+        );
+
+        // Deliver stylesheet tokens for the stylesheet-only theme.
+        let css = ":root { --o-bg: #112233; --o-accent: #ff6600; }";
+        st.apply_backend_event(BackendEvent::ThemeStylesheetsLoaded {
+            tokens: vec![(
+                "gallery-look".into(),
+                Some("g1".into()),
+                pp_state::parse_css_tokens(css),
+            )],
+        });
+
+        let mut rt = run(st);
+        assert_no_horizontal_overflow(&rt, "appearance-scroll", "appearance with stylesheet look");
+
+        // 2. Stylesheet-only theme appears as a Look card with proper toggle button a11y.
+        let card = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("look-card-gallery-look"))
+            .expect("X-181: stylesheet-only theme must appear as a look choice (`look-card-gallery-look`)");
+        assert_eq!(card.role, "button", "look-card-gallery-look must have role button");
+        assert!(card.focusable, "look-card-gallery-look must be Tab-focusable");
+        let name = card
+            .accessible_name
+            .as_deref()
+            .or(card.label.as_deref())
+            .unwrap_or_default();
+        assert_eq!(name, "Gallery Look");
+
+        // Before selecting Gallery Look, Gruvbox's colors are untouched.
+        assert_eq!(PocketTheme::from_state(&rt.state).spec.bg, 0x282828);
+
+        // 3. Clicking the look card applies the stylesheet-only theme's `--o-*` tokens and fonts
+        //    while keeping the chosen palette (`gruvbox`).
+        rt.click("look-card-gallery-look");
+        rt.frame(3.0);
+        assert_eq!(
+            rt.state.theme_id, "gruvbox",
+            "X-181: stylesheet-only look keeps the active palette"
+        );
+        let applied = PocketTheme::from_state(&rt.state);
+        assert_eq!(applied.spec.bg, 0x112233, "X-181: stylesheet `--o-bg` must apply");
+        assert_eq!(applied.spec.accent, 0xff6600, "X-181: stylesheet `--o-accent` must apply");
+        assert_eq!(applied.spec.fg, 0xd4be98, "X-181: non-overridden tokens stay from Gruvbox");
+        let fonts = ThemeFonts::from_state(&rt.state);
+        assert_eq!(fonts.sans, "Inter");
+        assert_eq!(fonts.mono, "Iosevka, IBM Plex Mono");
+        assert_eq!(fonts.ligatures, Some(true));
+        assert_eq!(rt.state.theme_default_here().look, "gallery-look");
+
+        // 4. Switching back to Pocket removes the stylesheet-only theme's token overrides.
+        rt.click("look-card-pocket");
+        rt.frame(4.0);
+        assert_eq!(
+            PocketTheme::from_state(&rt.state).spec.bg,
+            0x282828,
+            "X-181: choosing Pocket must clear the server look's token overrides"
+        );
+
+        // 5. Applying via the server theme row's "Use this look" button also works.
+        rt.click("server-theme-gallery-look");
+        rt.frame(4.5);
+        rt.click("server-theme-use-gallery-look");
+        rt.frame(5.0);
+        assert_eq!(
+            PocketTheme::from_state(&rt.state).spec.bg,
+            0x112233,
+            "X-181: server theme row button must apply stylesheet-only look"
+        );
     }
 }
 

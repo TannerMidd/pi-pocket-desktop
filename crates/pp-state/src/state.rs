@@ -640,7 +640,7 @@ pub struct AppState {
 
     pub look: ThemeLook,
     pub palette_index: usize,
-    pub preview_palette_index: Option<usize>,
+    pub preview_palette_id: Option<String>,
     pub density: Density,
     pub column_width: ColumnWidth,
     pub thinking_mode: ThinkingMode,
@@ -891,7 +891,7 @@ impl Default for AppState {
 
             look: ThemeLook::Pocket,
             palette_index: 0,
-            preview_palette_index: None,
+            preview_palette_id: None,
             density: Density::Comfortable,
             column_width: ColumnWidth::Comfortable,
             thinking_mode: ThinkingMode::Folded,
@@ -1069,7 +1069,12 @@ impl AppState {
 
     /// Returns the currently active palette, honoring live hover previews.
     pub fn active_palette(&self) -> &'static PaletteDef {
-        palette_at(self.preview_palette_index.unwrap_or(self.palette_index))
+        let preview_idx = self
+            .preview_palette_id
+            .as_deref()
+            .and_then(crate::themes::palette_by_id)
+            .map(|(idx, _)| idx);
+        palette_at(preview_idx.unwrap_or(self.palette_index))
     }
 
     /// Returns the projected room for the active primary conversation, if any.

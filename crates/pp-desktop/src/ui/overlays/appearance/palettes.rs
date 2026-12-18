@@ -194,10 +194,11 @@ pub(super) fn render_palette_grid(
             )
         });
     let dc = CardColors::from(&desktop_palette);
+    let desktop_previewed = s.app.preview_palette_id.as_deref() == Some("desktop");
     let desktop_card = card_frame(
         "pal-card-desktop-omarchy".to_string(),
         is_desktop_theme,
-        false,
+        desktop_previewed,
         dc,
         t,
     )
@@ -208,6 +209,13 @@ pub(super) fn render_palette_grid(
         st.save_prefs();
         st.send_command(BackendCommand::LoadDesktopTheme);
         st.send_command(BackendCommand::SetDesktopThemePolling { enabled: true });
+    })
+    .on_hover_change(|st: &mut DesktopState, inside: bool, _tx: &mut Tx| {
+        if inside {
+            st.app.preview_palette_id = Some("desktop".to_string());
+        } else if st.app.preview_palette_id.as_deref() == Some("desktop") {
+            st.app.preview_palette_id = None;
+        }
     })
     .child(
         row()
@@ -244,10 +252,17 @@ pub(super) fn render_palette_grid(
         .w_full()
         .auto_fill_columns(CARD_MIN_W)
         .gap(10.0);
+    let is_server_theme = !is_desktop_theme
+        && palette_by_id(&s.theme_id).is_none()
+        && s.app
+            .server_themes
+            .as_deref()
+            .and_then(|themes| server_palette(themes, &s.theme_id, crate::theme_kit::system_light()))
+            .is_some();
     for (idx, pal) in PALETTES.iter().enumerate() {
-        let selected = !is_desktop_theme && s.app.palette_index == idx;
-        let previewed = s.app.preview_palette_index == Some(idx);
-        cards = cards.child(render_palette_card(idx, pal, selected, previewed, k, t));
+        let selected = !is_desktop_theme && !is_server_theme && s.app.palette_index == idx;
+        let previewed = s.app.preview_palette_id.as_deref() == Some(pal.id);
+        cards = cards.child(render_palette_card(pal, selected, previewed, k, t));
     }
     // The server's theme folders add their palettes after the app's own (web `folderPaletteIds`,
     // P-051). One the app has built in (Lantern) shows once.
@@ -258,7 +273,8 @@ pub(super) fn render_palette_grid(
             }
             if let Some(pal) = server_palette(themes, &id, crate::theme_kit::system_light()) {
                 let selected = s.theme_id == id;
-                cards = cards.child(render_server_palette_card(id, &pal, selected, k, t));
+                let previewed = s.app.preview_palette_id.as_deref() == Some(id.as_str());
+                cards = cards.child(render_server_palette_card(id, &pal, selected, previewed, k, t));
             }
         }
     }
@@ -267,7 +283,6 @@ pub(super) fn render_palette_grid(
 }
 
 fn render_palette_card(
-    idx: usize,
     pal: &PaletteDef,
     selected: bool,
     previewed: bool,
@@ -285,9 +300,9 @@ fn render_palette_card(
         })
         .on_hover_change(move |st: &mut DesktopState, inside: bool, _tx: &mut Tx| {
             if inside {
-                st.app.preview_palette_index = Some(idx);
-            } else if st.app.preview_palette_index == Some(idx) {
-                st.app.preview_palette_index = None;
+                st.app.preview_palette_id = Some(pal_id.to_string());
+            } else if st.app.preview_palette_id.as_deref() == Some(pal_id) {
+                st.app.preview_palette_id = None;
             }
         })
         .child(mini_desk(c))
@@ -300,12 +315,14 @@ fn render_server_palette_card(
     id: String,
     pal: &Palette,
     selected: bool,
+    previewed: bool,
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
     let c = CardColors::from(pal);
     let key = format!("pal-card-{id}");
-    let card = card_frame(key, selected, false, c, t)
+    let hover_id = id.clone();
+    let card = card_frame(key, selected, previewed, c, t)
         .min_w(0.0)
         .child(mini_desk(c))
         .child(card_name(&pal.name, pal.is_light, c, k))
@@ -314,6 +331,13 @@ fn render_server_palette_card(
         st.select_theme_id(id.clone());
     })
     .min_w(0.0)
+    .on_hover_change(move |st: &mut DesktopState, inside: bool, _tx: &mut Tx| {
+        if inside {
+            st.app.preview_palette_id = Some(hover_id.clone());
+        } else if st.app.preview_palette_id.as_deref() == Some(hover_id.as_str()) {
+            st.app.preview_palette_id = None;
+        }
+    })
 }
 
 /// The launcher's swatch of a palette (`.launcher-item .swatch`, `web/launcher.js:1368-1377`,
@@ -340,4 +364,140 @@ pub(crate) fn launcher_swatch(p: &PaletteDef, t: &PocketTokens) -> El {
                 .child(tile(p.green))
                 .child(tile(p.red)),
         )
+}
+
+#[cfg(test)]
+mod t80_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use pp_protocol::types::{ServerEvent, ThemeInfo};
+    use rune::{Env, Runtime};
+    use tokio::sync::mpsc::unbounded_channel;
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::rect_of;
+    use crate::theme_kit::PocketTheme;
+    use crate::worker::BackendEvent;
+
+    const THEMES: &str = r##"[
+      {"id": "pocket", "name": "Pocket", "builtIn": true, "css": ["/themes/pocket/r1/theme.css"],
+       "fonts": [], "rev": "r1", "usable": true},
+      {"id": "cat", "name": "Cat", "builtIn": false, "css": [],
+       "colors": {"mode": "dark", "background": "#1e1e2e", "foreground": "#cdd6f4", "accent": "#89b4fa"},
+       "colorsLight": {"mode": "light", "background": "#eff1f5", "foreground": "#4c4f69", "accent": "#1e66f5"},
+       "fonts": [], "rev": "c1", "usable": true}
+    ]"##;
+
+    fn make_state() -> DesktopState {
+        let mut st = DesktopState::default();
+        st.apply_scene("appearance");
+        st.app.demo_mode = false;
+        st.set_prefs_saver_for_test(Duration::from_secs(3600), Arc::new(|_| Ok(())));
+        let (tx, _rx) = unbounded_channel();
+        st.cmd_tx = Some(tx);
+        let list: Vec<ThemeInfo> = serde_json::from_str(THEMES).expect("theme list parses");
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::Themes(list)));
+        st.select_theme_id("gruvbox");
+        st
+    }
+
+    fn scroll_into_view(rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64) {
+        for _ in 0..24 {
+            let scroller = rect_of(rt, "appearance-scroll");
+            let target = rect_of(rt, key);
+            if target[1] >= scroller[1] + 4.0
+                && target[1] + target[3] <= scroller[1] + scroller[3] - 4.0
+            {
+                break;
+            }
+            let delta = if target[1] + target[3] > scroller[1] + scroller[3] - 4.0 {
+                -((target[1] + target[3]) - (scroller[1] + scroller[3] - 48.0)).max(160.0)
+            } else {
+                ((scroller[1] + 48.0) - target[1]).max(160.0)
+            };
+            rt.wheel(
+                scroller[0] + scroller[2] * 0.5,
+                scroller[1] + scroller[3] * 0.5,
+                delta,
+            );
+            for _ in 0..4 {
+                *clock += 0.25;
+                rt.frame(*clock);
+            }
+        }
+    }
+
+    #[test]
+    fn t80_x180_server_card_hover_previews() {
+        let mut rt = Runtime::new(
+            make_state(),
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            clock += 0.5;
+            rt.frame(clock);
+        }
+        assert_eq!(PocketTheme::from_state(&rt.state).spec.bg, 0x282828, "starts on Gruvbox");
+
+        // Hover server theme card `cat` -> live preview switches to Cat dark (#1e1e2e).
+        scroll_into_view(&mut rt, "pal-card-cat", &mut clock);
+        let cat_rect = rect_of(&rt, "pal-card-cat");
+        rt.pointer_move(cat_rect[0] + cat_rect[2] * 0.5, cat_rect[1] + cat_rect[3] * 0.5);
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(
+            PocketTheme::from_state(&rt.state).spec.bg,
+            0x1e1e2e,
+            "X-180: hovering server palette card `cat` must preview its dark colors"
+        );
+        assert_eq!(rt.state.theme_id, "gruvbox", "hover preview must not overwrite chosen theme_id");
+
+        // Hover server light half card `cat@light` -> previews Cat light (#eff1f5).
+        scroll_into_view(&mut rt, "pal-card-cat@light", &mut clock);
+        let light_rect = rect_of(&rt, "pal-card-cat@light");
+        rt.pointer_move(
+            light_rect[0] + light_rect[2] * 0.5,
+            light_rect[1] + light_rect[3] * 0.5,
+        );
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(
+            PocketTheme::from_state(&rt.state).spec.bg,
+            0xeff1f5,
+            "X-180: hovering server palette card `cat@light` must preview its light colors"
+        );
+
+        // Moving pointer off the card reverts to Gruvbox (#282828).
+        rt.pointer_move(8.0, 8.0);
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(
+            PocketTheme::from_state(&rt.state).spec.bg,
+            0x282828,
+            "X-180: leaving server palette card must revert to the active palette"
+        );
+
+        // Built-in palette hover preview still works (`nord` = #2e3440).
+        scroll_into_view(&mut rt, "pal-card-nord", &mut clock);
+        let nord_rect = rect_of(&rt, "pal-card-nord");
+        rt.pointer_move(
+            nord_rect[0] + nord_rect[2] * 0.5,
+            nord_rect[1] + nord_rect[3] * 0.5,
+        );
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(
+            PocketTheme::from_state(&rt.state).spec.bg,
+            0x2e3440,
+            "X-180: built-in palette card hover preview must keep working"
+        );
+        rt.pointer_move(8.0, 8.0);
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(PocketTheme::from_state(&rt.state).spec.bg, 0x282828);
+    }
 }
