@@ -594,6 +594,11 @@ pub struct DesktopState {
     /// Normalized (sorted, deduped) set of peek tile ids last sent via `SubscribePeeks`
     /// while the Peeks tab is open (X-107).
     pub last_peeks_sent: Option<Vec<ConversationId>>,
+    /// Per-conversation soft line wrap switch for the Files inspector viewer (SC-04).
+    pub file_viewer_wrap: HashMap<ConversationId, bool>,
+    /// Generation cell tracked inside `render_file_viewer` so wrap toggles and image fetch
+    /// updates invalidate the enclosing `inspector-window` memo immediately (SC-04, SC-05).
+    pub file_viewer_ui_gen: std::rc::Rc<std::cell::Cell<u64>>,
     // ── lane: people ──────────────────────────────────────────────────
     //    people: add new items at the end of this lane.
     // ── end of people lane header ──
@@ -885,6 +890,8 @@ impl DesktopState {
             //    panels.files_browser: add new items at the end of this lane.
             // ── end of panels.files_browser lane header ──
             last_peeks_sent: None,
+            file_viewer_wrap: HashMap::new(),
+            file_viewer_ui_gen: std::rc::Rc::new(std::cell::Cell::new(0)),
             // ── lane: people ──────────────────────────────────────────────────
             //    people: add new items at the end of this lane.
             // ── end of people lane header ──
@@ -1451,6 +1458,7 @@ impl DesktopState {
         self.retry_requests.clear();
         self.changes_revert_pending.clear();
         self.last_peeks_sent = None;
+        self.file_viewer_wrap.clear();
         self.queue_interrupt_pending = None;
         self.autocomplete_idx = 0;
         self.autocomplete_hide_slash = false;

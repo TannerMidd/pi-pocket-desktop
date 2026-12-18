@@ -363,10 +363,17 @@ impl DesktopState {
             //    transcript.view: add new items at the end of this lane.
             // ── end of transcript.view lane header ──
             BackendEvent::ImageBytesReady { key, bytes } => {
+                let is_file = key.starts_with("file:");
                 self.cache_image_bytes(key, bytes);
+                if is_file {
+                    self.bump_file_viewer_ui();
+                }
             }
             BackendEvent::ImageFetchFailed { key } => {
                 self.mark_image_fetch_failed(&key);
+                if key.starts_with("file:") {
+                    self.bump_file_viewer_ui();
+                }
             }
             // ── lane: transcript.tools ────────────────────────────────────────
             //    transcript.tools: add new items at the end of this lane.
