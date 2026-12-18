@@ -984,6 +984,24 @@ fn launcher_action_entries(state: &AppState) -> Vec<DynamicAction> {
         );
     }
 
+    let relay_available = is_owner
+        && (state
+            .server_meta
+            .ui
+            .iter()
+            .any(|m| m.module == "pocket-relay")
+            || has_extension(state, "relay"));
+    if relay_available {
+        push_action(
+            &mut out,
+            "relay",
+            "Relay",
+            "Bring messages from Discord, Telegram, Slack, and more into a session",
+            "relay connector discord telegram slack matrix rss bot",
+            "",
+        );
+    }
+
     if is_owner {
         push_action(
             &mut out,

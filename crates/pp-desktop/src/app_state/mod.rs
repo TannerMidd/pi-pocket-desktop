@@ -687,6 +687,8 @@ pub struct DesktopState {
     // ── lane: extensions.relay ────────────────────────────────────────
     //    extensions.relay: add new items at the end of this lane.
     // ── end of extensions.relay lane header ──
+    /// Relay connectors sheet state (B3-32a: P-230). Boxed to keep `DesktopState` compact.
+    pub(crate) relay_ui: Box<crate::ui::sheets_relay::RelaySheetState>,
     // ── lane: extensions.sandbox ──────────────────────────────────────
     //    extensions.sandbox: add new items at the end of this lane.
     // ── end of extensions.sandbox lane header ──
@@ -1036,6 +1038,7 @@ impl DesktopState {
             // ── lane: extensions.relay ────────────────────────────────────────
             //    extensions.relay: add new items at the end of this lane.
             // ── end of extensions.relay lane header ──
+            relay_ui: Box::default(),
             // ── lane: extensions.sandbox ──────────────────────────────────────
             //    extensions.sandbox: add new items at the end of this lane.
             // ── end of extensions.sandbox lane header ──
@@ -1585,6 +1588,7 @@ impl DesktopState {
         self.cleanup_plan = None;
         self.cleanup_job = None;
         *self.cleanup_ui = Default::default();
+        *self.relay_ui = Default::default();
         self.invite_qr_pixels = None;
         self.tag_edit_ids.clear();
         self.undo_archive_ids.clear();

@@ -378,6 +378,9 @@ impl DesktopState {
                 self.app.active_modal = Some(ActiveModal::Hooks);
                 self.dispatch(AppAction::LoadHooks);
             }
+            "relay" => {
+                crate::ui::sheets_relay::open_relay_sheet(self);
+            }
             "pi-sessions" => {
                 self.app.active_modal = Some(ActiveModal::PiSessions);
                 self.dispatch(AppAction::LoadPiSessions(None));

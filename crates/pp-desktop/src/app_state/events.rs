@@ -58,6 +58,12 @@ impl DesktopState {
                     }
                     _ => None,
                 };
+                let relay_ext_event = match &sev {
+                    ServerEvent::ExtEvent(e) if e.module == "pocket-relay" => {
+                        Some((e.event.clone(), e.data.clone()))
+                    }
+                    _ => None,
+                };
                 let prev_detected_access = if is_hello {
                     self.app.server_meta.access.clone()
                 } else {
@@ -132,6 +138,9 @@ impl DesktopState {
                     if self.updates.polling_since.is_some() {
                         self.send_command(BackendCommand::LoadUpdatesStatus);
                     }
+                    if crate::ui::sheets_relay::relay_available(self) && !self.app.demo_mode {
+                        self.send_command(BackendCommand::LoadRelayConnectors);
+                    }
                     if let Some(cid) = self.app.active_session {
                         self.maybe_load_room_extensions(cid, true);
                         self.maybe_load_trust(cid, false);
@@ -197,6 +206,9 @@ impl DesktopState {
                 }
                 if let Some((ev_name, data)) = design_ext_event {
                     self.handle_design_ext_event(&ev_name, &data);
+                }
+                if let Some((ev_name, data)) = relay_ext_event {
+                    crate::ui::sheets_relay::handle_relay_ext_event(self, &ev_name, &data);
                 }
                 if clear_surface_pending {
                     self.surface_pending.clear();
@@ -1048,6 +1060,32 @@ impl DesktopState {
             // ── lane: extensions.relay ────────────────────────────────────────
             //    extensions.relay: add new items at the end of this lane.
             // ── end of extensions.relay lane header ──
+            BackendEvent::RelayConnectorsLoaded(resp) => {
+                self.relay_ui.data = Some(resp);
+                self.relay_ui.loading = false;
+                self.relay_ui.load_error = None;
+                self.relay_ui.prune_confirm();
+            }
+            BackendEvent::RelayConnectorsFailed { error } => {
+                self.relay_ui.loading = false;
+                self.relay_ui.load_error = Some(error);
+            }
+            BackendEvent::RelayConnectorUpdated(view) => {
+                self.relay_ui.busy_ids.remove(&view.id);
+                self.relay_ui.row_errors.remove(&view.id);
+                self.relay_ui.upsert(*view);
+            }
+            BackendEvent::RelayConnectorUpdateFailed { id, error } => {
+                self.relay_ui.busy_ids.remove(&id);
+                self.relay_ui.row_errors.insert(id, error);
+            }
+            BackendEvent::RelayConnectorDeleted { id } => {
+                self.relay_ui.drop_connector(&id);
+            }
+            BackendEvent::RelayConnectorDeleteFailed { id, error } => {
+                self.relay_ui.busy_ids.remove(&id);
+                self.relay_ui.row_errors.insert(id, error);
+            }
             // ── lane: extensions.sandbox ──────────────────────────────────────
             //    extensions.sandbox: add new items at the end of this lane.
             // ── end of extensions.sandbox lane header ──
