@@ -8,6 +8,7 @@ use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_button;
 
 
 // ---------------------------------------------------------------------------
@@ -38,19 +39,23 @@ pub(super) fn modal_header(
         title_col = title_col.child(text(sub).font(k.ty.small).color(t.muted).truncate());
     }
 
-    let close_btn = row()
-        .key(format!("modal-close-{title}"))
-        .size(28.0, 28.0)
-        .center()
-        .radius(7.0)
-        .hover_fill(k.c.hover)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(|st: &mut DesktopState| {
+    let close_btn = sheet_button(
+        row()
+            .key(format!("modal-close-{title}"))
+            .size(28.0, 28.0)
+            .center()
+            .radius(7.0)
+            .hover_fill(k.c.hover)
+            .help("Close")
+            .child(icons::svg(&icons::CLOSE, 14.5, t.muted).a11y_hidden()),
+        format!("Close {title}"),
+        false,
+        k,
+        |st: &mut DesktopState| {
             st.app.active_modal = None;
             st.app.preview_palette_id = None;
-        })
-        .child(icons::svg(&icons::CLOSE, 14.5, t.muted));
+        },
+    );
 
     row()
         .w_full()
