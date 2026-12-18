@@ -1266,42 +1266,49 @@ mod tests {
         assert_eq!(rt.state.lightbox_title, "Flow Diagram");
     }
 
-    #[test]
-    fn b216e_p096_memory_lesson_card_owner_sees_approve_viewer_does_not() {
-        let make_state = |owner: bool, role: &str, pending: bool, proposal: Option<MemoryProposal>| {
-            let mut st = room_with_tool(
-                "c-mem-1",
-                "memory",
-                json!({ "action": "add", "text": "Always run clippy before commit.", "scope": "project" }),
-                "Saved lesson (pending approval).",
-                Some(json!({ "lesson": "les-1" })),
-                false,
-                false,
-            );
-            st.app.user.role = role.into();
-            st.app.server_meta.extensions.push("pocket-memory".into());
-            st.app.rooms.get_mut(&101).unwrap().memory = Some(MemoryView {
-                pending_all: Some(false),
-                owner,
-                can_write: owner,
-                lessons: vec![MemoryLesson {
-                    id: "les-1".into(),
-                    text: "Always run clippy before commit.".into(),
-                    scope: "project".into(),
-                    project_name: Some("pi-pocket".into()),
-                    by_pi: true,
-                    by_name: None,
-                    pending,
-                    proposal,
-                    ..MemoryLesson::default()
-                }],
-                ..MemoryView::default()
-            });
-            st
-        };
+    fn b216e_p096_make_state(
+        owner: bool,
+        role: &str,
+        pending: bool,
+        proposal: Option<MemoryProposal>,
+    ) -> DesktopState {
+        let mut st = room_with_tool(
+            "c-mem-1",
+            "memory",
+            json!({ "action": "add", "text": "Always run clippy before commit.", "scope": "project" }),
+            "Saved lesson (pending approval).",
+            Some(json!({ "lesson": "les-1" })),
+            false,
+            false,
+        );
+        st.app.user.role = role.into();
+        st.app.server_meta.extensions.push("pocket-memory".into());
+        st.app.rooms.get_mut(&101).unwrap().memory = Some(MemoryView {
+            pending_all: Some(false),
+            owner,
+            can_write: owner,
+            lessons: vec![MemoryLesson {
+                id: "les-1".into(),
+                text: "Always run clippy before commit.".into(),
+                scope: "project".into(),
+                project_name: Some("pi-pocket".into()),
+                by_pi: true,
+                by_name: None,
+                pending,
+                proposal,
+                ..MemoryLesson::default()
+            }],
+            ..MemoryView::default()
+        });
+        st
+    }
 
+    /// Part 1 of `b216e_p096_memory_lesson_card_owner_sees_approve_viewer_does_not`, in its own
+    /// frame so that its `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b216e_p096_part_1() {
         // 1. Owner sees pending lesson text, Pending state, Approve & Discard buttons.
-        let mut st_owner = make_state(true, "owner", true, None);
+        let mut st_owner = b216e_p096_make_state(true, "owner", true, None);
         let (cmd_tx, mut cmd_rx) = tokio_mpsc::unbounded_channel();
         st_owner.cmd_tx = Some(cmd_tx);
         st_owner.app.demo_mode = false;
@@ -1397,9 +1404,14 @@ mod tests {
             find_by_key_suffix(&els_after, "-lesson-approve").is_none(),
             "approved lesson card must no longer show Approve button"
         );
+    }
 
+    /// Part 2 of `b216e_p096_memory_lesson_card_owner_sees_approve_viewer_does_not`, in its own
+    /// frame so that its `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b216e_p096_part_2() {
         // 2. Viewer sees pending lesson text and state, but NO Approve or Discard buttons.
-        let st_viewer = make_state(false, "viewer", true, None);
+        let st_viewer = b216e_p096_make_state(false, "viewer", true, None);
         let rt_viewer = run(st_viewer, (960.0, 700.0));
         let els_v = rt_viewer.elements();
         assert!(
@@ -1418,9 +1430,14 @@ mod tests {
             find_by_key_suffix(&els_v, "-lesson-discard").is_none(),
             "viewer must NOT see Discard button on pending lesson card"
         );
+    }
 
+    /// Part 3 of `b216e_p096_memory_lesson_card_owner_sees_approve_viewer_does_not`, in its own
+    /// frame so that its `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b216e_p096_part_3() {
         // 3. Proposed text replacement shows Now/New and Approve sends proposed text.
-        let mut st_prop = make_state(
+        let mut st_prop = b216e_p096_make_state(
             true,
             "owner",
             false,
@@ -1464,6 +1481,13 @@ mod tests {
             saw_prop_approve,
             "Approving a text proposal must send the proposed text"
         );
+    }
+
+    #[test]
+    fn b216e_p096_memory_lesson_card_owner_sees_approve_viewer_does_not() {
+        b216e_p096_part_1();
+        b216e_p096_part_2();
+        b216e_p096_part_3();
     }
 
     #[test]

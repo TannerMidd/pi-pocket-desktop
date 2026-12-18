@@ -1467,70 +1467,24 @@ mod tests {
         b107b_part_8();
     }
 
-    #[test]
-    fn b318d_p079_message_sheet_sets_mode_for_kind() {
-        let clipped_deploy = ClientEntry::User {
-            id: 11,
-            text: "Clipped deploy log body".into(),
-            images: 0,
-            from: None,
-            files: None,
-            at: None,
-            presentation: Some(EntryPresentation {
-                entry_kind: "x.deploy.run".into(),
-                label: "Deploy".into(),
-                summary: Some("prod".into()),
-                clipped: Some(4096),
-                prefixed: false,
-            }),
-        };
-        let second_deploy = ClientEntry::User {
-            id: 12,
-            text: "Second deploy body".into(),
-            images: 0,
-            from: None,
-            files: None,
-            at: None,
-            presentation: Some(EntryPresentation {
-                entry_kind: "x.deploy.run".into(),
-                label: "Deploy".into(),
-                summary: Some("staging".into()),
-                clipped: None,
-                prefixed: false,
-            }),
-        };
-        let other_kind = ClientEntry::User {
-            id: 13,
-            text: "Other module body".into(),
-            images: 0,
-            from: None,
-            files: None,
-            at: None,
-            presentation: Some(EntryPresentation {
-                entry_kind: "x.other.note".into(),
-                label: "Other".into(),
-                summary: Some("memo".into()),
-                clipped: None,
-                prefixed: false,
-            }),
-        };
-        let plain_user = user_entry(14, "Normal user message");
-
+    /// Part 1 of `b318d_p079_message_sheet_sets_mode_for_kind`, in its own frame so that its
+    /// `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b318d_part_1(room: RoomState) {
         // Regular user entry must not show the presentation choice section.
-        let room = make_room(vec![
-            clipped_deploy.clone(),
-            second_deploy.clone(),
-            other_kind.clone(),
-            plain_user.clone(),
-        ]);
-        let (mut st, _rx) = make_state(room.clone(), "owner", None, None);
+        let (mut st, _rx) = make_state(room, "owner", None, None);
         st.open_overlay(Overlay::MessageActions { entry_id: 14 });
         let rt_plain = run_ui(st);
         assert!(
             !has_key(&rt_plain, "msg-sheet-presentation-choice"),
             "P-079: plain user entry must not show presentation mode choice"
         );
+    }
 
+    /// Part 2 of `b318d_p079_message_sheet_sets_mode_for_kind`, in its own frame so that its
+    /// `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b318d_part_2(room: RoomState) {
         // Presented user entry shows Show / Fold / Hide segmented control and updates kind mode.
         let (mut st, mut rx) = make_state(room, "owner", None, None);
         st.open_overlay(Overlay::MessageActions { entry_id: 11 });
@@ -1608,7 +1562,12 @@ mod tests {
             has_key(&rt, "primary-presented-11-head") && has_key(&rt, "primary-presented-12-head"),
             "P-079: switching back to folded must restore folded lines"
         );
+    }
 
+    /// Part 3 of `b318d_p079_message_sheet_sets_mode_for_kind`, in its own frame so that its
+    /// `DesktopState` and `Runtime` are free when it ends (2 MB test stack).
+    #[inline(never)]
+    fn b318d_part_3() {
         // Long unspaced presentation label inside MessageSheet wraps cleanly without overflow.
         let long_room = make_room(vec![ClientEntry::User {
             id: 99,
@@ -1634,6 +1593,66 @@ mod tests {
             "message-actions",
             "message sheet presentation choice with long label",
         );
+    }
+
+    #[test]
+    fn b318d_p079_message_sheet_sets_mode_for_kind() {
+        let clipped_deploy = ClientEntry::User {
+            id: 11,
+            text: "Clipped deploy log body".into(),
+            images: 0,
+            from: None,
+            files: None,
+            at: None,
+            presentation: Some(EntryPresentation {
+                entry_kind: "x.deploy.run".into(),
+                label: "Deploy".into(),
+                summary: Some("prod".into()),
+                clipped: Some(4096),
+                prefixed: false,
+            }),
+        };
+        let second_deploy = ClientEntry::User {
+            id: 12,
+            text: "Second deploy body".into(),
+            images: 0,
+            from: None,
+            files: None,
+            at: None,
+            presentation: Some(EntryPresentation {
+                entry_kind: "x.deploy.run".into(),
+                label: "Deploy".into(),
+                summary: Some("staging".into()),
+                clipped: None,
+                prefixed: false,
+            }),
+        };
+        let other_kind = ClientEntry::User {
+            id: 13,
+            text: "Other module body".into(),
+            images: 0,
+            from: None,
+            files: None,
+            at: None,
+            presentation: Some(EntryPresentation {
+                entry_kind: "x.other.note".into(),
+                label: "Other".into(),
+                summary: Some("memo".into()),
+                clipped: None,
+                prefixed: false,
+            }),
+        };
+        let plain_user = user_entry(14, "Normal user message");
+
+        let room = make_room(vec![
+            clipped_deploy,
+            second_deploy,
+            other_kind,
+            plain_user,
+        ]);
+        b318d_part_1(room.clone());
+        b318d_part_2(room);
+        b318d_part_3();
     }
 }
 
