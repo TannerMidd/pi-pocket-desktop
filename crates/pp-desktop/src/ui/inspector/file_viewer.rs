@@ -1,23 +1,32 @@
-use pp_protocol::types::{
-    ConversationId, FileViewResponse,
-};
+use pp_protocol::types::{ConversationId, FileViewResponse};
 use pp_state::AppAction;
 use rune::{
-    Cursor, El, ScrollSpec, SurfaceFit, Tx, col, el, rich, row, text,
+    Cursor, El, FileDialogOptions, Icon, ScrollSpec, SurfaceFit, Tx, col, el, rich, row, text,
 };
-use rune_kit::syntax::{Highlighter, SyntaxTheme, lang_for_path};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::syntax::{Highlight, Highlighter, SyntaxTheme, lang_for_path};
+use rune_kit::{Kit, ScrollBar, headless};
 
 use crate::app_state::{DesktopState, Overlay};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens, scroll_bar_style};
 use crate::ui::icons;
+use crate::ui::markdown::{PocketMd, md_ctx};
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button, sheet_toggle};
+use crate::worker::{BackendCommand, default_downloads_dir};
 
-use super::widgets::{badge_pill, icon_small_button, icon_primary_button, format_bytes};
 use super::files::{insert_at_path_into_composer, is_image_path};
+use super::widgets::{badge_pill, format_bytes, icon_primary_button};
 
 pub(super) const FILE_PREVIEW_MAX_LINES: usize = 350;
 pub(super) const FILE_PREVIEW_MAX_BYTES: usize = 24 * 1024;
+const FILE_PREVIEW_JUMP_MAX_LINES: usize = 3000;
+const FILE_PREVIEW_JUMP_MAX_BYTES: usize = 256 * 1024;
+
+static ICON_DOWNLOAD: Icon = Icon {
+    name: "download",
+    view: 24.0,
+    body: r#"<path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 
 impl DesktopState {
     /// Bumps the generation cell tracked by `render_file_viewer` so enclosing memos
@@ -28,12 +37,41 @@ impl DesktopState {
     }
 }
 
-pub(super) fn truncate_preview_code(code: &str) -> (&str, bool) {
+fn is_markdown_path(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or("");
+    ext.eq_ignore_ascii_case("md")
+        || ext.eq_ignore_ascii_case("markdown")
+        || ext.eq_ignore_ascii_case("mdx")
+}
+
+fn is_downloadable_view(view: &FileViewResponse) -> bool {
+    view.entries.is_none() && view.kind != "folder" && view.kind != "other"
+}
+
+fn suggested_download_name(display_path: &str, fallback_path: &str) -> String {
+    for candidate in [display_path, fallback_path] {
+        let trimmed = candidate.trim().trim_end_matches('/');
+        if let Some(name) = trimmed.rsplit('/').next()
+            && !name.is_empty()
+            && name != "."
+            && name != ".."
+        {
+            return name.to_string();
+        }
+    }
+    "file".to_string()
+}
+
+fn truncate_preview_code_with_limits(
+    code: &str,
+    max_lines: usize,
+    max_bytes: usize,
+) -> (&str, bool) {
     let mut byte_end = code.len();
     let mut truncated = false;
 
-    if code.len() > FILE_PREVIEW_MAX_BYTES {
-        let mut cut = FILE_PREVIEW_MAX_BYTES;
+    if code.len() > max_bytes {
+        let mut cut = max_bytes;
         while cut > 0 && !code.is_char_boundary(cut) {
             cut -= 1;
         }
@@ -50,7 +88,7 @@ pub(super) fn truncate_preview_code(code: &str) -> (&str, bool) {
     for (idx, b) in slice.bytes().enumerate() {
         if b == b'\n' {
             line_count += 1;
-            if line_count >= FILE_PREVIEW_MAX_LINES {
+            if line_count >= max_lines {
                 if idx + 1 < code.len() {
                     return (&code[..idx], true);
                 }
@@ -62,6 +100,229 @@ pub(super) fn truncate_preview_code(code: &str) -> (&str, bool) {
     (slice, truncated)
 }
 
+pub(super) fn truncate_preview_code(code: &str) -> (&str, bool) {
+    truncate_preview_code_with_limits(code, FILE_PREVIEW_MAX_LINES, FILE_PREVIEW_MAX_BYTES)
+}
+
+fn truncate_preview_code_for_line(code: &str, target_line: Option<u32>) -> (&str, bool, usize) {
+    let want_lines = target_line
+        .map(|l| (l as usize).saturating_add(50))
+        .unwrap_or(FILE_PREVIEW_MAX_LINES);
+    if want_lines <= FILE_PREVIEW_MAX_LINES {
+        let (slice, trunc) = truncate_preview_code(code);
+        return (slice, trunc, FILE_PREVIEW_MAX_LINES);
+    }
+    let max_lines = want_lines.min(FILE_PREVIEW_JUMP_MAX_LINES);
+    let (slice, trunc) =
+        truncate_preview_code_with_limits(code, max_lines, FILE_PREVIEW_JUMP_MAX_BYTES);
+    (slice, trunc, max_lines)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn viewer_action_btn_tx(
+    key: &str,
+    icon: &'static Icon,
+    label_text: &str,
+    a11y_label: &str,
+    tooltip: &str,
+    k: &Kit,
+    t: &PocketTokens,
+    on_press: impl Fn(&mut DesktopState, &mut Tx) + 'static,
+) -> El {
+    let body = kit_focus_ring(
+        row()
+            .key(key)
+            .px(8.5)
+            .py(4.0)
+            .gap(4.5)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.card)
+            .border(1.0, t.hair_strong)
+            .hover_fill(t.card_raised)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .help(tooltip)
+            .child(icons::svg(icon, 12.5, t.muted).a11y_hidden())
+            .child(text(label_text).font(k.ty.small_medium).color(t.text)),
+        k,
+    );
+    headless::Button::new(body)
+        .label(a11y_label)
+        .press_on_return(true)
+        .on_press(on_press)
+        .build()
+}
+
+fn viewer_action_btn(
+    key: &str,
+    icon: &'static Icon,
+    label_text: &str,
+    a11y_label: &str,
+    tooltip: &str,
+    k: &Kit,
+    t: &PocketTokens,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let body = row()
+        .key(key)
+        .px(8.5)
+        .py(4.0)
+        .gap(4.5)
+        .items_center()
+        .radius(t.r_control)
+        .fill(t.card)
+        .border(1.0, t.hair_strong)
+        .hover_fill(t.card_raised)
+        .help(tooltip)
+        .child(icons::svg(icon, 12.5, t.muted).a11y_hidden())
+        .child(text(label_text).font(k.ty.small_medium).color(t.text));
+    sheet_button(body, a11y_label, false, k, on_press)
+}
+
+/// Splits `code` into `(1-based line number, byte_start, byte_end)` tuples excluding `\n` and
+/// trailing `\r`. Strips a single trailing newline so `"a\nb\n"` produces 2 lines (matching web).
+fn code_line_ranges(code: &str) -> Vec<(u32, usize, usize)> {
+    let trimmed = code.strip_suffix('\n').unwrap_or(code);
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut line_no = 1u32;
+    for (idx, b) in trimmed.bytes().enumerate() {
+        if b == b'\n' {
+            let end = if idx > start && trimmed.as_bytes()[idx - 1] == b'\r' {
+                idx - 1
+            } else {
+                idx
+            };
+            out.push((line_no, start, end));
+            line_no = line_no.saturating_add(1);
+            start = idx + 1;
+        }
+    }
+    let end = if trimmed.len() > start && trimmed.as_bytes()[trimmed.len() - 1] == b'\r' {
+        trimmed.len() - 1
+    } else {
+        trimmed.len()
+    };
+    out.push((line_no, start, end));
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_source_lines(
+    cid: ConversationId,
+    view_path: &str,
+    preview_code: &str,
+    highlights: &[Highlight],
+    syn_theme: &SyntaxTheme,
+    wrap_on: bool,
+    target_line: Option<u32>,
+    jump_gen: u64,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let lines = code_line_ranges(preview_code);
+    let max_line_no = lines.last().map(|(n, _, _)| *n).unwrap_or(1);
+    let digits = max_line_no.to_string().len();
+    let gutter_w = (digits as f32 * 8.0 + 10.0).max(26.0);
+
+    let mut code_col = if wrap_on {
+        col().key("file-viewer-code").w_full().min_w(0.0).gap(1.0)
+    } else {
+        col().key("file-viewer-code").items_start().gap(1.0)
+    };
+
+    let mut hi_cursor = 0usize;
+    let mut line_hl: Vec<Highlight> = Vec::new();
+
+    for (line_no, start, end) in lines {
+        while hi_cursor < highlights.len() && highlights[hi_cursor].0.end <= start {
+            hi_cursor += 1;
+        }
+        line_hl.clear();
+        let mut scan = hi_cursor;
+        while scan < highlights.len() {
+            let (ref r, paint) = highlights[scan];
+            if r.start >= end {
+                break;
+            }
+            let s_off = r.start.max(start) - start;
+            let e_off = r.end.min(end) - start;
+            if e_off > s_off {
+                line_hl.push((s_off..e_off, paint));
+            }
+            scan += 1;
+        }
+
+        let raw_line = &preview_code[start..end];
+        let is_target = target_line == Some(line_no);
+        let spans = if raw_line.is_empty() {
+            Vec::new()
+        } else {
+            syn_theme.spans(&line_hl, 0)
+        };
+        let display_line = if raw_line.is_empty() { " " } else { raw_line };
+
+        let line_text = if wrap_on {
+            rich(display_line, spans)
+                .font(k.ty.mono)
+                .color(t.body)
+                .grow(1.0)
+                .flow()
+                .selectable(true)
+        } else {
+            rich(display_line, spans)
+                .font(k.ty.mono)
+                .color(t.body)
+                .nowrap()
+                .selectable(true)
+        };
+
+        let gutter = row()
+            .w(gutter_w)
+            .justify_end()
+            .child(
+                text(line_no.to_string())
+                    .font(k.ty.mono)
+                    .color(if is_target { t.brand } else { t.faint })
+                    .selectable(false),
+            );
+
+        let mut line_row = row()
+            .key(format!("file-viewer-line-{line_no}"))
+            .gap(10.0)
+            .items_start()
+            .px(4.0)
+            .py(0.5)
+            .radius(3.0);
+        if wrap_on {
+            line_row = line_row.w_full().min_w(0.0);
+        }
+        if is_target {
+            let target_key = format!("file-viewer-line-{line_no}");
+            let anchor_key = format!(
+                "file-viewer-target-{cid}-{view_path}-{line_no}-{jump_gen}"
+            );
+            line_row = line_row
+                .fill(t.brand_soft)
+                .border_sides([0.0, 0.0, 0.0, 2.0], t.brand)
+                .child(
+                    el().key(anchor_key).size(0.0, 0.0).on_mount(
+                        move |_st: &mut DesktopState, tx: &mut Tx| {
+                            tx.scroll_center_in_instant(
+                                "file-viewer-scroll",
+                                target_key.clone(),
+                            );
+                        },
+                    ),
+                );
+        }
+        line_row = line_row.child(gutter).child(line_text);
+        code_col = code_col.child(line_row);
+    }
+
+    code_col
+}
 
 pub(super) fn render_file_viewer(
     s: &DesktopState,
@@ -74,7 +335,32 @@ pub(super) fn render_file_viewer(
 
     let is_image = view.kind == "image" || is_image_path(&view.path);
     let is_text = !is_image && view.text.is_some();
+    let is_markdown = is_text && is_markdown_path(&view.path);
+    let is_downloadable = is_downloadable_view(view);
+    let is_owner = s.app.user.role.eq_ignore_ascii_case("owner");
     let wrap_on = s.file_viewer_wrap.get(&cid).copied().unwrap_or(false);
+    let target_line = s
+        .app
+        .rooms
+        .get(&cid)
+        .and_then(|r| {
+            let matches_path = r
+                .selected_file_path
+                .as_deref()
+                .is_none_or(|p| p == view.path || p == view.display);
+            matches_path.then_some(r.selected_file_line).flatten()
+        })
+        .filter(|&l| l > 0);
+    let preview_on = if is_markdown {
+        s.file_viewer_preview
+            .get(&cid)
+            .filter(|(p, _)| p == &view.path)
+            .map(|(_, on)| *on)
+            .unwrap_or(target_line.is_none())
+    } else {
+        false
+    };
+    let jump_gen = s.file_viewer_jump_gen;
 
     let canonical_img_key = is_image.then(|| format!("file:{cid}:{}", view.path));
     let display_img_key = (is_image && !view.display.is_empty() && view.display != view.path)
@@ -111,18 +397,41 @@ pub(super) fn render_file_viewer(
     } else {
         (None, false, false)
     };
+    let md_copied = preview_on
+        .then(|| {
+            s.code_copied
+                .as_ref()
+                .filter(|(_, until)| s.now_secs < *until)
+                .map(|(id, _)| id.as_str())
+        })
+        .flatten();
+    let md_expanded_len = if preview_on {
+        s.code_expanded.len()
+    } else {
+        0
+    };
     let viewer_ver = (
-        cid,
-        view.path.as_str(),
-        view.display.as_str(),
-        view.kind.as_str(),
-        view.size,
-        view.truncated,
-        view.text.as_ref().map(String::len),
-        view.entries.as_ref().map(Vec::len),
-        wrap_on,
-        (img_state.0.as_deref(), img_state.1, img_state.2),
-        s.theme_memo_key(),
+        (
+            cid,
+            view.path.as_str(),
+            view.display.as_str(),
+            view.kind.as_str(),
+            view.size,
+            view.truncated,
+            view.text.as_ref().map(String::len),
+            view.entries.as_ref().map(Vec::len),
+        ),
+        (
+            wrap_on,
+            preview_on,
+            target_line,
+            jump_gen,
+            is_owner,
+            md_copied,
+            md_expanded_len,
+            (img_state.0.as_deref(), img_state.1, img_state.2),
+            s.theme_memo_key(),
+        ),
     );
 
     rune::memo("file-viewer-pane", viewer_ver, || {
@@ -134,6 +443,10 @@ pub(super) fn render_file_viewer(
         let lang = lang_for_path(&view.path);
         let path_for_attach = view.path.clone();
         let path_for_copy = view.path.clone();
+        let path_for_dl = view.path.clone();
+        let path_for_reveal = view.path.clone();
+        let path_for_preview = view.path.clone();
+        let download_name = suggested_download_name(display_path, &view.path);
 
         let mut viewer_header = row()
             .key("file-viewer-header")
@@ -168,8 +481,8 @@ pub(super) fn render_file_viewer(
                 .color(t.muted),
         );
 
-        if is_text {
-            let wrap_toggle = row()
+        if is_text && !preview_on {
+            let wrap_visual = row()
                 .key("file-viewer-wrap-toggle")
                 .px(7.0)
                 .py(2.5)
@@ -189,92 +502,228 @@ pub(super) fn render_file_viewer(
                 } else {
                     k.c.hover
                 })
-                .cursor(Cursor::Pointer)
-                .hit()
-                .role("button")
-                .focusable(true)
-                .press_on_return()
-                .label("Wrap long lines")
                 .help(if wrap_on {
                     "Disable soft line wrap"
                 } else {
                     "Wrap long lines"
-                })
-                .on_press(move |st: &mut DesktopState| {
-                    let entry = st.file_viewer_wrap.entry(cid).or_insert(false);
-                    *entry = !*entry;
-                    st.bump_file_viewer_ui();
                 })
                 .child(
                     text("Wrap")
                         .font(k.ty.small_medium)
                         .color(if wrap_on { t.brand } else { t.text }),
                 );
+            let wrap_toggle = sheet_toggle(
+                wrap_visual,
+                "Wrap long lines",
+                None,
+                wrap_on,
+                k,
+                move |st: &mut DesktopState| {
+                    let entry = st.file_viewer_wrap.entry(cid).or_insert(false);
+                    *entry = !*entry;
+                    st.bump_file_viewer_ui();
+                },
+            );
             viewer_header = viewer_header.child(wrap_toggle);
         }
 
-        viewer_header = viewer_header.child(
+        viewer_header = viewer_header.child(sheet_button(
             row()
                 .key("file-viewer-close")
                 .size(22.0, 22.0)
                 .center()
                 .radius(t.r_row)
                 .hover_fill(k.c.hover)
-                .cursor(Cursor::Pointer)
-                .hit()
                 .help("Close file preview")
-                .on_press(move |st: &mut DesktopState| {
-                    if let Some(r) = st.app.rooms.get_mut(&cid) {
-                        r.selected_file_view = None;
-                    }
-                })
-                .child(icons::svg(&icons::CLOSE, 13.0, t.muted)),
-        );
+                .child(icons::svg(&icons::CLOSE, 13.0, t.muted).a11y_hidden()),
+            "Close file preview",
+            false,
+            k,
+            move |st: &mut DesktopState| {
+                if let Some(r) = st.app.rooms.get_mut(&cid) {
+                    r.selected_file_view = None;
+                    r.selected_file_line = None;
+                }
+            },
+        ));
 
-        let action_bar = row()
+        let mut action_bar = row()
             .key("file-viewer-actions")
             .w_full()
             .px(10.0)
             .py(6.0)
             .gap(6.0)
             .items_center()
+            .flex_wrap()
             .fill(t.panel)
-            .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-            .child(
-                icon_small_button(
-                    &icons::CLIP,
-                    "Attach to composer",
-                    k,
-                    t,
-                    move |st: &mut DesktopState| {
-                        insert_at_path_into_composer(st, &path_for_attach);
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.hair);
+
+        if is_markdown {
+            let preview_visual = row()
+                .key("file-viewer-preview-toggle")
+                .px(8.5)
+                .py(4.0)
+                .gap(4.5)
+                .items_center()
+                .radius(t.r_control)
+                .fill(if preview_on { t.brand_soft } else { t.card })
+                .border(
+                    1.0,
+                    if preview_on {
+                        t.brand.alpha(0.45)
+                    } else {
+                        t.hair_strong
                     },
                 )
-                .key("file-viewer-attach"),
-            )
-            .child(
-                row()
-                    .key("file-viewer-copy-path")
-                    .px(9.0)
-                    .py(4.0)
-                    .gap(5.0)
-                    .items_center()
-                    .radius(t.r_control)
-                    .fill(t.card)
-                    .border(1.0, t.hair_strong)
-                    .hover_fill(t.card_raised)
-                    .cursor(Cursor::Pointer)
-                    .hit()
-                    .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
-                        tx.copy(path_for_copy.clone());
-                        st.app
-                            .push_notice("info", format!("Copied path: {path_for_copy}"));
-                    })
-                    .child(icons::svg(&icons::COPY, 12.5, t.muted))
-                    .child(text("Copy path").font(k.ty.small_medium).color(t.text)),
-            );
+                .hover_fill(if preview_on {
+                    t.brand.alpha(0.22)
+                } else {
+                    t.card_raised
+                })
+                .help(if preview_on {
+                    "Switch to raw Markdown source"
+                } else {
+                    "Preview rendered Markdown"
+                })
+                .child(
+                    icons::svg(
+                        if preview_on { &icons::FILE } else { &icons::EYE },
+                        12.5,
+                        if preview_on { t.brand } else { t.muted },
+                    )
+                    .a11y_hidden(),
+                )
+                .child(
+                    text(if preview_on { "Source" } else { "Preview" })
+                        .font(k.ty.small_medium)
+                        .color(if preview_on { t.brand } else { t.text }),
+                );
+            action_bar = action_bar.child(sheet_toggle(
+                preview_visual,
+                if preview_on {
+                    "Show source"
+                } else {
+                    "Preview Markdown"
+                },
+                None,
+                preview_on,
+                k,
+                move |st: &mut DesktopState| {
+                    st.file_viewer_preview
+                        .insert(cid, (path_for_preview.clone(), !preview_on));
+                    st.bump_file_viewer_ui();
+                },
+            ));
+        }
 
-        let allow_x_scroll = is_text && !wrap_on;
+        if let Some(full_text) = view.text.as_ref().filter(|_| is_text) {
+            let text_for_copy = full_text.clone();
+            action_bar = action_bar.child(viewer_action_btn_tx(
+                "file-viewer-copy",
+                &icons::COPY,
+                "Copy",
+                "Copy file text",
+                "Copy file text",
+                k,
+                t,
+                move |st: &mut DesktopState, tx: &mut Tx| {
+                    tx.copy(text_for_copy.clone());
+                    st.app.push_notice("info", "Copied.");
+                },
+            ));
+        }
+
+        action_bar = action_bar.child(viewer_action_btn_tx(
+            "file-viewer-copy-path",
+            &icons::COPY,
+            "Copy path",
+            "Copy path",
+            "Copy file path",
+            k,
+            t,
+            move |st: &mut DesktopState, tx: &mut Tx| {
+                tx.copy(path_for_copy.clone());
+                st.app
+                    .push_notice("info", format!("Copied path: {path_for_copy}"));
+            },
+        ));
+
+        if is_downloadable {
+            action_bar = action_bar.child(viewer_action_btn_tx(
+                "file-viewer-download",
+                &ICON_DOWNLOAD,
+                "Download",
+                "Download file",
+                "Save a copy of this file",
+                k,
+                t,
+                move |_st: &mut DesktopState, tx: &mut Tx| {
+                    let remote_path = path_for_dl.clone();
+                    let options = FileDialogOptions {
+                        title: "Save file".into(),
+                        directory: Some(default_downloads_dir()),
+                        file_name: Some(download_name.clone()),
+                        ..Default::default()
+                    };
+                    tx.save_file(options, move |st: &mut DesktopState, res, _| match res {
+                        Ok(Some(dest)) => {
+                            st.send_command(BackendCommand::DownloadSessionFile {
+                                conv_id: cid,
+                                path: remote_path,
+                                dest,
+                            });
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            let raw = err.to_string();
+                            let reason = raw.trim().trim_end_matches('.');
+                            let reason = if reason.is_empty() {
+                                "unknown error"
+                            } else {
+                                reason
+                            };
+                            st.app.push_notice(
+                                "error",
+                                format!("Cannot open the save dialog: {reason}."),
+                            );
+                        }
+                    });
+                },
+            ));
+        }
+
+        action_bar = action_bar.child(viewer_action_btn(
+            "file-viewer-attach",
+            &icons::CLIP,
+            "Attach to composer",
+            "Attach to composer",
+            "Mention this file in the composer",
+            k,
+            t,
+            move |st: &mut DesktopState| {
+                insert_at_path_into_composer(st, &path_for_attach);
+            },
+        ));
+
+        if is_owner {
+            action_bar = action_bar.child(viewer_action_btn(
+                "file-viewer-reveal",
+                &icons::FOLDER,
+                "Show in file manager",
+                "Show in file manager",
+                "Show in file manager",
+                k,
+                t,
+                move |st: &mut DesktopState| {
+                    st.send_command(BackendCommand::RevealSessionPath {
+                        conv_id: cid,
+                        path: path_for_reveal.clone(),
+                    });
+                },
+            ));
+        }
+
+        let allow_x_scroll = is_text && !preview_on && !wrap_on;
         let mut content_col = if allow_x_scroll {
             col()
                 .key("file-viewer-content")
@@ -395,42 +844,60 @@ pub(super) fn render_file_viewer(
                 );
             }
         } else if let Some(code) = view.text.as_deref() {
-            let (preview_code, preview_truncated) = truncate_preview_code(code);
-            let highlights = Highlighter::builtin().highlight(lang, preview_code);
-            let syn_theme = SyntaxTheme::from_kit(k);
-            let spans = syn_theme.spans(&highlights, 0);
-            let code_el = if wrap_on {
-                rich(preview_code, spans)
-                    .key("file-viewer-code")
-                    .font(k.ty.mono)
-                    .color(t.body)
-                    .flow()
+            if preview_on {
+                let base_dir = view.path.rsplit_once('/').map(|(dir, _)| {
+                    if dir.is_empty() {
+                        "/".to_string()
+                    } else {
+                        format!("{dir}/")
+                    }
+                });
+                let mut ctx = md_ctx(s, Some(cid), k);
+                if let Some(base) = base_dir {
+                    ctx = ctx.base(base);
+                }
+                let md_el = PocketMd::new(code, ctx)
+                    .key(format!("file-viewer-md-{cid}"))
                     .selectable(true)
+                    .build(k);
+                content_col = content_col.child(md_el);
             } else {
-                rich(preview_code, spans)
-                    .key("file-viewer-code")
-                    .font(k.ty.mono)
-                    .color(t.body)
-                    .nowrap()
-                    .selectable(true)
-            };
-            content_col = content_col.child(code_el);
-            if preview_truncated {
-                content_col = content_col.child(
-                    badge_pill(
-                        "File truncated at 350 lines for instant preview",
-                        t.warn,
-                        t.warn_soft,
-                        k,
-                        t,
-                    )
-                    .key("file-viewer-truncated"),
+                let (preview_code, preview_truncated, max_lines_used) =
+                    truncate_preview_code_for_line(code, target_line);
+                let highlights = Highlighter::builtin().highlight(lang, preview_code);
+                let syn_theme = SyntaxTheme::from_kit(k);
+                let code_el = render_source_lines(
+                    cid,
+                    &view.path,
+                    preview_code,
+                    &highlights,
+                    &syn_theme,
+                    wrap_on,
+                    target_line,
+                    jump_gen,
+                    k,
+                    t,
                 );
-            } else if view.truncated.unwrap_or(false) {
-                content_col = content_col.child(
-                    badge_pill("Output truncated", t.warn, t.warn_soft, k, t)
+                content_col = content_col.child(code_el);
+                if preview_truncated {
+                    content_col = content_col.child(
+                        badge_pill(
+                            &format!(
+                                "File truncated at {max_lines_used} lines for instant preview"
+                            ),
+                            t.warn,
+                            t.warn_soft,
+                            k,
+                            t,
+                        )
                         .key("file-viewer-truncated"),
-                );
+                    );
+                } else if view.truncated.unwrap_or(false) {
+                    content_col = content_col.child(
+                        badge_pill("Output truncated", t.warn, t.warn_soft, k, t)
+                            .key("file-viewer-truncated"),
+                    );
+                }
             }
         } else if let Some(entries) = view.entries.as_ref() {
             for entry in entries {
@@ -453,6 +920,9 @@ pub(super) fn render_file_viewer(
                         .cursor(Cursor::Pointer)
                         .hit()
                         .on_press(move |st: &mut DesktopState| {
+                            if let Some(r) = st.app.rooms.get_mut(&cid) {
+                                r.selected_file_line = None;
+                            }
                             st.dispatch(AppAction::ViewFile {
                                 id: cid,
                                 path: next_path.clone(),
@@ -983,6 +1453,417 @@ mod tests {
         assert!(
             has_key(&rt, &format!("file-img-preview-{display_key}")),
             "image fetched under display key must display immediately once decoded"
+        );
+    }
+
+    #[test]
+    fn b335b_p202_markdown_file_has_preview_switch() {
+        let md = "# Release Notes\n\nA short paragraph with **bold** text.\n";
+        let view = FileViewResponse {
+            path: "/workspace/README.md".into(),
+            display: "README.md".into(),
+            kind: "text".into(),
+            size: md.len() as u64,
+            text: Some(md.into()),
+            truncated: Some(false),
+            entries: None,
+        };
+        let (mut rt, _rx) = files_viewer_runtime(view, (1280.0, 800.0));
+
+        assert!(
+            has_key(&rt, "file-viewer-preview-toggle"),
+            "Markdown file must show a Preview / Source switch"
+        );
+        assert!(
+            rt.elements().iter().any(|e| {
+                !e.exiting
+                    && e.role == "heading"
+                    && e.text
+                        .as_deref()
+                        .is_some_and(|t| t.contains("Release Notes"))
+            }),
+            "Markdown Preview must render a heading element for `# Release Notes`"
+        );
+
+        // Switching to Source shows raw markdown syntax and hides the heading element.
+        rt.click("file-viewer-preview-toggle");
+        for step in 4..8 {
+            rt.frame(step as f64 * 0.5);
+        }
+        assert!(
+            has_text(&rt, "# Release Notes"),
+            "Source view must show raw Markdown text `# Release Notes`"
+        );
+        assert!(
+            !rt.elements().iter().any(|e| {
+                !e.exiting
+                    && e.role == "heading"
+                    && e.text
+                        .as_deref()
+                        .is_some_and(|t| t.contains("Release Notes"))
+            }),
+            "Source view must not render the Markdown heading element"
+        );
+
+        // Switching back to Preview restores the rendered heading element.
+        rt.click("file-viewer-preview-toggle");
+        for step in 8..12 {
+            rt.frame(step as f64 * 0.5);
+        }
+        assert!(
+            rt.elements().iter().any(|e| {
+                !e.exiting
+                    && e.role == "heading"
+                    && e.text
+                        .as_deref()
+                        .is_some_and(|t| t.contains("Release Notes"))
+            }),
+            "toggling back to Preview must render the heading element again"
+        );
+
+        // HTML files remain Source-only per B2-16e (X-141).
+        let html_src = "<h1>Hello</h1>\n";
+        let html_view = FileViewResponse {
+            path: "/workspace/index.html".into(),
+            display: "index.html".into(),
+            kind: "text".into(),
+            size: html_src.len() as u64,
+            text: Some(html_src.into()),
+            truncated: Some(false),
+            entries: None,
+        };
+        let (rt_html, _rx2) = files_viewer_runtime(html_view, (1280.0, 800.0));
+        assert!(
+            !has_key(&rt_html, "file-viewer-preview-toggle"),
+            "HTML files must stay Source-only (B2-16e X-141 decision)"
+        );
+        assert_no_horizontal_overflow(&rt, "", "B3-35b P-202 markdown preview at 1280x800");
+        assert!(
+            rt.duplicate_keys().is_empty(),
+            "duplicate keys: {:?}",
+            rt.duplicate_keys()
+        );
+    }
+
+    #[test]
+    fn b335b_p203_copy_puts_file_text_on_clipboard() {
+        let code = "fn answer() -> u32 {\n    42\n}\n";
+        let view = FileViewResponse {
+            path: "/workspace/src/answer.rs".into(),
+            display: "src/answer.rs".into(),
+            kind: "text".into(),
+            size: code.len() as u64,
+            text: Some(code.into()),
+            truncated: Some(false),
+            entries: None,
+        };
+        let (mut rt, _rx) = files_viewer_runtime(view, (1280.0, 800.0));
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+
+        assert!(
+            has_key(&rt, "file-viewer-copy"),
+            "text file viewer must show a Copy button"
+        );
+        assert!(
+            has_key(&rt, "file-viewer-copy-path"),
+            "text file viewer must keep Copy path as a second item"
+        );
+
+        rt.click("file-viewer-copy");
+        rt.frame(2.5);
+        assert_eq!(
+            board.text().as_deref().map(String::as_str),
+            Some(code),
+            "Copy must put the file's text on the clipboard, not its path"
+        );
+
+        rt.click("file-viewer-copy-path");
+        rt.frame(3.0);
+        assert_eq!(
+            board.text().as_deref().map(String::as_str),
+            Some("/workspace/src/answer.rs"),
+            "Copy path must still copy the file path"
+        );
+    }
+
+    #[test]
+    fn b335b_p204_download_requests_save_dialog() {
+        let code = "hello download\n";
+        let view = FileViewResponse {
+            path: "/workspace/src/hello.txt".into(),
+            display: "src/hello.txt".into(),
+            kind: "text".into(),
+            size: code.len() as u64,
+            text: Some(code.into()),
+            truncated: Some(false),
+            entries: None,
+        };
+        let (mut rt, mut rx) = files_viewer_runtime(view, (1280.0, 800.0));
+        let cid = rt.state.app.active_session.expect("active session");
+        assert!(
+            has_key(&rt, "file-viewer-download"),
+            "regular file viewer must show a Download button"
+        );
+        rt.click("file-viewer-download");
+        rt.frame(2.5);
+        let (kind, opts) = rt
+            .file_dialog()
+            .expect("clicking Download must open a Save file dialog");
+        assert_eq!(kind, rune::FileDialogKind::Save);
+        assert_eq!(opts.file_name.as_deref(), Some("hello.txt"));
+
+        // Resolving the save dialog dispatches DownloadSessionFile to the worker.
+        let dest = std::path::PathBuf::from("/tmp/b335b-saved-hello.txt");
+        rt.resolve_file_dialog(Some(dest.clone()))
+            .expect("resolve save dialog");
+        rt.frame(3.0);
+        let mut downloaded = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            if let BackendCommand::DownloadSessionFile {
+                conv_id,
+                path,
+                dest,
+            } = cmd
+            {
+                downloaded.push((conv_id, path, dest));
+            }
+        }
+        assert_eq!(
+            downloaded,
+            vec![(cid, "/workspace/src/hello.txt".to_string(), dest)],
+            "resolving save dialog must dispatch DownloadSessionFile"
+        );
+
+        // Refusing the save dialog pushes a readable error notice.
+        rt.state.app.notices.clear();
+        rt.click("file-viewer-download");
+        rt.frame(3.5);
+        rt.refuse_file_dialog("portal unavailable");
+        rt.frame(4.0);
+        rt.frame(4.5);
+        assert!(
+            rt.state
+                .app
+                .notices
+                .iter()
+                .any(|n| n.level == "error" && n.message.contains("portal unavailable")),
+            "refusing save dialog must push an error notice: {:?}",
+            rt.state.app.notices
+        );
+    }
+
+    #[test]
+    fn b335b_p205_reveal_only_for_owner() {
+        let view = FileViewResponse {
+            path: "/workspace/src/lib.rs".into(),
+            display: "src/lib.rs".into(),
+            kind: "text".into(),
+            size: 16,
+            text: Some("pub fn ok() {}\n".into()),
+            truncated: Some(false),
+            entries: None,
+        };
+        let (mut rt, mut rx) = files_viewer_runtime(view, (1280.0, 800.0));
+        let cid = rt.state.app.active_session.expect("active session");
+
+        // Owner sees "Show in file manager" and clicking dispatches RevealSessionPath.
+        rt.update(|st, _| st.app.user.role = "owner".into());
+        for step in 4..6 {
+            rt.frame(step as f64 * 0.5);
+        }
+        assert!(
+            has_key(&rt, "file-viewer-reveal"),
+            "owner must see the Show in file manager button"
+        );
+        rt.click("file-viewer-reveal");
+        rt.frame(3.5);
+        let mut revealed = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            if let BackendCommand::RevealSessionPath { conv_id, path } = cmd {
+                revealed.push((conv_id, path));
+            }
+        }
+        assert_eq!(
+            revealed,
+            vec![(cid, "/workspace/src/lib.rs".to_string())],
+            "clicking Show in file manager must dispatch RevealSessionPath"
+        );
+
+        // Non-owner does not see "Show in file manager".
+        rt.update(|st, _| st.app.user.role = "member".into());
+        for step in 8..10 {
+            rt.frame(step as f64 * 0.5);
+        }
+        assert!(
+            !has_key(&rt, "file-viewer-reveal"),
+            "non-owner must not see the Show in file manager button"
+        );
+    }
+
+    #[test]
+    fn b335b_x58_link_with_line_scrolls_to_line() {
+        let mut lines = String::new();
+        for n in 1..=120 {
+            lines.push_str(&format!("let line_{n} = {n};\n"));
+        }
+        let view = FileViewResponse {
+            path: "/workspace/src/long.rs".into(),
+            display: "src/long.rs".into(),
+            kind: "text".into(),
+            size: lines.len() as u64,
+            text: Some(lines),
+            truncated: Some(false),
+            entries: None,
+        };
+        let (mut rt, _rx) = files_viewer_runtime(view, (1280.0, 800.0));
+        let cid = rt.state.app.active_session.expect("active session");
+
+        // Open with line 90 (as a `src/long.rs:90` link does).
+        rt.update(|st, _| {
+            st.open_file_in_viewer(cid, "src/long.rs", Some(90));
+        });
+        for step in 4..10 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        let scroll_rect = rect_of(&rt, "file-viewer-scroll");
+        let line_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("file-viewer-line-90"))
+            .expect("line 90 must have a keyed row element");
+        let line_mid_y = line_el.rect[1] + line_el.rect[3] * 0.5;
+        assert!(
+            line_mid_y >= scroll_rect[1] && line_mid_y <= scroll_rect[1] + scroll_rect[3],
+            "line 90 ({:?}) must be scrolled into file-viewer-scroll viewport ({scroll_rect:?})",
+            line_el.rect
+        );
+        // Line 90 must be visually marked differently from an unmarked line.
+        let other_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("file-viewer-line-89"))
+            .expect("line 89 row element");
+        assert_ne!(
+            line_el.effective_fill.unwrap_or(line_el.fill),
+            other_el.effective_fill.unwrap_or(other_el.fill),
+            "target line 90 must have a distinct highlight fill"
+        );
+
+        // Opening a Markdown file with a line link opens in Source mode at that line.
+        let mut md_lines = String::from("# Heading\n");
+        for n in 2..=60 {
+            md_lines.push_str(&format!("Paragraph line {n}\n"));
+        }
+        rt.update(|st, _| {
+            st.open_file_in_viewer(cid, "README.md", Some(45));
+            if let Some(room) = st.app.rooms.get_mut(&cid) {
+                room.selected_file_view = Some(FileViewResponse {
+                    path: "/workspace/README.md".into(),
+                    display: "README.md".into(),
+                    kind: "text".into(),
+                    size: md_lines.len() as u64,
+                    text: Some(md_lines.clone()),
+                    truncated: Some(false),
+                    entries: None,
+                });
+            }
+        });
+        for step in 10..16 {
+            rt.frame(step as f64 * 0.5);
+        }
+        assert!(
+            has_key(&rt, "file-viewer-line-45"),
+            "opening README.md:45 must open in Source mode and render line 45"
+        );
+    }
+
+    #[test]
+    fn b335b_x157_svg_lightbox_shows_viewbox_size() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120" width="240" height="120"><rect width="240" height="120" fill="#1e293b"/><text x="20" y="66" fill="#f8fafc" font-family="sans-serif" font-size="18">Diagram</text></svg>"##;
+        let (tx, _rx) = tokio_mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        let key = "svg:test-240x120".to_string();
+        st.preview_svg(key.clone(), svg);
+        st.lightbox_image_key = Some(key.clone());
+        st.lightbox_title = "SVG Preview".into();
+        st.open_overlay(crate::app_state::Overlay::ImageLightbox);
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut polls = 0;
+        while !rt.state.svg_raster_drawn(&key) {
+            polls += 1;
+            assert!(polls < 2000, "SVG text job must finish");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            rt.update(|st, _| {
+                st.finish_svg_rasters();
+            });
+        }
+        if let Some(img) = rt.state.decoded_images.get(&key) {
+            let _ = img.wait();
+        }
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        assert!(
+            has_text(&rt, "240 x 120 px"),
+            "SVG lightbox header must show the viewBox size `240 x 120 px`, not the 2x raster size"
+        );
+        assert!(
+            !has_text(&rt, "480 x 240 px"),
+            "SVG lightbox header must not show the 2x raster size `480 x 240 px`"
+        );
+
+        // ViewBox-only SVG (no width/height attributes) also reports viewBox dimensions.
+        let vb_only = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"><rect width="320" height="180" fill="#0f172a"/></svg>"##;
+        let vb_key = "svg:test-vb-only".to_string();
+        rt.update(|st, _| {
+            st.preview_svg(vb_key.clone(), vb_only);
+            st.lightbox_image_key = Some(vb_key.clone());
+        });
+        let mut polls = 0;
+        while !rt.state.svg_raster_drawn(&vb_key) {
+            polls += 1;
+            assert!(polls < 2000, "viewBox-only SVG text job must finish");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            rt.update(|st, _| {
+                st.finish_svg_rasters();
+            });
+        }
+        if let Some(img) = rt.state.decoded_images.get(&vb_key) {
+            let _ = img.wait();
+        }
+        for step in 4..8 {
+            rt.frame(step as f64 * 0.5);
+        }
+        assert!(
+            has_text(&rt, "320 x 180 px"),
+            "viewBox-only SVG lightbox header must show `320 x 180 px`"
+        );
+
+        // Raster PNG continues to report its pixel dimensions.
+        let png_key = "file:101:tiny.png".to_string();
+        rt.update(|st, _| {
+            st.cache_image_bytes(png_key.clone(), PNG_1X1.to_vec());
+            st.lightbox_image_key = Some(png_key.clone());
+        });
+        if let Some(img) = rt.state.decoded_images.get(&png_key) {
+            let _ = img.wait();
+        }
+        for step in 8..12 {
+            rt.frame(step as f64 * 0.5);
+        }
+        assert!(
+            has_text(&rt, "1 x 1 px"),
+            "raster PNG lightbox header must show `1 x 1 px`"
         );
     }
 }

@@ -328,7 +328,7 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
                     r.selected_file_path.as_deref(),
                     r.selected_file_view
                         .as_ref()
-                        .map(|f| (f.path.as_str(), f.size)),
+                        .map(|f| (f.path.as_str(), f.size, r.selected_file_line)),
                 )
             });
             let insp_ver = (
