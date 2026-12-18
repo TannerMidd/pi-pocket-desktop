@@ -5,12 +5,13 @@ use pp_state::{
     folder_color_hex,
 };
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 
 fn cwd_basename(path: &str) -> &str {
     path.trim_end_matches('/')
@@ -240,6 +241,7 @@ fn render_keycap(label: &str, t: &PocketTokens) -> El {
         .radius(5.0)
         .fill(t.well)
         .border(1.0, t.hair)
+        .a11y_hidden()
         .child(
             text(label)
                 .font(TextStyle::new(11.0, 520.0).mono().lh(14.0))
@@ -375,8 +377,33 @@ fn render_session_row(
     } else {
         format!("Alt {slot}")
     };
+    let shortcut_a11y = if slot <= 5 {
+        format!("{slot}, Alt+{slot}")
+    } else {
+        format!("Alt+{slot}")
+    };
 
     let status_note = status_note(sess, mark, t);
+    let short_model = sess
+        .model
+        .as_deref()
+        .filter(|m| !m.trim().is_empty())
+        .map(|model| model.rsplit('/').next().unwrap_or(model));
+
+    let mut label_parts: Vec<&str> = if compact {
+        vec![sess.display_title(), folder_name]
+    } else {
+        vec![folder_name, sess.display_title()]
+    };
+    if let Some((label, _)) = status_note {
+        label_parts.push(label);
+    } else if let Some(short) = short_model {
+        label_parts.push(short);
+    }
+    if !age.is_empty() {
+        label_parts.push(age.as_str());
+    }
+    let row_label = label_parts.join(" ");
 
     if compact {
         let mut meta_row = row().w_full().fluid().gap(8.0).items_center().child(
@@ -394,8 +421,7 @@ fn render_session_row(
                     .font(TextStyle::new(11.5, 540.0).lh(15.0))
                     .color(color),
             );
-        } else if let Some(model) = sess.model.as_deref().filter(|m| !m.trim().is_empty()) {
-            let short_model = model.rsplit('/').next().unwrap_or(model);
+        } else if let Some(short_model) = short_model {
             meta_row = meta_row.child(
                 el().max_w(96.0).fluid().child(
                     text(short_model)
@@ -418,9 +444,8 @@ fn render_session_row(
             );
         }
 
-        return row()
+        let compact_row = row()
             .key(format!("home-jump-{sess_id}"))
-            .role("button")
             .w_full()
             .min_h(52.0)
             .px(10.0)
@@ -430,10 +455,6 @@ fn render_session_row(
             .radius(t.r_row)
             .fill(Color::TRANSPARENT)
             .hover_fill(k.c.surface_hover)
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut DesktopState| {
-                s.select_session(sess_id);
-            })
             .child(render_status_dot(mark, folder_color, t))
             .child(
                 col()
@@ -451,11 +472,22 @@ fn render_session_row(
                     .child(meta_row),
             )
             .child(render_keycap(&shortcut_label, t));
+
+        return headless::Button::new(kit_focus_ring(
+            compact_row.cursor(Cursor::Pointer).hit(),
+            k,
+        ))
+        .label(row_label)
+        .shortcut(shortcut_a11y)
+        .press_on_return(true)
+        .on_press(move |s: &mut DesktopState| {
+            s.select_session(sess_id);
+        })
+        .build();
     }
 
     let mut row_el = row()
         .key(format!("home-jump-{sess_id}"))
-        .role("button")
         .w_full()
         .h(46.0)
         .px(10.0)
@@ -464,10 +496,6 @@ fn render_session_row(
         .radius(t.r_row)
         .fill(Color::TRANSPARENT)
         .hover_fill(k.c.surface_hover)
-        .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut DesktopState| {
-            s.select_session(sess_id);
-        })
         .child(render_status_dot(mark, folder_color, t))
         .child(
             el().w(96.0).fluid().child(
@@ -492,8 +520,7 @@ fn render_session_row(
                 .font(TextStyle::new(12.0, 540.0).lh(16.0))
                 .color(color),
         );
-    } else if let Some(model) = sess.model.as_deref().filter(|m| !m.trim().is_empty()) {
-        let short_model = model.rsplit('/').next().unwrap_or(model);
+    } else if let Some(short_model) = short_model {
         row_el = row_el.child(
             el().max_w(120.0).fluid().child(
                 text(short_model)
@@ -518,7 +545,18 @@ fn render_session_row(
         );
     }
 
-    row_el.child(render_keycap(&shortcut_label, t))
+    let wide_row = row_el.child(render_keycap(&shortcut_label, t));
+    headless::Button::new(kit_focus_ring(
+        wide_row.cursor(Cursor::Pointer).hit(),
+        k,
+    ))
+    .label(row_label)
+    .shortcut(shortcut_a11y)
+    .press_on_return(true)
+    .on_press(move |s: &mut DesktopState| {
+        s.select_session(sess_id);
+    })
+    .build()
 }
 
 fn render_meta_kv(
@@ -563,11 +601,11 @@ fn render_inline_link(
     key: &'static str,
     label: &str,
     t: &PocketTokens,
+    k: &Kit,
     on_click: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    el().key(key)
-        .role("button")
-        .label(label)
+    let body = el()
+        .key(key)
         .min_w(24.0)
         .min_h(24.0)
         .px(6.0)
@@ -575,13 +613,12 @@ fn render_inline_link(
         .items_center()
         .radius(t.r_row)
         .hover_fill(t.card)
-        .cursor(Cursor::Pointer)
-        .on_press(on_click)
         .child(
             text(label)
                 .font(TextStyle::new(12.0, 500.0).lh(16.0))
                 .color(t.muted),
-        )
+        );
+    sheet_button(body, label, false, k, on_click)
 }
 
 /// Renders the centered Desktop Home splash screen inside the main pane.
@@ -603,7 +640,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         );
     }
 
-    let menu_btn = crate::ui::sheets_settings::widgets::sheet_button(
+    let menu_btn = sheet_button(
         row()
             .key("home-top-menu")
             .h(32.0)
@@ -660,10 +697,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .unwrap_or("workspace");
 
     let sign_in_provider_btn = needs_provider.then(|| {
-        row()
+        let body = row()
             .key("home-act-sign-in-provider")
-            .role("button")
-            .label("Sign in to a provider")
             .h(42.0)
             .max_w_full()
             .px(14.0)
@@ -673,17 +708,16 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             .fill(t.brand_fill)
             .border(1.0, t.brand_fill)
             .hover_fill(t.brand_fill_hover)
-            .cursor(Cursor::Pointer)
             .help("Sign in to an AI provider to unlock models")
-            .on_press(|s: &mut DesktopState| {
-                s.run_named_action("providers");
-            })
-            .child(icons::svg(&icons::KEY, 15.0, t.brand_fill_ink))
+            .child(icons::svg(&icons::KEY, 15.0, t.brand_fill_ink).a11y_hidden())
             .child(
                 text("Sign in to a provider")
                     .font(TextStyle::new(13.5, 620.0).lh(18.0).tracking(-0.08))
                     .color(t.brand_fill_ink),
-            )
+            );
+        sheet_button(body, "Sign in to a provider", false, k, |s: &mut DesktopState| {
+            s.run_named_action("providers");
+        })
     });
 
     let new_session_pill = can_start.then(|| {
@@ -711,9 +745,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 t.muted,
             )
         };
-        row()
+        let body = row()
             .key("home-act-new")
-            .role("button")
             .h(42.0)
             .max_w_full()
             .px(14.0)
@@ -724,12 +757,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             .border(1.0, border)
             .hover_fill(hover_bg)
             .hover_border(hover_bdr)
-            .cursor(Cursor::Pointer)
             .help("Start a new session (Alt+N)")
-            .on_press(|s: &mut DesktopState| {
-                s.run_named_action("new-session");
-            })
-            .child(icons::svg(&icons::PLUS, 15.0, icon_ink))
+            .child(icons::svg(&icons::PLUS, 15.0, icon_ink).a11y_hidden())
             .child(
                 text("New session")
                     .font(TextStyle::new(13.5, if is_primary { 620.0 } else { 540.0 }).lh(18.0).tracking(-0.08))
@@ -746,8 +775,17 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             .child(
                 text("Alt N")
                     .font(TextStyle::new(11.0, 520.0).mono().lh(14.0))
-                    .color(key_ink),
-            )
+                    .color(key_ink)
+                    .a11y_hidden(),
+            );
+        headless::Button::new(kit_focus_ring(body.cursor(Cursor::Pointer).hit(), k))
+            .label(format!("New session {default_folder}"))
+            .shortcut("Alt+N")
+            .press_on_return(true)
+            .on_press(|s: &mut DesktopState| {
+                s.run_named_action("new-session");
+            })
+            .build()
     });
 
     let cmd_chord = icons::mod_chord("K");
@@ -756,9 +794,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
     } else {
         "Find a session or command"
     };
-    let search_bar = row()
+    let search_bar_body = row()
         .key("home-act-launcher")
-        .role("button")
         .grow(1.0)
         .shrink()
         .flex_basis(if needs_provider { 170.0 } else { 220.0 })
@@ -773,12 +810,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .border(1.0, t.hair)
         .hover_fill(t.card_raised)
         .hover_border(t.hair_strong)
-        .cursor(Cursor::Pointer)
         .help(format!("Open command palette ({cmd_chord})"))
-        .on_press(|s: &mut DesktopState| {
-            s.open_launcher("");
-        })
-        .child(icons::svg(&icons::SEARCH, 15.0, t.muted))
+        .child(icons::svg(&icons::SEARCH, 15.0, t.muted).a11y_hidden())
         .child(
             text(launcher_label)
                 .font(TextStyle::new(13.5, 460.0).lh(18.0))
@@ -788,36 +821,49 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .truncate(),
         )
         .child(render_keycap(&cmd_chord, &t));
+    let search_bar = headless::Button::new(kit_focus_ring(
+        search_bar_body.cursor(Cursor::Pointer).hit(),
+        k,
+    ))
+    .label(launcher_label)
+    .shortcut(cmd_chord)
+    .press_on_return(true)
+    .on_press(|s: &mut DesktopState| {
+        s.open_launcher("");
+    })
+    .build();
 
-    let appearance_btn = row()
-        .key("home-act-appearance")
-        .role("button")
-        .label("Appearance")
-        .h(42.0)
-        .max_w_full()
-        .px(13.0)
-        .gap(7.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair)
-        .hover_fill(t.card_raised)
-        .hover_border(t.hair_strong)
-        .cursor(Cursor::Pointer)
-        .help(format!(
-            "Appearance · {} ({})",
-            s.active_look_label(),
-            resolved.name
-        ))
-        .on_press(|s: &mut DesktopState| {
+    let appearance_btn = sheet_button(
+        row()
+            .key("home-act-appearance")
+            .h(42.0)
+            .max_w_full()
+            .px(13.0)
+            .gap(7.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.card)
+            .border(1.0, t.hair)
+            .hover_fill(t.card_raised)
+            .hover_border(t.hair_strong)
+            .help(format!(
+                "Appearance · {} ({})",
+                s.active_look_label(),
+                resolved.name
+            ))
+            .child(icons::svg(&icons::PALETTE, 15.0, t.brand).a11y_hidden())
+            .child(
+                text("Appearance")
+                    .font(TextStyle::new(13.0, 520.0).lh(18.0))
+                    .color(t.text),
+            ),
+        "Appearance",
+        false,
+        k,
+        |s: &mut DesktopState| {
             s.run_named_action("appearance");
-        })
-        .child(icons::svg(&icons::PALETTE, 15.0, t.brand))
-        .child(
-            text("Appearance")
-                .font(TextStyle::new(13.0, 520.0).lh(18.0))
-                .color(t.text),
-        );
+        },
+    );
 
     let mut action_strip = row()
         .key("home-action-strip")
@@ -856,10 +902,9 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .gaps(4.0, 12.0)
         .items_center();
     if needs_attention > 0 {
-        header_right = header_right.child(
+        header_right = header_right.child(sheet_button(
             row()
                 .key("home-needs-attention-link")
-                .role("button")
                 .min_w(24.0)
                 .min_h(24.0)
                 .gap(5.0)
@@ -868,12 +913,6 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .radius(t.r_row)
                 .items_center()
                 .hover_fill(t.card)
-                .cursor(Cursor::Pointer)
-                .on_press(|s: &mut DesktopState| {
-                    s.app.rail_dest = RailDestination::Sessions;
-                    s.app.sidebar_tab = SidebarTab::Priority;
-                    s.app.sidebar_folded = false;
-                })
                 .child(
                     text("Needs attention")
                         .font(TextStyle::new(12.0, 520.0).lh(16.0))
@@ -884,14 +923,21 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                         .font(TextStyle::new(11.5, 560.0).mono().lh(15.0))
                         .color(t.warn),
                 )
-                .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.warn)),
-        );
+                .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.warn).a11y_hidden()),
+            format!("Needs attention {needs_attention}"),
+            false,
+            k,
+            |s: &mut DesktopState| {
+                s.app.rail_dest = RailDestination::Sessions;
+                s.app.sidebar_tab = SidebarTab::Priority;
+                s.app.sidebar_folded = false;
+            },
+        ));
     }
     if pinned_or_working > 0 {
-        header_right = header_right.child(
+        header_right = header_right.child(sheet_button(
             row()
                 .key("home-pinned-working-link")
-                .role("button")
                 .min_w(24.0)
                 .min_h(24.0)
                 .gap(5.0)
@@ -900,12 +946,6 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .radius(t.r_row)
                 .items_center()
                 .hover_fill(t.card)
-                .cursor(Cursor::Pointer)
-                .on_press(|s: &mut DesktopState| {
-                    s.app.rail_dest = RailDestination::Sessions;
-                    s.app.sidebar_tab = SidebarTab::Priority;
-                    s.app.sidebar_folded = false;
-                })
                 .child(
                     text("Pinned & working")
                         .font(TextStyle::new(12.0, 480.0).lh(16.0))
@@ -916,8 +956,16 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                         .font(TextStyle::new(11.5, 520.0).mono().lh(15.0))
                         .color(t.faint),
                 )
-                .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint)),
-        );
+                .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint).a11y_hidden()),
+            format!("Pinned & working {pinned_or_working}"),
+            false,
+            k,
+            |s: &mut DesktopState| {
+                s.app.rail_dest = RailDestination::Sessions;
+                s.app.sidebar_tab = SidebarTab::Priority;
+                s.app.sidebar_folded = false;
+            },
+        ));
     } else if needs_attention == 0 {
         header_right = header_right.child(
             text("Jump back in")
@@ -927,10 +975,9 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
     }
 
     if total_sessions > 0 {
-        header_right = header_right.child(
+        header_right = header_right.child(sheet_button(
             row()
                 .key("home-all-sessions-link")
-                .role("button")
                 .min_w(24.0)
                 .min_h(24.0)
                 .gap(5.0)
@@ -939,12 +986,6 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .radius(t.r_row)
                 .items_center()
                 .hover_fill(t.card)
-                .cursor(Cursor::Pointer)
-                .on_press(|s: &mut DesktopState| {
-                    s.app.rail_dest = RailDestination::Sessions;
-                    s.app.sidebar_tab = SidebarTab::Recent;
-                    s.app.sidebar_folded = false;
-                })
                 .child(
                     text("All sessions")
                         .font(TextStyle::new(12.0, 480.0).lh(16.0))
@@ -955,8 +996,16 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                         .font(TextStyle::new(11.5, 520.0).mono().lh(15.0))
                         .color(t.faint),
                 )
-                .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint)),
-        );
+                .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint).a11y_hidden()),
+            format!("All sessions {total_sessions}"),
+            false,
+            k,
+            |s: &mut DesktopState| {
+                s.app.rail_dest = RailDestination::Sessions;
+                s.app.sidebar_tab = SidebarTab::Recent;
+                s.app.sidebar_folded = false;
+            },
+        ));
     }
 
     let section_header = row()
@@ -1002,6 +1051,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                         "home-empty-connect",
                         "Connect server",
                         &t,
+                        k,
                         |s: &mut DesktopState| s.run_named_action("connect"),
                     ))
                     .child(text("·").font(k.ty.small).color(t.faint))
@@ -1009,6 +1059,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                         "home-empty-import",
                         "Import Pi CLI sessions",
                         &t,
+                        k,
                         |s: &mut DesktopState| s.run_named_action("pi-sessions"),
                     )),
             )
@@ -1054,6 +1105,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             "home-open-session",
             "Open a session",
             &t,
+            k,
             |s: &mut DesktopState| s.open_launcher(""),
         ))
         .child(text("·").font(k.ty.small).color(t.faint))
@@ -1061,6 +1113,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             "home-all-sessions-inline",
             "All sessions",
             &t,
+            k,
             |s: &mut DesktopState| {
                 s.app.rail_dest = RailDestination::Sessions;
                 s.app.sidebar_tab = SidebarTab::Recent;
@@ -1072,6 +1125,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             "home-pi-cli-inline",
             "Pi CLI sessions",
             &t,
+            k,
             |s: &mut DesktopState| s.run_named_action("pi-sessions"),
         ));
 
@@ -1161,10 +1215,9 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                         .color(identity_color),
                 ),
         )
-        .child(
+        .child(sheet_button(
             row()
                 .key("home-neofetch-conn")
-                .role("button")
                 .min_w(24.0)
                 .min_h(24.0)
                 .gap(6.0)
@@ -1173,18 +1226,20 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .radius(t.r_row)
                 .items_center()
                 .hover_fill(t.card)
-                .cursor(Cursor::Pointer)
                 .help("Configure server connection")
-                .on_press(|s: &mut DesktopState| {
-                    s.run_named_action("connect");
-                })
                 .child(el().size(6.5, 6.5).radius(t.r_pill).fill(conn_color))
                 .child(
                     text(format!("Pi Pocket {version_str}"))
                         .font(TextStyle::new(11.5, 460.0).mono().lh(15.0))
                         .color(t.muted),
                 ),
-        );
+            format!("Pi Pocket {version_str}, configure server connection"),
+            false,
+            k,
+            |s: &mut DesktopState| {
+                s.run_named_action("connect");
+            },
+        ));
 
     let meta_grid = el()
         .key("home-neofetch-grid")
@@ -1276,24 +1331,28 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
             "home-link-providers",
             "Providers",
             &t,
+            k,
             |s: &mut DesktopState| s.run_named_action("providers"),
         )))
         .child(footer_link_with_sep(render_inline_link(
             "home-link-extensions",
             "Extensions",
             &t,
+            k,
             |s: &mut DesktopState| s.run_named_action("extensions"),
         )))
         .child(footer_link_with_sep(render_inline_link(
             "home-link-settings",
             "Settings",
             &t,
+            k,
             |s: &mut DesktopState| s.run_named_action("settings"),
         )))
         .child(render_inline_link(
             "home-link-shortcuts",
             "Shortcuts",
             &t,
+            k,
             |s: &mut DesktopState| s.run_named_action("shortcuts"),
         ));
 
@@ -3219,5 +3278,332 @@ mod t125_tests {
     fn t125_x275_recent_title_width_at_800() {
         check_recent_row_geometry((800.0, 600.0), true, "X-275 home 800x600 sidebar open");
         check_recent_row_geometry((1280.0, 800.0), false, "X-275 home 1280x800 sidebar open");
+    }
+}
+
+#[cfg(test)]
+mod a11y1_tests {
+    use pp_state::{ActiveModal, ConnectionStatus};
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    use super::home_recent_sessions;
+    use crate::app_state::DesktopState;
+    use crate::ui::a11y_budget_tests::{Counts, View, measure_prefixes};
+
+    fn a11y1_connected_home_state() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.active_session = None;
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.user.id = "u-me".into();
+        st.app.user.role = "owner".into();
+        st
+    }
+
+    fn a11y1_run_home(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn a11y1_tab_walk_keys(rt: &mut Runtime<DesktopState>, clock: &mut f64) -> Vec<String> {
+        let mut stops = Vec::new();
+        let mut first_key: Option<String> = None;
+        for _ in 0..160 {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+            let focused = rt.presented_focus_key().unwrap_or("").to_string();
+            if !focused.is_empty() {
+                if first_key.as_deref() == Some(focused.as_str()) {
+                    break;
+                }
+                if first_key.is_none() {
+                    first_key = Some(focused.clone());
+                }
+                stops.push(focused);
+            }
+        }
+        stops
+    }
+
+    fn a11y1_tab_to(rt: &mut Runtime<DesktopState>, target: &str, clock: &mut f64) -> Result<(), Vec<String>> {
+        let mut seen = Vec::new();
+        for _ in 0..160 {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+            let k = rt.presented_focus_key().unwrap_or("<none>").to_string();
+            if seen.len() < 50 {
+                seen.push(k.clone());
+            }
+            if k == target {
+                return Ok(());
+            }
+        }
+        Err(seen)
+    }
+
+    #[inline(never)]
+    fn a11y1_check_home_controls_and_targets() {
+        let st = a11y1_connected_home_state();
+        let recent_ids: Vec<u64> = home_recent_sessions(&st).iter().map(|s| s.id).collect();
+        assert_eq!(recent_ids.len(), 7, "demo Home should list 7 recent sessions");
+
+        let mut rt = a11y1_run_home(st, (1280.0, 800.0));
+        let mut clock = 2.0;
+        let stops = a11y1_tab_walk_keys(&mut rt, &mut clock);
+
+        let mut expected: Vec<String> = vec![
+            "home-top-menu".into(),
+            "home-act-new".into(),
+            "home-act-launcher".into(),
+            "home-act-appearance".into(),
+            "home-needs-attention-link".into(),
+            "home-pinned-working-link".into(),
+            "home-all-sessions-link".into(),
+        ];
+        for id in &recent_ids {
+            expected.push(format!("home-jump-{id}"));
+        }
+        expected.extend([
+            "home-open-session".into(),
+            "home-all-sessions-inline".into(),
+            "home-pi-cli-inline".into(),
+            "home-neofetch-conn".into(),
+            "home-link-providers".into(),
+            "home-link-extensions".into(),
+            "home-link-settings".into(),
+            "home-link-shortcuts".into(),
+        ]);
+
+        let els = rt.elements();
+        for key in &expected {
+            assert!(
+                stops.iter().any(|k| k == key),
+                "AY-01: Tab must reach `{key}`; visited stops: {stops:?}"
+            );
+            let el = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+                .unwrap_or_else(|| panic!("AY-01: missing element `{key}`"));
+            assert_eq!(el.role, "button", "AY-01: `{key}` must have button role");
+            assert!(el.focusable, "AY-01: `{key}` must be focusable");
+            assert!(
+                el.label.as_deref().is_some_and(|l| !l.trim().is_empty()),
+                "AY-01: `{key}` must have an accessible name"
+            );
+            assert!(
+                el.target[2] >= 24.0 && el.target[3] >= 24.0,
+                "AY-01: `{key}` hit target {:?} must be at least 24x24 pt",
+                el.target
+            );
+        }
+    }
+
+    #[inline(never)]
+    fn a11y1_check_keyboard_activation() {
+        let mut rt = a11y1_run_home(a11y1_connected_home_state(), (1280.0, 800.0));
+        let mut clock = 2.0;
+
+        a11y1_tab_to(&mut rt, "home-act-new", &mut clock)
+            .expect("AY-01: Tab must reach home-act-new");
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::NONE,
+        });
+        clock += 0.1;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.active_modal,
+            Some(ActiveModal::NewSession),
+            "AY-01: Return on home-act-new must open New Session"
+        );
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::NONE,
+        });
+        clock += 0.1;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.active_modal, None,
+            "AY-01: Escape must close New Session modal"
+        );
+
+        a11y1_tab_to(&mut rt, "home-act-appearance", &mut clock)
+            .expect("AY-01: Tab must reach home-act-appearance");
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::NONE,
+        });
+        clock += 0.1;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.active_modal,
+            Some(ActiveModal::Appearance),
+            "AY-01: Space on home-act-appearance must open Appearance"
+        );
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::NONE,
+        });
+        clock += 0.1;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.active_modal, None,
+            "AY-01: Escape must close Appearance modal"
+        );
+
+        a11y1_tab_to(&mut rt, "home-link-shortcuts", &mut clock)
+            .expect("AY-01: Tab must reach home-link-shortcuts");
+        rt.key(KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Mods::NONE,
+        });
+        clock += 0.1;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.active_modal,
+            Some(ActiveModal::Shortcuts),
+            "AY-01: Space on home-link-shortcuts must open Shortcuts"
+        );
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::NONE,
+        });
+        clock += 0.1;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.active_modal, None,
+            "AY-01: Escape must close Shortcuts modal"
+        );
+
+        let first_id = home_recent_sessions(&rt.state)[0].id;
+        let row_key = format!("home-jump-{first_id}");
+        a11y1_tab_to(&mut rt, &row_key, &mut clock)
+            .unwrap_or_else(|seen| panic!("AY-01: Tab must reach {row_key}; seen: {seen:?}"));
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::NONE,
+        });
+        clock += 0.1;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(first_id),
+            "AY-01: Return on {row_key} must select session {first_id}"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y1_check_first_run_and_empty_stops() {
+        let mut st = a11y1_connected_home_state();
+        st.app.models.clear();
+        st.app.sessions.clear();
+        let mut rt = a11y1_run_home(st, (1280.0, 800.0));
+        let mut clock = 2.0;
+        let stops: Vec<String> = a11y1_tab_walk_keys(&mut rt, &mut clock)
+            .into_iter()
+            .filter(|k| k.starts_with("home-"))
+            .collect();
+
+        let expected: Vec<String> = vec![
+            "home-top-menu".into(),
+            "home-act-sign-in-provider".into(),
+            "home-act-new".into(),
+            "home-act-launcher".into(),
+            "home-act-appearance".into(),
+            "home-empty-connect".into(),
+            "home-empty-import".into(),
+            "home-open-session".into(),
+            "home-all-sessions-inline".into(),
+            "home-pi-cli-inline".into(),
+            "home-neofetch-conn".into(),
+            "home-link-providers".into(),
+            "home-link-extensions".into(),
+            "home-link-settings".into(),
+            "home-link-shortcuts".into(),
+        ];
+        assert_eq!(
+            stops, expected,
+            "AY-01: first-run/empty Home Tab order must reach sign-in and empty links"
+        );
+    }
+
+    #[inline(never)]
+    fn a11y1_check_tab_order(viewport: (f32, f32), label: &str) {
+        let st = a11y1_connected_home_state();
+        let recent_ids: Vec<u64> = home_recent_sessions(&st).iter().map(|s| s.id).collect();
+        let mut rt = a11y1_run_home(st, viewport);
+        let mut clock = 2.0;
+        let home_stops: Vec<String> = a11y1_tab_walk_keys(&mut rt, &mut clock)
+            .into_iter()
+            .filter(|k| k.starts_with("home-"))
+            .collect();
+
+        let mut expected: Vec<String> = vec![
+            "home-top-menu".into(),
+            "home-act-new".into(),
+            "home-act-launcher".into(),
+            "home-act-appearance".into(),
+            "home-needs-attention-link".into(),
+            "home-pinned-working-link".into(),
+            "home-all-sessions-link".into(),
+        ];
+        for id in &recent_ids {
+            expected.push(format!("home-jump-{id}"));
+        }
+        expected.extend([
+            "home-open-session".into(),
+            "home-all-sessions-inline".into(),
+            "home-pi-cli-inline".into(),
+            "home-neofetch-conn".into(),
+            "home-link-providers".into(),
+            "home-link-extensions".into(),
+            "home-link-settings".into(),
+            "home-link-shortcuts".into(),
+        ]);
+
+        assert_eq!(
+            home_stops, expected,
+            "AY-01 ({label}): Home Tab order must match web order (actions -> RECENT links -> 1 stop per row -> footer links)"
+        );
+    }
+
+    #[test]
+    fn a11y1_home_actions_are_tab_stops() {
+        a11y1_check_home_controls_and_targets();
+        a11y1_check_keyboard_activation();
+        a11y1_check_first_run_and_empty_stops();
+    }
+
+    #[test]
+    fn a11y1_home_tab_order_matches_web() {
+        a11y1_check_tab_order((1280.0, 800.0), "1280x800 wide");
+        a11y1_check_tab_order((800.0, 600.0), "800x600 compact");
+    }
+
+    #[test]
+    fn a11y1_home_raw_budget_zero() {
+        for (size, label) in [((1280.0, 800.0), "1280x800"), ((800.0, 600.0), "800x600")] {
+            let got = measure_prefixes(View::Home, size, &["home-"]);
+            assert_eq!(
+                got,
+                Counts::default(),
+                "AY-01 ({label}): all home-* a11y counts (including Raw) must be zero, got {got:?}"
+            );
+        }
     }
 }

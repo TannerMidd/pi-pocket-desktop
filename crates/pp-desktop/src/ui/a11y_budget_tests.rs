@@ -447,8 +447,8 @@ pub(crate) struct PkgBudget {
 const BUDGET_A11Y_1: PkgBudget = PkgBudget {
     prefixes: &["home-"],
     rows: &[
-        (View::Home, WIDE, budget(0, 0, 0, 0, 0, 0, 21)),
-        (View::Home, SMALL, budget(0, 0, 0, 0, 0, 0, 12)),
+        (View::Home, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::Home, SMALL, budget(0, 0, 0, 0, 0, 0, 0)),
     ],
 };
 
