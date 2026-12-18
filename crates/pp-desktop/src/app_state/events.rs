@@ -321,6 +321,16 @@ impl DesktopState {
             // ── lane: transcript.live ─────────────────────────────────────────
             //    transcript.live: add new items at the end of this lane.
             // ── end of transcript.live lane header ──
+            BackendEvent::LimitRetryResult { conv_id, accepted } => {
+                self.live_retry_inflight.remove(&conv_id);
+                if !accepted {
+                    self.app
+                        .push_notice("info", "Already trying: wait a moment.");
+                }
+            }
+            BackendEvent::LimitRetryFailed { conv_id } => {
+                self.live_retry_inflight.remove(&conv_id);
+            }
             // ── lane: settings.providers ──────────────────────────────────────
             //    settings.providers: add new items at the end of this lane.
             // ── end of settings.providers lane header ──

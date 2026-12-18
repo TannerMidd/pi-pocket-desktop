@@ -162,6 +162,9 @@ async fn handle_command(
         // ── lane: transcript.live ─────────────────────────────────────────
         //    transcript.live: add new items at the end of this lane.
         // ── end of transcript.live lane header ──
+        cmd @ BackendCommand::RetryLimit { .. } => {
+            super::cmd_limits::handle(client, emit, cmd).await?;
+        }
         // ── lane: settings.providers ──────────────────────────────────────
         //    settings.providers: add new items at the end of this lane.
         // ── end of settings.providers lane header ──

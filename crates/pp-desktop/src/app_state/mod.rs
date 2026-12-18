@@ -493,6 +493,18 @@ pub struct DesktopState {
     // ── lane: transcript.live ─────────────────────────────────────────
     //    transcript.live: add new items at the end of this lane.
     // ── end of transcript.live lane header ──
+    /// Anchor `(epoch_ms, frame_secs)` for deterministic elapsed/countdown clock reads (P-085, P-086).
+    pub live_clock_anchor: std::cell::Cell<Option<(u64, f64)>>,
+    /// Per-conversation run start `(newest_user_entry_id, start_epoch_ms)` (mirrors web `runsSeen`, P-085).
+    pub live_run_starts: std::cell::RefCell<HashMap<ConversationId, (Option<u64>, u64)>>,
+    /// Per-conversation expanded rate-limit / retry reason text (`whyOpen` in web, P-086, P-087).
+    pub live_why_expanded: HashMap<ConversationId, String>,
+    /// Last whole frame second ticked by `tick_live_line` (P-085, P-086).
+    pub live_last_tick_sec: Option<i64>,
+    /// Conversations with an in-flight `POST /api/c/:id/limit/retry` request (P-087).
+    pub live_retry_inflight: HashSet<ConversationId>,
+    /// Per-conversation turn-exit hand-off state `(active_user_id, Option<(ending_user_id, started_frame_secs)>)` (P-083).
+    pub live_turn_exit: std::cell::RefCell<HashMap<ConversationId, (Option<u64>, Option<(u64, f64)>)>>,
     // ── lane: settings.providers ──────────────────────────────────────
     //    settings.providers: add new items at the end of this lane.
     // ── end of settings.providers lane header ──
@@ -757,6 +769,12 @@ impl DesktopState {
             // ── lane: transcript.live ─────────────────────────────────────────
             //    transcript.live: add new items at the end of this lane.
             // ── end of transcript.live lane header ──
+            live_clock_anchor: std::cell::Cell::new(None),
+            live_run_starts: std::cell::RefCell::new(HashMap::new()),
+            live_why_expanded: HashMap::new(),
+            live_last_tick_sec: None,
+            live_retry_inflight: HashSet::new(),
+            live_turn_exit: std::cell::RefCell::new(HashMap::new()),
             // ── lane: settings.providers ──────────────────────────────────────
             //    settings.providers: add new items at the end of this lane.
             // ── end of settings.providers lane header ──

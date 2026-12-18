@@ -199,6 +199,10 @@ pub enum BackendCommand {
     // ── lane: transcript.live ─────────────────────────────────────────
     //    transcript.live: add new items at the end of this lane.
     // ── end of transcript.live lane header ──
+    /// Asks the provider limit gate to try the waiting run right now (`POST /api/c/:id/limit/retry`, P-087).
+    RetryLimit {
+        conv_id: ConversationId,
+    },
     // ── lane: settings.providers ──────────────────────────────────────
     //    settings.providers: add new items at the end of this lane.
     // ── end of settings.providers lane header ──
@@ -707,6 +711,7 @@ impl BackendCommand {
             // ── lane: transcript.live ─────────────────────────────────────────
             //    transcript.live: add new items at the end of this lane.
             // ── end of transcript.live lane header ──
+            Self::RetryLimit { .. } => false,
             // ── lane: settings.providers ──────────────────────────────────────
             //    settings.providers: add new items at the end of this lane.
             // ── end of settings.providers lane header ──
@@ -920,6 +925,15 @@ pub enum BackendEvent {
     // ── lane: transcript.live ─────────────────────────────────────────
     //    transcript.live: add new items at the end of this lane.
     // ── end of transcript.live lane header ──
+    /// Outcome of `POST /api/c/:id/limit/retry` (`accepted == false` when the gate is already trying).
+    LimitRetryResult {
+        conv_id: ConversationId,
+        accepted: bool,
+    },
+    /// Clears the in-flight Retry-now guard when the request errors out.
+    LimitRetryFailed {
+        conv_id: ConversationId,
+    },
     // ── lane: settings.providers ──────────────────────────────────────
     //    settings.providers: add new items at the end of this lane.
     // ── end of settings.providers lane header ──

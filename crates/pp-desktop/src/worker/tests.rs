@@ -1878,3 +1878,138 @@ async fn t09_tr17_execute_command_emits_readable_action_error() {
         .collect();
     assert_eq!(net_errs, vec!["Cannot reach the server".to_string()]);
 }
+
+async fn spawn_mock_limit_retry_server(
+    response_body: &'static str,
+) -> (
+    String,
+    Arc<Mutex<Vec<(String, String)>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_srv = seen.clone();
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let seen_req = seen_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("").to_string();
+                seen_req.lock().unwrap().push((method, path));
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response_body.len(),
+                    response_body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}"), seen, handle)
+}
+
+/// P-087 / P-243: `RetryLimit` posts `POST /api/c/:id/limit/retry`, clears the in-flight guard,
+/// and shows `"Already trying: wait a moment."` when the gate replies `{ ok: false }`.
+#[tokio::test]
+async fn b219b_p087_retry_limit_posts_limit_retry_endpoint() {
+    let (base_url, seen, server_task) = spawn_mock_limit_retry_server(r#"{"ok":true}"#).await;
+    let client = PocketClient::new(&base_url, "test-token").expect("client");
+
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+
+    let cmd = BackendCommand::RetryLimit { conv_id: 42 };
+    assert!(!cmd.is_passive(), "RetryLimit must be user-initiated");
+
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        1,
+        Arc::new(Mutex::new(HashMap::new())),
+        cmd,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+
+    let expected_path = format!("/{}/c/42/limit/retry", "api");
+    let reqs = seen.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 1, "{reqs:?}");
+    assert_eq!(reqs[0].0, "POST");
+    assert_eq!(reqs[0].1, expected_path);
+
+    let mut st = crate::app_state::DesktopState::new_with_demo(None, None, false);
+    st.live_retry_inflight.insert(42);
+    for ev in events.lock().unwrap().clone() {
+        st.apply_backend_event(ev);
+    }
+    assert!(!st.live_retry_inflight.contains(&42));
+    assert!(
+        st.app.notices.is_empty(),
+        "ok:true should not push a notice: {:?}",
+        st.app.notices
+    );
+    server_task.abort();
+
+    // When the gate replies `{ ok: false }`, inform the user matching web/transcript-live.js:376-378.
+    let (base_url2, seen2, server_task2) = spawn_mock_limit_retry_server(r#"{"ok":false}"#).await;
+    let client2 = PocketClient::new(&base_url2, "test-token").expect("client");
+    let events2: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit2: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events2.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv2: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit2.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+
+    execute_command(
+        client2,
+        Some("conn-1".into()),
+        1,
+        Arc::new(Mutex::new(HashMap::new())),
+        BackendCommand::RetryLimit { conv_id: 42 },
+        &emit2,
+        &emit_srv2,
+    )
+    .await;
+
+    assert_eq!(
+        seen2.lock().unwrap().as_slice(),
+        &[("POST".to_string(), expected_path)]
+    );
+    st.live_retry_inflight.insert(42);
+    for ev in events2.lock().unwrap().clone() {
+        st.apply_backend_event(ev);
+    }
+    assert!(!st.live_retry_inflight.contains(&42));
+    assert!(
+        st.app
+            .notices
+            .iter()
+            .any(|n| n.message == "Already trying: wait a moment."),
+        "expected info notice when ok:false, got {:?}",
+        st.app.notices
+    );
+    server_task2.abort();
+}
