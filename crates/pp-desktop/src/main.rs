@@ -1,4 +1,5 @@
 mod app_state;
+mod ext_ui;
 mod keys;
 mod notify;
 mod qr;
