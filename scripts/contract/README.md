@@ -20,8 +20,12 @@ The test is `crates/pp-protocol/tests/contract.rs`. Its data is in `crates/pp-pr
 
 ```bash
 scripts/contract/live.sh                  # own seeded throwaway server (127.0.0.2, isolated home and data)
-scripts/contract/live.sh --data-dir /mnt/games/tmp/ppd-harness/<id>/data   # a running harness instance
+scripts/contract/live.sh --data-dir /path/to/throwaway/data   # a throwaway server that already runs
 ```
+
+The first form needs `PPD_SEED_SERVER`: a script that starts a Pi Pocket server with an isolated home and
+data folder and fills it with test data. That script is not in this repository, so this form is for
+maintainers. `PI_POCKET_WEB` is the Pi Pocket checkout (default: `../pi-pocket` next to this repo).
 
 It runs `extract-routes.mjs --check` (the fixture must match the checkout), then the live tests:
 

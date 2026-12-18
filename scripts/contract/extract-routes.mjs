@@ -6,7 +6,7 @@
 // Usage:
 //   node scripts/contract/extract-routes.mjs [--web <pi-pocket checkout>] [--out <file>] [--check]
 //
-// --web    the Pi Pocket checkout to read (default: $PI_POCKET_WEB or /mnt/games/Development/pi-pocket).
+// --web    the Pi Pocket checkout to read (default: $PI_POCKET_WEB or ../pi-pocket next to this repo).
 //          The TypeScript compiler is loaded from that checkout's node_modules.
 // --out    where to write (default: crates/pp-protocol/tests/fixtures/server-routes-<version>.json;
 //          an older `server-routes-*.json` there is removed, as the test reads exactly one).
@@ -49,7 +49,7 @@ function parseArgs(argv) {
 }
 
 const args = parseArgs(process.argv.slice(2));
-const WEB = resolve(args.web ?? process.env.PI_POCKET_WEB ?? "/mnt/games/Development/pi-pocket");
+const WEB = resolve(args.web ?? process.env.PI_POCKET_WEB ?? join(REPO, "..", "pi-pocket"));
 const FIXTURES = join(REPO, "crates/pp-protocol/tests/fixtures");
 
 if (!existsSync(join(WEB, "src/server/http/api.ts"))) {
