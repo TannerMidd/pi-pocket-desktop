@@ -401,13 +401,14 @@ pub(super) async fn try_spawn_and_wait(
     repo_dir: Option<&Path>,
     data_dir: Option<&Path>,
     access_mode: Option<&str>,
+    keep_status: bool,
     ui: &AppHandle<DesktopState>,
     emit: &Arc<dyn Fn(ServerEvent) + Send + Sync>,
 ) -> Option<SpawnedServer> {
     let set_discovering = || {
-        ui.update(|st, _| {
-            // X-161: a local start that keeps a working connection leaves its status alone.
-            if !st.local_start_try {
+        ui.update(move |st, _| {
+            // X-161, X-170: a start that keeps a working connection leaves its status alone.
+            if !keep_status && !st.local_start_try {
                 st.app.connection = ConnectionStatus::Discovering;
             }
         });
@@ -478,7 +479,7 @@ pub(super) async fn try_spawn_and_wait(
 
     let mut child = match spawn_server_from_source_with_access(&source, data_dir, None, access_mode)
     {
-        Ok(c) => c,
+        Ok(c) => super::start_guard::StartedChild::new(c),
         Err(e) => {
             let msg = format!(
                 "Failed to spawn local Pi Pocket server ({}): {e}",
@@ -521,7 +522,7 @@ pub(super) async fn try_spawn_and_wait(
                 ),
             );
             return Some(SpawnedServer {
-                child,
+                child: child.into_inner(),
                 url,
                 token,
                 app_owned,
@@ -540,7 +541,7 @@ pub(super) async fn try_spawn_and_wait(
         }
     }
 
-    shutdown_managed_child(child).await;
+    shutdown_managed_child(child.into_inner()).await;
     let msg = format!(
         "Timed out waiting for Pi Pocket server ({mode_label}) to start"
     );
@@ -1094,5 +1095,54 @@ mod tests {
         while let Some(res) = set.join_next().await {
             res.expect("watched-launcher iteration panicked");
         }
+    }
+
+    /// X-171: a start task that is cancelled after it spawned the server stops that server. The
+    /// stand-in ignores the end of its input, so only the stop of the start guard ends it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn connfix4_x171_cancelled_start_kills_spawned_server() {
+        let dir = std::env::temp_dir().join(format!("ppd-x171-{}", uuid::Uuid::new_v4()));
+        let child = spawn_temp_shell_script(
+            &dir,
+            "stubborn-server.sh",
+            "#!/bin/sh\nexec sleep 600\n",
+        )
+        .expect("spawn stand-in server");
+        let pid = child.id().expect("the stand-in runs");
+        let alive = |pid: u32| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .is_ok_and(|stat| !stat.contains(") Z "))
+        };
+        assert!(alive(pid));
+
+        // The start task holds the spawned server, as `try_spawn_and_wait` does while it waits
+        // for the server to answer; then the worker cancels it (`cancel_bootstrap`).
+        let (held_tx, held_rx) = oneshot::channel();
+        let start = tokio::spawn(async move {
+            let _child = super::super::start_guard::StartedChild::new(child);
+            let _ = held_tx.send(());
+            std::future::pending::<()>().await;
+        });
+        held_rx.await.expect("the start task holds the server");
+        start.abort();
+        let _ = start.await;
+
+        let mut gone = false;
+        for _ in 0..300 {
+            if !alive(pid) {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if !gone {
+            let _ = std::process::Command::new("kill")
+                .arg("-9")
+                .arg(pid.to_string())
+                .status();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(gone, "X-171: the server of a cancelled start must stop");
     }
 }
