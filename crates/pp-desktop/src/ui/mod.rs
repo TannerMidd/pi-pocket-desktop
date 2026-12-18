@@ -423,7 +423,9 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
     if let Some(guide) = s.active_resize {
         overlay_layer.push(render_resize_guide_overlay(guide, &k, &t));
     }
-    rune_kit::root(workspace, overlay_layer).on_focus_within_change(note_window_focus)
+    rune_kit::root(workspace, overlay_layer)
+        .on_focus_within_change(note_window_focus)
+        .on_paste(sheets_tools::handle_browser_stage_paste)
 }
 
 /// The composer's text area is the first control in this box that can take focus.
