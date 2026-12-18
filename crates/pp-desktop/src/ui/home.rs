@@ -395,6 +395,7 @@ fn render_session_row(
 
     let mut row_el = row()
         .key(format!("home-jump-{sess_id}"))
+        .role("button")
         .w_full()
         .h(46.0)
         .px(10.0)
@@ -505,8 +506,13 @@ fn render_inline_link(
     on_click: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
     el().key(key)
+        .role("button")
+        .label(label)
+        .min_w(24.0)
+        .min_h(24.0)
         .px(6.0)
-        .py(3.0)
+        .py(4.0)
+        .items_center()
         .radius(t.r_row)
         .hover_fill(t.card)
         .cursor(Cursor::Pointer)
@@ -539,6 +545,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
 
     let menu_btn = row()
         .key("home-top-menu")
+        .role("button")
+        .label("Menu")
         .h(32.0)
         .px(11.0)
         .gap(6.0)
@@ -592,6 +600,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
     let sign_in_provider_btn = needs_provider.then(|| {
         row()
             .key("home-act-sign-in-provider")
+            .role("button")
+            .label("Sign in to a provider")
             .h(42.0)
             .max_w_full()
             .px(14.0)
@@ -641,6 +651,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         };
         row()
             .key("home-act-new")
+            .role("button")
             .h(42.0)
             .max_w_full()
             .px(14.0)
@@ -685,6 +696,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
     };
     let search_bar = row()
         .key("home-act-launcher")
+        .role("button")
         .grow(1.0)
         .shrink()
         .flex_basis(if needs_provider { 170.0 } else { 220.0 })
@@ -717,6 +729,8 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
 
     let appearance_btn = row()
         .key("home-act-appearance")
+        .role("button")
+        .label("Appearance")
         .h(42.0)
         .max_w_full()
         .px(13.0)
@@ -778,9 +792,12 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         header_right = header_right.child(
             row()
                 .key("home-needs-attention-link")
+                .role("button")
+                .min_w(24.0)
+                .min_h(24.0)
                 .gap(5.0)
                 .px(6.0)
-                .py(2.0)
+                .py(3.0)
                 .radius(t.r_row)
                 .items_center()
                 .hover_fill(t.card)
@@ -807,9 +824,12 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         header_right = header_right.child(
             row()
                 .key("home-pinned-working-link")
+                .role("button")
+                .min_w(24.0)
+                .min_h(24.0)
                 .gap(5.0)
                 .px(6.0)
-                .py(2.0)
+                .py(3.0)
                 .radius(t.r_row)
                 .items_center()
                 .hover_fill(t.card)
@@ -843,9 +863,12 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         header_right = header_right.child(
             row()
                 .key("home-all-sessions-link")
+                .role("button")
+                .min_w(24.0)
+                .min_h(24.0)
                 .gap(5.0)
                 .px(6.0)
-                .py(2.0)
+                .py(3.0)
                 .radius(t.r_row)
                 .items_center()
                 .hover_fill(t.card)
@@ -1063,9 +1086,12 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         .child(
             row()
                 .key("home-neofetch-conn")
+                .role("button")
+                .min_w(24.0)
+                .min_h(24.0)
                 .gap(6.0)
                 .px(7.0)
-                .py(2.0)
+                .py(4.0)
                 .radius(t.r_row)
                 .items_center()
                 .hover_fill(t.card)
@@ -1255,4 +1281,328 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
                 .child(content)
                 .scroll_bar(k),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{DesktopTheme, GuardStatus, ModelSummary, SessionApprovalBrief};
+    use pp_state::{ConnectionStatus, ThemeLook, palette_by_id};
+    use rune::{Env, Runtime};
+
+    use super::{
+        can_start_session, format_guard_fact, format_layout_fact, format_sessions_fact,
+        format_theme_fact, format_you_fact, home_recent_sessions, home_session_counts,
+        needs_provider_sign_in,
+    };
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+    use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
+
+    fn home_state() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st
+    }
+
+    fn run_home(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn all_texts(rt: &Runtime<DesktopState>) -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text)
+            .collect()
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    #[test]
+    fn home_responsive_layout_at_900_and_1280_has_no_overflow() {
+        for (vp, label) in [
+            ((900.0, 700.0), "L-014 home 900x700"),
+            ((1280.0, 800.0), "L-014 home 1280x800"),
+            ((1920.0, 1080.0), "L-014 home 1920x1080"),
+        ] {
+            let rt = run_home(home_state(), vp);
+            assert_no_horizontal_overflow(&rt, "home-", label);
+
+            let strip = rect_of(&rt, "home-action-strip");
+            let appearance = rect_of(&rt, "home-act-appearance");
+            assert!(
+                appearance[0] + appearance[2] <= strip[0] + strip[2] + 1.0,
+                "{label}: Appearance button {appearance:?} clips past action strip {strip:?}"
+            );
+            assert!(
+                appearance[0] + appearance[2] <= vp.0 + 1.0,
+                "{label}: Appearance button {appearance:?} clips past viewport {vp:?}"
+            );
+
+            let fact_you = rect_of(&rt, "home-fact-you");
+            let fact_guard = rect_of(&rt, "home-fact-guard");
+            let fact_layout = rect_of(&rt, "home-fact-layout");
+            assert!(
+                fact_you[2] >= 200.0 && fact_layout[2] >= 200.0,
+                "{label}: facts cells too narrow (you={fact_you:?}, layout={fact_layout:?})"
+            );
+            if vp.0 <= 900.0 {
+                // At 900x700, Appearance wraps cleanly onto a second row below New session
+                // and the facts grid stacks into a readable single-column list.
+                let new_btn = rect_of(&rt, "home-act-new");
+                assert!(
+                    appearance[1] > new_btn[1] + 10.0,
+                    "900x700: expected Appearance {appearance:?} to wrap below New session {new_btn:?}"
+                );
+                assert!(
+                    fact_guard[1] > fact_you[1] + 5.0,
+                    "900x700: expected facts grid to stack (you={fact_you:?}, guard={fact_guard:?})"
+                );
+            } else {
+                // At 1280x800+, facts grid uses 2 columns side by side.
+                assert!(
+                    (fact_guard[1] - fact_you[1]).abs() <= 1.0 && fact_guard[0] > fact_you[0] + 100.0,
+                    "{label}: expected 2-column facts grid (you={fact_you:?}, guard={fact_guard:?})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn home_recent_list_ignores_sidebar_search() {
+        let mut st = home_state();
+        let baseline_ids: Vec<u64> = home_recent_sessions(&st).iter().map(|s| s.id).collect();
+        assert!(!baseline_ids.is_empty(), "demo home must have active sessions");
+
+        st.app.sidebar_search = "no-such-session-query-xyz".to_string();
+        let filtered_ids: Vec<u64> = home_recent_sessions(&st).iter().map(|s| s.id).collect();
+        assert_eq!(
+            baseline_ids, filtered_ids,
+            "L-029: Home RECENT list must stay independent of sidebar_search"
+        );
+
+        let rt = run_home(st, (1280.0, 800.0));
+        for id in &baseline_ids {
+            assert!(
+                has_key(&rt, &format!("home-jump-{id}")),
+                "L-029: expected home-jump-{id} row to stay visible during sidebar search"
+            );
+        }
+    }
+
+    #[test]
+    fn home_promotes_sign_in_provider_when_owner_has_no_models() {
+        let mut st = home_state();
+        st.app.user.role = "owner".to_string();
+        st.app.models.clear();
+        assert!(needs_provider_sign_in(&st));
+        assert!(can_start_session(&st));
+
+        let rt = run_home(st, (1280.0, 800.0));
+        assert!(
+            has_key(&rt, "home-act-sign-in-provider"),
+            "P-038: owner with 0 models must see Sign in to a provider"
+        );
+        let sign_in = rect_of(&rt, "home-act-sign-in-provider");
+        let new_btn = rect_of(&rt, "home-act-new");
+        assert!(
+            sign_in[0] < new_btn[0],
+            "P-038: Sign in to a provider {sign_in:?} must appear before New session {new_btn:?}"
+        );
+        let texts = all_texts(&rt);
+        assert!(
+            texts.iter().any(|t| t == "Sign in to a provider"),
+            "P-038: expected Sign in to a provider button text"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Launcher"),
+            "P-038: launcher label shortens to Launcher when sign-in button is shown"
+        );
+        assert_no_horizontal_overflow(&rt, "home-", "P-038 first-run 1280x800");
+
+        // Also check first-run wraps cleanly at 900x700.
+        let mut st_narrow = home_state();
+        st_narrow.app.user.role = "owner".to_string();
+        st_narrow.app.models.clear();
+        let rt_narrow = run_home(st_narrow, (900.0, 700.0));
+        assert_no_horizontal_overflow(&rt_narrow, "home-", "P-038 first-run 900x700");
+
+        // Owner with at least one model hides Sign in to a provider.
+        let mut st_models = home_state();
+        st_models.app.user.role = "owner".to_string();
+        st_models.app.models = vec![ModelSummary {
+            provider: "anthropic".into(),
+            id: "claude-sonnet-4".into(),
+            name: "Claude Sonnet 4".into(),
+            context_window: 200_000,
+            reasoning: true,
+            images: true,
+            levels: Vec::new(),
+            scoped: None,
+            sign_in: None,
+        }];
+        assert!(!needs_provider_sign_in(&st_models));
+        let rt_models = run_home(st_models, (1280.0, 800.0));
+        assert!(!has_key(&rt_models, "home-act-sign-in-provider"));
+        assert!(
+            all_texts(&rt_models)
+                .iter()
+                .any(|t| t == "Find a session or command")
+        );
+
+        // Viewer with 0 models sees neither Sign in to a provider nor New session.
+        let mut st_viewer = home_state();
+        st_viewer.app.user.role = "viewer".to_string();
+        st_viewer.app.models.clear();
+        assert!(!needs_provider_sign_in(&st_viewer));
+        assert!(!can_start_session(&st_viewer));
+        let rt_viewer = run_home(st_viewer, (1280.0, 800.0));
+        assert!(!has_key(&rt_viewer, "home-act-sign-in-provider"));
+        assert!(!has_key(&rt_viewer, "home-act-new"));
+    }
+
+    #[test]
+    fn home_facts_block_includes_web_parity_facts() {
+        let mut st = home_state();
+        st.app.user.name = "Alex Rivera".into();
+        st.app.user.role = "owner".into();
+        assert_eq!(format_you_fact(&st), "Alex Rivera (owner)");
+
+        let k = build_kit_cached_for_state(&st);
+        let t = k.ext::<PocketTokens>();
+
+        st.app.guard = GuardStatus {
+            available: false,
+            enabled: false,
+            ..GuardStatus::default()
+        };
+        assert_eq!(format_guard_fact(&st, &t).0, "off");
+
+        st.app.guard.enabled = true;
+        st.app.guard.available = false;
+        assert_eq!(format_guard_fact(&st, &t).0, "failed to load");
+
+        st.app.guard.available = true;
+        st.app.guard.mode = None;
+        assert_eq!(format_guard_fact(&st, &t).0, "Lancet Guard on");
+
+        // Sessions fact: waiting + working + loading
+        for sess in &mut st.app.sessions {
+            sess.busy = false;
+            sess.waiting = false;
+            sess.approval = None;
+            sess.limited = None;
+            sess.background = None;
+            sess.subagents = None;
+        }
+        st.app.sessions[0].busy = true;
+        st.app.sessions[1].approval = Some(SessionApprovalBrief {
+            id: "ap1".into(),
+            conversation_id: st.app.sessions[1].id,
+            tool: "bash".into(),
+            subject: "ls".into(),
+            reason: "check".into(),
+            requested_by: None,
+            form: None,
+            at: 1,
+            count: 1,
+        });
+        let counts = home_session_counts(&st);
+        let sess_summary = format_sessions_fact(&st, &counts);
+        assert!(
+            sess_summary.contains("1 working") && sess_summary.contains("1 waiting"),
+            "P-039: expected working and waiting counts in {sess_summary:?}"
+        );
+
+        let mut st_loading = home_state();
+        st_loading.app.sessions.clear();
+        st_loading.app.connection = ConnectionStatus::Connecting {
+            url: "http://127.0.0.1:8080".into(),
+        };
+        let loading_counts = home_session_counts(&st_loading);
+        assert_eq!(format_sessions_fact(&st_loading, &loading_counts), "Loading…");
+
+        // Theme fact
+        let default_pal = palette_by_id("pocket-dark").unwrap().1;
+        st.theme_id = "pocket-dark".into();
+        st.app.look = ThemeLook::Pocket;
+        assert_eq!(format_theme_fact(&st, default_pal), "Pocket");
+
+        let tokyo = palette_by_id("tokyo-night").unwrap().1;
+        assert_eq!(format_theme_fact(&st, tokyo), "Pocket · Tokyo Night");
+
+        st.theme_id = "desktop".into();
+        st.app.desktop_theme = Some(DesktopTheme {
+            name: "Rose Pine".into(),
+            ..DesktopTheme::default()
+        });
+        assert_eq!(
+            format_theme_fact(&st, default_pal),
+            "Pocket · Rose Pine (desktop)"
+        );
+
+        // Layout fact
+        st.app.sidebar_folded = false;
+        assert_eq!(format_layout_fact(&st), "tiled windows, sidebar open");
+        st.app.sidebar_folded = true;
+        assert_eq!(format_layout_fact(&st), "tiled windows, sidebar folded");
+
+        // Rendered facts keys exist
+        let rt = run_home(st, (1280.0, 800.0));
+        for key in [
+            "home-fact-you",
+            "home-fact-guard",
+            "home-fact-sessions",
+            "home-fact-models",
+            "home-fact-theme",
+            "home-fact-layout",
+            "home-fact-server",
+            "home-fact-folder",
+            "home-fact-model",
+        ] {
+            assert!(has_key(&rt, key), "P-039: expected fact row `{key}`");
+        }
+        let texts = all_texts(&rt);
+        assert!(texts.iter().any(|x| x == "Alex Rivera (owner)"));
+        assert!(texts.iter().any(|x| x == "Lancet Guard on"));
+    }
+
+    #[test]
+    fn home_has_zero_a11y_audit_issues() {
+        for (vp, needs_prov) in [
+            ((1280.0, 800.0), false),
+            ((900.0, 700.0), false),
+            ((1280.0, 800.0), true),
+            ((900.0, 700.0), true),
+        ] {
+            let mut st = home_state();
+            if needs_prov {
+                st.app.user.role = "owner".into();
+                st.app.models.clear();
+            }
+            let rt = run_home(st, vp);
+            let home_issues: Vec<_> = rt
+                .a11y_audit()
+                .into_iter()
+                .filter(|issue| {
+                    issue
+                        .key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("home-"))
+                })
+                .collect();
+            assert!(
+                home_issues.is_empty(),
+                "Home a11y audit at {vp:?} (needs_provider={needs_prov}) failed: {home_issues:#?}"
+            );
+        }
+    }
 }
