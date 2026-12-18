@@ -1810,6 +1810,22 @@ mod tests {
         fs::set_permissions(path, perms).unwrap();
     }
 
+    /// Writes a temporary script cleanly (`File::create`, `write_all`, `sync_all`, drop handle)
+    /// before marking it executable so no write handle stays open when a test spawns it (X-169).
+    fn write_executable_script(path: &Path, body: &str) {
+        use std::io::Write;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        {
+            let mut file = fs::File::create(path).unwrap();
+            file.write_all(body.as_bytes()).unwrap();
+            file.sync_all().unwrap();
+        }
+        #[cfg(unix)]
+        make_executable(path);
+    }
+
     #[test]
     fn parse_owner_token_and_running_json() {
         let token = parse_owner_token_json(
@@ -2232,8 +2248,34 @@ mod tests {
         assert!(!managed_node_dir().as_os_str().is_empty());
     }
 
-    #[test]
-    fn locate_node_runtime_strict_priority_order() {
+    /// Validates a temporary fake-node shell script through `sh <path> --version` on Unix so the
+    /// test never directly `execve`s a newly written script (avoiding `ETXTBSY` under parallel
+    /// `cargo test --workspace`, X-169).
+    #[cfg(unix)]
+    fn node_validator_for_test(path: &Path) -> bool {
+        let output = match std::process::Command::new("sh")
+            .arg(path)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        {
+            Ok(out) if out.status.success() => out,
+            _ => return false,
+        };
+
+        let version_str = String::from_utf8_lossy(&output.stdout);
+        parse_node_version(&version_str)
+            .is_some_and(|(major, minor, _)| is_node_version_supported(major, minor))
+    }
+
+    #[cfg(not(unix))]
+    fn node_validator_for_test(path: &Path) -> bool {
+        is_supported_node_binary(path)
+    }
+
+    fn run_locate_node_runtime_strict_priority_order() {
         let root = TempDir::new();
         let exe_dir = root.0.join("app").join("bin");
         let managed_dir = root.0.join("managed-node");
@@ -2252,36 +2294,32 @@ mod tests {
                 Some(&exe_dir),
                 &managed_dir,
                 Some(path_env.as_os_str()),
-                is_supported_node_binary,
+                node_validator_for_test,
             )
             .is_none()
         );
 
         // Old system node (< 22.19) on PATH must be rejected
         let old_node = old_path_dir.join(node_exe_name());
-        fs::write(&old_node, "#!/bin/sh\necho v20.18.0\n").unwrap();
-        #[cfg(unix)]
-        make_executable(&old_node);
+        write_executable_script(&old_node, "#!/bin/sh\necho v20.18.0\n");
         assert!(
             locate_node_runtime_with(
                 Some(&exe_dir),
                 &managed_dir,
                 Some(path_env.as_os_str()),
-                is_supported_node_binary,
+                node_validator_for_test,
             )
             .is_none()
         );
 
         // Valid system node (>= 22.19) later in PATH is selected -> System
         let good_node = good_path_dir.join(node_exe_name());
-        fs::write(&good_node, "#!/bin/sh\necho v26.13.1\n").unwrap();
-        #[cfg(unix)]
-        make_executable(&good_node);
+        write_executable_script(&good_node, "#!/bin/sh\necho v26.13.1\n");
         let found = locate_node_runtime_with(
             Some(&exe_dir),
             &managed_dir,
             Some(path_env.as_os_str()),
-            is_supported_node_binary,
+            node_validator_for_test,
         )
         .unwrap();
         assert_eq!(found, NodeRuntimeSource::System(good_node.clone()));
@@ -2291,15 +2329,12 @@ mod tests {
 
         // Managed node beats System node
         let managed_node = managed_dir.join("bin").join(node_exe_name());
-        fs::create_dir_all(managed_node.parent().unwrap()).unwrap();
-        fs::write(&managed_node, "#!/bin/sh\necho v26.13.1\n").unwrap();
-        #[cfg(unix)]
-        make_executable(&managed_node);
+        write_executable_script(&managed_node, "#!/bin/sh\necho v26.13.1\n");
         let found = locate_node_runtime_with(
             Some(&exe_dir),
             &managed_dir,
             Some(path_env.as_os_str()),
-            is_supported_node_binary,
+            node_validator_for_test,
         )
         .unwrap();
         assert_eq!(found, NodeRuntimeSource::Managed(managed_node.clone()));
@@ -2313,15 +2348,12 @@ mod tests {
             .join("node")
             .join("bin")
             .join(node_exe_name());
-        fs::create_dir_all(bundled_share_node.parent().unwrap()).unwrap();
-        fs::write(&bundled_share_node, "#!/bin/sh\necho v26.13.1\n").unwrap();
-        #[cfg(unix)]
-        make_executable(&bundled_share_node);
+        write_executable_script(&bundled_share_node, "#!/bin/sh\necho v26.13.1\n");
         let found = locate_node_runtime_with(
             Some(&exe_dir),
             &managed_dir,
             Some(path_env.as_os_str()),
-            is_supported_node_binary,
+            node_validator_for_test,
         )
         .unwrap();
         assert_eq!(found, NodeRuntimeSource::Bundled(bundled_share_node));
@@ -2329,15 +2361,12 @@ mod tests {
 
         // Bundled alongside exe (<exe_dir>/node/bin/node) is highest priority
         let bundled_direct_node = exe_dir.join("node").join("bin").join(node_exe_name());
-        fs::create_dir_all(bundled_direct_node.parent().unwrap()).unwrap();
-        fs::write(&bundled_direct_node, "#!/bin/sh\necho v26.13.1\n").unwrap();
-        #[cfg(unix)]
-        make_executable(&bundled_direct_node);
+        write_executable_script(&bundled_direct_node, "#!/bin/sh\necho v26.13.1\n");
         let found = locate_node_runtime_with(
             Some(&exe_dir),
             &managed_dir,
             Some(path_env.as_os_str()),
-            is_supported_node_binary,
+            node_validator_for_test,
         )
         .unwrap();
         assert_eq!(
@@ -2345,6 +2374,11 @@ mod tests {
             NodeRuntimeSource::Bundled(bundled_direct_node.clone())
         );
         assert_eq!(found.node_path(), bundled_direct_node.as_path());
+    }
+
+    #[test]
+    fn locate_node_runtime_strict_priority_order() {
+        run_locate_node_runtime_strict_priority_order();
     }
 
     #[test]
@@ -2695,22 +2729,55 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn t09_tr16_spawn_writes_stderr_to_launcher_log() {
-        use std::os::unix::fs::PermissionsExt;
+    const LAUNCHER_SPAWN_ETXTBSY_RETRIES: usize = 3;
 
+    /// Retries a spawn operation up to `max_retries` times on `ExecutableFileBusy` (`ETXTBSY`),
+    /// which Linux can return when another test thread forks while a freshly written script's
+    /// write fd is open and the child has not yet reached `execve` (X-169).
+    #[cfg(unix)]
+    async fn retry_on_executable_file_busy<T, F>(
+        max_retries: usize,
+        base_delay: std::time::Duration,
+        mut op: F,
+    ) -> Result<T, ProtocolError>
+    where
+        F: FnMut(usize) -> Result<T, ProtocolError>,
+    {
+        let mut attempt = 0usize;
+        loop {
+            match op(attempt) {
+                Ok(val) => return Ok(val),
+                Err(ProtocolError::Io(err))
+                    if err.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        && attempt < max_retries =>
+                {
+                    attempt += 1;
+                    if !base_delay.is_zero() {
+                        tokio::time::sleep(base_delay.saturating_mul(attempt as u32)).await;
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    async fn run_spawn_writes_stderr_to_launcher_log() {
         let dir = TempDir::new();
         let data_dir = dir.0.join("data");
         let script = dir.0.join("fake-launcher.sh");
-        fs::write(&script, "#!/bin/sh\necho 'launcher diagnostic line' >&2\nexit 1\n").unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable_script(
+            &script,
+            "#!/bin/sh\necho 'launcher diagnostic line' >&2\nexit 1\n",
+        );
 
-        let mut child = spawn_server_from_source_with_access(
-            &ServerInstallSource::GlobalBin(script),
-            Some(&data_dir),
-            None,
-            None,
+        let source = ServerInstallSource::GlobalBin(script);
+        let mut child = retry_on_executable_file_busy(
+            LAUNCHER_SPAWN_ETXTBSY_RETRIES,
+            std::time::Duration::from_millis(10),
+            |_| spawn_server_from_source_with_access(&source, Some(&data_dir), None, None),
         )
+        .await
         .expect("spawn fake launcher");
         let status = child.wait().await.expect("wait for fake launcher");
         assert_eq!(status.code(), Some(1));
@@ -2721,6 +2788,12 @@ mod tests {
             log.contains("launcher diagnostic line"),
             "launcher.log did not capture stderr: {log:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn t09_tr16_spawn_writes_stderr_to_launcher_log() {
+        run_spawn_writes_stderr_to_launcher_log().await;
     }
 
     #[test]
@@ -2794,5 +2867,192 @@ mod tests {
             ),
             Some(ServerInstallSource::Managed(managed_entry))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn t73_x169_locate_node_validator_survives_open_write_handle() {
+        let root = TempDir::new();
+        let exe_dir = root.0.join("app").join("bin");
+        let managed_dir = root.0.join("managed-node");
+        let path_dir = root.0.join("path-good");
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::create_dir_all(&managed_dir).unwrap();
+        fs::create_dir_all(&path_dir).unwrap();
+
+        let good_node = path_dir.join(node_exe_name());
+        write_executable_script(&good_node, "#!/bin/sh\necho v26.13.1\n");
+
+        // Hold an open writable fd to simulate a concurrent fork inheriting the write handle
+        // before the child calls execve (the kernel condition behind ETXTBSY).
+        let _open_write = fs::OpenOptions::new().write(true).open(&good_node).unwrap();
+
+        let path_env = std::env::join_paths([&path_dir]).unwrap();
+        let found = locate_node_runtime_with(
+            Some(&exe_dir),
+            &managed_dir,
+            Some(path_env.as_os_str()),
+            node_validator_for_test,
+        );
+        assert_eq!(
+            found,
+            Some(NodeRuntimeSource::System(good_node)),
+            "test validator must not fail with ETXTBSY when a write fd is open"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn t73_x169_spawn_recovers_from_real_executable_file_busy() {
+        let dir = TempDir::new();
+        let data_dir = dir.0.join("data");
+        let script = dir.0.join("fake-launcher.sh");
+        write_executable_script(
+            &script,
+            "#!/bin/sh\necho 'launcher diagnostic line' >&2\nexit 1\n",
+        );
+
+        // Hold an open writable fd on attempt 0 so the real kernel returns ETXTBSY, then release
+        // it on attempt 1 (simulating a concurrent forked child calling execve and closing the
+        // inherited O_CLOEXEC fd).
+        let mut busy_write_handle = Some(fs::OpenOptions::new().write(true).open(&script).unwrap());
+        let mut attempts = 0usize;
+        let source = ServerInstallSource::GlobalBin(script);
+
+        let mut child = retry_on_executable_file_busy(
+            LAUNCHER_SPAWN_ETXTBSY_RETRIES,
+            std::time::Duration::from_millis(10),
+            |attempt| {
+                attempts += 1;
+                if attempt > 0 {
+                    busy_write_handle.take();
+                }
+                spawn_server_from_source_with_access(&source, Some(&data_dir), None, None)
+            },
+        )
+        .await
+        .expect("spawn must retry and recover from transient ETXTBSY");
+
+        assert_eq!(
+            attempts, 2,
+            "expected 1 ETXTBSY failure followed by 1 successful retry"
+        );
+        let status = child.wait().await.expect("wait for fake launcher");
+        assert_eq!(status.code(), Some(1));
+
+        let log = fs::read_to_string(data_dir.join("launcher.log"))
+            .expect("launcher.log should be created in the data folder");
+        assert!(
+            log.contains("launcher diagnostic line"),
+            "launcher.log did not capture stderr after ETXTBSY retry: {log:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn t73_x169_retry_on_executable_file_busy_caps_retries_and_skips_other_errors() {
+        // Succeeds on the 4th attempt (after 3 ETXTBSY retries).
+        let mut calls = 0usize;
+        let ok = retry_on_executable_file_busy(
+            LAUNCHER_SPAWN_ETXTBSY_RETRIES,
+            std::time::Duration::ZERO,
+            |attempt| {
+                calls += 1;
+                if attempt < LAUNCHER_SPAWN_ETXTBSY_RETRIES {
+                    Err(ProtocolError::Io(std::io::Error::new(
+                        std::io::ErrorKind::ExecutableFileBusy,
+                        "Text file busy",
+                    )))
+                } else {
+                    Ok(42usize)
+                }
+            },
+        )
+        .await
+        .expect("should succeed on the 3rd retry (4th attempt)");
+        assert_eq!(ok, 42);
+        assert_eq!(calls, LAUNCHER_SPAWN_ETXTBSY_RETRIES + 1);
+
+        // Stops after 3 retries when ETXTBSY persists.
+        let mut busy_calls = 0usize;
+        let err = retry_on_executable_file_busy(
+            LAUNCHER_SPAWN_ETXTBSY_RETRIES,
+            std::time::Duration::ZERO,
+            |_| -> Result<(), ProtocolError> {
+                busy_calls += 1;
+                Err(ProtocolError::Io(std::io::Error::new(
+                    std::io::ErrorKind::ExecutableFileBusy,
+                    "Text file busy",
+                )))
+            },
+        )
+        .await
+        .expect_err("persistent ETXTBSY must fail after exhausting retries");
+        assert_eq!(busy_calls, LAUNCHER_SPAWN_ETXTBSY_RETRIES + 1);
+        assert!(matches!(
+            err,
+            ProtocolError::Io(io_err) if io_err.kind() == std::io::ErrorKind::ExecutableFileBusy
+        ));
+
+        // Non-ETXTBSY errors are returned immediately without retrying.
+        let mut other_calls = 0usize;
+        let err = retry_on_executable_file_busy(
+            LAUNCHER_SPAWN_ETXTBSY_RETRIES,
+            std::time::Duration::ZERO,
+            |_| -> Result<(), ProtocolError> {
+                other_calls += 1;
+                Err(ProtocolError::Io(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "missing",
+                )))
+            },
+        )
+        .await
+        .expect_err("non-ETXTBSY error must fail immediately");
+        assert_eq!(other_calls, 1);
+        assert!(matches!(
+            err,
+            ProtocolError::Io(io_err) if io_err.kind() == std::io::ErrorKind::NotFound
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "X-169 stress test: runs spawn_writes_stderr_to_launcher_log 50 times"]
+    async fn t73_x169_spawn_writes_stderr_to_launcher_log_50x() {
+        let mut set = tokio::task::JoinSet::new();
+        for _ in 0..50 {
+            set.spawn(run_spawn_writes_stderr_to_launcher_log());
+            if set.len() >= 8 {
+                set.join_next()
+                    .await
+                    .expect("join set non-empty")
+                    .expect("spawn_writes_stderr_to_launcher_log iteration panicked");
+            }
+        }
+        while let Some(res) = set.join_next().await {
+            res.expect("spawn_writes_stderr_to_launcher_log iteration panicked");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "X-169 stress test: runs locate_node_runtime_strict_priority_order 50 times"]
+    fn t73_x169_locate_node_runtime_strict_priority_order_50x() {
+        let mut handles = Vec::new();
+        for _ in 0..50 {
+            handles.push(std::thread::spawn(run_locate_node_runtime_strict_priority_order));
+            if handles.len() >= 8 {
+                handles
+                    .remove(0)
+                    .join()
+                    .expect("locate_node_runtime_strict_priority_order iteration panicked");
+            }
+        }
+        for handle in handles {
+            handle
+                .join()
+                .expect("locate_node_runtime_strict_priority_order iteration panicked");
+        }
     }
 }
