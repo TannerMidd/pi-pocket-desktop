@@ -22,7 +22,7 @@ use pp_state::{
     ActivityItem, ColumnWidth, Density, EARLIER_CONTEXT_ROWS, RoomState, TranscriptPart,
     TranscriptSegment, build_transcript_parts, earlier_anchor, folder_color_hex, loaded_from,
 };
-use rune::{Color, Cursor, El, IntersectionSpec, ScrollSpec, Tx, col, el, row, text};
+use rune::{Cursor, El, IntersectionSpec, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 
 use crate::app_state::DesktopState;
@@ -102,7 +102,6 @@ pub fn render_transcript_pane(
     s: &DesktopState,
     room: &RoomState,
     pane_key: &str,
-    is_secondary: bool,
     k: &Kit,
 ) -> El {
     let t = *k.ext::<PocketTokens>();
@@ -393,13 +392,7 @@ pub fn render_transcript_pane(
         .min_h(0.0)
         .min_w(0.0)
         .w_full()
-        .fill(t.pane);
-
-    if is_secondary {
-        root = root.child(render_secondary_header(room, pane_key, k, &t));
-    }
-
-    root = root
+        .fill(t.pane)
         .child(el().key(format!("{pane_key}-top-gap")).h(6.0))
         .child(viewport);
 
@@ -1180,112 +1173,6 @@ fn activity_group_image_sig(
         }
     }
     hasher.finish()
-}
-
-fn render_secondary_header(
-    room: &RoomState,
-    pane_key: &str,
-    k: &Kit,
-    t: &PocketTokens,
-) -> El {
-    let conv_id = room.header.id;
-    let dot_color = color_u32(folder_color_hex(&room.header.cwd));
-    let branch_label = room
-        .branch
-        .as_ref()
-        .map(|b| b.label().to_string())
-        .or_else(|| room.header.worktree.as_ref().map(|w| w.branch.clone()));
-
-    let mut left = row()
-        .key(format!("{pane_key}-sec-left"))
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .items_center()
-        .gap(8.0)
-        .child(
-            el().key(format!("{pane_key}-sec-dot"))
-                .size(8.0, 8.0)
-                .radius(t.r_pill)
-                .fill(dot_color),
-        )
-        .child(
-            text(room.display_title())
-                .font(k.ty.ui_medium)
-                .color(t.text)
-                .truncate(),
-        );
-
-    if let Some(branch) = branch_label.filter(|b| !b.trim().is_empty()) {
-        left = left.child(
-            row()
-                .key(format!("{pane_key}-sec-branch"))
-                .fluid()
-                .max_w(240.0)
-                .items_center()
-                .gap(4.0)
-                .px(7.0)
-                .py(2.0)
-                .radius(t.r_pill)
-                .fill(t.well)
-                .border(1.0, t.hair)
-                .child(icons::svg(&icons::BRANCH, 11.5, t.muted))
-                .child(
-                    text(branch)
-                        .font(k.ty.small)
-                        .color(t.muted)
-                        .truncate(),
-                ),
-        );
-    }
-
-    let focus_btn = el()
-        .key(format!("{pane_key}-sec-focus"))
-        .px(9.0)
-        .py(4.0)
-        .radius(t.r_control)
-        .fill(t.card)
-        .hover_fill(k.c.hover)
-        .press_fill(k.c.pressed)
-        .border(1.0, t.hair)
-        .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut DesktopState| {
-            let prev_primary = s.app.active_session;
-            s.select_session(conv_id);
-            if prev_primary != Some(conv_id) {
-                s.app.split_session = prev_primary;
-            } else {
-                s.app.split_session = None;
-            }
-        })
-        .child(text("Focus").font(k.ty.small_medium).color(t.text));
-
-    let close_btn = row()
-        .key(format!("{pane_key}-sec-close"))
-        .size(24.0, 24.0)
-        .center()
-        .radius(t.r_control)
-        .fill(Color::TRANSPARENT)
-        .hover_fill(k.c.hover)
-        .press_fill(k.c.pressed)
-        .cursor(Cursor::Pointer)
-        .on_press(|s: &mut DesktopState| {
-            s.app.split_session = None;
-        })
-        .child(icons::svg(&icons::CLOSE, 13.5, t.muted));
-
-    row()
-        .key(format!("{pane_key}-sec-hdr"))
-        .w_full()
-        .items_center()
-        .gap(8.0)
-        .px(14.0)
-        .py(7.0)
-        .fill(t.panel)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-        .child(left)
-        .child(focus_btn)
-        .child(close_btn)
 }
 
 fn render_fork_banner(

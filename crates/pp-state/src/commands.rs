@@ -69,11 +69,6 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         description: "Open collaborators, side chat, notes, and pins",
     },
     SlashCommand {
-        name: "split",
-        args_hint: "[session-id]",
-        description: "Open or close a side-by-side split workspace pane",
-    },
-    SlashCommand {
         name: "theme",
         args_hint: "[palette]",
         description: "Switch palette or open the Appearance customizer",
@@ -298,12 +293,6 @@ const LAUNCHER_ACTIONS: &[ActionSpec] = &[
         title: "Switch Model",
         subtitle: "Change model provider, reasoning level, or context",
         badge: "Mod+M",
-    },
-    ActionSpec {
-        id: "toggle-split",
-        title: "Toggle Split Pane",
-        subtitle: "View two sessions side-by-side",
-        badge: "Mod+\\",
     },
     ActionSpec {
         id: "toggle-sidebar",

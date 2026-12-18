@@ -98,7 +98,6 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
     for (idx, sess) in ordered.into_iter().take(9).enumerate() {
         let sess_id = sess.id;
         let is_active = s.app.active_session == Some(sess_id);
-        let is_split = s.app.split_session == Some(sess_id);
         let folder_color = color_u32(folder_color_hex(&sess.cwd));
 
         let seen = s.app.seen_at.get(&sess_id).copied().unwrap_or(0);
@@ -109,13 +108,11 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
 
         let tab_fill = if is_active {
             t.card_raised
-        } else if is_split {
-            t.card
         } else {
             Color::TRANSPARENT
         };
 
-        let mut tab = row()
+        let tab = row()
             .key(format!("session-tab-{sess_id}"))
             .h(26.0)
             .max_w(196.0)
@@ -128,8 +125,6 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
                 1.0,
                 if is_active {
                     t.hair_strong
-                } else if is_split {
-                    t.hair
                 } else {
                     Color::TRANSPARENT
                 },
@@ -173,10 +168,6 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
                     .shrink()
                     .min_w(0.0),
             );
-
-        if is_split && !is_active {
-            tab = tab.child(icons::svg(&icons::SPLIT, 11.5, t.link));
-        }
 
         strip = strip.child(tab);
     }
@@ -401,7 +392,6 @@ enum Slot {
     Tags,
     Find,
     People,
-    Split,
 }
 
 impl Slot {
@@ -416,7 +406,6 @@ impl Slot {
             Slot::Tags => "tags",
             Slot::Find => "find",
             Slot::People => "people",
-            Slot::Split => "split",
         }
     }
 }
@@ -439,10 +428,9 @@ enum Step {
 
 /// The order in which the bar gives up room. The title keeps a minimum first; `Menu` never
 /// goes. The web keeps only the buttons with something to say and moves the rest into its
-/// menu: Split, tags, Find and the panel toggles go first, the counts last.
+/// menu: tags, Find and the panel toggles go first, the counts last.
 const STEPS: &[Step] = &[
     Step::Changes(ChangesLook::Count),
-    Step::Hide(Slot::Split),
     Step::Hide(Slot::Tags),
     Step::Hide(Slot::Find),
     Step::Hide(Slot::Peeks),
@@ -562,7 +550,6 @@ fn press_slot(s: &mut DesktopState, slot: Slot, room_id: ConversationId) {
         Slot::Peeks => s.open_inspector(InspectorTab::Peeks),
         Slot::People => s.open_inspector(InspectorTab::People),
         Slot::Find => s.open_find(""),
-        Slot::Split => s.toggle_split_pane(),
         Slot::Tags => {
             s.tag_edit_ids = vec![room_id];
             s.tag_edit_input.clear();
@@ -1327,28 +1314,6 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         active: people_active,
     });
 
-    // 9. Split pane
-    let split_active = s.app.split_session.is_some();
-    buttons.push((
-        Slot::Split,
-        IconButton {
-            key: format!("topbar-split-{room_id}"),
-            glyph: &icons::SPLIT,
-            name: "Split pane".into(),
-            tooltip: format!("Toggle dual-pane split workspace ({})", icons::mod_chord("\\")),
-            active: split_active,
-            badge: None,
-            dot: None,
-        },
-    ));
-    more_rows.push(MoreRow {
-        slot: Slot::Split,
-        glyph: &icons::SPLIT,
-        name: "Split pane".into(),
-        note: Some(icons::mod_chord("\\")),
-        active: split_active,
-    });
-
     // Display order: the subagents pill sits after Peeks.
     let mut items: Vec<(Slot, f32)> = buttons.iter().map(|(slot, b)| (*slot, b.width())).collect();
     if let Some(w) = subagents_w {
@@ -1896,7 +1861,6 @@ mod tests {
             (Slot::Tags, 50.0),
             (Slot::Find, 28.0),
             (Slot::People, 50.0),
-            (Slot::Split, 28.0),
         ]
     }
 
@@ -1951,7 +1915,7 @@ mod tests {
         let fit = fit_buttons(Some(800.0), &items, WIDE, 66.0);
         assert_eq!(fit.changes, ChangesLook::Count, "the file count goes first");
         let fit = fit_buttons(Some(640.0), &items, WIDE, 66.0);
-        assert!(fit.hidden.contains(&Slot::Split) && fit.hidden.contains(&Slot::Tags));
+        assert!(fit.hidden.contains(&Slot::Tags) && fit.hidden.contains(&Slot::Find));
         assert!(fit.shown.contains(&Slot::Changes) && fit.shown.contains(&Slot::People));
         let fit = fit_buttons(Some(300.0), &items, WIDE, 66.0);
         assert!(fit.shown.is_empty(), "{fit:?}");
@@ -2082,7 +2046,7 @@ mod tests {
                     assert!(r[2] >= 40.0, "{width}: {branch_or_folder} {r:?}");
                 }
                 assert_no_horizontal_overflow(&rt, "topbar-", &format!("{label} at {width}"));
-                let hidden = !has(&rt, "topbar-split-101");
+                let hidden = !has(&rt, "topbar-tags-101");
                 assert_eq!(
                     has(&rt, "topbar-more-101"),
                     hidden,
@@ -2104,7 +2068,6 @@ mod tests {
             "topbar-tags-101",
             "topbar-find-101",
             "topbar-people-101",
-            "topbar-split-101",
             "topbar-menu-101",
         ] {
             assert!(has(&rt, key), "{key} must show at 1600 pt");
@@ -2121,7 +2084,7 @@ mod tests {
             rt.frame(step as f64 * 0.5);
         }
         assert!(has(&rt, "topbar-more-menu-101"), "More opens its menu");
-        assert!(has(&rt, "topbar-more-item-split-101"));
+        assert!(has(&rt, "topbar-more-item-tags-101"));
         assert!(has(&rt, "topbar-more-item-files-101"));
         rt.click("topbar-more-item-files-101");
         for step in 8..12 {

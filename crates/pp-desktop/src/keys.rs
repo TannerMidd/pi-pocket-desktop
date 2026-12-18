@@ -141,12 +141,6 @@ pub(crate) fn on_key_capture(s: &mut DesktopState, ev: &KeyEvent, _tx: &mut Tx) 
         return true;
     }
 
-    // Ctrl+\ / Cmd+\: Toggle Split Workspace Pane
-    if is_cmd(ev, '\\') {
-        s.toggle_split_pane();
-        return true;
-    }
-
     // Ctrl+F / Cmd+F: In-Transcript Find (when a session is open)
     if is_cmd(ev, 'f') && s.app.active_session.is_some() {
         s.open_find("");

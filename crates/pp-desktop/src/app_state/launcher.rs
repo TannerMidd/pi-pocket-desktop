@@ -87,7 +87,6 @@ impl DesktopState {
             "context-info" => self.app.active_modal = Some(ActiveModal::ContextInfo),
             "toggle-sidebar" => self.app.sidebar_folded = !self.app.sidebar_folded,
             "toggle-tabs" => self.app.show_session_tabs = !self.app.show_session_tabs,
-            "toggle-split" => self.toggle_split_pane(),
             "toggle-files" | "open-files" => self.open_inspector(InspectorTab::Files),
             "toggle-changes" | "open-changes" => self.open_inspector(InspectorTab::Changes),
             "toggle-people" | "open-people" => self.open_inspector(InspectorTab::People),

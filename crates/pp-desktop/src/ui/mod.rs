@@ -80,7 +80,6 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
             (
                 s.app.sessions_rev,
                 s.app.active_session,
-                s.app.split_session,
                 s.app.rail_dest as u8,
                 s.app.sidebar_tab as u8,
                 s.app.sidebar_search.as_str(),
@@ -161,7 +160,6 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
         let tabs_ver = (
             s.app.sessions_rev,
             s.app.active_session,
-            s.app.split_session,
             theme_key,
         );
         main_pane = main_pane.child(memo("session-tabs", tabs_ver, || {
@@ -198,51 +196,14 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
                 topbar::render_linked_sessions_bar(s, room, &k)
             }));
 
-        // Primary or Dual-Pane Split Transcript area
-        let transcript_area = if let Some(split_room) = s.app.split_room() {
-            row()
-                .key("split-transcript-row")
-                .grow(1.0)
-                .w_full()
-                .min_h(0.0)
-                .child(
-                    col()
-                        .key("primary-split-col")
-                        .grow(1.0)
-                        .h_full()
-                        .min_h(0.0)
-                        .min_w(0.0)
-                        .child(transcript::render_transcript_pane(
-                            s, room, "primary", false, &k,
-                        )),
-                )
-                .child(
-                    el().key("split-divider")
-                        .w(1.0)
-                        .h_full()
-                        .fill(t.hair_strong),
-                )
-                .child(
-                    col()
-                        .key("secondary-split-col")
-                        .grow(1.0)
-                        .h_full()
-                        .min_h(0.0)
-                        .min_w(0.0)
-                        .child(transcript::render_transcript_pane(
-                            s, split_room, "split", true, &k,
-                        )),
-                )
-        } else {
-            col()
-                .key("single-transcript-col")
-                .grow(1.0)
-                .w_full()
-                .min_h(0.0)
-                .child(transcript::render_transcript_pane(
-                    s, room, "primary", false, &k,
-                ))
-        };
+        let transcript_area = col()
+            .key("single-transcript-col")
+            .grow(1.0)
+            .w_full()
+            .min_h(0.0)
+            .child(transcript::render_transcript_pane(
+                s, room, "primary", &k,
+            ));
 
         let mut sub_done_count = 0usize;
         let mut sub_stopped_count = 0usize;

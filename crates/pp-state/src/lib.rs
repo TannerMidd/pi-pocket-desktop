@@ -476,14 +476,15 @@ mod tests {
         let mut state = AppState::default();
         apply_demo_scene(&mut state, "chat");
 
-        let actions = query_launcher(&state, ">split");
+        let actions = query_launcher(&state, ">sidebar");
         assert!(!actions.is_empty());
         assert!(actions
             .iter()
             .all(|i| matches!(i.kind, LauncherItemKind::Action(_))));
         assert!(actions
             .iter()
-            .any(|i| matches!(i.kind, LauncherItemKind::Action("toggle-split"))));
+            .any(|i| matches!(i.kind, LauncherItemKind::Action("toggle-sidebar"))));
+        assert!(filter_slash_commands("/split").is_empty());
 
         let sessions = query_launcher(&state, "@lancet");
         assert!(!sessions.is_empty());
@@ -540,11 +541,6 @@ mod tests {
 
         apply_demo_scene(&mut state, "launcher");
         assert!(state.launcher_open);
-
-        apply_demo_scene(&mut state, "split");
-        assert_eq!(state.active_session, Some(101));
-        assert_eq!(state.split_session, Some(102));
-        assert!(state.split_room().is_some());
 
         apply_demo_scene(&mut state, "lantern");
         assert_eq!(state.look, ThemeLook::Lantern);

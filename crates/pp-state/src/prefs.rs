@@ -434,4 +434,22 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn old_prefs_with_unknown_fields_still_load() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-unknown-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+        fs::write(
+            &path,
+            br#"{"themeId":"lantern","fontSize":16.0,"splitSession":102}"#,
+        )
+        .unwrap();
+
+        let loaded = LocalPrefs::load_from(&path);
+        assert_eq!(loaded.theme_id, "lantern");
+        assert_eq!(loaded.font_size, 16.0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

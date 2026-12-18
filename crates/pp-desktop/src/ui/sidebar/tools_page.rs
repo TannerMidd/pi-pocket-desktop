@@ -337,18 +337,6 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
         ))
         .child(render_sidebar_section_label("LAYOUT", true, t))
         .child(render_tool_row(
-            "tool-split",
-            &icons::SPLIT,
-            "Split View",
-            "Side-by-side dual conversation panes",
-            ToolTrailing::Toggle {
-                active: s.app.split_session.is_some(),
-                active_label: "On",
-            },
-            t,
-            |st: &mut DesktopState| st.run_named_action("toggle-split"),
-        ))
-        .child(render_tool_row(
             "tool-tabs",
             &icons::GRID,
             "Session Tabs",

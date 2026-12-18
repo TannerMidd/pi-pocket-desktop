@@ -93,9 +93,6 @@ fn scene_people(s: &mut DesktopState) {
 fn scene_launcher(s: &mut DesktopState) {
     s.apply_scene("launcher");
 }
-fn scene_split(s: &mut DesktopState) {
-    s.apply_scene("split");
-}
 fn scene_lantern(s: &mut DesktopState) {
     s.apply_scene("lantern");
 }
@@ -137,7 +134,6 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
             ("diff", scene_diff),
             ("people", scene_people),
             ("launcher", scene_launcher),
-            ("split", scene_split),
             ("lantern", scene_lantern),
             ("light", scene_light),
             ("tools", scene_tools),
@@ -229,7 +225,6 @@ mod tests {
             "diff",
             "people",
             "launcher",
-            "split",
             "lantern",
             "light",
             "tools",
@@ -1004,5 +999,176 @@ mod tests {
                 .any(|e| e.text.as_deref() == Some("The browser is off.")),
             "browser inspector must render the inline error message"
         );
+    }
+
+    #[test]
+    fn no_split_view_element_at_1280_and_900() {
+        let is_diff_mode_control = |e: &rune::ElementInfo| {
+            let key_is_diff = e.key.as_deref().is_some_and(|k| {
+                let low = k.to_ascii_lowercase();
+                low.starts_with("changes-mode")
+                    || low.starts_with("changes-layout")
+                    || low.starts_with("diff-layout")
+                    || low.starts_with("diff-mode")
+            });
+            let name_is_diff = e.accessible_name.as_deref().is_some_and(|n| {
+                let low = n.to_ascii_lowercase();
+                low == "split" || low.contains("diff")
+            });
+            key_is_diff || name_is_diff
+        };
+
+        for (w, h) in [(1280.0, 800.0), (900.0, 700.0)] {
+            for (scene, allow_diff_mode) in [("chat", false), ("tools", false), ("diff", true)] {
+                let mut cfg = test_cfg();
+                cfg.demo_scene = Some(scene.into());
+                let mut rt = build_app(cfg).headless_runtime((w, h), Env::new(true, 1.0));
+                for step in 0..4 {
+                    rt.frame(step as f64 * 0.5);
+                }
+
+                // Also inspect the top bar's More overflow menu when it is present.
+                let mut passes: Vec<(&str, Vec<rune::ElementInfo>)> =
+                    vec![("closed", rt.elements())];
+                if rt
+                    .elements()
+                    .iter()
+                    .any(|e| !e.exiting && e.key.as_deref() == Some("topbar-more-101"))
+                {
+                    rt.click("topbar-more-101");
+                    for step in 4..8 {
+                        rt.frame(step as f64 * 0.5);
+                    }
+                    passes.push(("more-open", rt.elements()));
+                    rt.key(KeyEvent {
+                        key: Key::Escape,
+                        mods: rune::Mods::NONE,
+                    });
+                    rt.frame(4.5);
+                }
+
+                for (phase, els) in passes {
+                    let offenders: Vec<String> = els
+                        .iter()
+                        .filter(|e| !e.exiting)
+                        .filter(|e| {
+                            let key_hit = e
+                                .key
+                                .as_deref()
+                                .is_some_and(|k| k.to_ascii_lowercase().contains("split"));
+                            let name_hit = e
+                                .accessible_name
+                                .as_deref()
+                                .is_some_and(|n| n.to_ascii_lowercase().contains("split"));
+                            (key_hit || name_hit) && !(allow_diff_mode && is_diff_mode_control(e))
+                        })
+                        .map(|e| format!("key={:?} name={:?}", e.key, e.accessible_name))
+                        .collect();
+                    assert!(
+                        offenders.is_empty(),
+                        "scene `{scene}` ({phase}) at {w}x{h} must have no split view element: {offenders:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ctrl_backslash_changes_nothing_and_prints_no_warning() {
+        use std::sync::{Arc, Mutex};
+
+        struct WarnCapture(Arc<Mutex<Vec<String>>>);
+        impl tracing::Subscriber for WarnCapture {
+            fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
+                *meta.level() <= tracing::Level::WARN
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                if *event.metadata().level() <= tracing::Level::WARN {
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push(format!("{}: {}", event.metadata().level(), event.metadata().target()));
+                }
+            }
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+
+        let mut cfg = test_cfg();
+        cfg.demo_scene = Some("chat".into());
+        let mut rt = build_app(cfg).headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.016);
+
+        let before_session = rt.state.app.active_session;
+        let before_inspector = rt.state.app.inspector;
+        let before_overlay = rt.state.overlay.clone();
+        let before_modal = rt.state.app.active_modal;
+        let before_launcher = rt.state.app.launcher_open;
+        let before_folded = rt.state.app.sidebar_folded;
+        let before_tabs = rt.state.app.show_session_tabs;
+        let before_board = rt.state.workspace_board.clone();
+        let before_composer = rt.state.composer_edit.text.clone();
+        let before_notices: Vec<(String, String)> = rt
+            .state
+            .app
+            .notices
+            .iter()
+            .map(|n| (n.level.clone(), n.message.clone()))
+            .collect();
+
+        let warnings = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = WarnCapture(warnings.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            for (i, ev) in [
+                KeyEvent {
+                    key: Key::Command('\\'),
+                    mods: rune::Mods::CTRL,
+                },
+                KeyEvent {
+                    key: Key::Text("\\".into()),
+                    mods: rune::Mods::CTRL,
+                },
+                KeyEvent {
+                    key: Key::Text("\\".into()),
+                    mods: rune::Mods::CMD,
+                },
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                rt.key(ev);
+                rt.frame(0.032 + i as f64 * 0.016);
+            }
+        });
+
+        assert_eq!(rt.state.app.active_session, before_session);
+        assert_eq!(rt.state.app.inspector, before_inspector);
+        assert_eq!(rt.state.overlay, before_overlay);
+        assert_eq!(rt.state.app.active_modal, before_modal);
+        assert_eq!(rt.state.app.launcher_open, before_launcher);
+        assert_eq!(rt.state.app.sidebar_folded, before_folded);
+        assert_eq!(rt.state.app.show_session_tabs, before_tabs);
+        assert_eq!(rt.state.workspace_board, before_board);
+        assert_eq!(rt.state.composer_edit.text, before_composer);
+        let after_notices: Vec<(String, String)> = rt
+            .state
+            .app
+            .notices
+            .iter()
+            .map(|n| (n.level.clone(), n.message.clone()))
+            .collect();
+        assert_eq!(after_notices, before_notices);
+        assert!(
+            warnings.lock().unwrap().is_empty(),
+            "Ctrl+\\ must print no warnings: {:?}",
+            warnings.lock().unwrap()
+        );
+        assert!(rt.duplicate_keys().is_empty());
     }
 }
