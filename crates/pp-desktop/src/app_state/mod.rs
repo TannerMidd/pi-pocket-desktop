@@ -1364,8 +1364,12 @@ impl DesktopState {
                 self.app.push_notice("info", "Starting local Pi Pocket server…");
             }
             AppAction::SwitchSession(id) => {
+                let changed = self.app.active_session != *id;
                 self.save_current_draft();
                 self.app.active_session = *id;
+                if changed {
+                    self.app.people_quote = None;
+                }
                 if let Some(cid) = *id {
                     self.app.mark_session_seen(cid);
                     // Seed an instant placeholder room from session metadata so switching
@@ -1413,8 +1417,12 @@ impl DesktopState {
     fn apply_local_fallback(&mut self, action: &AppAction) {
         match action {
             AppAction::SwitchSession(id) => {
+                let changed = self.app.active_session != *id;
                 self.save_current_draft();
                 self.app.active_session = *id;
+                if changed {
+                    self.app.people_quote = None;
+                }
                 if let Some(cid) = *id {
                     self.app.mark_session_seen(cid);
                     // Seed an instant placeholder room from session metadata so switching
@@ -1527,8 +1535,24 @@ impl DesktopState {
                     }
                 }
             }
-            AppAction::SendChat { id, text, .. } => {
+            AppAction::SendChat {
+                id,
+                text,
+                quote_entry_id,
+            } => {
                 if let Some(room) = self.app.rooms.get_mut(id) {
+                    let quote = quote_entry_id.map(|entry_id| {
+                        let excerpt = room
+                            .entries
+                            .get(&entry_id)
+                            .map(full_entry_markdown)
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| format!("Entry #{entry_id}"));
+                        pp_protocol::types::ChatQuote {
+                            entry_id,
+                            text: excerpt,
+                        }
+                    });
                     room.chat.push(pp_protocol::types::ChatMessage {
                         id: format!("local-{}", room.chat.len() + 1),
                         user_id: self.app.user.id.clone(),
@@ -1541,7 +1565,7 @@ impl DesktopState {
                         at: 1_765_970_000_000,
                         kind: None,
                         mentions: None,
-                        quote: None,
+                        quote,
                     });
                 }
             }

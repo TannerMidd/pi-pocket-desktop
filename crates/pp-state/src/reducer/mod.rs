@@ -592,6 +592,7 @@ pub fn reset_server_scope(state: &mut AppState) {
     state.seen_clock = Default::default();
     state.history_idx = None;
     state.quoted_entry = None;
+    state.people_quote = None;
     state.expanded_tools.clear();
     state.expanded_groups.clear();
     state.expanded_thoughts.clear();
