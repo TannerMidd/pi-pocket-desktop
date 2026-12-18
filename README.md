@@ -24,6 +24,7 @@ A native desktop app for [Pi Pocket](https://github.com/TannerMidd/pi-pocket), w
 - Uses the server's looks and palettes, and bundles the theme fonts.
 - Works with the keyboard: every main action is a Tab stop, and <kbd>F6</kbd> moves between panes.
 - Stops the servers that it started when you quit.
+- Updates itself from the GitHub releases, after a checksum check (on Linux, the `.deb` and the archive give you the install command).
 
 <p align="center">
   <img src="docs/images/agents.png" alt="The Agents panel beside the transcript: 4 running sessions, each with Stop and Open, and buttons for the full board and the Running board." width="85%">

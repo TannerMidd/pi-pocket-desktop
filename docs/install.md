@@ -37,7 +37,7 @@ If it stops with `Cannot mount AppImage, please check your FUSE setup.`, install
 
 The AppImage adds no menu entry and no icon to your desktop. Keep the file where you want it (for example `~/Applications/`) and start it from there, or use a tool such as AppImageLauncher or Gear Lever to add a menu entry.
 
-The server inside the AppImage is read-only: the app cannot update it. To get a newer server, download a newer AppImage.
+The server inside the AppImage is read-only. A newer Pi Pocket Desktop brings a newer server, and the app can update the AppImage itself: see [Updates](#updates).
 
 ### Debian and Ubuntu (.deb)
 
@@ -47,7 +47,7 @@ sudo apt install ./pi-pocket-desktop_0.1.0-alpha.1_amd64.deb
 pi-pocket-desktop
 ```
 
-`apt` installs the libraries that the package needs. The app goes to `/opt/pi-pocket-desktop/`, with a link in `/usr/bin` and an entry in the application menu. The package is not signed and comes from no repository, so `apt` does not update it: install the next `.deb` the same way. The server in `/opt` belongs to root, so the app cannot update it either.
+`apt` installs the libraries that the package needs. The app goes to `/opt/pi-pocket-desktop/`, with a link in `/usr/bin` and an entry in the application menu. The package is not signed and comes from no repository, so `apt` does not update it. The app tells you when a newer version is out and saves the checked package for you: see [Updates](#updates). The server in `/opt` belongs to root; a newer package brings a newer server.
 
 ### tar.gz and install.sh
 
@@ -93,6 +93,28 @@ xattr -dr com.apple.quarantine "/Applications/Pi Pocket Desktop.app"
 
 If macOS says that the app "is damaged and can't be opened", the file changed after the build. Download it again and compare its hash with `SHA256SUMS`.
 
+### Updates on macOS
+
+<!-- UPD-MACOS: the owner checks on a Mac that no "Not Opened" message comes after an update -->
+When a newer Pi Pocket Desktop is out, the **Update Pi Pocket** screen shows it. **Update and restart** downloads the disk image from GitHub, checks its SHA-256 against `SHA256SUMS`, checks the signature, the bundle id and the version of the new app, replaces the app in its folder, and starts the new version. The old version stays as `.Pi Pocket Desktop.app.old` (hidden, beside the app) until the new version has started once. macOS does not show the "Not Opened" message again for an update that the app installed itself.
+
+The app cannot replace itself, and the **Update Pi Pocket** screen tells you to install the new version by hand, when:
+
+- the app runs from the disk image, or from a temporary place that macOS made for it (open the app from the Applications folder, not from the downloaded disk image);
+- your user cannot change the folder of the app (for example a standard user and `/Applications`);
+- macOS does not let the app change itself. To allow it, open **System Settings** > **Privacy & Security** > **App Management** and turn on **Pi Pocket Desktop**.
+
+The build has only an ad-hoc signature, so macOS sees each version as a new app. After an update, macOS can ask again for access to folders such as Desktop or Documents.
+
+If the new version does not start, the app puts the old one back itself and writes a line to `~/Library/Caches/pi-pocket-desktop/updates/macos-restart.log`. If the new version starts but does not work, put the old one back in Terminal:
+
+```sh
+rm -rf "/Applications/Pi Pocket Desktop.app"
+mv "/Applications/.Pi Pocket Desktop.app.old" "/Applications/Pi Pocket Desktop.app"
+```
+
+The `.tar.gz` archive does not update itself: download the newer archive.
+
 ### macOS archive
 
 The `.tar.gz` archive holds the same files without the app bundle:
@@ -121,13 +143,25 @@ Unblock-File pi-pocket-desktop-windows-x64-setup.exe
 .\pi-pocket-desktop-windows-x64-setup.exe
 ```
 
-Setup needs no administrator rights. It puts the app, Node.js and the server in `%LOCALAPPDATA%\Programs\Pi Pocket Desktop`, adds **Pi Pocket Desktop** to the Start menu and to **Settings → Apps → Installed apps**, and can add a desktop shortcut. Its last page has a **Launch Pi Pocket Desktop** box. To update, run the Setup of the newer version: it closes a running app first (it asks). Pi Pocket Desktop and Pi Pocket's own Windows app can be installed side by side.
+Setup needs no administrator rights. It puts the app, Node.js and the server in `%LOCALAPPDATA%\Programs\Pi Pocket Desktop`, adds **Pi Pocket Desktop** to the Start menu and to **Settings → Apps → Installed apps**, and can add a desktop shortcut. Its last page has a **Launch Pi Pocket Desktop** box. Pi Pocket Desktop and Pi Pocket's own Windows app can be installed side by side.
 
 The installer and the app are not signed. `Unblock-File` removes the download mark; run it only if you trust the file. Without it, Windows can show these warnings:
 
 - Microsoft Edge can show a warning like "… isn't commonly downloaded. Make sure you trust … before you open it." Open the menu of the download (**…**) and select **Keep**; if Edge asks again, select **Show more**, then **Keep anyway**.
 - Microsoft Defender SmartScreen can show a warning like "Windows protected your PC", with an unknown publisher. Select **More info**, then **Run anyway**.
 - Smart App Control (Windows 11, when it is on in **Windows Security → App & browser control**) blocks an unsigned installer, with no **Run anyway** button. Use the zip there, or turn Smart App Control off.
+
+### Updates on Windows
+
+An installed copy updates itself. When a newer release exists, **Update Pi Pocket → Pi Pocket Desktop** shows it; select **Update and restart**. The app downloads the new setup program from GitHub into `%LOCALAPPDATA%\pi-pocket-desktop\updates`, checks it against the release's `SHA256SUMS`, and closes. A helper then checks the file again, runs Setup silently over the installed copy, and starts the app again. Your settings, your shortcuts and your Pi Pocket data stay.
+
+If the update fails, the app starts again and says why. "Nothing changed" means that the old version still runs. If the update stopped while it copied files, the message gives the path of the downloaded setup program: run it by hand to repair the install. The Setup log is `%LOCALAPPDATA%\pi-pocket-desktop\updates\update-setup.log`.
+
+The update runs the setup program that the app downloaded itself, so SmartScreen does not ask. Smart App Control (Windows 11) can still block it: then the app says so, and the old version stays.
+
+You can also update by hand: run the setup program of the newer version. It closes a running app first (it asks).
+
+A zip copy does not update itself: **Update Pi Pocket** shows **Open download page**.
 
 ### Zip
 
@@ -153,12 +187,27 @@ The app runs from the folder, next to its `node` and `server` folders.
 
 The app opens no console window. Started from PowerShell or Command Prompt, it prints its log there. To keep the log in a file, start it as `pi-pocket-desktop.exe 2> "%TEMP%\pi-pocket-desktop.log"` in Command Prompt. The local Pi Pocket server writes its log to `%USERPROFILE%\.pi-pocket\launcher.log`.
 
+## Updates
+
+The app checks GitHub for a newer Pi Pocket Desktop 5 seconds after it starts, then every 6 hours, and when you select **Check now**. It sends no token and no data about you. The **Pi Pocket Desktop** section of the **Update Pi Pocket** screen (in the menu, or `/updates`) shows your version and a newer one, and the menu row says when a newer version is out. If sessions are working, the app asks first. To turn the automatic check off, clear **Check for new versions automatically** there. Before anything changes, the app checks each download against the release's `SHA256SUMS`, and it accepts files only from GitHub. If a step fails, the installed app stays as it was. A newer Pi Pocket Desktop also brings a newer Pi Pocket server.
+
+What **Update and restart** does depends on how you installed the app:
+
+- **AppImage:** the app replaces the AppImage file in its folder and starts the new version. The old file stays as `<name>.old` beside it until the next start.
+- **`.deb`:** the app saves the checked package in your Downloads folder and shows the command to install it (`sudo apt install …`), with a **Copy** button. It never asks for your password.
+- **tar.gz and `install.sh`:** the app saves the checked archive in your Downloads folder and shows the command that unpacks it and runs its `install.sh`.
+- **macOS app:** see [Updates on macOS](#updates-on-macos).
+- **Windows installer:** see [Updates on Windows](#updates-on-windows).
+- **A zip or archive folder that you run in place** (Linux, macOS or Windows): **Open download page** opens the releases page. Download the new version by hand.
+
+The update files go to `~/.cache/pi-pocket-desktop/updates` on Linux, `~/Library/Caches/pi-pocket-desktop/updates` on macOS, and `%LOCALAPPDATA%\pi-pocket-desktop\updates` on Windows.
+
 ## Uninstall
 
 - Linux AppImage: delete the `.AppImage` file.
 - Linux `.deb`: `sudo apt remove pi-pocket-desktop`.
 - Linux `install.sh`: delete `~/.local/bin/pi-pocket-desktop`, `~/.local/share/pi-pocket-desktop/`, `~/.local/share/icons/hicolor/scalable/apps/pi-pocket-desktop.svg`, and `~/.local/share/applications/pi-pocket-desktop.desktop`.
-- macOS: drag `/Applications/Pi Pocket Desktop.app` to the Trash, or delete the extracted folder of the archive. If `~/.local/share/pi-pocket-desktop/` exists (a server update from the app), delete it too.
+- macOS: drag `/Applications/Pi Pocket Desktop.app` to the Trash, or delete the extracted folder of the archive. In Terminal, also delete `"/Applications/.Pi Pocket Desktop.app.old"` and `"/Applications/.Pi Pocket Desktop.app.update"` if they exist (left by an update). If `~/.local/share/pi-pocket-desktop/` exists (a server update from the app), delete it too.
 - Windows installer: **Settings → Apps → Installed apps → Pi Pocket Desktop → … → Uninstall**. It closes the app and its local server first. It then asks if it must also delete the app's preferences (`%APPDATA%\pi-pocket-rune`) and a Node.js or server that the app downloaded itself (`%USERPROFILE%\.local\share\pi-pocket-desktop`). The default answer is **No**.
 - Windows zip: delete the extracted folder.
 - Preferences: the app keeps them in `~/.config/pi-pocket-rune/prefs.json` on Linux and macOS, and in `%APPDATA%\pi-pocket-rune\prefs.json` on Windows. Delete that `pi-pocket-rune` folder too.
