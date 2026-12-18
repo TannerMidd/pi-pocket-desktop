@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -31,6 +31,9 @@ pub const MAX_DISMISSED_EXT_NOTICES_PER_ORIGIN: usize = 200;
 
 /// Most per-kind entry presentation modes kept (web `MODE_LIMIT`, X-175).
 pub const MAX_PRESENTATION_MODES: usize = 256;
+
+/// Most status line slot ids kept in `status_order` / `status_hidden` (P-116).
+pub const MAX_STATUS_SLOTS: usize = 64;
 
 /// `true` when `mode` is one of the web's `PRESENTATION_MODES` (`open`, `folded`, `hidden`).
 pub fn is_valid_presentation_mode(mode: &str) -> bool {
@@ -572,6 +575,12 @@ pub struct LocalPrefs {
     /// How Reply's quotes draw in the message box (`web/theme.js` `quoteStyle`, X-291).
     #[serde(default, deserialize_with = "deserialize_quote_style")]
     pub quote_style: QuoteStyle,
+    /// Custom order of status line slot ids (`web/slots.js` `layout.status.order`, P-116).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub status_order: Vec<String>,
+    /// Hidden status line slot ids (`web/slots.js` `layout.status.hidden`, P-116).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub status_hidden: BTreeSet<String>,
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
@@ -702,6 +711,8 @@ impl Default for LocalPrefs {
             quote_reply: true,
             ask_pip_quote: true,
             quote_style: QuoteStyle::default(),
+            status_order: Vec::new(),
+            status_hidden: BTreeSet::new(),
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
@@ -856,6 +867,7 @@ impl LocalPrefs {
         prefs.trim_scopes();
         prefs.trim_dismissed_extension_notices();
         prefs.trim_presentation_mode();
+        prefs.trim_status_slots();
         prefs
     }
 
@@ -888,6 +900,7 @@ impl LocalPrefs {
         normalized.trim_scopes();
         normalized.trim_dismissed_extension_notices();
         normalized.trim_presentation_mode();
+        normalized.trim_status_slots();
         let bytes = serde_json::to_vec_pretty(&normalized)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
 
@@ -1024,6 +1037,31 @@ impl LocalPrefs {
     /// caps the ordered map to [`MAX_PRESENTATION_MODES`] newest entries (X-175, X-268).
     fn trim_presentation_mode(&mut self) {
         self.presentation_mode.trim();
+    }
+
+    /// Trims, deduplicates, and caps `status_order` and `status_hidden` while preserving
+    /// first-seen order and unknown future/extension slot ids (P-116).
+    fn trim_status_slots(&mut self) {
+        let mut deduped = Vec::with_capacity(self.status_order.len());
+        for raw in &self.status_order {
+            let id = raw.trim();
+            if !id.is_empty() && !deduped.iter().any(|existing: &String| existing == id) {
+                deduped.push(id.to_string());
+                if deduped.len() >= MAX_STATUS_SLOTS {
+                    break;
+                }
+            }
+        }
+        self.status_order = deduped;
+
+        self.status_hidden = self
+            .status_hidden
+            .iter()
+            .map(|raw| raw.trim())
+            .filter(|id| !id.is_empty())
+            .take(MAX_STATUS_SLOTS)
+            .map(str::to_string)
+            .collect();
     }
 }
 
@@ -1629,6 +1667,56 @@ mod tests {
         custom.save_to(&path).expect("save custom notify prefs");
         let loaded = LocalPrefs::load_from(&path);
         assert_eq!(loaded.notify, custom.notify);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn b3_29d_prefs_status_slots_load_save_and_old_file() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-b329d-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+
+        // Old prefs.json without statusOrder / statusHidden loads cleanly without writing .bak.
+        fs::write(&path, br#"{"themeId":"gruvbox"}"#).unwrap();
+        let from_old = LocalPrefs::load_from(&path);
+        assert_eq!(from_old.theme_id, "gruvbox");
+        assert!(!dir.join("prefs.json.bak").exists());
+
+        // Custom statusOrder / statusHidden round-trip through JSON, trimming whitespace and
+        // deduplicating order while keeping first-seen order and unknown future/extension ids.
+        fs::write(
+            &path,
+            br#"{"statusOrder":[" core:spend ","core:cache","core:spend","  ","ext:demo:pill"],"statusHidden":["core:cache","  ","desktop:help"]}"#,
+        )
+        .unwrap();
+        let loaded = LocalPrefs::load_from(&path);
+        assert!(!dir.join("prefs.json.bak").exists());
+
+        let saved_path = dir.join("prefs-roundtrip.json");
+        loaded.save_to(&saved_path).expect("save status slot prefs");
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(&saved_path).unwrap()).expect("saved json parses");
+        let order = raw
+            .get("statusOrder")
+            .and_then(|v| v.as_array())
+            .expect("B3-29d: LocalPrefs must persist `statusOrder` (P-116)");
+        let order_strs: Vec<&str> = order.iter().filter_map(|v| v.as_str()).collect();
+        assert_eq!(
+            order_strs,
+            vec!["core:spend", "core:cache", "ext:demo:pill"],
+            "B3-29d: statusOrder must preserve order, trim, and deduplicate"
+        );
+        let hidden = raw
+            .get("statusHidden")
+            .and_then(|v| v.as_array())
+            .expect("B3-29d: LocalPrefs must persist `statusHidden` (P-116)");
+        let hidden_strs: Vec<&str> = hidden.iter().filter_map(|v| v.as_str()).collect();
+        assert_eq!(
+            hidden_strs,
+            vec!["core:cache", "desktop:help"],
+            "B3-29d: statusHidden must persist non-empty ids in sorted order"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

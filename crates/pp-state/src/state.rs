@@ -827,6 +827,10 @@ pub struct AppState {
     pub ask_pip_quote: bool,
     /// How Reply's quotes draw in the message box (`web/theme.js` `quoteStyle`, X-291).
     pub quote_style: crate::prefs::QuoteStyle,
+    /// Custom order of status line slot ids (`LocalPrefs::status_order`, P-116).
+    pub status_order: Vec<String>,
+    /// Hidden status line slot ids (`LocalPrefs::status_hidden`, P-116).
+    pub status_hidden: std::collections::BTreeSet<String>,
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
@@ -1066,6 +1070,8 @@ impl Default for AppState {
             quote_reply: true,
             ask_pip_quote: true,
             quote_style: crate::prefs::QuoteStyle::default(),
+            status_order: Vec::new(),
+            status_hidden: std::collections::BTreeSet::new(),
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
