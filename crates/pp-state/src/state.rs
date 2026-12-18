@@ -461,6 +461,10 @@ pub struct RoomState {
     // ── end of transcript.view lane header ──
     /// Server's `missing` message when this session is gone or no longer shared (ST-23).
     pub missing: Option<String>,
+    /// The count of room switches when this room last showed (ST-16): the least recent goes first.
+    pub visited: u64,
+    /// What this room keeps, in JSON bytes, with the `entries_rev` it was measured at (ST-16).
+    pub kept_size: Option<(u64, usize)>,
     // ── lane: transcript.tools ────────────────────────────────────────
     //    transcript.tools: add new items at the end of this lane.
     // ── end of transcript.tools lane header ──

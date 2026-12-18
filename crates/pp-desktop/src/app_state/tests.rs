@@ -3273,3 +3273,83 @@ fn t45_x116_state_saves_go_to_the_one_writer() {
     let kept = writes[0].1.scope("http://127.0.0.1:4001", "alice").unwrap();
     assert_eq!(kept.unread, vec![4], "the newest snapshot has the mark");
 }
+
+fn t15_partial_assistant(id: u64) -> ClientEntry {
+    ClientEntry::Assistant {
+        id,
+        blocks: vec![ClientBlock::Thinking {
+            text: String::new(),
+            redacted: None,
+            partial: Some(true),
+        }],
+        stop_reason: None,
+        error: None,
+        model: None,
+        provider: None,
+        at: None,
+        partial: Some(true),
+    }
+}
+
+fn t15_whole_assistant(id: u64) -> ClientEntry {
+    ClientEntry::Assistant {
+        id,
+        blocks: vec![ClientBlock::Text {
+            text: "whole".into(),
+        }],
+        stop_reason: None,
+        error: None,
+        model: None,
+        provider: None,
+        at: None,
+        partial: None,
+    }
+}
+
+/// ST-16 (web `actions.js` `loadEarlier`): an earlier page that lands after the person left the
+/// session changes nothing in its room, and still ends the Find load.
+#[test]
+fn t15_st16_context_page_for_a_left_room_is_dropped() {
+    let (mut st, _rx) = t07_paged_state();
+    st.app.active_session = Some(43);
+    st.find_loading_history = true;
+    let rev = st.app.rooms[&42].entries_rev;
+    st.apply_backend_event(BackendEvent::ContextPageLoaded {
+        conv_id: 42,
+        before: 121,
+        entries: (61..=120).map(t07_user).collect(),
+    });
+    let room = st.app.rooms.get(&42).expect("room 42");
+    assert_eq!(room.entries.len(), 80);
+    assert_eq!(room.entries_rev, rev);
+    assert_eq!(pp_state::loaded_from(room), 120);
+    assert!(!st.find_loading_history);
+}
+
+/// ST-16 (web `actions.js` `loadEarlier`): a whole entry of an earlier page replaces a light
+/// (`partial`) one that the room holds; a whole one that the room holds wins.
+#[test]
+fn t15_st16_context_page_replaces_a_partial_entry() {
+    let (mut st, _rx) = t07_paged_state();
+    let room = st.app.rooms.get_mut(&42).expect("room 42");
+    room.entries.insert(100, t15_partial_assistant(100));
+    room.entries.insert(101, t07_user(101));
+    let entries: Vec<ClientEntry> = (61..=120)
+        .map(|id| match id {
+            100 | 101 => t15_whole_assistant(id),
+            _ => t07_user(id),
+        })
+        .collect();
+    st.apply_backend_event(BackendEvent::ContextPageLoaded {
+        conv_id: 42,
+        before: 121,
+        entries,
+    });
+    let room = st.app.rooms.get(&42).expect("room 42");
+    assert!(!pp_protocol::sse::is_entry_partial(&room.entries[&100]));
+    assert!(
+        matches!(room.entries[&101], ClientEntry::User { .. }),
+        "a whole entry that the room holds wins"
+    );
+    assert_eq!(pp_state::loaded_from(room), 60);
+}

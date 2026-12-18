@@ -27,7 +27,7 @@ pub use segments::{
 };
 pub use sessions::{PriorityBuckets, filter_sessions, group_sessions_priority};
 use view::apply_view_payload;
-pub use view::{LiveMisfit, apply_live_message_delta};
+pub use view::{LiveMisfit, apply_live_message_delta, merge_context_page};
 
 fn format_usage_value(val: &Value) -> Option<String> {
     if val.is_null() {
@@ -157,6 +157,7 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             if apply_view_payload(room, view).is_err() {
                 state.resync_needed = true;
             }
+            view::note_room_shown(state, conv_id);
         }
         ServerEvent::BranchesLoaded {
             conversation_id,
@@ -449,6 +450,7 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
                     }
                 }
             }
+            view::cap_chat(&mut room.chat);
         }
         ServerEvent::Notes(notes_ev) => {
             let room = state.rooms.entry(notes_ev.conversation_id).or_default();
