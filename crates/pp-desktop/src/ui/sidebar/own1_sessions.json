@@ -1,0 +1,97 @@
+[
+    {
+        "id": 900,
+        "title": "Pi Pocket (Bot Boogaloo)",
+        "cwd": "/work/pi-pocket",
+        "createdAt": 1699990000000,
+        "updatedAt": 1699999990000,
+        "busy": false,
+        "waiting": false,
+        "endedAt": 1699999990000,
+        "subagents": { "done": 44 },
+        "background": 20,
+        "spend": 1137.3
+    },
+    {
+        "id": 901,
+        "title": "PPD CIFIX-1: macOS CI failures (PR #1)",
+        "cwd": "/work/pi-pocket",
+        "createdAt": 1699990100000,
+        "updatedAt": 1699999980000,
+        "linkedFrom": { "id": 900 },
+        "busy": true,
+        "waiting": false,
+        "runAt": 1699999900000,
+        "step": { "text": "cargo test --workspace", "at": 1699999970000 },
+        "model": "claude-opus-5-5"
+    },
+    {
+        "id": 902,
+        "title": "Promo · Opus composer (teaser score)",
+        "cwd": "/work/promo",
+        "createdAt": 1699990200000,
+        "updatedAt": 1699999970000,
+        "linkedFrom": { "id": 900 },
+        "busy": true,
+        "waiting": false,
+        "runAt": 1699999800000,
+        "model": "claude-opus-5-5"
+    },
+    {
+        "id": 903,
+        "title": "Promo · Rune awakening (director)",
+        "cwd": "/work/promo",
+        "createdAt": 1699990300000,
+        "updatedAt": 1699999960000,
+        "linkedFrom": { "id": 900 },
+        "busy": false,
+        "waiting": false,
+        "endedAt": 1699999000000,
+        "subagents": { "working": 2, "done": 1 },
+        "model": "claude-opus-5-5"
+    },
+    {
+        "id": 904,
+        "title": "Antigravity eval run",
+        "cwd": "/work/promo",
+        "createdAt": 1699990400000,
+        "updatedAt": 1699999950000,
+        "linkedFrom": { "id": 900 },
+        "busy": false,
+        "waiting": false,
+        "endedAt": 1699999500000,
+        "background": 1
+    },
+    {
+        "id": 905,
+        "title": "Old worker",
+        "cwd": "/work/pi-pocket",
+        "createdAt": 1699980000000,
+        "updatedAt": 1699980010000,
+        "linkedFrom": { "id": 900 },
+        "archived": true,
+        "busy": false,
+        "waiting": false,
+        "endedAt": 1699980010000
+    },
+    {
+        "id": 910,
+        "title": "Truly idle",
+        "cwd": "/work/other",
+        "createdAt": 1699900000000,
+        "updatedAt": 1699900010000,
+        "busy": false,
+        "waiting": false,
+        "endedAt": 1699900010000
+    },
+    {
+        "id": 911,
+        "title": "Finished, not read",
+        "cwd": "/work/other",
+        "createdAt": 1699990000000,
+        "updatedAt": 1699999000000,
+        "busy": false,
+        "waiting": false,
+        "endedAt": 1699999000000
+    }
+]

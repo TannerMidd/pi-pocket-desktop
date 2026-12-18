@@ -526,6 +526,247 @@ fn folder_and_branch(sess: &SessionListItem) -> (String, Option<&str>) {
     (folder.to_string(), branch)
 }
 
+/// Opens the Family Board of `root_id` with `filter`.
+fn open_family(st: &mut DesktopState, root_id: ConversationId, filter: &str) {
+    st.open_workspace_board(WorkspaceBoard::Family {
+        root_id,
+        filter: filter.to_string(),
+        page: 0,
+    });
+}
+
+/// A row's linked-session button (web `familyButton`, `web/sessions.js:1046-1080`): it folds and
+/// opens the family inline where the list does that (`inline`: Recent and Folders, web
+/// `expandConfig`), and opens the Family Board elsewhere (Priority, Archived, Activity), on the
+/// archived links when the family has only those.
+#[allow(clippy::too_many_arguments)]
+fn render_family_pill(
+    sess_id: ConversationId,
+    kids: usize,
+    trouble: usize,
+    failed: bool,
+    inline: bool,
+    is_expanded: bool,
+    section_tag: &str,
+    t: &PocketTokens,
+    k: &Kit,
+) -> El {
+    let expanded = inline && is_expanded;
+    let pill_fg = if expanded { t.text } else { t.muted };
+    let mut fam_pill = row()
+        .px(5.5)
+        .py(2.0)
+        .gap(3.0)
+        .items_center()
+        .radius(t.r_pill)
+        .fill(if expanded {
+            t.card_raised
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(
+            1.0,
+            if expanded {
+                t.hair_strong
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .group_fill(t.card_raised);
+
+    if trouble > 0 {
+        fam_pill = fam_pill.child(
+            el().key(format!("sess-fam-att-{section_tag}-{sess_id}"))
+                .size(5.5, 5.5)
+                .radius(t.r_pill)
+                .fill(if failed { t.err } else { t.warn }),
+        );
+    }
+
+    fam_pill = fam_pill
+        .child(icons::svg(&icons::FORK, 10.5, pill_fg).a11y_hidden())
+        .child(
+            text(kids.to_string())
+                .key(format!("sess-fam-count-{section_tag}-{sess_id}"))
+                .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
+                .color(pill_fg),
+        );
+    if inline {
+        let chevron_icon = if is_expanded {
+            &icons::CHEVRON_DOWN
+        } else {
+            &icons::CHEVRON_RIGHT
+        };
+        fam_pill = fam_pill.child(icons::svg(chevron_icon, 10.5, pill_fg).a11y_hidden());
+    }
+
+    let hit = row()
+        .key(format!("sess-fam-pill-{section_tag}-{sess_id}"))
+        .min_w(MIN_HIT)
+        .min_h(MIN_HIT)
+        .center()
+        .radius(t.r_pill)
+        .hover_group()
+        .child(fam_pill);
+
+    let board = move |st: &mut DesktopState| open_family(st, sess_id, "");
+    if !inline {
+        let need = if trouble > 0 {
+            format!(", {trouble} need attention")
+        } else {
+            String::new()
+        };
+        // The web says "Browse N linked sessions"; the name starts with the count the pill shows
+        // here, as the audit's label-in-name rule asks (WCAG 2.5.3), and the tooltip says it all.
+        let (label, help) = if kids == 0 {
+            (
+                "0 linked sessions, browse archived links".to_string(),
+                "Archived links only".to_string(),
+            )
+        } else {
+            (
+                format!(
+                    "{kids} linked {}{need}, browse",
+                    if kids == 1 { "session" } else { "sessions" }
+                ),
+                format!("{kids} linked{need}"),
+            )
+        };
+        let filter = if kids == 0 { "archived" } else { "all" };
+        let content = kit_focus_ring(hit.cursor(Cursor::Pointer).hit().help(&help), k);
+        return headless::Button::new(content)
+            .label(label)
+            .press_on_return(true)
+            .on_press(move |st: &mut DesktopState| open_family(st, sess_id, filter))
+            .build()
+            .on_press_with(Mods::SHIFT, board)
+            .on_press_with(Mods::ALT, board);
+    }
+
+    // AY-03 (web `session-fold`): a keyboard button whose name starts with the count it
+    // shows; the pill keeps its size inside a 24 pt hit area.
+    let mut fam_name = format!(
+        "{kids} linked {}",
+        if kids == 1 { "session" } else { "sessions" }
+    );
+    if trouble > 0 {
+        fam_name.push_str(&format!(", {trouble} need attention"));
+    }
+    headless::Button::new(kit_focus_ring(
+        hit.cursor(Cursor::Pointer)
+            .hit()
+            .help("Toggle linked sessions (Shift+Click for Family Board)"),
+        k,
+    ))
+    .label(fam_name)
+    .expanded(is_expanded)
+    .press_on_return(true)
+    .on_press(move |st: &mut DesktopState| {
+        if !st.app.expanded_families.remove(&sess_id) {
+            st.app.expanded_families.insert(sess_id);
+        }
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+    })
+    .build()
+    .on_press_with(Mods::SHIFT, board)
+    .on_press_with(Mods::ALT, board)
+}
+
+/// A family's lead in a Priority group that holds only some of its sessions (web `LeadRow`,
+/// `web/sessions.js:1100-1133`): quieter than the rows under it, it opens the lead's session.
+pub(super) fn render_lead_row(
+    lead: &SessionListItem,
+    priority: &Priority<'_>,
+    family: &FamilyIndex,
+    section_tag: &str,
+    t: &PocketTokens,
+    k: &Kit,
+) -> El {
+    let lead_id = lead.id;
+    let folder_color = color_u32(folder_color_hex(&lead.cwd));
+    let fam_att = family.family_attention(lead_id);
+    let title = lead.display_title().to_string();
+    let open = row()
+        .key(format!("sess-lead-main-{section_tag}-{lead_id}"))
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(MIN_HIT)
+        .gap(7.0)
+        .items_center()
+        .radius(6.0)
+        .child(
+            render_status_mark(priority.session_mark(lead), folder_color, t)
+                .opacity(0.45)
+                .a11y_hidden(),
+        )
+        .child(
+            text(&title)
+                .font(k.ty.ui)
+                .color(t.muted)
+                .truncate()
+                .fluid(),
+        );
+    let open = row_action_button(open, title.clone(), &title, k, move |st: &mut DesktopState| {
+        st.switch_to_session(lead_id);
+    });
+    let mut line = row()
+        .key(format!("sess-lead-{section_tag}-{lead_id}"))
+        .w_full()
+        .px(8.0)
+        .py(2.0)
+        .gap(4.0)
+        .items_center()
+        .child(open);
+    if !family.children_of(lead_id).is_empty() {
+        line = line.child(render_family_pill(
+            lead_id,
+            family.active_kids(lead_id),
+            fam_att.waiting + fam_att.failed,
+            fam_att.failed > 0,
+            false,
+            false,
+            &format!("lead-{section_tag}"),
+            t,
+            k,
+        ));
+    }
+    line
+}
+
+/// What a lead has past the few a Priority group shows (web `MoreRow`, `web/sessions.js:1139-1166`):
+/// "+N more" opens the lead's family on the Family Board, with the group's filter.
+pub(super) fn render_family_more_row(
+    lead: &SessionListItem,
+    count: usize,
+    filter: pp_state::IndexFilter,
+    section_tag: &str,
+    t: &PocketTokens,
+    k: &Kit,
+) -> El {
+    let lead_id = lead.id;
+    let label = format!("{count} more linked sessions of {}", lead.display_title());
+    let visual = row()
+        .key(format!("sess-fam-more-{section_tag}-{lead_id}"))
+        .w_full()
+        .min_h(MIN_HIT)
+        .pl(29.0)
+        .pr(10.0)
+        .items_center()
+        .radius(t.r_row)
+        .hover_fill(t.card)
+        .child(
+            text(format!("+{count} more"))
+                .font(TextStyle::new(11.0, 450.0).mono().lh(14.0))
+                .color(t.muted)
+                .truncate()
+                .fluid(),
+        );
+    let more = row_action_button(visual, label.clone(), &label, k, move |st: &mut DesktopState| {
+        open_family(st, lead_id, filter.as_str());
+    });
+    row().w_full().pl(14.0).child(more)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_session_row_with_family(
     s: &DesktopState,
@@ -585,6 +826,7 @@ pub(super) fn render_session_row_with_priority(
         needs_wash,
         show_unarchive,
         is_child_row,
+        allow_inline_expand,
         t,
         k,
     );
@@ -640,6 +882,7 @@ pub(super) fn render_session_row_with_priority(
             false,
             false,
             true,
+            false,
             t,
             k,
         ));
@@ -687,6 +930,7 @@ pub(super) fn render_session_row(
     needs_wash: bool,
     show_unarchive: bool,
     is_child_row: bool,
+    inline_fold: bool,
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
@@ -704,9 +948,11 @@ pub(super) fn render_session_row(
     let released = is_released(s, sess);
 
     let mark = priority.session_mark(sess);
+    // OWN-1a: the count is the family's sessions that are not archived (web `descendantCount`,
+    // `web/session-tree.js:79`), as the topbar's "N linked"; archived links alone show 0.
     let active_kids = family.active_kids(sess_id);
     let direct_kids = family.children_of(sess_id).len();
-    let linked_count = active_kids.max(direct_kids);
+    let linked_count = active_kids;
     let fam_att = family.family_attention(sess_id);
     let is_expanded = s.app.expanded_families.contains(&sess_id);
 
@@ -953,105 +1199,18 @@ pub(super) fn render_session_row(
     // Right cluster: linked-session family pill + relative age + hover ⋯ (or Unarchive)
     let mut right_cluster = row().gap(4.0).items_center();
 
-    if linked_count > 0 && !is_child_row {
-        let chevron_icon = if is_expanded {
-            &icons::CHEVRON_DOWN
-        } else {
-            &icons::CHEVRON_RIGHT
-        };
-        let pill_fg = if is_expanded { t.text } else { t.muted };
-        let has_att = fam_att.waiting > 0 || fam_att.failed > 0;
-        let att_color = if fam_att.failed > 0 { t.err } else { t.warn };
-
-        let mut fam_pill = row()
-            .px(5.5)
-            .py(2.0)
-            .gap(3.0)
-            .items_center()
-            .radius(t.r_pill)
-            .fill(if is_expanded {
-                t.card_raised
-            } else {
-                Color::TRANSPARENT
-            })
-            .border(
-                1.0,
-                if is_expanded {
-                    t.hair_strong
-                } else {
-                    Color::TRANSPARENT
-                },
-            )
-            .group_fill(t.card_raised);
-
-        if has_att {
-            fam_pill = fam_pill.child(
-                el().key(format!("sess-fam-att-{section_tag}-{sess_id}"))
-                    .size(5.5, 5.5)
-                    .radius(t.r_pill)
-                    .fill(att_color),
-            );
-        }
-
-        fam_pill = fam_pill
-            .child(icons::svg(&icons::FORK, 10.5, pill_fg).a11y_hidden())
-            .child(
-                text(linked_count.to_string())
-                    .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
-                    .color(pill_fg),
-            )
-            .child(icons::svg(chevron_icon, 10.5, pill_fg).a11y_hidden());
-
-        // AY-03 (web `session-fold`): a keyboard button whose name starts with the count it
-        // shows; the pill keeps its size inside a 24 pt hit area.
-        let trouble = fam_att.waiting + fam_att.failed;
-        let mut fam_name = format!(
-            "{linked_count} linked {}",
-            if linked_count == 1 { "session" } else { "sessions" }
-        );
-        if trouble > 0 {
-            fam_name.push_str(&format!(", {trouble} need attention"));
-        }
-        let hit = row()
-            .key(format!("sess-fam-pill-{section_tag}-{sess_id}"))
-            .min_w(MIN_HIT)
-            .min_h(MIN_HIT)
-            .center()
-            .radius(t.r_pill)
-            .hover_group()
-            .child(fam_pill);
-        let fam_button = headless::Button::new(kit_focus_ring(
-            hit.cursor(Cursor::Pointer)
-                .hit()
-                .help("Toggle linked sessions (Shift+Click for Family Board)"),
+    if direct_kids > 0 && !is_child_row {
+        right_cluster = right_cluster.child(render_family_pill(
+            sess_id,
+            linked_count,
+            fam_att.waiting + fam_att.failed,
+            fam_att.failed > 0,
+            inline_fold && linked_count > 0,
+            is_expanded,
+            section_tag,
+            t,
             k,
-        ))
-        .label(fam_name)
-        .expanded(is_expanded)
-        .press_on_return(true)
-        .on_press(move |st: &mut DesktopState| {
-            if !st.app.expanded_families.remove(&sess_id) {
-                st.app.expanded_families.insert(sess_id);
-            }
-            st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
-        })
-        .build()
-        .on_press_with(Mods::SHIFT, move |st: &mut DesktopState| {
-                st.open_workspace_board(WorkspaceBoard::Family {
-                    root_id: sess_id,
-                    filter: String::new(),
-                    page: 0,
-                });
-            })
-            .on_press_with(Mods::ALT, move |st: &mut DesktopState| {
-                st.open_workspace_board(WorkspaceBoard::Family {
-                    root_id: sess_id,
-                    filter: String::new(),
-                    page: 0,
-                });
-            });
-
-        right_cluster = right_cluster.child(fam_button);
+        ));
     }
 
     let alt_num = if s.alt_held {
@@ -2760,7 +2919,7 @@ mod a11y3_tests {
     use rune::{Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
     use serde_json::Value;
 
-    use crate::app_state::{DesktopState, Overlay};
+    use crate::app_state::{DesktopState, Overlay, WorkspaceBoard};
     use crate::theme_kit::build_kit_cached_for_state;
     use crate::ui::a11y_budget_tests::{Counts, View, measure_prefixes};
 
@@ -2970,8 +3129,10 @@ mod a11y3_tests {
         let ring = build_kit_cached_for_state(&st).c.border_focus;
         let mut rt = run(st);
 
-        assert_control(&rt, "sess-fam-pill-quiet-401", "button", "1 linked session");
-        assert_eq!(el(&rt, "sess-fam-pill-quiet-401").expanded, Some(false));
+        // OWN-1a: in Priority the family button browses the family (web `familyButton` with no
+        // `onToggle`, `web/sessions.js:1065-1080`; Priority has no inline fold, `:2437-2450`).
+        assert_control(&rt, "sess-fam-pill-quiet-401", "button", "1 linked session, browse");
+        assert_eq!(el(&rt, "sess-fam-pill-quiet-401").expanded, None);
         assert_control(&rt, "sess-more-quiet-401", "button", "Session actions");
         assert_control(&rt, "sess-tag-quiet-401-0", "button", "alpha");
         assert_control(&rt, "sess-tag-quiet-401-1", "button", "b");
@@ -2988,27 +3149,33 @@ mod a11y3_tests {
             "sess-more-quiet-401",
             "sess-tag-quiet-401-0",
             "sess-tag-quiet-401-1",
+            "sess-main-quiet-kid-401-402",
+            "sess-more-quiet-kid-401-402",
             "sess-main-quiet-403",
         ] {
             press(&mut rt, Key::Tab, Mods::NONE, &mut clock);
             assert_eq!(rt.presented_focus_key(), Some(want), "AY-03: Tab order of a row");
         }
 
-        // Return on the family pill expands the family; Space folds it. No session opens.
+        // Return on the family pill opens the family on the Family Board. No session opens.
         focus(&mut rt, "sess-fam-pill-quiet-401", &mut clock);
         assert!(paints_ring(&mut rt, clock, ring), "AY-03: the family pill paints the kit ring");
         press(&mut rt, Key::Enter, Mods::NONE, &mut clock);
-        assert!(rt.state.app.expanded_families.contains(&401), "Return expands 401");
-        assert_eq!(el(&rt, "sess-fam-pill-quiet-401").expanded, Some(true));
         assert_eq!(
-            rt.presented_focus_key(),
-            Some("sess-fam-pill-quiet-401"),
-            "AY-03: the family pill keeps focus when the family opens"
+            rt.state.workspace_board,
+            Some(WorkspaceBoard::Family {
+                root_id: 401,
+                filter: "all".into(),
+                page: 0,
+            }),
+            "Return on the family pill opens the family"
         );
-        press(&mut rt, space(), Mods::NONE, &mut clock);
-        assert!(!rt.state.app.expanded_families.contains(&401), "Space folds 401");
-        assert_eq!(rt.presented_focus_key(), Some("sess-fam-pill-quiet-401"));
+        assert!(!rt.state.app.expanded_families.contains(&401), "Priority does not fold");
         assert_eq!(rt.state.app.active_session, None, "the pill opens no session");
+        rt.state.workspace_board = None;
+        rt.invalidate();
+        clock += 0.1;
+        rt.frame(clock);
 
         // The More button shows while it has focus, and Return opens the row menu.
         focus(&mut rt, "sess-more-quiet-401", &mut clock);

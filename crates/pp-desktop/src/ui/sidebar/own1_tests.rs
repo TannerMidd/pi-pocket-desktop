@@ -1,0 +1,239 @@
+//! OWN-1: session activity in the session list, as the owner reported it on a real server. The
+//! sessions come from a trimmed `sessions` payload (`own1_sessions.json`, the field names of
+//! `src/server/app.ts:4072-4091`): a lead whose own turn has ended, with 20 background commands
+//! and 4 linked sessions at work (2 busy, 1 with working subagents, 1 with a background run).
+
+use pp_protocol::types::{LinkRef, SessionListItem};
+use pp_state::{Priority, SeenClock, SidebarTab, Slot};
+use rune::{Env, Runtime};
+
+use crate::app_state::{DesktopState, WorkspaceBoard};
+use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+
+const NOW: u64 = 1_700_000_000_000;
+const PAYLOAD: &str = include_str!("own1_sessions.json");
+
+fn payload() -> Vec<SessionListItem> {
+    serde_json::from_str(PAYLOAD).expect("the trimmed sessions payload decodes")
+}
+
+/// The payload in the Priority tab, every session read at `NOW` except those in `unread`.
+fn state_with(sessions: Vec<SessionListItem>, unread: &[u64]) -> DesktopState {
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    st.apply_scene("home");
+    st.app.demo_mode = false;
+    st.app.user.role = "owner".into();
+    st.app.sidebar_folded = false;
+    st.app.sidebar_tab = SidebarTab::Priority;
+    st.quiet_expanded = true;
+    st.app.active_session = None;
+    st.app.pinned_sessions.clear();
+    st.app.multi_selected.clear();
+    st.app.expanded_families.clear();
+    st.app.seen_clock = SeenClock::default();
+    st.app.seen_at.clear();
+    for sess in &sessions {
+        if !unread.contains(&sess.id) {
+            st.app.seen_at.insert(sess.id, NOW);
+        }
+    }
+    st.app.sessions = sessions;
+    st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+    st
+}
+
+fn run(st: DesktopState) -> Runtime<DesktopState> {
+    let mut rt = Runtime::new(
+        st,
+        crate::ui::render_root,
+        (1280.0, 900.0),
+        Env::new(true, 1.0),
+    );
+    for step in 0..4 {
+        rt.frame(f64::from(step) * 0.5);
+    }
+    rt
+}
+
+fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+fn text_of(rt: &Runtime<DesktopState>, key: &str) -> String {
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .and_then(|e| e.text)
+        .unwrap_or_else(|| panic!("expected a text element `{key}`"))
+}
+
+fn name_of(rt: &Runtime<DesktopState>, key: &str) -> String {
+    let e = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("expected element `{key}`"));
+    e.accessible_name.or(e.label).unwrap_or_default()
+}
+
+/// OWN-1a, point 1 (web `familyItems`, `web/sessions.js:569-692`): the lead and its 4 linked
+/// sessions at work are all in Working, the linked ones one step in under the lead, and the badge
+/// counts 5, as the web's "Working 5". Before: "Working 1", the 4 folded under the lead.
+#[test]
+fn own1a_working_lists_linked_sessions_at_work_under_their_lead() {
+    let st = state_with(payload(), &[911]);
+    {
+        let priority = Priority::new(&st.app);
+        for id in [900, 901, 902, 903, 904] {
+            let sess = st.app.session_by_id(id).expect("session");
+            assert_eq!(
+                priority.slot_of(sess),
+                Slot::Working,
+                "session {id} is at work"
+            );
+        }
+    }
+    let rt = run(st);
+
+    assert_eq!(
+        text_of(&rt, "badge-sec-working"),
+        "5",
+        "Working counts every session row"
+    );
+    let _ = rect_of(&rt, "sess-row-working-900");
+    for id in [901, 902, 903, 904] {
+        let row = rect_of(&rt, &format!("sess-row-working-kid-900-{id}"));
+        let lead = rect_of(&rt, "sess-row-working-900");
+        assert!(
+            row[1] > lead[1],
+            "linked session {id} shows under its lead: {row:?} {lead:?}"
+        );
+        assert!(
+            row[0] > lead[0],
+            "linked session {id} is one step in: {row:?} {lead:?}"
+        );
+    }
+    assert!(
+        !has_key(&rt, "sess-row-working-kid-900-905"),
+        "an archived link stays out"
+    );
+    let _ = rect_of(&rt, "sess-row-ready-911");
+    let _ = rect_of(&rt, "sess-row-quiet-910");
+    assert_eq!(text_of(&rt, "badge-sec-quiet-toggle"), "1");
+    assert_no_horizontal_overflow(&rt, "sidebar-panel", "own1a-working-family");
+}
+
+/// OWN-1a (web `LeadRow`, `web/sessions.js:1100-1133`): when the lead is in another group, a
+/// quiet lead row heads its sessions in Working, and it opens the lead's session.
+#[test]
+fn own1a_lead_in_another_group_heads_its_sessions_with_a_lead_row() {
+    let st = state_with(payload(), &[900]);
+    let mut rt = run(st);
+
+    let _ = rect_of(&rt, "sess-row-ready-900");
+    assert_eq!(
+        text_of(&rt, "badge-sec-working"),
+        "4",
+        "the lead row is not a session row"
+    );
+    let lead = rect_of(&rt, "sess-lead-working-900");
+    for id in [901, 902, 903, 904] {
+        let row = rect_of(&rt, &format!("sess-row-working-kid-900-{id}"));
+        assert!(
+            row[1] > lead[1],
+            "linked session {id} shows under the lead row"
+        );
+    }
+    assert_eq!(
+        name_of(&rt, "sess-lead-main-working-900"),
+        "Pi Pocket (Bot Boogaloo)"
+    );
+
+    rt.click("sess-lead-main-working-900");
+    rt.frame(2.5);
+    assert_eq!(
+        rt.state.app.active_session,
+        Some(900),
+        "the lead row opens the lead"
+    );
+}
+
+/// OWN-1a (web `FAMILY_SHOWN`, `MoreRow`, `FAMILY_FILTER`): 5 sessions of a family, then "+3 more",
+/// which opens the family on the Family Board filtered to Working.
+#[test]
+fn own1a_more_than_five_linked_sessions_fold_into_more() {
+    let mut sessions = payload();
+    for id in 920..924 {
+        sessions.push(SessionListItem {
+            id,
+            title: Some(format!("Worker {id}")),
+            cwd: "/work/pi-pocket".into(),
+            created_at: NOW - 9_000,
+            updated_at: NOW - 100_000 + id,
+            linked_from: Some(LinkRef { id: 900 }),
+            busy: true,
+            ..SessionListItem::default()
+        });
+    }
+    let mut rt = run(state_with(sessions, &[911]));
+
+    assert_eq!(text_of(&rt, "badge-sec-working"), "9");
+    let kids = rt
+        .elements()
+        .iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("sess-row-working-kid-900-"))
+        })
+        .count();
+    assert_eq!(kids, 5, "at most 5 sessions of a family show in a group");
+    assert_eq!(
+        name_of(&rt, "sess-fam-more-working-900"),
+        "3 more linked sessions of Pi Pocket (Bot Boogaloo)"
+    );
+
+    rt.click("sess-fam-more-working-900");
+    rt.frame(2.5);
+    assert_eq!(
+        rt.state.workspace_board,
+        Some(WorkspaceBoard::Family {
+            root_id: 900,
+            filter: "working".into(),
+            page: 0,
+        }),
+        "+N more opens the family on the Family Board, filtered to Working"
+    );
+}
+
+/// OWN-1a, side finding (web `descendantCount`, `web/session-tree.js:79`): a row's family count is
+/// its sessions that are not archived (4), as the topbar's "N linked", not its direct links with
+/// the archived ones (5). In Priority the button browses the family (web `familyButton`).
+#[test]
+fn own1a_family_count_is_the_non_archived_sessions() {
+    let mut rt = run(state_with(payload(), &[911]));
+
+    assert_eq!(text_of(&rt, "sess-fam-count-working-900"), "4");
+    assert_eq!(
+        name_of(&rt, "sess-fam-pill-working-900"),
+        "4 linked sessions, browse"
+    );
+
+    rt.click("sess-fam-pill-working-900");
+    rt.frame(2.5);
+    assert_eq!(
+        rt.state.workspace_board,
+        Some(WorkspaceBoard::Family {
+            root_id: 900,
+            filter: "all".into(),
+            page: 0,
+        })
+    );
+    assert!(
+        !rt.state.app.expanded_families.contains(&900),
+        "Priority does not fold inline"
+    );
+}
