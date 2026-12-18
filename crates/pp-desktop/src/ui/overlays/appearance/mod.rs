@@ -33,11 +33,12 @@ pub(crate) fn push_appearance(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit,
         .map(|dt| dt.name.as_str())
         .filter(|n| !n.trim().is_empty())
         .unwrap_or("System colors.toml");
+    let resolved_theme = crate::theme_kit::PocketTheme::from_state(s);
     let look_label = s.active_look_label();
-    let subtitle = if is_desktop_theme {
+    let subtitle = if resolved_theme.is_desktop {
         format!("Desktop ({desktop_name}) · {look_label} look")
     } else {
-        format!("{} · {look_label} look", s.app.active_palette().name)
+        format!("{} · {look_label} look", resolved_theme.name)
     };
     let header = modal_header_with_icon(
         &icons::PALETTE,
@@ -660,6 +661,40 @@ mod t80_tests {
             PocketTheme::from_state(&rt.state).spec.bg,
             0x112233,
             "X-181: server theme row button must apply stylesheet-only look"
+        );
+    }
+
+    #[test]
+    fn t80_x197_appearance_subtitle_names_server_palette() {
+        let mut st = DesktopState::default();
+        st.apply_scene("appearance");
+        st.app.demo_mode = false;
+        st.set_prefs_saver_for_test(Duration::from_secs(3600), Arc::new(|_| Ok(())));
+        let (tx, _rx) = unbounded_channel();
+        st.cmd_tx = Some(tx);
+        let list: Vec<ThemeInfo> = serde_json::from_str(
+            r##"[
+              {"id": "pocket", "name": "Pocket", "builtIn": true, "css": ["/themes/pocket/r1/theme.css"],
+               "fonts": [], "rev": "r1", "usable": true},
+              {"id": "cat", "name": "Cat", "builtIn": false, "css": [],
+               "colors": {"mode": "dark", "background": "#1e1e2e", "foreground": "#cdd6f4", "accent": "#89b4fa"},
+               "fonts": [], "rev": "c1", "usable": true}
+            ]"##,
+        )
+        .expect("theme list parses");
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::Themes(list)));
+        st.select_theme_id("gruvbox");
+        st.use_server_theme("cat");
+        let rt = run(st);
+        let texts: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text)
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == "Cat · Pocket look"),
+            "X-197: Appearance subtitle must name the active server palette (`Cat · Pocket look`), got: {texts:?}"
         );
     }
 }
