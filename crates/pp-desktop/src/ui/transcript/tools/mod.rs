@@ -3,6 +3,7 @@ mod body_agents;
 mod body_files;
 mod body_other;
 mod body_shell;
+mod outcome;
 
 
 use pp_protocol::types::{
@@ -23,6 +24,10 @@ use super::util::{format_duration_ms, truncate_chars};
 use super::wells::{render_ansi_well, render_mono_well, render_diff_well, status_pill};
 use super::user::render_entry_images;
 use self::body::render_tool_body;
+use self::outcome::{
+    OutcomeTone, ResultDetails, StepStatus, ToolOutcome, compute_outcome, decision_of,
+    format_decision_label, is_stopped_text,
+};
 
 pub(crate) fn friendly_tool_label(name: &str, args: &Value) -> String {
     let lower = name.to_ascii_lowercase();
@@ -81,6 +86,116 @@ pub(crate) fn call_has_clipped_args(room: &RoomState, entry_id: u64, call_id: &s
         }
         _ => false,
     })
+}
+
+fn call_partial_and_content_clipped(
+    room: &RoomState,
+    entry_id: u64,
+    call_id: &str,
+) -> (bool, bool) {
+    if call_id.is_empty() {
+        return (false, false);
+    }
+    let Some(ClientEntry::Assistant { blocks, .. }) = room.entries.get(&entry_id) else {
+        return (false, false);
+    };
+    blocks
+        .iter()
+        .find_map(|b| match b {
+            ClientBlock::ToolCall {
+                id,
+                clipped,
+                partial,
+                ..
+            } if id == call_id => Some((
+                partial.unwrap_or(false),
+                clipped.as_ref().is_some_and(|m| m.contains_key("content")),
+            )),
+            _ => None,
+        })
+        .unwrap_or((false, false))
+}
+
+fn render_outcome_meta(
+    key: String,
+    status: StepStatus,
+    outcome: Option<&ToolOutcome>,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    if let Some(out) = outcome {
+        if let Some((added, removed)) = out.diff_counts {
+            return row()
+                .key(key)
+                .items_center()
+                .gap(4.0)
+                .px(7.0)
+                .py(2.0)
+                .radius(t.r_pill)
+                .fill(t.well)
+                .child(text(format!("+{added}")).font(k.ty.small_medium).color(t.ok))
+                .child(
+                    text(format!("−{removed}"))
+                        .font(k.ty.small_medium)
+                        .color(t.err),
+                );
+        }
+
+        let (fg, bg) = match out.tone {
+            OutcomeTone::Ok => (t.ok, t.ok_soft),
+            OutcomeTone::Warn => (t.warn, t.warn_soft),
+            OutcomeTone::Err => (t.err, t.err_soft),
+            OutcomeTone::Neutral => (t.muted, t.well),
+        };
+        return el()
+            .key(key)
+            .px(7.0)
+            .py(2.0)
+            .radius(t.r_pill)
+            .fill(bg)
+            .fluid()
+            .child(
+                text(out.text.clone())
+                    .font(k.ty.small_medium)
+                    .color(fg)
+                    .truncate(),
+            );
+    }
+
+    let (label, fg, bg) = match status {
+        StepStatus::Error => ("error", t.err, t.err_soft),
+        StepStatus::Denied => ("denied", t.muted, t.well),
+        StepStatus::Stopped => ("stopped", t.muted, t.well),
+        StepStatus::Running => ("running", t.brand, t.brand_soft),
+        StepStatus::Approval { .. } => ("approval", t.warn, t.warn_soft),
+        StepStatus::Done => ("done", t.ok, t.ok_soft),
+        StepStatus::Pending => ("pending", t.muted, t.well),
+    };
+    status_pill(key, label, fg, bg, k, t)
+}
+
+fn render_decision_row(
+    key: String,
+    decision: &pp_protocol::types::ToolDecision,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let shield_color = if decision.allow { t.ok } else { t.err };
+    row()
+        .key(key)
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .gap(6.0)
+        .px(10.0)
+        .pb(6.0)
+        .child(icons::svg(&icons::SHIELD, 12.0, shield_color))
+        .child(
+            text(format_decision_label(decision))
+                .font(k.ty.small)
+                .color(t.muted)
+                .flow(),
+        )
 }
 
 pub(crate) fn open_agy_run_viewer(st: &mut DesktopState, conv_id: ConversationId, run_id: &str) {
@@ -152,18 +267,75 @@ pub(crate) fn render_tool_card(
     let display_name = friendly_tool_label(name, args);
     let subject = extract_tool_subject(name, args);
 
-    let (status_label, status_fg, status_bg) = if is_error {
-        ("error", t.err, t.err_soft)
-    } else if is_running {
-        ("running", t.brand, t.brand_soft)
-    } else if let Some(slot) = live_slot
-        && slot.status.eq_ignore_ascii_case("waiting_approval")
+    let (result_text, result_clipped, result_images, result_partial) = match result {
+        Some(ClientEntry::ToolResult {
+            text,
+            clipped,
+            images,
+            partial,
+            ..
+        }) => (
+            text.as_str(),
+            clipped.as_ref().is_some_and(is_clipped_value),
+            images.unwrap_or(0),
+            partial.unwrap_or(false),
+        ),
+        _ => ("", false, 0, false),
+    };
+
+    let decision = room
+        .decision(call_id)
+        .or_else(|| decision_of(&room.decisions, call_id, name, is_error));
+    let pending_approval = (!call_id.is_empty())
+        .then(|| {
+            room.approvals
+                .iter()
+                .find(|a| a.call_id.as_deref() == Some(call_id))
+        })
+        .flatten();
+
+    let step_status = if pending_approval.is_some()
+        || live_slot.is_some_and(|slot| slot.status.eq_ignore_ascii_case("waiting_approval"))
     {
-        ("approval", t.warn, t.warn_soft)
+        StepStatus::Approval {
+            form: pending_approval.is_some_and(|a| a.form.is_some()),
+        }
+    } else if decision.is_some_and(|d| !d.allow) {
+        StepStatus::Denied
     } else if result.is_some() {
-        ("done", t.ok, t.ok_soft)
+        if is_error && is_stopped_text(result_text) {
+            StepStatus::Stopped
+        } else if is_error {
+            StepStatus::Error
+        } else {
+            StepStatus::Done
+        }
+    } else if is_running {
+        StepStatus::Running
+    } else if live_slot.is_some_and(|slot| slot.status.eq_ignore_ascii_case("done")) {
+        StepStatus::Done
     } else {
-        ("pending", t.muted, t.well)
+        StepStatus::Pending
+    };
+
+    let (call_partial, call_content_clipped) =
+        call_partial_and_content_clipped(room, entry_id, call_id);
+    let outcome = if result.is_some()
+        || matches!(step_status, StepStatus::Approval { .. } | StepStatus::Denied)
+    {
+        let result_details = ResultDetails {
+            text: result_text,
+            details,
+            images: result_images,
+            is_error,
+            result_clipped,
+            call_content_clipped,
+            partial: result_partial || call_partial,
+            subagents: &room.subagents,
+        };
+        compute_outcome(name, args, &result_details, step_status)
+    } else {
+        None
     };
 
     let duration_hint = details
@@ -278,8 +450,8 @@ pub(crate) fn render_tool_card(
             text(subject)
                 .font(k.ty.mono)
                 .color(t.muted)
+                .w(0.0)
                 .grow(1.0)
-                .shrink()
                 .min_w(0.0)
                 .truncate(),
         );
@@ -296,11 +468,10 @@ pub(crate) fn render_tool_card(
     }
 
     header = header
-        .child(status_pill(
+        .child(render_outcome_meta(
             format!("{pane_key}-tc-{stable_id}-st"),
-            status_label,
-            status_fg,
-            status_bg,
+            step_status,
+            outcome.as_ref(),
             k,
             t,
         ))
@@ -314,12 +485,11 @@ pub(crate) fn render_tool_card(
             t.faint,
         ));
 
-    let border_col = if is_error {
-        mix(t.hair, t.err, 0.5)
-    } else if is_running {
-        mix(t.hair, t.brand, 0.4)
-    } else {
-        t.hair
+    let border_col = match step_status {
+        StepStatus::Error | StepStatus::Denied => mix(t.hair, t.err, 0.5),
+        StepStatus::Approval { .. } => mix(t.hair, t.warn, 0.45),
+        StepStatus::Running => mix(t.hair, t.brand, 0.4),
+        _ => t.hair,
     };
 
     let mut card = col()
@@ -331,6 +501,15 @@ pub(crate) fn render_tool_card(
         .border(1.0, border_col)
         .clip_rounded(t.r_card)
         .child(header);
+
+    if let Some(dec) = decision {
+        card = card.child(render_decision_row(
+            format!("{pane_key}-tc-{stable_id}-decision"),
+            dec,
+            k,
+            t,
+        ));
+    }
 
     if is_open {
         card = card.child(render_tool_body(
@@ -516,14 +695,35 @@ pub(crate) fn render_standalone_tool_result(
     } else {
         name
     };
-    let (st_label, st_fg, st_bg) = if is_error {
-        ("error", t.err, t.err_soft)
+    let decision = room
+        .decision(call_id)
+        .or_else(|| decision_of(&room.decisions, call_id, name, is_error));
+    let step_status = if decision.is_some_and(|d| !d.allow) {
+        StepStatus::Denied
+    } else if is_error && is_stopped_text(body) {
+        StepStatus::Stopped
+    } else if is_error {
+        StepStatus::Error
     } else {
-        ("done", t.ok, t.ok_soft)
+        StepStatus::Done
     };
+    let result_details = ResultDetails {
+        text: body,
+        details,
+        images,
+        is_error,
+        result_clipped: clipped,
+        call_content_clipped: false,
+        partial: false,
+        subagents: &room.subagents,
+    };
+    let outcome = compute_outcome(name, &Value::Null, &result_details, step_status);
+    let duration_hint = details
+        .and_then(|d| d.get("durationMs").and_then(Value::as_u64))
+        .map(format_duration_ms);
 
     let toggle_press = toggle_key.clone();
-    let header = row()
+    let mut header = row()
         .key(format!("{pane_key}-tr-{stable_id}-hdr"))
         .w_full()
         .min_w(0.0)
@@ -540,12 +740,17 @@ pub(crate) fn render_standalone_tool_result(
         })
         .child(icons::svg(icon, 13.5, icon_color))
         .child(text(title).font(k.ty.ui_medium).color(t.text).truncate())
-        .child(el().grow(1.0))
-        .child(status_pill(
+        .child(el().grow(1.0));
+
+    if let Some(dur) = duration_hint {
+        header = header.child(text(dur).font(k.ty.small).color(t.faint));
+    }
+
+    header = header
+        .child(render_outcome_meta(
             format!("{pane_key}-tr-{stable_id}-st"),
-            st_label,
-            st_fg,
-            st_bg,
+            step_status,
+            outcome.as_ref(),
             k,
             t,
         ))
@@ -565,9 +770,25 @@ pub(crate) fn render_standalone_tool_result(
         .min_w(0.0)
         .radius(t.r_card)
         .fill(t.card)
-        .border(1.0, if is_error { t.err } else { t.hair })
+        .border(
+            1.0,
+            if matches!(step_status, StepStatus::Error | StepStatus::Denied) {
+                t.err
+            } else {
+                t.hair
+            },
+        )
         .clip_rounded(t.r_card)
         .child(header);
+
+    if let Some(dec) = decision {
+        card = card.child(render_decision_row(
+            format!("{pane_key}-tr-{stable_id}-decision"),
+            dec,
+            k,
+            t,
+        ));
+    }
 
     if is_open && (!body.is_empty() || images > 0 || clipped) {
         let mut inner = col()
