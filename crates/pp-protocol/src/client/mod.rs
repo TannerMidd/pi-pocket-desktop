@@ -15,6 +15,7 @@ mod sessions;
 mod conversation;
 mod composer;
 mod settings;
+pub use settings::SignInLink;
 mod people;
 mod providers;
 mod tools;

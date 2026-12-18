@@ -4,16 +4,15 @@
 //! modules that a person may load in `ServerMeta::ui` (`ExtensionUiModuleInfo`). The web app runs
 //! them as JavaScript (`pi-pocket/web/extension-ui.js`, the `pocket.*` hooks). The desktop cannot
 //! run them. It draws some built-in modules natively instead (the table `NATIVE_PORTS`). Every
-//! other module gets a one-time notice and an "Open in web app" action.
-//!
-//! The UI wiring is package B2-22b (Extensions sheet and notice).
+//! other module gets a notice and an "Open in web app" action.
 
-// Remove when B2-22b wires the notice and the Extensions sheet.
-#![allow(dead_code)]
-
+use std::cell::RefCell;
 use std::collections::HashSet;
 
 use pp_protocol::types::{ConversationId, ExtensionUiModuleInfo};
+
+use crate::app_state::DesktopState;
+use crate::worker::BackendCommand;
 
 /// A built-in extension module whose browser screens the desktop draws natively.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,8 +83,6 @@ pub struct UnsupportedModule {
     pub module: String,
     /// The title to show: the server's title, else the module name.
     pub title: String,
-    /// The tools of the module. The desktop shows their calls as generic tool steps.
-    pub tools: Vec<String>,
 }
 
 impl UnsupportedModule {
@@ -98,7 +95,6 @@ impl UnsupportedModule {
             } else {
                 title.to_string()
             },
-            tools: info.tools.clone(),
         }
     }
 }
@@ -117,10 +113,70 @@ pub fn unsupported_modules(modules: &[ExtensionUiModuleInfo]) -> Vec<Unsupported
         .collect()
 }
 
+/// Returns the unsupported browser-UI entry for `slug` if the server lists it in `ServerMeta::ui`
+/// and the desktop has no native port for it.
+pub fn unsupported_module_for(
+    modules: &[ExtensionUiModuleInfo],
+    slug: &str,
+) -> Option<UnsupportedModule> {
+    if slug.trim().is_empty() || has_native_port(slug) {
+        return None;
+    }
+    modules
+        .iter()
+        .find(|info| info.module == slug)
+        .map(UnsupportedModule::from_info)
+}
+
+/// Returns the native port for `slug` if the server lists it in `ServerMeta::ui` and the desktop
+/// draws it natively.
+pub fn native_port_for(
+    modules: &[ExtensionUiModuleInfo],
+    slug: &str,
+) -> Option<&'static NativePort> {
+    if !modules.iter().any(|info| info.module == slug) {
+        return None;
+    }
+    native_port(slug)
+}
+
 pub const OPEN_IN_WEB_LABEL: &str = "Open in web app";
 pub const DISMISS_LABEL: &str = "Got it";
-/// The line under a module in the Extensions sheet.
+/// Short marker shown in the Extensions sheet for modules whose browser part runs only in the web app.
+pub const BROWSER_PART_LINE: &str = "Browser part: open in the web app";
+/// Explanatory line under a module in the Extensions inspector.
 pub const MODULE_LINE: &str = "Its screens run only in the web app.";
+
+thread_local! {
+    /// Modules whose unsupported-UI notice was already dismissed during this launch.
+    static SEEN_UNSUPPORTED_MODULES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Returns the unsupported-UI notice for any modules in `modules` not yet dismissed this launch.
+pub fn unseen_unsupported_notice(modules: &[ExtensionUiModuleInfo]) -> Option<UnsupportedNotice> {
+    let unsupported = unsupported_modules(modules);
+    SEEN_UNSUPPORTED_MODULES.with(|seen| UnsupportedNotice::for_unseen(&unsupported, &seen.borrow()))
+}
+
+/// Marks the modules in `notice` as dismissed for the rest of this launch.
+pub fn mark_unsupported_notice_seen(notice: &UnsupportedNotice) {
+    SEEN_UNSUPPORTED_MODULES.with(|seen| {
+        let next = notice.seen_after_dismiss(&seen.borrow());
+        *seen.borrow_mut() = next;
+    });
+}
+
+#[cfg(test)]
+pub fn reset_seen_unsupported_for_test() {
+    SEEN_UNSUPPORTED_MODULES.with(|seen| seen.borrow_mut().clear());
+}
+
+/// Dispatches `BackendCommand::OpenInWebApp` for the active session (or `/` when none is open).
+pub fn open_in_web_app(s: &mut DesktopState) {
+    let target = web_app_path(s.app.active_session);
+    let owner = s.app.user.role.eq_ignore_ascii_case("owner");
+    s.send_command(BackendCommand::OpenInWebApp { target, owner });
+}
 
 /// How many titles the notice names before it says "and N more".
 const NAMED_MAX: usize = 3;
@@ -282,6 +338,47 @@ fn encode_query_value(value: &str) -> String {
     out
 }
 
+/// Opens an `http:` or `https:` URL in the system browser.
+///
+/// Never includes the URL (which may carry a one-time sign-in code) in returned error messages.
+pub fn open_in_system_browser(url: &str) -> Result<(), String> {
+    let is_http = url
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || url
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+    if !is_http {
+        return Err("Could not open web app: unsupported server URL scheme.".to_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(url);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", url]);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|err| format!("Could not open web app in browser: {err}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,7 +396,6 @@ mod tests {
         UnsupportedModule {
             module: module.to_string(),
             title: title.to_string(),
-            tools: Vec::new(),
         }
     }
 
@@ -372,14 +468,12 @@ mod tests {
     }
 
     #[test]
-    fn filter_keeps_tools_and_trims_titles() {
-        let mut module = info("change-atlas", "  Change Atlas  ");
-        module.tools = vec!["change_atlas_scan".into(), "change_atlas_publish".into()];
+    fn filter_trims_titles() {
+        let module = info("change-atlas", "  Change Atlas  ");
 
         let out = unsupported_modules(&[module]);
 
         assert_eq!(out[0].title, "Change Atlas");
-        assert_eq!(out[0].tools, ["change_atlas_scan", "change_atlas_publish"]);
     }
 
     #[test]
@@ -594,5 +688,35 @@ mod tests {
         for server in ["", "   ", "ftp://h", "h:8787", "http://", "http:///x"] {
             assert_eq!(open_in_web_url(server, "/", None), None, "{server:?}");
         }
+    }
+
+    #[test]
+    fn b222b_unsupported_module_for_and_native_port_for() {
+        let modules = vec![
+            info("design", "Design"),
+            info("change-atlas", "Change Atlas"),
+        ];
+        assert!(unsupported_module_for(&modules, "design").is_none());
+        assert_eq!(
+            native_port_for(&modules, "design").map(|p| p.place),
+            Some("Design Studio")
+        );
+        assert_eq!(
+            unsupported_module_for(&modules, "change-atlas"),
+            Some(unsupported("change-atlas", "Change Atlas"))
+        );
+        assert!(native_port_for(&modules, "change-atlas").is_none());
+        assert!(unsupported_module_for(&modules, "not-listed").is_none());
+        assert!(native_port_for(&modules, "antigravity").is_none());
+    }
+
+    #[test]
+    fn b222b_open_in_system_browser_rejects_non_http_without_leaking_url() {
+        let secret = "file:///etc/passwd?once=secret-tok-999";
+        let err = open_in_system_browser(secret).unwrap_err();
+        assert!(
+            !err.contains("secret-tok-999") && !err.contains("/etc/passwd"),
+            "error must not leak the URL or code: {err}"
+        );
     }
 }

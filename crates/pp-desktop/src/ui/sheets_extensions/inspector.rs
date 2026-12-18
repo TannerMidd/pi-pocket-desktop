@@ -267,6 +267,103 @@ fn render_module_inspector(
 
     body = body.child(controls_bar);
 
+    // Browser UI status: modules in ServerMeta::ui without a native desktop port
+    if crate::ext_ui::unsupported_module_for(&s.app.server_meta.ui, m.slug()).is_some() {
+        let open_btn = row()
+            .key(format!("ext-inspector-open-web-{}", m.file))
+            .min_h(26.0)
+            .px(12.0)
+            .py(5.0)
+            .gap(6.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.brand)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .role("button")
+            .focusable(true)
+            .press_on_return()
+            .label(crate::ext_ui::OPEN_IN_WEB_LABEL)
+            .help("Open Pi Pocket in your browser to use this extension's screens")
+            .on_press(|st: &mut DesktopState| {
+                crate::ext_ui::open_in_web_app(st);
+            })
+            .child(icons::svg(&icons::EXTERNAL, 13.0, t.brand_ink))
+            .child(
+                text(crate::ext_ui::OPEN_IN_WEB_LABEL)
+                    .font(k.ty.small_medium)
+                    .color(t.brand_ink),
+            );
+
+        body = body.child(
+            col()
+                .key(format!("ext-web-only-card-{}", m.file))
+                .w_full()
+                .min_w(0.0)
+                .padding(12.0)
+                .gap(8.0)
+                .radius(10.0)
+                .fill(t.warn_soft)
+                .border(1.0, t.warn.alpha(0.45))
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .items_center()
+                        .child(icons::svg(&icons::EXTERNAL, 14.0, t.warn))
+                        .child(
+                            text(crate::ext_ui::BROWSER_PART_LINE)
+                                .font(k.ty.small_medium)
+                                .color(t.warn)
+                                .grow(1.0)
+                                .flow(),
+                        ),
+                )
+                .child(
+                    col()
+                        .w_full()
+                        .min_w(0.0)
+                        .child(
+                            text(crate::ext_ui::MODULE_LINE)
+                                .font(k.ty.small)
+                                .color(t.text)
+                                .flow(),
+                        ),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .items_center()
+                        .flex_wrap()
+                        .child(open_btn),
+                ),
+        );
+    } else if let Some(port) = crate::ext_ui::native_port_for(&s.app.server_meta.ui, m.slug()) {
+        body = body.child(
+            row()
+                .key(format!("ext-native-port-{}", m.file))
+                .w_full()
+                .min_w(0.0)
+                .px(10.0)
+                .py(7.0)
+                .gap(6.0)
+                .items_center()
+                .radius(t.r_row)
+                .fill(t.card)
+                .border(1.0, t.hair)
+                .child(icons::svg(&icons::CHECK, 12.5, t.ok))
+                .child(
+                    text(format!("Desktop screen: {}", port.place))
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .grow(1.0)
+                        .flow(),
+                ),
+        );
+    }
+
     // Inline amber confirmation card if pending for this module
     if let Some((pending_file, pending_enabled, reason)) = s.ext_confirm_toggle.as_ref()
         && pending_file == &m.file
