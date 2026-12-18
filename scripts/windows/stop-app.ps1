@@ -1,45 +1,75 @@
-# Closes Pi Pocket Desktop and the processes that run from its install folder (the app, the bundled
-# node.exe of its local server and of the agents under it). The installer runs it before an upgrade,
-# the uninstaller before it removes files. Windows PowerShell 5.1 runs it.
-#   -Check: exit code 1 when a process runs from the folder, else 0. Nothing stops.
-#   else:   ask the app window to close, wait up to 15 s, then stop each process that still runs
-#           from the folder. Exit code 0 when none runs at the end, else 1.
-[CmdletBinding()]
+# Finds, and stops, a running Pi Pocket Desktop of one install. Setup and the uninstaller run it (installer.iss) with
+# Windows PowerShell, and write what it prints to their logs. The pattern is the one of Pi Pocket's own
+# packaging/windows/stop-pi-pocket.ps1.
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File stop-app.ps1 -App <install folder> [-Check]
+#
+# Processes are found by their executable path: the app (pi-pocket-desktop.exe of this install), and the install's
+# node.exe with what it started (the local Pi Pocket server and its agents). Never a process of another install, of
+# Pi Pocket itself, or of a tunnel in %USERPROFILE%\.pi-pocket (Pi Pocket can share it).
+#
+# -Check: exit 1 when the app or its server runs, 0 when not. Otherwise it asks the app window to close, waits up to
+# 20 seconds (the app stops its server itself), then ends what is left, again until none is left.
 param(
-    [Parameter(Mandatory = $true)] [string] $AppDir,
-    [switch] $Check
+    [Parameter(Mandatory = $true)][string]$App,
+    [switch]$Check
 )
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
 
-$prefix = $AppDir.TrimEnd('\') + '\'
+$ErrorActionPreference = "Continue"
+$appExe = Join-Path $App "pi-pocket-desktop.exe"
+$nodeDir = (Join-Path $App "node") + "\"
 
-function Get-AppProcess {
-    Get-Process -ErrorAction SilentlyContinue | Where-Object {
-        $path = $null
-        try { $path = $_.Path } catch { $path = $null }
-        $path -and $path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
+function Test-Under([string]$Path, [string]$Folder) {
+    return $Path -and $Path.StartsWith($Folder, [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Find-App {
+    $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+    $desktop = @($all | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.Equals($appExe, [StringComparison]::OrdinalIgnoreCase) })
+    $rest = @($all | Where-Object { Test-Under $_.ExecutablePath $nodeDir })
+
+    return @{ Desktop = $desktop; Rest = $rest }
+}
+
+function Show([string]$What, $Found) {
+    foreach ($each in $Found.Desktop + $Found.Rest) {
+        Write-Output "$What $($each.ProcessId) $($each.Name)"
     }
 }
 
+$found = Find-App
+Show "Runs:" $found
+
 if ($Check) {
-    if (@(Get-AppProcess).Count -gt 0) { exit 1 }
-    exit 0
+    if ($found.Desktop.Count + $found.Rest.Count -gt 0) { exit 1 } else { exit 0 }
 }
 
-# The app stops its server itself when its window closes.
-$apps = @(Get-AppProcess | Where-Object { $_.ProcessName -eq 'pi-pocket-desktop' })
-foreach ($app in $apps) {
-    try { [void]$app.CloseMainWindow() } catch { Write-Verbose "CloseMainWindow: $_" }
-}
-$deadline = (Get-Date).AddSeconds(15)
-while ($apps.Count -gt 0 -and (Get-Date) -lt $deadline -and @(Get-AppProcess).Count -gt 0) {
-    Start-Sleep -Milliseconds 300
+if ($found.Desktop.Count -gt 0) {
+    foreach ($each in $found.Desktop) {
+        $process = Get-Process -Id $each.ProcessId -ErrorAction SilentlyContinue
+        if ($process) { [void]$process.CloseMainWindow() }
+    }
+    for ($wait = 0; $wait -lt 20 -and (Find-App).Desktop.Count -gt 0; $wait++) {
+        Start-Sleep -Seconds 1
+    }
 }
 
-foreach ($process in @(Get-AppProcess)) {
-    try { Stop-Process -Id $process.Id -Force -ErrorAction Stop } catch { Write-Verbose "Stop-Process: $_" }
+for ($round = 0; $round -lt 5; $round++) {
+    $found = Find-App
+
+    if ($found.Desktop.Count + $found.Rest.Count -eq 0) {
+        Write-Output "Pi Pocket Desktop is stopped."
+        exit 0
+    }
+
+    Show "Stopping:" $found
+
+    foreach ($each in $found.Desktop + $found.Rest) {
+        & taskkill.exe /F /T /PID $each.ProcessId 2>&1 | Out-Null
+    }
+
+    Start-Sleep -Seconds 1
 }
-Start-Sleep -Milliseconds 500
-if (@(Get-AppProcess).Count -gt 0) { exit 1 }
-exit 0
+
+Show "Still runs:" (Find-App)
+exit 1

@@ -8,9 +8,9 @@ uninstall. Any wrong result fails the script (and the workflow job).
 ./scripts/package-windows.ps1 -Bundle dist\pi-pocket-desktop-windows-x64 -Version 0.1.0-alpha.1 -Out dist\pi-pocket-desktop-windows-x64-setup.exe
 
 .NOTES
-Needs Inno Setup 6.3 or later (ISCC.exe) and ImageMagick (`magick`, for the .ico from the SVG):
-both are on GitHub's windows-latest image. -ChecksOnly runs only the bundle and .exe checks
-(they also run on Linux or macOS PowerShell).
+It downloads Inno Setup 7.1.1 and checks its SHA-256 (the version and the value that Pi Pocket's own
+packaging/windows/build.ps1 pins), so it does not depend on the runner image. -ChecksOnly runs only the
+bundle and .exe checks (they also run on Linux or macOS PowerShell).
 #>
 [CmdletBinding()]
 param(
@@ -26,6 +26,10 @@ $AppName = 'Pi Pocket Desktop'
 $AppId = '{378FD136-120E-4E49-83FB-048EC60821AF}'
 $ExeName = 'pi-pocket-desktop.exe'
 $MaxPath = 259
+# The SHA256 that https://github.com/jrsoftware/issrc/releases lists for the file (as Pi Pocket's build.ps1).
+$InnoVersion = '7.1.1'
+$InnoSha256 = '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0'
+$ProgressPreference = 'SilentlyContinue'
 
 function Fail([string] $Message) {
     throw "package-windows: $Message"
@@ -122,31 +126,34 @@ if ($ChecksOnly) {
     exit 0
 }
 
-# 4. The icon, from the repository SVG.
-$work = Join-Path ([System.IO.Path]::GetTempPath()) "ppd-installer-$([guid]::NewGuid().ToString('N'))"
+# 4. Inno Setup, pinned.
+# RUNNER_TEMP on GitHub: %TEMP% there is an 8.3 short path (RUNNER~1), and process paths are long ones.
+$tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
+$work = Join-Path $tempRoot "ppd-installer-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $work | Out-Null
-$ico = Join-Path $work 'pi-pocket-desktop.ico'
-$magick = Get-Command magick -ErrorAction SilentlyContinue
-if (-not $magick) { Fail 'ImageMagick (magick) is not on PATH' }
-& $magick.Source -background none -density 768 (Join-Path $bundleDir 'assets/pi-pocket-desktop.svg') `
-    -define 'icon:auto-resize=256,128,64,48,32,24,16' $ico
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $ico) -or (Get-Item -LiteralPath $ico).Length -lt 10KB) {
-    Fail 'magick did not make the .ico'
-}
+$innoSetup = Join-Path $work "innosetup-$InnoVersion-x64.exe"
+$innoUrl = "https://github.com/jrsoftware/issrc/releases/download/is-$($InnoVersion.Replace('.', '_'))/innosetup-$InnoVersion-x64.exe"
+Write-Host "Downloading $innoUrl"
+Invoke-WebRequest -Uri $innoUrl -OutFile $innoSetup -UseBasicParsing
+$actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $innoSetup).Hash.ToLowerInvariant()
+if ($actual -ne $InnoSha256) { Fail "SHA256 of $innoUrl is $actual, not the pinned $InnoSha256" }
+$innoDir = Join-Path $work 'inno'
+$inno = Start-Process -FilePath $innoSetup -Wait -PassThru -ArgumentList @(
+    '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', '/NOICONS', "/DIR=`"$innoDir`"")
+if ($inno.ExitCode -ne 0) { Fail "Inno Setup's installer exited with $($inno.ExitCode)" }
+$isccPath = Join-Path $innoDir 'ISCC.exe'
+if (-not (Test-Path -LiteralPath $isccPath)) { Fail "no ISCC.exe in $innoDir" }
 
 # 5. Compile.
-$iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
-$isccPath = if ($iscc) { $iscc.Source } else { Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }
-if (-not (Test-Path -LiteralPath $isccPath)) { Fail "Inno Setup is not installed ($isccPath)" }
 $outPath = [System.IO.Path]::GetFullPath($Out)
 $outDir = Split-Path -Parent $outPath
 $outName = [System.IO.Path]::GetFileNameWithoutExtension($outPath)
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 if (Test-Path -LiteralPath $outPath) { Remove-Item -LiteralPath $outPath -Force }
 $iss = Join-Path $PSScriptRoot 'windows/installer.iss'
-& $isccPath /Q "/DAppVersion=$v" "/DNumericVersion=$numericVersion" "/DBundleDir=$bundleDir" `
-    "/DIconFile=$ico" "/DMaxRelPath=$maxRel" "/O$outDir" "/F$outName" $iss
-if ($LASTEXITCODE -ne 0) { Fail "ISCC failed with exit code $LASTEXITCODE" }
+& $isccPath /Qp "/DAppVersion=$v" "/DNumericVersion=$numericVersion" "/DBundleDir=$bundleDir" `
+    "/DMaxRelPath=$maxRel" "/DOutputDir=$outDir" "/DOutputName=$outName" $iss
+if ($LASTEXITCODE -ne 0) { Fail "ISCC exited with $LASTEXITCODE" }
 if (-not (Test-Path -LiteralPath $outPath)) { Fail "ISCC made no $outPath" }
 $size = (Get-Item -LiteralPath $outPath).Length
 Write-Host ("Installer: {0} ({1:N1} MB)" -f $outPath, ($size / 1MB))
@@ -188,7 +195,32 @@ if (-not (Test-Path -LiteralPath $uninstallKey)) { Fail "no entry in Installed a
 $entry = Get-ItemProperty -LiteralPath $uninstallKey
 if ($entry.DisplayVersion -ne $v) { Fail "Installed apps shows version '$($entry.DisplayVersion)', want '$v'" }
 
-# 7. Test: silent uninstall. It keeps the settings (a stand-in file) and removes the rest.
+# The app as the Start menu opens it: no console window for it or for a process under it (the check of Pi Pocket's
+# own windows.yml). The uninstall below then has to stop it and its server.
+Start-Process -FilePath $shortcut
+$started = $null
+for ($try = 0; $try -lt 30 -and $null -eq $started; $try++) {
+    Start-Sleep -Seconds 1
+    $started = Get-CimInstance Win32_Process -Filter "Name = 'pi-pocket-desktop.exe'" |
+        Where-Object { $_.ExecutablePath -eq $installedExe } | Select-Object -First 1
+}
+if ($null -eq $started) { Fail 'the Start menu shortcut started no pi-pocket-desktop.exe' }
+Start-Sleep -Seconds 20
+$ours = @(Get-CimInstance Win32_Process | Where-Object {
+        $_.ExecutablePath -and $_.ExecutablePath.StartsWith($installDir + '\', [StringComparison]::OrdinalIgnoreCase) })
+$ours | Format-Table ProcessId, ParentProcessId, Name -AutoSize
+$consoles = @(Get-CimInstance Win32_Process -Filter "Name = 'conhost.exe' OR Name = 'WindowsTerminal.exe' OR Name = 'OpenConsole.exe'" |
+    Where-Object { $ours.ProcessId -contains $_.ParentProcessId } |
+    Where-Object { (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue).MainWindowHandle -ne 0 })
+if ($consoles.Count -gt 0) { Fail 'a console window shows for Pi Pocket Desktop' }
+foreach ($each in $ours | Where-Object { $_.Name -ne 'pi-pocket-desktop.exe' }) {
+    if ((Get-Process -Id $each.ProcessId -ErrorAction SilentlyContinue).MainWindowHandle -ne 0) { Fail "$($each.Name) $($each.ProcessId) has a window" }
+}
+if ($null -eq (Get-Process -Id $started.ProcessId -ErrorAction SilentlyContinue)) {
+    Write-Host "::warning::pi-pocket-desktop.exe ended in its first 20 seconds on the runner (no GPU?): the uninstall does not test the stop of a running app."
+}
+
+# 7. Test: silent uninstall. It stops the app, keeps the settings (a stand-in file), and removes the rest.
 $settingsDir = Join-Path $env:APPDATA 'pi-pocket-rune'
 $settingsMark = Join-Path $settingsDir 'package-windows-test.json'
 New-Item -ItemType Directory -Force -Path $settingsDir | Out-Null
