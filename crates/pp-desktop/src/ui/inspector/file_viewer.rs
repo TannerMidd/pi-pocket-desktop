@@ -288,7 +288,7 @@ fn render_source_lines(
                 .selectable(true)
         };
 
-        let gutter = row()
+        let mut gutter = row()
             .w(gutter_w)
             .justify_end()
             .child(
@@ -313,19 +313,20 @@ fn render_source_lines(
             let anchor_key = format!(
                 "file-viewer-target-{cid}-{view_path}-{line_no}-{jump_gen}"
             );
+            // Keep the 0x0 mount anchor inside the gap-free gutter so it does not add a
+            // flex gap before the line number, and keep horizontal scroll at column 0 when
+            // Wrap is off so `scroll_center_in_instant` only scrolls vertically (X-223).
+            gutter = gutter.child(el().key(anchor_key).size(0.0, 0.0).on_mount(
+                move |_st: &mut DesktopState, tx: &mut Tx| {
+                    tx.scroll_center_in_instant("file-viewer-scroll", target_key.clone());
+                    if !wrap_on {
+                        tx.scroll_to_x("file-viewer-scroll", 0.0);
+                    }
+                },
+            ));
             line_row = line_row
                 .fill(t.brand_soft)
-                .border_sides([0.0, 0.0, 0.0, 2.0], t.brand)
-                .child(
-                    el().key(anchor_key).size(0.0, 0.0).on_mount(
-                        move |_st: &mut DesktopState, tx: &mut Tx| {
-                            tx.scroll_center_in_instant(
-                                "file-viewer-scroll",
-                                target_key.clone(),
-                            );
-                        },
-                    ),
-                );
+                .border_sides([0.0, 0.0, 0.0, 2.0], t.brand);
         }
         line_row = line_row.child(gutter).child(line_text);
         code_col = code_col.child(line_row);
@@ -1876,6 +1877,194 @@ mod tests {
         assert!(
             has_text(&rt, "1 x 1 px"),
             "raster PNG lightbox header must show `1 x 1 px`"
+        );
+    }
+
+    fn wide_lines_view() -> FileViewResponse {
+        let mut lines = String::new();
+        for n in 1..=100 {
+            lines.push_str(&format!(
+                "export const line_{n} = \"Line {n} marker for X-223 line jump check with wide horizontal content\";\n"
+            ));
+        }
+        FileViewResponse {
+            path: "/workspace/src/long-lines.ts".into(),
+            display: "src/long-lines.ts".into(),
+            kind: "text".into(),
+            size: lines.len() as u64,
+            text: Some(lines),
+            truncated: Some(false),
+            entries: None,
+        }
+    }
+
+    fn descendant_text_rect(
+        rt: &Runtime<DesktopState>,
+        ancestor_key: &str,
+        predicate: impl Fn(&str) -> bool,
+    ) -> [f32; 4] {
+        let all = rt.elements();
+        let anc_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(ancestor_key))
+            .unwrap_or_else(|| panic!("missing ancestor element `{ancestor_key}`"));
+        let is_desc = |idx: usize| {
+            let mut cur = all[idx].parent;
+            while let Some(p) = cur {
+                if p == anc_idx {
+                    return true;
+                }
+                cur = all[p].parent;
+            }
+            false
+        };
+        all.iter()
+            .enumerate()
+            .find(|(idx, e)| {
+                !e.exiting
+                    && is_desc(*idx)
+                    && e.text.as_deref().is_some_and(&predicate)
+            })
+            .unwrap_or_else(|| panic!("missing matching text descendant under `{ancestor_key}`"))
+            .1
+            .rect
+    }
+
+    #[test]
+    fn t98_x223_line_jump_keeps_gutter_visible() {
+        let (mut rt, _rx) = files_viewer_runtime(wide_lines_view(), (1280.0, 800.0));
+        let cid = rt.state.app.active_session.expect("active session");
+
+        // Jump to line 42 in a file with 100 wide lines (Wrap off by default).
+        rt.update(|st, _| {
+            st.open_file_in_viewer(cid, "src/long-lines.ts", Some(42));
+        });
+        for step in 4..10 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        let scroll_rect = rect_of(&rt, "file-viewer-scroll");
+        let line_rect = rect_of(&rt, "file-viewer-line-42");
+        let gutter_rect = descendant_text_rect(&rt, "file-viewer-line-42", |t| t == "42");
+        let code_rect =
+            descendant_text_rect(&rt, "file-viewer-line-42", |t| t.starts_with("export const line_42"));
+        let prev_code_rect =
+            descendant_text_rect(&rt, "file-viewer-line-41", |t| t.starts_with("export const line_41"));
+
+        assert!(
+            scroll_axes_of(&rt, "file-viewer-scroll")[0],
+            "unwrapped wide file must keep horizontal scrolling enabled"
+        );
+        assert!(
+            line_rect[2] > scroll_rect[2],
+            "wide line 42 ({line_rect:?}) must exceed scroll viewport width ({scroll_rect:?}) so the test exercises X-223"
+        );
+        let line_mid_y = line_rect[1] + line_rect[3] * 0.5;
+        assert!(
+            line_mid_y >= scroll_rect[1] && line_mid_y <= scroll_rect[1] + scroll_rect[3],
+            "line 42 ({line_rect:?}) must be scrolled vertically into file-viewer-scroll ({scroll_rect:?})"
+        );
+        assert!(
+            line_rect[0] >= scroll_rect[0] && line_rect[0] <= scroll_rect[0] + 20.0,
+            "line 42 ({line_rect:?}) must start at the left of file-viewer-scroll ({scroll_rect:?}), not scrolled right"
+        );
+        assert!(
+            gutter_rect[0] >= scroll_rect[0]
+                && gutter_rect[0] + gutter_rect[2] <= scroll_rect[0] + scroll_rect[2],
+            "line 42 gutter ({gutter_rect:?}) must stay inside file-viewer-scroll ({scroll_rect:?})"
+        );
+        assert!(
+            code_rect[0] >= scroll_rect[0],
+            "column 1 of line 42 ({code_rect:?}) must stay inside file-viewer-scroll ({scroll_rect:?})"
+        );
+        assert!(
+            (code_rect[0] - prev_code_rect[0]).abs() <= 2.5,
+            "target line 42 code start ({code_rect:?}) must stay aligned with line 41 ({prev_code_rect:?})"
+        );
+
+        // Jumping after scrolling horizontally keeps the new target line's gutter and column 1 in view.
+        rt.update(|_, tx| tx.scroll_to_instant("file-viewer-scroll", 200.0, 0.0));
+        for step in 10..12 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt.update(|st, _| {
+            st.open_file_in_viewer(cid, "src/long-lines.ts", Some(70));
+        });
+        for step in 12..18 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        let line70_rect = rect_of(&rt, "file-viewer-line-70");
+        let gutter70_rect = descendant_text_rect(&rt, "file-viewer-line-70", |t| t == "70");
+        let line70_mid_y = line70_rect[1] + line70_rect[3] * 0.5;
+        assert!(
+            line70_mid_y >= scroll_rect[1] && line70_mid_y <= scroll_rect[1] + scroll_rect[3],
+            "line 70 ({line70_rect:?}) must be scrolled vertically into file-viewer-scroll ({scroll_rect:?})"
+        );
+        assert!(
+            line70_rect[0] >= scroll_rect[0] && line70_rect[0] <= scroll_rect[0] + 20.0,
+            "line 70 ({line70_rect:?}) must start at the left of file-viewer-scroll ({scroll_rect:?})"
+        );
+        assert!(
+            gutter70_rect[0] >= scroll_rect[0],
+            "line 70 gutter ({gutter70_rect:?}) must stay inside file-viewer-scroll ({scroll_rect:?})"
+        );
+        assert_no_horizontal_overflow(&rt, "", "T-98 X-223 unwrapped line jump at 1280x800");
+        assert!(
+            rt.duplicate_keys().is_empty(),
+            "duplicate keys: {:?}",
+            rt.duplicate_keys()
+        );
+    }
+
+    #[test]
+    fn t98_x223_line_jump_with_wrap_on_unchanged() {
+        let (mut rt, _rx) = files_viewer_runtime(wide_lines_view(), (1280.0, 800.0));
+        let cid = rt.state.app.active_session.expect("active session");
+
+        // Turn Wrap on before jumping to line 42.
+        rt.click("file-viewer-wrap-toggle");
+        for step in 4..8 {
+            rt.frame(step as f64 * 0.5);
+        }
+        assert!(
+            !scroll_axes_of(&rt, "file-viewer-scroll")[0],
+            "Wrap on must disable horizontal scrolling"
+        );
+
+        rt.update(|st, _| {
+            st.open_file_in_viewer(cid, "src/long-lines.ts", Some(42));
+        });
+        for step in 8..14 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        let scroll_rect = rect_of(&rt, "file-viewer-scroll");
+        let line_rect = rect_of(&rt, "file-viewer-line-42");
+        let gutter_rect = descendant_text_rect(&rt, "file-viewer-line-42", |t| t == "42");
+        let line_mid_y = line_rect[1] + line_rect[3] * 0.5;
+        assert!(
+            !scroll_axes_of(&rt, "file-viewer-scroll")[0],
+            "jumping with Wrap on must keep horizontal scrolling disabled"
+        );
+        assert!(
+            line_mid_y >= scroll_rect[1] && line_mid_y <= scroll_rect[1] + scroll_rect[3],
+            "wrapped line 42 ({line_rect:?}) must be scrolled vertically into file-viewer-scroll ({scroll_rect:?})"
+        );
+        assert!(
+            line_rect[0] >= scroll_rect[0]
+                && line_rect[0] + line_rect[2] <= scroll_rect[0] + scroll_rect[2] + 1.0,
+            "wrapped line 42 ({line_rect:?}) must fit inside file-viewer-scroll ({scroll_rect:?})"
+        );
+        assert!(
+            gutter_rect[0] >= scroll_rect[0],
+            "wrapped line 42 gutter ({gutter_rect:?}) must stay inside file-viewer-scroll ({scroll_rect:?})"
+        );
+        assert_no_horizontal_overflow(&rt, "", "T-98 X-223 wrapped line jump at 1280x800");
+        assert!(
+            rt.duplicate_keys().is_empty(),
+            "duplicate keys: {:?}",
+            rt.duplicate_keys()
         );
     }
 }
