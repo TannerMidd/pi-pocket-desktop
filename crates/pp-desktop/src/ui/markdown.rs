@@ -35,15 +35,19 @@
 //! - `[src: e#N, e#M (clipped)]` citations become `e#N` links (P-107) when
 //!   [`MdCtx::citations`] is on [`web/transcript-entries.js` `linkCompactionCitations`].
 
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use pp_protocol::types::ConversationId;
-use rune::{Color, Cursor, El, LiveRegion, TextStyle, Tx, col, el, row, text};
+use rune::{
+    Color, Cursor, Direction, El, LiveRegion, TextStyle, Tx, WakeKey, col, el, rich, row, text,
+};
 use rune_kit::markdown::CodeFrame;
+use rune_kit::syntax::{Highlighter, SyntaxTheme};
 use rune_kit::{Kit, Markdown, MarkdownStyle};
 
-use crate::app_state::{DesktopState, has_extension_named};
+use crate::app_state::{DesktopState, Overlay, has_extension_named};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 
@@ -53,12 +57,21 @@ const FILE_SCHEME: &str = "pocket-file:";
 /// Text longer than this is not a path (`looksLikePath`).
 const PATH_LIMIT: usize = 300;
 
-/// The diagram width follows the column in steps of this many points, rounded down, so a window
-/// resize re-runs a view with a diagram only once per step.
+/// The diagram and table width follows the column in steps of this many points, rounded down,
+/// so a window resize re-runs a view with a diagram or table only once per step.
 const DIAGRAM_WIDTH_STEP: f32 = 8.0;
 
 /// The longest link the browser gets (Rune's own limit for `Tx::open_url`).
 const URL_LIMIT: usize = 8192;
+
+/// Duration the code bar's Copy button displays `"Copied"` after a press (X-30, `web/ui.js:1006`).
+const CODE_COPY_SECS: f64 = 1.2;
+
+/// Wake key for expiring the transient `"Copied"` label on a code bar (X-30).
+const CODE_COPY_WAKE_KEY: WakeKey = WakeKey::new(0x434F_4445_4350);
+
+/// Fenced code blocks longer than this many lines fold to this many lines with a toggle (X-30).
+const CODE_FOLD_LINES: usize = 30;
 
 /// Opens a file of the session in the viewer: `(state, path, line, tx)`.
 pub type OpenFileFn = Rc<dyn Fn(&mut DesktopState, &str, Option<u32>, &mut Tx)>;
@@ -67,7 +80,7 @@ pub type OpenSessionFn = Rc<dyn Fn(&mut DesktopState, &str, &mut Tx)>;
 /// Scrolls the transcript to an entry: `(state, entry id, tx)`.
 pub type JumpEntryFn = Rc<dyn Fn(&mut DesktopState, u64, &mut Tx)>;
 
-/// The look of the code bar, taken from the kit once.
+/// The look of the code bar and folded preview, taken from the kit once.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CodeLook {
     fill: Color,
@@ -76,8 +89,11 @@ struct CodeLook {
     label: Color,
     muted: Color,
     link: Color,
+    code_text: Color,
     label_font: TextStyle,
     button_font: TextStyle,
+    code_font: TextStyle,
+    syntax: SyntaxTheme,
     radius: f32,
     button_radius: f32,
 }
@@ -91,9 +107,11 @@ impl Hash for CodeLook {
             self.label,
             self.muted,
             self.link,
+            self.code_text,
+            self.syntax,
         )
             .hash(h);
-        for f in [self.label_font, self.button_font] {
+        for f in [self.label_font, self.button_font, self.code_font] {
             (
                 f.size.to_bits(),
                 f.weight.to_bits(),
@@ -102,6 +120,66 @@ impl Hash for CodeLook {
                 .hash(h);
         }
         (self.radius.to_bits(), self.button_radius.to_bits()).hash(h);
+    }
+}
+
+/// Snapshot of code-bar interactive state (`Copied` label and long-block fold toggles) for one
+/// Markdown view (X-30).
+#[derive(Clone, Default)]
+struct CodeBarState {
+    scope: String,
+    copied_block: Option<String>,
+    expanded_blocks: Option<Rc<HashSet<String>>>,
+}
+
+impl CodeBarState {
+    fn block_id(&self, index: usize) -> String {
+        if self.scope.is_empty() {
+            format!("code-{index}")
+        } else {
+            format!("{}#code-{index}", self.scope)
+        }
+    }
+
+    fn is_copied(&self, block_id: &str) -> bool {
+        self.copied_block.as_deref() == Some(block_id)
+    }
+
+    fn is_expanded(&self, block_id: &str) -> bool {
+        self.expanded_blocks
+            .as_ref()
+            .is_some_and(|set| set.contains(block_id))
+    }
+
+    /// Scope-specific digest so changing a code block in one entry does not invalidate code
+    /// blocks in other entries.
+    fn key_hash(&self) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.scope.hash(&mut h);
+        let prefix = if self.scope.is_empty() {
+            "code-".to_owned()
+        } else {
+            format!("{}#code-", self.scope)
+        };
+        if let Some(copied) = &self.copied_block
+            && copied.starts_with(&prefix)
+        {
+            copied.hash(&mut h);
+        }
+        if let Some(set) = &self.expanded_blocks {
+            let mut xor = 0u64;
+            let mut count = 0usize;
+            for id in set.iter() {
+                if id.starts_with(&prefix) {
+                    let mut ih = std::collections::hash_map::DefaultHasher::new();
+                    id.hash(&mut ih);
+                    xor ^= ih.finish();
+                    count += 1;
+                }
+            }
+            (count, xor).hash(&mut h);
+        }
+        h.finish()
     }
 }
 
@@ -120,10 +198,11 @@ pub struct MdCtx {
     /// Everything the callbacks capture that can change (a session id, say). Settled blocks
     /// stay memoised until it changes.
     pub handler_key: u64,
-    /// The kit style with the diagram width set ([`Self::diagram_max_width`]); `None` keeps the
-    /// kit default.
+    /// The kit style with diagram/table widths set ([`Self::diagram_max_width`]); `None` keeps
+    /// the kit default.
     style: Option<Rc<MarkdownStyle>>,
     look: CodeLook,
+    code_state: CodeBarState,
 }
 
 impl MdCtx {
@@ -145,6 +224,7 @@ impl MdCtx {
                 label: t.body,
                 muted: t.muted,
                 link: t.link,
+                code_text: k.c.text_base,
                 label_font: TextStyle {
                     size: 12.0,
                     weight: 600.0,
@@ -156,9 +236,16 @@ impl MdCtx {
                     line_height: 16.0,
                     ..k.ty.small_medium
                 },
+                code_font: TextStyle {
+                    size: k.text_size(13.0),
+                    line_height: k.text_size(20.0),
+                    ..k.ty.mono
+                },
+                syntax: SyntaxTheme::from_kit(k),
                 radius: t.r_card,
                 button_radius: t.r_control,
             },
+            code_state: CodeBarState::default(),
         }
     }
 
@@ -210,10 +297,46 @@ impl MdCtx {
 
     /// The widest a Mermaid diagram draws, in points: the real width of the Markdown column
     /// (P-105). Not a larger maximum: the diagram card would be wider than the column.
+    #[allow(dead_code)]
     pub fn diagram_max_width(mut self, k: &Kit, points: f32) -> Self {
-        self.style = Some(Rc::new(
-            MarkdownStyle::from_kit(k).diagram_max_width(points),
-        ));
+        let style = self
+            .style
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| MarkdownStyle::from_kit(k))
+            .diagram_max_width(points);
+        self.style = Some(Rc::new(style));
+        self
+    }
+
+    /// Configures diagram and table column widths on one [`MarkdownStyle`], and sets
+    /// `table_fade(0.0)` + `text_width` for tables so Rune uses a stationary table frame with
+    /// one keyed horizontal scroll viewport (X-97).
+    fn apply_layout_style(
+        mut self,
+        k: &Kit,
+        diagram_w: Option<f32>,
+        table_w: Option<f32>,
+        has_table: bool,
+    ) -> Self {
+        if diagram_w.is_none() && table_w.is_none() && !has_table {
+            return self;
+        }
+        let mut style = self
+            .style
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| MarkdownStyle::from_kit(k));
+        if let Some(w) = diagram_w {
+            style = style.diagram_max_width(w);
+        }
+        if has_table {
+            style = style.table_fade(0.0);
+        }
+        if let Some(w) = table_w {
+            style = style.text_width(w);
+        }
+        self.style = Some(Rc::new(style));
         self
     }
 
@@ -790,10 +913,72 @@ fn code_label(language: Option<&str>) -> String {
         .map_or_else(|| "text".to_owned(), str::to_ascii_lowercase)
 }
 
-/// A code block with a bar above its code: the language, and Copy.
-fn code_frame(look: CodeLook, card: El, c: &CodeFrame<'_>) -> El {
+/// Counts logical lines in a fenced code block, ignoring one trailing newline (`lineCount` in
+/// `web/ui.js`).
+fn code_line_count(source: &str) -> usize {
+    let trimmed = source.strip_suffix('\n').unwrap_or(source);
+    if trimmed.is_empty() {
+        return 0;
+    }
+    trimmed.bytes().filter(|&b| b == b'\n').count() + 1
+}
+
+/// First `n` lines of `source`, without a trailing newline.
+fn first_n_lines(source: &str, n: usize) -> &str {
+    let trimmed = source.strip_suffix('\n').unwrap_or(source);
+    if n == 0 {
+        return "";
+    }
+    let mut seen = 0usize;
+    for (i, b) in trimmed.bytes().enumerate() {
+        if b == b'\n' {
+            seen += 1;
+            if seen == n {
+                return &trimmed[..i];
+            }
+        }
+    }
+    trimmed
+}
+
+/// Whether a fenced code block holds SVG markup that Desktop can preview in the Image Lightbox
+/// (`richKind` in `web/ui.js`, P-101).
+fn is_svg_fence(language: Option<&str>, source: &str) -> bool {
+    let lang = language.map(str::trim).unwrap_or("").to_ascii_lowercase();
+    if matches!(lang.as_str(), "svg" | "svg+xml") {
+        return !source.trim().is_empty();
+    }
+    if !lang.is_empty() && lang != "xml" {
+        return false;
+    }
+    let mut s = source.trim_start();
+    if let Some(rest) = s.strip_prefix("<?xml")
+        && let Some(end) = rest.find("?>")
+    {
+        s = rest[end + 2..].trim_start();
+    }
+    s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("<svg"))
+        && s.as_bytes()
+            .get(4)
+            .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>')
+}
+
+/// A code block with a bar above its code: language, optional SVG Preview (P-101), transient
+/// Copy/Copied button (X-30), and folding above [`CODE_FOLD_LINES`] lines (X-30).
+fn code_frame(look: CodeLook, state: &CodeBarState, card: El, c: &CodeFrame<'_>) -> El {
     let source = c.source.to_owned();
     let label = code_label(c.language);
+    let block_id = state.block_id(c.index);
+    let is_copied = state.is_copied(&block_id);
+    let total_lines = code_line_count(c.source);
+    let long = !c.open && total_lines > CODE_FOLD_LINES;
+    let expanded = long && state.is_expanded(&block_id);
+    let folded = long && !expanded;
+    let can_preview_svg = !c.open && is_svg_fence(c.language, c.source);
+
+    let copy_block_id = block_id.clone();
+    let copy_text = if is_copied { "Copied" } else { "Copy" };
+    let copy_color = if is_copied { look.link } else { look.muted };
     let copy = row()
         .key("copy")
         .role("button")
@@ -810,27 +995,93 @@ fn code_frame(look: CodeLook, card: El, c: &CodeFrame<'_>) -> El {
         .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
             tx.copy(source.clone());
             tx.announce("Copied", LiveRegion::Polite);
-            st.app.push_notice("info", "Copied.");
+            let until = st.now_secs + CODE_COPY_SECS;
+            st.code_copied = Some((copy_block_id.clone(), until));
+            tx.wake_at_key(CODE_COPY_WAKE_KEY, until);
         })
-        .child(text("Copy").font(look.button_font).color(look.muted));
-    let head = row()
+        .child(text(copy_text).font(look.button_font).color(copy_color));
+
+    let mut head = row()
         .key("head")
         .w_full()
         .h(34.0)
         .pl(14.0)
         .pr(6.0)
-        .gap(8.0)
+        .gap(6.0)
         .items_center()
         .child(
             text(label)
+                .key("lang")
                 .font(look.label_font)
                 .color(look.label)
                 .truncate()
                 .fluid(),
         )
-        .child(el().grow(1.0))
-        .child(copy);
-    col()
+        .child(el().key("spacer").grow(1.0));
+
+    if can_preview_svg {
+        let svg_source = c.source.to_owned();
+        let preview = row()
+            .key("preview")
+            .role("button")
+            .label("Preview SVG")
+            .help("Preview this SVG image")
+            .h(24.0)
+            .min_w(24.0)
+            .px(9.0)
+            .items_center()
+            .radius(look.button_radius)
+            .hover_fill(look.hover)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .on_press(move |st: &mut DesktopState, _: &mut Tx| {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                svg_source.hash(&mut h);
+                let key = format!("md-svg-{:016x}", h.finish());
+                if !st.decoded_images.contains_key(&key) {
+                    st.cache_image_bytes(key.clone(), svg_source.as_bytes().to_vec());
+                }
+                st.lightbox_image_key = Some(key);
+                st.lightbox_title = "SVG Preview".to_owned();
+                st.open_overlay(Overlay::ImageLightbox);
+            })
+            .child(text("Preview").font(look.button_font).color(look.muted));
+        head = head.child(preview);
+    }
+
+    head = head.child(copy);
+
+    let body = if folded {
+        let preview = first_n_lines(c.source, CODE_FOLD_LINES);
+        let spans = Highlighter::builtin().shared_spans(c.language, preview, &look.syntax, 0);
+        let preview_text = if spans.is_empty() {
+            rich(preview.to_owned(), Vec::new())
+        } else {
+            El::rich_shared(preview.to_owned(), spans)
+        }
+        .font(look.code_font)
+        .color(look.code_text)
+        .by_line()
+        .wrap_anywhere()
+        .wrap_greedy()
+        .selectable(true);
+        col()
+            .key("body")
+            .role("code")
+            .dir(Direction::Ltr)
+            .w_full()
+            .child(
+                col()
+                    .key("scroll")
+                    .w_full()
+                    .scroll_x()
+                    .child(col().key("pad").px(12.0).py(12.0).child(preview_text)),
+            )
+    } else {
+        card.key("body").border(0.0, Color::TRANSPARENT).radius(0.0)
+    };
+
+    let mut frame = col()
         .key(format!("code-{}", c.index))
         .w_full()
         .min_w(0.0)
@@ -840,7 +1091,50 @@ fn code_frame(look: CodeLook, card: El, c: &CodeFrame<'_>) -> El {
         .border(1.0, look.border)
         .child(head)
         .child(el().key("rule").w_full().h(1.0).fill(look.border))
-        .child(card.border(0.0, Color::TRANSPARENT).radius(0.0))
+        .child(body);
+
+    if long {
+        let fold_label = if expanded {
+            "Show less".to_owned()
+        } else {
+            format!("Show all {total_lines} lines")
+        };
+        let toggle_id = block_id;
+        let fold_btn = row()
+            .key("code-more")
+            .role("button")
+            .label(fold_label.clone())
+            .help(if expanded {
+                "Fold long code block"
+            } else {
+                "Expand full code block"
+            })
+            .w_full()
+            .h(30.0)
+            .px(14.0)
+            .items_center()
+            .justify_center()
+            .hover_fill(look.hover)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .on_press(move |st: &mut DesktopState, _: &mut Tx| {
+                if !st.code_expanded.remove(&toggle_id) {
+                    st.code_expanded.insert(toggle_id.clone());
+                }
+            })
+            .child(
+                text(fold_label)
+                    .font(look.button_font)
+                    .color(look.muted)
+                    .truncate()
+                    .fluid(),
+            );
+        frame = frame
+            .child(el().key("fold-rule").w_full().h(1.0).fill(look.border))
+            .child(fold_btn);
+    }
+
+    frame
 }
 
 /// Server Markdown with the app's links, code bar, wide-content scrolling and math rule.
@@ -852,6 +1146,8 @@ pub fn pocket_markdown(src: &str, ctx: &MdCtx) -> Markdown {
         Markdown::new(src)
     };
     let look = ctx.look;
+    let code_state = ctx.code_state.clone();
+    let code_key = (look, code_state.key_hash());
     let targets_ctx = ctx.clone();
     let press_ctx = ctx.clone();
     let mut md = md
@@ -874,8 +1170,8 @@ pub fn pocket_markdown(src: &str, ctx: &MdCtx) -> Markdown {
         ))
         .link_help(link_help)
         .link_help_key(0u8)
-        .code_frame(move |card, c| code_frame(look, card, c))
-        .code_frame_key(look);
+        .code_frame(move |card, c| code_frame(look, &code_state, card, c))
+        .code_frame_key(code_key);
     if ctx.on_open_file.is_some() {
         md = md.code_link(look.link, |code| {
             looks_like_path(code, false).then(|| format!("{FILE_SCHEME}{code}"))
@@ -903,10 +1199,18 @@ pub fn diagrams_on(s: &DesktopState) -> bool {
 /// it (release notes, artifacts, Pip), file and entry links draw as text. Both open `/s/<id>`
 /// and web links, and draw math when the `diagrams` extension is on.
 pub fn md_ctx(s: &DesktopState, conv: Option<ConversationId>, k: &Kit) -> MdCtx {
-    let ctx = MdCtx::new(k)
+    let mut ctx = MdCtx::new(k)
         .math(diagrams_on(s))
         .handler_key(conv)
         .on_open_session(|st, id, _| open_session_link(st, id));
+    ctx.code_state.copied_block = s
+        .code_copied
+        .as_ref()
+        .filter(|(_, until)| s.now_secs < *until)
+        .map(|(id, _)| id.clone());
+    if !s.code_expanded.is_empty() {
+        ctx.code_state.expanded_blocks = Some(Rc::new(s.code_expanded.clone()));
+    }
     let Some(conv) = conv else {
         return ctx;
     };
@@ -1003,11 +1307,20 @@ impl<'a> PocketMd<'a> {
 
     pub fn build(self, k: &Kit) -> El {
         let mut ctx = self.ctx;
-        if may_have_diagram(self.src)
-            && let Some(width) = self.key.as_deref().and_then(column_width)
-        {
-            ctx = ctx.diagram_max_width(k, width);
+        if let Some(key) = &self.key {
+            ctx.code_state.scope = key.clone();
         }
+        let has_diagram = may_have_diagram(self.src);
+        let has_table = may_have_table(self.src);
+        let width = (has_diagram || has_table)
+            .then(|| self.key.as_deref().and_then(column_width))
+            .flatten();
+        ctx = ctx.apply_layout_style(
+            k,
+            has_diagram.then_some(width).flatten(),
+            has_table.then_some(width).flatten(),
+            has_table,
+        );
         let mut md = pocket_markdown(self.src, &ctx);
         if let Some(key) = self.key {
             md = md.key(key);
@@ -1031,6 +1344,11 @@ impl<'a> PocketMd<'a> {
 /// Whether `src` can hold a Mermaid fence.
 fn may_have_diagram(src: &str) -> bool {
     src.contains("mermaid")
+}
+
+/// Whether `src` can hold a GFM Markdown table.
+fn may_have_table(src: &str) -> bool {
+    src.contains('|') && src.contains('-')
 }
 
 /// The laid-out width of the element keyed `key`, rounded down to [`DIAGRAM_WIDTH_STEP`].
@@ -1840,5 +2158,462 @@ mod tests {
                 "{good}"
             );
         }
+    }
+
+    // ---- T-27: X-97, X-30, P-101, X-66 ----
+
+    #[test]
+    fn t27_x97_three_markdown_tables_emit_no_paint_keep_mismatch() {
+        // Exact wide 5-column table structure from SW-A (entry 56, `b3`) repeated 3 times,
+        // plus prose and a mermaid diagram like entry 56 so every width/scroll transition
+        // from SW-A is exercised.
+        let table = |n: usize| {
+            format!(
+                "### Breakpoint Matrix {n}\n\n\
+                 | Breakpoint | Width | Sidebar | Inspector | Expected Layout |\n\
+                 | --- | ---: | --- | --- | --- |\n\
+                 | Desktop Wide {n} | 1920px | Expanded (280px) | Open (460px) | Comfortable 3-column layout with generous transcript margins |\n\
+                 | Laptop Standard {n} | 1280px | Expanded (260px) | Collapsible | Clean 2-column or compact 3-column with wrapped badges |\n\
+                 | Narrow Window {n} | 900px | Collapsible rail | Overlay / Compact | Zero clipped buttons in topbar, composer, or status line |\n"
+            )
+        };
+        // Put each of the 3 tables in its own `< 2048`-byte assistant entry (so `windowed` stays
+        // `false`, matching SW-A/SW-C/SW-D entry 56), followed by 30 filler entries below so
+        // `primary-scroll` (`stick_bottom: true`) places the mounted tables offscreen above the
+        // viewport while viewport/inspector/sidebar widths change.
+        let mut st = reply_state(&format!(
+            "## Visual Parity & Layout Stress Test\n\n\
+             > **Design goal:** Every transcript bubble, code block, table cell, and thinking summary must stay inside its column bounds.\n\n\
+             {}\n\n\
+             ```mermaid\nflowchart LR\n    A[Server] --> B[Stream]\n    B --> C[State]\n```\n",
+            table(1),
+        ));
+        {
+            let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+            for (eid, md) in [(2u64, table(2)), (3u64, table(3))] {
+                room.entries.insert(
+                    eid,
+                    ClientEntry::Assistant {
+                        id: eid,
+                        blocks: vec![ClientBlock::Text { text: md }],
+                        stop_reason: Some("stop".into()),
+                        error: None,
+                        model: None,
+                        provider: None,
+                        at: None,
+                        partial: None,
+                    },
+                );
+                room.order.push(eid);
+            }
+            for eid in 4u64..=30 {
+                room.entries.insert(
+                    eid,
+                    ClientEntry::Assistant {
+                        id: eid,
+                        blocks: vec![ClientBlock::Text {
+                            text: format!(
+                                "Follow-up entry {eid}: Enough prose below the tables to push them \
+                                 well above the viewport in `primary-scroll` while keeping each \
+                                 table entry under the 2048-byte windowing threshold."
+                            ),
+                        }],
+                        stop_reason: Some("stop".into()),
+                        error: None,
+                        model: None,
+                        provider: None,
+                        at: None,
+                        partial: None,
+                    },
+                );
+                room.order.push(eid);
+            }
+            room.entries_rev = room.entries_rev.wrapping_add(1);
+        }
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        rt.set_paint_keep_strict(true);
+        for font in rune_theme_opencode::FONTS {
+            rt.add_static_font(font);
+        }
+        let (sans, mono) = rune_theme_opencode::FAMILIES;
+        rt.set_font_families(sans, mono);
+        rt.frame(0.0);
+        rt.frame(0.5);
+        let dt = 1.0 / 60.0;
+        let step_frames = |rt: &mut Runtime<DesktopState>, n: usize| {
+            for _ in 0..n {
+                rt.frame(dt);
+            }
+        };
+        // Every table must sit inside a stationary table frame with a stable keyed `"scroll"`
+        // viewport (not the unkeyed `b3/#0` scroll_wide fallback whose cells inherit stale state).
+        let els = rt.elements();
+        let keyed_table_scrollers = els
+            .iter()
+            .filter(|e| {
+                !e.exiting
+                    && e.scroll_axes[0]
+                    && e.key.as_deref() == Some("scroll")
+                    && e.path.contains("-md-")
+            })
+            .count();
+        assert!(
+            keyed_table_scrollers >= 3,
+            "all 3 Markdown tables must use a stable keyed `scroll` viewport (found {keyed_table_scrollers})"
+        );
+        // Tables are currently offscreen above the viewport (`stick_bottom: true` at bottom of 30 entries).
+        // Shift `primary-col` horizontally (`ddx != 0`, `pinh.dy` unchanged!) by resizing between wide
+        // viewports where `primary-col` stays at `max_w(860.0)` and by adjusting `sidebar_pane` width.
+        for &(w, h) in &[
+            (1400.0, 800.0),
+            (1600.0, 800.0),
+            (1920.0, 1080.0),
+            (1280.0, 800.0),
+        ] {
+            rt.set_viewport((w, h), 1.0);
+            step_frames(&mut rt, 4);
+        }
+        for step in 1..=6 {
+            let w = 260.0 + (step as f32) * 12.0;
+            rt.update(move |st, _| st.sidebar_pane.set_width(w));
+            step_frames(&mut rt, 3);
+        }
+        // Shift offscreen tables vertically (`ddy != 0`, `pinh.dy` unchanged!) by prepending an entry
+        // after releasing stick_bottom slightly.
+        rt.wheel(640.0, 400.0, 40.0);
+        step_frames(&mut rt, 8);
+        rt.update(|st, _| {
+            let room = st.app.rooms.get_mut(&101).unwrap();
+            room.entries.insert(
+                0,
+                ClientEntry::Assistant {
+                    id: 0,
+                    blocks: vec![ClientBlock::Text {
+                        text:
+                            "Prepended entry to shift offscreen tables vertically.\n\nSecond line."
+                                .into(),
+                    }],
+                    stop_reason: Some("stop".into()),
+                    error: None,
+                    model: None,
+                    provider: None,
+                    at: None,
+                    partial: None,
+                },
+            );
+            room.order.insert(0, 0);
+            room.entries_rev = room.entries_rev.wrapping_add(1);
+        });
+        step_frames(&mut rt, 6);
+        rt.update(|st, _| st.app.sidebar_folded = true);
+        step_frames(&mut rt, 10);
+        rt.update(|st, _| st.app.sidebar_folded = false);
+        step_frames(&mut rt, 10);
+        rt.update(|st, _| st.app.inspector = InspectorTab::Changes);
+        step_frames(&mut rt, 10);
+        rt.update(|st, _| st.app.inspector = InspectorTab::None);
+        step_frames(&mut rt, 10);
+        for &(w, h) in &[(900.0, 700.0), (800.0, 600.0), (1280.0, 800.0)] {
+            rt.set_viewport((w, h), 1.0);
+            step_frames(&mut rt, 6);
+        }
+        // Scroll all the way up so tables are visible onscreen, then shift horizontally and vertically.
+        rt.update(|_, tx| {
+            tx.release_stick_bottom("primary-scroll");
+            tx.scroll_to_instant("primary-scroll", 0.0, 0.0);
+        });
+        step_frames(&mut rt, 10);
+        for &(w, h) in &[(1400.0, 800.0), (1600.0, 800.0), (1280.0, 800.0)] {
+            rt.set_viewport((w, h), 1.0);
+            step_frames(&mut rt, 6);
+        }
+        rt.update(|st, _| st.app.sidebar_folded = true);
+        step_frames(&mut rt, 10);
+        rt.update(|st, _| st.app.sidebar_folded = false);
+        step_frames(&mut rt, 10);
+        rt.update(|st, _| st.app.inspector = InspectorTab::Changes);
+        step_frames(&mut rt, 10);
+        for &(w, h) in &[(900.0, 700.0), (1280.0, 800.0)] {
+            rt.set_viewport((w, h), 1.0);
+            step_frames(&mut rt, 6);
+        }
+        assert_eq!(
+            rt.paint_keep_mismatches(),
+            0,
+            "Markdown tables must produce 0 paint keep mismatches"
+        );
+    }
+
+    fn press_element_by_label(rt: &mut Runtime<DesktopState>, label: &str) {
+        let btn = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.label.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("no element with label {label:?}"));
+        let (x, y) = (
+            btn.rect[0] + btn.rect[2] / 2.0,
+            btn.rect[1] + btn.rect[3] / 2.0,
+        );
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.5);
+    }
+
+    #[test]
+    fn t27_x30_copy_shows_transient_copied_label_and_no_notice() {
+        let code = "fn hello() {\n    println!(\"world\");\n}";
+        let mut st = reply_state(&format!("```rust\n{code}\n```\n"));
+        st.now_secs = 10.0;
+        let mut rt = run_app(st, (1280.0, 800.0));
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Copy")),
+            "code bar must start with 'Copy'"
+        );
+
+        press_element_by_label(&mut rt, "Copy rust code");
+
+        assert_eq!(board.text().as_deref().map(String::as_str), Some(code));
+        assert!(
+            rt.state.app.notices.is_empty(),
+            "code bar Copy must not push a notice: {:?}",
+            rt.state.app.notices
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Copied")),
+            "code bar must show 'Copied' immediately after press"
+        );
+
+        // Still "Copied" at +0.6 s.
+        rt.update(|st, _| {
+            st.now_secs = 10.6;
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Copied")),
+            "code bar must stay 'Copied' within 1.2 s"
+        );
+
+        // 1.3 s after press -> reverts to "Copy" and drain_events clears the timer.
+        rt.update(|st, _| {
+            st.now_secs = 11.3;
+            let expired = st.drain_events();
+            assert!(expired, "drain_events must return true when Copied expires");
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Copy")),
+            "code bar must return to 'Copy' after 1.3 s"
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Copied")),
+            "'Copied' label must be cleared after 1.3 s"
+        );
+    }
+
+    #[test]
+    fn t27_x30_long_code_block_folds_at_30_lines_and_toggles() {
+        let lines_60: Vec<String> = (1..=60)
+            .map(|i| format!("let line_{i:02} = {i};"))
+            .collect();
+        let code_60 = lines_60.join("\n");
+        let lines_30: Vec<String> = (1..=30)
+            .map(|i| format!("let short_{i:02} = {i};"))
+            .collect();
+        let code_30 = lines_30.join("\n");
+        let md = format!("```rust\n{code_60}\n```\n\n```rust\n{code_30}\n```\n");
+
+        let mut rt = run_app(reply_state(&md), (1280.0, 2200.0));
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+        rt.update(|_, tx| {
+            tx.release_stick_bottom("primary-scroll");
+            tx.scroll_to_instant("primary-scroll", 0.0, 0.0);
+        });
+        rt.frame(1.0 / 60.0);
+
+        let has_text_part = |rt: &Runtime<DesktopState>, needle: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(needle)))
+        };
+
+        // 60-line block starts folded to 30 lines with "Show all 60 lines".
+        assert!(
+            has_text_part(&rt, "let line_30 = 30;"),
+            "line 30 must be visible"
+        );
+        assert!(
+            !has_text_part(&rt, "let line_31 = 31;"),
+            "line 31 must be hidden while folded"
+        );
+        assert!(
+            !has_text_part(&rt, "let line_60 = 60;"),
+            "line 60 must be hidden while folded"
+        );
+        assert!(
+            has_text_part(&rt, "Show all 60 lines"),
+            "folded 60-line block must show 'Show all 60 lines'"
+        );
+        // 30-line block must NOT fold.
+        assert!(
+            has_text_part(&rt, "let short_30 = 30;"),
+            "30-line block must show all 30 lines"
+        );
+        assert!(
+            !has_text_part(&rt, "Show all 30 lines"),
+            "30-line block must not fold"
+        );
+
+        // Copy while folded still copies all 60 lines.
+        press_element_by_label(&mut rt, "Copy rust code");
+        assert_eq!(
+            board.text().as_deref().map(String::as_str),
+            Some(code_60.as_str())
+        );
+
+        // Pressing "Show all 60 lines" expands all 60 lines and changes button to "Show less".
+        press_element_by_label(&mut rt, "Show all 60 lines");
+        assert!(
+            has_text_part(&rt, "let line_60 = 60;"),
+            "all 60 lines must be visible after expanding"
+        );
+        assert!(
+            has_text_part(&rt, "Show less"),
+            "expanded block must show 'Show less'"
+        );
+
+        // Pressing "Show less" folds back to 30 lines.
+        press_element_by_label(&mut rt, "Show less");
+        assert!(
+            !has_text_part(&rt, "let line_60 = 60;"),
+            "line 60 must be hidden again after folding"
+        );
+        assert!(
+            has_text_part(&rt, "Show all 60 lines"),
+            "re-folded block must show 'Show all 60 lines'"
+        );
+    }
+
+    #[test]
+    fn t27_p101_svg_fence_preview_opens_lightbox_and_html_has_no_preview() {
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"><circle cx=\"32\" cy=\"32\" r=\"24\" fill=\"#e11d48\"/></svg>";
+        let html = "<!doctype html><html><body><h1>Hi</h1></body></html>";
+
+        // 1. SVG fence shows "Preview" button and opens ImageLightbox with cached SVG bytes.
+        let mut rt_svg = run_app(
+            reply_state(&format!("```svg\n{svg}\n```\n")),
+            (1280.0, 800.0),
+        );
+        assert!(
+            rt_svg
+                .elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Preview")),
+            "SVG fence must show a Preview button"
+        );
+        press_element_by_label(&mut rt_svg, "Preview SVG");
+        assert_eq!(
+            rt_svg.state.overlay,
+            Some(crate::app_state::Overlay::ImageLightbox),
+            "pressing Preview on an SVG fence must open ImageLightbox"
+        );
+        let key = rt_svg
+            .state
+            .lightbox_image_key
+            .clone()
+            .expect("lightbox_image_key must be set");
+        assert!(
+            rt_svg.state.decoded_images.contains_key(&key),
+            "SVG bytes must be submitted to decoded_images under {key}"
+        );
+        assert!(
+            rt_svg
+                .elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("SVG Preview")),
+            "ImageLightbox must display the SVG Preview header"
+        );
+
+        // 2. Unmarked fence whose content starts with `<svg ...>` also gets a Preview button.
+        let rt_bare_svg = run_app(reply_state(&format!("```\n{svg}\n```\n")), (1280.0, 800.0));
+        assert!(
+            rt_bare_svg
+                .elements()
+                .iter()
+                .any(|e| !e.exiting && e.label.as_deref() == Some("Preview SVG")),
+            "unmarked <svg> fence must also offer Preview"
+        );
+
+        // 3. HTML fence must NOT show a broken Preview button (no raw-HTML renderer in Desktop).
+        let rt_html = run_app(
+            reply_state(&format!("```html\n{html}\n```\n")),
+            (1280.0, 800.0),
+        );
+        assert!(
+            !rt_html
+                .elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Preview")),
+            "HTML fence must not offer a Preview button while Desktop lacks an HTML viewer"
+        );
+    }
+
+    #[test]
+    fn t27_x66_four_column_table_in_550pt_column_has_no_overflow() {
+        let md = "\
+| Column One | Column Two | Column Three | Column Four |\n\
+|---|---|---|---|\n\
+| alpha-service | beta-component | gamma-pipeline | delta-deployment-target |\n\
+| short | medium value here | another longer entry | fourth column value |\n";
+
+        // 1. Direct 550 pt column check.
+        DOC.with(|d| *d.borrow_mut() = (md.to_owned(), false));
+        fn col550_view(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
+            let k = build_kit_cached_for_state(s);
+            let src = DOC.with(|d| d.borrow().0.clone());
+            col()
+                .key("col-550")
+                .w(550.0)
+                .child(reply_md(&src, s, Some(101), &k).key("md-550").build(&k))
+        }
+        let st = DesktopState::new_with_demo(None, None, true);
+        let mut rt = Runtime::new(st, col550_view, (600.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.5);
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "col-550",
+            "X-66 4-column table in 550 pt column",
+        );
+
+        // 2. Full app at 1100 pt with Inspector open.
+        let mut st_app = reply_state(md);
+        st_app.app.inspector = InspectorTab::Changes;
+        let rt_app = run_app(st_app, (1100.0, 800.0));
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt_app,
+            "-md-1-0",
+            "X-66 4-column table at 1100 pt with inspector open",
+        );
     }
 }
