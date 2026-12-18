@@ -46,6 +46,8 @@ mod tests;
 pub(crate) use cmd_artifacts::default_downloads_dir;
 pub use commands::{BackendCommand, BackendEvent, HiddenToken};
 pub use spawn::{LaunchConfig, spawn_backend_worker};
+#[cfg(test)]
+pub(crate) use spawn::connfix6_probe;
 
 /// Normalized server origin for tagging server-scoped worker notices (X-162).
 pub(crate) fn server_origin_of(url: &str) -> Option<String> {

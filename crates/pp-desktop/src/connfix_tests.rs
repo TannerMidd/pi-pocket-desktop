@@ -2009,3 +2009,92 @@ fn t68_x162_late_notice_of_old_server_is_dropped_after_switch() {
     x162_reconnecting_notice_of_a_is_cleared_on_switch_to_b(&url_a, notice_a.clone());
     x162_late_notice_of_a_after_switch_to_b_is_dropped(&url_a, notice_a);
 }
+
+// ── CONN-FIX-6 (X-206, X-207) ────────────────────────────────────────────────────────────────
+//
+// X-206: the newest choice wins. A local start of the person stops an access switch that runs,
+// kept or not, before it starts: only one task starts a server in the data folder, and the
+// switch's ending event (X-194) ends "Switching…" at once. The worker half runs the worker's
+// own `begin_local_start` (`worker/spawn/connfix6_probe.rs`).
+//
+// X-207: a server process that a stale start left (`set_aside`) keeps its address. A typed
+// Connect to that address is a connection to the managed server, so an access switch takes the
+// present restart, not the kept flow that stops the server under the connection first.
+
+use crate::worker::connfix6_probe::{local_start_during_switch, switch_after_typed_connect};
+
+/// X-206, the worker half: for each kind of switch and of local start, the switch stops at the
+/// local start and says so once; only the local start starts a server.
+#[test]
+fn connfix6_x206_local_start_stops_running_switch() {
+    for (switch_keeps, keep) in [(true, true), (true, false), (false, false), (false, true)] {
+        let label = format!("switch keeps {switch_keeps}, local start keeps {keep}");
+        let worker = local_start_during_switch(switch_keeps, keep);
+        assert_eq!(worker.spawns, 1, "X-206 ({label}): only 1 server start runs to its end");
+        assert!(!worker.switch_runs, "X-206 ({label}): the switch stopped");
+        assert!(
+            matches!(
+                &worker.switch_ended,
+                Some(BackendEvent::AccessSwitchEnded { mode, message })
+                    if mode == "lan" && message.contains("another server was chosen")
+            ),
+            "X-206 ({label}): the window learns that the switch ended: {:?}",
+            worker.switch_ended
+        );
+        assert_eq!(
+            worker.leave_tasks, !keep,
+            "X-161 ({label}): a working connection keeps its tasks until the local server answers"
+        );
+    }
+}
+
+/// X-206, the window half: on A, with a kept access switch, the person starts the local server.
+/// The worker's ending event clears "Switching…" at once; the local start of the dialog goes on,
+/// and A stays until the local server answers.
+#[test]
+fn connfix6_x206_switching_ends_when_local_start_wins() {
+    let worker = local_start_during_switch(true, true);
+    let ended = worker
+        .switch_ended
+        .expect("X-206: the local start stops the kept switch and sends its ending event");
+    let (st, mut rx) = on_server_a_with_a_session();
+    let mut rt = switching_on(st);
+    rt.click("connect-start-local");
+    settle(&mut rt, 3);
+    assert_eq!(local_starts(&drain(&mut rx)), 1);
+    deliver(&mut rt, ended);
+    settle(&mut rt, 2);
+    assert!(
+        !rt.state.access_switching,
+        "X-206: \"Switching…\" ends while the local server starts"
+    );
+    assert!(!has_text(&rt, "Switching…"), "X-206: {:?}", texts(&rt));
+    assert!(
+        rt.state.local_start_try && has_text(&rt, "Starting the local Pi Pocket server"),
+        "X-206: the local start of the dialog goes on: {:?}",
+        texts(&rt)
+    );
+    assert_still_on_a(&rt, "X-206 while the local server starts");
+    connected_to(&mut rt, LOCAL, "tok-local");
+    assert_switch_ended(&mut rt, &mut rx, "X-206 local start that won");
+}
+
+/// X-207: a typed Connect to the address of a set-aside server process is a connection to the
+/// managed server: the access switch does not keep it while it stops that server first. A typed
+/// Connect to another server keeps the X-193 rule.
+#[test]
+fn connfix6_x207_typed_connect_to_set_aside_server_is_kept() {
+    let to_it = switch_after_typed_connect(LOCAL, "http://127.0.0.1:8787/");
+    assert!(to_it.kept_process, "TR-18: the stale server process is kept");
+    assert!(
+        !to_it.keeps_connection,
+        "X-207: the connection is to the set-aside server; the switch must not stop it under a \
+         kept connection"
+    );
+    let to_b = switch_after_typed_connect(LOCAL, SERVER_B);
+    assert!(to_b.kept_process);
+    assert!(
+        to_b.keeps_connection,
+        "X-193: a connection to another server stays while the set-aside server restarts"
+    );
+}
