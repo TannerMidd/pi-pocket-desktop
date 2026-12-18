@@ -163,8 +163,12 @@ pub(super) fn render_quote_controls(s: &DesktopState, k: &Kit, t: &PocketTokens)
             let active = s.app.quote_style == style;
             let pill = row()
                 .key(format!("appearance-quote-style-{}", style.id()))
+                .min_w(24.0)
+                .min_h(24.0)
                 .px(10.0)
                 .py(4.0)
+                .items_center()
+                .justify_center()
                 .radius(t.r_row)
                 .fill(if active {
                     t.card_raised
@@ -289,9 +293,9 @@ fn keyed_toggle_setting_row(
                 .min_w(0.0)
                 .gap(1.0)
                 .child(text(title).font(k.ty.ui_medium).color(t.text).flow())
-                .child(text(desc).font(k.ty.small).color(t.muted).flow()),
+                .child(text(desc).font(k.ty.small).color(t.muted).flow().a11y_hidden()),
         )
-        .child(track);
+        .child(track.a11y_hidden());
 
     sheet_toggle(content, title, Some(desc), on, k, on_toggle)
 }
@@ -395,5 +399,164 @@ fn toggle_setting_row(
                 .child(text(desc).font(k.ty.small).color(t.muted).wrap()),
         )
         .child(track)
+}
+
+#[cfg(test)]
+mod a11y19_tests {
+    use pp_state::{ActiveModal, ConnectionStatus, QuoteStyle};
+    use rune::{A11yAuditRule, Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::theme_kit::build_kit_cached_for_state;
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn has_kit_focus_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring_color: Color) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn press_key(rt: &mut Runtime<DesktopState>, key: Key, clock: &mut f64) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::NONE,
+        });
+        *clock += 0.25;
+        rt.frame(*clock);
+    }
+
+    fn tab_to(rt: &mut Runtime<DesktopState>, target: &str, clock: &mut f64, ring_color: Color) {
+        let mut reached = false;
+        for _ in 0..80 {
+            press_key(rt, Key::Tab, clock);
+            if rt.presented_focus_key() == Some(target) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(
+            reached,
+            "X-309: Tab must reach `{target}`; last focused = {:?}",
+            rt.presented_focus_key()
+        );
+        *clock += 0.25;
+        assert!(
+            has_kit_focus_ring(rt, *clock, ring_color),
+            "X-309: focused `{target}` must paint the kit focus ring"
+        );
+    }
+
+    #[test]
+    fn a11y19_x309_appearance_quote_controls_pass_audit() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.server_meta.pip = true;
+        st.app.quote_reply = true;
+        st.app.quote_style = QuoteStyle::Fade;
+        st.app.active_modal = Some(ActiveModal::Appearance);
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+
+        assert_no_horizontal_overflow(&rt, "appearance-modal", "X-309 appearance modal");
+
+        let controls = [
+            ("appearance-quote-reply", "Reply to a passage"),
+            ("appearance-ask-pip-quote", "Ask PiP about a passage"),
+            ("appearance-quote-style-fade", "Fade"),
+            ("appearance-quote-style-tint", "Tint"),
+            ("appearance-quote-style-ghost", "Ghost"),
+            ("appearance-quote-style-separate", "Separate"),
+        ];
+        for (key, prefix) in controls {
+            let el = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("X-309: missing `{key}`"));
+            assert_eq!(el.role, "button", "X-309: `{key}` must expose role button");
+            assert!(el.focusable, "X-309: `{key}` must be a Tab stop");
+            assert!(
+                el.target[2] >= 24.0 && el.target[3] >= 24.0,
+                "X-309: `{key}` hit target must be >= 24x24 pt, got {}x{}",
+                el.target[2],
+                el.target[3]
+            );
+            let name = el.accessible_name.or(el.label).unwrap_or_default();
+            assert!(
+                name.starts_with(prefix),
+                "X-309: `{key}` name {name:?} must start with {prefix:?}"
+            );
+            let bad: Vec<String> = rt
+                .a11y_audit()
+                .into_iter()
+                .filter(|i| {
+                    i.key.as_deref() == Some(key)
+                        && matches!(
+                            i.rule,
+                            A11yAuditRule::UnnamedControl
+                                | A11yAuditRule::LabelInNameMismatch
+                                | A11yAuditRule::SmallTarget
+                                | A11yAuditRule::FocusRoleMismatch
+                        )
+                })
+                .map(|i| format!("{i:?}"))
+                .collect();
+            assert!(
+                bad.is_empty(),
+                "X-309: `{key}` must have zero a11y audit issues, got {bad:#?}"
+            );
+        }
+
+        // Keyboard activation: Space on Separate selects QuoteStyle::Separate; Return on Ask PiP toggles it.
+        tab_to(&mut rt, "appearance-quote-style-separate", &mut clock, ring_color);
+        press_key(&mut rt, Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            rt.state.app.quote_style,
+            QuoteStyle::Separate,
+            "X-309: Space on `appearance-quote-style-separate` must select Separate"
+        );
+
+        let before_pip = rt.state.app.ask_pip_quote;
+        tab_to(&mut rt, "appearance-ask-pip-quote", &mut clock, ring_color);
+        press_key(&mut rt, Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.app.ask_pip_quote, !before_pip,
+            "X-309: Return on `appearance-ask-pip-quote` must toggle ask_pip_quote"
+        );
+    }
 }
 
