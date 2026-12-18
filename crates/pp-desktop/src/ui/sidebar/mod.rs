@@ -1,5 +1,7 @@
 mod activity;
 mod groups;
+#[cfg(test)]
+mod own1_tests;
 mod row;
 mod search;
 mod select_bar;
@@ -76,6 +78,7 @@ pub(super) fn render_section_header(
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
+    let count_key = format!("badge-{key}");
     let mut hdr = row()
         .key(key)
         .w_full()
@@ -104,6 +107,7 @@ pub(super) fn render_section_header(
             .fill(t.well)
             .child(
                 text(count.to_string())
+                    .key(count_key)
                     .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
                     .color(t.muted),
             ),

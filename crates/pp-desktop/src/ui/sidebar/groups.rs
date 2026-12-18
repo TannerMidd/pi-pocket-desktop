@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::family::{FamilyIndex, LocalDateBucket};
 use pp_state::{
-    Priority, SidebarTab, Slot, filter_sessions, folder_color_hex, group_sessions_priority,
+    Priority, PriorityItem, SidebarTab, Slot, family_items, filter_sessions, first_items,
+    folder_color_hex, group_sessions_priority, priority_rows, row_count,
 };
 use rune::{Cursor, El, TextStyle, col, el, row, text};
 use rune_kit::{Kit, headless};
@@ -19,7 +20,7 @@ use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 use crate::worker::cmd_schedules::{TzData, local_tz};
 
-use super::row::render_session_row_with_priority;
+use super::row::{render_family_more_row, render_lead_row, render_session_row_with_priority};
 use super::{
     matches_tag_filter, render_date_bucket_header, render_empty_list, render_section_header,
     render_show_more_btn,
@@ -214,6 +215,134 @@ fn fold_linked_children<'a>(
             false
         })
         .collect()
+}
+
+/// What a Priority row needs besides itself.
+struct PriorityView<'p, 'a> {
+    s: &'p DesktopState,
+    priority: &'p Priority<'a>,
+    family: &'p FamilyIndex,
+    by_id: &'p HashMap<ConversationId, &'a SessionListItem>,
+    ref_now_ms: u64,
+}
+
+/// The items of one Priority group (web `familyItems`), or its plain rows while a search or a tag
+/// filter narrows the list.
+fn priority_items<'a>(
+    list: &[&'a SessionListItem],
+    slot: Slot,
+    shown: &HashSet<ConversationId>,
+    family: &FamilyIndex,
+    by_id: &HashMap<ConversationId, &'a SessionListItem>,
+    flat: bool,
+) -> Vec<PriorityItem<'a>> {
+    let rows = priority_rows(list, shown, family, by_id);
+    if flat {
+        return rows
+            .into_iter()
+            .map(|mut row| {
+                row.lead = None;
+                row.crumb.clear();
+                PriorityItem::Row { row, depth: 0 }
+            })
+            .collect();
+    }
+    family_items(rows, slot)
+}
+
+/// Draws a Priority group's `items`: rows, a family's sessions one step in under its lead (with
+/// the path to a deeper one), quiet lead rows, and "+N more" (web `sessions.js:3530-3560`).
+#[allow(clippy::too_many_arguments)]
+fn render_priority_items(
+    mut list: El,
+    items: &[PriorityItem<'_>],
+    slot_tag: &str,
+    needs_wash: bool,
+    note_first: &mut impl FnMut(ConversationId, &str),
+    view: &PriorityView<'_, '_>,
+    t: &PocketTokens,
+    k: &Kit,
+) -> El {
+    let PriorityView {
+        s,
+        priority,
+        family,
+        by_id,
+        ref_now_ms,
+    } = *view;
+    for item in items {
+        match item {
+            PriorityItem::Row { row: entry, depth: 0 } => {
+                note_first(entry.session.id, slot_tag);
+                list = list.child(render_session_row_with_priority(
+                    s,
+                    entry.session,
+                    priority,
+                    family,
+                    by_id,
+                    ref_now_ms,
+                    slot_tag,
+                    needs_wash,
+                    false,
+                    false,
+                    false,
+                    t,
+                    k,
+                ));
+            }
+            PriorityItem::Row { row: entry, .. } => {
+                let lead = entry.lead.map_or(0, |lead| lead.id);
+                let tag = format!("{slot_tag}-kid-{lead}");
+                let id = entry.session.id;
+                note_first(id, &tag);
+                let mut kid = col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .pl(10.0)
+                    .gap(1.0)
+                    .border_sides([0.0, 0.0, 0.0, 1.5], t.hair_strong)
+                    .child(render_session_row_with_priority(
+                        s,
+                        entry.session,
+                        priority,
+                        family,
+                        by_id,
+                        ref_now_ms,
+                        &tag,
+                        needs_wash,
+                        false,
+                        false,
+                        false,
+                        t,
+                        k,
+                    ));
+                if !entry.crumb.is_empty() {
+                    kid = kid.child(
+                        text(&entry.crumb)
+                            .key(format!("sess-crumb-{tag}-{id}"))
+                            .font(k.ty.small)
+                            .color(t.faint)
+                            .truncate()
+                            .fluid()
+                            .pl(31.0)
+                            .pb(3.0),
+                    );
+                }
+                list = list.child(row().w_full().pl(14.0).child(kid));
+            }
+            PriorityItem::Lead(lead) => {
+                list = list.child(render_lead_row(lead, priority, family, slot_tag, t, k));
+            }
+            PriorityItem::More {
+                lead,
+                count,
+                filter,
+            } => {
+                list = list.child(render_family_more_row(lead, *count, *filter, slot_tag, t, k));
+            }
+        }
+    }
+    list
 }
 
 /// Splits `items` into `(pinned, rest)`, where `pinned` follows `pinned_order` (matching web
@@ -589,35 +718,46 @@ pub(super) fn render_grouped_sessions_list(
             } else {
                 let has_active_above =
                     !needs_you.is_empty() || !ready_to_read.is_empty() || !working.is_empty();
+                // OWN-1a (web `priorityGroups` + `familyItems`, `web/sessions.js:547-692`): every
+                // session shows in its own group, a linked one under its family's lead; each
+                // badge counts the session rows of its group (web `total: rows.length`).
+                let flat = searching || filtering_tags;
+                let shown: HashSet<ConversationId> = needs_you
+                    .iter()
+                    .chain(&ready_to_read)
+                    .chain(&working)
+                    .chain(&quiet)
+                    .map(|sess| sess.id)
+                    .collect();
+                let view = PriorityView {
+                    s,
+                    priority: &priority,
+                    family: &family,
+                    by_id: &by_id,
+                    ref_now_ms,
+                };
 
-                // SC-07: each badge counts the rows its group shows (web `total: rows.length`):
-                // folded linked children are not rows, and the open row counts once.
                 if !needs_you.is_empty() {
-                    let needs_rows = fold_linked_children(
-                        needs_you,
-                        &family,
-                        &by_id,
-                        s,
-                        searching,
-                        filtering_tags,
-                        false,
-                    );
+                    let items = priority_items(&needs_you, Slot::Needs, &shown, &family, &by_id, flat);
                     list_inner = list_inner.child(render_section_header(
                         "sec-needs-you".to_string(),
                         "Needs you",
-                        needs_rows.len(),
+                        needs_you.len(),
                         t.warn,
                         Some(t.warn),
                         t,
                         k,
                     ));
-                    for sess in needs_rows.iter().take(s.sidebar_limit) {
-                        note_first(sess.id, "needs");
-                        list_inner = list_inner.child(render_session_row_with_priority(
-                            s, sess, &priority, &family, &by_id, ref_now_ms, "needs", true, false,
-                            true, false, t, k,
-                        ));
-                    }
+                    list_inner = render_priority_items(
+                        list_inner,
+                        &first_items(&items, s.sidebar_limit),
+                        "needs",
+                        true,
+                        &mut note_first,
+                        &view,
+                        t,
+                        k,
+                    );
                 }
                 if !ready_to_read.is_empty() {
                     let unread_ids: Vec<ConversationId> = ready_to_read
@@ -625,64 +765,55 @@ pub(super) fn render_grouped_sessions_list(
                         .filter(|sess| priority.unread(sess))
                         .map(|sess| sess.id)
                         .collect();
-                    let ready_rows = fold_linked_children(
-                        ready_to_read,
-                        &family,
-                        &by_id,
-                        s,
-                        searching,
-                        filtering_tags,
-                        false,
-                    );
+                    let items = priority_items(&ready_to_read, Slot::Ready, &shown, &family, &by_id, flat);
                     list_inner = list_inner.child(render_ready_section_header(
-                        ready_rows.len(),
+                        ready_to_read.len(),
                         unread_ids,
                         t,
                         k,
                     ));
-                    let shown = ready_rows.len().min(s.sidebar_limit);
-                    for sess in ready_rows.iter().take(shown) {
-                        note_first(sess.id, "ready");
-                        list_inner = list_inner.child(render_session_row_with_priority(
-                            s, sess, &priority, &family, &by_id, ref_now_ms, "ready", false, false,
-                            true, false, t, k,
-                        ));
-                    }
-                    if ready_rows.len() > shown {
+                    let kept = first_items(&items, s.sidebar_limit);
+                    let shown_rows = row_count(&kept);
+                    list_inner = render_priority_items(
+                        list_inner,
+                        &kept,
+                        "ready",
+                        false,
+                        &mut note_first,
+                        &view,
+                        t,
+                        k,
+                    );
+                    if ready_to_read.len() > shown_rows {
                         list_inner = list_inner.child(render_show_more_btn(
                             "more-ready",
-                            ready_rows.len() - shown,
+                            ready_to_read.len() - shown_rows,
                             t,
                             k,
                         ));
                     }
                 }
                 if !working.is_empty() {
-                    let working_rows = fold_linked_children(
-                        working,
-                        &family,
-                        &by_id,
-                        s,
-                        searching,
-                        filtering_tags,
-                        false,
-                    );
+                    let items = priority_items(&working, Slot::Working, &shown, &family, &by_id, flat);
                     list_inner = list_inner.child(render_section_header(
                         "sec-working".to_string(),
                         "Working",
-                        working_rows.len(),
+                        working.len(),
                         t.brand,
                         Some(t.brand),
                         t,
                         k,
                     ));
-                    for sess in working_rows.iter().take(s.sidebar_limit) {
-                        note_first(sess.id, "working");
-                        list_inner = list_inner.child(render_session_row_with_priority(
-                            s, sess, &priority, &family, &by_id, ref_now_ms, "working", false,
-                            false, true, false, t, k,
-                        ));
-                    }
+                    list_inner = render_priority_items(
+                        list_inner,
+                        &first_items(&items, s.sidebar_limit),
+                        "working",
+                        false,
+                        &mut note_first,
+                        &view,
+                        t,
+                        k,
+                    );
                 }
                 if !quiet.is_empty() {
                     let quiet_open =
@@ -696,16 +827,7 @@ pub(super) fn render_grouped_sessions_list(
                     } else {
                         None
                     };
-                    let quiet_rows = fold_linked_children(
-                        quiet,
-                        &family,
-                        &by_id,
-                        s,
-                        searching,
-                        filtering_tags,
-                        false,
-                    );
-                    let quiet_count = quiet_rows.len();
+                    let quiet_count = quiet.len();
                     let quiet_chevron = if quiet_open {
                         &icons::CHEVRON_DOWN
                     } else {
@@ -738,6 +860,7 @@ pub(super) fn render_grouped_sessions_list(
                                 .fill(t.well)
                                 .child(
                                     text(quiet_count.to_string())
+                                        .key("badge-sec-quiet-toggle")
                                         .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
                                         .color(t.muted),
                                 ),
@@ -763,25 +886,30 @@ pub(super) fn render_grouped_sessions_list(
                             "quiet",
                             false,
                             false,
-                            true,
+                            false,
                             false,
                             t,
                             k,
                         ));
                     }
                     if quiet_open {
-                        let shown = quiet_rows.len().min(s.sidebar_limit);
-                        for sess in quiet_rows.iter().take(shown) {
-                            note_first(sess.id, "quiet");
-                            list_inner = list_inner.child(render_session_row_with_priority(
-                                s, sess, &priority, &family, &by_id, ref_now_ms, "quiet", false,
-                                false, true, false, t, k,
-                            ));
-                        }
-                        if quiet_rows.len() > shown {
+                        let items = priority_items(&quiet, Slot::Quiet, &shown, &family, &by_id, flat);
+                        let kept = first_items(&items, s.sidebar_limit);
+                        let shown_rows = row_count(&kept);
+                        list_inner = render_priority_items(
+                            list_inner,
+                            &kept,
+                            "quiet",
+                            false,
+                            &mut note_first,
+                            &view,
+                            t,
+                            k,
+                        );
+                        if quiet_count > shown_rows {
                             list_inner = list_inner.child(render_show_more_btn(
                                 "more-quiet",
-                                quiet_rows.len() - shown,
+                                quiet_count - shown_rows,
                                 t,
                                 k,
                             ));
@@ -1354,23 +1482,19 @@ mod tests {
         child_needs.created_at = child_needs.updated_at;
         st.app.sessions.push(child_needs);
 
-        // Priority: 107 folds under 106 (both Quiet); 108 stays visible in Needs you.
+        // Priority (OWN-1a, web `familyItems`, `web/sessions.js:569-692`): 107 shows one step in
+        // under its lead 106 in Quiet, with no click and no top-level copy; 108 shows in Needs you
+        // under a quiet lead row of 106.
         st.app.sidebar_tab = SidebarTab::Priority;
         let mut rt = run(st, (1280.0, 800.0));
         let _ = rect_of(&rt, "sess-row-quiet-106");
         assert!(
             !has_key(&rt, "sess-row-quiet-107"),
-            "Priority must fold linked child 107 under parent 106 when collapsed"
+            "Priority must not show linked child 107 as a top-level row"
         );
-        let _ = rect_of(&rt, "sess-row-needs-108");
-
-        // Expand 106 in Priority -> 107 appears inline under 106.
-        rt.click("sess-fam-pill-quiet-106");
-        rt.frame(2.5);
         let _ = rect_of(&rt, "sess-row-quiet-kid-106-107");
-
-        // Collapse 106 again, check Recent and Folders fold 107 identically.
-        rt.click("sess-fam-pill-quiet-106");
+        let _ = rect_of(&rt, "sess-row-needs-kid-106-108");
+        let _ = rect_of(&rt, "sess-lead-needs-106");
         rt.frame(3.0);
 
         rt.click("sidebar-tab-Recent");
@@ -1633,7 +1757,8 @@ mod tests {
             "sess-branch-needs-101",
             "sess-age-needs-101",
             "sess-approval-needs-101-",
-            "sess-failed-needs-108",
+            // OWN-1a: 108 shows under its lead 102 (web `familyItems`, `sessions.js:569-692`).
+            "sess-failed-needs-kid-102-108",
             "sess-step-working-102",
             "sess-fam-att-working-102",
             "sess-unread-dot-ready-104",
@@ -1704,6 +1829,41 @@ mod tests {
             .collect()
     }
 
+    /// The session rows of a Priority group, its linked sessions under their lead included (web
+    /// `total: rows.length`, OWN-1a).
+    fn t41_assert_priority_badge_matches_rows(rt: &Runtime<DesktopState>, key: &str, label: &str) {
+        let top = rect_of(rt, key)[1];
+        let rows = t41_rows_under(rt, key);
+        let bottom = rt
+            .elements()
+            .iter()
+            .filter(|e| !e.exiting && e.path.contains("sidebar-grouped-list"))
+            .filter(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("sec-") && !k.contains("mark-all-read"))
+            })
+            .map(|e| e.rect[1])
+            .filter(|y| *y > top + 0.5)
+            .fold(f32::MAX, f32::min);
+        let kids = rt
+            .elements()
+            .iter()
+            .filter(|e| !e.exiting && e.path.contains("sidebar-grouped-list"))
+            .filter(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("sess-row-") && k.contains("-kid-"))
+            })
+            .filter(|e| e.rect[1] > top && e.rect[1] < bottom)
+            .count();
+        assert_eq!(
+            t41_badge(rt, key),
+            rows.len() + kids,
+            "{label}: `{key}` badge must count the session rows it shows: {rows:?} + {kids}"
+        );
+    }
+
     fn t41_assert_badge_matches_rows(rt: &Runtime<DesktopState>, key: &str, label: &str) {
         let rows = t41_rows_under(rt, key);
         assert_eq!(
@@ -1728,9 +1888,12 @@ mod tests {
         st.app.active_session = Some(106);
 
         let mut rt = run(st, (1280.0, 800.0));
-        assert!(!has_key(&rt, "sess-row-ready-105"), "105 folds under 104");
+        // OWN-1a (web `familyItems`, `web/sessions.js:569-692`): 105 shows one step in under its
+        // lead 104, and the badge counts it (web `total: rows.length`).
+        assert!(!has_key(&rt, "sess-row-ready-105"), "105 is no top-level row");
+        let _ = rect_of(&rt, "sess-row-ready-kid-104-105");
         for key in ["sec-needs-you", "sec-ready", "sec-working"] {
-            t41_assert_badge_matches_rows(&rt, key, "open read session in folded Quiet");
+            t41_assert_priority_badge_matches_rows(&rt, key, "open read session in folded Quiet");
         }
         let quiet_head = rect_of(&rt, "sec-quiet-toggle");
         let active = rect_of(&rt, "sess-row-quiet-106");
@@ -1755,12 +1918,12 @@ mod tests {
         let ready = t41_rows_under(&rt, "sec-ready");
         assert_eq!(ready.len(), 2, "held 104 and new 107: {ready:?}");
         for key in ["sec-needs-you", "sec-ready", "sec-working"] {
-            t41_assert_badge_matches_rows(&rt, key, "open session held in Ready to read");
+            t41_assert_priority_badge_matches_rows(&rt, key, "open session held in Ready to read");
         }
 
         rt.click("sec-quiet-toggle");
         rt.frame(3.5);
-        t41_assert_badge_matches_rows(&rt, "sec-quiet-toggle", "Quiet open");
+        t41_assert_priority_badge_matches_rows(&rt, "sec-quiet-toggle", "Quiet open");
     }
 
     /// SD-03: a folder's badge counts its rows, not the linked child folded under its lead.
