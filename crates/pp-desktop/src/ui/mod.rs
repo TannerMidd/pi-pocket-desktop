@@ -9,6 +9,7 @@ pub mod markdown;
 mod memo_versions;
 pub mod overlays;
 pub mod overlays_parity;
+pub(crate) mod pane_focus;
 pub mod rail;
 pub mod server_compat;
 pub mod sheets_extensions;

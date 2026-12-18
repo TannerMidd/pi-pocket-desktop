@@ -76,6 +76,7 @@ pub(crate) enum ShortcutId {
     AltThinking,
     ModelPicker,
     FindInSession,
+    CyclePanes,
     ComposerSlash,
     ComposerAt,
     ComposerBang,
@@ -283,6 +284,14 @@ pub(crate) const SHORTCUT_TABLE: &[ShortcutEntry] = &[
         group: ShortcutGroup::Panels,
         keys: "Mod F",
         description: "Find in this session",
+        phase: ShortcutPhase::Capture,
+    },
+    ShortcutEntry {
+        id: ShortcutId::CyclePanes,
+        key_id: "cycle-panes",
+        group: ShortcutGroup::Panels,
+        keys: "F6 or Shift F6",
+        description: "Next or previous pane",
         phase: ShortcutPhase::Capture,
     },
     // Message box
@@ -641,8 +650,14 @@ fn has_escape_layer(s: &DesktopState) -> bool {
         || !s.app.multi_selected.is_empty()
 }
 
-fn dispatch_capture_entry(id: ShortcutId, s: &mut DesktopState, ev: &KeyEvent) -> bool {
+fn dispatch_capture_entry(
+    id: ShortcutId,
+    s: &mut DesktopState,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+) -> bool {
     match id {
+        ShortcutId::CyclePanes => crate::ui::pane_focus::handle_pane_cycle_key(s, ev, tx),
         ShortcutId::Launcher if is_cmd(ev, 'k') => {
             if s.app.launcher_open {
                 s.close_launcher(false);
@@ -911,12 +926,12 @@ fn dispatch_bubble_entry(
     }
 }
 
-pub(crate) fn on_key_capture(s: &mut DesktopState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+pub(crate) fn on_key_capture(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     for entry in SHORTCUT_TABLE {
         if matches!(
             entry.phase,
             ShortcutPhase::Capture | ShortcutPhase::CaptureAndBubble
-        ) && dispatch_capture_entry(entry.id, s, ev)
+        ) && dispatch_capture_entry(entry.id, s, ev, tx)
         {
             return true;
         }
