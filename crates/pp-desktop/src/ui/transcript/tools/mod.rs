@@ -4,6 +4,7 @@ mod body_files;
 mod body_other;
 mod body_shell;
 mod outcome;
+mod toolbar;
 
 
 use pp_protocol::types::{
