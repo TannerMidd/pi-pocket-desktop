@@ -1263,4 +1263,77 @@ mod tests {
         rt.frame(0.1);
         assert_eq!(rt.state.app.send_mode, SendMode::FollowUp);
     }
+
+    #[test]
+    fn t20_sec03_manifest_gates_rune_tooling_behind_opt_in_feature() {
+        let manifest_path = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        let manifest = std::fs::read_to_string(manifest_path).expect("read pp-desktop Cargo.toml");
+
+        let mut section = "";
+        let mut saw_rune_dep = false;
+        let mut saw_dev_tooling = false;
+
+        for raw_line in manifest.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                section = line;
+                continue;
+            }
+            if section == "[dependencies]"
+                && (line.starts_with("rune ") || line.starts_with("rune="))
+            {
+                saw_rune_dep = true;
+                assert!(
+                    !line.contains("\"tooling\""),
+                    "pp-desktop [dependencies] must not enable rune/tooling by default: {line}"
+                );
+                assert!(
+                    line.contains("\"native-file-dialog\""),
+                    "pp-desktop [dependencies] must keep rune/native-file-dialog enabled: {line}"
+                );
+            }
+            if section == "[features]" {
+                if line.starts_with("default") {
+                    assert!(
+                        !line.contains("\"dev-tooling\"") && !line.contains("\"rune/tooling\""),
+                        "pp-desktop default features must not enable dev-tooling: {line}"
+                    );
+                }
+                if line.starts_with("dev-tooling") {
+                    saw_dev_tooling = true;
+                    assert!(
+                        line.contains("\"rune/tooling\""),
+                        "pp-desktop dev-tooling feature must enable rune/tooling: {line}"
+                    );
+                }
+            }
+        }
+
+        assert!(saw_rune_dep, "expected `rune` entry under [dependencies]");
+        assert!(
+            saw_dev_tooling,
+            "expected `dev-tooling` feature under [features]"
+        );
+    }
+
+    #[test]
+    fn t20_sec03_rune_inspect_socket_flag_matches_profile_and_dev_tooling_feature() {
+        let has_inspect = rune::tooling::flags()
+            .iter()
+            .any(|f| f.name == "--inspect-socket");
+        let expected = cfg!(debug_assertions) || cfg!(feature = "dev-tooling");
+        assert_eq!(
+            has_inspect, expected,
+            "Rune --inspect-socket must be active only in debug builds or with feature `dev-tooling`"
+        );
+        if !expected {
+            assert!(
+                rune::tooling::flags().is_empty(),
+                "release builds without `dev-tooling` must expose no Rune tooling CLI flags"
+            );
+        }
+    }
 }
