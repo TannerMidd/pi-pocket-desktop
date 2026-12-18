@@ -191,6 +191,7 @@ fn scope_display_name(scope: &str, has_project: bool) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn filter_chip(
     key: impl Into<String>,
     label: &str,
@@ -241,6 +242,7 @@ fn filter_chip(
     sheet_toggle(body, a11y_label, None, active, k, on_press)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn primary_sheet_btn(
     key: impl Into<String>,
     icon: &'static rune::Icon,
@@ -394,8 +396,8 @@ pub fn render_memory_modal(s: &DesktopState, k: &Kit) -> El {
         || normal_mem.is_some_and(|m| {
             m.project.is_some() || m.lessons.iter().any(|l| l.scope == "project")
         });
-    let has_session_scope = normal_mem.map_or(true, |m| {
-        m.limits.as_ref().map_or(true, |l| l.session.is_some())
+    let has_session_scope = normal_mem.is_none_or(|m| {
+        m.limits.as_ref().is_none_or(|l| l.session.is_some())
             || m.lessons.iter().any(|l| l.scope == "session")
     });
 
@@ -609,7 +611,7 @@ pub fn render_memory_modal(s: &DesktopState, k: &Kit) -> El {
     // Add lesson form (only when not in pending-all view and user can write)
     let can_write = !show_pending_all
         && !viewer
-        && normal_mem.map_or(true, |m| m.can_write);
+        && normal_mem.is_none_or(|m| m.can_write);
 
     let add_form = if can_write {
         let kept_for_add = kept_in_scope(lessons_slice, effective_add_scope);
