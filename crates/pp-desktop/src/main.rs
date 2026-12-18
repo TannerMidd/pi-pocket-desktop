@@ -108,8 +108,7 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
     changed |= trace.note("flush_pending_clipboard", s.flush_pending_clipboard(tx));
     s.tick_notify();
 
-    if crate::ui::transcript::primary_session_switched(s) && s.scroll_to_entry_id.is_none() {
-        tx.scroll_to_bottom_instant("primary-scroll");
+    if crate::ui::transcript::primary_session_switched(s, tx) {
         changed |= trace.note("primary_session_switched", true);
     }
     trace.note("scroll_to_entry", s.scroll_to_entry_id.is_some());
