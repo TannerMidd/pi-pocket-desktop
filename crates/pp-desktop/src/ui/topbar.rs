@@ -744,9 +744,9 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     }
 
     // Subtitle line: Subagent parent jump + model pill, OR folder + git branch + worktree.
-    // As on the web, the parent link gives up most of the room (both shrink by their width,
-    // and the model pill is at most 160 pt), down to a minimum, with an ellipsis; the branch
-    // gives up room before the folder.
+    // As on the web, the parent link gives up the room first (down to 72 pt, with an
+    // ellipsis), then the model pill (at most 160 pt, down to 44 pt); the branch gives up room
+    // before the folder.
     let mut sub_line = row()
         .key(format!("topbar-sub-line-{room_id}"))
         .w_full()
@@ -788,7 +788,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             sub_line = sub_line.child(
                 row()
                     .key(format!("topbar-subagent-parent-{pid}"))
-                    .shrink()
+                    .shrink_by(1000.0)
                     .min_w(72.0)
                     .h(20.0)
                     .px(5.0)
@@ -2215,6 +2215,8 @@ mod tests {
 
     #[test]
     fn menu_and_title_stay_in_the_bar_at_every_width() {
+        let natural_model_w =
+            rect_of(&bar_runtime(subagent_state(), 1600.0), "topbar-subagent-model-101")[2];
         for width in [360.0, 480.0, 640.0, 900.0] {
             for (label, st) in [("session", busy_state()), ("subagent", subagent_state())] {
                 let rt = bar_runtime(st, width);
@@ -2238,6 +2240,12 @@ mod tests {
                     let model = rect_of(&rt, "topbar-subagent-model-101");
                     assert!(inside(model, bar), "{width}: model pill {model:?}");
                     assert!(model[2] >= 44.0, "{width}: model pill keeps room: {model:?}");
+                    if link[2] > 72.5 {
+                        assert!(
+                            model[2] >= natural_model_w - 0.5,
+                            "{width}: the model pill shrinks only after the link: {model:?}"
+                        );
+                    }
                 } else {
                     let branch_or_folder = ["topbar-branch-101", "topbar-folder-101"]
                         .into_iter()
