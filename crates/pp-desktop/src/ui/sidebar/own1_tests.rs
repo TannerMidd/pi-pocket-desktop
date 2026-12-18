@@ -345,3 +345,54 @@ fn own1b_queued_idle_and_unread_words() {
     assert!(!has_key(&rt, "sess-status-quiet-910"), "a truly idle session says nothing");
     assert_eq!(description_of(&rt, "sess-main-quiet-910"), None);
 }
+
+/// OWN-1c (web `.state-mark.working`, `web/style.css:8823-8859`): a working row, a working lead
+/// row and the head of the Working group draw the stepping square; a row whose only work is in
+/// the background, an unread row and an idle row do not (web `stateMark` leaves background work
+/// to the status word). The squares step on Rune's timer, with no view rebuild per beat.
+#[test]
+fn own1c_working_rows_and_the_working_head_draw_the_stepping_square() {
+    let st = state_with(payload(), &[911]);
+    crate::ui::working_mark::draw_still(false);
+    let mut rt = run(st);
+
+    assert!(has_key(&rt, "head-working-sec-working"), "the Working head draws the square");
+    for key in [
+        "row-working-working-900",
+        "row-working-working-kid-900-901",
+        "row-working-working-kid-900-902",
+        "row-working-working-kid-900-903",
+    ] {
+        assert!(has_key(&rt, key), "`{key}`: a working row draws the square");
+    }
+    for key in [
+        "row-working-working-kid-900-904",
+        "row-working-ready-911",
+        "row-working-quiet-910",
+    ] {
+        assert!(!has_key(&rt, key), "`{key}`: no square");
+    }
+    let lit = |rt: &Runtime<DesktopState>| {
+        rt.presented("row-working-working-900-lit")
+            .map(|(r, _)| (r[0], r[1]))
+    };
+    let rebuilds = rt.stats.rebuilds;
+    let mut places = Vec::new();
+    for _ in 0..4 {
+        for _ in 0..8 {
+            rt.frame(1.0 / 20.0);
+        }
+        places.push(lit(&rt));
+    }
+    places.dedup();
+    assert_eq!(places.len(), 4, "the lit quadrant moves every 0.4 s: {places:?}");
+    assert_eq!(rt.stats.rebuilds, rebuilds, "no view rebuild per beat");
+
+    // The lead in another group: its lead row in Working and its own row draw the square too
+    // (web `LeadRow` and `stateMark` `team`, `web/sessions.js:953-955`, `:1100-1133`).
+    let st = state_with(payload(), &[900]);
+    crate::ui::working_mark::draw_still(false);
+    let rt = run(st);
+    assert!(has_key(&rt, "lead-working-working-900"), "the lead row draws the square");
+    assert!(has_key(&rt, "row-working-ready-900"), "the lead's own row draws the square");
+}

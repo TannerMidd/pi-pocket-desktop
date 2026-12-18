@@ -23,7 +23,7 @@ use crate::worker::cmd_schedules::{TzData, local_tz};
 use super::row::{render_family_more_row, render_lead_row, render_session_row_with_priority};
 use super::{
     matches_tag_filter, render_date_bucket_header, render_empty_list, render_section_header,
-    render_show_more_btn,
+    render_show_more_btn, render_working_section_header,
 };
 
 /// Tracks which Priority slot held the open session before it was opened, matching web
@@ -795,12 +795,10 @@ pub(super) fn render_grouped_sessions_list(
                 }
                 if !working.is_empty() {
                     let items = priority_items(&working, Slot::Working, &shown, &family, &by_id, flat);
-                    list_inner = list_inner.child(render_section_header(
+                    list_inner = list_inner.child(render_working_section_header(
                         "sec-working".to_string(),
                         "Working",
                         working.len(),
-                        t.brand,
-                        Some(t.brand),
                         t,
                         k,
                     ));

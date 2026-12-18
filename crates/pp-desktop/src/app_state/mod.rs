@@ -795,6 +795,11 @@ impl DesktopState {
     ) -> Self {
         #[cfg(test)]
         crate::test_fonts::use_app_fonts();
+        // OWN-1c: test threads draw the working marks still. A headless `Runtime::frame(dt)` runs
+        // 1 frame at each periodic wake inside `dt`, and about 550 test calls pass the absolute
+        // clock as `dt`: a 10 Hz mark made them run millions of frames (`ui/working_mark.rs`).
+        #[cfg(test)]
+        crate::ui::working_mark::draw_still(true);
         let mut app = AppState::new();
         app.server_url = "http://127.0.0.1:8787".to_string();
         app.demo_mode = demo_mode;
