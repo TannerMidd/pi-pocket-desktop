@@ -315,7 +315,240 @@ pub(super) async fn handle(
                 emit(BackendEvent::DesignArtifactsLoaded { conv_id, artifacts });
             }
         }
+        BackendCommand::SaveDesignSystem {
+            conv_id,
+            change,
+            kind,
+        } => {
+            let base_revision = change.base_revision.clone();
+            match client.save_design_system(conv_id, &change).await {
+                Ok(resp) => match resp.system {
+                    Some(system) if resp.ok => {
+                        emit(BackendEvent::DesignSystemSaved {
+                            conv_id,
+                            kind,
+                            base_revision,
+                            system: Box::new(system),
+                        });
+                    }
+                    _ => {
+                        emit(BackendEvent::DesignSystemSaveRefused {
+                            conv_id,
+                            kind,
+                            error: resp
+                                .error
+                                .filter(|e| !e.trim().is_empty())
+                                .unwrap_or_else(|| "The save failed.".to_string()),
+                            problems: resp.problems,
+                        });
+                    }
+                },
+                Err(err) => {
+                    let error = user_facing_error(&err);
+                    if matches!(err, pp_protocol::ProtocolError::Api { status: 409, .. }) {
+                        emit(BackendEvent::DesignSystemSaveConflict {
+                            conv_id,
+                            kind,
+                            error,
+                        });
+                    } else {
+                        emit(BackendEvent::DesignSystemSaveRefused {
+                            conv_id,
+                            kind,
+                            error,
+                            problems: Vec::new(),
+                        });
+                    }
+                }
+            }
+        }
         other => unreachable!("cmd_design got a command of another area: {other:?}"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod t139_tests {
+    //! P-226: `SaveDesignSystem` posts the change and maps the answers to events.
+
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use pp_protocol::types::{DesignSystemChange, DesignTokenSet};
+    use pp_protocol::{PocketClient, ServerEvent};
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use crate::worker::{BackendCommand, BackendEvent, DesignSaveKind, dispatch::execute_command};
+
+    /// A server that answers 1 request with `status` and `body`, and gives back the JSON body
+    /// that it got.
+    async fn answer_once(status: &'static str, body: &'static str) -> (String, Arc<Mutex<Value>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().unwrap();
+        let got = Arc::new(Mutex::new(Value::Null));
+        let got_srv = got.clone();
+        tokio::spawn(async move {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            loop {
+                let n = sock.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                let text = String::from_utf8_lossy(&buf).to_string();
+                if let Some(pos) = text.find("\r\n\r\n") {
+                    let len = text[..pos]
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= pos + 4 + len {
+                        let req_body = &buf[pos + 4..pos + 4 + len];
+                        *got_srv.lock().unwrap() =
+                            serde_json::from_slice(req_body).unwrap_or(Value::Null);
+                        break;
+                    }
+                }
+            }
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        });
+        (format!("http://{addr}"), got)
+    }
+
+    async fn save(status: &'static str, body: &'static str) -> (Vec<BackendEvent>, Value) {
+        let (base_url, got) = answer_once(status, body).await;
+        let client = PocketClient::new(&base_url, "test-token").expect("client");
+        let events = Arc::new(Mutex::new(Vec::<BackendEvent>::new()));
+        let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+            let events = events.clone();
+            Arc::new(move |ev| events.lock().unwrap().push(ev))
+        };
+        let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+            let emit = emit.clone();
+            Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+        };
+        let change = DesignSystemChange {
+            set: vec![DesignTokenSet {
+                mode: "light".into(),
+                token: "color.brand".into(),
+                value: json!("#e85d3c"),
+            }],
+            guidelines: Some("Be calm.".into()),
+            base_revision: Some("rev1".into()),
+            ..DesignSystemChange::default()
+        };
+        execute_command(
+            client,
+            None,
+            1,
+            Arc::new(Mutex::new(HashMap::new())),
+            BackendCommand::SaveDesignSystem {
+                conv_id: 12,
+                change: Box::new(change),
+                kind: DesignSaveKind::Edits { count: 2 },
+            },
+            &emit,
+            &emit_srv,
+        )
+        .await;
+        let out = events.lock().unwrap().clone();
+        let body = got.lock().unwrap().clone();
+        (out, body)
+    }
+
+    fn design_events(events: &[BackendEvent]) -> Vec<&BackendEvent> {
+        events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    BackendEvent::DesignSystemSaved { .. }
+                        | BackendEvent::DesignSystemSaveRefused { .. }
+                        | BackendEvent::DesignSystemSaveConflict { .. }
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn t139_worker_save_posts_change_and_emits_saved() {
+        let (events, body) = save(
+            "200 OK",
+            r#"{"ok":true,"legacy":null,"system":{"name":"Pocket UI","modes":["light"],"tokens":[],"components":[],"guidelines":"Be calm.","problems":[],"revision":"rev2"}}"#,
+        )
+        .await;
+        assert_eq!(
+            body,
+            json!({
+                "set": [{ "mode": "light", "token": "color.brand", "value": "#e85d3c" }],
+                "guidelines": "Be calm.",
+                "baseRevision": "rev1"
+            })
+        );
+        let ev = design_events(&events);
+        assert_eq!(ev.len(), 1, "{events:?}");
+        assert!(matches!(
+            ev[0],
+            BackendEvent::DesignSystemSaved {
+                conv_id: 12,
+                kind: DesignSaveKind::Edits { count: 2 },
+                base_revision: Some(base),
+                system,
+            } if base == "rev1" && system.revision == "rev2"
+        ));
+    }
+
+    #[tokio::test]
+    async fn t139_worker_save_409_is_a_conflict() {
+        let (events, _) = save(
+            "409 Conflict",
+            r#"{"error":"The design system changed since you opened it. Load it again; your edits stay."}"#,
+        )
+        .await;
+        let ev = design_events(&events);
+        assert_eq!(ev.len(), 1, "{events:?}");
+        assert!(matches!(
+            ev[0],
+            BackendEvent::DesignSystemSaveConflict { conv_id: 12, error, .. }
+                if error.starts_with("The design system changed since you opened it")
+        ));
+    }
+
+    #[tokio::test]
+    async fn t139_worker_save_refusal_keeps_problems() {
+        let (events, _) = save(
+            "200 OK",
+            r#"{"ok":false,"error":"Bad token","problems":[{"level":"error","message":"x is not a color"}]}"#,
+        )
+        .await;
+        let ev = design_events(&events);
+        assert_eq!(ev.len(), 1, "{events:?}");
+        assert!(matches!(
+            ev[0],
+            BackendEvent::DesignSystemSaveRefused { error, problems, .. }
+                if error == "Bad token" && problems.len() == 1
+        ));
+        let (events, _) = save("400 Bad Request", r#"{"error":"There is no token “x”."}"#).await;
+        let ev = design_events(&events);
+        assert!(matches!(
+            ev[0],
+            BackendEvent::DesignSystemSaveRefused { error, problems, .. }
+                if error == "There is no token “x”." && problems.is_empty()
+        ));
+    }
 }

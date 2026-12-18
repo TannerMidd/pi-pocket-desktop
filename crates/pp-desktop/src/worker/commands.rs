@@ -652,6 +652,12 @@ pub enum BackendCommand {
         viewport: String,
         color_scheme: Option<String>,
     },
+    /// `POST c/:id/system` (P-226): saves token edits and guidelines, or adds or removes a mode.
+    SaveDesignSystem {
+        conv_id: ConversationId,
+        change: Box<pp_protocol::types::DesignSystemChange>,
+        kind: DesignSaveKind,
+    },
     // ── lane: agy ─────────────────────────────────────────────────────
     //    agy: add new items at the end of this lane.
     // ── end of agy lane header ──
@@ -1126,7 +1132,8 @@ impl BackendCommand {
             | Self::DeleteDesignComment { .. }
             | Self::AcceptDesignFinding { .. }
             | Self::UnacceptDesignFinding { .. }
-            | Self::FixDesignExact { .. } => false,
+            | Self::FixDesignExact { .. }
+            | Self::SaveDesignSystem { .. } => false,
             // ── lane: agy ─────────────────────────────────────────────────────
             //    agy: add new items at the end of this lane.
             // ── end of agy lane header ──
@@ -1712,6 +1719,26 @@ pub enum BackendEvent {
         artifact_id: String,
         error: String,
     },
+    /// The server saved the change of `SaveDesignSystem` (P-226): `system` is the new system.
+    DesignSystemSaved {
+        conv_id: ConversationId,
+        kind: DesignSaveKind,
+        base_revision: Option<String>,
+        system: Box<pp_protocol::types::DesignSystemData>,
+    },
+    /// The server refused the change (`ok: false`, a 400, or no answer): why, for a person.
+    DesignSystemSaveRefused {
+        conv_id: ConversationId,
+        kind: DesignSaveKind,
+        error: String,
+        problems: Vec<pp_protocol::types::DesignSystemProblem>,
+    },
+    /// The design system changed since `base_revision` (HTTP 409): the edits stay.
+    DesignSystemSaveConflict {
+        conv_id: ConversationId,
+        kind: DesignSaveKind,
+        error: String,
+    },
     // ── lane: agy ─────────────────────────────────────────────────────
     //    agy: add new items at the end of this lane.
     // ── end of agy lane header ──
@@ -1762,6 +1789,17 @@ pub enum BackendEvent {
     /// The local start that the person asked for did not give a server that answers: why, in
     /// words for a person. A working connection stays (X-161).
     LocalStartFailed { reason: String },
+}
+
+/// What a `SaveDesignSystem` command saves (P-226).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DesignSaveKind {
+    /// Token edits and the guidelines: `count` changes.
+    Edits { count: usize },
+    /// A new, empty mode.
+    AddMode(String),
+    /// A mode and its file.
+    RemoveMode(String),
 }
 
 /// A server key in a worker event. Its `Debug` text never shows the key.

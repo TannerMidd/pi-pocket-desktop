@@ -1,15 +1,18 @@
 //! Native Design Studio state and actions.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use pp_protocol::types::{
     ConversationId, DesignArtifactSummary, DesignCheckResponse, DesignDetailResponse,
-    DesignExportResponse, DesignSystemResponse, DesignVersionMeta,
+    DesignExportResponse, DesignSystemChange, DesignSystemData, DesignSystemProblem,
+    DesignSystemResponse, DesignTokenModeValue, DesignTokenRef, DesignTokenSet,
+    DesignVersionMeta,
 };
 use pp_state::InspectorTab;
 use rune::TextEdit;
+use serde_json::Value;
 
-use crate::worker::BackendCommand;
+use crate::worker::{BackendCommand, DesignSaveKind};
 
 use super::DesktopState;
 
@@ -86,6 +89,255 @@ impl DesignBackdrop {
     }
 }
 
+/// The most modes a design system can have (`system-routes.ts`, `LIMITS.modes`).
+pub const DESIGN_SYSTEM_MAX_MODES: usize = 8;
+
+/// Where a save of the design system editor is (P-226, web `s.save.status`).
+#[derive(Debug, Clone, Default)]
+pub enum DesignSaveStatus {
+    #[default]
+    Idle,
+    Saving,
+    /// The last save worked: the note says what it saved.
+    Saved { note: String },
+    /// The system changed since the edits began (HTTP 409): Save is off until Load again.
+    Conflict { message: String },
+    /// The server refused the save, or it did not answer: Save says Try again.
+    Refused {
+        error: String,
+        problems: Vec<DesignSystemProblem>,
+    },
+}
+
+/// Problems compare by level and message (`DesignSystemProblem` has no `PartialEq`).
+impl PartialEq for DesignSaveStatus {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Idle, Self::Idle) | (Self::Saving, Self::Saving) => true,
+            (Self::Saved { note: a }, Self::Saved { note: b }) => a == b,
+            (Self::Conflict { message: a }, Self::Conflict { message: b }) => a == b,
+            (
+                Self::Refused { error: a, problems: pa },
+                Self::Refused { error: b, problems: pb },
+            ) => {
+                a == b
+                    && pa.len() == pb.len()
+                    && pa
+                        .iter()
+                        .zip(pb)
+                        .all(|(x, y)| x.level == y.level && x.message == y.message)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The unsaved edits of the design system of one conversation (P-226).
+#[derive(Debug, Clone, Default)]
+pub struct DesignSystemDraft {
+    /// The value text typed for a token in a mode, by `(mode, token)`.
+    pub values: BTreeMap<(String, String), String>,
+    /// Tokens of a mode that is not the default that go back to the default's value.
+    pub resets: BTreeSet<(String, String)>,
+    /// The guidelines text, when it differs from the saved text.
+    pub guidelines: Option<String>,
+    /// The revision that the edits began on: a save sends it as `baseRevision`.
+    pub base_revision: Option<String>,
+    pub status: DesignSaveStatus,
+    /// Load again is under way: the next load moves the edits onto its revision.
+    pub reload_keeps_edits: bool,
+    /// A mode change is under way.
+    pub mode_busy: bool,
+}
+
+impl DesignSystemDraft {
+    pub(crate) fn has_edits(&self) -> bool {
+        !self.values.is_empty() || !self.resets.is_empty() || self.guidelines.is_some()
+    }
+}
+
+/// The value text of a saved token value: `{alias}`, a string, `16px`, or JSON.
+pub fn design_token_raw_text(saved: &DesignTokenModeValue) -> String {
+    if let Some(alias) = saved.alias.as_deref().filter(|a| !a.trim().is_empty()) {
+        return format!("{{{alias}}}");
+    }
+    match &saved.value {
+        Value::String(text) => text.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Null => saved.css.clone(),
+        Value::Object(map) => match (map.get("value"), map.get("unit").and_then(Value::as_str)) {
+            (Some(Value::Number(n)), Some(unit)) if map.len() == 2 => format!("{n}{unit}"),
+            _ => saved.value.to_string(),
+        },
+        other => other.to_string(),
+    }
+}
+
+fn design_saved_raw(saved: &DesignTokenModeValue) -> Value {
+    match saved.alias.as_deref().filter(|a| !a.trim().is_empty()) {
+        Some(alias) => Value::String(format!("{{{alias}}}")),
+        None => saved.value.clone(),
+    }
+}
+
+/// The value to send for `text`, in the shape of the saved value: a number stays a number, and
+/// `{"value", "unit"}` takes `16px`. `{a.b}` is an alias; `{…}` or `[…]` that is JSON is sent
+/// as JSON; other text is a string.
+pub fn design_token_value_from_text(text: &str, saved: Option<&DesignTokenModeValue>) -> Value {
+    let t = text.trim();
+    let is_alias = t.len() > 2
+        && t.starts_with('{')
+        && t.ends_with('}')
+        && !t[1..t.len() - 1].contains(['{', '}']);
+    if is_alias && serde_json::from_str::<Value>(t).is_err() {
+        return Value::String(t.to_string());
+    }
+    if (t.starts_with('{') || t.starts_with('['))
+        && let Ok(json) = serde_json::from_str::<Value>(t)
+    {
+        return json;
+    }
+    match saved.map(|s| &s.value) {
+        Some(Value::Number(_)) => {
+            if let Some(n) = t.parse::<f64>().ok().and_then(serde_json::Number::from_f64) {
+                return Value::Number(clean_number(n));
+            }
+        }
+        Some(Value::Object(map)) if map.contains_key("value") && map.contains_key("unit") => {
+            let split = t
+                .char_indices()
+                .find(|(_, c)| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+')))
+                .map_or(t.len(), |(i, _)| i);
+            let (num, unit) = t.split_at(split);
+            if let Some(n) = num.parse::<f64>().ok().and_then(serde_json::Number::from_f64)
+                && !unit.trim().is_empty()
+            {
+                return serde_json::json!({ "value": clean_number(n), "unit": unit.trim() });
+            }
+        }
+        _ => {}
+    }
+    Value::String(t.to_string())
+}
+
+/// `16.0` as `16`, so a number compares equal to the saved integer.
+fn clean_number(n: serde_json::Number) -> serde_json::Number {
+    match n.as_f64() {
+        Some(f) if f.fract() == 0.0 && f.abs() < 9.0e15 => serde_json::Number::from(f as i64),
+        _ => n,
+    }
+}
+
+/// The slug of a new mode name, as the web `ModesPopover` makes it.
+pub fn design_mode_slug(name: &str) -> String {
+    let mut slug = String::new();
+    for c in name.trim().to_lowercase().chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            slug.push(c);
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    slug.trim_matches('-').to_string()
+}
+
+/// Why a new mode of `name` cannot be added to `modes`, in the web's words; `None` when it can,
+/// or when the name is empty.
+pub fn design_mode_name_error(modes: &[String], name: &str) -> Option<&'static str> {
+    if name.trim().is_empty() {
+        return None;
+    }
+    let slug = design_mode_slug(name);
+    let well_formed = slug.len() <= 32
+        && slug.starts_with(|c: char| c.is_ascii_lowercase())
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if modes.contains(&slug) {
+        Some("There is a mode by that name.")
+    } else if modes.len() >= DESIGN_SYSTEM_MAX_MODES {
+        Some("A system can have 8 modes at most.")
+    } else if !well_formed {
+        Some("A mode name starts with a letter, then letters, numbers, or dashes.")
+    } else {
+        None
+    }
+}
+
+/// True when `token` has its own value in `mode` (a mode that is not the default): only such a
+/// value can go back to the default's (`system.overrides`, else a value that differs).
+fn design_token_has_override(sys: &DesignSystemData, mode: &str, token: &str) -> bool {
+    if sys.modes.first().map(String::as_str) == Some(mode) {
+        return false;
+    }
+    if let Some(list) = sys
+        .extra
+        .get("overrides")
+        .and_then(|o| o.get(mode))
+        .and_then(Value::as_array)
+    {
+        return list.iter().any(|v| v.as_str() == Some(token));
+    }
+    let Some(tok) = sys.tokens.iter().find(|t| t.name == token) else {
+        return false;
+    };
+    let default = sys.modes.first().and_then(|m| tok.modes.get(m));
+    match (tok.modes.get(mode), default) {
+        (Some(own), Some(base)) => design_saved_raw(own) != design_saved_raw(base),
+        _ => false,
+    }
+}
+
+/// The change that `draft` makes to `sys`, and how many changes it holds. Edits of a token or a
+/// mode that is gone, and values equal to the saved ones, are left out.
+pub fn design_system_change_of(
+    sys: &DesignSystemData,
+    draft: &DesignSystemDraft,
+) -> (DesignSystemChange, usize) {
+    let mut change = DesignSystemChange::default();
+    for ((mode, token), text) in &draft.values {
+        let Some(tok) = sys.tokens.iter().find(|t| &t.name == token) else {
+            continue;
+        };
+        if !sys.modes.iter().any(|m| m == mode) {
+            continue;
+        }
+        let saved = tok.modes.get(mode);
+        let value = design_token_value_from_text(text, saved);
+        if saved.is_some_and(|s| design_saved_raw(s) == value) {
+            continue;
+        }
+        change.set.push(DesignTokenSet {
+            mode: mode.clone(),
+            token: token.clone(),
+            value,
+        });
+    }
+    let remove: Vec<DesignTokenRef> = draft
+        .resets
+        .iter()
+        .filter(|(mode, token)| design_token_has_override(sys, mode, token))
+        .map(|(mode, token)| DesignTokenRef {
+            mode: mode.clone(),
+            token: token.clone(),
+        })
+        .collect();
+    let guidelines = draft
+        .guidelines
+        .clone()
+        .filter(|g| *g != sys.guidelines);
+    let count = change.set.len() + remove.len() + usize::from(guidelines.is_some());
+    if !remove.is_empty() {
+        change.remove = Some(remove);
+    }
+    change.guidelines = guidelines;
+    change.base_revision = draft
+        .base_revision
+        .clone()
+        .or_else(|| (!sys.revision.is_empty()).then(|| sys.revision.clone()));
+    (change, count)
+}
+
 /// Compact signature of `room.artifacts` (ids and newest versions) per conversation (ST-12).
 pub type DesignArtifactsSignature = Vec<(String, u32, u32)>;
 
@@ -105,6 +357,8 @@ pub struct DesignStudioState {
     pub system_loading: bool,
     pub system_error: Option<String>,
     pub system_selected_mode: Option<String>,
+    /// Unsaved design system edits and the save status, by conversation (P-226).
+    pub system_drafts: HashMap<ConversationId, DesignSystemDraft>,
     pub check_by_key: HashMap<(ConversationId, String), DesignCheckResponse>,
     pub check_loading: bool,
     pub check_error: Option<String>,
@@ -133,6 +387,7 @@ impl Default for DesignStudioState {
             system_loading: false,
             system_error: None,
             system_selected_mode: None,
+            system_drafts: HashMap::new(),
             check_by_key: HashMap::new(),
             check_loading: false,
             check_error: None,
@@ -147,6 +402,340 @@ impl Default for DesignStudioState {
 }
 
 impl DesktopState {
+    /// Only people who can steer edit the design system (web `canEdit`: the role is not viewer).
+    pub fn design_system_can_edit(&self) -> bool {
+        !self.app.user.role.eq_ignore_ascii_case("viewer")
+    }
+
+    /// The loaded design system of `conv_id`.
+    pub fn design_system_of(&self, conv_id: ConversationId) -> Option<&DesignSystemData> {
+        self.design
+            .system_by_room
+            .get(&conv_id)
+            .and_then(|r| r.system.as_ref())
+    }
+
+    /// The draft of `conv_id`, or an empty one.
+    pub fn design_system_draft(&self, conv_id: ConversationId) -> Option<&DesignSystemDraft> {
+        self.design.system_drafts.get(&conv_id)
+    }
+
+    /// The number of unsaved changes of the design system of `conv_id`.
+    pub fn design_system_unsaved_count(&self, conv_id: ConversationId) -> usize {
+        match (self.design_system_of(conv_id), self.design.system_drafts.get(&conv_id)) {
+            (Some(sys), Some(draft)) => design_system_change_of(sys, draft).1,
+            _ => 0,
+        }
+    }
+
+    /// The draft of `conv_id` for an edit: it remembers the revision the edits begin on.
+    fn design_system_draft_for_edit(&mut self, conv_id: ConversationId) -> &mut DesignSystemDraft {
+        let revision = self
+            .design_system_of(conv_id)
+            .map(|s| s.revision.clone())
+            .filter(|r| !r.is_empty());
+        let draft = self.design.system_drafts.entry(conv_id).or_default();
+        if !draft.has_edits() {
+            draft.base_revision = revision;
+        }
+        if matches!(draft.status, DesignSaveStatus::Saved { .. }) {
+            draft.status = DesignSaveStatus::Idle;
+        }
+        draft
+    }
+
+    /// Sets the value text of `token` in `mode`. A text equal to the saved value drops the edit.
+    pub fn design_system_set_value(
+        &mut self,
+        conv_id: ConversationId,
+        mode: &str,
+        token: &str,
+        text: String,
+    ) {
+        if !self.design_system_can_edit() {
+            return;
+        }
+        let Some(sys) = self.design_system_of(conv_id) else {
+            return;
+        };
+        let saved = sys
+            .tokens
+            .iter()
+            .find(|t| t.name == token)
+            .and_then(|t| t.modes.get(mode))
+            .map(design_saved_raw);
+        let same = saved.as_ref().is_some_and(|raw| {
+            let shape = sys
+                .tokens
+                .iter()
+                .find(|t| t.name == token)
+                .and_then(|t| t.modes.get(mode));
+            design_token_value_from_text(&text, shape) == *raw
+        });
+        let key = (mode.to_string(), token.to_string());
+        let draft = self.design_system_draft_for_edit(conv_id);
+        draft.resets.remove(&key);
+        if same {
+            draft.values.remove(&key);
+        } else {
+            draft.values.insert(key, text);
+        }
+    }
+
+    /// Gives the value of `token` in `mode` (not the default mode) back to the default's.
+    pub fn design_system_reset_value(&mut self, conv_id: ConversationId, mode: &str, token: &str) {
+        if !self.design_system_can_edit() {
+            return;
+        }
+        let Some(sys) = self.design_system_of(conv_id) else {
+            return;
+        };
+        let overridden = design_token_has_override(sys, mode, token);
+        let key = (mode.to_string(), token.to_string());
+        let draft = self.design_system_draft_for_edit(conv_id);
+        draft.values.remove(&key);
+        if overridden {
+            draft.resets.insert(key);
+        }
+    }
+
+    /// Sets the guidelines text. A text equal to the saved one drops the edit.
+    pub fn design_system_set_guidelines(&mut self, conv_id: ConversationId, text: String) {
+        if !self.design_system_can_edit() {
+            return;
+        }
+        let Some(saved) = self.design_system_of(conv_id).map(|s| s.guidelines.clone()) else {
+            return;
+        };
+        let draft = self.design_system_draft_for_edit(conv_id);
+        draft.guidelines = (text != saved).then_some(text);
+    }
+
+    /// Sends the edits of `conv_id` with `baseRevision`. Nothing happens for a viewer, while a
+    /// save runs, during a conflict, or with no change.
+    pub fn save_design_system(&mut self, conv_id: ConversationId) -> bool {
+        if !self.design_system_can_edit() {
+            return false;
+        }
+        let Some(sys) = self.design_system_of(conv_id) else {
+            return false;
+        };
+        let Some(draft) = self.design.system_drafts.get(&conv_id) else {
+            return false;
+        };
+        if matches!(
+            draft.status,
+            DesignSaveStatus::Saving | DesignSaveStatus::Conflict { .. }
+        ) {
+            return false;
+        }
+        let (change, count) = design_system_change_of(sys, draft);
+        if count == 0 {
+            return false;
+        }
+        if let Some(draft) = self.design.system_drafts.get_mut(&conv_id) {
+            draft.status = DesignSaveStatus::Saving;
+        }
+        self.send_command(BackendCommand::SaveDesignSystem {
+            conv_id,
+            change: Box::new(change),
+            kind: DesignSaveKind::Edits { count },
+        });
+        true
+    }
+
+    /// Drops every unsaved edit of `conv_id`.
+    pub fn discard_design_system_edits(&mut self, conv_id: ConversationId) {
+        if let Some(draft) = self.design.system_drafts.get_mut(&conv_id) {
+            if draft.status == DesignSaveStatus::Saving {
+                return;
+            }
+            draft.values.clear();
+            draft.resets.clear();
+            draft.guidelines = None;
+            draft.base_revision = None;
+            draft.status = DesignSaveStatus::Idle;
+        }
+    }
+
+    /// Load again (after a conflict): loads the system and keeps the edits, which then apply to
+    /// the new revision.
+    pub fn reload_design_system_keeping_edits(&mut self, conv_id: ConversationId) {
+        let draft = self.design.system_drafts.entry(conv_id).or_default();
+        draft.status = DesignSaveStatus::Idle;
+        draft.reload_keeps_edits = true;
+        self.design.system_loading = true;
+        self.design.system_error = None;
+        self.send_command(BackendCommand::LoadDesignSystem { conv_id });
+    }
+
+    /// Adds an empty mode `name` (its slug). Returns the web's reason when it cannot.
+    pub fn add_design_system_mode(
+        &mut self,
+        conv_id: ConversationId,
+        name: &str,
+    ) -> Result<(), &'static str> {
+        if !self.design_system_can_edit() {
+            return Err("Only people who can steer can edit.");
+        }
+        let Some(sys) = self.design_system_of(conv_id) else {
+            return Err("There is no design system.");
+        };
+        if let Some(why) = design_mode_name_error(&sys.modes, name) {
+            return Err(why);
+        }
+        let slug = design_mode_slug(name);
+        if slug.is_empty() {
+            return Err("A mode name starts with a letter, then letters, numbers, or dashes.");
+        }
+        let base = (!sys.revision.is_empty()).then(|| sys.revision.clone());
+        self.send_mode_change(conv_id, slug, true, base);
+        Ok(())
+    }
+
+    /// Removes the mode `name` and its file. The default mode (the first) cannot go.
+    pub fn remove_design_system_mode(
+        &mut self,
+        conv_id: ConversationId,
+        name: &str,
+    ) -> Result<(), &'static str> {
+        if !self.design_system_can_edit() {
+            return Err("Only people who can steer can edit.");
+        }
+        let Some(sys) = self.design_system_of(conv_id) else {
+            return Err("There is no design system.");
+        };
+        match sys.modes.iter().position(|m| m == name) {
+            None => return Err("There is no such mode."),
+            Some(0) => return Err("The default mode is the tokens file: it cannot be removed."),
+            Some(_) => {}
+        }
+        let base = (!sys.revision.is_empty()).then(|| sys.revision.clone());
+        self.send_mode_change(conv_id, name.to_string(), false, base);
+        Ok(())
+    }
+
+    fn send_mode_change(
+        &mut self,
+        conv_id: ConversationId,
+        name: String,
+        add: bool,
+        base_revision: Option<String>,
+    ) {
+        self.design.system_drafts.entry(conv_id).or_default().mode_busy = true;
+        let change = DesignSystemChange {
+            modes: Some(HashMap::from([(name.clone(), add)])),
+            base_revision,
+            ..DesignSystemChange::default()
+        };
+        let kind = if add {
+            DesignSaveKind::AddMode(name)
+        } else {
+            DesignSaveKind::RemoveMode(name)
+        };
+        self.send_command(BackendCommand::SaveDesignSystem {
+            conv_id,
+            change: Box::new(change),
+            kind,
+        });
+    }
+
+    /// `DesignSystemSaved`: shows the new system; an edit save clears the edits and notes what
+    /// it saved.
+    pub(super) fn design_system_saved(
+        &mut self,
+        conv_id: ConversationId,
+        kind: DesignSaveKind,
+        base_revision: Option<String>,
+        system: DesignSystemData,
+    ) {
+        let new_revision = system.revision.clone();
+        let css = system.dist.get("tokens.css").copied().unwrap_or(0);
+        if self.app.active_session == Some(conv_id)
+            && self
+                .design
+                .system_selected_mode
+                .as_deref()
+                .is_none_or(|m| !system.modes.iter().any(|x| x == m))
+        {
+            self.design.system_selected_mode = system.modes.first().cloned();
+        }
+        self.design.system_by_room.insert(
+            conv_id,
+            DesignSystemResponse {
+                system: Some(system),
+                ..DesignSystemResponse::default()
+            },
+        );
+        let draft = self.design.system_drafts.entry(conv_id).or_default();
+        let (name, removed) = match kind {
+            DesignSaveKind::Edits { count } => {
+                draft.values.clear();
+                draft.resets.clear();
+                draft.guidelines = None;
+                draft.base_revision = None;
+                let size = if css > 0 {
+                    format!(" · tokens.css {:.1} KB", css as f64 / 1024.0)
+                } else {
+                    String::new()
+                };
+                draft.status = DesignSaveStatus::Saved {
+                    note: format!(
+                        "Saved {count} change{}{size}",
+                        if count == 1 { "" } else { "s" }
+                    ),
+                };
+                return;
+            }
+            DesignSaveKind::AddMode(name) => (name, false),
+            DesignSaveKind::RemoveMode(name) => (name, true),
+        };
+        draft.mode_busy = false;
+        if removed {
+            draft.values.retain(|(m, _), _| *m != name);
+            draft.resets.retain(|(m, _)| *m != name);
+        }
+        // The edits began on the revision that this change came from: they move with it.
+        if draft.base_revision.is_some() && draft.base_revision == base_revision {
+            draft.base_revision = Some(new_revision);
+        }
+        if matches!(
+            draft.status,
+            DesignSaveStatus::Idle | DesignSaveStatus::Saved { .. }
+        ) {
+            draft.status = DesignSaveStatus::Saved {
+                note: if removed {
+                    format!("Removed {name}")
+                } else {
+                    format!("Added the {name} mode")
+                },
+            };
+        }
+    }
+
+    /// `DesignSystemSaveRefused` and `DesignSystemSaveConflict`: an edit save keeps the edits and
+    /// shows why; a mode change shows a notice.
+    pub(super) fn design_system_save_failed(
+        &mut self,
+        conv_id: ConversationId,
+        kind: DesignSaveKind,
+        status: DesignSaveStatus,
+    ) {
+        let draft = self.design.system_drafts.entry(conv_id).or_default();
+        if let DesignSaveKind::Edits { .. } = kind {
+            draft.status = status;
+            return;
+        }
+        draft.mode_busy = false;
+        let error = match status {
+            DesignSaveStatus::Conflict { message } => message,
+            DesignSaveStatus::Refused { error, .. } => error,
+            _ => return,
+        };
+        self.app
+            .push_notice("error", format!("Design system: {error}"));
+    }
+
     /// Computes the `(id, current, versions)` signature of `room.artifacts` for `conv_id` (ST-12).
     fn design_artifacts_signature(&self, conv_id: ConversationId) -> DesignArtifactsSignature {
         self.app
@@ -416,5 +1005,368 @@ impl DesktopState {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod t139_tests {
+    //! P-226: the design system editor state (draft, save, conflict, refusal, modes).
+
+    use std::collections::HashMap;
+
+    use pp_protocol::types::{
+        DesignResolvedToken, DesignSystemChange, DesignSystemData, DesignSystemProblem,
+        DesignSystemResponse, DesignTokenModeValue,
+    };
+    use serde_json::{Value, json};
+    use tokio::sync::mpsc as tokio_mpsc;
+
+    use super::{DesignSaveStatus, design_mode_name_error, design_mode_slug};
+    use crate::app_state::DesktopState;
+    use crate::worker::{BackendCommand, BackendEvent, DesignSaveKind};
+
+    const CONV: u64 = 7;
+
+    fn mode_value(value: Value) -> DesignTokenModeValue {
+        DesignTokenModeValue {
+            css: value.as_str().unwrap_or_default().to_string(),
+            value,
+            ..Default::default()
+        }
+    }
+
+    fn token(name: &str, ty: &str, modes: &[(&str, Value)]) -> DesignResolvedToken {
+        DesignResolvedToken {
+            name: name.into(),
+            token_type: ty.into(),
+            modes: modes
+                .iter()
+                .map(|(m, v)| ((*m).to_string(), mode_value(v.clone())))
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn system(revision: &str, modes: &[&str]) -> DesignSystemData {
+        let mut extra = HashMap::new();
+        extra.insert("overrides".to_string(), json!({ "dark": ["color.brand"] }));
+        DesignSystemData {
+            name: "Pocket UI".into(),
+            modes: modes.iter().map(|m| (*m).to_string()).collect(),
+            tokens: vec![
+                token(
+                    "color.brand",
+                    "color",
+                    &[("light", json!("#111111")), ("dark", json!("#222222"))],
+                ),
+                token(
+                    "space.md",
+                    "dimension",
+                    &[
+                        ("light", json!({ "value": 16, "unit": "px" })),
+                        ("dark", json!({ "value": 16, "unit": "px" })),
+                    ],
+                ),
+            ],
+            guidelines: "Keep it calm.".into(),
+            revision: revision.into(),
+            extra,
+            ..Default::default()
+        }
+    }
+
+    type Rx = tokio_mpsc::UnboundedReceiver<BackendCommand>;
+
+    fn editor_state(role: &str) -> (DesktopState, Rx) {
+        let (tx, rx) = tokio_mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.app.active_session = Some(CONV);
+        st.app.user.role = role.into();
+        st.apply_backend_event(BackendEvent::DesignSystemLoaded {
+            conv_id: CONV,
+            response: DesignSystemResponse {
+                system: Some(system("rev1", &["light", "dark"])),
+                ..Default::default()
+            },
+        });
+        (st, rx)
+    }
+
+    fn drain(rx: &mut Rx) -> Vec<BackendCommand> {
+        let mut out = Vec::new();
+        while let Ok(c) = rx.try_recv() {
+            out.push(c);
+        }
+        out
+    }
+
+    fn saves(rx: &mut Rx) -> Vec<(DesignSystemChange, DesignSaveKind)> {
+        drain(rx)
+            .into_iter()
+            .filter_map(|c| match c {
+                BackendCommand::SaveDesignSystem {
+                    conv_id: CONV,
+                    change,
+                    kind,
+                } => Some((*change, kind)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn status(st: &DesktopState) -> DesignSaveStatus {
+        st.design_system_draft(CONV)
+            .map(|d| d.status.clone())
+            .unwrap_or_default()
+    }
+
+    /// Edits a value, a reset, and the guidelines, then saves.
+    fn edit_and_save(st: &mut DesktopState, rx: &mut Rx) -> DesignSystemChange {
+        st.design_system_set_value(CONV, "light", "color.brand", "#e85d3c".into());
+        st.design_system_set_value(CONV, "light", "space.md", "24px".into());
+        st.design_system_reset_value(CONV, "dark", "color.brand");
+        st.design_system_set_guidelines(CONV, "Be calm.".into());
+        assert_eq!(st.design_system_unsaved_count(CONV), 4);
+        assert!(st.save_design_system(CONV), "Save must send the edits");
+        let mut sent = saves(rx);
+        assert_eq!(sent.len(), 1, "one SaveDesignSystem command");
+        let (change, kind) = sent.remove(0);
+        assert_eq!(kind, DesignSaveKind::Edits { count: 4 });
+        assert_eq!(status(st), DesignSaveStatus::Saving);
+        change
+    }
+
+    #[test]
+    fn t139_save_sends_set_remove_guidelines_base_revision() {
+        let (mut st, mut rx) = editor_state("owner");
+        // A value equal to the saved one is no change.
+        st.design_system_set_value(CONV, "light", "space.md", "16px".into());
+        assert_eq!(st.design_system_unsaved_count(CONV), 0);
+        assert!(!st.save_design_system(CONV), "no change: nothing to send");
+        assert!(saves(&mut rx).is_empty());
+
+        // The edits begin on rev1. A reload to rev2 (another person saved) does not move them.
+        st.design_system_set_value(CONV, "light", "color.brand", "#000000".into());
+        st.apply_backend_event(BackendEvent::DesignSystemLoaded {
+            conv_id: CONV,
+            response: DesignSystemResponse {
+                system: Some(system("rev2", &["light", "dark"])),
+                ..Default::default()
+            },
+        });
+
+        let change = edit_and_save(&mut st, &mut rx);
+        let body = serde_json::to_value(&change).unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "set": [
+                    { "mode": "light", "token": "color.brand", "value": "#e85d3c" },
+                    { "mode": "light", "token": "space.md", "value": { "value": 24, "unit": "px" } }
+                ],
+                "remove": [{ "mode": "dark", "token": "color.brand" }],
+                "guidelines": "Be calm.",
+                "baseRevision": "rev1"
+            })
+        );
+
+        // A second Save while the first runs sends nothing.
+        assert!(!st.save_design_system(CONV));
+        assert!(saves(&mut rx).is_empty());
+
+        // Saved: the edits go, the note says what was saved, and the new system shows.
+        let mut saved = system("rev3", &["light", "dark"]);
+        saved.dist.insert("tokens.css".into(), 2048);
+        st.apply_backend_event(BackendEvent::DesignSystemSaved {
+            conv_id: CONV,
+            kind: DesignSaveKind::Edits { count: 4 },
+            base_revision: Some("rev1".into()),
+            system: Box::new(saved),
+        });
+        assert_eq!(st.design_system_unsaved_count(CONV), 0);
+        assert_eq!(
+            status(&st),
+            DesignSaveStatus::Saved {
+                note: "Saved 4 changes · tokens.css 2.0 KB".into()
+            }
+        );
+        assert_eq!(st.design_system_of(CONV).unwrap().revision, "rev3");
+    }
+
+    #[test]
+    fn t139_conflict_keeps_edits_and_disables_save() {
+        let (mut st, mut rx) = editor_state("owner");
+        edit_and_save(&mut st, &mut rx);
+        st.apply_backend_event(BackendEvent::DesignSystemSaveConflict {
+            conv_id: CONV,
+            kind: DesignSaveKind::Edits { count: 4 },
+            error: "The design system changed since you opened it. Load it again; your edits stay."
+                .into(),
+        });
+        assert!(matches!(status(&st), DesignSaveStatus::Conflict { .. }));
+        assert_eq!(st.design_system_unsaved_count(CONV), 4, "the edits stay");
+        assert!(!st.save_design_system(CONV), "Save is off during a conflict");
+        assert!(saves(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn t139_load_again_after_conflict_keeps_edits() {
+        let (mut st, mut rx) = editor_state("owner");
+        edit_and_save(&mut st, &mut rx);
+        st.apply_backend_event(BackendEvent::DesignSystemSaveConflict {
+            conv_id: CONV,
+            kind: DesignSaveKind::Edits { count: 4 },
+            error: "changed".into(),
+        });
+        st.reload_design_system_keeping_edits(CONV);
+        assert!(
+            drain(&mut rx)
+                .iter()
+                .any(|c| matches!(c, BackendCommand::LoadDesignSystem { conv_id: CONV })),
+            "Load again loads the system"
+        );
+        assert_eq!(status(&st), DesignSaveStatus::Idle);
+        st.apply_backend_event(BackendEvent::DesignSystemLoaded {
+            conv_id: CONV,
+            response: DesignSystemResponse {
+                system: Some(system("rev2", &["light", "dark"])),
+                ..Default::default()
+            },
+        });
+        assert_eq!(st.design_system_unsaved_count(CONV), 4, "the edits stay");
+        assert!(st.save_design_system(CONV));
+        let sent = saves(&mut rx);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].0.base_revision.as_deref(),
+            Some("rev2"),
+            "the edits now apply to the new revision"
+        );
+        assert_eq!(sent[0].0.set.len(), 2);
+        assert_eq!(sent[0].0.guidelines.as_deref(), Some("Be calm."));
+    }
+
+    #[test]
+    fn t139_refusal_shows_problems() {
+        let (mut st, mut rx) = editor_state("owner");
+        edit_and_save(&mut st, &mut rx);
+        st.apply_backend_event(BackendEvent::DesignSystemSaveRefused {
+            conv_id: CONV,
+            kind: DesignSaveKind::Edits { count: 4 },
+            error: "Bad token".into(),
+            problems: vec![DesignSystemProblem {
+                level: "error".into(),
+                message: "color.brand is not a color".into(),
+                ..Default::default()
+            }],
+        });
+        match status(&st) {
+            DesignSaveStatus::Refused { error, problems } => {
+                assert_eq!(error, "Bad token");
+                assert_eq!(problems.len(), 1);
+                assert_eq!(problems[0].message, "color.brand is not a color");
+            }
+            other => panic!("expected Refused, got {other:?}"),
+        }
+        assert_eq!(st.design_system_unsaved_count(CONV), 4, "the edits stay");
+        assert!(st.save_design_system(CONV), "Try again sends the edits again");
+        assert_eq!(saves(&mut rx).len(), 1);
+
+        // Discard drops every edit.
+        st.apply_backend_event(BackendEvent::DesignSystemSaveRefused {
+            conv_id: CONV,
+            kind: DesignSaveKind::Edits { count: 4 },
+            error: "Bad token".into(),
+            problems: Vec::new(),
+        });
+        st.discard_design_system_edits(CONV);
+        assert_eq!(st.design_system_unsaved_count(CONV), 0);
+        assert_eq!(status(&st), DesignSaveStatus::Idle);
+    }
+
+    #[test]
+    fn t139_modes_add_remove_limits() {
+        let modes: Vec<String> = ["light", "dark"].iter().map(|m| m.to_string()).collect();
+        assert_eq!(design_mode_name_error(&modes, ""), None);
+        assert_eq!(
+            design_mode_name_error(&modes, "Dark"),
+            Some("There is a mode by that name.")
+        );
+        assert_eq!(
+            design_mode_name_error(&modes, "9lives"),
+            Some("A mode name starts with a letter, then letters, numbers, or dashes.")
+        );
+        assert_eq!(design_mode_slug("High Contrast!"), "high-contrast");
+        let full: Vec<String> = (0..8).map(|i| format!("m{i}")).collect();
+        assert_eq!(
+            design_mode_name_error(&full, "extra"),
+            Some("A system can have 8 modes at most.")
+        );
+
+        let (mut st, mut rx) = editor_state("owner");
+        assert_eq!(
+            st.add_design_system_mode(CONV, "dark"),
+            Err("There is a mode by that name.")
+        );
+        assert_eq!(
+            st.remove_design_system_mode(CONV, "light"),
+            Err("The default mode is the tokens file: it cannot be removed.")
+        );
+        assert!(saves(&mut rx).is_empty(), "a refused mode change sends nothing");
+
+        assert_eq!(st.add_design_system_mode(CONV, "High Contrast"), Ok(()));
+        let sent = saves(&mut rx);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1, DesignSaveKind::AddMode("high-contrast".into()));
+        assert_eq!(
+            serde_json::to_value(&sent[0].0).unwrap(),
+            json!({ "modes": { "high-contrast": {} }, "baseRevision": "rev1" })
+        );
+
+        // An edit in dark, then dark goes: its edits go with it, and the others move to the
+        // new revision.
+        st.design_system_set_value(CONV, "dark", "color.brand", "#333333".into());
+        st.design_system_set_value(CONV, "light", "color.brand", "#444444".into());
+        assert_eq!(st.remove_design_system_mode(CONV, "dark"), Ok(()));
+        let sent = saves(&mut rx);
+        assert_eq!(sent[0].1, DesignSaveKind::RemoveMode("dark".into()));
+        assert_eq!(
+            serde_json::to_value(&sent[0].0).unwrap(),
+            json!({ "modes": { "dark": null }, "baseRevision": "rev1" })
+        );
+        st.apply_backend_event(BackendEvent::DesignSystemSaved {
+            conv_id: CONV,
+            kind: DesignSaveKind::RemoveMode("dark".into()),
+            base_revision: Some("rev1".into()),
+            system: Box::new(system("rev2", &["light"])),
+        });
+        assert_eq!(st.design_system_unsaved_count(CONV), 1);
+        assert!(st.save_design_system(CONV));
+        let sent = saves(&mut rx);
+        assert_eq!(sent[0].0.base_revision.as_deref(), Some("rev2"));
+        assert_eq!(sent[0].0.set.len(), 1);
+        assert_eq!(sent[0].0.set[0].mode, "light");
+
+        // A refused mode change is a notice; it does not touch the save status.
+        st.apply_backend_event(BackendEvent::DesignSystemSaveRefused {
+            conv_id: CONV,
+            kind: DesignSaveKind::AddMode("x".into()),
+            error: "A system has up to 8 modes.".into(),
+            problems: Vec::new(),
+        });
+        assert_eq!(status(&st), DesignSaveStatus::Saving);
+    }
+
+    #[test]
+    fn t139_viewer_cannot_save() {
+        let (mut st, mut rx) = editor_state("viewer");
+        assert!(!st.design_system_can_edit());
+        st.design_system_set_value(CONV, "light", "color.brand", "#e85d3c".into());
+        st.design_system_set_guidelines(CONV, "Mine now.".into());
+        assert_eq!(st.design_system_unsaved_count(CONV), 0, "a viewer makes no edit");
+        assert!(!st.save_design_system(CONV));
+        assert!(st.add_design_system_mode(CONV, "contrast").is_err());
+        assert!(st.remove_design_system_mode(CONV, "dark").is_err());
+        assert!(saves(&mut rx).is_empty(), "a viewer sends no save");
     }
 }
