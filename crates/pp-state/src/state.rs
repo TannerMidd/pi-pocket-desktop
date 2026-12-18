@@ -1355,6 +1355,7 @@ pub enum AppAction {
         id: ConversationId,
         name: String,
         create: bool,
+        track: Option<String>,
     },
     SetInstructions {
         id: ConversationId,

@@ -117,8 +117,12 @@ struct ShellBody<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SwitchBranchBody<'a> {
-    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     create: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    track: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -397,11 +401,21 @@ impl PocketClient {
         id: ConversationId,
         name: &str,
         create: bool,
+        track: Option<&str>,
     ) -> Result<String, ProtocolError> {
+        let name = if name.trim().is_empty() {
+            None
+        } else {
+            Some(name)
+        };
         let resp: BranchResponse = self
             .post_json(
                 &format!("/api/c/{id}/branch"),
-                &SwitchBranchBody { name, create },
+                &SwitchBranchBody {
+                    name,
+                    create,
+                    track,
+                },
             )
             .await?;
         Ok(resp.branch)
@@ -1026,6 +1040,42 @@ mod tests {
             "POST",
             "/api/c/9/branch",
             Some(json!({"track": "origin/feature"})),
+        );
+    }
+
+    #[tokio::test]
+    async fn b330b_switch_branch_sends_local_create_and_track_bodies() {
+        // Local branch switch omits `create` and `track`.
+        let (client, server) = mock(r#"{"branch":"main"}"#).await;
+        let branch = client.switch_branch(9, "main", false, None).await.unwrap();
+        assert_eq!(branch, "main");
+        server.await.unwrap().assert_call(
+            "POST",
+            "/api/c/9/branch",
+            Some(json!({"name": "main"})),
+        );
+
+        // Create a new local branch sets `create: true` and omits `track`.
+        let (client, server) = mock(r#"{"branch":"feat-x"}"#).await;
+        let branch = client.switch_branch(9, "feat-x", true, None).await.unwrap();
+        assert_eq!(branch, "feat-x");
+        server.await.unwrap().assert_call(
+            "POST",
+            "/api/c/9/branch",
+            Some(json!({"name": "feat-x", "create": true})),
+        );
+
+        // Track a remote branch sends `{ "track": "origin/x" }` without an empty `name`.
+        let (client, server) = mock(r#"{"branch":"x"}"#).await;
+        let branch = client
+            .switch_branch(9, "", false, Some("origin/x"))
+            .await
+            .unwrap();
+        assert_eq!(branch, "x");
+        server.await.unwrap().assert_call(
+            "POST",
+            "/api/c/9/branch",
+            Some(json!({"track": "origin/x"})),
         );
     }
 }

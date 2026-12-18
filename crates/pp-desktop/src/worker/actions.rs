@@ -117,8 +117,15 @@ pub(super) async fn handle_action(
                 prompts,
             });
         }
-        AppAction::SwitchBranch { id, name, create } => {
-            let _ = client.switch_branch(id, &name, create).await?;
+        AppAction::SwitchBranch {
+            id,
+            name,
+            create,
+            track,
+        } => {
+            let _ = client
+                .switch_branch(id, &name, create, track.as_deref())
+                .await?;
             let branches = client.get_branches(id).await?;
             emit(ServerEvent::BranchesLoaded {
                 conversation_id: id,
