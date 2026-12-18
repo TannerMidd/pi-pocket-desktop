@@ -552,15 +552,15 @@ const BUDGET_A11Y_5: PkgBudget = PkgBudget {
 const BUDGET_A11Y_6: PkgBudget = PkgBudget {
     prefixes: &["insp-tab-", "insp-close"],
     rows: &[
-        (View::InspectorFiles, WIDE, budget(0, 0, 8, 0, 0, 0, 9)),
-        (View::InspectorChanges, WIDE, budget(0, 0, 8, 0, 0, 0, 9)),
-        (View::InspectorPeople, WIDE, budget(0, 0, 8, 0, 0, 0, 9)),
-        (View::InspectorPeeks, WIDE, budget(0, 0, 8, 0, 0, 0, 9)),
-        (View::InspectorSubagents, WIDE, budget(0, 0, 8, 0, 0, 0, 9)),
-        (View::InspectorRunning, WIDE, budget(0, 0, 8, 0, 0, 0, 9)),
-        (View::InspectorBrowser, WIDE, budget(0, 0, 8, 0, 0, 0, 9)),
-        (View::InspectorPip, WIDE, budget(0, 0, 8, 0, 0, 0, 9)),
-        (View::InspectorDesign, WIDE, budget(0, 0, 8, 0, 0, 0, 9)),
+        (View::InspectorFiles, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorChanges, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorPeople, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorPeeks, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorSubagents, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorRunning, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorBrowser, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorPip, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::InspectorDesign, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     ],
 };
 
