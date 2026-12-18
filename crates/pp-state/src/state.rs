@@ -18,7 +18,6 @@ use pp_protocol::types::{
 use serde_json::Value;
 
 use crate::priority::{Priority, SeenClock, Slot};
-use crate::reducer::group_sessions_priority;
 use crate::themes::{
     ColumnWidth, Density, PaletteDef, ThemeLook, ThinkingMode, palette_at,
 };
@@ -1076,38 +1075,9 @@ impl AppState {
 
     /// Deterministic ordering of active sessions for `Mod+1..9` quick-jump shortcuts:
     /// pinned sessions first, followed by priority buckets (needs_you, ready_to_read, working, quiet).
+    /// A sidebar search does not change it (`Priority::workspace_order`).
     pub fn ordered_sessions_for_shortcuts(&self) -> Vec<&SessionListItem> {
-        let buckets = group_sessions_priority(self);
-        let mut ordered: Vec<&SessionListItem> = Vec::with_capacity(self.sessions.len());
-        let mut seen_ids: HashSet<ConversationId> = HashSet::new();
-
-        // Pinned non-archived sessions first (by updated_at desc)
-        let mut pinned: Vec<&SessionListItem> = self
-            .sessions
-            .iter()
-            .filter(|s| !s.is_archived() && self.pinned_sessions.contains(&s.id))
-            .collect();
-        pinned.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| b.id.cmp(&a.id)));
-        for s in pinned {
-            if seen_ids.insert(s.id) {
-                ordered.push(s);
-            }
-        }
-
-        for list in [
-            buckets.needs_you,
-            buckets.ready_to_read,
-            buckets.working,
-            buckets.quiet,
-        ] {
-            for s in list {
-                if seen_ids.insert(s.id) {
-                    ordered.push(s);
-                }
-            }
-        }
-
-        ordered
+        Priority::new(self).workspace_order()
     }
 
     /// Pushes a local user-action UI toast notice, applying web-parity retention (`kept()` in

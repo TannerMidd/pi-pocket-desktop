@@ -1,7 +1,8 @@
-//! The Priority slots of the session list, ported from the web app: `needOf`, `slotOf`, and
-//! `linkedAtWork` (`web/sessions.js`), `atWork` (`web/session-tree.js`), and `finishedUnseen`
-//! (`web/seen.js`). The Priority groups and the badge counts both come from `slot_of`, so a group
-//! and its count always agree.
+//! The Priority slots of the session list, ported from the web app: `needOf`, `slotOf`,
+//! `linkedAtWork`, `workState`, and `workCounts` (`web/sessions.js`), `atWork`
+//! (`web/session-tree.js`), `finishedUnseen` (`web/seen.js`), and the marks of Mark unread
+//! (`isUnread` / `setUnread`, `web/store-state.js`). The Priority groups and the badge counts both
+//! come from `slot_of`, so a group and its count always agree.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -36,16 +37,41 @@ pub enum Slot {
     Quiet,
 }
 
-/// The server's clock as this app knows it, and when this app started to keep seen marks.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The server's clock as this app knows it, when this app started to keep seen marks, and the
+/// sessions that the person marked unread here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SeenClock {
     /// Runs that ended before this server time are old news (web `since`). Set at the first `hello`.
     pub since: Option<u64>,
     /// Server clock minus local clock, in milliseconds, from the last `hello` that gave `now`.
     pub offset_ms: Option<i64>,
+    /// Sessions marked unread in this app (web `pocket.unread`), until they open again. Kept in
+    /// memory only; another server forgets them with the clock.
+    pub unread: HashSet<ConversationId>,
 }
 
 impl SeenClock {
+    /// Whether the person marked session `id` unread here (web `isUnread`).
+    pub fn is_unread(&self, id: ConversationId) -> bool {
+        self.unread.contains(&id)
+    }
+
+    /// Marks session `id` unread, or clears the mark (web `setUnread`). Returns `true` when the
+    /// mark changed.
+    pub fn set_unread(&mut self, id: ConversationId, unread: bool) -> bool {
+        if unread {
+            self.unread.insert(id)
+        } else {
+            self.unread.remove(&id)
+        }
+    }
+
+    /// Opening a session is reading it, however it opens: its mark goes (web `opened`). Returns
+    /// `true` when a mark went.
+    pub fn opened(&mut self, id: ConversationId) -> bool {
+        self.set_unread(id, false)
+    }
+
     /// Takes the server clock from a `hello` (`server.now`). Only the first `hello` sets `since`.
     pub fn on_hello(&mut self, server_now: Option<u64>, local_now: u64) {
         if let Some(now) = server_now {
@@ -109,9 +135,22 @@ pub fn need_of(
     since: Option<u64>,
     server_now: Option<u64>,
 ) -> Option<Need> {
+    need_marked(session, false, seen, since, server_now)
+}
+
+/// Web `needOf` with the Mark unread mark of `session` (`marked`): a marked failed run is unseen
+/// too (web `failedRun`).
+fn need_marked(
+    session: &SessionListItem,
+    marked: bool,
+    seen: u64,
+    since: Option<u64>,
+    server_now: Option<u64>,
+) -> Option<Need> {
     if session.waiting || session.approval.is_some() {
         Some(Need::Ask)
-    } else if session.is_failed() && finished_unseen(session, seen, since, server_now) {
+    } else if session.is_failed() && (marked || finished_unseen(session, seen, since, server_now))
+    {
         Some(Need::Failed)
     } else if failing_agents(session) {
         Some(Need::Agents)
@@ -146,6 +185,42 @@ pub fn linked_at_work(sessions: &[SessionListItem]) -> HashSet<ConversationId> {
         }
     }
     team
+}
+
+/// Where a session is at work (web `workState`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Work {
+    /// Pi, a subagent, a linked session, or a background command runs.
+    Working,
+    /// A call waits for an answer, a request waits for its provider's limit, or only queued
+    /// background commands are left.
+    Waiting,
+}
+
+/// How many sessions work and wait (web `workCounts`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorkCounts {
+    pub working: usize,
+    pub waiting: usize,
+}
+
+impl WorkCounts {
+    /// Both counts.
+    pub fn total(&self) -> usize {
+        self.working + self.waiting
+    }
+
+    /// `"2 working · 1 waiting"`, without a zero part (web `workWords`).
+    pub fn words(&self) -> String {
+        let mut parts = Vec::new();
+        if self.working > 0 {
+            parts.push(format!("{} working", self.working));
+        }
+        if self.waiting > 0 {
+            parts.push(format!("{} waiting", self.waiting));
+        }
+        parts.join(" · ")
+    }
 }
 
 /// What the slots of one list depend on besides each session: worked out once for the list.
@@ -194,10 +269,16 @@ impl<'a> Priority<'a> {
         )
     }
 
+    /// Whether the person marked `session` unread here (web `isUnread`).
+    pub fn marked(&self, session: &SessionListItem) -> bool {
+        self.state.seen_clock.is_unread(session.id)
+    }
+
     /// Web `needOf` for `session`.
     pub fn need_of(&self, session: &SessionListItem) -> Option<Need> {
-        need_of(
+        need_marked(
             session,
+            self.marked(session),
             self.seen(session),
             self.state.seen_clock.since,
             self.server_now,
@@ -213,9 +294,10 @@ impl<'a> Priority<'a> {
             && session.chat_at.is_some_and(|at| at > self.seen(session))
     }
 
-    /// Whether `session` shows as unread: a run ended unseen, or an unread chat.
+    /// Whether `session` shows as unread: marked unread here, a run ended unseen, or an unread
+    /// chat (web `slotOf`, the Ready to read test). The one unread rule of every row, tile, and menu.
     pub fn unread(&self, session: &SessionListItem) -> bool {
-        self.finished_unseen(session) || self.chat_unread(session)
+        self.marked(session) || self.finished_unseen(session) || self.chat_unread(session)
     }
 
     /// Whether `session` is at work, or waits for a linked session at work.
@@ -234,6 +316,73 @@ impl<'a> Priority<'a> {
         } else {
             Slot::Quiet
         }
+    }
+
+    /// Where `session` is at work (web `workState`): `None` when it is not.
+    pub fn work_state(&self, session: &SessionListItem) -> Option<Work> {
+        let subagents = session.subagents.as_ref().map_or(0, |counts| {
+            counts.get("working").copied().unwrap_or(0) + counts.get("waiting").copied().unwrap_or(0)
+        });
+        let background = session.background.unwrap_or(0);
+        if session.waiting || session.approval.is_some() || session.limited.is_some() {
+            Some(Work::Waiting)
+        } else if session.busy
+            || subagents > 0
+            || self.team.contains(&session.id)
+            || background > session.background_queued.unwrap_or(0)
+        {
+            Some(Work::Working)
+        } else if background > 0 {
+            Some(Work::Waiting)
+        } else {
+            None
+        }
+    }
+
+    /// How many sessions that are not archived work and wait (web `workCounts`): the rail and
+    /// Home count these.
+    pub fn work_counts(&self) -> WorkCounts {
+        let mut counts = WorkCounts::default();
+        for session in self.state.sessions.iter().filter(|s| !s.is_archived()) {
+            match self.work_state(session) {
+                Some(Work::Working) => counts.working += 1,
+                Some(Work::Waiting) => counts.waiting += 1,
+                None => {}
+            }
+        }
+        counts
+    }
+
+    /// The sessions that are not archived, in the order of the `Alt+1..9` shortcuts, Home, and
+    /// the folded rail: pins first, then the Priority groups (Needs you in `need_order`, the
+    /// others newest first). A sidebar search does not change it (web `workspaceOrder`).
+    pub fn workspace_order(&self) -> Vec<&'a SessionListItem> {
+        let state = self.state;
+        let mut current: Vec<&'a SessionListItem> =
+            state.sessions.iter().filter(|s| !s.is_archived()).collect();
+        current.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| b.id.cmp(&a.id)));
+
+        let mut ordered: Vec<&'a SessionListItem> = current
+            .iter()
+            .copied()
+            .filter(|s| state.pinned_sessions.contains(&s.id))
+            .collect();
+        let mut slots: [Vec<&'a SessionListItem>; 4] = Default::default();
+        for session in current {
+            if state.pinned_sessions.contains(&session.id) {
+                continue;
+            }
+            let at = match self.slot_of(session) {
+                Slot::Needs => 0,
+                Slot::Ready => 1,
+                Slot::Working => 2,
+                Slot::Quiet => 3,
+            };
+            slots[at].push(session);
+        }
+        slots[0].sort_by(|a, b| self.need_order(a, b));
+        ordered.extend(slots.into_iter().flatten());
+        ordered
     }
 
     /// How many sessions that are not archived are in `slot`.
@@ -318,6 +467,7 @@ mod tests {
         state.seen_clock = SeenClock {
             since: Some(since),
             offset_ms: Some(NOW as i64 - super::local_now_ms() as i64),
+            ..SeenClock::default()
         };
         state
     }
@@ -481,9 +631,15 @@ mod tests {
     fn t14_st11_since_is_set_by_the_first_hello_only() {
         let mut clock = SeenClock::default();
         clock.on_hello(Some(1_000), 400);
-        assert_eq!(clock, SeenClock { since: Some(1_000), offset_ms: Some(600) });
+        assert_eq!(
+            clock,
+            SeenClock { since: Some(1_000), offset_ms: Some(600), ..SeenClock::default() }
+        );
         clock.on_hello(Some(9_000), 10_000);
-        assert_eq!(clock, SeenClock { since: Some(1_000), offset_ms: Some(-1_000) });
+        assert_eq!(
+            clock,
+            SeenClock { since: Some(1_000), offset_ms: Some(-1_000), ..SeenClock::default() }
+        );
         assert_eq!(clock.server_now(20_000), Some(19_000));
 
         let mut state = AppState::default();
@@ -555,5 +711,127 @@ mod tests {
         state.active_session = None;
         state.user.id = "other".into();
         assert_eq!(slot_in(&group_sessions_priority(&state), 6), Some(Slot::Quiet), "own chat");
+    }
+
+    /// X-83: a rename (a new `updated_at`, the same run) never makes a read session unread, in
+    /// the one rule every row, tile, and menu uses (`Priority::unread`).
+    #[test]
+    fn t41_x83_rename_keeps_a_read_session_read() {
+        let read = SessionListItem {
+            id: 1,
+            ended_at: Some(NOW - 10_000),
+            updated_at: NOW - 9_000,
+            ..SessionListItem::default()
+        };
+        let mut state = state_with(vec![read], &[(1, NOW - 9_000)], 0);
+        let priority = Priority::new(&state);
+        assert!(!priority.unread(&state.sessions[0]), "read");
+
+        state.sessions[0].title = Some("Renamed".into());
+        state.sessions[0].updated_at = NOW - 1_000;
+        let priority = Priority::new(&state);
+        assert!(!priority.unread(&state.sessions[0]), "read, then renamed");
+        assert_eq!(priority.slot_of(&state.sessions[0]), Slot::Quiet);
+    }
+
+    /// X-84: Mark unread on a run that ended before `since` (old news by the seen rule) makes
+    /// it unread, in Ready to read; a marked failed run needs the person; opening clears it.
+    #[test]
+    fn t41_x84_mark_unread_on_an_old_run() {
+        let old = SessionListItem {
+            id: 1,
+            ended_at: Some(NOW - 50_000),
+            updated_at: NOW - 50_000,
+            ..SessionListItem::default()
+        };
+        let failed = SessionListItem {
+            id: 2,
+            failed: Some(true),
+            ..old.clone()
+        };
+        let mut state = state_with(vec![old, failed], &[], NOW - 40_000);
+        {
+            let priority = Priority::new(&state);
+            assert!(!priority.unread(&state.sessions[0]), "ended before since");
+            assert_eq!(priority.slot_of(&state.sessions[1]), Slot::Quiet);
+        }
+
+        assert!(state.seen_clock.set_unread(1, true));
+        assert!(state.seen_clock.set_unread(2, true));
+        assert!(!state.seen_clock.set_unread(2, true), "a mark is set once");
+        {
+            let priority = Priority::new(&state);
+            assert!(priority.unread(&state.sessions[0]), "marked unread");
+            assert_eq!(priority.slot_of(&state.sessions[0]), Slot::Ready);
+            assert_eq!(priority.need_of(&state.sessions[1]), Some(Need::Failed));
+            assert_eq!(priority.slot_of(&state.sessions[1]), Slot::Needs);
+        }
+        let buckets = group_sessions_priority(&state);
+        assert_eq!(ids(&buckets.ready_to_read), vec![1]);
+        assert_eq!(ids(&buckets.needs_you), vec![2]);
+
+        assert!(state.seen_clock.opened(1), "opening clears the mark");
+        assert!(!Priority::new(&state).unread(&state.sessions[0]));
+        crate::reducer::reset_server_scope(&mut state);
+        assert!(!state.seen_clock.is_unread(2), "another server forgets the marks");
+    }
+
+    /// X-86: the work counts follow web `workCounts`: a call, a provider limit, and queued
+    /// background commands wait; Pi, subagents, a linked session, and a running background
+    /// command work; an archived or idle session counts in neither.
+    #[test]
+    fn t41_x86_work_counts_follow_web_work_state() {
+        let s = |id| SessionListItem {
+            id,
+            updated_at: NOW - 1_000,
+            ..SessionListItem::default()
+        };
+        let sessions = vec![
+            SessionListItem { busy: true, ..s(1) },
+            SessionListItem { waiting: true, approval: Some(approval("a", NOW)), ..s(2) },
+            SessionListItem { limited: Some(NOW + 60_000), ..s(3) },
+            SessionListItem { background: Some(2), background_queued: Some(2), ..s(4) },
+            SessionListItem { background: Some(2), background_queued: Some(1), ..s(5) },
+            SessionListItem { subagents: counts("waiting", 1), ..s(6) },
+            s(7),
+            SessionListItem { busy: true, linked_from: Some(LinkRef { id: 7 }), ..s(8) },
+            SessionListItem { busy: true, archived: Some(true), ..s(9) },
+            SessionListItem { ended_at: Some(NOW - 5_000), ..s(10) },
+        ];
+        let state = state_with(sessions, &[], 0);
+        let work = Priority::new(&state).work_counts();
+        assert_eq!(work, super::WorkCounts { working: 5, waiting: 3 });
+        assert_eq!(work.total(), 8);
+        assert_eq!(work.words(), "5 working · 3 waiting");
+        assert_eq!(super::WorkCounts { working: 0, waiting: 1 }.words(), "1 waiting");
+    }
+
+    /// X-83: the shortcut order (Home, the folded rail, `Alt+1..9`) is pins, then the Priority
+    /// groups, and a sidebar search does not change it (web `workspaceOrder`).
+    #[test]
+    fn t41_x83_workspace_order_ignores_the_sidebar_search() {
+        let s = |id, updated_at| SessionListItem {
+            id,
+            title: Some(format!("s{id}")),
+            updated_at,
+            ..SessionListItem::default()
+        };
+        let mut state = state_with(
+            vec![
+                s(1, NOW - 9_000),
+                SessionListItem { busy: true, ..s(2, NOW - 8_000) },
+                SessionListItem { ended_at: Some(NOW - 7_000), ..s(3, NOW - 7_000) },
+                SessionListItem { waiting: true, ..s(4, NOW - 6_000) },
+                s(5, NOW - 5_000),
+                SessionListItem { archived: Some(true), ..s(6, NOW) },
+            ],
+            &[],
+            0,
+        );
+        state.pinned_sessions.insert(1);
+        let order = |state: &AppState| ids(&state.ordered_sessions_for_shortcuts());
+        assert_eq!(order(&state), vec![1, 4, 3, 2, 5]);
+        state.sidebar_search = "s5".into();
+        assert_eq!(order(&state), vec![1, 4, 3, 2, 5], "a search keeps the order");
     }
 }
