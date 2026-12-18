@@ -24,7 +24,14 @@ impl DesktopState {
                     ServerEvent::HistoryLoaded {
                         conversation_id,
                         page,
-                    } => Some((*conversation_id, page.entries.len())),
+                    } => {
+                        let around = page
+                            .extra
+                            .get(pp_state::HISTORY_REQUEST_KEY)
+                            .and_then(|req| req.get("around"))
+                            .and_then(serde_json::Value::as_u64);
+                        Some((*conversation_id, page.entries.len(), around))
+                    }
                     _ => None,
                 };
                 let is_invite_created = matches!(sev, ServerEvent::InviteCreated(_));
@@ -233,8 +240,9 @@ impl DesktopState {
                 if is_hello && self.app.rooms.is_empty() {
                     self.find.reset();
                 }
-                if let Some((cid, count)) = history_loaded {
+                if let Some((cid, count, around)) = history_loaded {
                     self.on_find_history_loaded(cid, count);
+                    self.on_history_loaded_scroll(cid, around);
                 }
                 if crate::ui::sidebar::activity_jobs_changed(
                     self,
@@ -393,6 +401,12 @@ impl DesktopState {
             // ── end of sessions.find lane header ──
             BackendEvent::HistoryPageFailed { conv_id } => {
                 self.on_find_history_page_failed(conv_id);
+                if self
+                    .pending_scroll_to_entry
+                    .is_some_and(|(cid, _)| cid == conv_id)
+                {
+                    self.pending_scroll_to_entry = None;
+                }
             }
             // ── lane: conversation ────────────────────────────────────────────
             //    conversation: add new items at the end of this lane.
