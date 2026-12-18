@@ -4190,3 +4190,55 @@ fn t104_x229_old_prefs_look_still_loads() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ── T-134: PiP quote and draft clear on scope change (X-296) ────────────────
+
+#[inline(never)]
+fn t134_x296_person_change_clears_pip() {
+    let mut st = t45_window();
+    t45_connect(&mut st, T45_A, "alice", 1_000);
+    st.ask_pip_about("alice quoted passage", Some(42));
+    st.pip_edit.replace_text("alice draft for PiP");
+    assert!(st.pip_quote.is_some());
+    assert_eq!(st.pip_edit.text, "alice draft for PiP");
+
+    st.take_backend_event(t45_hello("bob", 2_000));
+    assert!(
+        st.pip_quote.is_none(),
+        "X-296: switching person must drop PiP's quote"
+    );
+    assert!(
+        st.pip_edit.text.is_empty(),
+        "X-296: switching person must clear PiP's draft, got: {:?}",
+        st.pip_edit.text
+    );
+}
+
+#[inline(never)]
+fn t134_x296_server_change_clears_pip() {
+    let mut st = t45_window();
+    t45_connect(&mut st, T45_A, "alice", 1_000);
+    st.ask_pip_about("server A passage", Some(7));
+    st.pip_edit.replace_text("server A draft");
+    assert!(st.pip_quote.is_some());
+    assert_eq!(st.pip_edit.text, "server A draft");
+
+    st.take_backend_event(BackendEvent::Server(ServerEvent::Connected {
+        url: T45_B.into(),
+    }));
+    assert!(
+        st.pip_quote.is_none(),
+        "X-296: switching server must drop PiP's quote"
+    );
+    assert!(
+        st.pip_edit.text.is_empty(),
+        "X-296: switching server must clear PiP's draft, got: {:?}",
+        st.pip_edit.text
+    );
+}
+
+#[test]
+fn t134_x296_scope_change_drops_pip_quote_and_draft() {
+    t134_x296_person_change_clears_pip();
+    t134_x296_server_change_clears_pip();
+}
