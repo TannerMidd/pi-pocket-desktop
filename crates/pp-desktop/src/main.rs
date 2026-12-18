@@ -140,6 +140,19 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
 /// server hears it as this tab's visibility (P-046, P-047).
 fn on_focus(s: &mut DesktopState, focused: bool, _tx: &mut Tx) {
     s.set_window_focused(focused);
+    if !focused && s.alt_held {
+        s.alt_held = false;
+        s.app.sessions_rev = s.app.sessions_rev.wrapping_add(1);
+    }
+}
+
+/// Holding plain Alt reveals 1–9 session shortcut badges in the sidebar and top-bar tabs (P-034).
+fn on_modifiers(s: &mut DesktopState, mods: rune::Mods, tx: &mut Tx) {
+    let next = mods.alt && !mods.ctrl && !mods.cmd && !tx.key_modifier_state().alt_graph();
+    if s.alt_held != next {
+        s.alt_held = next;
+        s.app.sessions_rev = s.app.sessions_rev.wrapping_add(1);
+    }
 }
 
 /// The system's notifier (P-047). A click on a notification brings this window forward and
@@ -246,6 +259,7 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
 
     app.on_key_capture(on_key_capture)
         .on_focus(on_focus)
+        .on_modifiers(on_modifiers)
         .on_quit_cleanup(QUIT_SERVER_WAIT + Duration::from_secs(1), |st, cleanup, _| {
             // X-116: the newest snapshot goes to the one writer, which writes it once.
             st.save_prefs();

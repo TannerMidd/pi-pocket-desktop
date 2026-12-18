@@ -106,6 +106,60 @@ impl DesktopState {
         }
         self.bump_changes_ui();
     }
+
+    /// Jumps to the next (`forward == true`) or previous (`forward == false`) change hunk in the
+    /// Changes diff view, advancing to the adjacent changed file at the boundary (`P-035`).
+    pub(crate) fn step_diff_change(&mut self, forward: bool, tx: &mut rune::Tx) -> bool {
+        if self.diff_state.files().is_empty() {
+            self.sync_diff_state();
+        }
+        if self.diff_state.next_hunk(forward, tx) {
+            self.bump_changes_ui();
+            return true;
+        }
+        let Some(cid) = self.app.active_session else {
+            return false;
+        };
+        let target = {
+            let Some(room) = self.app.rooms.get(&cid) else {
+                return false;
+            };
+            let Some(changes) = room.changes.as_ref() else {
+                return false;
+            };
+            if changes.files.len() <= 1 {
+                return false;
+            }
+            let cur = room
+                .selected_diff_path
+                .as_deref()
+                .and_then(|sel| changes.files.iter().position(|f| f.path == sel))
+                .unwrap_or_else(|| self.diff_selected_idx.min(changes.files.len() - 1));
+            if forward {
+                (cur + 1 < changes.files.len()).then_some(cur + 1)
+            } else {
+                cur.checked_sub(1)
+            }
+        };
+        let Some(next_idx) = target else {
+            return false;
+        };
+        select_diff_file_at(self, cid, next_idx);
+        true
+    }
+
+    /// Cycles the Changes diff layout (`Auto -> Split -> Unified -> Auto`) and posts a brief
+    /// status notice matching `web/diff.js` (`P-035`).
+    pub(crate) fn cycle_diff_layout(&mut self) -> DiffLayout {
+        let next = self.app.diff_layout.next();
+        self.set_diff_layout(next);
+        self.save_prefs();
+        self.app.push_notice(
+            "info",
+            format!("Diffs: {}.", next.label().to_ascii_lowercase()),
+        );
+        next
+    }
 }
 
 // ---------------------------------------------------------------------------

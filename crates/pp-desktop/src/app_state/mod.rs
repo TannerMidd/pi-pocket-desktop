@@ -469,6 +469,8 @@ pub struct DesktopState {
     // ── end of sessions.list lane header ──
     /// Session index / family board view state (scope, sort, dropdowns, search) (B3-26g).
     pub(crate) session_index: Option<Box<crate::ui::boards::SessionIndexState>>,
+    /// Whether Alt is held to show 1–9 shortcut badges on sidebar rows and top-bar tabs (P-034).
+    pub alt_held: bool,
     // ── lane: sessions.actions ────────────────────────────────────────
     //    sessions.actions: add new items at the end of this lane.
     // ── end of sessions.actions lane header ──
@@ -910,6 +912,7 @@ impl DesktopState {
             //    sessions.list: add new items at the end of this lane.
             // ── end of sessions.list lane header ──
             session_index: None,
+            alt_held: false,
             // ── lane: sessions.actions ────────────────────────────────────────
             //    sessions.actions: add new items at the end of this lane.
             // ── end of sessions.actions lane header ──

@@ -148,11 +148,27 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
                         folder_color.alpha(0.65)
                     }),
             )
-            .child(
-                text(format!("{}", idx + 1))
-                    .font(TextStyle::new(10.5, 500.0).mono().lh(14.0))
-                    .color(if is_active { t.muted } else { t.faint }),
-            )
+            .child(if s.alt_held {
+                el().key(format!("session-tab-alt-num-{sess_id}"))
+                    .min_w(16.0)
+                    .h(16.0)
+                    .px(4.0)
+                    .center()
+                    .radius(4.0)
+                    .fill(t.brand_soft)
+                    .border(1.0, t.brand.alpha(0.5))
+                    .child(
+                        text(format!("{}", idx + 1))
+                            .font(TextStyle::new(10.0, 620.0).mono().lh(12.0))
+                            .color(t.brand),
+                    )
+            } else {
+                el().key(format!("session-tab-num-{sess_id}")).child(
+                    text(format!("{}", idx + 1))
+                        .font(TextStyle::new(10.5, 500.0).mono().lh(14.0))
+                        .color(if is_active { t.muted } else { t.faint }),
+                )
+            })
             .child(tab_status_dot(mark, folder_color, &t))
             .child(
                 text(sess.display_title())
