@@ -427,12 +427,20 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
             .child(
                 row()
                     .gap(6.0)
-                    .child(pill_choice("invite-role-steer", "Can steer", !role_is_viewer, k, t, |st| {
-                        st.invite_role = "guest".to_string();
-                    }))
-                    .child(pill_choice("invite-role-view", "View only", role_is_viewer, k, t, |st| {
-                        st.invite_role = "viewer".to_string();
-                    })),
+                    .child(
+                        pill_choice("invite-role-steer", "Can steer", !role_is_viewer, k, t, |st| {
+                            st.invite_role = "guest".to_string();
+                        })
+                        .min_h(24.0)
+                        .items_center(),
+                    )
+                    .child(
+                        pill_choice("invite-role-view", "View only", role_is_viewer, k, t, |st| {
+                            st.invite_role = "viewer".to_string();
+                        })
+                        .min_h(24.0)
+                        .items_center(),
+                    ),
             );
 
         // Scope selector
@@ -450,30 +458,38 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
             .child(
                 row()
                     .gap(6.0)
-                    .child(pill_choice(
-                        "invite-scope-all",
-                        "Every session",
-                        !scope_session,
-                        k,
-                        t,
-                        |st| {
-                            st.invite_scope_session = false;
-                        },
-                    ))
-                    .child(pill_choice(
-                        "invite-scope-one",
-                        &scope_label,
-                        scope_session,
-                        k,
-                        t,
-                        move |st| {
-                            if active_cid.is_some() {
-                                st.invite_scope_session = true;
-                            } else {
-                                st.app.push_notice("info", "Open a session first to scope an invite");
-                            }
-                        },
-                    )),
+                    .child(
+                        pill_choice(
+                            "invite-scope-all",
+                            "Every session",
+                            !scope_session,
+                            k,
+                            t,
+                            |st| {
+                                st.invite_scope_session = false;
+                            },
+                        )
+                        .min_h(24.0)
+                        .items_center(),
+                    )
+                    .child(
+                        pill_choice(
+                            "invite-scope-one",
+                            &scope_label,
+                            scope_session,
+                            k,
+                            t,
+                            move |st| {
+                                if active_cid.is_some() {
+                                    st.invite_scope_session = true;
+                                } else {
+                                    st.app.push_notice("info", "Open a session first to scope an invite");
+                                }
+                            },
+                        )
+                        .min_h(24.0)
+                        .items_center(),
+                    ),
             );
 
         body = body.child(role_row).child(scope_row);
@@ -484,16 +500,20 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
         let durations: &[(&str, u32)] = &[("15m", 15), ("1h", 60), ("1d", 1440), ("1w", 10080)];
         let mut dur_pills = row().gap(6.0);
         for &(lbl, mins) in durations {
-            dur_pills = dur_pills.child(pill_choice(
-                &format!("invite-dur-{mins}"),
-                lbl,
-                minutes == mins,
-                k,
-                t,
-                move |st| {
-                    st.invite_minutes = mins;
-                },
-            ));
+            dur_pills = dur_pills.child(
+                pill_choice(
+                    &format!("invite-dur-{mins}"),
+                    lbl,
+                    minutes == mins,
+                    k,
+                    t,
+                    move |st| {
+                        st.invite_minutes = mins;
+                    },
+                )
+                .min_h(24.0)
+                .items_center(),
+            );
         }
         body = body.child(
             row()
@@ -673,6 +693,7 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                     .center()
                     .child(
                         el().key("invite-qr-image")
+                            .label("QR code for the invite link")
                             .size(196.0, 196.0)
                             .pixels_fit(&px, SurfaceFit::Fit),
                     ),
@@ -1609,6 +1630,116 @@ mod a11y22_tests {
     fn a11y22_x318_invite_copy_buttons_are_tab_stops_24pt() {
         check_invite_copy_buttons();
         check_connect_copy_cmd_button();
+    }
+
+    #[inline(never)]
+    fn a11y25_sm08_check_invite_chips_and_qr() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.user.id = "u-me".into();
+        st.app.user.role = "owner".into();
+        // Enable collaboration mode (`server_meta.extra["collab"] >= 2`) so role & scope chips
+        // render, matching real multi-user server data.
+        st.app
+            .server_meta
+            .extra
+            .insert("collab".into(), serde_json::json!(5));
+        st.app.users = vec![
+            pp_protocol::types::UserSummary {
+                id: "u-me".into(),
+                name: "Owner".into(),
+                role: "owner".into(),
+                avatar: None,
+                online: true,
+                last_seen: None,
+                sessions: None,
+            },
+            pp_protocol::types::UserSummary {
+                id: "u-guest".into(),
+                name: "Guest".into(),
+                role: "guest".into(),
+                avatar: None,
+                online: false,
+                last_seen: None,
+                sessions: None,
+            },
+        ];
+        st.invite_as_owner = false;
+        let qr_px = rune::Pixels::from_rgba(4, 4, vec![255u8; 4 * 4 * 4]);
+        st.invite_qr_pixels = Some(("1234567890".into(), qr_px));
+        st.app.active_invite = Some(InviteResponse {
+            code: "1234567890".into(),
+            minutes: 60,
+            url: "https://pocket.example.test/join/1234567890".into(),
+            local: false,
+            svg: None,
+            alternatives: Vec::new(),
+            ..InviteResponse::default()
+        });
+        st.overlay = Some(Overlay::Invite);
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, VIEW, Env::new(true, 1.0));
+        let mut clock = 0.0;
+        settle(&mut rt, &mut clock);
+
+        let chip_keys = [
+            "invite-role-steer",
+            "invite-role-view",
+            "invite-scope-all",
+            "invite-scope-one",
+            "invite-dur-15",
+            "invite-dur-60",
+            "invite-dur-1440",
+            "invite-dur-10080",
+        ];
+        let els = rt.elements();
+        for key in chip_keys {
+            let el = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("SM-08: missing invite chip `{key}`"));
+            assert!(
+                el.target[2] >= 24.0 && el.target[3] >= 24.0,
+                "SM-08: `{key}` hit target must be >= 24x24 pt, got {}x{}",
+                el.target[2],
+                el.target[3]
+            );
+            assert!(el.focusable, "SM-08: `{key}` must stay focusable");
+        }
+
+        let qr_el = els
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("invite-qr-image"))
+            .expect("SM-08: missing `invite-qr-image`");
+        assert_eq!(
+            qr_el.accessible_name.as_deref().or(qr_el.label.as_deref()),
+            Some("QR code for the invite link"),
+            "SM-08: `invite-qr-image` must be named \"QR code for the invite link\""
+        );
+
+        let bad: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                let k = i.key.as_deref().unwrap_or("");
+                chip_keys.contains(&k) || k == "invite-qr-image"
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "SM-08: invite chips and QR image must have zero a11y audit issues, got {bad:#?}"
+        );
+    }
+
+    #[test]
+    fn a11y25_sm08_invite_chips_24pt_and_qr_named() {
+        a11y25_sm08_check_invite_chips_and_qr();
     }
 }
 
