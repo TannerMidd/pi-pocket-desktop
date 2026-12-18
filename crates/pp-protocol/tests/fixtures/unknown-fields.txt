@@ -20,7 +20,6 @@ GET_/api/fs drives                                        P-185 folder picker Wi
 GET_/api/running/board sessions[].prompt                  P-193 running board search (session prompt)
 GET_/api/running/board sessions[].tasks[].since           P-195 running board timeline (task start)
 GET_/api/sessions [].worktreeAutoReleaseDisqualified      P-018 automatic worktree clean-up
-GET_/api/spend teams                                      X-16 spend team grouping
 GET_/api/x/gallery/index entries[].author                 P-236 gallery entry details and source
 GET_/api/x/gallery/index entries[].files                  P-236 gallery entry details and source
 GET_/api/x/gallery/index entries[].minPocket              X-03 NEW: gallery compatibility (minPocket, pocketApi) and revoked badges have no ISSUES row

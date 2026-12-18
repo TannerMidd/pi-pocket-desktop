@@ -662,6 +662,13 @@ impl DesktopState {
             // ── lane: settings.usage ──────────────────────────────────────────
             //    settings.usage: add new items at the end of this lane.
             // ── end of settings.usage lane header ──
+            BackendEvent::SpendBudgetSaved => {
+                self.usage_spend_ui.on_save_succeeded();
+                self.budget_edit.clear();
+            }
+            BackendEvent::SpendBudgetFailed { error } => {
+                self.usage_spend_ui.on_save_failed(error);
+            }
             // ── lane: tools.memory_schedules ──────────────────────────────────
             //    tools.memory_schedules: add new items at the end of this lane.
             // ── end of tools.memory_schedules lane header ──

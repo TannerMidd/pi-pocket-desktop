@@ -146,6 +146,26 @@ pub struct SpendSessionRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SpendTeamMemberRow {
+    pub id: ConversationId,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub spent: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpendTeamRow {
+    pub lead: ConversationId,
+    #[serde(default)]
+    pub spent: f64,
+    #[serde(default)]
+    pub members: Vec<SpendTeamMemberRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SpendPersonRow {
     pub id: String,
     #[serde(default)]
@@ -163,6 +183,8 @@ pub struct SpendSummary {
     pub total: Option<f64>,
     #[serde(default)]
     pub sessions: Vec<SpendSessionRow>,
+    #[serde(default)]
+    pub teams: Vec<SpendTeamRow>,
     #[serde(default)]
     pub people: Vec<SpendPersonRow>,
 }

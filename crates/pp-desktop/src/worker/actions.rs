@@ -370,8 +370,18 @@ pub(super) async fn handle_action(
             emit(ServerEvent::SpendLoaded(summary));
         }
         AppAction::SetSessionBudget { session, budget } => {
-            let summary = client.set_session_budget(session, budget).await?;
-            emit(ServerEvent::SpendLoaded(summary));
+            match client.set_session_budget(session, budget).await {
+                Ok(summary) => {
+                    emit(ServerEvent::SpendLoaded(summary));
+                    emit_ev(BackendEvent::SpendBudgetSaved);
+                }
+                Err(err) => {
+                    emit_ev(BackendEvent::SpendBudgetFailed {
+                        error: super::user_facing_error(&err),
+                    });
+                    return Err(err);
+                }
+            }
         }
         // ── lane: tools.memory_schedules ──────────────────────────────────
         //    tools.memory_schedules: add new items at the end of this lane.

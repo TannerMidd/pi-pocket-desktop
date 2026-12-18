@@ -202,6 +202,20 @@ async fn handle_command(
         // ── lane: settings.usage ──────────────────────────────────────────
         //    settings.usage: add new items at the end of this lane.
         // ── end of settings.usage lane header ──
+        BackendCommand::SetPersonBudget { person, budget } => {
+            match client.set_person_budget(&person, budget).await {
+                Ok(summary) => {
+                    emit_srv(ServerEvent::SpendLoaded(summary));
+                    emit(BackendEvent::SpendBudgetSaved);
+                }
+                Err(err) => {
+                    emit(BackendEvent::SpendBudgetFailed {
+                        error: user_facing_error(&err),
+                    });
+                    return Err(err);
+                }
+            }
+        }
         // ── lane: tools.memory_schedules ──────────────────────────────────
         //    tools.memory_schedules: add new items at the end of this lane.
         // ── end of tools.memory_schedules lane header ──

@@ -284,6 +284,11 @@ pub enum BackendCommand {
     // ── lane: settings.usage ──────────────────────────────────────────
     //    settings.usage: add new items at the end of this lane.
     // ── end of settings.usage lane header ──
+    /// Sets or clears a person's spend limit (`POST /api/spend { person, budget }`, P-172).
+    SetPersonBudget {
+        person: String,
+        budget: Option<f64>,
+    },
     // ── lane: tools.memory_schedules ──────────────────────────────────
     //    tools.memory_schedules: add new items at the end of this lane.
     // ── end of tools.memory_schedules lane header ──
@@ -863,6 +868,7 @@ impl BackendCommand {
             // ── lane: settings.usage ──────────────────────────────────────────
             //    settings.usage: add new items at the end of this lane.
             // ── end of settings.usage lane header ──
+            Self::SetPersonBudget { .. } => false,
             // ── lane: tools.memory_schedules ──────────────────────────────────
             //    tools.memory_schedules: add new items at the end of this lane.
             // ── end of tools.memory_schedules lane header ──
@@ -1199,6 +1205,12 @@ pub enum BackendEvent {
     // ── lane: settings.usage ──────────────────────────────────────────
     //    settings.usage: add new items at the end of this lane.
     // ── end of settings.usage lane header ──
+    /// A person or session spend budget update succeeded (P-172).
+    SpendBudgetSaved,
+    /// A person or session spend budget update failed with a user-facing message (P-172).
+    SpendBudgetFailed {
+        error: String,
+    },
     // ── lane: tools.memory_schedules ──────────────────────────────────
     //    tools.memory_schedules: add new items at the end of this lane.
     // ── end of tools.memory_schedules lane header ──
