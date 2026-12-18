@@ -1,10 +1,10 @@
 
 use pp_state::InspectorTab;
 use rune::{Color, Cursor, El, Icon, ScrollSpec, TextStyle, col, el, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 
 
@@ -377,7 +377,7 @@ pub(super) fn render_tools_page(s: &DesktopState, t: &PocketTokens, k: &Kit) -> 
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(body_inner)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     col()
         .key("sidebar-tools-page")

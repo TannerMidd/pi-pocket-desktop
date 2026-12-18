@@ -1,10 +1,10 @@
 use pp_protocol::types::{UsageProvider, UsageWindow};
 use pp_state::AppAction;
 use rune::{El, ScrollSpec, col, el, row, text};
-use rune_kit::{Kit, ScrollBar, TextInput};
+use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 
 use super::widgets::{modal_shell, modal_header, section_card, progress_bar, badge_pill, compact_btn, compact_icon_btn, danger_compact_icon_btn};
@@ -376,7 +376,7 @@ pub fn render_usage_spend_modal(s: &DesktopState, k: &Kit) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(content)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     let card = col()
         .w_full()

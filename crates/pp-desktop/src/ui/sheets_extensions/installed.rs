@@ -3,10 +3,10 @@ use pp_protocol::types::{
 };
 use pp_state::AppAction;
 use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text};
-use rune_kit::{Kit, ScrollBar, TextInput};
+use rune_kit::{Kit, TextInput};
 
 use crate::app_state::DesktopState;
-use crate::theme_kit::PocketTokens;
+use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 
 use super::widgets::{is_drop_in, resolve_selected_file, wrapped_text, icon_badge_pill, secondary_button};
@@ -251,7 +251,7 @@ fn render_module_list_pane(
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(list_inner)
-        .scroll_bar(k);
+        .pocket_scroll_bar(k);
 
     col()
         .key("ext-list-pane")
