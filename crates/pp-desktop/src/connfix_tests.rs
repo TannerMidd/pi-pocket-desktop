@@ -2098,3 +2098,28 @@ fn connfix6_x207_typed_connect_to_set_aside_server_is_kept() {
         "X-193: a connection to another server stays while the set-aside server restarts"
     );
 }
+
+// ── CONN-FIX-7b ──────────────────────────────────────────────────────────────────────────────
+//
+// The quit asks the worker to stop every server process tree that this app started, and waits
+// for its signal, bounded (`worker/spawn/connfix7b_tests.rs` tests the stop itself).
+
+#[test]
+fn connfix7b_quit_asks_the_worker_to_stop_its_servers() {
+    let (mut st, mut rx) = on_server_a_with_a_session();
+    drain(&mut rx);
+    let done = st.stop_servers_for_quit();
+    let cmds = drain(&mut rx);
+    let asked: Vec<_> = cmds
+        .iter()
+        .filter(|c| format!("{c:?}").starts_with("StopServersForQuit"))
+        .collect();
+    assert_eq!(asked.len(), 1, "CONN-FIX-7b: the quit asks the worker once: {cmds:?}");
+    assert!(done.is_some(), "the quit waits for the worker's signal");
+
+    // A demo run has no worker: the quit asks nothing and waits for nothing.
+    let (tx, mut demo_rx) = unbounded_channel();
+    let mut demo = DesktopState::new_with_demo(Some(tx), None, true);
+    assert!(demo.stop_servers_for_quit().is_none());
+    assert!(drain(&mut demo_rx).is_empty());
+}

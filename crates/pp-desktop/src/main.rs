@@ -39,7 +39,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 use crate::app_state::DesktopState;
 use crate::keys::{on_key, on_key_capture};
 use crate::notify::Notifier as _;
-use crate::worker::{BackendCommand, BackendEvent, LaunchConfig};
+use crate::worker::{BackendCommand, BackendEvent, LaunchConfig, QUIT_SERVER_WAIT};
 
 fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
     s.now_secs = now;
@@ -238,11 +238,17 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
 
     app.on_key_capture(on_key_capture)
         .on_focus(on_focus)
-        .on_quit_cleanup(Duration::from_secs(2), |st, cleanup, _| {
+        .on_quit_cleanup(QUIT_SERVER_WAIT + Duration::from_secs(1), |st, cleanup, _| {
             // X-116: the newest snapshot goes to the one writer, which writes it once.
             st.save_prefs();
+            // CONN-FIX-7b: the servers that this app started stop with it (bounded).
+            let servers = st.stop_servers_for_quit();
+            let deadline = std::time::Instant::now() + QUIT_SERVER_WAIT;
             std::thread::spawn(move || {
                 prefs_writer::flush(Duration::from_secs(2));
+                if let Some(done) = servers {
+                    done.wait(deadline.saturating_duration_since(std::time::Instant::now()));
+                }
                 cleanup.finish();
             });
         })

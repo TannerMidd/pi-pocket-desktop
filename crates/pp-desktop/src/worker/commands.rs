@@ -696,6 +696,9 @@ pub enum BackendCommand {
     /// The person closed the Connect dialog: a `TryConnect` that is still under way ends, and
     /// the working connection stays (SF-01). The worker loop runs it.
     CancelConnect,
+    /// The app quits (CONN-FIX-7b): the worker stops every server process tree that this app
+    /// started, then sets `done`. A server that the app found running stays.
+    StopServersForQuit { done: super::QuitSignal },
 }
 
 /// Classifies an [`AppAction`] as passive/background (`true`) vs. user-initiated (`false`).
@@ -1133,6 +1136,7 @@ impl BackendCommand {
             //    protocol: add new items at the end of this lane.
             // ── end of protocol lane header ──
             Self::TryConnect { .. } | Self::CancelConnect => true,
+            Self::StopServersForQuit { .. } => true,
         }
     }
 }

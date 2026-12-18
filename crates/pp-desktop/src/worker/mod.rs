@@ -45,7 +45,7 @@ mod tests;
 
 pub(crate) use cmd_artifacts::default_downloads_dir;
 pub use commands::{BackendCommand, BackendEvent, HiddenToken};
-pub use spawn::{LaunchConfig, spawn_backend_worker};
+pub use spawn::{LaunchConfig, QUIT_SERVER_WAIT, QuitSignal, spawn_backend_worker};
 #[cfg(test)]
 pub(crate) use spawn::connfix6_probe;
 

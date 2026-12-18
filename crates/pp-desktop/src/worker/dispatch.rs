@@ -419,7 +419,9 @@ async fn handle_command(
         // ── end of protocol lane header ──
         // Handled in the worker loop (`spawn/connect.rs` `ConnectAttempts`); they never reach
         // this dispatcher.
-        BackendCommand::TryConnect { .. } | BackendCommand::CancelConnect => {}
+        BackendCommand::TryConnect { .. }
+        | BackendCommand::CancelConnect
+        | BackendCommand::StopServersForQuit { .. } => {}
     }
     Ok(())
 }

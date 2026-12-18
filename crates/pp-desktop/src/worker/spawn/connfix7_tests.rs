@@ -12,11 +12,12 @@ use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 
 use super::launcher::{SpawnedServer, process_runs, shutdown_managed_child};
 use super::start_guard::{STOPPING_PREVIOUS, ServerStops, StartedChild, wait_for_stops};
-use super::{EmitServer, LocalStartResult, end_local_start, end_worker_starts};
+use super::quit::stop_for_quit;
+use super::{EmitServer, LocalStartResult, end_local_start};
 
 /// How a stand-in launcher acts when its standard input ends.
 #[derive(Clone, Copy)]
-enum Launcher {
+pub(super) enum Launcher {
     /// As `pi-pocket --desktop`: it stops its child, then quits.
     QuitsOnEof,
     /// It stops its child 1 second after the end of its input, then quits.
@@ -27,24 +28,24 @@ enum Launcher {
 
 /// The processes of one stand-in launcher. A drop kills each one that still runs, so that a
 /// failed test leaves nothing behind.
-struct Tree {
-    launcher: u32,
-    child: u32,
+pub(super) struct Tree {
+    pub(super) launcher: u32,
+    pub(super) child: u32,
     dir: PathBuf,
 }
 
 impl Tree {
-    fn pids(&self) -> [u32; 2] {
+    pub(super) fn pids(&self) -> [u32; 2] {
         [self.launcher, self.child]
     }
 
-    fn runs(&self) -> Vec<u32> {
+    pub(super) fn runs(&self) -> Vec<u32> {
         self.pids().into_iter().filter(|&pid| process_runs(pid)).collect()
     }
 
     /// Fails when a process of the tree runs after the grace time and the kill (5 s and a
     /// margin for a loaded machine).
-    async fn assert_gone(&self, label: &str) {
+    pub(super) async fn assert_gone(&self, label: &str) {
         for _ in 0..300 {
             if self.runs().is_empty() {
                 return;
@@ -97,7 +98,7 @@ fn script(kind: Launcher) -> &'static str {
 
 /// Starts a stand-in launcher and waits until its child runs. The script runs through `sh`
 /// (X-164: no direct exec of a new file).
-fn spawn_tree(kind: Launcher) -> (tokio::process::Child, Tree) {
+pub(super) fn spawn_tree(kind: Launcher) -> (tokio::process::Child, Tree) {
     let dir = std::env::temp_dir().join(format!("ppd-connfix7-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).expect("temp folder");
     let path = dir.join("launcher.sh");
@@ -133,7 +134,7 @@ fn spawn_tree(kind: Launcher) -> (tokio::process::Child, Tree) {
 
 /// A start task as `try_spawn_and_wait` runs it: it holds the spawned server and waits for it
 /// to answer, which never comes. `results` gets nothing.
-async fn start_task(
+pub(super) async fn start_task(
     child: tokio::process::Child,
     stops: &ServerStops,
 ) -> tokio::task::JoinHandle<()> {
@@ -274,10 +275,9 @@ async fn connfix7_replaced_start_waits_and_no_stop_shows_nothing() {
 async fn connfix7_worker_end_during_a_start_stops_the_tree() {
     let stops = ServerStops::default();
     let (child, tree) = spawn_tree(Launcher::QuitsOnEof);
-    let (_tx, mut results) = tokio_mpsc::unbounded_channel::<LocalStartResult>();
     let task = start_task(child, &stops).await;
 
-    end_worker_starts(vec![task], &mut results, &stops).await;
+    stop_for_quit(vec![task], Vec::new, Vec::new(), &stops).await;
 
     assert_eq!(stops.running(), 0);
     assert_eq!(tree.runs(), Vec::<u32>::new(), "no process of the start stays");
