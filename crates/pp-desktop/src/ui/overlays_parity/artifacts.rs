@@ -6,11 +6,12 @@ use rune::{
     Cursor, El, ScrollSpec, SurfaceFit, Tx, col,
     el, row, text,
 };
-use rune_kit::{Kit, Markdown, ScrollBar};
+use rune_kit::{Kit, ScrollBar};
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::markdown::reply_md;
 use crate::worker::BackendCommand;
 
 use crate::ui::overlays::{
@@ -235,7 +236,7 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
         } else if let Some(raw) = content {
             match kind_badge {
                 "MARKDOWN" => {
-                    let md = Markdown::new(raw)
+                    let md = reply_md(raw, s, None, k)
                         .key(format!("art-md-{conv_id}-{art_id}-{version}"))
                         .selectable(true)
                         .wrap_anywhere(true)
@@ -264,7 +265,7 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
                         );
                     } else {
                         let fenced = format!("```xml\n{raw}\n```");
-                        let md = Markdown::new(&fenced)
+                        let md = reply_md(&fenced, s, None, k)
                             .key(format!("art-svg-src-{conv_id}-{art_id}-{version}"))
                             .selectable(true)
                             .wrap_anywhere(true)
@@ -276,7 +277,7 @@ pub(super) fn push_artifact_viewer(overlays: &mut Vec<El>, s: &DesktopState, k: 
                 }
                 "HTML" => {
                     let fenced = format!("```html\n{raw}\n```");
-                    let md = Markdown::new(&fenced)
+                    let md = reply_md(&fenced, s, None, k)
                         .key(format!("art-html-src-{conv_id}-{art_id}-{version}"))
                         .selectable(true)
                         .wrap_anywhere(true)

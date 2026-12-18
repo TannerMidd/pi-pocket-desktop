@@ -7,11 +7,12 @@ use pp_state::{
     AppAction, RoomState,
 };
 use rune::{Color, Cursor, El, TextStyle, col, el, row, text};
-use rune_kit::{Kit, Markdown};
+use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
 use crate::theme_kit::{PocketTokens, mix};
 use crate::ui::icons;
+use crate::ui::markdown::reply_md;
 
 use super::util::truncate_chars;
 use super::wells::{render_ansi_well, status_pill};
@@ -72,7 +73,7 @@ pub(super) fn render_live_section(
                 }
             }
             ClientBlock::Text { text: txt } if !txt.trim().is_empty() => {
-                let md = Markdown::new(txt)
+                let md = reply_md(txt, s, Some(room.header.id), k)
                     .streaming(true)
                     .key(format!("{pane_key}-live-{idx}"))
                     .selectable(true)

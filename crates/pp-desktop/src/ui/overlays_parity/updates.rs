@@ -3,13 +3,14 @@ use rune::{
     El, ScrollSpec, col,
     el, row, text,
 };
-use rune_kit::{Kit, Markdown, ScrollBar};
+use rune_kit::{Kit, ScrollBar};
 use serde_json::Value;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::markdown::reply_md;
 use crate::worker::BackendCommand;
 
 use crate::ui::overlays::{
@@ -156,7 +157,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 .child(text(title).font(k.ty.ui_medium).color(t.text));
 
             if !notes.trim().is_empty() {
-                let md = Markdown::new(notes)
+                let md = reply_md(notes, s, None, k)
                     .key("updates-release-notes")
                     .selectable(true)
                     .wrap_anywhere(true)

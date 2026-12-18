@@ -11,11 +11,12 @@ use pp_state::{
     SendMode,
 };
 use rune::{Cursor, El, TextStyle, col, el, row, text};
-use rune_kit::{Kit, Markdown};
+use rune_kit::Kit;
 
 use crate::app_state::{DesktopState, full_entry_markdown};
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::markdown::reply_md;
 
 use super::util::extract_quote_excerpt;
 use super::TranscriptMetrics;
@@ -87,7 +88,7 @@ pub(crate) fn render_assistant_entry(
                 if quote_source.is_empty() {
                     quote_source = extract_quote_excerpt(md);
                 }
-                let md_el = Markdown::new(md)
+                let md_el = reply_md(md, s, Some(room.header.id), k)
                     .key(format!("{pane_key}-md-{id}-{idx}"))
                     .selectable(true)
                     .wrap_anywhere(true)
