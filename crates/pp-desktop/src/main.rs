@@ -28,6 +28,8 @@ mod t43_wire_tests;
 mod wrap_tests;
 #[cfg(test)]
 mod t90_tests;
+#[cfg(test)]
+mod t95_tests;
 
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
