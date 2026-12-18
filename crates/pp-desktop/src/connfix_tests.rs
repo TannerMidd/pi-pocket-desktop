@@ -1656,4 +1656,23 @@ fn connfix4_sh02_connect_close_returns_focus_to_opener() {
         "SH-02: typed text lands in no field: {:?}",
         texts(&rt)
     );
+
+    // An opener that takes no focus on a press (the Home link): focus goes to the pill, not
+    // nowhere.
+    let (st, _rx) = on_server_a();
+    let mut rt = view_runtime(st, (1280.0, 800.0));
+    rt.click("home-empty-connect");
+    settle(&mut rt, 4);
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Connect));
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::NONE,
+    });
+    settle(&mut rt, 6);
+    assert_eq!(rt.state.app.active_modal, None);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("status-connection-pill"),
+        "SH-02: focus_return gives the dialog a place to give focus back to"
+    );
 }
