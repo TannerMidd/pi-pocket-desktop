@@ -288,6 +288,8 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
                 s.app.server_meta.approval_rule.as_deref(),
                 s.app.user.role.as_str(),
                 s.app.user.id.as_str(),
+                // A new peek changes what a working row does now (CG-02).
+                s.app.peeks_rev,
             ),
         );
 
