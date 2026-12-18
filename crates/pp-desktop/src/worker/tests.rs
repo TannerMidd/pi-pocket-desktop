@@ -1759,22 +1759,39 @@ async fn t19_tr04_no_connection_sends_no_subscription() {
 
 // ── T-09: readable user-facing errors (TR-17) ────────────────────────────────
 
-/// X-212 / X-234: reserves an ephemeral loopback port without calling `listen()`. While the
-/// returned socket stays alive, no parallel test can bind that port, and incoming connections
-/// fail deterministically with `ECONNREFUSED`.
-pub(super) fn reserve_refused_loopback_port() -> (tokio::net::TcpSocket, std::net::SocketAddr) {
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let addr = socket.local_addr().unwrap();
-    (socket, addr)
+/// The sockets that hold a [`reserve_refused_loopback_port`] port. Drop it to free the port.
+pub(crate) struct RefusedPort {
+    _client: tokio::net::TcpStream,
+    _server: tokio::net::TcpStream,
+    _listener: tokio::net::TcpListener,
 }
 
-/// X-234: returns a reserved non-listening loopback socket together with its `http://` URL.
-/// Keep the socket alive while exercising refused-connection paths so no parallel test can claim
-/// the port.
-pub(super) fn reserve_refused_loopback_url() -> (tokio::net::TcpSocket, String) {
-    let (socket, addr) = reserve_refused_loopback_port();
-    (socket, format!("http://{addr}"))
+/// X-212 / X-234, CIFIX-2: an ephemeral loopback port that refuses connections on every
+/// system, and that no parallel test can bind while the returned value lives. A connected
+/// client socket, explicitly bound, holds the port, and nothing listens on it: a connect gets a
+/// reset (`ECONNREFUSED`, `WSAECONNREFUSED`). A bound socket that does not listen is refused on
+/// Linux only: macOS drops the SYN, and the connect fails only at the connect timeout.
+pub(super) async fn reserve_refused_loopback_port() -> (RefusedPort, std::net::SocketAddr) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let (client, accepted) =
+        tokio::join!(socket.connect(listener.local_addr().unwrap()), listener.accept());
+    let client = client.unwrap();
+    let addr = client.local_addr().unwrap();
+    let reserved = RefusedPort {
+        _client: client,
+        _server: accepted.unwrap().0,
+        _listener: listener,
+    };
+    (reserved, addr)
+}
+
+/// X-234: returns a reserved refused loopback port together with its `http://` URL. Keep the
+/// value alive while exercising refused-connection paths so no parallel test can claim the port.
+pub(super) async fn reserve_refused_loopback_url() -> (RefusedPort, String) {
+    let (reserved, addr) = reserve_refused_loopback_port().await;
+    (reserved, format!("http://{addr}"))
 }
 
 #[tokio::test]
@@ -1811,7 +1828,7 @@ async fn t09_tr17_user_facing_error_maps_api_and_http_connect_errors() {
         "The server refused this key"
     );
 
-    let (reserved, unreachable) = reserve_refused_loopback_url();
+    let (reserved, unreachable) = reserve_refused_loopback_url().await;
     let client = PocketClient::new(&unreachable, "test-token").unwrap();
     let err = client.abort(77).await.expect_err("closed port must fail");
     drop(reserved);
@@ -1866,7 +1883,7 @@ async fn t09_tr17_execute_command_emits_readable_action_error() {
 
     // Connect error must emit "Cannot reach the server", not raw reqwest URL text.
     events.lock().unwrap().clear();
-    let (reserved, unreachable) = reserve_refused_loopback_url();
+    let (reserved, unreachable) = reserve_refused_loopback_url().await;
     let dead_client = PocketClient::new(&unreachable, "test-token").expect("client");
     execute_command(
         dead_client,
@@ -2320,7 +2337,7 @@ async fn t43_p088_run_shell_reloads_board_and_shows_pending_row_with_stop() {
 
 #[tokio::test]
 async fn connfix_sc02_failed_send_gives_readable_error_without_url() {
-    let (reserved, unreachable) = reserve_refused_loopback_url();
+    let (reserved, unreachable) = reserve_refused_loopback_url().await;
     let dead_client = PocketClient::new(&unreachable, "test-token").expect("client");
     let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
     let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
@@ -4426,7 +4443,7 @@ async fn t58_x134_worker_error_paths_omit_url_and_raw_reqwest_text() {
         "X-134: HTML proxy body leaked tags: {html_api_msg:?}"
     );
 
-    let (reserved, unreachable) = reserve_refused_loopback_url();
+    let (reserved, unreachable) = reserve_refused_loopback_url().await;
     let client = PocketClient::new(&unreachable, "test-token").expect("client");
 
     let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
@@ -5312,7 +5329,7 @@ async fn t38_x198_refused_id_has_own_message() {
 async fn t103_x234_refused_loopback_port_blocks_parallel_reuse() {
     use pp_protocol::ProtocolError;
 
-    let (reserved, url) = reserve_refused_loopback_url();
+    let (reserved, url) = reserve_refused_loopback_url().await;
     let addr = url.strip_prefix("http://").expect("http:// loopback url");
     let bind_err = TcpListener::bind(addr)
         .await

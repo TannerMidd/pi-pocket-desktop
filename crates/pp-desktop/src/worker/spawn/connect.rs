@@ -785,7 +785,7 @@ mod tests {
     /// the T-09 words; nothing tries the address again and no switch comes.
     #[tokio::test]
     async fn connfix2_sf01_probe_of_an_unreachable_address_fails_once() {
-        let (reserved, url) = crate::worker::tests::reserve_refused_loopback_url();
+        let (reserved, url) = crate::worker::tests::reserve_refused_loopback_url().await;
         let (tx, mut rx) = tokio_mpsc::unbounded_channel();
         let mut attempts = ConnectAttempts::default();
         attempts.try_connect(url.clone(), "tok".into(), tx);

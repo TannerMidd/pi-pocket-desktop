@@ -2993,7 +2993,10 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    // Linux only: the kernel gives `ETXTBSY` for an `execve` of a file that is open for
+    // writing. macOS runs the file (CI run 3: the first try succeeds), Windows has no `execve`.
+    // The retry logic stays covered on every Unix by the injected-error test below.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[tokio::test]
     async fn t73_x169_spawn_recovers_from_real_executable_file_busy() {
         let dir = TempDir::new();
