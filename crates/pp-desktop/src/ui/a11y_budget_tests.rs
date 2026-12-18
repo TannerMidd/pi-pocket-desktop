@@ -768,7 +768,7 @@ const BUDGET_OTHER: &[Row] = &[
     (View::InspectorSubagents, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
     (View::InspectorRunning, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
     (View::InspectorBrowser, WIDE, budget(0, 0, 3, 0, 0, 0, 0)),
-    (View::InspectorPip, WIDE, budget(0, 0, 3, 0, 0, 0, 0)),
+    (View::InspectorPip, WIDE, budget(0, 0, 2, 0, 0, 0, 0)),
     (View::InspectorDesign, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
     (View::SubagentsBoard, WIDE, budget(0, 0, 2, 0, 0, 0, 0)),
     (View::SessionIndex, WIDE, budget(0, 0, 2, 0, 0, 0, 0)),
