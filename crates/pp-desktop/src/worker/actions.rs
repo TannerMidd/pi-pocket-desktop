@@ -311,10 +311,17 @@ pub(super) async fn handle_action(
             let list = client.set_subagent_model(&model, allowed).await?;
             emit(ServerEvent::SubagentModelsUpdated(list));
         }
-        AppAction::RefreshModels => {
-            let result = client.refresh_models().await?;
-            emit(ServerEvent::Notice(model_refresh_notice(&result)));
-        }
+        AppAction::RefreshModels => match client.refresh_models().await {
+            Ok(result) => {
+                emit_ev(BackendEvent::ModelsRefreshed(result.clone()));
+                emit(ServerEvent::Notice(model_refresh_notice(&result)));
+            }
+            Err(err) => {
+                let message = super::user_facing_error(&err);
+                emit_ev(BackendEvent::ModelsRefreshFailed(message));
+                return Err(err);
+            }
+        },
         AppAction::InstallGuardModel => {
             let resp = client.install_guard_model().await?;
             emit(ServerEvent::ExtensionsLoaded(resp));
@@ -765,10 +772,8 @@ pub(super) async fn handle_action(
     Ok(())
 }
 
-/// Formats the `POST /api/models/refresh` result notice to match `web/model-refresh.js:24-27, 40-47`.
-pub(crate) fn model_refresh_notice(
-    result: &pp_protocol::types::ModelRefreshResult,
-) -> pp_protocol::types::NoticeEvent {
+/// Formats the completion summary of `POST /api/models/refresh` (`web/model-refresh.js:40-47`).
+pub(crate) fn model_refresh_summary(result: &pp_protocol::types::ModelRefreshResult) -> String {
     let counts = if result.added == 0 && result.removed == 0 {
         format!("No model changes. {} models available.", result.total)
     } else {
@@ -782,6 +787,14 @@ pub(crate) fn model_refresh_notice(
     } else {
         ""
     };
+    format!("{prefix}{counts}")
+}
+
+/// Formats the `POST /api/models/refresh` result notice to match `web/model-refresh.js:24-27, 40-47`.
+pub(crate) fn model_refresh_notice(
+    result: &pp_protocol::types::ModelRefreshResult,
+) -> pp_protocol::types::NoticeEvent {
+    let summary = model_refresh_summary(result);
     let has_errors = !result.errors.is_empty();
     let suffix = if has_errors {
         " Some providers could not refresh. See Providers for details."
@@ -790,7 +803,7 @@ pub(crate) fn model_refresh_notice(
     };
     pp_protocol::types::NoticeEvent {
         level: if has_errors { "error" } else { "info" }.to_string(),
-        message: format!("{prefix}{counts}{suffix}"),
+        message: format!("{summary}{suffix}"),
         link: None,
     }
 }

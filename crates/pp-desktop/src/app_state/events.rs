@@ -345,6 +345,25 @@ impl DesktopState {
             // ── lane: settings.providers ──────────────────────────────────────
             //    settings.providers: add new items at the end of this lane.
             // ── end of settings.providers lane header ──
+            BackendEvent::ModelsRefreshed(result) => {
+                self.provider_refresh_loading = false;
+                self.provider_refresh_error = None;
+                self.provider_refresh_errors.clear();
+                for err in &result.errors {
+                    let key = err.provider.trim().to_ascii_lowercase();
+                    if !key.is_empty() && !err.message.trim().is_empty() {
+                        self.provider_refresh_errors
+                            .insert(key, err.message.clone());
+                    }
+                }
+                self.provider_refresh_result = Some(result);
+            }
+            BackendEvent::ModelsRefreshFailed(err) => {
+                self.provider_refresh_loading = false;
+                self.provider_refresh_result = None;
+                self.provider_refresh_errors.clear();
+                self.provider_refresh_error = Some(err);
+            }
             // ── lane: settings.server ─────────────────────────────────────────
             //    settings.server: add new items at the end of this lane.
             // ── end of settings.server lane header ──

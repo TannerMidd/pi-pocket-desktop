@@ -961,6 +961,10 @@ pub enum BackendEvent {
     // ── lane: settings.providers ──────────────────────────────────────
     //    settings.providers: add new items at the end of this lane.
     // ── end of settings.providers lane header ──
+    /// Result of `POST /api/models/refresh` (X-117).
+    ModelsRefreshed(pp_protocol::types::ModelRefreshResult),
+    /// Failure of `POST /api/models/refresh` when the request itself errored (X-117).
+    ModelsRefreshFailed(String),
     // ── lane: settings.server ─────────────────────────────────────────
     //    settings.server: add new items at the end of this lane.
     // ── end of settings.server lane header ──
