@@ -127,11 +127,16 @@ pub(super) fn query_launcher_augmented(s: &DesktopState, query: &str) -> Vec<Lau
         }
         let title = localize_shortcut(spec.title);
         let badge = localize_shortcut(spec.badge);
+        let extra_keywords = match spec.id {
+            "notifications" => "approvals chat finished alerts push",
+            _ => "",
+        };
         let matches = q.is_empty()
             || title.to_ascii_lowercase().contains(&q)
             || spec.title.to_ascii_lowercase().contains(&q)
             || spec.subtitle.to_ascii_lowercase().contains(&q)
-            || spec.id.to_ascii_lowercase().contains(&q);
+            || spec.id.to_ascii_lowercase().contains(&q)
+            || extra_keywords.contains(&q);
         if matches {
             extra.push(LauncherItem {
                 id: format!("action:{}", spec.id),

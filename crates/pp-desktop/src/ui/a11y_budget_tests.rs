@@ -81,6 +81,7 @@ pub(crate) enum View {
     PiSessions,
     SessionInstructions,
     ComposerBars,
+    Notifications,
 }
 
 /// Every view, for the `BUDGET_OTHER` guard.
@@ -114,6 +115,7 @@ const ALL_VIEWS: &[View] = &[
     View::PiSessions,
     View::SessionInstructions,
     View::ComposerBars,
+    View::Notifications,
 ];
 
 /// The views that the WP-40 totals cover, at both sizes.
@@ -175,6 +177,7 @@ fn view_state(view: View) -> DesktopState {
         View::PiSessions => modal(&mut st, ActiveModal::PiSessions),
         View::SessionInstructions => modal(&mut st, ActiveModal::SessionInstructions),
         View::ComposerBars => composer_bars(&mut st),
+        View::Notifications => modal(&mut st, ActiveModal::Notifications),
     }
     st
 }
@@ -785,6 +788,7 @@ const BUDGET_OTHER: &[Row] = &[
     (View::PiSessions, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
     (View::SessionInstructions, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
     (View::ComposerBars, WIDE, budget(0, 0, 1, 0, 0, 0, 0)),
+    (View::Notifications, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
 ];
 // BUDGETS-END
 

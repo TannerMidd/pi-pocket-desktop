@@ -169,6 +169,13 @@ pub(crate) const PARITY_LAUNCHER_ACTIONS: &[ParityActionSpec] = &[
         owner_only: true,
     },
     ParityActionSpec {
+        id: "notifications",
+        title: "Notifications",
+        subtitle: "OS alerts for approvals, finished runs, mentions & chat",
+        badge: "Alerts",
+        owner_only: false,
+    },
+    ParityActionSpec {
         id: "history-search",
         title: "Prompt History (Ctrl+R)",
         subtitle: "Search and insert previously sent prompts into the composer",
@@ -276,6 +283,19 @@ pub fn render_overlays(s: &DesktopState, k: &Kit) -> Vec<El> {
                     &mut overlays,
                     "hooks",
                     680.0,
+                    620.0,
+                    false,
+                    &t,
+                    card,
+                    close_active_modal,
+                );
+            }
+            ActiveModal::Notifications => {
+                let card = crate::ui::sheets_tools::render_notifications_modal(s, k);
+                push_modal(
+                    &mut overlays,
+                    "notifications",
+                    540.0,
                     620.0,
                     false,
                     &t,
