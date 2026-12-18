@@ -175,7 +175,7 @@ fi
 
 cat >"$APPDIR/$APP_ID.desktop" <<EOF
 [Desktop Entry]
-Name=Pi Pocket
+Name=Pi Pocket Desktop
 Comment=Native desktop app for Pi Pocket
 Exec=$APP_ID %U
 Icon=$APP_ID
