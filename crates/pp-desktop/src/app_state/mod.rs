@@ -498,6 +498,8 @@ pub struct DesktopState {
     pub trust_load_error: HashMap<ConversationId, (String, String)>,
     /// Conversation currently saving a `SetTrust` decision (prevents duplicate submits, P-050).
     pub trust_saving: Option<ConversationId>,
+    /// Open state and anchor key of the top bar's "More" overflow menu (X-26).
+    pub topbar_more_menu: Option<crate::ui::topbar::TopbarMoreMenu>,
     // ── lane: composer.send ───────────────────────────────────────────
     //    composer.send: add new items at the end of this lane.
     // ── end of composer.send lane header ──
@@ -917,6 +919,7 @@ impl DesktopState {
             trust_requested_for: HashMap::new(),
             trust_load_error: HashMap::new(),
             trust_saving: None,
+            topbar_more_menu: None,
             // ── lane: composer.send ───────────────────────────────────────────
             //    composer.send: add new items at the end of this lane.
             // ── end of composer.send lane header ──

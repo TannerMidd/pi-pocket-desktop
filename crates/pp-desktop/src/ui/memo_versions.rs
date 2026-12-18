@@ -123,6 +123,7 @@ pub(super) fn topbar_version(s: &DesktopState, room: &RoomState, rid: Conversati
     (s.overlay == Some(Overlay::Find)).hash(&mut h);
     (room.presence.len(), room.viewers.len(), room.clients).hash(&mut h);
     s.app.seen_at.get(&rid).hash(&mut h);
+    s.topbar_more_menu.hash(&mut h);
     h.finish()
 }
 

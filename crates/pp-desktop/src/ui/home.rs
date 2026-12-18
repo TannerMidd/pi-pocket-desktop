@@ -461,26 +461,28 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
         );
     }
 
-    let menu_btn = row()
-        .key("home-top-menu")
-        .role("button")
-        .label("Menu")
-        .h(32.0)
-        .px(11.0)
-        .gap(6.0)
-        .items_center()
-        .radius(t.r_control)
-        .fill(t.card)
-        .border(1.0, t.hair)
-        .hover_fill(t.card_raised)
-        .hover_border(t.hair_strong)
-        .cursor(Cursor::Pointer)
-        .help("Workspace menu")
-        .on_press(|s: &mut DesktopState| {
+    let menu_btn = crate::ui::sheets_settings::widgets::sheet_button(
+        row()
+            .key("home-top-menu")
+            .h(32.0)
+            .px(11.0)
+            .gap(6.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(t.card)
+            .border(1.0, t.hair)
+            .hover_fill(t.card_raised)
+            .hover_border(t.hair_strong)
+            .help("Workspace menu")
+            .child(icons::svg(&icons::MENU, 14.0, t.muted).a11y_hidden())
+            .child(text("Menu").font(k.ty.small_medium).color(t.text)),
+        "Menu",
+        false,
+        k,
+        |s: &mut DesktopState| {
             s.run_named_action("session-menu");
-        })
-        .child(icons::svg(&icons::MENU, 14.0, t.muted))
-        .child(text("Menu").font(k.ty.small_medium).color(t.text));
+        },
+    );
 
     let top_row = row()
         .key("home-top-row")
@@ -1815,6 +1817,76 @@ mod tests {
         assert_eq!(
             ids(st.app.ordered_sessions_for_shortcuts()).into_iter().take(9).collect::<Vec<_>>(),
             shortcuts
+        );
+    }
+
+    #[test]
+    fn t26_x188_home_menu_button_is_focusable() {
+        let mut rt = run_home(home_state(), (1280.0, 800.0));
+        let menu_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("home-top-menu"))
+            .expect("home-top-menu must render");
+        assert_eq!(menu_el.role, "button", "X-188: Home menu button role");
+        assert!(
+            menu_el.focusable,
+            "X-188: home-top-menu must be focusable"
+        );
+        assert_eq!(
+            menu_el
+                .accessible_name
+                .as_deref()
+                .or(menu_el.label.as_deref()),
+            Some("Menu"),
+            "X-188: home-top-menu must keep accessible name Menu"
+        );
+
+        let mut clock = 2.0;
+        let press = |rt: &mut Runtime<DesktopState>, key: rune::Key, clock: &mut f64| {
+            rt.key(rune::KeyEvent {
+                key,
+                mods: rune::Mods::NONE,
+            });
+            *clock += 0.1;
+            rt.frame(*clock);
+            *clock += 0.1;
+            rt.frame(*clock);
+        };
+
+        let mut reached = false;
+        for _ in 0..200 {
+            press(&mut rt, rune::Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some("home-top-menu") {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "X-188: Tab must reach home-top-menu");
+
+        press(&mut rt, rune::Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.app.active_modal,
+            Some(pp_state::ActiveModal::SessionMenu),
+            "X-188: Return on home-top-menu must open SessionMenu"
+        );
+
+        press(&mut rt, rune::Key::Escape, &mut clock);
+        assert_eq!(
+            rt.state.app.active_modal, None,
+            "X-188: Escape must close SessionMenu"
+        );
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("home-top-menu"),
+            "X-188: closing SessionMenu with Escape must restore focus to home-top-menu"
+        );
+
+        press(&mut rt, rune::Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            rt.state.app.active_modal,
+            Some(pp_state::ActiveModal::SessionMenu),
+            "X-188: Space on home-top-menu must open SessionMenu"
         );
     }
 }
