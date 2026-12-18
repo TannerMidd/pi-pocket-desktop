@@ -10,6 +10,9 @@ use super::{DesktopState, WorkspaceBoard, has_extension_named};
 
 mod find;
 
+pub use find::FindState;
+pub(crate) use find::FIND_FULL_READS_LIMIT;
+
 impl DesktopState {
     /// Alias for [`Self::select_session`].
     pub fn switch_to_session(&mut self, id: ConversationId) {

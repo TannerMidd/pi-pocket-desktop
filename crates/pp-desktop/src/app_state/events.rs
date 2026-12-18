@@ -13,6 +13,13 @@ impl DesktopState {
         match ev {
             BackendEvent::Server(sev) => {
                 let is_hello = matches!(sev, ServerEvent::Hello(_));
+                let history_loaded = match &sev {
+                    ServerEvent::HistoryLoaded {
+                        conversation_id,
+                        page,
+                    } => Some((*conversation_id, page.entries.len())),
+                    _ => None,
+                };
                 let is_invite_created = matches!(sev, ServerEvent::InviteCreated(_));
                 let view_conv_id = match &sev {
                     ServerEvent::View(v) => Some(v.conversation.id),
@@ -157,6 +164,12 @@ impl DesktopState {
                 if clear_surface_pending {
                     self.surface_pending.clear();
                 }
+                if is_hello && self.app.rooms.is_empty() {
+                    self.find.reset();
+                }
+                if let Some((cid, count)) = history_loaded {
+                    self.on_find_history_loaded(cid, count);
+                }
                 self.sync_peeks_subscription();
             }
             // Lanes: a package appends new items only at the end of its own lane.
@@ -184,13 +197,27 @@ impl DesktopState {
                 before,
                 entries,
             } => {
-                self.find_loading_history = false;
-                if let Some(room) = self.app.rooms.get_mut(&conv_id) {
-                    pp_state::apply_context_page(room, before, entries);
-                }
+                let page_empty = entries.is_empty();
+                let prev_anchor = self
+                    .app
+                    .rooms
+                    .get(&conv_id)
+                    .and_then(pp_state::earlier_anchor);
+                let applied = self
+                    .app
+                    .rooms
+                    .get_mut(&conv_id)
+                    .is_some_and(|room| pp_state::apply_context_page(room, before, entries));
+                self.on_find_context_page_loaded(
+                    conv_id,
+                    before,
+                    prev_anchor,
+                    applied,
+                    page_empty,
+                );
             }
-            BackendEvent::ContextPageFailed { conv_id: _ } => {
-                self.find_loading_history = false;
+            BackendEvent::ContextPageFailed { conv_id } => {
+                self.on_find_context_page_failed(conv_id);
             }
             BackendEvent::FullEntryLoaded { conv_id, entry } => {
                 let room = self.app.rooms.entry(conv_id).or_default();
@@ -199,6 +226,7 @@ impl DesktopState {
                 *rev = rev.wrapping_add(1);
                 room.entries.insert(eid, entry);
                 room.entries_rev = room.entries_rev.wrapping_add(1);
+                self.on_find_full_entry_loaded(conv_id, eid);
             }
             BackendEvent::ExportedMarkdown {
                 conv_id: _,

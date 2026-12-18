@@ -40,6 +40,8 @@ pub(crate) use composer::broken_pastes;
 pub(crate) use composer::mentions_files;
 use agy::format_agy_diff_value;
 pub use design::{DesignBackdrop, DesignStudioState, DesignTab, DesignViewport};
+pub use sessions::FindState;
+pub(crate) use sessions::FIND_FULL_READS_LIMIT;
 
 fn normalized_peek_ids(ids: &[ConversationId]) -> Vec<ConversationId> {
     let mut out = ids.to_vec();
@@ -463,6 +465,8 @@ pub struct DesktopState {
     // ── lane: sessions.find ───────────────────────────────────────────
     //    sessions.find: add new items at the end of this lane.
     // ── end of sessions.find lane header ──
+    /// Whole-session Find paging, cut-entry full reads, and Pinned sub-view state (P-029, P-030).
+    pub find: FindState,
     // ── lane: conversation ────────────────────────────────────────────
     //    conversation: add new items at the end of this lane.
     // ── end of conversation lane header ──
@@ -783,6 +787,7 @@ impl DesktopState {
             // ── lane: sessions.find ───────────────────────────────────────────
             //    sessions.find: add new items at the end of this lane.
             // ── end of sessions.find lane header ──
+            find: FindState::default(),
             // ── lane: conversation ────────────────────────────────────────────
             //    conversation: add new items at the end of this lane.
             // ── end of conversation lane header ──
