@@ -315,11 +315,12 @@ fn collect(rt: &Runtime<DesktopState>) -> Vec<Item> {
 }
 
 type Cell = Arc<OnceLock<Arc<Vec<Item>>>>;
+type Cache = Mutex<HashMap<(View, u32, u32), Cell>>;
 
 /// The items of `view` at `size`. Each (view, size) renders once per test binary, so the
 /// package tests share the renders.
 fn items(view: View, size: (f32, f32)) -> Arc<Vec<Item>> {
-    static CACHE: OnceLock<Mutex<HashMap<(View, u32, u32), Cell>>> = OnceLock::new();
+    static CACHE: OnceLock<Cache> = OnceLock::new();
     let cell: Cell = {
         let mut map = CACHE
             .get_or_init(Default::default)
