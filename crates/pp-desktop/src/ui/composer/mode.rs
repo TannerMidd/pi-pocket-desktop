@@ -2,14 +2,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use pp_state::SendMode;
-use rune::{Align, Color, El, HasPopup, Side, col, row, text};
-use rune_kit::Kit;
+use rune::{Align, Color, Cursor, El, HasPopup, Side, Tx, col, row, text};
+use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_toggle};
 
 /// Send modes offered while Pi works, matching `pi-pocket/web/composer-bars.js:35-39` (`SEND_MODES`).
 pub(crate) const SEND_MODES: &[(SendMode, &str, &str)] = &[
@@ -45,12 +45,13 @@ fn set_mode_menu_open(open: bool) {
     }
 }
 
-fn toggle_mode_menu(s: &DesktopState) {
+fn toggle_mode_menu(s: &DesktopState) -> bool {
     let next = !MODE_MENU_OPEN.get();
     if next {
         MODE_MENU_FALLBACK.set(!s.workspace_had_focus && s.app.active_session.is_some());
     }
     set_mode_menu_open(next);
+    next
 }
 
 #[cfg(test)]
@@ -113,15 +114,20 @@ pub(super) fn render_send_mode_segment(active: SendMode, k: &Kit, t: &PocketToke
                 .color(label_fg),
         )
         .child(icons::svg(&icons::CHEVRON_DOWN, 11.0, caret_fg).a11y_hidden());
-    let trigger = sheet_button(
-        trigger_body,
-        format!("{active_label} — Send as"),
-        false,
+    let trigger = headless::Button::new(kit_focus_ring(
+        trigger_body.cursor(Cursor::Pointer).hit(),
         k,
-        |s: &mut DesktopState| toggle_mode_menu(s),
-    )
+    ))
+    .label(format!("{active_label} — Send as"))
+    .press_on_return(true)
+    .on_press(|s: &mut DesktopState, tx: &mut Tx| {
+        if toggle_mode_menu(s) {
+            tx.instant();
+        }
+    })
     .expanded(open)
-    .has_popup(HasPopup::Menu);
+    .has_popup(HasPopup::Menu)
+    .build();
 
     let mut wrap = row()
         .key("composer-send-mode-wrap")

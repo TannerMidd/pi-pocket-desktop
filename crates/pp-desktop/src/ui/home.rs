@@ -267,10 +267,8 @@ fn render_status_dot(mark: SessionMark, folder_color: Color, t: &PocketTokens) -
         ),
         SessionMark::Working => el()
             .size(14.0, 14.0)
-            .radius(t.r_pill)
-            .fill(t.brand_soft)
             .center()
-            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(t.brand)),
+            .child(crate::ui::topbar::working_quadrant_mark(8.0, folder_color)),
         SessionMark::Failed => el()
             .size(14.0, 14.0)
             .radius(t.r_pill)
@@ -315,7 +313,7 @@ fn status_note(
             Some((label, t.warn))
         }
         SessionMark::Limited => Some(("At limit", t.warn)),
-        SessionMark::Working => Some(("Working", t.brand)),
+        SessionMark::Working => Some(("Working", t.body)),
         SessionMark::Failed => Some(("Failed", t.err)),
         SessionMark::FailedSeen => Some(("Failed", t.muted)),
         SessionMark::Fresh | SessionMark::Seen => {
@@ -323,7 +321,7 @@ fn status_note(
                 if sess.background_queued == sess.background {
                     Some(("Queued", t.warn))
                 } else {
-                    Some(("Working", t.brand))
+                    Some(("Working", t.body))
                 }
             } else {
                 None
@@ -2228,11 +2226,15 @@ mod t65_tests {
         let has_fill = |c: Color| fills.iter().any(|f| color_close(*f, c));
         let has_border = |c: Color| borders.iter().any(|b| color_close(*b, c));
 
+        let is_quadrant_working = fills.len() >= 4
+            && has_fill(folder_color)
+            && has_fill(folder_color.alpha(0.28));
+
         if has_border(t.warn) && !has_fill(t.warn_soft) {
             VisualMark::Limited
         } else if has_fill(t.warn) || has_fill(t.warn_soft) {
             VisualMark::Waiting
-        } else if has_fill(t.brand) || has_fill(t.brand_soft) {
+        } else if is_quadrant_working || has_fill(t.brand) || has_fill(t.brand_soft) {
             VisualMark::Working
         } else if has_fill(t.err) || has_fill(t.err_soft) {
             VisualMark::Failed
@@ -3604,6 +3606,268 @@ mod a11y1_tests {
                 Counts::default(),
                 "AY-01 ({label}): all home-* a11y counts (including Raw) must be zero, got {got:?}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod a11y17_working_mark_tests {
+    use pp_protocol::types::{ConversationHeader, SessionListItem};
+    use pp_state::{RoomState, SeenClock, SidebarTab, folder_color_hex, palette_by_id};
+    use rune::{Color, Env, PaintCommand, Runtime};
+
+    use crate::app_state::DesktopState;
+    use crate::theme_kit::{PocketTokens, build_kit_cached_for_state, color_u32};
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn is_descendant_of(all: &[rune::ElementInfo], mut idx: usize, anc: usize) -> bool {
+        if idx == anc {
+            return true;
+        }
+        while let Some(p) = all[idx].parent {
+            if p == anc {
+                return true;
+            }
+            idx = p;
+        }
+        false
+    }
+
+    fn direct_children(all: &[rune::ElementInfo], anc: usize) -> Vec<usize> {
+        all.iter()
+            .enumerate()
+            .filter(|(_, e)| !e.exiting && e.parent == Some(anc))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn find_idx(all: &[rune::ElementInfo], key: &str) -> usize {
+        all.iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("expected element keyed `{key}`"))
+    }
+
+    fn distinct_folder_cwd(t: &PocketTokens) -> (&'static str, Color) {
+        for cand in ["/work/blue-service", "/work/green-api", "/work/violet-lab", "/work/teal-ui"] {
+            let c = color_u32(folder_color_hex(cand));
+            if !color_close(c, t.brand) {
+                return (cand, c);
+            }
+        }
+        panic!("could not find a folder cwd whose color differs from t.brand");
+    }
+
+    fn quadrant_fills_in(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        root_idx: usize,
+    ) -> Vec<([f32; 4], Color)> {
+        let all = rt.elements();
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                PaintCommand::Fill {
+                    element_index: Some(idx),
+                    shape,
+                    color,
+                    ..
+                } if *idx < all.len()
+                    && !all[*idx].exiting
+                    && is_descendant_of(&all, *idx, root_idx)
+                    && color.a > 0.01 =>
+                {
+                    Some((shape.rect, *color))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn assert_working_quadrant_mark(
+        rt: &mut Runtime<DesktopState>,
+        root_idx: usize,
+        folder: Color,
+        t: &PocketTokens,
+        place: &str,
+    ) {
+        let at_t0 = quadrant_fills_in(rt, 0.0, root_idx);
+        assert!(
+            !at_t0
+                .iter()
+                .any(|(_, c)| color_close(*c, t.brand) || color_close(*c, t.brand_soft)),
+            "X-125 ({place}): working mark must not use t.brand/t.brand_soft; got {at_t0:?}"
+        );
+        assert_eq!(
+            at_t0.len(),
+            4,
+            "X-125 ({place}): working mark must paint 4 quadrant fills in folder color; got {at_t0:?}"
+        );
+        let lit_t0: Vec<[f32; 4]> = at_t0
+            .iter()
+            .filter(|(_, c)| color_close(*c, folder))
+            .map(|(r, _)| *r)
+            .collect();
+        let dim_t0 = at_t0
+            .iter()
+            .filter(|(_, c)| color_close(*c, folder.alpha(0.28)))
+            .count();
+        assert_eq!(
+            lit_t0.len(),
+            1,
+            "X-125 ({place}): working mark must have exactly 1 lit folder-color quadrant; got {at_t0:?}"
+        );
+        assert_eq!(
+            dim_t0, 3,
+            "X-125 ({place}): working mark must have 3 dimmed (0.28) folder-color quadrants; got {at_t0:?}"
+        );
+
+        // Advancing by 0.4 s (one step of the 1.6 s quadrant spinner) lights a different quadrant.
+        let at_t1 = quadrant_fills_in(rt, 0.4, root_idx);
+        let lit_t1: Vec<[f32; 4]> = at_t1
+            .iter()
+            .filter(|(_, c)| color_close(*c, folder))
+            .map(|(r, _)| *r)
+            .collect();
+        assert_eq!(lit_t1.len(), 1, "X-125 ({place}): step 2 must keep 1 lit quadrant");
+        assert_ne!(
+            lit_t0[0], lit_t1[0],
+            "X-125 ({place}): quadrant spinner must step to the next quadrant after 0.4 s"
+        );
+    }
+
+    #[inline(never)]
+    fn check_home_sidebar_and_tab_working_marks(palette_id: &str) {
+        let mut st = DesktopState::default();
+        let (pal_idx, _) = palette_by_id(palette_id).expect("built-in palette");
+        st.app.palette_index = pal_idx;
+        st.theme_id = palette_id.into();
+        let t = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
+        let (cwd, folder) = distinct_folder_cwd(&t);
+
+        let working = SessionListItem {
+            id: 901,
+            title: Some("Running build".into()),
+            cwd: cwd.into(),
+            busy: true,
+            updated_at: NOW - 1_000,
+            ..SessionListItem::default()
+        };
+        st.app.sessions = vec![working];
+        st.app.seen_clock = SeenClock {
+            since: Some(NOW - 40_000),
+            offset_ms: Some(NOW as i64 - pp_state::priority::local_now_ms() as i64),
+            ..SeenClock::default()
+        };
+        st.app.active_session = None;
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.app.show_session_tabs = true;
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(!t.is_light, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        let all = rt.elements();
+        let home_row = find_idx(&all, "home-jump-901");
+        let home_mark = direct_children(&all, home_row)[0];
+        let side_main = find_idx(&all, "sess-main-working-901");
+        let side_mark = direct_children(&all, side_main)[0];
+        let tab = find_idx(&all, "session-tab-901");
+        let tab_mark = direct_children(&all, tab)[2];
+
+        assert_working_quadrant_mark(&mut rt, home_mark, folder, &t, &format!("Home/{palette_id}"));
+        assert_working_quadrant_mark(&mut rt, side_mark, folder, &t, &format!("Sidebar/{palette_id}"));
+        assert_working_quadrant_mark(&mut rt, tab_mark, folder, &t, &format!("SessionTab/{palette_id}"));
+
+        // Home status note ("Working") matches web `.splash-status` (`--body`), not `t.brand`.
+        let working_text_color = all
+            .iter()
+            .enumerate()
+            .find(|(i, e)| {
+                !e.exiting
+                    && e.text.as_deref() == Some("Working")
+                    && is_descendant_of(&all, *i, home_row)
+            })
+            .and_then(|(_, e)| e.text_color)
+            .expect("Home row must render 'Working' status note");
+        assert!(
+            color_close(working_text_color, t.body),
+            "X-125 (Home/{palette_id}): 'Working' status text must use t.body ({:?}), got {:?}",
+            t.body,
+            working_text_color
+        );
+    }
+
+    #[inline(never)]
+    fn check_topbar_working_mark(palette_id: &str) {
+        let mut st = DesktopState::default();
+        let (pal_idx, _) = palette_by_id(palette_id).expect("built-in palette");
+        st.app.palette_index = pal_idx;
+        st.theme_id = palette_id.into();
+        let t = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
+        let (cwd, folder) = distinct_folder_cwd(&t);
+
+        let working = SessionListItem {
+            id: 902,
+            title: Some("Active room".into()),
+            cwd: cwd.into(),
+            busy: true,
+            updated_at: NOW - 1_000,
+            ..SessionListItem::default()
+        };
+        st.app.sessions = vec![working];
+        let mut room = RoomState {
+            header: ConversationHeader {
+                id: 902,
+                title: "Active room".into(),
+                cwd: cwd.into(),
+                ..ConversationHeader::default()
+            },
+            ..RoomState::default()
+        };
+        room.live.busy = true;
+        st.app.rooms.insert(902, room);
+        st.app.active_session = Some(902);
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(!t.is_light, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        let all = rt.elements();
+        let title_line = find_idx(&all, "topbar-title-line-902");
+        let topbar_mark = direct_children(&all, title_line)[0];
+        assert_working_quadrant_mark(&mut rt, topbar_mark, folder, &t, &format!("Topbar/{palette_id}"));
+    }
+
+    #[test]
+    fn a11y17_x125_working_mark_uses_folder_color() {
+        for palette_id in ["pocket-dark", "pocket-light"] {
+            check_home_sidebar_and_tab_working_marks(palette_id);
+            check_topbar_working_mark(palette_id);
         }
     }
 }
