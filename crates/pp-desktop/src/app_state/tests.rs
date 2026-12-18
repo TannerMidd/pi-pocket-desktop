@@ -975,3 +975,67 @@ fn b107a_p121_offline_send_is_refused_and_text_stays() {
     assert_eq!(notice.level, "error");
     assert!(notice.message.contains("offline"), "{}", notice.message);
 }
+
+/// X-38: `init_image_cache` (called by `main.rs` before any backend events arrive) wires the real
+/// waker into `ImageCache`; decoding an image invokes that waker instead of a no-op fallback.
+#[test]
+fn b118c_x38_image_cache_uses_supplied_waker_on_decode() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const PNG_1X1: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60,
+        0x60, 0x60, 0xf8, 0x0f, 0x00, 0x01, 0x04, 0x01, 0x00, 0x5f, 0xe5, 0xc3, 0x4b, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let wakes_cb = Arc::clone(&wakes);
+    let mut st = DesktopState::new_with_demo(None, None, false);
+    st.init_image_cache(Arc::new(move || {
+        wakes_cb.fetch_add(1, Ordering::SeqCst);
+    }));
+
+    st.cache_image_bytes("entry:1:1:0".into(), PNG_1X1.to_vec());
+    let img = st
+        .decoded_images
+        .get("entry:1:1:0")
+        .expect("cached image handle");
+    assert_eq!(img.wait().expect("1x1 png decodes"), [1, 1]);
+    assert!(
+        wakes.load(Ordering::SeqCst) >= 1,
+        "decoding through initialized ImageCache must invoke the supplied waker"
+    );
+}
+
+#[test]
+fn b118c_p068_request_image_dedupes_and_stops_after_failure() {
+    let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+
+    st.request_file_image(10, "/srv/a.png");
+    st.request_file_image(10, "/srv/a.png");
+    let first = rx.try_recv().expect("first request sent");
+    assert!(matches!(
+        first,
+        BackendCommand::FetchFileImage { conv_id: 10, ref path } if path == "/srv/a.png"
+    ));
+    assert!(rx.try_recv().is_err(), "duplicate auto-request suppressed");
+
+    st.mark_image_fetch_failed("file:10:/srv/a.png");
+    assert!(st.image_fetch_failed.contains("file:10:/srv/a.png"));
+    st.request_file_image(10, "/srv/a.png");
+    assert!(
+        rx.try_recv().is_err(),
+        "failed image must not auto-request again"
+    );
+
+    // Explicit ensure_file_image clears the failure and sends a fresh fetch.
+    st.ensure_file_image(10, "/srv/a.png");
+    assert!(!st.image_fetch_failed.contains("file:10:/srv/a.png"));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(BackendCommand::FetchFileImage { conv_id: 10, ref path }) if path == "/srv/a.png"
+    ));
+}
