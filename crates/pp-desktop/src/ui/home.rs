@@ -1,7 +1,7 @@
 use pp_protocol::types::SessionListItem;
 use pp_state::family::at_work;
 use pp_state::{
-    ConnectionStatus, PaletteDef, Priority, RailDestination, SessionMark, SidebarTab, ThemeLook,
+    ConnectionStatus, Priority, RailDestination, SessionMark, SidebarTab, ThemeLook,
     folder_color_hex,
 };
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, el, row, text};
@@ -169,9 +169,10 @@ fn format_sessions_fact(s: &DesktopState, counts: &HomeSessionCounts) -> String 
 }
 
 /// Matches `web/theme.js:578-588` (`lookLabel()`) for the Home `theme` fact.
-fn format_theme_fact(s: &DesktopState, pal: &PaletteDef) -> String {
+fn format_theme_fact(s: &DesktopState) -> String {
     let look = s.active_look_label();
-    if s.theme_id == "desktop" {
+    let resolved = crate::theme_kit::PocketTheme::from_state(s);
+    if resolved.is_desktop {
         if let Some(dt) = s.app.desktop_theme.as_ref() {
             let name = dt.name.trim();
             if !name.is_empty() {
@@ -181,17 +182,24 @@ fn format_theme_fact(s: &DesktopState, pal: &PaletteDef) -> String {
         return format!("{look} · Desktop");
     }
     let server_look = s.active_server_look();
+    let active_palette_id = s
+        .app
+        .preview_palette_id
+        .as_deref()
+        .unwrap_or(s.theme_id.as_str());
     if let Some(look_theme) = server_look
-        && pp_state::split_palette_id(&s.theme_id).is_some_and(|(base, _)| base == look_theme.id)
+        && pp_state::split_palette_id(active_palette_id)
+            .is_some_and(|(base, _)| base == look_theme.id)
     {
         return look.to_string();
     }
-    if (server_look.is_none() && s.app.look == ThemeLook::Pocket && pal.id == "pocket-dark")
-        || pal.name.eq_ignore_ascii_case(look)
+    let is_default_pocket_palette = resolved.stamp == "pocket-dark";
+    if (server_look.is_none() && s.app.look == ThemeLook::Pocket && is_default_pocket_palette)
+        || resolved.name.eq_ignore_ascii_case(look)
     {
         look.to_string()
     } else {
-        format!("{look} · {}", pal.name)
+        format!("{look} · {}", resolved.name)
     }
 }
 
@@ -740,7 +748,12 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
 
     let top_sessions = home_recent_sessions(s);
 
-    let mut header_right = row().flex_wrap().gaps(4.0, 12.0).items_center();
+    let mut header_right = row()
+        .fluid()
+        .max_w_full()
+        .flex_wrap()
+        .gaps(4.0, 12.0)
+        .items_center();
     if needs_attention > 0 {
         header_right = header_right.child(
             row()
@@ -983,7 +996,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
     let host_str = clean_server_host(s);
     let (guard_str, guard_color) = format_guard_fact(s, &t);
     let sessions_summary = format_sessions_fact(s, &counts);
-    let theme_str = format_theme_fact(s, pal);
+    let theme_str = format_theme_fact(s);
     let layout_str = format_layout_fact(s);
 
     let default_model_str = s
@@ -1254,7 +1267,7 @@ pub fn render_home(s: &DesktopState, k: &Kit) -> El {
 #[cfg(test)]
 mod tests {
     use pp_protocol::types::{DesktopTheme, GuardStatus, ModelSummary, SessionApprovalBrief};
-    use pp_state::{ConnectionStatus, ThemeLook, palette_by_id};
+    use pp_state::{ConnectionStatus, ThemeLook};
     use rune::{Env, Runtime};
 
     use super::{
@@ -1499,21 +1512,20 @@ mod tests {
         assert_eq!(format_sessions_fact(&st_loading, &loading_counts), "Loading…");
 
         // Theme fact
-        let default_pal = palette_by_id("pocket-dark").unwrap().1;
-        st.theme_id = "pocket-dark".into();
+        st.select_theme_id("pocket-dark");
         st.app.look = ThemeLook::Pocket;
-        assert_eq!(format_theme_fact(&st, default_pal), "Pocket");
+        assert_eq!(format_theme_fact(&st), "Pocket");
 
-        let tokyo = palette_by_id("tokyo-night").unwrap().1;
-        assert_eq!(format_theme_fact(&st, tokyo), "Pocket · Tokyo Night");
+        st.select_theme_id("tokyo-night");
+        assert_eq!(format_theme_fact(&st), "Pocket · Tokyo Night");
 
-        st.theme_id = "desktop".into();
+        st.select_theme_id("desktop");
         st.app.desktop_theme = Some(DesktopTheme {
             name: "Rose Pine".into(),
             ..DesktopTheme::default()
         });
         assert_eq!(
-            format_theme_fact(&st, default_pal),
+            format_theme_fact(&st),
             "Pocket · Rose Pine (desktop)"
         );
 
@@ -2452,7 +2464,6 @@ mod t65_tests {
 #[cfg(test)]
 mod t104_tests {
     use pp_protocol::types::{ServerEvent, ThemeInfo};
-    use pp_state::palette_by_id;
     use rune::{Env, Runtime};
 
     use super::format_theme_fact;
@@ -2480,18 +2491,18 @@ mod t104_tests {
         st.choose_server_look("gallery-look");
         assert_eq!(st.active_look_label(), "Gallery Look");
 
-        let default_pal = palette_by_id("pocket-dark").unwrap().1;
-        let tokyo = palette_by_id("tokyo-night").unwrap().1;
         assert_eq!(
-            format_theme_fact(&st, tokyo),
+            format_theme_fact(&st),
             "Gallery Look · Tokyo Night",
             "X-227: format_theme_fact must name the active server look"
         );
+        st.select_theme_id("pocket-dark");
         assert_eq!(
-            format_theme_fact(&st, default_pal),
+            format_theme_fact(&st),
             "Gallery Look · Pocket neutral",
             "X-227: stylesheet-only server look with default palette must still name both"
         );
+        st.select_theme_id("tokyo-night");
 
         let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
         for step in 0..4 {
@@ -2518,6 +2529,171 @@ mod t104_tests {
         assert_eq!(
             appearance_help, "Appearance · Gallery Look (Tokyo Night)",
             "X-227: Home Appearance button tooltip must name the active server look"
+        );
+    }
+}
+
+#[cfg(test)]
+mod t113_tests {
+    use pp_protocol::types::{ServerEvent, ThemeInfo};
+    use pp_state::ThemeLook;
+    use rune::{Env, Runtime};
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::{assert_no_horizontal_overflow, horizontal_overflows, rect_of};
+    use crate::worker::BackendEvent;
+
+    #[inline(never)]
+    fn check_recent_links_fit(viewport: (f32, f32), label: &str) {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.app.sidebar_folded = false;
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        let header = rect_of(&rt, "home-recent-header");
+        let link_keys = [
+            "home-needs-attention-link",
+            "home-pinned-working-link",
+            "home-all-sessions-link",
+        ];
+        let mut link_rects = Vec::with_capacity(link_keys.len());
+        for key in link_keys {
+            let rect = rect_of(&rt, key);
+            assert!(
+                rect[2] > 0.0 && rect[3] > 0.0,
+                "{label}: `{key}` should be visible, got rect {rect:?}"
+            );
+            assert!(
+                rect[0] >= header[0] - 1.0 && rect[0] + rect[2] <= header[0] + header[2] + 1.0,
+                "{label}: `{key}` {rect:?} runs outside home-recent-header {header:?}"
+            );
+            assert!(
+                rect[0] >= -1.0 && rect[0] + rect[2] <= viewport.0 + 1.0,
+                "{label}: `{key}` {rect:?} runs outside window width {}",
+                viewport.0
+            );
+            link_rects.push(rect);
+        }
+        if viewport.0 >= 1280.0 {
+            let first_y = link_rects[0][1];
+            for (key, rect) in link_keys.iter().zip(link_rects.iter()) {
+                assert!(
+                    (rect[1] - first_y).abs() <= 1.0,
+                    "{label}: at wide viewport `{key}` {rect:?} should stay on one row (y={first_y})"
+                );
+            }
+        }
+
+        let recent_overflows: Vec<String> = horizontal_overflows(&rt)
+            .into_iter()
+            .filter(|o| o.within("home-recent-header"))
+            .map(|o| o.to_string())
+            .collect();
+        assert!(
+            recent_overflows.is_empty(),
+            "{label}: home-recent-header overflowed: {recent_overflows:?}"
+        );
+        assert_no_horizontal_overflow(&rt, "home-", label);
+        assert!(
+            rt.duplicate_keys().is_empty(),
+            "{label}: duplicate keys: {:?}",
+            rt.duplicate_keys()
+        );
+    }
+
+    #[test]
+    fn t113_sk02_recent_links_fit_at_800x600() {
+        check_recent_links_fit((800.0, 600.0), "SK-02 home 800x600");
+        check_recent_links_fit((1280.0, 800.0), "SK-02 home 1280x800");
+    }
+
+    fn server_themes() -> Vec<ThemeInfo> {
+        serde_json::from_str(
+            r##"[
+              {"id": "pocket", "name": "Pocket", "builtIn": true,
+               "css": ["/themes/pocket/r1/theme.css"], "fonts": [], "rev": "r1", "usable": true},
+              {"id": "swk-studio", "name": "SW-K Studio",
+               "description": "Stylesheet-only server look",
+               "builtIn": false, "css": ["/themes/swk-studio/s1/theme.css"],
+               "fonts": [], "rev": "s1", "usable": true},
+              {"id": "swk-pair", "name": "SW-K Pair",
+               "description": "Server color pair",
+               "builtIn": false, "css": [],
+               "colors": {"mode": "dark", "background": "#0f172a", "foreground": "#e2e8f0", "accent": "#38bdf8"},
+               "colorsLight": {"mode": "light", "background": "#f8fafc", "foreground": "#0f172a", "accent": "#0284c7"},
+               "fonts": [], "rev": "p1", "usable": true},
+              {"id": "aurora-full", "name": "Aurora Full",
+               "description": "Server look with its own colors",
+               "builtIn": false, "css": ["/themes/aurora-full/a1/theme.css"],
+               "colors": {"mode": "dark", "background": "#101820", "foreground": "#e6edf3", "accent": "#58a6ff"},
+               "fonts": [], "rev": "a1", "usable": true}
+            ]"##,
+        )
+        .expect("server themes parse")
+    }
+
+    #[inline(never)]
+    fn rendered_theme_fact(
+        look: Result<ThemeLook, &str>,
+        theme_id: &str,
+    ) -> String {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::Themes(server_themes())));
+        match look {
+            Ok(builtin) => st.choose_look(builtin),
+            Err(server_look) => st.choose_server_look(server_look),
+        }
+        st.select_theme_id(theme_id);
+
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("home-fact-theme"))
+            .and_then(|e| e.help)
+            .and_then(|help| help.strip_prefix("theme: ").map(str::to_owned))
+            .expect("home-fact-theme tooltip present")
+    }
+
+    #[test]
+    fn t113_sk05_theme_fact_names_server_palette() {
+        assert_eq!(
+            rendered_theme_fact(Err("swk-studio"), "swk-pair"),
+            "SW-K Studio · SW-K Pair",
+            "SK-05: stylesheet-only server look + server palette must name both"
+        );
+        assert_eq!(
+            rendered_theme_fact(Err("swk-studio"), "swk-pair@light"),
+            "SW-K Studio · SW-K Pair · light",
+            "SK-05: stylesheet-only server look + server pair half must name both"
+        );
+        assert_eq!(
+            rendered_theme_fact(Ok(ThemeLook::Pocket), "swk-pair"),
+            "Pocket · SW-K Pair",
+            "SK-05: Pocket look + server palette must not collapse to Pocket"
+        );
+        assert_eq!(
+            rendered_theme_fact(Ok(ThemeLook::Lantern), "swk-pair"),
+            "Lantern · SW-K Pair",
+            "SK-05: Lantern look + server palette must name the server palette"
+        );
+        assert_eq!(
+            rendered_theme_fact(Err("aurora-full"), "aurora-full"),
+            "Aurora Full",
+            "SK-05: server look with its own colors should be named once"
+        );
+        assert_eq!(
+            rendered_theme_fact(Err("aurora-full"), "swk-pair"),
+            "Aurora Full · SW-K Pair",
+            "SK-05: server look with a different server palette must name both"
         );
     }
 }
