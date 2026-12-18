@@ -1,8 +1,10 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use pp_protocol::types::{ConversationId, SessionListItem};
-use pp_state::family::{DateBucket, FamilyIndex, at_work, date_bucket};
+use pp_state::family::{FamilyIndex, LocalDateBucket};
 use pp_state::{
     Priority, SidebarTab, Slot, filter_sessions, folder_color_hex, group_sessions_priority,
 };
@@ -12,7 +14,9 @@ use rune_kit::Kit;
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
+use crate::ui::boards::local_date_bucket;
 use crate::ui::icons;
+use crate::worker::cmd_schedules::{TzData, local_tz};
 
 use super::row::render_session_row_with_priority;
 use super::{
@@ -47,6 +51,44 @@ struct SeenBefore {
 thread_local! {
     static PRIORITY_HOLD: RefCell<PriorityHold> = RefCell::new(PriorityHold::default());
     static UNDO_MARK_READ: RefCell<Vec<SeenBefore>> = const { RefCell::new(Vec::new()) };
+}
+
+static RECENT_LOCAL_TZ: OnceLock<&'static TzData> = OnceLock::new();
+static RECENT_TZ_STARTED: AtomicBool = AtomicBool::new(false);
+static RECENT_UTC_FALLBACK: OnceLock<TzData> = OnceLock::new();
+
+/// Warms the local system time zone off the UI thread so Recent bucketing never stalls launch.
+pub(super) fn prefetch_local_tz() {
+    if RECENT_LOCAL_TZ.get().is_some() {
+        return;
+    }
+    if !RECENT_TZ_STARTED.swap(true, Ordering::AcqRel) {
+        let _ = std::thread::Builder::new()
+            .name("pp-tz-load".into())
+            .spawn(|| {
+                let _ = RECENT_LOCAL_TZ.set(local_tz());
+            });
+    }
+}
+
+/// Returns the time zone for Recent date buckets without doing blocking file IO on the UI thread.
+fn recent_local_tz(s: &DesktopState) -> &TzData {
+    #[cfg(test)]
+    if let Some(tz) = s
+        .session_index
+        .as_deref()
+        .and_then(|idx| idx.test_tz.as_ref())
+    {
+        return tz;
+    }
+    #[cfg(not(test))]
+    let _ = s;
+
+    prefetch_local_tz();
+    RECENT_LOCAL_TZ
+        .get()
+        .copied()
+        .unwrap_or_else(|| RECENT_UTC_FALLBACK.get_or_init(|| TzData::from_fixed_offset(0)))
 }
 
 /// Whether a bulk "Mark all read" Undo snapshot is currently available.
@@ -631,56 +673,46 @@ pub(super) fn render_grouped_sessions_list(
             let matching: Vec<&SessionListItem> = filter_sessions(&s.app)
                 .into_iter()
                 .filter(|sess| matches_tag_filter(s, sess))
-                .filter(|sess| {
-                    if s.recent_filter_pinned {
-                        s.app.pinned_sessions.contains(&sess.id) || at_work(sess)
-                    } else {
-                        true
-                    }
-                })
                 .collect();
             let filtered =
                 fold_linked_children(matching, &family, &by_id, s, searching, filtering_tags);
 
             if filtered.is_empty() {
-                list_inner = list_inner.child(render_empty_list(
-                    if s.recent_filter_pinned {
-                        "No pinned or working sessions"
-                    } else {
-                        "No matching sessions"
-                    },
-                    t,
-                    k,
-                ));
+                list_inner = list_inner.child(render_empty_list("No matching sessions", t, k));
             } else {
+                let tz = recent_local_tz(s);
                 let mut today: Vec<&SessionListItem> = Vec::new();
                 let mut yesterday: Vec<&SessionListItem> = Vec::new();
                 let mut this_week: Vec<&SessionListItem> = Vec::new();
-                let mut older: Vec<&SessionListItem> = Vec::new();
+                let mut this_month: Vec<&SessionListItem> = Vec::new();
+                let mut earlier: Vec<&SessionListItem> = Vec::new();
 
                 for sess in &filtered {
-                    match date_bucket(sess.updated_at, ref_now_ms) {
-                        DateBucket::Today => today.push(sess),
-                        DateBucket::Yesterday => yesterday.push(sess),
-                        DateBucket::ThisWeek => this_week.push(sess),
-                        DateBucket::Older => older.push(sess),
+                    match local_date_bucket(sess.updated_at, ref_now_ms, tz) {
+                        LocalDateBucket::Today => today.push(sess),
+                        LocalDateBucket::Yesterday => yesterday.push(sess),
+                        LocalDateBucket::ThisWeek => this_week.push(sess),
+                        LocalDateBucket::ThisMonth => this_month.push(sess),
+                        LocalDateBucket::Earlier => earlier.push(sess),
                     }
                 }
 
                 let total_filtered = filtered.len();
                 let mut rendered = 0usize;
 
-                let bucket_defs: &[(DateBucket, &str, Vec<&SessionListItem>)] = &[
-                    (DateBucket::Today, "today", today),
-                    (DateBucket::Yesterday, "yesterday", yesterday),
-                    (DateBucket::ThisWeek, "this-week", this_week),
-                    (DateBucket::Older, "older", older),
+                let bucket_defs: &[(LocalDateBucket, Vec<&SessionListItem>)] = &[
+                    (LocalDateBucket::Today, today),
+                    (LocalDateBucket::Yesterday, yesterday),
+                    (LocalDateBucket::ThisWeek, this_week),
+                    (LocalDateBucket::ThisMonth, this_month),
+                    (LocalDateBucket::Earlier, earlier),
                 ];
 
-                for (bucket, bucket_id, items) in bucket_defs {
+                for (bucket, items) in bucket_defs {
                     if items.is_empty() {
                         continue;
                     }
+                    let bucket_id = bucket.id();
                     let collapse_key = format!("sb-bucket:{bucket_id}");
                     let is_open =
                         searching || filtering_tags || !s.app.expanded_groups.contains(&collapse_key);
@@ -1607,5 +1639,320 @@ mod tests {
                     && k.ends_with("-105"))),
             "the read of another device must clear the New chat mark"
         );
+    }
+
+    #[inline(never)]
+    fn t76_x172_west_zone() {
+        use crate::ui::boards::SessionIndexState;
+        use crate::worker::cmd_schedules::{TzData, zoned_to_unix_ms};
+
+        const MS_PER_DAY: u64 = 86_400_000;
+        let tz_west = TzData::from_fixed_offset(-6 * 3600);
+        // 2026-12-18 02:00 UTC == 2026-12-17 20:00 local (UTC-6).
+        let now_ms = zoned_to_unix_ms(2026, 12, 17, 20, 0, &tz_west).expect("local 20:00");
+        let midnight = zoned_to_unix_ms(2026, 12, 17, 0, 0, &tz_west).expect("local midnight");
+        // 2026-12-17 23:00 UTC == 2026-12-17 17:00 local: UTC day_bucket misclassifies as Yesterday.
+        let same_local_day_prev_utc =
+            zoned_to_unix_ms(2026, 12, 17, 17, 0, &tz_west).expect("local 17:00");
+        let late_yesterday =
+            zoned_to_unix_ms(2026, 12, 16, 23, 30, &tz_west).expect("local Dec 16 23:30");
+
+        let mk = |id: u64, title: &str, ts: u64| SessionListItem {
+            id,
+            title: Some(title.into()),
+            cwd: "/home/tanner/Development/pi-pocket".into(),
+            created_at: ts,
+            updated_at: ts,
+            ended_at: Some(ts),
+            ..SessionListItem::default()
+        };
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_tab = SidebarTab::Recent;
+        st.app.sessions = vec![
+            mk(1, "Newest tonight", now_ms),
+            mk(2, "Same local day earlier UTC", same_local_day_prev_utc),
+            mk(3, "Late yesterday", late_yesterday),
+            mk(4, "Three days ago", midnight - 3 * MS_PER_DAY),
+            mk(5, "Ten days ago", midnight - 10 * MS_PER_DAY),
+            mk(6, "Thirty-five days ago", midnight - 35 * MS_PER_DAY),
+        ];
+        st.app.active_session = Some(1);
+        st.session_index
+            .get_or_insert_with(SessionIndexState::new_boxed)
+            .test_tz = Some(tz_west);
+
+        let rt = run(st, (1280.0, 800.0));
+
+        for (header_key, label) in [
+            ("sec-date-today", "TODAY"),
+            ("sec-date-yesterday", "YESTERDAY"),
+            ("sec-date-this-week", "THIS WEEK"),
+            ("sec-date-this-month", "THIS MONTH"),
+            ("sec-date-earlier", "EARLIER"),
+        ] {
+            let _ = rect_of(&rt, header_key);
+            assert!(
+                has_text(&rt, label),
+                "Recent must render local bucket heading {label}"
+            );
+        }
+        assert!(
+            !has_key(&rt, "sec-date-older"),
+            "legacy OLDER bucket must not exist"
+        );
+        for row_key in [
+            "sess-row-recent-today-1",
+            "sess-row-recent-today-2",
+            "sess-row-recent-yesterday-3",
+            "sess-row-recent-this-week-4",
+            "sess-row-recent-this-month-5",
+            "sess-row-recent-earlier-6",
+        ] {
+            let _ = rect_of(&rt, row_key);
+        }
+        assert_no_horizontal_overflow(&rt, "sidebar-panel", "t76-x172-west-zone");
+    }
+
+    #[inline(never)]
+    fn t76_x172_east_zone() {
+        use crate::ui::boards::SessionIndexState;
+        use crate::worker::cmd_schedules::{TzData, zoned_to_unix_ms};
+
+        let tz_east = TzData::from_fixed_offset(9 * 3600);
+        // 2026-12-17 16:00 UTC == 2026-12-18 01:00 JST; 14:00 UTC == 2026-12-17 23:00 JST.
+        // Both fall on Dec 17 UTC, so UTC lumps both in Today; JST separates Today vs Yesterday.
+        let jst_1am = zoned_to_unix_ms(2026, 12, 18, 1, 0, &tz_east).expect("1 AM JST");
+        let jst_11pm_prev = zoned_to_unix_ms(2026, 12, 17, 23, 0, &tz_east).expect("11 PM JST");
+
+        let mk = |id: u64, title: &str, ts: u64| SessionListItem {
+            id,
+            title: Some(title.into()),
+            cwd: "/home/tanner/Development/pi-pocket".into(),
+            created_at: ts,
+            updated_at: ts,
+            ended_at: Some(ts),
+            ..SessionListItem::default()
+        };
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_tab = SidebarTab::Recent;
+        st.app.sessions = vec![
+            mk(1, "After JST midnight", jst_1am),
+            mk(2, "Before JST midnight", jst_11pm_prev),
+        ];
+        st.app.active_session = Some(1);
+        st.session_index
+            .get_or_insert_with(SessionIndexState::new_boxed)
+            .test_tz = Some(tz_east);
+
+        let rt = run(st, (1280.0, 800.0));
+        let _ = rect_of(&rt, "sess-row-recent-today-1");
+        let _ = rect_of(&rt, "sess-row-recent-yesterday-2");
+    }
+
+    /// X-172: Sidebar Recent list uses the 5 local-midnight buckets (Today, Yesterday, This week,
+    /// This month, Earlier) in the device time zone rather than the legacy 4 UTC buckets.
+    #[test]
+    fn t76_x172_recent_uses_local_midnight_buckets() {
+        t76_x172_west_zone();
+        t76_x172_east_zone();
+    }
+
+    #[inline(never)]
+    fn t76_x173_all_three_links_and_scopes() {
+        use pp_state::family::{IndexScope, index_scope_counts};
+
+        use crate::app_state::WorkspaceBoard;
+        use crate::ui::boards::SessionIndexState;
+        use crate::worker::cmd_schedules::TzData;
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_tab = SidebarTab::Recent;
+        st.session_index
+            .get_or_insert_with(SessionIndexState::new_boxed)
+            .test_tz = Some(TzData::from_fixed_offset(0));
+
+        let counts = index_scope_counts(&st.app, &Priority::new(&st.app));
+        assert!(counts.attention > 0, "demo chat scene has Needs you sessions");
+        assert!(counts.work > 0, "demo chat scene has Pinned/working sessions");
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let expected_needs = format!("Needs you · {}", counts.attention);
+        let expected_work = format!("Pinned & working · {}", counts.work);
+
+        for (key, expected_label) in [
+            ("sidebar-index-all", "All sessions"),
+            ("sidebar-index-attention", expected_needs.as_str()),
+            ("sidebar-index-work", expected_work.as_str()),
+        ] {
+            let r = rect_of(&rt, key);
+            assert!(
+                r[2] > 20.0 && r[3] >= 24.0,
+                "shortcut `{key}` must have non-zero width and >= 24 pt height: {r:?}"
+            );
+            let els = rt.elements();
+            let el = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .expect("shortcut element");
+            assert_eq!(el.role, "button", "`{key}` must be a button");
+            let name = el
+                .accessible_name
+                .as_deref()
+                .or(el.label.as_deref())
+                .unwrap_or("");
+            assert_eq!(name, expected_label, "`{key}` accessible name mismatch");
+            let issues: Vec<String> = rt
+                .a11y_audit()
+                .into_iter()
+                .filter(|i| i.key.as_deref() == Some(key))
+                .map(|i| format!("{:?}: {}", i.rule, i.detail))
+                .collect();
+            assert!(issues.is_empty(), "`{key}` a11y issues: {issues:?}");
+        }
+        assert_no_horizontal_overflow(&rt, "sidebar-panel", "t76-x173-links-1280");
+
+        // Clicking "Needs you · N" opens Session Index in Attention scope (Priority order).
+        rt.click("sidebar-index-attention");
+        rt.frame(2.5);
+        rt.frame(3.0);
+        assert_eq!(
+            rt.state.workspace_board,
+            Some(WorkspaceBoard::Family {
+                root_id: 0,
+                filter: "all".into(),
+                page: 0,
+            })
+        );
+        assert_eq!(
+            rt.state.session_index.as_deref().and_then(|i| i.scope),
+            Some(IndexScope::Attention)
+        );
+        assert!(
+            has_text(&rt, "Needs attention"),
+            "Session Index must render Attention heading"
+        );
+        assert!(
+            has_text(&rt, "Sort: Priority order"),
+            "Attention scope must default to Priority order"
+        );
+
+        // Clicking "Pinned & working · N" switches Session Index to Work scope.
+        rt.click("sidebar-index-work");
+        rt.frame(3.5);
+        rt.frame(4.0);
+        assert_eq!(
+            rt.state.session_index.as_deref().and_then(|i| i.scope),
+            Some(IndexScope::Work)
+        );
+        assert!(
+            has_text(&rt, "Pinned & working"),
+            "Session Index must render Work heading"
+        );
+
+        // Clicking "All sessions" switches Session Index to All scope.
+        rt.click("sidebar-index-all");
+        rt.frame(4.5);
+        rt.frame(5.0);
+        assert_eq!(
+            rt.state.session_index.as_deref().and_then(|i| i.scope),
+            Some(IndexScope::All)
+        );
+        assert!(
+            has_text(&rt, "Find any session"),
+            "Session Index must render All heading"
+        );
+    }
+
+    #[inline(never)]
+    fn t76_x173_narrow_sidebar_and_search_shortcut() {
+        use pp_state::family::IndexScope;
+
+        use crate::ui::boards::SessionIndexState;
+        use crate::worker::cmd_schedules::TzData;
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_tab = SidebarTab::Recent;
+        st.sidebar_pane.set_width(220.0);
+        st.session_index
+            .get_or_insert_with(SessionIndexState::new_boxed)
+            .test_tz = Some(TzData::from_fixed_offset(0));
+
+        let mut rt = run(st, (900.0, 700.0));
+        let _ = rect_of(&rt, "sidebar-index-all");
+        let _ = rect_of(&rt, "sidebar-index-attention");
+        let _ = rect_of(&rt, "sidebar-index-work");
+        assert_no_horizontal_overflow(&rt, "sidebar-panel", "t76-x173-narrow-220");
+
+        // Typing a search query on any tab shows the search-index shortcut and forwards the query.
+        rt.state.app.sidebar_tab = SidebarTab::Priority;
+        rt.state.app.sidebar_search = "alpha".into();
+        *rt.state.sidebar_search_edit = rune::TextEdit::new("alpha");
+        rt.state.app.sessions_rev = rt.state.app.sessions_rev.wrapping_add(1);
+        rt.invalidate();
+        rt.frame(2.5);
+        let _ = rect_of(&rt, "sidebar-index-search");
+        assert!(!has_key(&rt, "sidebar-index-attention"));
+        assert_no_horizontal_overflow(&rt, "sidebar-index-search-bar", "t76-x173-search-220");
+
+        rt.click("sidebar-index-search");
+        rt.frame(3.0);
+        rt.frame(3.5);
+        assert_eq!(
+            rt.state.session_index.as_deref().and_then(|i| i.scope),
+            Some(IndexScope::All)
+        );
+        assert_eq!(
+            rt.state
+                .session_index
+                .as_deref()
+                .map(|i| i.search.text.as_str()),
+            Some("alpha")
+        );
+    }
+
+    #[inline(never)]
+    fn t76_x173_hides_zero_count_links() {
+        use crate::ui::boards::SessionIndexState;
+        use crate::worker::cmd_schedules::TzData;
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_tab = SidebarTab::Recent;
+        st.app.pinned_sessions.clear();
+        st.app.sessions = vec![SessionListItem {
+            id: 42,
+            title: Some("Quiet session".into()),
+            cwd: "/home/tanner/Development/pi-pocket".into(),
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_000_000,
+            ended_at: Some(1_700_000_000_000),
+            ..SessionListItem::default()
+        }];
+        st.app.seen_at.insert(42, 1_700_000_000_000);
+        st.app.active_session = Some(42);
+        st.session_index
+            .get_or_insert_with(SessionIndexState::new_boxed)
+            .test_tz = Some(TzData::from_fixed_offset(0));
+
+        let rt = run(st, (1280.0, 800.0));
+        let _ = rect_of(&rt, "sidebar-index-all");
+        assert!(!has_key(&rt, "sidebar-index-attention"));
+        assert!(!has_key(&rt, "sidebar-index-work"));
+    }
+
+    /// X-173: Sidebar shortcut links ("All sessions", "Needs you · N", "Pinned & working · N")
+    /// open the Session Index in the corresponding scope (`all`, `attention`, `work`) and pass
+    /// keyboard/a11y and narrow-width overflow checks.
+    #[test]
+    fn t76_x173_needs_you_link_opens_index_in_attention_scope() {
+        t76_x173_all_three_links_and_scopes();
+        t76_x173_narrow_sidebar_and_search_shortcut();
+        t76_x173_hides_zero_count_links();
     }
 }

@@ -15,7 +15,7 @@ use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
 use self::family::render_family_board;
-pub(crate) use self::family::SessionIndexState;
+pub(crate) use self::family::{SessionIndexState, local_date_bucket};
 use self::running::render_running_board;
 use self::subagents::render_subagents_board;
 pub use self::team_bar::render_team_bar;

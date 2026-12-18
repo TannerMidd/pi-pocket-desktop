@@ -260,27 +260,6 @@ impl LocalDateBucket {
     }
 }
 
-/// Legacy 4-bucket UTC recency enum kept until unowned sidebar callers migrate to
-/// [`LocalDateBucket`] + [`date_bucket_local`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DateBucket {
-    Today,
-    Yesterday,
-    ThisWeek,
-    Older,
-}
-
-impl DateBucket {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Today => "Today",
-            Self::Yesterday => "Yesterday",
-            Self::ThisWeek => "This week",
-            Self::Older => "Older",
-        }
-    }
-}
-
 /// Indexed node for one session in a [`FamilyIndex`].
 #[derive(Debug, Clone)]
 pub struct FamilyNode {
@@ -725,23 +704,6 @@ pub fn date_bucket_local(updated_at_ms: u64, today_start_ms: u64) -> LocalDateBu
     }
 }
 
-/// Classifies `updated_at_ms` relative to `now_ms` into Today, Yesterday, ThisWeek, or Older
-/// using UTC day boundaries.
-pub fn date_bucket(updated_at_ms: u64, now_ms: u64) -> DateBucket {
-    let today_day = now_ms / MS_PER_DAY;
-    let item_day = updated_at_ms / MS_PER_DAY;
-
-    if item_day >= today_day {
-        DateBucket::Today
-    } else if today_day - item_day == 1 {
-        DateBucket::Yesterday
-    } else if today_day - item_day < 7 {
-        DateBucket::ThisWeek
-    } else {
-        DateBucket::Older
-    }
-}
-
 /// Formats an elapsed timestamp as a compact human-readable relative age:
 /// `"now"`, `"2m"`, `"3h"`, `"2d"`, `"1w"`.
 pub fn relative_age(ts_ms: u64, now_ms: u64) -> String {
@@ -891,15 +853,7 @@ mod tests {
     }
 
     #[test]
-    fn date_buckets_and_relative_age() {
-        let day100 = 100 * MS_PER_DAY + 12 * 3_600_000; // Noon on day 100
-        assert_eq!(date_bucket(day100, day100), DateBucket::Today);
-        assert_eq!(date_bucket(day100 - 3_600_000, day100), DateBucket::Today);
-        assert_eq!(date_bucket(day100 - MS_PER_DAY, day100), DateBucket::Yesterday);
-        assert_eq!(date_bucket(day100 - 3 * MS_PER_DAY, day100), DateBucket::ThisWeek);
-        assert_eq!(date_bucket(day100 - 6 * MS_PER_DAY, day100), DateBucket::ThisWeek);
-        assert_eq!(date_bucket(day100 - 7 * MS_PER_DAY, day100), DateBucket::Older);
-
+    fn relative_age_formatting() {
         let now = 1_700_000_000_000u64;
         assert_eq!(relative_age(now, now), "now");
         assert_eq!(relative_age(now - 30_000, now), "now");

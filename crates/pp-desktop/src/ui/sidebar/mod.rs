@@ -8,7 +8,7 @@ mod tools_page;
 
 
 use pp_protocol::types::{ConversationId, SessionListItem};
-use pp_state::family::DateBucket;
+use pp_state::family::LocalDateBucket;
 use pp_state::RailDestination;
 use rune::{Color, Cursor, El, TextStyle, col, el, row, text};
 use rune_kit::Kit;
@@ -110,17 +110,13 @@ pub(super) fn render_section_header(
 }
 
 pub(super) fn render_date_bucket_header(
-    bucket: DateBucket,
+    bucket: LocalDateBucket,
     count: usize,
     is_open: bool,
     t: &PocketTokens,
 ) -> El {
-    let (id, label) = match bucket {
-        DateBucket::Today => ("today", "TODAY"),
-        DateBucket::Yesterday => ("yesterday", "YESTERDAY"),
-        DateBucket::ThisWeek => ("this-week", "THIS WEEK"),
-        DateBucket::Older => ("older", "OLDER"),
-    };
+    let id = bucket.id();
+    let label = bucket.heading();
     let collapse_key = format!("sb-bucket:{id}");
     let chevron_icon = if is_open {
         &icons::CHEVRON_DOWN
