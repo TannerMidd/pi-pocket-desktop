@@ -17,7 +17,7 @@ fn kit_focus_ring(el: El, k: &Kit) -> El {
 /// Wraps a sheet button visual `El` with button semantics (`role="button"`, accessible name,
 /// keyboard focus with the kit focus ring, Return and Space activation, and disabled handling)
 /// without changing its rest-state appearance.
-fn sheet_button(
+pub(crate) fn sheet_button(
     content: El,
     label: impl Into<String>,
     disabled: bool,
@@ -42,7 +42,7 @@ fn sheet_button(
 /// Wraps a toggleable sheet control (`segment_item`, `choice_pill`, `toggle_row`) with
 /// `role="button"`, `aria-pressed` state, keyboard focus with the kit focus ring, and Return/Space
 /// activation without changing its rest-state appearance.
-fn sheet_toggle(
+pub(crate) fn sheet_toggle(
     content: El,
     label: impl Into<String>,
     description: Option<&str>,

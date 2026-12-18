@@ -3846,3 +3846,283 @@ async fn t51_x119_pending_shell_row_shows_when_the_board_read_fails_and_expires(
         "X-119: a pending `!` row expires after 11 minutes"
     );
 }
+
+// ── B2-12b: Custom providers discover, create with models, edit PUT ──────────
+
+#[tokio::test]
+async fn b212b_p169_p170_p171_custom_providers_discover_create_and_edit() {
+    use pp_protocol::types::{CustomModelInput, CustomProviderInput};
+
+    let recorded: Arc<Mutex<Vec<(String, String, serde_json::Value)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let fail_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let recorded_srv = recorded.clone();
+    let fail_srv = fail_next.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let recorded = recorded_srv.clone();
+            let fail_next = fail_srv.clone();
+            tokio::spawn(async move {
+                let (head, body) = read_request(&mut sock).await;
+                let first_line = head.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("").to_string();
+                let parsed: serde_json::Value =
+                    serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push((method.clone(), path.clone(), parsed.clone()));
+
+                let should_fail = fail_next.swap(false, std::sync::atomic::Ordering::SeqCst);
+                let (status, json) = if should_fail {
+                    (
+                        "400 Bad Request",
+                        r#"{"error":"Endpoint refused the API key."}"#.to_string(),
+                    )
+                } else if method == "POST" && path.ends_with("/custom-providers/discover") {
+                    (
+                        "200 OK",
+                        r#"{"models":[{"id":"qwen2.5-coder","contextWindow":32768},{"id":"llama3.3"},{"id":"deepseek-r1","contextWindow":65536}]}"#
+                            .to_string(),
+                    )
+                } else if method == "POST" && path.ends_with("/custom-providers") {
+                    (
+                        "200 OK",
+                        r#"{"id":"local-lab","name":"Local Lab","baseUrl":"http://gpu:8000/v1","key":"stored","models":[{"id":"deepseek-r1","contextWindow":65536},{"id":"qwen2.5-coder","contextWindow":32768}]}"#
+                            .to_string(),
+                    )
+                } else if method == "PUT" && path.contains("/custom-providers/local-lab") {
+                    (
+                        "200 OK",
+                        r#"{"id":"local-lab","name":"Local Lab 2","baseUrl":"http://gpu:8000/v1","key":"stored","models":[{"id":"llama3.3"}]}"#
+                            .to_string(),
+                    )
+                } else if method == "GET" && path.ends_with("/custom-providers") {
+                    (
+                        "200 OK",
+                        r#"[{"id":"local-lab","name":"Local Lab 2","baseUrl":"http://gpu:8000/v1","key":"stored","models":[{"id":"llama3.3"}]}]"#
+                            .to_string(),
+                    )
+                } else {
+                    ("404 Not Found", r#"{"error":"Not found"}"#.to_string())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+
+    let client = PocketClient::new(format!("http://{addr}"), "test-token").expect("client");
+    let events: Arc<Mutex<Vec<BackendEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let emit: Arc<dyn Fn(BackendEvent) + Send + Sync> = {
+        let events = events.clone();
+        Arc::new(move |ev| events.lock().unwrap().push(ev))
+    };
+    let emit_srv: Arc<dyn Fn(ServerEvent) + Send + Sync> = {
+        let emit = emit.clone();
+        Arc::new(move |sev| emit(BackendEvent::Server(sev)))
+    };
+    let bg_map = Arc::new(Mutex::new(HashMap::new()));
+
+    // 1) P-170: Discover returns 3 models in order.
+    let discover_cmd = BackendCommand::DiscoverCustomModels {
+        base_url: "http://gpu:8000/v1".into(),
+        api_key: Some("sk-test".into()),
+        saved_id: None,
+    };
+    assert!(!discover_cmd.is_passive());
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        1,
+        bg_map.clone(),
+        discover_cmd,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs1: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs1.iter().any(|e| matches!(
+            e,
+            BackendEvent::CustomModelsDiscovered { models }
+                if models.len() == 3
+                    && models[0].id == "qwen2.5-coder"
+                    && models[0].context_window == Some(32768)
+                    && models[1].id == "llama3.3"
+                    && models[1].context_window.is_none()
+                    && models[2].id == "deepseek-r1"
+                    && models[2].context_window == Some(65536)
+        )),
+        "P-170: discover must emit 3 models in order, got {evs1:?}"
+    );
+
+    // 2) P-169: Create sends the 2 chosen models in exact chosen order.
+    let create_cmd = BackendCommand::CreateCustomProvider {
+        input: CustomProviderInput {
+            name: Some("Local Lab".into()),
+            base_url: Some("http://gpu:8000/v1".into()),
+            api_key: Some("sk-test".into()),
+            no_key: false,
+            models: Some(vec![
+                CustomModelInput {
+                    id: "deepseek-r1".into(),
+                    context_window: Some(Some(65536)),
+                    ..CustomModelInput::default()
+                },
+                CustomModelInput {
+                    id: "qwen2.5-coder".into(),
+                    context_window: Some(Some(32768)),
+                    ..CustomModelInput::default()
+                },
+            ]),
+        },
+    };
+    assert!(!create_cmd.is_passive());
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        2,
+        bg_map.clone(),
+        create_cmd,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs2: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs2.iter()
+            .any(|e| matches!(e, BackendEvent::CustomProviderSaved { id } if id == "local-lab")),
+        "P-169: create must emit CustomProviderSaved, got {evs2:?}"
+    );
+    assert!(
+        evs2.iter()
+            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::CustomProvidersLoaded(_)))),
+        "P-169: create must reload custom providers, got {evs2:?}"
+    );
+    assert!(
+        evs2.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::Notice(n))
+                if n.level == "info" && n.message == "Local Lab: 2 models saved." && n.link.is_none()
+        )),
+        "P-169: create must emit saved notice, got {evs2:?}"
+    );
+
+    // 3) P-171: Edit sends PUT /custom-providers/:id.
+    let edit_cmd = BackendCommand::UpdateCustomProvider {
+        id: "local-lab".into(),
+        input: CustomProviderInput {
+            name: Some("Local Lab 2".into()),
+            base_url: Some("http://gpu:8000/v1".into()),
+            api_key: None,
+            no_key: false,
+            models: Some(vec![CustomModelInput {
+                id: "llama3.3".into(),
+                ..CustomModelInput::default()
+            }]),
+        },
+    };
+    assert!(!edit_cmd.is_passive());
+    execute_command(
+        client.clone(),
+        Some("conn-1".into()),
+        3,
+        bg_map.clone(),
+        edit_cmd,
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs3: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs3.iter()
+            .any(|e| matches!(e, BackendEvent::CustomProviderSaved { id } if id == "local-lab")),
+        "P-171: edit must emit CustomProviderSaved, got {evs3:?}"
+    );
+
+    // 4) Errors go through user_facing_error (not raw ProtocolError).
+    fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
+    execute_command(
+        client,
+        Some("conn-1".into()),
+        4,
+        bg_map,
+        BackendCommand::DiscoverCustomModels {
+            base_url: "http://gpu:8000/v1".into(),
+            api_key: Some("bad-key".into()),
+            saved_id: None,
+        },
+        &emit,
+        &emit_srv,
+    )
+    .await;
+    let evs4: Vec<BackendEvent> = events.lock().unwrap().drain(..).collect();
+    assert!(
+        evs4.iter().any(|e| matches!(
+            e,
+            BackendEvent::CustomModelsDiscoverFailed { error }
+                if error == "Endpoint refused the API key."
+        )),
+        "discover error must use user_facing_error, got {evs4:?}"
+    );
+
+    // Verify exact wire requests and chosen model ordering.
+    let calls = recorded.lock().unwrap().clone();
+    let discover_call = calls
+        .iter()
+        .find(|(m, p, _)| m == "POST" && p.ends_with("/custom-providers/discover"))
+        .expect("discover POST call");
+    assert_eq!(discover_call.2["baseUrl"], "http://gpu:8000/v1");
+    assert_eq!(discover_call.2["apiKey"], "sk-test");
+
+    let create_call = calls
+        .iter()
+        .find(|(m, p, _)| m == "POST" && p.ends_with("/custom-providers"))
+        .expect("create POST call");
+    let sent_models = create_call.2["models"]
+        .as_array()
+        .expect("create body must include models array");
+    let sent_ids: Vec<&str> = sent_models
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert_eq!(
+        sent_ids,
+        vec!["deepseek-r1", "qwen2.5-coder"],
+        "P-169: create must send the 2 chosen models in exact chosen order"
+    );
+
+    let put_call = calls
+        .iter()
+        .find(|(m, p, _)| m == "PUT" && p.contains("/custom-providers/local-lab"))
+        .expect("edit PUT call");
+    assert_eq!(put_call.2["name"], "Local Lab 2");
+    assert!(
+        put_call.2.get("apiKey").is_none(),
+        "P-171: empty key on edit omits apiKey to keep saved key"
+    );
+    let put_ids: Vec<&str> = put_call.2["models"]
+        .as_array()
+        .expect("PUT models")
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert_eq!(put_ids, vec!["llama3.3"]);
+
+    server.abort();
+}

@@ -17,6 +17,7 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
+pub use self::custom::CustomProviderFormState;
 use self::custom::append_custom_providers_section;
 use self::list::{
     append_builtin_providers_section, is_owner_role, provider_matches_error_key,
@@ -120,7 +121,12 @@ pub fn render_providers_modal(s: &DesktopState, k: &Kit) -> El {
         ));
     }
 
-    let mut scroll_inner = col().w_full().min_w(0.0).padding(16.0).gap(14.0);
+    let mut scroll_inner = col()
+        .key("providers-scroll-inner")
+        .w_full()
+        .min_w(0.0)
+        .padding(16.0)
+        .gap(14.0);
 
     // Refresh models status strip (`web/model-refresh.js:72-87`, X-117).
     if let Some(status) = render_refresh_status(s, k, &t) {
@@ -213,6 +219,7 @@ fn render_refresh_status(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Option<
     if s.provider_refresh_loading {
         body = body.child(
             text("Checking configured providers…")
+                .key("providers-refresh-loading")
                 .font(k.ty.small)
                 .color(t.muted)
                 .flow(),
@@ -222,6 +229,7 @@ fn render_refresh_status(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Option<
     if let Some(err) = s.provider_refresh_error.as_deref() {
         body = body.child(
             text(format!("Could not refresh models: {err}"))
+                .key("providers-refresh-error")
                 .font(k.ty.small)
                 .color(t.warn)
                 .flow(),
@@ -231,6 +239,7 @@ fn render_refresh_status(s: &DesktopState, k: &Kit, t: &PocketTokens) -> Option<
     if let Some(res) = s.provider_refresh_result.as_ref() {
         body = body.child(
             text(format_refresh_summary(res))
+                .key("providers-refresh-summary")
                 .font(k.ty.small)
                 .color(t.muted)
                 .flow(),
@@ -478,6 +487,7 @@ fn append_subagent_models_section(
                 });
 
             let mut title_row = row()
+                .key(format!("prov-subagent-title-{}", c.spec))
                 .w_full()
                 .min_w(0.0)
                 .gap(6.0)
@@ -485,17 +495,27 @@ fn append_subagent_models_section(
                 .items_center()
                 .child(
                     text(&c.display_name)
+                        .key(format!("prov-subagent-name-{}", c.spec))
                         .font(k.ty.small_medium)
                         .color(t.text)
                         .truncate()
                         .fluid(),
                 )
-                .child(badge_pill(&c.provider_label, t.muted, t.card, k, t));
+                .child(
+                    badge_pill(&c.provider_label, t.muted, t.card, k, t)
+                        .key(format!("prov-subagent-prov-{}", c.spec)),
+                );
 
             if c.not_signed_in {
-                title_row = title_row.child(badge_pill("not signed in", t.warn, t.warn_soft, k, t));
+                title_row = title_row.child(
+                    badge_pill("not signed in", t.warn, t.warn_soft, k, t)
+                        .key(format!("prov-subagent-state-{}", c.spec)),
+                );
             } else if c.needs_sign_in {
-                title_row = title_row.child(badge_pill("needs sign-in", t.warn, t.warn_soft, k, t));
+                title_row = title_row.child(
+                    badge_pill("needs sign-in", t.warn, t.warn_soft, k, t)
+                        .key(format!("prov-subagent-state-{}", c.spec)),
+                );
             }
 
             list_col = list_col.child(
@@ -579,14 +599,17 @@ fn append_subagent_models_section(
         body = body.child(list_col);
     }
 
-    scroll_inner = scroll_inner.child(section_card(
-        &icons::CPU,
-        "Subagent Models",
-        "Checked models can be picked by subagents and linked sessions (none = session's model).",
-        body,
-        k,
-        t,
-    ));
+    scroll_inner = scroll_inner.child(
+        section_card(
+            &icons::CPU,
+            "Subagent Models",
+            "Checked models can be picked by subagents and linked sessions (none = session's model).",
+            body,
+            k,
+            t,
+        )
+        .key("providers-subagent-section"),
+    );
 
     scroll_inner
 }

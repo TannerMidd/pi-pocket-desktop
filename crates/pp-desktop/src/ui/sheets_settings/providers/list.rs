@@ -58,7 +58,11 @@ pub(super) fn append_builtin_providers_section(
     let needle = raw_query.to_lowercase();
     let owner = is_owner_role(s);
 
-    let mut providers_col = col().w_full().min_w(0.0).gap(12.0);
+    let mut providers_col = col()
+        .key("providers-builtin-list")
+        .w_full()
+        .min_w(0.0)
+        .gap(12.0);
     if s.app.providers.is_empty() {
         providers_col = providers_col.child(
             col()
@@ -175,6 +179,7 @@ pub(super) fn append_builtin_providers_section(
                     .justify_between()
                     .child(
                         row()
+                            .key(format!("providers-group-title-{slug}"))
                             .gap(6.0)
                             .items_center()
                             .child(text(title).font(k.ty.ui_medium).color(t.text))
@@ -248,14 +253,17 @@ pub(super) fn append_builtin_providers_section(
         }
     }
 
-    scroll_inner = scroll_inner.child(section_card(
-        &icons::KEY,
-        "Built-In Providers",
-        "Sign in with OAuth or configure an API key per provider.",
-        providers_col,
-        k,
-        t,
-    ));
+    scroll_inner = scroll_inner.child(
+        section_card(
+            &icons::KEY,
+            "Built-In Providers",
+            "Sign in with OAuth or configure an API key per provider.",
+            providers_col,
+            k,
+            t,
+        )
+        .key("providers-builtin-section"),
+    );
 
     scroll_inner
 }
@@ -277,6 +285,7 @@ fn render_provider_row(p: &ProviderRow, owner: bool, k: &Kit, t: &PocketTokens) 
     };
 
     let mut top_meta = row()
+        .key(format!("prov-meta-{}", p.id))
         .w_full()
         .min_w(0.0)
         .gap(6.0)
@@ -284,45 +293,59 @@ fn render_provider_row(p: &ProviderRow, owner: bool, k: &Kit, t: &PocketTokens) 
         .items_center()
         .child(
             text(&p.name)
+                .key(format!("prov-name-{}", p.id))
                 .font(k.ty.ui_medium)
                 .color(t.text)
                 .truncate()
                 .fluid(),
         )
-        .child(status_pill);
+        .child(status_pill.key(format!("prov-status-{}", p.id)));
 
     if let Some(src) = p.source.as_deref()
         && !src.trim().is_empty()
     {
-        top_meta = top_meta.child(badge_pill(src, t.muted, t.well, k, t));
+        top_meta = top_meta.child(
+            badge_pill(src, t.muted, t.well, k, t).key(format!("prov-source-{}", p.id)),
+        );
     }
 
     if p.models > 0 {
-        top_meta = top_meta.child(badge_pill(
-            &format!(
-                "{} {}",
-                p.models,
-                if p.models == 1 { "model" } else { "models" }
-            ),
-            t.muted,
-            t.well,
-            k,
-            t,
-        ));
+        top_meta = top_meta.child(
+            badge_pill(
+                &format!(
+                    "{} {}",
+                    p.models,
+                    if p.models == 1 { "model" } else { "models" }
+                ),
+                t.muted,
+                t.well,
+                k,
+                t,
+            )
+            .key(format!("prov-models-{}", p.id)),
+        );
     }
 
     if let Some(msg) = p.needs_sign_in.as_deref()
         && !msg.trim().is_empty()
     {
-        top_meta = top_meta.child(badge_pill(msg, t.warn, t.warn_soft, k, t));
+        top_meta = top_meta.child(
+            badge_pill(msg, t.warn, t.warn_soft, k, t).key(format!("prov-needs-signin-{}", p.id)),
+        );
     }
 
-    let mut left_col = col().grow(1.0).min_w(0.0).gap(3.0).child(top_meta);
+    let mut left_col = col()
+        .key(format!("prov-info-{}", p.id))
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(3.0)
+        .child(top_meta);
     if let Some(about) = p.about.as_deref()
         && !about.trim().is_empty()
     {
         left_col = left_col.child(
             col()
+                .key(format!("prov-about-{}", p.id))
                 .w_full()
                 .min_w(0.0)
                 .child(text(about).font(k.ty.small).color(t.muted).flow()),
@@ -333,6 +356,7 @@ fn render_provider_row(p: &ProviderRow, owner: bool, k: &Kit, t: &PocketTokens) 
     {
         left_col = left_col.child(
             col()
+                .key(format!("prov-pionly-{}", p.id))
                 .w_full()
                 .min_w(0.0)
                 .child(text(pi_only).font(k.ty.small).color(t.warn).flow()),
@@ -353,7 +377,10 @@ fn render_provider_row(p: &ProviderRow, owner: bool, k: &Kit, t: &PocketTokens) 
         .child(left_col);
 
     if owner {
-        let mut actions = row().gap(6.0).items_center();
+        let mut actions = row()
+            .key(format!("prov-actions-{}", p.id))
+            .gap(6.0)
+            .items_center();
         if p.api_key || p.oauth.is_none() {
             let pid = p.id.clone();
             actions = actions.child(compact_icon_btn(
