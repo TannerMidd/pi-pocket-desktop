@@ -10,7 +10,7 @@ use crate::ui::boards::{can_steer, is_own_call, whole_on_tile};
 use crate::ui::icons;
 
 use super::widgets::{
-    badge_pill, empty_state, extract_json_line_preview, icon_small_button, session_status_visual,
+    badge_pill, empty_state, icon_small_button, peek_line_preview, session_status_visual,
     strip_markdown_preview, truncate_chars,
 };
 
@@ -248,21 +248,38 @@ fn render_peek_card(
             );
         }
     } else if let Some(pk) = peek
-        && let Some(line_preview) = pk.lines.last().and_then(extract_json_line_preview)
+        && let Some((source, line_preview)) = pk.lines.last().and_then(peek_line_preview)
     {
         let preview = strip_markdown_preview(&line_preview);
         if !preview.is_empty() {
+            let words = text(truncate_chars(&preview, 120))
+                .key(format!("peek-preview-words-{sid}"))
+                .font(k.ty.small)
+                .color(t.muted);
+            let body = match source {
+                Some(source) => row()
+                    .key(format!("peek-preview-line-{sid}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(4.0)
+                    .items_center()
+                    .child(
+                        text(source)
+                            .key(format!("peek-preview-source-{sid}"))
+                            .font(k.ty.small_medium)
+                            .color(t.body)
+                            .truncate()
+                            .fluid(),
+                    )
+                    .child(words.truncate().grow(1.0).fluid()),
+                None => words.flow(),
+            };
             card = card.child(
                 col()
                     .key(format!("peek-preview-{sid}"))
                     .w_full()
                     .min_w(0.0)
-                    .child(
-                        text(truncate_chars(&preview, 120))
-                            .font(k.ty.small)
-                            .color(t.muted)
-                            .flow(),
-                    ),
+                    .child(body),
             );
         }
     }
@@ -995,5 +1012,84 @@ mod tests {
             !has_named_in_card(&rt, &card_key, "Allow"),
             "rule \"others\": a member must not get Allow on an own call"
         );
+    }
+
+    /// The words of the Peeks tile preview of worker `PEEK_ID` whose last peek line is a `user` line.
+    #[inline(never)]
+    fn own2_tile_preview(message: &str) -> String {
+        let (mut st, _rx) = peeks_state(None);
+        st.app.peeks.insert(
+            PEEK_ID,
+            PeekSummary {
+                conversation_id: PEEK_ID,
+                lines: vec![json!({ "kind": "user", "text": message })],
+                agents: Vec::new(),
+                approvals: Vec::new(),
+            },
+        );
+        let rt = run_app(st, (1280.0, 900.0));
+        assert_no_horizontal_overflow(&rt, "peeks-tab", "peek tile with a user line");
+        let key = format!("peek-preview-{PEEK_ID}");
+        let all = rt.elements();
+        let Some(root) = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+        else {
+            return String::new();
+        };
+        let mut parts = Vec::new();
+        for (idx, e) in all.iter().enumerate() {
+            let mut cur = Some(idx);
+            while let Some(i) = cur {
+                if i == root {
+                    if !e.exiting
+                        && let Some(t) = &e.text
+                    {
+                        parts.push(t.clone());
+                    }
+                    break;
+                }
+                cur = all[i].parent;
+            }
+        }
+        let shown = parts.join(" ");
+        eprintln!("own2 tile: {shown:?}");
+        shown
+    }
+
+    /// X-353: a `user` line in the Peeks tile shows its source and its words, never the relay marker.
+    #[test]
+    fn own2_x353_peek_tile_user_line_gist() {
+        let cases: [(&str, &str, &str); 5] = [
+            (
+                "[via linked session session-1f4ed39c-78ed-40bb-acba-c46e70683231] Message from linked session session-1f4ed39c-78ed-40bb-acba-c46e70683231, written by another session's agent.\n<linked-session-message>\nFix the team bar.\n</linked-session-message>",
+                "From a linked session",
+                "Fix the team bar.",
+            ),
+            (
+                "[via linked session session-abc] Message from linked session session-abc, written by another session's agent.\n<linked-session-message>\nA long message that the server cut",
+                "From a linked session",
+                "A long message that the server cut",
+            ),
+            ("[via PiP] Check the build.", "Via PiP", "Check the build."),
+            (
+                "[via relay discord-with-a-very-long-channel-name-that-keeps-going-on-and-on] Hello from the chat.",
+                "Via relay discord",
+                "Hello from the chat.",
+            ),
+            ("[scheduled] Run the nightly check.", "Scheduled", "Run the nightly check."),
+        ];
+        for (message, source, words) in cases {
+            let got = own2_tile_preview(message);
+            assert!(
+                !got.contains("[via")
+                    && !got.contains("[scheduled]")
+                    && !got.contains("Message from linked session")
+                    && !got.contains("linked-session-message"),
+                "raw relay text in the tile: {got:?}"
+            );
+            assert!(got.contains(source), "source {source:?} missing: {got:?}");
+            assert!(got.contains(words), "words {words:?} missing: {got:?}");
+        }
     }
 }

@@ -24,6 +24,7 @@ use self::header::{
 };
 use self::peeks::render_peeks_tab;
 pub(crate) use self::peeks::peek_candidate_ids;
+pub(crate) use self::widgets::peek_tool_label;
 use self::people::render_people_tab;
 use self::subagents::render_subagents_tab;
 

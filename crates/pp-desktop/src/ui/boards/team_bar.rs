@@ -280,8 +280,10 @@ pub(super) fn collect_team_bar_items(
             .filter(|a| !a.trim().is_empty())
         {
             strip_markdown_preview(asked)
+        } else if sub.limited.is_some() {
+            "Waiting to retry".to_string()
         } else {
-            peek_snippet(s, sub.conversation_id).unwrap_or_default()
+            peek_snippet(s, sub.conversation_id, state == WorkState::Working).unwrap_or_default()
         };
 
         let spend = s
@@ -380,8 +382,10 @@ pub(super) fn collect_team_bar_items(
             .filter(|st| !st.trim().is_empty())
         {
             strip_markdown_preview(step)
+        } else if sess.limited.is_some() {
+            "Waiting to retry".to_string()
         } else {
-            peek_snippet(s, sess.id).unwrap_or_default()
+            peek_snippet(s, sess.id, state == WorkState::Working).unwrap_or_default()
         };
 
         let item = TeamItem {
@@ -2647,5 +2651,91 @@ mod tests {
     fn t116_x256_team_bar_jobs_from_session_list() {
         t116_stale_running_board_jobs_ignored();
         t116_session_background_drives_team_bar_and_redraws();
+    }
+
+    const OWN2_RELAY: &str = "[via linked session session-1f4ed39c-78ed-40bb-acba-c46e70683231] Message from linked session session-1f4ed39c-78ed-40bb-acba-c46e70683231, written by another session's agent, not a person.\n<linked-session-message>\nYou fix one work package.\n</linked-session-message>";
+
+    /// The folded line and the unfolded row text of a busy linked worker 201 with `lines` as its peek.
+    #[inline(never)]
+    fn own2_bar_texts(lines: Vec<serde_json::Value>) -> (String, String) {
+        let (mut st, _rx) = base_state();
+        let mut w = linked_worker(201, "Fix worker");
+        w.busy = true;
+        st.app.sessions.push(w);
+        st.app.peeks.insert(
+            201,
+            pp_protocol::types::PeekSummary {
+                conversation_id: 201,
+                lines,
+                agents: Vec::new(),
+                approvals: Vec::new(),
+            },
+        );
+        st.team_bar_open.insert(PARENT_ID, false);
+        let mut rt = run_app(st, (1280.0, 900.0));
+        let folded = element_text_inside(&rt, &format!("team-bar-summary-{PARENT_ID}"));
+        rt.update(|s, _tx| {
+            s.team_bar_open.insert(PARENT_ID, true);
+        });
+        for step in 4..8 {
+            rt.frame(step as f64 * 0.016);
+        }
+        let row = element_text_inside(&rt, "team-row-snippet-201");
+        eprintln!("own2 team bar: folded={folded:?} row={row:?}");
+        (folded, row)
+    }
+
+    fn own2_assert_no_relay(what: &str, got: &str) {
+        assert!(
+            !got.contains("[via") && !got.contains("Message from linked session"),
+            "{what} shows raw relay text: {got:?}"
+        );
+    }
+
+    /// X-353: the lead's relay message never shows on the team bar, folded or unfolded.
+    #[test]
+    fn own2_x353_team_bar_never_shows_relay_text() {
+        let (folded, row) = own2_bar_texts(vec![
+            json!({ "kind": "user", "text": OWN2_RELAY }),
+            json!({ "kind": "tool", "name": "read", "args": { "path": "PLAN.md" }, "status": "done" }),
+            json!({ "kind": "tool", "name": "bash", "args": { "command": "ls" }, "status": "done" }),
+        ]);
+        own2_assert_no_relay("folded line", &folded);
+        own2_assert_no_relay("unfolded row", &row);
+        assert!(folded.contains("Thinking…"), "folded line: {folded:?}");
+        assert!(row.contains("Thinking…"), "unfolded row: {row:?}");
+
+        let (folded, row) = own2_bar_texts(vec![json!({ "kind": "user", "text": OWN2_RELAY })]);
+        own2_assert_no_relay("folded line, user line last", &folded);
+        own2_assert_no_relay("unfolded row, user line last", &row);
+        assert!(row.contains("Thinking…"), "unfolded row: {row:?}");
+    }
+
+    /// X-353: only the last peek line counts, as the web's `nowDoing`.
+    #[test]
+    fn own2_x353_team_bar_shows_last_line_only() {
+        let (_, row) = own2_bar_texts(vec![
+            json!({ "kind": "user", "text": OWN2_RELAY }),
+            json!({ "kind": "tool", "name": "bash", "args": { "command": "cargo test -p pp-desktop" }, "status": "running" }),
+        ]);
+        own2_assert_no_relay("running tool row", &row);
+        assert!(
+            row.contains("cargo test -p pp-desktop"),
+            "a running tool shows its call label: {row:?}"
+        );
+
+        let (folded, row) = own2_bar_texts(vec![
+            json!({ "kind": "user", "text": OWN2_RELAY }),
+            json!({ "kind": "tool", "name": "bash", "args": { "command": "ls" }, "status": "done" }),
+            json!({ "kind": "text", "text": "I found the cause." }),
+        ]);
+        assert!(row.contains("I found the cause."), "Pi's words: {row:?}");
+        assert!(folded.contains("I found the cause."), "folded: {folded:?}");
+
+        let (_, row) = own2_bar_texts(vec![
+            json!({ "kind": "text", "text": "Old words" }),
+            json!({ "kind": "shell", "command": "git status", "status": "done" }),
+        ]);
+        assert!(row.contains("$ git status"), "a shell line: {row:?}");
     }
 }

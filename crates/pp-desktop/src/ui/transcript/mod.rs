@@ -42,6 +42,7 @@ use self::entry::render_entry;
 use self::live::render_live_section;
 use self::user::parse_attached_image_lines;
 use self::util::folder_basename;
+pub(crate) use self::tools::{extract_tool_subject, friendly_tool_label};
 
 /// Where a transcript pane's view is: far from its bottom, whether its approvals are in view,
 /// and whether new rows came while the person read higher up. `DesktopState::pane_scroll` keeps
