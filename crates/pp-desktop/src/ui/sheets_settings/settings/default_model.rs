@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use pp_protocol::types::{DefaultModelSpec, ModelSummary};
 use pp_state::AppAction;
-use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text};
+use rune::{Color, El, ScrollSpec, col, el, row, text};
 use rune_kit::{Kit, ScrollBar, TextInput};
 use serde_json::{Value, json};
 
@@ -14,7 +14,7 @@ use crate::ui::icons;
 
 use super::super::widgets::{
     badge_pill, choice_pill, compact_icon_btn, danger_icon_btn, format_tokens, primary_btn,
-    secondary_icon_btn, section_card,
+    secondary_icon_btn, section_card, sheet_button, sheet_toggle,
 };
 
 const DEFAULT_THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh"];
@@ -271,18 +271,20 @@ pub(super) fn render_default_model_picker(s: &DesktopState, k: &Kit, t: &PocketT
                 st.dispatch(AppAction::RefreshModels);
             },
         ))
-        .child(
+        .child(sheet_button(
             row()
                 .key("settings-default-model-close")
                 .size(28.0, 28.0)
                 .center()
                 .radius(7.0)
                 .hover_fill(k.c.hover)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(close_default_model_picker)
-                .child(icons::svg(&icons::CLOSE, 14.5, t.muted)),
-        );
+                .help("Close")
+                .child(icons::svg(&icons::CLOSE, 14.5, t.muted).a11y_hidden()),
+            "Close",
+            false,
+            k,
+            close_default_model_picker,
+        ));
 
     let filter_input = TextInput::new(&s.model_filter_edit)
         .placeholder("Filter models or providers…")
@@ -560,7 +562,7 @@ fn render_default_model_row(
         badges = badges.child(badge_pill("Images", t.link, t.card, k, t));
     }
     if is_current {
-        badges = badges.child(icons::svg(&icons::CHECK, 14.0, t.brand));
+        badges = badges.child(icons::svg(&icons::CHECK, 14.0, t.brand).a11y_hidden());
     }
 
     let display_name = if m.name.trim().is_empty() {
@@ -569,7 +571,7 @@ fn render_default_model_row(
         m.name.as_str()
     };
 
-    row()
+    let body = row()
         .key(format!(
             "settings-dm-row-{group_prefix}-{}-{}",
             m.provider, m.id
@@ -595,11 +597,6 @@ fn render_default_model_row(
             },
         )
         .hover_fill(if is_current { t.brand_soft } else { k.c.hover })
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(move |st: &mut DesktopState| {
-            apply_default_model(st, prov_cl.clone(), id_cl.clone(), thinking_cl.clone());
-        })
         .child(
             col()
                 .grow(1.0)
@@ -611,7 +608,23 @@ fn render_default_model_row(
                         .color(if is_current { t.brand } else { t.text })
                         .truncate(),
                 )
-                .child(text(&m.id).font(k.ty.mono).color(t.faint).truncate()),
+                .child(
+                    text(&m.id)
+                        .font(k.ty.mono)
+                        .color(t.faint)
+                        .truncate()
+                        .a11y_hidden(),
+                ),
         )
-        .child(badges)
+        .child(badges.a11y_hidden());
+    sheet_toggle(
+        body,
+        format!("{display_name} ({}/{})", m.provider, m.id),
+        None,
+        is_current,
+        k,
+        move |st: &mut DesktopState| {
+            apply_default_model(st, prov_cl.clone(), id_cl.clone(), thinking_cl.clone());
+        },
+    )
 }
