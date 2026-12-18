@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 
 use crate::app_state::{DesktopState, Overlay};
 use crate::theme_kit::PocketTokens;
+use crate::ui::account::render_avatar_circle;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_toggle;
 use crate::worker::BackendCommand;
 
 use crate::ui::overlays::{
@@ -233,15 +235,24 @@ pub(crate) fn render_access_mode_panel(
 }
 
 pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketTokens) {
+    let is_owner = s.app.user.role.eq_ignore_ascii_case("owner");
+    let collab = s.is_collab_mode();
+    let as_owner = s.invite_as_owner && is_owner;
+    let title = if as_owner {
+        "Sign in your other device"
+    } else if collab {
+        "Invite someone"
+    } else {
+        "Sign in another device"
+    };
     let header = parity_modal_header(
         &icons::QR_CODE,
         t.brand,
-        "Invite Someone or Pair Your Phone",
+        title,
         Some("Scan a QR code, share a one-time join code, or switch phone access mode."),
         t,
     );
 
-    let as_owner = s.invite_as_owner;
     let role_is_viewer = s.invite_role.eq_ignore_ascii_case("viewer");
     let scope_session = s.invite_scope_session;
     let active_cid = s.app.active_session;
@@ -252,47 +263,54 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
     // Phone / Remote Access mode switcher
     body = body.child(render_access_mode_panel("invite-access", true, s, k, t));
 
-    // Owner checkbox + warning
-    body = body.child(
-        row()
-            .key("invite-owner-toggle")
-            .w_full()
-            .px(10.0)
-            .py(8.0)
-            .gap(10.0)
-            .items_center()
-            .radius(t.r_card)
-            .fill(if as_owner { t.err_soft } else { t.card })
-            .border(1.0, if as_owner { t.err.alpha(0.55) } else { t.hair })
-            .hover_fill(if as_owner { t.err_soft } else { k.c.hover })
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(|st: &mut DesktopState| {
+    // Owner checkbox + warning (owners only, matching web/sheets/people.js)
+    if is_owner {
+        let owner_toggle = sheet_toggle(
+            row()
+                .key("invite-owner-toggle")
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .gap(10.0)
+                .items_center()
+                .radius(t.r_card)
+                .fill(if as_owner { t.err_soft } else { t.card })
+                .border(1.0, if as_owner { t.err.alpha(0.55) } else { t.hair })
+                .hover_fill(if as_owner { t.err_soft } else { k.c.hover })
+                .child(checkbox_box(as_owner, k, t))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            text("Sign in as me (owner)")
+                                .font(k.ty.ui_medium)
+                                .color(if as_owner { t.err } else { t.text }),
+                        )
+                        .child(
+                            text("Pair your own phone, tablet, or secondary desktop with full owner access.")
+                                .font(k.ty.small)
+                                .color(t.muted)
+                                .wrap()
+                                .a11y_hidden(),
+                        ),
+                ),
+            "Sign in as me (owner)",
+            Some("Pair your own phone, tablet, or secondary desktop with full owner access."),
+            as_owner,
+            k,
+            |st: &mut DesktopState| {
                 st.invite_as_owner = !st.invite_as_owner;
-            })
-            .child(checkbox_box(as_owner, k, t))
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(1.0)
-                    .child(
-                        text("Sign in as me (owner)")
-                            .font(k.ty.ui_medium)
-                            .color(if as_owner { t.err } else { t.text }),
-                    )
-                    .child(
-                        text("Pair your own phone, tablet, or secondary desktop with full owner access.")
-                            .font(k.ty.small)
-                            .color(t.muted)
-                            .wrap(),
-                    ),
-            ),
-    );
+            },
+        );
+        body = body.child(owner_toggle);
+    }
 
     if as_owner {
         body = body.child(
             col()
+                .key("invite-owner-warning")
                 .w_full()
                 .min_w(0.0)
                 .padding(10.0)
@@ -318,9 +336,10 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                         .wrap(),
                 ),
         );
-    } else {
-        // Role selector
+    } else if collab {
+        // Role selector (collaboration mode only, matching web/sheets/people.js, X-15)
         let role_row = row()
+            .key("invite-role-row")
             .w_full()
             .items_center()
             .justify_between()
@@ -343,6 +362,7 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
             None => "Only this session (none active)".to_string(),
         };
         let scope_row = row()
+            .key("invite-scope-row")
             .w_full()
             .items_center()
             .justify_between()
@@ -380,33 +400,37 @@ pub(super) fn push_invite(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
         body = body.child(role_row).child(scope_row);
     }
 
-    // Duration selector
-    let durations: &[(&str, u32)] = &[("15m", 15), ("1h", 60), ("1d", 1440), ("1w", 10080)];
-    let mut dur_pills = row().gap(6.0);
-    for &(lbl, mins) in durations {
-        dur_pills = dur_pills.child(pill_choice(
-            &format!("invite-dur-{mins}"),
-            lbl,
-            minutes == mins,
-            k,
-            t,
-            move |st| {
-                st.invite_minutes = mins;
-            },
-        ));
+    // Duration selector (hidden for owner pairing, matching web/sheets/people.js)
+    if !as_owner {
+        let durations: &[(&str, u32)] = &[("15m", 15), ("1h", 60), ("1d", 1440), ("1w", 10080)];
+        let mut dur_pills = row().gap(6.0);
+        for &(lbl, mins) in durations {
+            dur_pills = dur_pills.child(pill_choice(
+                &format!("invite-dur-{mins}"),
+                lbl,
+                minutes == mins,
+                k,
+                t,
+                move |st| {
+                    st.invite_minutes = mins;
+                },
+            ));
+        }
+        body = body.child(
+            row()
+                .key("invite-duration-row")
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(10.0)
+                .child(text("Duration").font(k.ty.ui_medium).color(t.text))
+                .child(dur_pills),
+        );
     }
-    body = body.child(
-        row()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .gap(10.0)
-            .child(text("Duration").font(k.ty.ui_medium).color(t.text))
-            .child(dur_pills),
-    );
 
     body = body.child(
         row()
+            .key("invite-actions-row")
             .w_full()
             .gap(8.0)
             .items_center()
@@ -758,6 +782,26 @@ pub(super) fn push_people(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                 (t.ok, t.ok_soft)
             };
 
+            let avatar_with_status = el()
+                .size(32.0, 32.0)
+                .child(render_avatar_circle(
+                    s,
+                    format!("person-avatar-{}", person.id),
+                    &person.id,
+                    &person.name,
+                    person.avatar,
+                    32.0,
+                    t.hair_strong,
+                    t,
+                ))
+                .child(
+                    el().size(9.0, 9.0)
+                        .radius(t.r_pill)
+                        .fill(if person.online { t.ok } else { t.faint })
+                        .border(1.5, t.card)
+                        .absolute(23.0, 23.0),
+                );
+
             let mut card_row = col()
                 .key(format!("person-row-{}", person.id))
                 .w_full()
@@ -769,13 +813,9 @@ pub(super) fn push_people(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: 
                 .child(
                     row()
                         .w_full()
-                        .gap(8.0)
+                        .gap(10.0)
                         .items_center()
-                        .child(
-                            el().size(8.0, 8.0)
-                                .radius(t.r_pill)
-                                .fill(if person.online { t.ok } else { t.faint }),
-                        )
+                        .child(avatar_with_status)
                         .child(
                             col()
                                 .grow(1.0)

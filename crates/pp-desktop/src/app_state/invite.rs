@@ -69,23 +69,47 @@ impl DesktopState {
             .map(|px| (inv.code.clone(), px));
     }
 
+    /// Whether the connected server has collaboration mode enabled (`server.collab >= 2`,
+    /// matching `web/people-state.js` `collab()`).
+    pub fn is_collab_mode(&self) -> bool {
+        self.app
+            .server_meta
+            .extra
+            .get("collab")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            >= 2
+    }
+
     /// Sends a `CreateInvite` request matching the current Invite dialog settings.
+    ///
+    /// Matches `web/sheets/people.js`:
+    /// - Owner device pairing (`as_owner` for an owner): `{ role: "owner" }`.
+    /// - Collaboration mode (`server.collab >= 2`): `{ role, session?, minutes }`.
+    /// - Outside collaboration mode: `{ minutes }` only (X-15).
     pub fn create_current_invite(&mut self) {
-        let role = if self.invite_as_owner {
-            Some("owner".to_string())
+        let is_owner = self.app.user.role.eq_ignore_ascii_case("owner");
+        let as_owner = self.invite_as_owner && is_owner;
+        let (role, session, minutes) = if as_owner {
+            (Some("owner".to_string()), None, None)
+        } else if self.is_collab_mode() {
+            let session = if self.invite_scope_session {
+                self.app.active_session
+            } else {
+                None
+            };
+            (
+                Some(self.invite_role.clone()),
+                session,
+                Some(self.invite_minutes),
+            )
         } else {
-            Some(self.invite_role.clone())
+            (None, None, Some(self.invite_minutes))
         };
-        let session = if !self.invite_as_owner && self.invite_scope_session {
-            self.app.active_session
-        } else {
-            None
-        };
-        let mins = Some(self.invite_minutes);
         self.send_command(BackendCommand::CreateInvite {
             role,
             session,
-            minutes: mins,
+            minutes,
         });
     }
 
