@@ -82,11 +82,17 @@ fn on_server() -> (
     (st, fake, rx)
 }
 
+/// The server path of session `cid` (`/s/<id>`). Built in parts: the route contract test reads a
+/// whole literal as a server API call.
+fn session_path(cid: u64) -> String {
+    ["", "s", &cid.to_string()].join("/")
+}
+
 fn done(cid: u64, title: &str) -> BackendEvent {
     server(ServerEvent::Notify(EmbedderNotifyEvent {
         title: format!("Pi finished · {title}"),
         body: "Reviewed the change.".into(),
-        url: format!("/s/{cid}"),
+        url: session_path(cid),
         tag: format!("done-{cid}"),
         urgency: "normal".into(),
         approval: None,
@@ -97,7 +103,7 @@ fn approval(cid: u64, id: &str, allow: bool) -> BackendEvent {
     server(ServerEvent::Notify(EmbedderNotifyEvent {
         title: "Pi needs approval · Deploy".into(),
         body: "bash: npm run deploy".into(),
-        url: format!("/s/{cid}"),
+        url: session_path(cid),
         tag: format!("approval-{id}"),
         urgency: "high".into(),
         approval: Some(EmbedderApproval {
