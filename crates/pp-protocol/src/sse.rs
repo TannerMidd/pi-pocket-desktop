@@ -1814,21 +1814,37 @@ mod tests {
         );
     }
 
+    /// X-212: reserves an ephemeral loopback port without calling `listen()`. While the returned
+    /// socket stays alive, no parallel test can bind that port, and incoming connections fail
+    /// deterministically with `ECONNREFUSED`.
+    fn reserve_refused_loopback_port() -> (tokio::net::TcpSocket, std::net::SocketAddr) {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = socket.local_addr().unwrap();
+        (socket, addr)
+    }
+
     /// X-135: `classify_reqwest_error` reports `"refused"` for a closed port, `"timeout"` for a
     /// timed-out request, and recognizes DNS error chains.
     #[tokio::test]
     async fn t58_x135_classify_reqwest_error_distinguishes_refused_timeout_and_dns() {
         use tokio::net::TcpListener;
 
-        // 1) Refused: closed loopback port -> kind "refused".
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let closed_addr = listener.local_addr().unwrap();
-        drop(listener);
+        // 1) Refused: bound non-listening loopback port -> kind "refused" without port-reuse races.
+        let (reserved, closed_addr) = reserve_refused_loopback_port();
+        assert_eq!(
+            TcpListener::bind(closed_addr)
+                .await
+                .expect_err("X-212: reserved refused port must not be reusable by parallel tests")
+                .kind(),
+            std::io::ErrorKind::AddrInUse,
+        );
         let err = reqwest::Client::new()
             .get(format!("http://{closed_addr}/"))
             .send()
             .await
             .expect_err("closed port must fail");
+        drop(reserved);
         let kind = classify_reqwest_error(&err);
         assert_eq!(kind, SseErrorKind::Refused);
         assert_eq!(kind.as_str(), "refused");
