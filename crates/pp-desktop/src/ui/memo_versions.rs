@@ -46,6 +46,7 @@ pub(super) fn topbar_version(s: &DesktopState, room: &RoomState, rid: Conversati
     rid.hash(&mut h);
     header.kind.hash(&mut h);
     header.title.hash(&mut h);
+    room.missing.is_some().hash(&mut h);
     room.display_title().hash(&mut h);
     header.cwd.hash(&mut h);
     room.agent.cwd.hash(&mut h);
@@ -60,10 +61,13 @@ pub(super) fn topbar_version(s: &DesktopState, room: &RoomState, rid: Conversati
             x.is_failed(),
             x.limited.is_some(),
             x.busy,
+            x.ended_at,
             x.chat_at,
         )
     })
     .hash(&mut h);
+    s.app.seen_clock.is_unread(rid).hash(&mut h);
+    s.app.seen_clock.since.hash(&mut h);
     room.approvals.len().hash(&mut h);
     room.live.limit.is_some().hash(&mut h);
     room.is_busy().hash(&mut h);

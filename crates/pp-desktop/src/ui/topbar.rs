@@ -313,40 +313,75 @@ impl IconButton {
     }
 }
 
-fn room_status_dot(s: &DesktopState, room: &RoomState, t: &PocketTokens) -> El {
-    let sess = s.app.session_by_id(room.header.id);
-    let has_approval =
-        !room.approvals.is_empty() || sess.is_some_and(|x| x.approval.is_some() || x.waiting);
-    let has_error = sess.is_some_and(|x| x.is_failed() || x.limited.is_some())
-        || room.live.limit.is_some();
-    let is_busy = room.is_busy() || sess.is_some_and(|x| x.busy);
+fn room_status_mark(s: &DesktopState, room: &RoomState) -> SessionMark {
+    let base = s
+        .app
+        .session_by_id(room.header.id)
+        .map(|sess| pp_state::Priority::new(&s.app).session_mark(sess))
+        .unwrap_or(SessionMark::Seen);
 
-    if has_approval {
-        el().size(14.0, 14.0)
+    if !room.approvals.is_empty() || base == SessionMark::Waiting {
+        SessionMark::Waiting
+    } else if room.live.limit.is_some() || base == SessionMark::Limited {
+        SessionMark::Limited
+    } else if room.is_busy() || base == SessionMark::Working {
+        SessionMark::Working
+    } else {
+        base
+    }
+}
+
+fn room_status_dot(
+    s: &DesktopState,
+    room: &RoomState,
+    folder_color: Color,
+    t: &PocketTokens,
+) -> El {
+    match room_status_mark(s, room) {
+        SessionMark::Waiting => el()
+            .size(14.0, 14.0)
             .radius(t.r_pill)
             .fill(t.warn_soft)
             .border(1.0, t.warn.alpha(0.55))
             .center()
-            .child(el().size(6.0, 6.0).radius(t.r_pill).fill(t.warn))
-    } else if has_error {
-        el().size(14.0, 14.0)
-            .radius(t.r_pill)
-            .fill(t.err_soft)
-            .border(1.0, t.err.alpha(0.55))
-            .center()
-            .child(el().size(6.0, 6.0).radius(t.r_pill).fill(t.err))
-    } else if is_busy {
-        el().size(14.0, 14.0)
+            .child(el().size(6.0, 6.0).radius(t.r_pill).fill(t.warn)),
+        SessionMark::Limited => el().size(14.0, 14.0).center().child(
+            el().size(8.0, 8.0)
+                .radius(t.r_pill)
+                .fill(Color::TRANSPARENT)
+                .border(1.4, t.warn)
+                .center()
+                .child(el().size(2.5, 2.5).radius(t.r_pill).fill(t.warn)),
+        ),
+        SessionMark::Working => el()
+            .size(14.0, 14.0)
             .radius(t.r_pill)
             .fill(t.brand_soft)
             .border(1.0, t.brand.alpha(0.45))
             .center()
-            .child(el().size(6.5, 6.5).radius(t.r_pill).fill(t.brand))
-    } else {
-        el().size(8.0, 8.0)
+            .child(el().size(6.5, 6.5).radius(t.r_pill).fill(t.brand)),
+        SessionMark::Failed => el()
+            .size(14.0, 14.0)
+            .radius(t.r_pill)
+            .fill(t.err_soft)
+            .border(1.0, t.err.alpha(0.55))
+            .center()
+            .child(el().size(6.0, 6.0).radius(t.r_pill).fill(t.err)),
+        SessionMark::FailedSeen => el().size(14.0, 14.0).center().child(
+            el().size(7.5, 7.5)
+                .radius(t.r_pill)
+                .fill(Color::TRANSPARENT)
+                .border(1.4, t.err.alpha(0.65)),
+        ),
+        SessionMark::Fresh => el()
+            .size(14.0, 14.0)
+            .center()
+            .child(el().size(7.0, 7.0).radius(t.r_pill).fill(folder_color)),
+        SessionMark::Seen => el()
+            .size(8.0, 8.0)
             .radius(t.r_pill)
             .fill(Color::TRANSPARENT)
-            .border(1.5, t.muted.alpha(0.65))
+            .border(1.5, t.muted.alpha(0.65)),
     }
 }
 
@@ -586,6 +621,18 @@ fn render_more_menu(
         .modal(true, |s: &mut DesktopState| {
             s.topbar_more_menu = None;
         })
+        // X-233: when the More menu closes and focus lands back inside `root-workspace` (for
+        // example via the composer fallback), `root-workspace`'s focus-within stays `true`, so
+        // record that the workspace now has focus once it is outside any in-workspace modal.
+        .on_focus_within_change(|s: &mut DesktopState, within: bool, tx: &mut rune::Tx| {
+            if !within
+                && tx.focused().is_some()
+                && tx.focus_within("root-workspace")
+                && !super::focus_in_workspace_modal(tx)
+            {
+                s.workspace_had_focus = true;
+            }
+        })
         .role("menu")
         .label("More session tools")
         .min_w(220.0)
@@ -609,6 +656,7 @@ fn render_more_menu(
 
     for item in rows {
         let slot = item.slot;
+        let label = item.name.clone();
         let mut line = row()
             .key(format!("topbar-more-item-{}-{room_id}", slot.id()))
             .w_full()
@@ -623,18 +671,14 @@ fn render_more_menu(
                 Color::TRANSPARENT
             })
             .hover_fill(t.card_raised)
-            .cursor(Cursor::Pointer)
-            .role("menuitem")
-            .label(item.name.clone())
-            .on_press(move |s: &mut DesktopState| {
-                s.topbar_more_menu = None;
-                press_slot(s, slot, room_id);
-            })
-            .child(icons::svg(
-                item.glyph,
-                15.0,
-                if item.active { t.brand } else { t.muted },
-            ))
+            .child(
+                icons::svg(
+                    item.glyph,
+                    15.0,
+                    if item.active { t.brand } else { t.muted },
+                )
+                .a11y_hidden(),
+            )
             .child(
                 text(item.name)
                     .font(k.ty.small_medium)
@@ -651,6 +695,18 @@ fn render_more_menu(
                     .a11y_hidden(),
             );
         }
+        // X-232: More menu rows are keyboard-focusable controls with focus ring and Return/Space.
+        let line = crate::ui::sheets_settings::widgets::sheet_button(
+            line,
+            label,
+            false,
+            k,
+            move |s: &mut DesktopState| {
+                s.topbar_more_menu = None;
+                press_slot(s, slot, room_id);
+            },
+        )
+        .role("menuitem");
         menu = menu.child(line);
     }
     menu
@@ -676,18 +732,31 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
     };
     let folder_color = color_u32(folder_color_hex(cwd));
     let folder_name = cwd_basename(cwd);
-    let is_subagent = room.header.kind == "subagent" || room.header.parent.is_some();
-    let title = room.display_title();
+    let is_missing = room.missing.is_some();
+    let is_subagent = !is_missing && (room.header.kind == "subagent" || room.header.parent.is_some());
+    let title = if is_missing {
+        "Not found"
+    } else {
+        room.display_title()
+    };
 
-    // Title line: status dot + clickable bold session title + plan pill
-    let mut title_line = row()
-        .key(format!("topbar-title-line-{room_id}"))
-        .w_full()
-        .min_w(0.0)
-        .gap(7.0)
-        .items_center()
-        .child(room_status_dot(s, room, &t))
-        .child(
+    // Title line: status dot + clickable bold session title (or plain "Not found" when removed) + plan pill
+    let title_el = if is_missing {
+        el().key(format!("topbar-title-btn-{room_id}"))
+            .shrink()
+            .min_w(0.0)
+            .px(3.0)
+            .py(3.5)
+            .child(
+                text(title)
+                    .font(TextStyle::new(13.5, 620.0).lh(17.0))
+                    .color(t.text)
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0),
+            )
+    } else {
+        crate::ui::sheets_settings::widgets::sheet_button(
             el().key(format!("topbar-title-btn-{room_id}"))
                 .shrink()
                 .min_w(0.0)
@@ -695,15 +764,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 .py(3.5)
                 .radius(t.r_row)
                 .hover_fill(t.card)
-                .cursor(Cursor::Pointer)
-                .role("button")
-                .label(format!("{title}: session actions"))
                 .help("Session actions, rename & archive")
-                .on_press(move |s: &mut DesktopState| {
-                    s.open_overlay(Overlay::SessionActions {
-                        session_id: room_id,
-                    });
-                })
                 .child(
                     text(title)
                         .font(TextStyle::new(13.5, 620.0).lh(17.0))
@@ -712,10 +773,28 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                         .shrink()
                         .min_w(0.0),
                 ),
-        );
+            format!("{title}: session actions"),
+            false,
+            k,
+            move |s: &mut DesktopState| {
+                s.open_overlay(Overlay::SessionActions {
+                    session_id: room_id,
+                });
+            },
+        )
+    };
+
+    let mut title_line = row()
+        .key(format!("topbar-title-line-{room_id}"))
+        .w_full()
+        .min_w(0.0)
+        .gap(7.0)
+        .items_center()
+        .child(room_status_dot(s, room, folder_color, &t))
+        .child(title_el);
 
     if room.plan.as_ref().is_some_and(|p| p.on) {
-        title_line = title_line.child(
+        title_line = title_line.child(crate::ui::sheets_settings::widgets::sheet_button(
             el().key(format!("topbar-plan-{room_id}"))
                 .px(6.0)
                 .py(1.5)
@@ -723,15 +802,15 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 .fill(t.warn_soft)
                 .border(1.0, t.warn.alpha(0.42))
                 .hover_fill(t.warn.alpha(0.22))
-                .cursor(Cursor::Pointer)
-                .role("button")
-                .label("Plan mode on: turn it off")
                 .help("Plan mode active — click to toggle")
-                .on_press(|s: &mut DesktopState| {
-                    s.run_named_action("toggle-plan");
-                })
                 .child(text("Plan").font(k.ty.small_medium).color(t.warn)),
-        );
+            "Plan mode on: turn it off",
+            false,
+            k,
+            |s: &mut DesktopState| {
+                s.run_named_action("toggle-plan");
+            },
+        ));
     }
 
     // Subtitle line: Subagent parent jump + model pill, OR folder + git branch + worktree.
@@ -776,7 +855,8 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
 
         if let Some((pid, ptitle)) = parent_info {
             let link_text = format!("subagent of {ptitle}");
-            sub_line = sub_line.child(
+            let label = format!("{link_text}: go back to it");
+            sub_line = sub_line.child(crate::ui::sheets_settings::widgets::sheet_button(
                 row()
                     .key(format!("topbar-subagent-parent-{pid}"))
                     .shrink_by(1000.0)
@@ -787,14 +867,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                     .radius(t.r_row)
                     .fill(Color::TRANSPARENT)
                     .hover_fill(t.card_raised)
-                    .cursor(Cursor::Pointer)
-                    .hit()
-                    .role("button")
-                    .label(format!("{link_text}: go back to it"))
                     .help(format!("Back to {ptitle}"))
-                    .on_press(move |s: &mut DesktopState| {
-                        s.switch_to_session(pid);
-                    })
                     .child(
                         text(link_text)
                             .font(TextStyle::new(11.5, 450.0).lh(15.0))
@@ -802,7 +875,13 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                             .truncate()
                             .fluid(),
                     ),
-            );
+                label,
+                false,
+                k,
+                move |s: &mut DesktopState| {
+                    s.switch_to_session(pid);
+                },
+            ));
         } else {
             sub_line = sub_line.child(
                 text("subagent of ?")
@@ -829,7 +908,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
             })
             .unwrap_or("Select model");
 
-        sub_line = sub_line.child(
+        sub_line = sub_line.child(crate::ui::sheets_settings::widgets::sheet_button(
             row()
                 .key(format!("topbar-subagent-model-{room_id}"))
                 .shrink()
@@ -843,13 +922,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 .fill(t.card)
                 .border(1.0, t.hair)
                 .hover_fill(t.card_raised)
-                .cursor(Cursor::Pointer)
-                .role("button")
-                .label(format!("{model_label}: change the subagent model"))
                 .help(format!("Change subagent model ({})", icons::mod_chord("M")))
-                .on_press(|s: &mut DesktopState| {
-                    s.open_overlay(Overlay::ModelPicker);
-                })
                 .child(
                     text(model_label)
                         .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
@@ -857,7 +930,13 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                         .truncate()
                         .fluid(),
                 ),
-        );
+            format!("{model_label}: change the subagent model"),
+            false,
+            k,
+            |s: &mut DesktopState| {
+                s.open_overlay(Overlay::ModelPicker);
+            },
+        ));
     } else {
         if !folder_name.is_empty() {
             sub_line = sub_line.child(
@@ -888,7 +967,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         if let Some(branch) = branch_label
             && !branch.is_empty()
         {
-            sub_line = sub_line.child(
+            sub_line = sub_line.child(crate::ui::sheets_settings::widgets::sheet_button(
                 row()
                     .key(format!("topbar-branch-{room_id}"))
                     .h(19.0)
@@ -901,14 +980,8 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                     .fill(t.card)
                     .border(1.0, t.hair)
                     .hover_fill(t.card_raised)
-                    .cursor(Cursor::Pointer)
-                    .role("button")
-                    .label(format!("{branch}: switch the Git branch"))
                     .help(format!("{branch}\nSwitch Git branch"))
-                    .on_press(|s: &mut DesktopState| {
-                        s.run_named_action("branch-picker");
-                    })
-                    .child(icons::svg(&icons::BRANCH, 12.0, t.muted))
+                    .child(icons::svg(&icons::BRANCH, 12.0, t.muted).a11y_hidden())
                     .child(
                         text(branch)
                             .font(TextStyle::new(10.5, 500.0).mono().lh(13.0))
@@ -916,13 +989,19 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                             .truncate()
                             .fluid(),
                     ),
-            );
+                format!("{branch}: switch the Git branch"),
+                false,
+                k,
+                |s: &mut DesktopState| {
+                    s.run_named_action("branch-picker");
+                },
+            ));
         }
 
         if room.header.worktree.is_some() {
             let cwd_owned = cwd.to_string();
             let wt_label = if compact { "wt" } else { "worktree" };
-            sub_line = sub_line.child(
+            sub_line = sub_line.child(crate::ui::sheets_settings::widgets::sheet_button(
                 el().key(format!("topbar-worktree-{room_id}"))
                     .h(19.0)
                     .px(6.0)
@@ -931,23 +1010,23 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                     .fill(t.ok_soft)
                     .border(1.0, t.ok.alpha(0.38))
                     .hover_fill(t.ok.alpha(0.22))
-                    .cursor(Cursor::Pointer)
-                    .role("button")
-                    .label(format!("{wt_label}: inspect the Git worktree"))
                     .help("Inspect Git worktree")
-                    .on_press(move |s: &mut DesktopState| {
-                        s.send_command(BackendCommand::LoadWorktreePreview {
-                            conv_id: Some(room_id),
-                            cwd: Some(cwd_owned.clone()),
-                        });
-                        s.open_overlay(Overlay::Worktree);
-                    })
                     .child(
                         text(wt_label)
                             .font(TextStyle::new(10.0, 560.0).lh(12.0))
                             .color(t.ok),
                     ),
-            );
+                format!("{wt_label}: inspect the Git worktree"),
+                false,
+                k,
+                move |s: &mut DesktopState| {
+                    s.send_command(BackendCommand::LoadWorktreePreview {
+                        conv_id: Some(room_id),
+                        cwd: Some(cwd_owned.clone()),
+                    });
+                    s.open_overlay(Overlay::Worktree);
+                },
+            ));
         }
     }
 
@@ -1350,6 +1429,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                     (total_add > 0).then_some(add_text.as_str()),
                     (total_del > 0 && fit.changes == ChangesLook::Full)
                         .then_some(del_text.as_str()),
+                    k,
                     &t,
                     room_id,
                 )
@@ -1359,6 +1439,7 @@ pub fn render_topbar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
                 active_subagents,
                 waiting_subagents,
                 subagents_bar_open,
+                k,
                 &t,
             ),
             _ => {
@@ -1488,6 +1569,7 @@ fn render_changes_pill(
     files_word: &str,
     add: Option<&str>,
     del: Option<&str>,
+    k: &Kit,
     t: &PocketTokens,
     room_id: ConversationId,
 ) -> El {
@@ -1507,16 +1589,15 @@ fn render_changes_pill(
         } else {
             t.card_raised
         })
-        .cursor(Cursor::Pointer)
-        .role("button")
-        .label(btn.name)
         .help(btn.tooltip)
-        .on_press(move |s: &mut DesktopState| press_slot(s, Slot::Changes, room_id))
-        .child(icons::svg(
-            &icons::DIFF,
-            14.0,
-            if active { t.brand } else { t.muted },
-        ));
+        .child(
+            icons::svg(
+                &icons::DIFF,
+                14.0,
+                if active { t.brand } else { t.muted },
+            )
+            .a11y_hidden(),
+        );
 
     pill = pill.child(if look == ChangesLook::Full {
         text(files_word.to_string())
@@ -1544,7 +1625,14 @@ fn render_changes_pill(
                 .a11y_hidden(),
         );
     }
-    pill
+
+    crate::ui::sheets_settings::widgets::sheet_button(
+        pill,
+        btn.name,
+        false,
+        k,
+        move |s: &mut DesktopState| press_slot(s, Slot::Changes, room_id),
+    )
 }
 
 /// The live subagents pill: how many run, and how many wait for an answer.
@@ -1553,6 +1641,7 @@ fn render_subagents_pill(
     active: usize,
     waiting: usize,
     bar_open: bool,
+    k: &Kit,
     t: &PocketTokens,
 ) -> El {
     let accent = if waiting > 0 { t.warn } else { t.brand };
@@ -1593,12 +1682,8 @@ fn render_subagents_pill(
         } else {
             t.brand.alpha(0.20)
         })
-        .cursor(Cursor::Pointer)
-        .role("button")
-        .label(name)
         .help("Toggle active subagents bar")
-        .on_press(move |s: &mut DesktopState| press_slot(s, Slot::Subagents, room_id))
-        .child(icons::svg(&icons::CPU, 14.0, accent))
+        .child(icons::svg(&icons::CPU, 14.0, accent).a11y_hidden())
         .child(
             text(active.to_string())
                 .font(TextStyle::new(11.0, 620.0).mono().lh(13.0))
@@ -1622,7 +1707,13 @@ fn render_subagents_pill(
         );
     }
 
-    pill
+    crate::ui::sheets_settings::widgets::sheet_button(
+        pill,
+        name,
+        false,
+        k,
+        move |s: &mut DesktopState| press_slot(s, Slot::Subagents, room_id),
+    )
 }
 
 /// Renders the slim linked sessions & subagents shortcut bar directly below Topbar.
@@ -2344,5 +2435,758 @@ mod tests {
             "X-26: Escape must close the More menu"
         );
         assert_eq!(rt.state.topbar_more_menu, None);
+    }
+}
+
+#[cfg(test)]
+mod t101_tests {
+    use super::*;
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::theme_kit::build_kit_cached_for_state;
+    use pp_protocol::types::{
+        BranchStatus, LiveLimit, MissingEvent, ParentRef, PlanState, ServerEvent, SessionListItem,
+        SessionWorktree, SubagentSummary,
+    };
+    use pp_state::{ActiveModal, SeenClock};
+    use rune::{A11yAuditRule, Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn has(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn live(rt: &Runtime<DesktopState>, key: &str) -> Option<rune::ElementInfo> {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn key_press(rt: &mut Runtime<DesktopState>, key: Key, clock: &mut f64) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::NONE,
+        });
+        for _ in 0..4 {
+            *clock += 0.25;
+            rt.frame(*clock);
+        }
+    }
+
+    fn tab_to(rt: &mut Runtime<DesktopState>, target: &str, clock: &mut f64) -> bool {
+        for _ in 0..250 {
+            key_press(rt, Key::Tab, clock);
+            if rt.presented_focus_key() == Some(target) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn connected_chat_state() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = pp_state::ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        st.app.user.id = "u-me".into();
+        st.app.user.role = "owner".into();
+        st
+    }
+
+    fn rich_session_state() -> DesktopState {
+        let mut st = connected_chat_state();
+        st.app
+            .session_tags
+            .insert(101, vec!["polish".into(), "a11y".into()]);
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.header.title = "Topbar Keyboard Audit".into();
+        room.plan = Some(PlanState {
+            on: true,
+            by: Some("u-me".into()),
+            at: Some(NOW - 1_000),
+        });
+        room.branch = Some(BranchStatus::Branch {
+            branch: "feat/topbar-a11y".into(),
+        });
+        room.header.worktree = Some(SessionWorktree {
+            path: Some("/work/wt/topbar".into()),
+            branch: "feat/topbar-a11y".into(),
+            source: "/work/repo".into(),
+        });
+        room.changes = Some(
+            serde_json::from_value(serde_json::json!({
+                "files": [
+                    { "path": "src/a.rs", "kind": "M", "added": 12, "removed": 4 },
+                    { "path": "src/b.rs", "kind": "A", "added": 30 },
+                ]
+            }))
+            .expect("changes fixture"),
+        );
+        room.subagents.clear();
+        room.subagents.push(SubagentSummary {
+            conversation_id: 900,
+            name: "worker-1".into(),
+            busy: true,
+            waiting: Some(false),
+            ..Default::default()
+        });
+        room.subagents.push(SubagentSummary {
+            conversation_id: 901,
+            name: "worker-2".into(),
+            busy: true,
+            waiting: Some(true),
+            ..Default::default()
+        });
+        st
+    }
+
+    fn rich_subagent_state() -> DesktopState {
+        let mut st = connected_chat_state();
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.header.kind = "subagent".into();
+        room.header.title = "topbar-worker".into();
+        room.header.parent = Some(ParentRef {
+            id: 7,
+            title: "Parent Session".into(),
+        });
+        room.agent.model_name = Some("Claude Sonnet".into());
+        st
+    }
+
+    #[inline(never)]
+    fn root_runtime(st: DesktopState, view: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, view, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn assert_topbar_audit_clean(rt: &Runtime<DesktopState>, label: &str) {
+        let bad: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("topbar-")))
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    A11yAuditRule::UnnamedControl
+                        | A11yAuditRule::FocusRoleMismatch
+                        | A11yAuditRule::LabelInNameMismatch
+                )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(bad.is_empty(), "X-232 ({label}): topbar a11y audit: {bad:#?}");
+    }
+
+    #[inline(never)]
+    fn check_session_topbar_controls() {
+        let mut rt = root_runtime(rich_session_state(), (1600.0, 800.0));
+        assert_topbar_audit_clean(&rt, "session-1600");
+
+        let table: &[(&str, &str, &str)] = &[
+            ("topbar-title-btn-101", "button", "Topbar Keyboard Audit: session actions"),
+            ("topbar-plan-101", "button", "Plan mode on: turn it off"),
+            ("topbar-branch-101", "button", "feat/topbar-a11y: switch the Git branch"),
+            ("topbar-worktree-101", "button", "worktree: inspect the Git worktree"),
+            ("topbar-changes-101", "button", "2 files changed +42 -4: Changes panel"),
+            (
+                "topbar-subagents-live-101",
+                "button",
+                "2 subagents running, 1 waiting: hide the subagents bar",
+            ),
+        ];
+
+        for &(key, want_role, want_name) in table {
+            let info = live(&rt, key)
+                .unwrap_or_else(|| panic!("X-232: expected `{key}` to render in session topbar"));
+            assert_eq!(info.role, want_role, "X-232: `{key}` role");
+            assert!(info.focusable, "X-232: `{key}` must be focusable (Tab stop)");
+            assert_eq!(
+                info.accessible_name.as_deref().or(info.label.as_deref()),
+                Some(want_name),
+                "X-232: `{key}` must keep its accessible name"
+            );
+        }
+
+        // Tab to each control in the table and verify Return opens SessionActions from the title
+        // button and Escape returns focus to it.
+        let mut clock = 2.0;
+        for &(key, _, _) in table {
+            rt.update(|_, tx| tx.blur());
+            clock += 0.25;
+            rt.frame(clock);
+            assert!(
+                tab_to(&mut rt, key, &mut clock),
+                "X-232: Tab must reach `{key}`; focus = {:?}",
+                rt.presented_focus_key()
+            );
+        }
+
+        rt.update(|_, tx| tx.blur());
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(tab_to(&mut rt, "topbar-title-btn-101", &mut clock));
+        key_press(&mut rt, Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.overlay,
+            Some(Overlay::SessionActions { session_id: 101 }),
+            "X-232: Return on topbar-title-btn-101 must open SessionActions"
+        );
+        key_press(&mut rt, Key::Escape, &mut clock);
+        assert_eq!(rt.state.overlay, None);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("topbar-title-btn-101"),
+            "X-232: Escape from SessionActions must return focus to topbar-title-btn-101"
+        );
+    }
+
+    #[inline(never)]
+    fn check_subagent_topbar_controls() {
+        let mut rt = root_runtime(rich_subagent_state(), (1600.0, 800.0));
+        assert_topbar_audit_clean(&rt, "subagent-1600");
+
+        let table: &[(&str, &str, &str)] = &[
+            (
+                "topbar-subagent-parent-7",
+                "button",
+                "subagent of Parent Session: go back to it",
+            ),
+            (
+                "topbar-subagent-model-101",
+                "button",
+                "Claude Sonnet: change the subagent model",
+            ),
+        ];
+
+        for &(key, want_role, want_name) in table {
+            let info = live(&rt, key)
+                .unwrap_or_else(|| panic!("X-232: expected `{key}` to render in subagent topbar"));
+            assert_eq!(info.role, want_role, "X-232: `{key}` role");
+            assert!(info.focusable, "X-232: `{key}` must be focusable (Tab stop)");
+            assert_eq!(
+                info.accessible_name.as_deref().or(info.label.as_deref()),
+                Some(want_name),
+                "X-232: `{key}` must keep its accessible name"
+            );
+        }
+
+        let mut clock = 2.0;
+        for &(key, _, _) in table {
+            rt.update(|_, tx| tx.blur());
+            clock += 0.25;
+            rt.frame(clock);
+            assert!(
+                tab_to(&mut rt, key, &mut clock),
+                "X-232: Tab must reach `{key}`; focus = {:?}",
+                rt.presented_focus_key()
+            );
+        }
+
+        // Return on subagent model button opens ModelPicker, Escape returns focus to it.
+        key_press(&mut rt, Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.app.active_modal,
+            Some(ActiveModal::ModelPicker),
+            "X-232: Return on topbar-subagent-model-101 must open ModelPicker"
+        );
+        key_press(&mut rt, Key::Escape, &mut clock);
+        assert_eq!(rt.state.app.active_modal, None);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("topbar-subagent-model-101"),
+            "X-232: Escape from ModelPicker must return focus to topbar-subagent-model-101"
+        );
+    }
+
+    #[inline(never)]
+    fn check_more_menu_item_controls() {
+        let mut st = rich_session_state();
+        st.open_inspector(InspectorTab::Changes);
+        let mut rt = root_runtime(st, (1280.0, 800.0));
+        assert!(has(&rt, "topbar-more-101"), "narrow bar must show More");
+
+        let mut clock = 2.0;
+        rt.click("topbar-more-101");
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert!(has(&rt, "topbar-more-menu-101"), "More menu must open");
+        assert_topbar_audit_clean(&rt, "more-menu-open");
+
+        let table: &[(&str, &str)] = &[
+            ("topbar-more-item-tags-101", "Edit session tags"),
+            ("topbar-more-item-files-101", "Files"),
+        ];
+
+        for &(key, want_name) in table {
+            let info = live(&rt, key)
+                .unwrap_or_else(|| panic!("X-232: expected `{key}` in More menu"));
+            assert!(info.focusable, "X-232: `{key}` must be focusable (Tab stop)");
+            assert_eq!(
+                info.accessible_name.as_deref().or(info.label.as_deref()),
+                Some(want_name),
+                "X-232: `{key}` must keep its accessible name"
+            );
+        }
+
+        // Tab inside the More menu must reach topbar-more-item-files-101 and Return activates it.
+        assert!(
+            tab_to(&mut rt, "topbar-more-item-files-101", &mut clock),
+            "X-232: Tab must reach topbar-more-item-files-101; focus = {:?}",
+            rt.presented_focus_key()
+        );
+        key_press(&mut rt, Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.app.inspector,
+            InspectorTab::Files,
+            "X-232: Return on topbar-more-item-files-101 must open Files inspector"
+        );
+        assert!(!has(&rt, "topbar-more-menu-101"));
+    }
+
+    #[test]
+    fn t101_x232_topbar_controls_are_tab_stops() {
+        check_session_topbar_controls();
+        check_subagent_topbar_controls();
+        check_more_menu_item_controls();
+    }
+
+    // ── X-240: room_status_dot uses SessionMark ────────────────────────────────────────────────
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 0.02
+            && (a.g - b.g).abs() < 0.02
+            && (a.b - b.b).abs() < 0.02
+            && (a.a - b.a).abs() < 0.02
+    }
+
+    fn is_descendant_of(all: &[rune::ElementInfo], mut idx: usize, anc: usize) -> bool {
+        if idx == anc {
+            return true;
+        }
+        while let Some(p) = all[idx].parent {
+            if p == anc {
+                return true;
+            }
+            idx = p;
+        }
+        false
+    }
+
+    fn dot_paints(rt: &mut Runtime<DesktopState>, room_id: ConversationId) -> (Vec<Color>, Vec<Color>) {
+        let all = rt.elements();
+        let line_key = format!("topbar-title-line-{room_id}");
+        let line_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(line_key.as_str()))
+            .unwrap_or_else(|| panic!("expected `{line_key}`"));
+        let dot_idx = all
+            .iter()
+            .enumerate()
+            .find(|(_, e)| !e.exiting && e.parent == Some(line_idx))
+            .map(|(i, _)| i)
+            .expect("title line must have status dot as first child");
+
+        let snap = rt.frame_snapshot(2.0);
+        let mut fills = Vec::new();
+        let mut borders = Vec::new();
+        for cmd in &snap.snapshot.commands {
+            match cmd {
+                PaintCommand::Fill {
+                    element_index: Some(idx),
+                    color,
+                    ..
+                } if *idx < all.len()
+                    && !all[*idx].exiting
+                    && is_descendant_of(&all, *idx, dot_idx)
+                    && color.a > 0.01 =>
+                {
+                    fills.push(*color);
+                }
+                PaintCommand::Border {
+                    element_index: Some(idx),
+                    color,
+                    widths,
+                    ..
+                } if *idx < all.len()
+                    && !all[*idx].exiting
+                    && is_descendant_of(&all, *idx, dot_idx)
+                    && color.a > 0.01
+                    && widths.iter().any(|w| *w > 0.0) =>
+                {
+                    borders.push(*color);
+                }
+                _ => {}
+            }
+        }
+        (fills, borders)
+    }
+
+    fn make_mark_state(
+        sess_item: SessionListItem,
+        seen_at: Option<u64>,
+        live_limit: bool,
+    ) -> (DesktopState, PocketTokens) {
+        let mut st = connected_chat_state();
+        let id = sess_item.id;
+        st.app.sessions = vec![sess_item];
+        st.app.active_session = Some(id);
+        let mut room = RoomState::default();
+        room.header.id = id;
+        room.header.title = "Mark test".into();
+        room.header.cwd = "/work/pocket-app".into();
+        if live_limit {
+            room.live.limit = Some(LiveLimit {
+                provider: "anthropic".into(),
+                model_id: None,
+                kind: "rate".into(),
+                until: NOW + 60_000,
+                reset_at: None,
+                reason: String::new(),
+                tries: 1,
+                probing: false,
+            });
+        }
+        st.app.rooms.insert(id, room);
+        st.app.seen_at.clear();
+        if let Some(ts) = seen_at {
+            st.app.seen_at.insert(id, ts);
+        }
+        st.app.seen_clock = SeenClock {
+            since: Some(NOW - 40_000),
+            offset_ms: Some(NOW as i64 - pp_state::priority::local_now_ms() as i64),
+            ..SeenClock::default()
+        };
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        let tokens = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
+        (st, tokens)
+    }
+
+    #[inline(never)]
+    fn inspect_room_dot(
+        sess_item: SessionListItem,
+        seen_at: Option<u64>,
+        live_limit: bool,
+    ) -> (Vec<Color>, Vec<Color>, PocketTokens) {
+        let id = sess_item.id;
+        let (st, tokens) = make_mark_state(sess_item, seen_at, live_limit);
+        let mut rt = root_runtime(st, (1280.0, 800.0));
+        let (fills, borders) = dot_paints(&mut rt, id);
+        (fills, borders, tokens)
+    }
+
+    #[test]
+    fn t101_x240_limited_dot_is_not_error() {
+        // 1. Session-list limited: warn hollow ring + dot, never red error.
+        let limited_sess = SessionListItem {
+            id: 701,
+            title: Some("Rate limited".into()),
+            cwd: "/work/pocket-app".into(),
+            updated_at: NOW - 1_000,
+            limited: Some(NOW + 60_000),
+            ..SessionListItem::default()
+        };
+        let (fills, borders, t) = inspect_room_dot(limited_sess, Some(NOW - 1_000), false);
+        assert!(
+            !fills
+                .iter()
+                .chain(borders.iter())
+                .any(|c| color_close(*c, t.err) || color_close(*c, t.err_soft)),
+            "X-240: limited session dot must not paint error color; fills={fills:?} borders={borders:?}"
+        );
+        assert!(
+            borders.iter().any(|c| color_close(*c, t.warn))
+                && fills.iter().any(|c| color_close(*c, t.warn))
+                && !fills.iter().any(|c| color_close(*c, t.warn_soft)),
+            "X-240: limited session dot must paint SessionMark::Limited (warn ring + dot); fills={fills:?} borders={borders:?}"
+        );
+
+        // 2. Live room.live.limit without session.limited: also warn Limited, never red error.
+        let live_limited = SessionListItem {
+            id: 702,
+            title: Some("Live limited".into()),
+            cwd: "/work/pocket-app".into(),
+            updated_at: NOW - 1_000,
+            ..SessionListItem::default()
+        };
+        let (fills, borders, t) = inspect_room_dot(live_limited, Some(NOW - 1_000), true);
+        assert!(
+            !fills
+                .iter()
+                .chain(borders.iter())
+                .any(|c| color_close(*c, t.err) || color_close(*c, t.err_soft)),
+            "X-240: room.live.limit dot must not paint error color; fills={fills:?} borders={borders:?}"
+        );
+        assert!(
+            borders.iter().any(|c| color_close(*c, t.warn)),
+            "X-240: room.live.limit dot must paint SessionMark::Limited warn border; fills={fills:?} borders={borders:?}"
+        );
+
+        // 3. Seen failed run: hollow FailedSeen border, NOT solid red error fill.
+        let seen_failed = SessionListItem {
+            id: 703,
+            title: Some("Seen failed".into()),
+            cwd: "/work/pocket-app".into(),
+            updated_at: NOW - 10_000,
+            failed: Some(true),
+            ended_at: Some(NOW - 10_000),
+            ..SessionListItem::default()
+        };
+        let (fills, borders, t) = inspect_room_dot(seen_failed, Some(NOW - 5_000), false);
+        assert!(
+            !fills
+                .iter()
+                .any(|c| color_close(*c, t.err) || color_close(*c, t.err_soft)),
+            "X-240: seen failed dot must not paint solid error fill; fills={fills:?} borders={borders:?}"
+        );
+        assert!(
+            borders.iter().any(|c| color_close(*c, t.err.alpha(0.65))),
+            "X-240: seen failed dot must paint hollow FailedSeen border; fills={fills:?} borders={borders:?}"
+        );
+
+        // 4. Unseen failed run: solid red Failed dot.
+        let unseen_failed = SessionListItem {
+            id: 704,
+            title: Some("Unseen failed".into()),
+            cwd: "/work/pocket-app".into(),
+            updated_at: NOW - 5_000,
+            failed: Some(true),
+            ended_at: Some(NOW - 5_000),
+            ..SessionListItem::default()
+        };
+        let (fills, _borders, t) = inspect_room_dot(unseen_failed, Some(NOW - 10_000), false);
+        assert!(
+            fills.iter().any(|c| color_close(*c, t.err)),
+            "X-240: unseen failed dot must paint solid error fill; fills={fills:?}"
+        );
+    }
+
+    // ── X-245: removed session shows "Not found" and hides composer ────────────────────────────
+
+    fn subtree_texts(rt: &Runtime<DesktopState>, ancestor_key: &str) -> Vec<String> {
+        let all = rt.elements();
+        let Some(anc) = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(ancestor_key))
+        else {
+            return Vec::new();
+        };
+        all.iter()
+            .enumerate()
+            .filter(|(i, e)| !e.exiting && is_descendant_of(&all, *i, anc))
+            .filter_map(|(_, e)| e.text.clone())
+            .collect()
+    }
+
+    #[inline(never)]
+    fn check_removed_session_from_untitled() {
+        let mut st = connected_chat_state();
+        let room = st.app.rooms.get_mut(&101).expect("demo room 101");
+        room.header.title.clear();
+        room.header.cwd.clear();
+        room.agent.cwd.clear();
+        st.app.sessions.retain(|s| s.id != 101);
+        let mut rt = root_runtime(st, (1280.0, 800.0));
+
+        assert!(
+            subtree_texts(&rt, "topbar-101")
+                .iter()
+                .any(|t| t == "New session"),
+            "untitled open session initially shows New session"
+        );
+        assert!(has(&rt, "composer-wrap"), "composer shows before removal");
+
+        // Now the server reports this session was removed.
+        rt.update(|s, _| {
+            pp_state::apply_server_event(
+                &mut s.app,
+                ServerEvent::Missing(MissingEvent {
+                    conversation_id: 101,
+                    message: "This session was removed.".into(),
+                }),
+            );
+        });
+        for step in 4..8 {
+            rt.frame(step as f64 * 0.5);
+        }
+
+        let topbar_texts = subtree_texts(&rt, "topbar-101");
+        assert!(
+            topbar_texts.iter().any(|t| t == "Not found"),
+            "X-245: removed session topbar must show 'Not found', got {topbar_texts:?}"
+        );
+        assert!(
+            !topbar_texts.iter().any(|t| t == "New session"),
+            "X-245: removed session topbar must not show 'New session', got {topbar_texts:?}"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("This session was removed.")),
+            "X-245: transcript must still show the removed message"
+        );
+        for key in [
+            "composer-wrap",
+            "composer-column",
+            "composer-card",
+            "composer-card-inner",
+        ] {
+            assert!(
+                !has(&rt, key),
+                "X-245: removed session must hide composer (`{key}` must not render)"
+            );
+        }
+        assert_no_horizontal_overflow(&rt, "topbar-", "X-245 removed session");
+    }
+
+    #[test]
+    fn t101_x245_removed_session_hides_composer() {
+        check_removed_session_from_untitled();
+    }
+
+    // ── X-233: More menu composer fallback survives a topbar redraw ────────────────────────────
+
+    #[inline(never)]
+    fn check_more_menu_fallback_survives_redraw() {
+        let mut st = rich_session_state();
+        st.open_inspector(InspectorTab::Changes);
+        let mut rt = root_runtime(st, (1280.0, 800.0));
+        assert!(has(&rt, "topbar-more-101"), "narrow bar must show More");
+
+        let mut clock = 2.0;
+        rt.update(|_, tx| tx.blur());
+        for _ in 0..4 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert_eq!(rt.presented_focus_key(), None, "nothing focused before open");
+        assert!(!rt.state.workspace_had_focus);
+
+        // Open More menu programmatically with nothing focused.
+        rt.update(|s, _| {
+            s.topbar_more_menu = Some(TopbarMoreMenu {
+                room_id: 101,
+                anchor_key: "topbar-more-101".into(),
+            });
+        });
+        for _ in 0..6 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert!(has(&rt, "topbar-more-menu-101"), "More menu must open");
+        assert!(
+            !rt.state.workspace_had_focus,
+            "X-233: focus entering the in-workspace More menu modal must not set workspace_had_focus"
+        );
+
+        // Force a real topbar redraw while the More menu stays open.
+        rt.update(|s, _| {
+            if let Some(room) = s.app.rooms.get_mut(&101) {
+                room.header.title = "Redrawn While More Open".into();
+            }
+        });
+        for _ in 0..6 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert!(
+            has(&rt, "topbar-more-menu-101"),
+            "More menu must still be open after topbar redraw"
+        );
+
+        // Escape must still fall back to the composer after the redraw.
+        key_press(&mut rt, Key::Escape, &mut clock);
+        assert!(!has(&rt, "topbar-more-menu-101"), "Escape must close More menu");
+        assert!(
+            rt.state.composer_edit.focused,
+            "X-233: Escape after topbar redraw must still return focus to composer; focus = {:?}",
+            rt.presented_focus_key()
+        );
+
+        // Typing goes into the composer.
+        rt.key(KeyEvent {
+            key: Key::Text("abc".into()),
+            mods: Mods::NONE,
+        });
+        for _ in 0..2 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert!(
+            rt.state.composer_edit.text.contains("abc"),
+            "X-233: typing after closing More menu must land in composer"
+        );
+
+        // After returning to composer, workspace_had_focus must reflect that the workspace now has
+        // focus, so opening a subsequent dialog from a focusable opener returns focus to that opener.
+        assert!(
+            rt.state.workspace_had_focus,
+            "X-233: once More menu closes and composer takes focus, workspace_had_focus must become true"
+        );
+        assert!(
+            tab_to(&mut rt, "topbar-title-btn-101", &mut clock),
+            "Tab must reach topbar-title-btn-101 from composer"
+        );
+        key_press(&mut rt, Key::Enter, &mut clock);
+        assert_eq!(
+            rt.state.overlay,
+            Some(Overlay::SessionActions { session_id: 101 })
+        );
+        key_press(&mut rt, Key::Escape, &mut clock);
+        assert_eq!(rt.state.overlay, None);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("topbar-title-btn-101"),
+            "X-233: subsequent dialog from opener must return focus to opener, not composer"
+        );
+    }
+
+    #[inline(never)]
+    fn check_more_menu_with_opener_survives_redraw() {
+        let mut st = rich_session_state();
+        st.open_inspector(InspectorTab::Changes);
+        let mut rt = root_runtime(st, (1280.0, 800.0));
+        let mut clock = 2.0;
+
+        rt.click("topbar-more-101");
+        for _ in 0..6 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+        assert!(has(&rt, "topbar-more-menu-101"));
+
+        // Redraw topbar while open.
+        rt.update(|s, _| {
+            if let Some(room) = s.app.rooms.get_mut(&101) {
+                room.header.title = "Redrawn With Opener".into();
+            }
+        });
+        for _ in 0..6 {
+            clock += 0.25;
+            rt.frame(clock);
+        }
+
+        key_press(&mut rt, Key::Escape, &mut clock);
+        assert!(!has(&rt, "topbar-more-menu-101"));
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("topbar-more-101"),
+            "X-233: More menu opened from topbar-more-101 must still return focus to it after redraw"
+        );
+    }
+
+    #[test]
+    fn t101_x233_more_menu_fallback_survives_redraw() {
+        check_more_menu_fallback_survives_redraw();
+        check_more_menu_with_opener_survives_redraw();
     }
 }

@@ -60,6 +60,11 @@ fn with_dismiss_disabled<R>(disabled: bool, f: impl FnOnce() -> R) -> R {
 /// (plan mode, turn-taking driver, goal/watch pills, held messages, queued inbox,
 /// quoted excerpt), and inline `/` command & `@` file autocomplete popup.
 pub fn render_composer(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
+    // X-245: a removed session hides the composer (matching `web/app.js:918-920`).
+    if room.missing.is_some() {
+        return el();
+    }
+
     let t = *k.ext::<PocketTokens>();
     let room_id = room.header.id;
     let sending = s.is_sending(room_id);
