@@ -469,7 +469,9 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
                 notice.level
             };
             if !notice.message.trim().is_empty() {
-                state.push_notice(level, notice.message);
+                // ST-22 follow-up: pass `notice.link` once `NoticeEvent.link` is added with the
+                // worker struct initializers (see issues/INBOX.md).
+                state.push_server_notice(level, notice.message, None);
             }
         }
         ServerEvent::Notify(notify) => {
@@ -484,7 +486,7 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
                 } else {
                     "info"
                 };
-                state.push_notice(level, msg);
+                state.push_server_notice(level, msg, None);
             }
         }
         // ── lane: protocol ────────────────────────────────────────────────
