@@ -1,11 +1,12 @@
 use pp_protocol::types::{ConversationId, EditableDraft, HeldItem};
 use pp_state::AppAction;
 use rune::{Color, Cursor, El, Tx, col, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
+use crate::ui::sheets_settings::widgets::kit_focus_ring;
 use crate::worker::BackendCommand;
 
 use super::super::{
@@ -126,11 +127,13 @@ pub(crate) fn render_held_bar_for_state(
                 .child(
                     Button::new("Send all")
                         .variant(ButtonVariant::Neutral)
-                        .control_size(ControlSize::Mini)
+                        .control_size(ControlSize::Regular)
+                        .press_on_return(true)
                         .on_press(move |s: &mut DesktopState| {
                             s.dispatch(AppAction::HeldSend(room_id));
                         })
-                        .build(k),
+                        .build(k)
+                        .key("held-send-all"),
                 ),
         );
 
@@ -173,31 +176,38 @@ pub(crate) fn render_held_bar_for_state(
         );
 
         if can_edit {
-            item_row = item_row.child(
+            let edit_body = kit_focus_ring(
                 row()
                     .key(format!("held-edit-{}", item.key))
-                    .role("button")
-                    .label("Edit held message")
                     .help("Take it back into the message box to change it")
                     .cursor(Cursor::Pointer)
                     .hit()
-                    .items_center()
+                    .center()
+                    .min_w(24.0)
+                    .min_h(24.0)
                     .px(5.0)
                     .py(2.0)
                     .radius(t.r_row)
                     .fill(Color::TRANSPARENT)
                     .hover_fill(k.c.hover)
+                    .child(text("Edit").font(k.ty.small).color(t.muted)),
+                k,
+            );
+            item_row = item_row.child(
+                headless::Button::new(edit_body)
+                    .label("Edit held message")
+                    .press_on_return(true)
                     .on_press(move |s: &mut DesktopState, tx: &mut Tx| {
                         s.edit_held_message(room_id, &key_for_edit);
                         tx.focus_in("composer-card", "input", false);
                     })
-                    .child(text("Edit").font(k.ty.small).color(t.muted)),
+                    .build(),
             );
         }
 
         item_row = item_row.child(dismiss_icon_button(
             format!("held-drop-{}", item.key),
-            "Drop held message",
+            "Remove held message",
             k,
             t,
             move |s: &mut DesktopState| {
