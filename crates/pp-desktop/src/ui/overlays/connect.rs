@@ -160,6 +160,8 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 .cursor(Cursor::Pointer)
                 .hit()
                 .on_press(|st: &mut DesktopState| {
+                    // The Invite sheet shows the same switch: it goes on there (SL-01).
+                    st.access_switch_from_connect = false;
                     st.app.active_modal = None;
                     st.open_overlay(Overlay::Invite);
                 })

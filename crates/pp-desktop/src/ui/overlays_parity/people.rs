@@ -48,6 +48,7 @@ pub(crate) fn render_access_mode_panel(
     let active_mode = s.effective_access_mode();
     let switching = s.access_switching;
     let is_local_only = active_mode == "local";
+    let in_connect = key_prefix == "connect-access";
 
     let status_pill = if switching {
         badge_pill("Switching…", t.warn, t.warn_soft, k, t)
@@ -78,6 +79,10 @@ pub(crate) fn render_access_mode_panel(
                     return;
                 }
                 if st.effective_access_mode() == id_owned && st.access_switch_error.is_none() {
+                    return;
+                }
+                if in_connect {
+                    st.request_access_mode_switch_in_connect(id_owned.clone());
                     return;
                 }
                 let regen = regenerate_invite_on_switch && st.app.active_invite.is_some();

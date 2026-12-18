@@ -383,6 +383,10 @@ pub struct DesktopState {
     pub invite_qr_pixels: Option<(String, Pixels)>,
     pub access_mode: String,
     pub access_switching: bool,
+    /// The access switch that runs started in the Connect dialog while a connection worked: a
+    /// close of the dialog stops it (SL-01). The worker stops only a switch that keeps that
+    /// connection; for another switch it does nothing, and the switch ends with its own event.
+    pub access_switch_from_connect: bool,
     pub access_switch_error: Option<(String, Option<String>)>,
     pub regenerate_invite_on_hello: bool,
     pub tag_edit_ids: Vec<ConversationId>,
@@ -845,6 +849,7 @@ impl DesktopState {
             invite_qr_pixels: None,
             access_mode: "local".to_string(),
             access_switching: false,
+            access_switch_from_connect: false,
             access_switch_error: None,
             regenerate_invite_on_hello: false,
             tag_edit_ids: Vec::new(),
