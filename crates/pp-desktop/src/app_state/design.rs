@@ -6,7 +6,7 @@ use pp_protocol::types::{
     ConversationId, DesignArtifactSummary, DesignCheckResponse, DesignDetailResponse,
     DesignExportResponse, DesignSystemResponse, DesignVersionMeta,
 };
-use pp_state::{AppAction, InspectorTab};
+use pp_state::InspectorTab;
 use rune::TextEdit;
 
 use crate::worker::BackendCommand;
@@ -232,21 +232,9 @@ impl DesktopState {
     /// Opens the native Design Studio (`InspectorTab::Design`), widens the inspector pane
     /// for comfortable canvas viewing, and loads artifacts, design system, detail, and preview.
     pub fn open_design_studio(&mut self, artifact_id: Option<String>) {
-        let was_browser = self.app.inspector == InspectorTab::Browser;
-        let was_subagents = self.app.inspector == InspectorTab::Subagents;
-        let was_pip = self.app.inspector == InspectorTab::Pip;
-
-        if was_browser {
-            self.send_command(BackendCommand::StopBrowserFrames);
-        }
-        if was_subagents {
-            self.send_command(BackendCommand::SubscribeSubagents { on: false });
-        }
-        if was_pip {
-            self.dispatch(AppAction::TogglePip(false));
-        }
-
+        let was = self.app.inspector;
         self.app.inspector = InspectorTab::Design;
+        self.leave_inspector_tab(was, InspectorTab::Design);
         if self.inspector_pane.width() < 620.0 {
             self.inspector_pane.set_width(640.0_f32.clamp(620.0, 960.0));
         }

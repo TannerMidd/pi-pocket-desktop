@@ -2919,3 +2919,50 @@ fn b223a_p130_p132_offline_refuses_and_keeps_text_and_failure_restores_text() {
     assert_eq!(err_notice.level, "error");
     assert!(err_notice.message.contains("Goals are turned off"));
 }
+
+/// X-106: Design Studio opened from Peeks ends the peeks with an empty list, as `open_inspector`.
+#[test]
+fn t57_x106_design_studio_from_peeks_sends_an_empty_peek_list() {
+    let (mut st, mut rx) = t19_connected();
+    st.open_inspector(InspectorTab::Peeks);
+    t19_drain(&mut rx);
+    st.open_design_studio(None);
+    assert_eq!(st.app.inspector, InspectorTab::Design);
+    let cmds = t19_drain(&mut rx);
+    assert!(
+        cmds.iter().any(|c| matches!(
+            c,
+            BackendCommand::App(AppAction::SubscribePeeks(ids)) if ids.is_empty()
+        )),
+        "{cmds:?}"
+    );
+}
+
+/// X-106: Design Studio opened from the Subagents tab keeps the subscription while the
+/// Subagents board still shows, and ends it when no board shows.
+#[test]
+fn t57_x106_design_studio_keeps_subagents_while_the_board_shows() {
+    let (mut st, mut rx) = t19_connected();
+    st.open_inspector(InspectorTab::Subagents);
+    st.workspace_board = Some(WorkspaceBoard::Subagents);
+    t19_drain(&mut rx);
+    st.open_design_studio(None);
+    let cmds = t19_drain(&mut rx);
+    assert!(
+        !cmds
+            .iter()
+            .any(|c| matches!(c, BackendCommand::SubscribeSubagents { on: false })),
+        "the board still shows: {cmds:?}"
+    );
+
+    st.workspace_board = None;
+    st.open_inspector(InspectorTab::Subagents);
+    t19_drain(&mut rx);
+    st.open_design_studio(None);
+    let cmds = t19_drain(&mut rx);
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, BackendCommand::SubscribeSubagents { on: false })),
+        "no board: {cmds:?}"
+    );
+}
