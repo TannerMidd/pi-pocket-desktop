@@ -748,6 +748,20 @@ fn render_sandbox_card(
         ));
     }
 
+    let sid_diff = sid.clone();
+    actions = actions.child(compact_icon_btn_disabled(
+        format!("sandbox-diff-{sid}"),
+        &icons::DIFF,
+        12.0,
+        "Diff",
+        is_row_busy,
+        k,
+        t,
+        move |st: &mut DesktopState| {
+            super::open_sandbox_diff(st, sid_diff.clone());
+        },
+    ));
+
     if sb.state != "stopped" {
         let sid_stop = sid.clone();
         let stop_label = if busy_kind == Some(SandboxRowAction::Stop) {

@@ -1,18 +1,21 @@
-//! Native desktop port of the `gondolin` extension sheet (B3-33a: P-231).
+//! Native desktop port of the `gondolin` extension sheet (B3-33a + B3-33b: P-231).
 //!
 //! Displays host readiness checks and setup progress, a form to create a new sandboxed session,
-//! and the sandbox list with Open, Stop, Reset (confirm), and Delete (confirm). Diff review,
-//! patch apply, and the session status pill are added by B3-33b.
+//! the sandbox list with Open, Diff, Stop, Reset (confirm), and Delete (confirm), and the
+//! read-only diff review + owner-only Apply to a new local git branch with confirmation.
 
+mod diff;
 mod list;
 
 use std::collections::HashMap;
 
 use pp_protocol::types::{
-    ConversationId, GondolinSetupState, GondolinStatus,
+    ConversationId, GondolinApplyResponse, GondolinDiff, GondolinSetupState, GondolinStatus,
 };
 use pp_state::ActiveModal;
 use rune::{El, Icon, TextEdit};
+use rune_kit::Kit;
+use rune_kit::diff::{DiffMode, DiffState, parse as parse_unified_diff};
 use serde_json::Value;
 
 use crate::app_state::DesktopState;
@@ -20,7 +23,15 @@ use crate::theme_kit::PocketTokens;
 use crate::ui::sidebar::{ToolTrailing, render_tool_row};
 use crate::worker::BackendCommand;
 
-pub use list::render_sandbox_modal;
+/// Renders the Sandbox (Gondolin) modal sheet (`ActiveModal::Sandbox`):
+/// shows the Diff & Apply review when a sandbox is open for review, else the main sheet.
+pub fn render_sandbox_modal(s: &DesktopState, k: &Kit) -> El {
+    if let Some(sandbox_id) = s.sandbox_ui.review_id.as_deref() {
+        diff::render_sandbox_diff_modal(sandbox_id, s, k)
+    } else {
+        list::render_sandbox_modal(s, k)
+    }
+}
 
 /// Shield-check icon matching `pi-pocket/src/server/extensions/gondolin/index.js:5`.
 pub(crate) static SANDBOX_ICON: Icon = Icon {
@@ -123,6 +134,21 @@ pub(crate) struct SandboxSheetState {
     pub confirming: Option<SandboxConfirm>,
     pub row_busy: HashMap<String, SandboxRowAction>,
     pub row_errors: HashMap<String, String>,
+    /// Diff review & Apply state (`gondolin/index.js:158-391`, B3-33b).
+    pub review_id: Option<String>,
+    pub diff_loading: bool,
+    pub diff_data: Option<Box<GondolinDiff>>,
+    pub diff_error: Option<String>,
+    pub diff_state: Box<DiffState>,
+    pub diff_split: bool,
+    pub diff_wrap: bool,
+    pub apply_repo_edit: TextEdit,
+    pub apply_branch_edit: TextEdit,
+    pub apply_commit_edit: TextEdit,
+    pub apply_confirm: bool,
+    pub applying: bool,
+    pub applied: Option<GondolinApplyResponse>,
+    pub apply_error: Option<String>,
 }
 
 impl SandboxSheetState {
@@ -180,8 +206,116 @@ impl SandboxSheetState {
         if self.confirming.as_ref().is_some_and(|c| c.id == id) {
             self.confirming = None;
         }
+        if self.review_id.as_deref() == Some(id) {
+            self.close_diff();
+        }
         self.row_busy.remove(id);
         self.row_errors.remove(id);
+    }
+
+    /// Starts reviewing a sandbox's diff, clearing any prior diff/apply state.
+    pub(crate) fn open_diff(&mut self, id: String) {
+        let source_repo = self
+            .data
+            .as_ref()
+            .and_then(|d| d.sandboxes.iter().find(|sb| sb.id == id))
+            .filter(|sb| sb.source.kind == "repo")
+            .and_then(|sb| sb.source.source_path.as_deref())
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(ToOwned::to_owned);
+
+        self.review_id = Some(id.clone());
+        self.diff_loading = true;
+        self.diff_data = None;
+        self.diff_error = None;
+        *self.diff_state = DiffState::new(Vec::new());
+        if let Some(repo) = source_repo {
+            self.apply_repo_edit.replace_text(&repo);
+        } else {
+            self.apply_repo_edit.clear();
+        }
+        self.apply_branch_edit.replace_text(format!("sandbox/{id}"));
+        self.apply_commit_edit.clear();
+        self.apply_confirm = false;
+        self.applying = false;
+        self.applied = None;
+        self.apply_error = None;
+    }
+
+    /// Closes the Diff & Apply review and returns to the main Sandbox sheet.
+    pub(crate) fn close_diff(&mut self) {
+        self.review_id = None;
+        self.diff_loading = false;
+        self.diff_data = None;
+        self.diff_error = None;
+        *self.diff_state = DiffState::new(Vec::new());
+        self.apply_confirm = false;
+        self.applying = false;
+        self.applied = None;
+        self.apply_error = None;
+    }
+
+    /// Applies a loaded sandbox diff response (`GET /api/x/gondolin/sandboxes/:id/diff`).
+    pub(crate) fn apply_diff_loaded(&mut self, id: &str, diff: GondolinDiff) {
+        if self.review_id.as_deref() != Some(id) {
+            return;
+        }
+        self.diff_loading = false;
+        self.diff_error = None;
+        self.apply_confirm = false;
+        self.apply_error = None;
+        if self.apply_repo_edit.text.trim().is_empty()
+            && let Some(repo) = diff
+                .source_repo
+                .as_deref()
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+        {
+            self.apply_repo_edit.replace_text(repo);
+        }
+        let files = parse_unified_diff(&diff.patch);
+        let mut ds = DiffState::new(files);
+        ds.set_mode(if self.diff_split {
+            DiffMode::Split
+        } else {
+            DiffMode::Unified
+        });
+        ds.set_wrap(self.diff_wrap);
+        *self.diff_state = ds;
+        self.diff_data = Some(Box::new(diff));
+    }
+
+    /// Records a diff fetch failure and clears any stale diff so it can neither say "No changes"
+    /// nor be applied (`gondolin/index.js:190-192`).
+    pub(crate) fn apply_diff_failed(&mut self, id: &str, error: String) {
+        if self.review_id.as_deref() != Some(id) {
+            return;
+        }
+        self.diff_loading = false;
+        self.diff_data = None;
+        *self.diff_state = DiffState::new(Vec::new());
+        self.apply_confirm = false;
+        self.diff_error = Some(error);
+    }
+
+    /// Records a successful apply (`POST /api/x/gondolin/sandboxes/:id/apply`).
+    pub(crate) fn apply_sandbox_applied(&mut self, id: &str, result: GondolinApplyResponse) {
+        self.applying = false;
+        self.apply_confirm = false;
+        if self.review_id.as_deref() == Some(id) {
+            self.apply_error = None;
+            self.applied = Some(result);
+        }
+    }
+
+    /// Records an apply failure with a readable error message.
+    pub(crate) fn apply_sandbox_failed(&mut self, id: &str, error: String) {
+        self.applying = false;
+        self.apply_confirm = false;
+        if self.review_id.as_deref() == Some(id) {
+            self.apply_error = Some(error);
+        }
     }
 
     /// Marks a sandbox as stopped in cached status and clears its transient row state.
@@ -199,6 +333,9 @@ impl SandboxSheetState {
     pub(crate) fn mark_reset(&mut self, id: &str) {
         if self.confirming.as_ref().is_some_and(|c| c.id == id) {
             self.confirming = None;
+        }
+        if self.review_id.as_deref() == Some(id) {
+            self.close_diff();
         }
         self.row_busy.remove(id);
         self.row_errors.remove(id);
@@ -257,11 +394,17 @@ pub(crate) fn current_cwd_in(
         .filter(|s| !s.trim().is_empty())
 }
 
+/// Returns whether the current user has the `owner` role required for Gondolin actions
+/// (`gondolin.ts:198, 551, 640`).
+pub(crate) fn is_sandbox_owner(s: &DesktopState) -> bool {
+    s.app.user.role.eq_ignore_ascii_case("owner")
+}
+
 /// Returns whether the Sandbox (Gondolin) entry point is available for the current user and server.
 ///
 /// Matches `gondolin.ts:198`: `web.client("gondolin", { access: "owner" })`.
 pub(crate) fn sandbox_available(s: &DesktopState) -> bool {
-    if !s.app.user.role.eq_ignore_ascii_case("owner") {
+    if !is_sandbox_owner(s) {
         return false;
     }
     s.app
@@ -276,6 +419,7 @@ pub(crate) fn sandbox_available(s: &DesktopState) -> bool {
 /// Opens the Sandbox modal sheet and requests fresh status (`gondolin/index.js:39-55, 70-77`).
 pub(crate) fn open_sandbox_sheet(st: &mut DesktopState) {
     st.app.active_modal = Some(ActiveModal::Sandbox);
+    st.sandbox_ui.close_diff();
     st.sandbox_ui.confirming = None;
     st.sandbox_ui.load_error = None;
     st.sandbox_ui.setup_error = None;
@@ -286,6 +430,13 @@ pub(crate) fn open_sandbox_sheet(st: &mut DesktopState) {
         st.sandbox_ui.init_form_defaults(st.app.active_session);
     }
     st.send_command(BackendCommand::LoadSandboxStatus);
+}
+
+/// Opens the Diff & Apply review for `id` inside the Sandbox sheet and fetches its diff.
+pub(crate) fn open_sandbox_diff(st: &mut DesktopState, id: String) {
+    st.app.active_modal = Some(ActiveModal::Sandbox);
+    st.sandbox_ui.open_diff(id.clone());
+    st.send_command(BackendCommand::LoadSandboxDiff { id });
 }
 
 /// Handles `ext` SSE events emitted by `gondolin` (`changed` and `setup`, `gondolin/index.js:58-68`).
