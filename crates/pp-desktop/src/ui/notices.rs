@@ -223,18 +223,22 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
         )
     };
 
-    let dismiss_btn = el()
-        .key(format!("notice-dismiss-{notice_id}"))
-        .size(22.0, 22.0)
-        .center()
-        .radius(t.r_row)
-        .fill(Color::TRANSPARENT)
-        .hover_fill(t.card_raised)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .role("button")
+    let dismiss_body = kit_focus_ring(
+        el().key(format!("notice-dismiss-{notice_id}"))
+            .size(24.0, 24.0)
+            .center()
+            .radius(t.r_row)
+            .fill(Color::TRANSPARENT)
+            .hover_fill(t.card_raised)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .help("Dismiss notice")
+            .child(icons::svg(&icons::CLOSE, 13.0, t.muted)),
+        k,
+    );
+    let dismiss_btn = headless::Button::new(dismiss_body)
         .label("Dismiss notice")
-        .help("Dismiss notice")
+        .press_on_return(true)
         .on_press(move |st: &mut DesktopState| {
             if notice_id != 0 {
                 st.dismiss_notice_by_id(notice_id);
@@ -242,7 +246,7 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
                 st.undo_archive_ids.clear();
             }
         })
-        .child(icons::svg(&icons::CLOSE, 13.0, t.muted));
+        .build();
 
     let main_rect = rune::memo::layout("main-pane");
     let top_offset = notice_top_offset(s, main_rect);
@@ -333,8 +337,13 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
                 .build(),
         );
     } else if is_undo {
-        top_row = top_row.child(
-            el().key("notice-undo-archive")
+        let body = kit_focus_ring(
+            row()
+                .key("notice-undo-archive")
+                .min_w(24.0)
+                .min_h(24.0)
+                .items_center()
+                .justify_center()
                 .px(8.0)
                 .py(2.0)
                 .radius(t.r_pill)
@@ -343,9 +352,14 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
                 .hover_fill(t.brand.alpha(0.24))
                 .cursor(Cursor::Pointer)
                 .hit()
-                .role("button")
-                .label("Undo")
                 .help("Restore archived session(s)")
+                .child(text("Undo").font(k.ty.small_medium).color(t.brand)),
+            k,
+        );
+        top_row = top_row.child(
+            headless::Button::new(body)
+                .label("Undo")
+                .press_on_return(true)
                 .on_press(move |st: &mut DesktopState| {
                     let ids = std::mem::take(&mut st.undo_archive_ids);
                     let restored = ids.len();
@@ -370,11 +384,16 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
                         );
                     }
                 })
-                .child(text("Undo").font(k.ty.small_medium).color(t.brand)),
+                .build(),
         );
     } else if is_mark_read_undo {
-        top_row = top_row.child(
-            el().key("notice-undo-mark-read")
+        let body = kit_focus_ring(
+            row()
+                .key("notice-undo-mark-read")
+                .min_w(24.0)
+                .min_h(24.0)
+                .items_center()
+                .justify_center()
                 .px(8.0)
                 .py(2.0)
                 .radius(t.r_pill)
@@ -383,18 +402,28 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
                 .hover_fill(t.brand.alpha(0.24))
                 .cursor(Cursor::Pointer)
                 .hit()
-                .role("button")
-                .label("Undo")
                 .help("Mark these sessions unread again")
+                .child(text("Undo").font(k.ty.small_medium).color(t.brand)),
+            k,
+        );
+        top_row = top_row.child(
+            headless::Button::new(body)
+                .label("Undo")
+                .press_on_return(true)
                 .on_press(move |st: &mut DesktopState| {
                     crate::ui::sidebar::undo_mark_all_read(st);
                     st.dismiss_notice_by_id(notice_id);
                 })
-                .child(text("Undo").font(k.ty.small_medium).color(t.brand)),
+                .build(),
         );
     } else if is_dismiss_undo {
-        top_row = top_row.child(
-            el().key("notice-undo-dismiss")
+        let body = kit_focus_ring(
+            row()
+                .key("notice-undo-dismiss")
+                .min_w(24.0)
+                .min_h(24.0)
+                .items_center()
+                .justify_center()
                 .px(8.0)
                 .py(2.0)
                 .radius(t.r_pill)
@@ -403,14 +432,19 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
                 .hover_fill(t.brand.alpha(0.24))
                 .cursor(Cursor::Pointer)
                 .hit()
-                .role("button")
-                .label("Undo")
                 .help("Show the failed run as not seen again")
+                .child(text("Undo").font(k.ty.small_medium).color(t.brand)),
+            k,
+        );
+        top_row = top_row.child(
+            headless::Button::new(body)
+                .label("Undo")
+                .press_on_return(true)
                 .on_press(move |st: &mut DesktopState| {
                     st.undo_dismiss_failures();
                     st.dismiss_notice_by_id(notice_id);
                 })
-                .child(text("Undo").font(k.ty.small_medium).color(t.brand)),
+                .build(),
         );
     } else if is_open_in_web {
         let label = crate::ext_ui::OPEN_IN_WEB_LABEL;
@@ -452,8 +486,13 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
         } else {
             "Switch to linked session"
         };
-        top_row = top_row.child(
-            el().key(format!("notice-link-{notice_id}"))
+        let body = kit_focus_ring(
+            row()
+                .key(format!("notice-link-{notice_id}"))
+                .min_w(24.0)
+                .min_h(24.0)
+                .items_center()
+                .justify_center()
                 .px(8.0)
                 .py(2.0)
                 .radius(t.r_pill)
@@ -462,13 +501,18 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
                 .hover_fill(t.brand.alpha(0.24))
                 .cursor(Cursor::Pointer)
                 .hit()
-                .role("button")
-                .label(action_label)
                 .help(action_help)
+                .child(text(action_label).font(k.ty.small_medium).color(t.brand)),
+            k,
+        );
+        top_row = top_row.child(
+            headless::Button::new(body)
+                .label(action_label)
+                .press_on_return(true)
                 .on_press(move |st: &mut DesktopState| {
                     st.open_notice_link(notice_id, link.clone());
                 })
-                .child(text(action_label).font(k.ty.small_medium).color(t.brand)),
+                .build(),
         );
     }
 
@@ -502,34 +546,43 @@ pub fn render_notices(s: &DesktopState, k: &Kit) -> El {
     if stacked_count > 1 {
         let more = stacked_count - 1;
         let clear_text = format!("+{more} more · Clear all");
+        let clear_body = kit_focus_ring(
+            row()
+                .key("notices-clear-all")
+                .min_w(24.0)
+                .min_h(24.0)
+                .items_center()
+                .justify_center()
+                .px(8.0)
+                .py(2.0)
+                .radius(t.r_pill)
+                .fill(t.well)
+                .border(1.0, t.hair)
+                .hover_fill(t.card_raised)
+                .cursor(Cursor::Pointer)
+                .hit()
+                .help("Dismiss all queued notices")
+                .child(
+                    text(clear_text.clone())
+                        .font(TextStyle::new(11.0, 540.0).lh(14.0))
+                        .color(t.muted),
+                ),
+            k,
+        );
+        let clear_btn = headless::Button::new(clear_body)
+            .label(clear_text)
+            .press_on_return(true)
+            .on_press(|st: &mut DesktopState| {
+                st.clear_all_notices();
+            })
+            .build();
         card = card.child(
             row()
                 .key(format!("notice-footer-{notice_id}"))
                 .min_w(0.0)
                 .pl(18.0)
                 .items_center()
-                .child(
-                    el().key("notices-clear-all")
-                        .px(8.0)
-                        .py(2.0)
-                        .radius(t.r_pill)
-                        .fill(t.well)
-                        .border(1.0, t.hair)
-                        .hover_fill(t.card_raised)
-                        .cursor(Cursor::Pointer)
-                        .hit()
-                        .role("button")
-                        .label(clear_text.clone())
-                        .help("Dismiss all queued notices")
-                        .on_press(|st: &mut DesktopState| {
-                            st.clear_all_notices();
-                        })
-                        .child(
-                            text(clear_text)
-                                .font(TextStyle::new(11.0, 540.0).lh(14.0))
-                                .color(t.muted),
-                        ),
-                ),
+                .child(clear_btn),
         );
     }
 
@@ -1198,5 +1251,505 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t111_x249_artifact_notice_short_path_and_show_in_folder() {
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let rt_io = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        let dir = std::env::temp_dir().join(format!("ppd-t111-x249-{}", uuid::Uuid::new_v4()));
+        let expected_path = dir.join("my-chart-v2.html");
+
+        let (origin, backend_events, server_events) = rt_io.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind mock server");
+            let addr = listener.local_addr().expect("local addr");
+            let origin = format!("http://{addr}");
+
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut buf = vec![0u8; 4096];
+                let _ = sock.read(&mut buf).await.expect("read");
+                let body = b"<h1>Chart v2</h1>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                sock.write_all(resp.as_bytes()).await.expect("write hdr");
+                sock.write_all(body).await.expect("write body");
+            });
+
+            let client =
+                pp_protocol::PocketClient::new(origin.clone(), "test-token").expect("client");
+            let bg = Arc::new(Mutex::new(HashMap::new()));
+            let bev: Arc<Mutex<Vec<crate::worker::BackendEvent>>> =
+                Arc::new(Mutex::new(Vec::new()));
+            let sev: Arc<Mutex<Vec<pp_protocol::ServerEvent>>> = Arc::new(Mutex::new(Vec::new()));
+            let bev_cb = bev.clone();
+            let emit: Arc<dyn Fn(crate::worker::BackendEvent) + Send + Sync> =
+                Arc::new(move |ev| bev_cb.lock().unwrap().push(ev));
+            let sev_cb = sev.clone();
+            let emit_srv: Arc<dyn Fn(pp_protocol::ServerEvent) + Send + Sync> =
+                Arc::new(move |ev| sev_cb.lock().unwrap().push(ev));
+
+            crate::worker::dispatch::execute_command(
+                client,
+                None,
+                0,
+                bg,
+                crate::worker::BackendCommand::DownloadArtifact {
+                    conv_id: 7,
+                    artifact_id: "my chart".into(),
+                    artifact_type: "html".into(),
+                    version: Some(2),
+                    dest_dir: Some(dir.clone()),
+                },
+                &emit,
+                &emit_srv,
+            )
+            .await;
+            server.await.expect("mock server done");
+
+            let bev = std::mem::take(&mut *bev.lock().unwrap());
+            let sev = std::mem::take(&mut *sev.lock().unwrap());
+            (origin, bev, sev)
+        });
+
+        assert!(
+            backend_events.iter().any(|ev| matches!(
+                ev,
+                crate::worker::BackendEvent::FileDownloaded {
+                    dest,
+                    server_origin: Some(_),
+                } if dest == &expected_path
+            )),
+            "X-249: DownloadArtifact must emit BackendEvent::FileDownloaded with saved path and origin: backend={backend_events:?}, server={server_events:?}"
+        );
+        assert!(
+            !server_events
+                .iter()
+                .any(|ev| matches!(ev, pp_protocol::ServerEvent::Notice(_))),
+            "X-249: DownloadArtifact must not emit a raw ServerEvent::Notice: {server_events:?}"
+        );
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.server_url = origin.clone();
+        for ev in server_events {
+            st.apply_backend_event(crate::worker::BackendEvent::Server(ev));
+        }
+        for ev in backend_events {
+            st.apply_backend_event(ev);
+        }
+
+        let notice = st
+            .app
+            .notices
+            .last()
+            .expect("artifact download must produce a Saved notice");
+        let expected_short = super::short_display_path(&expected_path);
+        assert_eq!(
+            notice.message,
+            format!("Saved to {expected_short}"),
+            "X-249: artifact download notice must use short path format"
+        );
+        assert!(
+            notice.label.is_none(),
+            "X-249: Show in folder must use UiNoticeAction enum, not label: {:?}",
+            notice.label
+        );
+        assert_eq!(
+            notice.action,
+            Some(pp_state::UiNoticeAction::ShowInFolder {
+                path: expected_path.clone(),
+            })
+        );
+        let id = notice.id;
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let btn_key = format!("notice-show-folder-{id}");
+        let has_btn = rt
+            .elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(btn_key.as_str()));
+        assert!(
+            has_btn,
+            "X-249: artifact download notice must render a Show in folder button ({btn_key})"
+        );
+        let a11y_issues: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|issue| issue.key.as_deref() == Some(btn_key.as_str()))
+            .collect();
+        assert!(
+            a11y_issues.is_empty(),
+            "X-249: Show in folder button must pass a11y audit: {a11y_issues:#?}"
+        );
+        assert_no_horizontal_overflow(&rt, "notices-overlay", "artifact download notice");
+
+        rt.click(&btn_key);
+        rt.frame(2.5);
+        let reqs = rt.take_path_requests();
+        assert_eq!(
+            reqs,
+            vec![rune::PathRequest {
+                path: expected_path.clone(),
+                action: rune::PathAction::Reveal,
+            }],
+            "X-249: Show in folder must reveal the saved artifact"
+        );
+        assert!(
+            rt.state.app.notices.iter().all(|n| n.id != id),
+            "X-249: clicking Show in folder must dismiss the notice"
+        );
+
+        // A download under HOME formats with ~/ and drops a stale server_origin.
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            let dl_path = std::path::PathBuf::from(home).join("Downloads/my-chart-v2.html");
+            rt.state
+                .apply_backend_event(crate::worker::BackendEvent::FileDownloaded {
+                    dest: dl_path.clone(),
+                    server_origin: Some("http://127.0.0.1:9999".into()),
+                });
+            assert!(
+                rt.state.app.notices.is_empty(),
+                "X-249: stale server_origin artifact notice must be dropped"
+            );
+
+            rt.state
+                .apply_backend_event(crate::worker::BackendEvent::FileDownloaded {
+                    dest: dl_path.clone(),
+                    server_origin: Some(origin),
+                });
+            let short_notice = rt.state.app.notices.last().expect("short path notice");
+            assert_eq!(short_notice.message, "Saved to ~/Downloads/my-chart-v2.html");
+            assert_eq!(
+                short_notice.action,
+                Some(pp_state::UiNoticeAction::ShowInFolder { path: dl_path })
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn t111_color_close(a: rune::Color, b: rune::Color) -> bool {
+        (a.r - b.r).abs() < 1e-3
+            && (a.g - b.g).abs() < 1e-3
+            && (a.b - b.b).abs() < 1e-3
+            && (a.a - b.a).abs() < 1e-3
+    }
+
+    fn t111_has_kit_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: &mut f64,
+        ring_color: rune::Color,
+    ) -> bool {
+        *clock += 0.005;
+        let snap = rt.frame_snapshot(*clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                rune::PaintCommand::Outline {
+                    width,
+                    color,
+                    ..
+                } if *width > 0.0 && t111_color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn t111_tab_until_focused(
+        rt: &mut Runtime<DesktopState>,
+        target_key: &str,
+        clock: &mut f64,
+    ) -> bool {
+        for _ in 0..240 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            *clock += 0.005;
+            rt.frame(*clock);
+            if rt.presented_focus_key() == Some(target_key) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn t111_assert_button_tab_stop_24pt(
+        rt: &mut Runtime<DesktopState>,
+        key: &str,
+        expected_name_substr: &str,
+        ring_color: rune::Color,
+        clock: &mut f64,
+    ) {
+        let info = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("X-250: expected notice button `{key}`"));
+        assert_eq!(info.role, "button", "X-250: `{key}` must have role button");
+        assert!(
+            info.focusable,
+            "X-250: `{key}` must be focusable (a Tab stop)"
+        );
+        let name = info.accessible_name.or(info.label).unwrap_or_default();
+        assert!(
+            name.contains(expected_name_substr),
+            "X-250: `{key}` accessible name {name:?} must contain {expected_name_substr:?}"
+        );
+        let rect = rect_of(rt, key);
+        assert!(
+            rect[2] >= 23.9 && rect[3] >= 23.9,
+            "X-250: `{key}` must be at least 24x24 pt, got {rect:?}"
+        );
+        let a11y_issues: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|issue| issue.key.as_deref() == Some(key))
+            .collect();
+        assert!(
+            a11y_issues.is_empty(),
+            "X-250: `{key}` must pass a11y audit: {a11y_issues:#?}"
+        );
+        assert!(
+            t111_tab_until_focused(rt, key, clock),
+            "X-250: Tab must reach `{key}`"
+        );
+        assert!(
+            t111_has_kit_focus_ring(rt, clock, ring_color),
+            "X-250: `{key}` must draw the kit focus ring when focused"
+        );
+    }
+
+    #[inline(never)]
+    fn t111_x250_check_dismiss_and_clear_all() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.push_notice("info", "First queued notice");
+        st.app.push_notice("info", "Second queued notice");
+        let id = st.app.front_notice(None).expect("front notice").id;
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let mut clock = 2.0;
+        let dismiss_key = format!("notice-dismiss-{id}");
+
+        t111_assert_button_tab_stop_24pt(&mut rt, &dismiss_key, "Dismiss notice", ring_color, &mut clock);
+        t111_assert_button_tab_stop_24pt(&mut rt, "notices-clear-all", "Clear all", ring_color, &mut clock);
+        assert_no_horizontal_overflow(&rt, "notices-overlay", "X-250 dismiss + clear-all");
+
+        // Enter on focused notices-clear-all clears all notices.
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.01;
+        rt.frame(clock);
+        assert!(
+            rt.state.app.notices.is_empty(),
+            "X-250: Enter on notices-clear-all must clear all notices"
+        );
+    }
+
+    #[inline(never)]
+    fn t111_x250_check_dismiss_keyboard_activate() {
+        let (st, id) = chat_with_notice("info", "Press Enter to dismiss");
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let mut clock = 2.0;
+        let dismiss_key = format!("notice-dismiss-{id}");
+
+        t111_assert_button_tab_stop_24pt(&mut rt, &dismiss_key, "Dismiss notice", ring_color, &mut clock);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.01;
+        rt.frame(clock);
+        assert!(
+            rt.state.app.notices.is_empty(),
+            "X-250: Enter on notice-dismiss must dismiss the notice"
+        );
+    }
+
+    #[inline(never)]
+    fn t111_x250_check_undo_archive() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.record_undo_archive(vec![101]);
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let mut clock = 2.0;
+
+        t111_assert_button_tab_stop_24pt(&mut rt, "notice-undo-archive", "Undo", ring_color, &mut clock);
+        assert_no_horizontal_overflow(&rt, "notices-overlay", "X-250 undo-archive");
+
+        // Space activates the focused button.
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(" ".into()),
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.01;
+        rt.frame(clock);
+        assert!(
+            rt.state.undo_archive_ids.is_empty(),
+            "X-250: Space on notice-undo-archive must restore archived sessions"
+        );
+    }
+
+    #[inline(never)]
+    fn t111_x250_check_undo_mark_read() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.app.sidebar_tab = pp_state::SidebarTab::Priority;
+        st.app
+            .server_meta
+            .extra
+            .insert("collab".into(), serde_json::json!(2));
+        st.app.user.id = "me".into();
+        st.app.notices.clear();
+        let s105 = st.app.sessions.iter_mut().find(|s| s.id == 105).expect("105");
+        s105.chat_at = Some(s105.updated_at + 10_000);
+        s105.chat_by = Some("other".into());
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let before = rt.state.app.ready_to_read_count();
+        assert!(before > 0);
+        rt.click("sec-ready-mark-all-read");
+        let mut clock = 2.0;
+        for _ in 0..3 {
+            clock += 0.01;
+            rt.frame(clock);
+        }
+
+        t111_assert_button_tab_stop_24pt(&mut rt, "notice-undo-mark-read", "Undo", ring_color, &mut clock);
+        assert_no_horizontal_overflow(&rt, "notices-overlay", "X-250 undo-mark-read");
+
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.01;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.ready_to_read_count(),
+            before,
+            "X-250: Enter on notice-undo-mark-read must restore read marks"
+        );
+        crate::ui::sidebar::clear_undo_mark_read();
+    }
+
+    #[inline(never)]
+    fn t111_x250_check_undo_dismiss() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let failed_id = st
+            .app
+            .sessions
+            .iter()
+            .map(|s| s.id)
+            .find(|id| Some(*id) != st.app.active_session)
+            .expect("second demo session");
+        if let Some(s) = st.app.sessions.iter_mut().find(|s| s.id == failed_id) {
+            s.failed = Some(true);
+            s.failure = Some("boom".into());
+            s.failed_agents = None;
+            s.busy = false;
+            s.waiting = false;
+        }
+        st.app.seen_at.clear();
+        st.app.seen_clock.set_unread(failed_id, true);
+        st.dismiss_session_failure(failed_id);
+        assert!(
+            !st.undo_dismiss_seen.is_empty(),
+            "setup: dismiss_session_failure must record undo_dismiss_seen"
+        );
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let mut clock = 2.0;
+
+        t111_assert_button_tab_stop_24pt(&mut rt, "notice-undo-dismiss", "Undo", ring_color, &mut clock);
+        assert_no_horizontal_overflow(&rt, "notices-overlay", "X-250 undo-dismiss");
+
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.01;
+        rt.frame(clock);
+        assert!(
+            rt.state.undo_dismiss_seen.is_empty(),
+            "X-250: Enter on notice-undo-dismiss must undo the dismiss"
+        );
+    }
+
+    #[inline(never)]
+    fn t111_x250_check_notice_link() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let target_id = st
+            .app
+            .sessions
+            .iter()
+            .map(|s| s.id)
+            .find(|id| Some(*id) != st.app.active_session)
+            .expect("second demo session");
+        st.app.inspector = InspectorTab::None;
+        st.app.push_server_notice(
+            "info",
+            "Ada mentioned you in Billing Webhook",
+            Some(NoticeLink {
+                conversation_id: target_id,
+                sheet: Some("chat".into()),
+            }),
+        );
+        let id = st.app.notices.last().expect("linked notice").id;
+        let ring_color = crate::theme_kit::build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let mut clock = 2.0;
+        let link_key = format!("notice-link-{id}");
+
+        t111_assert_button_tab_stop_24pt(&mut rt, &link_key, "Open chat", ring_color, &mut clock);
+        assert_no_horizontal_overflow(&rt, "notices-overlay", "X-250 notice-link");
+
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::NONE,
+        });
+        clock += 0.01;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(target_id),
+            "X-250: Enter on notice-link must switch to the linked session"
+        );
+        assert_eq!(rt.state.app.inspector, InspectorTab::People);
+        assert_eq!(rt.state.app.people_tab, PeopleTab::Chat);
+    }
+
+    #[test]
+    fn t111_x250_notice_buttons_are_tab_stops_24pt() {
+        t111_x250_check_dismiss_and_clear_all();
+        t111_x250_check_dismiss_keyboard_activate();
+        t111_x250_check_undo_archive();
+        t111_x250_check_undo_mark_read();
+        t111_x250_check_undo_dismiss();
+        t111_x250_check_notice_link();
     }
 }
