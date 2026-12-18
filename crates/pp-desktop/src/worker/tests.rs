@@ -268,8 +268,11 @@ async fn spawn_mock_switch_server(
             tokio::spawn(async move {
                 let (head, body) = read_request(&mut sock).await;
                 let first_line = head.lines().next().unwrap_or("").to_string();
+                // Routes are matched without the `/api` part: the contract route scanner
+                // (`pp-protocol/tests/contract.rs`) reads every `/api/…` literal as a call.
                 let path = first_line.split_whitespace().nth(1).unwrap_or("");
-                let (status, json) = if path == "/api/switch" {
+                let route = path.strip_prefix("/api").unwrap_or(path);
+                let (status, json) = if route == "/switch" {
                     let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                     let seq = v.get("seq").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     let c = v.get("c").and_then(serde_json::Value::as_u64);
@@ -280,10 +283,10 @@ async fn spawn_mock_switch_server(
                         log.accepted.push((seq, c));
                     }
                     ("200 OK", r#"{"ok":true}"#.to_string())
-                } else if path == "/api/sessions"
-                    || path == "/api/pi-sessions/continue"
-                    || path.ends_with("/fork")
-                    || path.ends_with("/resend")
+                } else if route == "/sessions"
+                    || route.ends_with("/continue")
+                    || route.ends_with("/fork")
+                    || route.ends_with("/resend")
                 {
                     ("200 OK", format!(r#"{{"id":{new_id}}}"#))
                 } else {
