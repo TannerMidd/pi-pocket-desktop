@@ -1,14 +1,55 @@
 use rune::{El, ScrollSpec, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 
+use crate::keys::{SHORTCUT_TABLE, ShortcutGroup, format_shortcut_keys};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 
-use super::widgets::{push_modal, modal_header_with_icon};
+use super::widgets::{modal_header_with_icon, push_modal};
 
 // ---------------------------------------------------------------------------
-// Keyboard Shortcuts Modal
+// Keyboard Shortcuts Modal (rendered from `keys::SHORTCUT_TABLE`, P-037)
 // ---------------------------------------------------------------------------
+
+fn render_chord_chip(chord: &str, k: &Kit, t: &PocketTokens) -> El {
+    el().px(7.0)
+        .py(2.0)
+        .radius(4.0)
+        .fill(t.well)
+        .border(1.0, t.hair_strong)
+        .child(text(chord).font(k.ty.mono).color(t.text))
+}
+
+/// Renders chords as keycap chips with plain muted `"or"` / `"…"` separators (matching `web/sheets/shortcuts.js`).
+fn render_chords(spec: &str, k: &Kit, t: &PocketTokens) -> El {
+    let formatted = format_shortcut_keys(spec);
+    let mut strip = row().gap(5.0).items_center().flex_wrap();
+    let mut rest = formatted.as_str();
+    loop {
+        let next_or = rest.find(" or ").map(|i| (i, " or ", "or"));
+        let next_ell = rest.find(" … ").map(|i| (i, " … ", "…"));
+        let split = match (next_or, next_ell) {
+            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+            (a, b) => a.or(b),
+        };
+        if let Some((idx, sep, label)) = split {
+            let head = rest[..idx].trim();
+            if !head.is_empty() {
+                strip = strip.child(render_chord_chip(head, k, t));
+            }
+            strip = strip.child(text(label).font(k.ty.small).color(t.muted));
+            rest = &rest[idx + sep.len()..];
+        } else {
+            let tail = rest.trim();
+            if !tail.is_empty() {
+                strip = strip.child(render_chord_chip(tail, k, t));
+            }
+            break;
+        }
+    }
+    strip
+}
 
 pub(crate) fn push_shortcuts(overlays: &mut Vec<El>, k: &Kit, t: &PocketTokens) {
     let header = modal_header_with_icon(
@@ -23,75 +64,71 @@ pub(crate) fn push_shortcuts(overlays: &mut Vec<El>, k: &Kit, t: &PocketTokens) 
         },
     );
 
-    let left_items = [
-        (icons::mod_chord("K"), "Command Palette / Launcher"),
-        (icons::mod_chord("F"), "Find in active session"),
-        (icons::mod_chord("R"), "Search prompt history"),
-        ("Alt 1..9".to_string(), "Jump to session 1–9"),
-        (icons::mod_chord("N"), "New session"),
-        (icons::mod_chord("B"), "Fold / expand sidebar"),
-    ];
-    let right_items = [
-        ("Alt E".to_string(), "Toggle Files / Changes"),
-        ("Alt T".to_string(), "Cycle thinking mode"),
-        (icons::mod_chord("M"), "Switch model & reasoning"),
-        ("Esc Esc".to_string(), "Stop active Pi run"),
-        (icons::mod_chord("/"), "Show keyboard shortcuts"),
-        (icons::mod_chord("Enter"), "Send prompt"),
-    ];
+    let mut body = col().w_full().min_w(0.0).padding(16.0).gap(14.0);
 
-    let build_col = |title: &str, items: &[(String, &str)]| -> El {
-        let mut c = col()
-            .grow(1.0)
+    for &group in ShortcutGroup::ALL {
+        let mut section = col()
+            .key(format!("shortcuts-group-{}", group.label()))
+            .w_full()
             .min_w(0.0)
-            .gap(8.0)
-            .child(text(title).font(k.ty.small_medium).color(t.faint));
-        for (keys, desc) in items {
-            c = c.child(
+            .gap(6.0)
+            .child(
+                text(group.label())
+                    .font(k.ty.small_medium)
+                    .color(t.faint),
+            );
+
+        for entry in SHORTCUT_TABLE.iter().filter(|e| e.group == group) {
+            section = section.child(
                 row()
+                    .key(format!("shortcut-row-{}", entry.key_id))
                     .w_full()
+                    .min_w(0.0)
                     .px(10.0)
                     .py(7.0)
-                    .gap(10.0)
+                    .gap(12.0)
                     .items_center()
                     .justify_between()
                     .radius(t.r_row)
                     .fill(t.card)
                     .border(1.0, t.hair)
                     .child(
-                        text(*desc)
+                        text(entry.description)
                             .font(k.ty.small)
                             .color(t.body)
                             .grow(1.0)
-                            .min_w(0.0)
-                            .truncate(),
+                            .flow(),
                     )
-                    .child(
-                        el().px(7.0)
-                            .py(2.0)
-                            .radius(4.0)
-                            .fill(t.well)
-                            .border(1.0, t.hair_strong)
-                            .child(text(keys.as_str()).font(k.ty.mono).color(t.text)),
-                    ),
+                    .child(render_chords(entry.keys, k, t)),
             );
         }
-        c
-    };
 
-    let body = row()
-        .w_full()
-        .padding(16.0)
-        .gap(16.0)
-        .items_start()
-        .child(build_col("NAVIGATION & LAYOUT", &left_items))
-        .child(build_col("INSPECTOR & AGENT", &right_items));
+        body = body.child(section);
+    }
+
+    body = body.child(
+        row()
+            .key("shortcuts-launcher-prefixes")
+            .w_full()
+            .min_w(0.0)
+            .pt(2.0)
+            .gap(6.0)
+            .items_center()
+            .flex_wrap()
+            .child(text("Launcher prefixes:").font(k.ty.small).color(t.muted))
+            .child(render_chord_chip(">", k, t))
+            .child(text("actions,").font(k.ty.small).color(t.muted))
+            .child(render_chord_chip("@", k, t))
+            .child(text("sessions,").font(k.ty.small).color(t.muted))
+            .child(render_chord_chip("#", k, t))
+            .child(text("themes.").font(k.ty.small).color(t.muted)),
+    );
 
     let card = col().w_full().min_h(0.0).child(header).child(
         col()
             .key("shortcuts-scroll")
             .w_full()
-            .h(360.0)
+            .max_h(460.0)
             .shrink()
             .min_h(0.0)
             .scroll(ScrollSpec::default())
@@ -102,8 +139,8 @@ pub(crate) fn push_shortcuts(overlays: &mut Vec<El>, k: &Kit, t: &PocketTokens) 
     push_modal(
         overlays,
         "shortcuts",
-        660.0,
-        480.0,
+        640.0,
+        560.0,
         false,
         t,
         card,
