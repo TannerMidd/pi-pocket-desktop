@@ -140,9 +140,11 @@ fn safe_pr_url(raw: &str) -> Option<String> {
 fn open_pr_button(number: u64, url: String, fg: Color, k: &Kit, t: &PocketTokens) -> El {
     let body = row()
         .key("composer-watch-open")
+        .min_w(24.0)
+        .min_h(24.0)
         .px(8.0)
         .py(3.0)
-        .items_center()
+        .center()
         .radius(t.r_control)
         .fill(Color::TRANSPARENT)
         .hover_fill(k.c.hover)
@@ -213,12 +215,12 @@ pub(crate) fn render_goal_watch_bar(
             bar = bar.child(
                 Button::new(clear_label)
                     .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Mini)
+                    .control_size(ControlSize::Regular)
+                    .press_on_return(true)
                     .on_press(move |st: &mut DesktopState| {
                         st.clear_goal(room_id);
                     })
                     .build(k)
-                    .press_on_return()
                     .key("composer-goal-clear"),
             );
         }
@@ -246,12 +248,12 @@ pub(crate) fn render_goal_watch_bar(
             actions = actions.child(
                 Button::new(stop_label)
                     .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Mini)
+                    .control_size(ControlSize::Regular)
+                    .press_on_return(true)
                     .on_press(move |st: &mut DesktopState| {
                         st.unwatch_pr(room_id);
                     })
                     .build(k)
-                    .press_on_return()
                     .key("composer-watch-stop"),
             );
             has_actions = true;

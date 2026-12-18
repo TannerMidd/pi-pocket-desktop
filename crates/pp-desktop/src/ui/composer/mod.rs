@@ -14,16 +14,17 @@ use pp_state::{
     ColumnWidth, RoomState, SendMode,
 };
 use rune::{
-    AutoComplete, ClipboardContent, Color, Cursor, El, KeyEvent, Shadow,
-    Tx, col, el, row, text,
+    AutoComplete, ClipboardContent, Color, Cursor, El, KeyEvent, RichStyle, Shadow, Tx, auto_grow,
+    col, el, row, text, text_input,
 };
 use rune_kit::{
-    Badge, Kit, TextArea,
+    Badge, Kit, TextAreaMetrics, TextRole, headless,
 };
 
 use crate::app_state::{DesktopState, mentions_files};
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::kit_focus_ring;
 
 use self::attachments::{render_inline_files_strip, render_pending_attachments_row};
 use self::autocomplete::{
@@ -264,43 +265,14 @@ fn render_composer_card(s: &DesktopState, room: &RoomState, k: &Kit, t: &PocketT
     };
 
     let active_ac_option = active_autocomplete_option_key(s, room);
-    let editor = TextArea::new(&s.composer_edit)
-        .width(None)
-        .auto_grow(1, 8)
-        .plain()
-        .read_only(sending)
-        .placeholder(placeholder)
-        .auto_complete(AutoComplete::List)
-        .active_descendant(active_ac_option.as_deref())
-        .on_key_preview(move |s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
-            if s.is_sending(room_id) {
-                return false;
-            }
-            let handled = handle_composer_key_preview(s, ev);
-            s.flush_pending_clipboard(tx);
-            handled
-        })
-        .on_edit(|s: &mut DesktopState| &mut s.composer_edit)
-        .on_input_paste(move |s: &mut DesktopState, content: &ClipboardContent, _tx: &mut Tx| {
-            let handled = s.handle_composer_paste(room_id, content);
-            if handled {
-                sync_autocomplete_dismissal(s);
-            }
-            handled
-        })
-        .on_change(move |s: &mut DesktopState, _tx: &mut Tx| {
-            s.save_current_draft();
-            s.autocomplete_idx = 0;
-            sync_autocomplete_dismissal(s);
-            s.note_composer_typing(room_id);
-        })
-        .on_submit(move |s: &mut DesktopState, tx: &mut Tx| {
-            if !s.is_sending(room_id) && !has_blocking_attachments(s) {
-                s.submit_composer();
-                s.flush_pending_clipboard(tx);
-            }
-        })
-        .build(k);
+    let editor = render_composer_editor(
+        s,
+        room_id,
+        sending,
+        placeholder,
+        active_ac_option.as_deref(),
+        k,
+    );
 
     inner = inner.child(el().w_full().child(editor));
 
@@ -399,6 +371,103 @@ pub(super) fn is_dismiss_disabled() -> bool {
     DISMISS_DISABLED.with(Cell::get)
 }
 
+/// Minimum hit height of the composer editor (`A11Y-18`): at least 24 pt when empty so the
+/// field passes `SmallTarget` and does not jump when the first line is typed.
+const COMPOSER_INPUT_MIN_H: f32 = 24.0;
+
+fn render_composer_editor(
+    s: &DesktopState,
+    room_id: pp_protocol::types::ConversationId,
+    sending: bool,
+    placeholder: &str,
+    active_ac_option: Option<&str>,
+    k: &Kit,
+) -> El {
+    let TextAreaMetrics { style, padding } = k
+        .metrics
+        .text_area
+        .unwrap_or_else(|| TextAreaMetrics::kit(k));
+    let padding = if padding.is_finite() && padding > 0.0 {
+        padding
+    } else {
+        0.0
+    };
+    let ink = k.c.text_base;
+    let hint = k.field_placeholder_color();
+    let rich = RichStyle {
+        link: k.role_color(TextRole::Link),
+        code_fg: k.roles.code,
+        code_bg: k.c.layer_03,
+        code_block_bg: k.c.layer_02,
+        quote_bar: k.c.border_strong,
+        marker: Some(k.c.text_muted),
+    };
+
+    let raw = text_input(&s.composer_edit, style)
+        .key("input")
+        .color(ink)
+        .rich_style(rich)
+        .placeholder(placeholder, hint)
+        .caret(ink, k.selection())
+        .w_full()
+        .min_h(COMPOSER_INPUT_MIN_H)
+        .wrap_anywhere();
+
+    let mut edits = headless::EditActs::new();
+    edits.edit(|s: &mut DesktopState| &mut s.composer_edit);
+    edits.paste(
+        move |s: &mut DesktopState, content: &ClipboardContent, _tx: &mut Tx| {
+            let handled = s.handle_composer_paste(room_id, content);
+            if handled {
+                sync_autocomplete_dismissal(s);
+            }
+            handled
+        },
+    );
+    edits.change(move |s: &mut DesktopState, _tx: &mut Tx| {
+        s.save_current_draft();
+        s.autocomplete_idx = 0;
+        sync_autocomplete_dismissal(s);
+        s.note_composer_typing(room_id);
+    });
+    edits.submit(move |s: &mut DesktopState, tx: &mut Tx| {
+        if !s.is_sending(room_id) && !has_blocking_attachments(s) {
+            s.submit_composer();
+            s.flush_pending_clipboard(tx);
+        }
+    });
+
+    let field = headless::TextField::wrap(raw)
+        .placeholder_text(placeholder)
+        .read_only(sending)
+        .auto_complete(AutoComplete::List)
+        .active_descendant(active_ac_option)
+        .with_edits(edits)
+        .build();
+
+    let extra_h = (COMPOSER_INPUT_MIN_H - style.line_px()).max(0.0);
+    let viewport = auto_grow(field, 1, 8).min_h(COMPOSER_INPUT_MIN_H);
+    let mut container = headless::TextField::textbox_container(col())
+        .px(padding)
+        .pt(padding)
+        .pb((padding - extra_h).max(0.0))
+        .w_full()
+        .child(viewport);
+    if let Some(highlight) = k.forced
+        && s.composer_edit.focused
+    {
+        container = container.outline(2.0, 2.0, highlight);
+    }
+    container.on_key_preview(move |s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
+        if s.is_sending(room_id) {
+            return false;
+        }
+        let handled = handle_composer_key_preview(s, ev);
+        s.flush_pending_clipboard(tx);
+        handled
+    })
+}
+
 pub(super) fn dismiss_icon_button(
     key: String,
     a11y_label: &'static str,
@@ -409,23 +478,33 @@ pub(super) fn dismiss_icon_button(
     let disabled = DISMISS_DISABLED.with(Cell::get);
     let base = row()
         .key(key)
-        .role("button")
-        .label(a11y_label)
+        .help(a11y_label)
         .center()
-        .size(20.0, 20.0)
+        .size(24.0, 24.0)
         .radius(t.r_row)
         .fill(Color::TRANSPARENT);
     if disabled {
-        base.disabled(true)
+        let body = base
             .cursor(Cursor::NotAllowed)
             .hit()
-            .child(icons::svg(&icons::CLOSE, 12.0, t.faint))
+            .child(icons::svg(&icons::CLOSE, 12.0, t.faint).a11y_hidden());
+        headless::Button::new(body)
+            .label(a11y_label)
+            .disabled(true)
+            .build()
     } else {
-        base.cursor(Cursor::Pointer)
-            .hit()
-            .hover_fill(k.c.hover)
+        let body = kit_focus_ring(
+            base.cursor(Cursor::Pointer)
+                .hit()
+                .hover_fill(k.c.hover)
+                .child(icons::svg(&icons::CLOSE, 12.0, t.muted).a11y_hidden()),
+            k,
+        );
+        headless::Button::new(body)
+            .label(a11y_label)
+            .press_on_return(true)
             .on_press(on_press)
-            .child(icons::svg(&icons::CLOSE, 12.0, t.muted))
+            .build()
     }
 }
 
@@ -849,6 +928,895 @@ mod tests {
             typing_cmds(drain_cmds(&mut rx)),
             vec![(101, None)],
             "P-049: sending a message must send SendTyping {{ place: None }}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod a11y18_tests {
+    use pp_protocol::types::{GoalState, HeldItem, NamedSkill, ProjectTrust, TrustChoice, WatchState};
+    use pp_state::{AppAction, ConnectionStatus};
+    use rune::runtime::ElementInfo;
+    use rune::{A11yAuditRule, Color, Cx, El, Env, Key, KeyEvent, Mods, PaintCommand, Runtime, col};
+    use tokio::sync::mpsc;
+
+    use crate::app_state::{DesktopState, Overlay, PendingAttachment, PipQuote};
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
+    use crate::worker::BackendCommand;
+
+    use super::{render_composer, render_pip_quote_strip};
+
+    fn composer_only_view(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
+        let k = build_kit_cached_for_state(s);
+        let room = s.app.active_room().expect("active demo room");
+        col()
+            .key("a11y18-composer-root")
+            .w_full()
+            .child(render_composer(s, room, &k))
+    }
+
+    fn pip_quote_only_view(s: &DesktopState, _: &mut Cx<DesktopState>) -> El {
+        let k = build_kit_cached_for_state(s);
+        let t = *k.ext::<PocketTokens>();
+        let mut root = col().key("a11y18-pip-root").w_full();
+        if let Some(strip) = render_pip_quote_strip(s, &k, &t) {
+            root = root.child(strip);
+        }
+        root
+    }
+
+    fn connected_owner_state() -> (DesktopState, mpsc::UnboundedReceiver<BackendCommand>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.connection = ConnectionStatus::Connected {
+            url: "http://127.0.0.1:8787".into(),
+        };
+        st.app.user.id = "u-tanner".into();
+        st.app.user.role = "owner".into();
+        (st, rx)
+    }
+
+    fn drain_cmds(rx: &mut mpsc::UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
+        let mut out = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            out.push(cmd);
+        }
+        out
+    }
+
+    fn find_by_key(rt: &Runtime<DesktopState>, key: &str) -> Option<ElementInfo> {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn find_button_by_name(rt: &Runtime<DesktopState>, name: &str) -> Option<ElementInfo> {
+        rt.elements().into_iter().find(|e| {
+            !e.exiting
+                && e.role == "button"
+                && e.accessible_name
+                    .as_deref()
+                    .or(e.label.as_deref())
+                    == Some(name)
+        })
+    }
+
+    fn a11y_name(e: &ElementInfo) -> String {
+        e.accessible_name
+            .clone()
+            .or_else(|| e.label.clone())
+            .unwrap_or_default()
+    }
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 1e-3
+            && (a.g - b.g).abs() < 1e-3
+            && (a.b - b.b).abs() < 1e-3
+            && (a.a - b.a).abs() < 1e-3
+    }
+
+    fn has_kit_focus_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring_color: Color) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    width,
+                    color,
+                    ..
+                } if *width > 0.0 && color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn tab_until_key(rt: &mut Runtime<DesktopState>, target_key: &str, clock: &mut f64) -> bool {
+        for _ in 0..80 {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+            if rt.presented_focus_key() == Some(target_key) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn tab_until_button_name(
+        rt: &mut Runtime<DesktopState>,
+        target_name: &str,
+        clock: &mut f64,
+    ) -> bool {
+        for _ in 0..80 {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            *clock += 0.05;
+            rt.frame(*clock);
+            let matched = rt.elements().iter().any(|e| {
+                !e.exiting && e.focused && e.role == "button" && a11y_name(e) == target_name
+            });
+            if matched {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline(never)]
+    fn check_composer_dismiss_buttons() -> Vec<String> {
+        let mut failures = Vec::new();
+        let (mut st, mut rx) = connected_owner_state();
+        st.app
+            .push_quoted_entry(101, (7, "Quoted excerpt for A11Y-18".into()));
+        st.pending_attachments.of_mut(101).push(PendingAttachment {
+            local_id: 1,
+            filename: "notes.txt".into(),
+            mime: "text/plain".into(),
+            size: 120,
+            uploading: false,
+            error: None,
+            uploaded: None,
+            preview_key: None,
+        });
+        st.pending_attachments.show(Some(101));
+        st.app.rooms.get_mut(&101).unwrap().held = vec![HeldItem {
+            key: "held-1".into(),
+            mode: "steer".into(),
+            by: Some("u-tanner".into()),
+            text: "Hold this message".into(),
+        }];
+        drain_cmds(&mut rx);
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = Runtime::new(st, composer_only_view, (720.0, 520.0), Env::new(true, 1.0));
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            rt.frame(clock);
+            clock += 0.25;
+        }
+
+        for key in ["held-drop-held-1", "composer-quote-dismiss", "pending-att-remove-1"] {
+            let Some(el) = find_by_key(&rt, key) else {
+                failures.push(format!("missing dismiss button `{key}`"));
+                continue;
+            };
+            if el.role != "button" {
+                failures.push(format!("`{key}` role was {:?}, expected \"button\"", el.role));
+            }
+            let name = a11y_name(&el);
+            if !name.starts_with("Remove ") {
+                failures.push(format!(
+                    "`{key}` accessible name {name:?} must start with \"Remove \""
+                ));
+            }
+            if !el.focusable {
+                failures.push(format!("`{key}` must be a Tab stop (focusable=true)"));
+            }
+            if el.rect[2] < 24.0 || el.rect[3] < 24.0 {
+                failures.push(format!(
+                    "`{key}` rect {:.1}x{:.1} is smaller than 24x24 pt",
+                    el.rect[2], el.rect[3]
+                ));
+            }
+            if el.target[2] < 24.0 || el.target[3] < 24.0 {
+                failures.push(format!(
+                    "`{key}` target {:.1}x{:.1} is smaller than 24x24 pt",
+                    el.target[2], el.target[3]
+                ));
+            }
+        }
+
+        for issue in rt.a11y_audit() {
+            if matches!(
+                issue.key.as_deref(),
+                Some("held-drop-held-1" | "composer-quote-dismiss" | "pending-att-remove-1")
+            ) {
+                failures.push(format!(
+                    "a11y_audit issue on {:?}: {:?} ({})",
+                    issue.key, issue.rule, issue.detail
+                ));
+            }
+        }
+
+        // Tab to each dismiss button, check focus ring, and activate with Return.
+        if !tab_until_key(&mut rt, "held-drop-held-1", &mut clock) {
+            failures.push("Tab did not reach `held-drop-held-1`".into());
+        } else {
+            if !has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused `held-drop-held-1` must paint kit focus ring".into());
+            }
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: Mods::NONE,
+            });
+            clock += 0.1;
+            rt.frame(clock);
+            let cmds = drain_cmds(&mut rx);
+            if !cmds.iter().any(|c| {
+                matches!(
+                    c,
+                    BackendCommand::App(AppAction::HeldDrop { id: 101, key }) if key == "held-1"
+                )
+            }) {
+                failures.push(format!(
+                    "Return on `held-drop-held-1` must dispatch HeldDrop, got {cmds:?}"
+                ));
+            }
+        }
+
+        if !tab_until_key(&mut rt, "composer-quote-dismiss", &mut clock) {
+            failures.push("Tab did not reach `composer-quote-dismiss`".into());
+        } else {
+            if !has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused `composer-quote-dismiss` must paint kit focus ring".into());
+            }
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: Mods::NONE,
+            });
+            clock += 0.1;
+            rt.frame(clock);
+            if rt.state.app.quoted_entry_of(101).is_some() {
+                failures.push("Return on `composer-quote-dismiss` must remove the quote".into());
+            }
+        }
+
+        if !tab_until_key(&mut rt, "pending-att-remove-1", &mut clock) {
+            failures.push("Tab did not reach `pending-att-remove-1`".into());
+        } else {
+            if !has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused `pending-att-remove-1` must paint kit focus ring".into());
+            }
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: Mods::NONE,
+            });
+            clock += 0.1;
+            rt.frame(clock);
+            if !rt.state.pending_attachments.of(101).is_empty() {
+                failures.push(
+                    "Return on `pending-att-remove-1` must remove the pending attachment".into(),
+                );
+            }
+        }
+
+        failures
+    }
+
+    #[inline(never)]
+    fn check_pip_quote_dismiss_and_space() -> Vec<String> {
+        let mut failures = Vec::new();
+        let (mut st, _rx) = connected_owner_state();
+        st.pip_quote = Some(Box::new(PipQuote {
+            text: "PiP quoted passage".into(),
+            session: Some(101),
+        }));
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = Runtime::new(st, pip_quote_only_view, (480.0, 200.0), Env::new(true, 1.0));
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            rt.frame(clock);
+            clock += 0.25;
+        }
+
+        match find_by_key(&rt, "pip-quote-dismiss") {
+            None => failures.push("missing `pip-quote-dismiss`".into()),
+            Some(el) => {
+                if el.role != "button" || !el.focusable {
+                    failures.push(format!(
+                        "`pip-quote-dismiss` must be a focusable button (role={:?}, focusable={})",
+                        el.role, el.focusable
+                    ));
+                }
+                let name = a11y_name(&el);
+                if !name.starts_with("Remove ") {
+                    failures.push(format!(
+                        "`pip-quote-dismiss` name {name:?} must start with \"Remove \""
+                    ));
+                }
+                if el.rect[2] < 24.0 || el.rect[3] < 24.0 {
+                    failures.push(format!(
+                        "`pip-quote-dismiss` rect {:.1}x{:.1} < 24x24 pt",
+                        el.rect[2], el.rect[3]
+                    ));
+                }
+            }
+        }
+
+        if !tab_until_key(&mut rt, "pip-quote-dismiss", &mut clock) {
+            failures.push("Tab did not reach `pip-quote-dismiss`".into());
+        } else {
+            if !has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused `pip-quote-dismiss` must paint kit focus ring".into());
+            }
+            rt.key(KeyEvent {
+                key: Key::Text(" ".into()),
+                mods: Mods::NONE,
+            });
+            clock += 0.1;
+            rt.frame(clock);
+            if rt.state.pip_quote.is_some() {
+                failures.push("Space on `pip-quote-dismiss` must clear pip_quote".into());
+            }
+        }
+
+        failures
+    }
+
+    #[inline(never)]
+    fn check_disabled_dismiss_while_sending() -> Vec<String> {
+        let mut failures = Vec::new();
+        let (mut st, _rx) = connected_owner_state();
+        st.composer_edit.replace_text("in flight");
+        st.submit_composer();
+        st.app.push_quoted_entry(101, (7, "Keep quote".into()));
+        st.pending_attachments.of_mut(101).push(PendingAttachment {
+            local_id: 2,
+            filename: "spec.md".into(),
+            mime: "text/markdown".into(),
+            size: 64,
+            uploading: false,
+            error: None,
+            uploaded: None,
+            preview_key: None,
+        });
+        st.pending_attachments.show(Some(101));
+
+        let mut rt = Runtime::new(st, composer_only_view, (720.0, 520.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.25);
+        }
+
+        for key in ["composer-quote-dismiss", "pending-att-remove-2"] {
+            let Some(el) = find_by_key(&rt, key) else {
+                failures.push(format!("missing disabled dismiss button `{key}`"));
+                continue;
+            };
+            if el.role != "button" || !el.disabled || el.focusable {
+                failures.push(format!(
+                    "disabled `{key}` must expose role=button, disabled=true, focusable=false; \
+                     got role={:?}, disabled={}, focusable={}",
+                    el.role, el.disabled, el.focusable
+                ));
+            }
+            if el.rect[2] < 24.0 || el.rect[3] < 24.0 {
+                failures.push(format!(
+                    "disabled `{key}` rect {:.1}x{:.1} < 24x24 pt",
+                    el.rect[2], el.rect[3]
+                ));
+            }
+        }
+
+        failures
+    }
+
+    #[test]
+    fn a11y18_dismiss_buttons_are_tab_stops_24pt() {
+        let mut failures = Vec::new();
+        failures.extend(check_composer_dismiss_buttons());
+        failures.extend(check_pip_quote_dismiss_and_space());
+        failures.extend(check_disabled_dismiss_while_sending());
+        let counts = crate::ui::a11y_budget_tests::measure_prefixes(
+            crate::ui::a11y_budget_tests::View::ComposerBars,
+            (1280.0, 800.0),
+            &[
+                "composer-quote-dismiss",
+                "composer-held-bar",
+                "held-",
+                "pending-att-remove-",
+            ],
+        );
+        if counts != crate::ui::a11y_budget_tests::Counts::default() {
+            failures.push(format!(
+                "View::ComposerBars A11Y-18 prefixes must have 0 audit issues, got {counts:?}"
+            ));
+        }
+        assert!(
+            failures.is_empty(),
+            "A11Y-18 dismiss button failures ({}):\n- {}",
+            failures.len(),
+            failures.join("\n- ")
+        );
+    }
+
+    #[inline(never)]
+    fn check_driver_and_held_context_bars() -> Vec<String> {
+        let mut failures = Vec::new();
+        let (mut st, mut rx) = connected_owner_state();
+        {
+            let room = st.app.rooms.get_mut(&101).unwrap();
+            room.turns.on = true;
+            room.turns.driver = Some("u-tanner".into());
+            room.held = vec![HeldItem {
+                key: "h1".into(),
+                mode: "steer".into(),
+                by: Some("u-tanner".into()),
+                text: "Held prompt".into(),
+            }];
+        }
+        drain_cmds(&mut rx);
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = Runtime::new(st, composer_only_view, (720.0, 520.0), Env::new(true, 1.0));
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            rt.frame(clock);
+            clock += 0.25;
+        }
+
+        assert_no_horizontal_overflow(&rt, "composer-driver-bar", "driver bar at 720");
+        assert_no_horizontal_overflow(&rt, "composer-held-bar", "held bar at 720");
+
+        for expected_name in ["Release", "Send all", "Edit held message"] {
+            let Some(el) = find_button_by_name(&rt, expected_name) else {
+                failures.push(format!("missing context bar button `{expected_name}`"));
+                continue;
+            };
+            if !el.focusable {
+                failures.push(format!("`{expected_name}` must be focusable"));
+            }
+            if el.rect[2] < 24.0 || el.rect[3] < 24.0 {
+                failures.push(format!(
+                    "`{expected_name}` rect {:.1}x{:.1} is smaller than 24x24 pt",
+                    el.rect[2], el.rect[3]
+                ));
+            }
+        }
+
+        // Driver bar: Tab + Return and Space -> TurnsAction { action: "yield" }.
+        if !tab_until_button_name(&mut rt, "Release", &mut clock) {
+            failures.push("Tab did not reach driver bar `Release`".into());
+        } else {
+            if !has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused `Release` must paint kit focus ring".into());
+            }
+            for (label, key) in [("Return", Key::Enter), ("Space", Key::Text(" ".into()))] {
+                rt.key(KeyEvent {
+                    key,
+                    mods: Mods::NONE,
+                });
+                clock += 0.1;
+                rt.frame(clock);
+                let cmds = drain_cmds(&mut rx);
+                if !cmds.iter().any(|c| {
+                    matches!(
+                        c,
+                        BackendCommand::App(AppAction::TurnsAction { id: 101, action })
+                            if action == "yield"
+                    )
+                }) {
+                    failures.push(format!(
+                        "{label} on `Release` must dispatch TurnsAction(yield), got {cmds:?}"
+                    ));
+                }
+            }
+        }
+
+        // Held bar Send all: Tab + Return and Space -> HeldSend(101).
+        if !tab_until_button_name(&mut rt, "Send all", &mut clock) {
+            failures.push("Tab did not reach held bar `Send all`".into());
+        } else {
+            if !has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused `Send all` must paint kit focus ring".into());
+            }
+            for (label, key) in [("Return", Key::Enter), ("Space", Key::Text(" ".into()))] {
+                rt.key(KeyEvent {
+                    key,
+                    mods: Mods::NONE,
+                });
+                clock += 0.1;
+                rt.frame(clock);
+                let cmds = drain_cmds(&mut rx);
+                if !cmds
+                    .iter()
+                    .any(|c| matches!(c, BackendCommand::App(AppAction::HeldSend(101))))
+                {
+                    failures.push(format!(
+                        "{label} on `Send all` must dispatch HeldSend(101), got {cmds:?}"
+                    ));
+                }
+            }
+        }
+
+        // Held bar Edit: Tab + Return -> EditHeld { conv_id: 101, key: "h1" }.
+        if !tab_until_key(&mut rt, "held-edit-h1", &mut clock) {
+            failures.push("Tab did not reach `held-edit-h1`".into());
+        } else {
+            if !has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused `held-edit-h1` must paint kit focus ring".into());
+            }
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: Mods::NONE,
+            });
+            clock += 0.1;
+            rt.frame(clock);
+            let cmds = drain_cmds(&mut rx);
+            if !cmds.iter().any(|c| {
+                matches!(
+                    c,
+                    BackendCommand::EditHeld { conv_id: 101, key } if key == "h1"
+                )
+            }) {
+                failures.push(format!(
+                    "Return on `held-edit-h1` must dispatch EditHeld(h1), got {cmds:?}"
+                ));
+            }
+        }
+
+        failures
+    }
+
+    #[inline(never)]
+    fn check_goal_and_watch_context_bars() -> Vec<String> {
+        let mut failures = Vec::new();
+        let (mut st, mut rx) = connected_owner_state();
+        {
+            let room = st.app.rooms.get_mut(&101).unwrap();
+            room.goal = Some(GoalState {
+                command: "cargo test".into(),
+                by: Some("Owner".into()),
+                status: "working".into(),
+                tries: 1,
+                max: 5,
+            });
+            room.watch = Some(WatchState {
+                number: 12,
+                url: "https://github.com/octo/repo/pull/12".into(),
+                title: "A11Y-18 PR".into(),
+                status: "watching".into(),
+                ..Default::default()
+            });
+        }
+        drain_cmds(&mut rx);
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = Runtime::new(st, composer_only_view, (720.0, 520.0), Env::new(true, 1.0));
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            rt.frame(clock);
+            clock += 0.25;
+        }
+
+        for key in ["composer-goal-clear", "composer-watch-open", "composer-watch-stop"] {
+            let Some(el) = find_by_key(&rt, key) else {
+                failures.push(format!("missing goal/watch button `{key}`"));
+                continue;
+            };
+            if el.role != "button" || !el.focusable {
+                failures.push(format!(
+                    "`{key}` must be a focusable button (role={:?}, focusable={})",
+                    el.role, el.focusable
+                ));
+            }
+            if el.rect[2] < 24.0 || el.rect[3] < 24.0 {
+                failures.push(format!(
+                    "`{key}` rect {:.1}x{:.1} is smaller than 24x24 pt",
+                    el.rect[2], el.rect[3]
+                ));
+            }
+        }
+
+        if !tab_until_key(&mut rt, "composer-goal-clear", &mut clock) {
+            failures.push("Tab did not reach `composer-goal-clear`".into());
+        } else {
+            if !has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused `composer-goal-clear` must paint kit focus ring".into());
+            }
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: Mods::NONE,
+            });
+            clock += 0.1;
+            rt.frame(clock);
+            let cmds = drain_cmds(&mut rx);
+            if !cmds
+                .iter()
+                .any(|c| matches!(c, BackendCommand::ClearGoal { id: 101 }))
+            {
+                failures.push(format!(
+                    "Return on `composer-goal-clear` must dispatch ClearGoal, got {cmds:?}"
+                ));
+            }
+        }
+
+        if !tab_until_key(&mut rt, "composer-watch-stop", &mut clock) {
+            failures.push("Tab did not reach `composer-watch-stop`".into());
+        } else {
+            if !has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused `composer-watch-stop` must paint kit focus ring".into());
+            }
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: Mods::NONE,
+            });
+            clock += 0.1;
+            rt.frame(clock);
+            let cmds = drain_cmds(&mut rx);
+            if !cmds
+                .iter()
+                .any(|c| matches!(c, BackendCommand::UnwatchPr { id: 101 }))
+            {
+                failures.push(format!(
+                    "Return on `composer-watch-stop` must dispatch UnwatchPr, got {cmds:?}"
+                ));
+            }
+        }
+
+        failures
+    }
+
+    #[inline(never)]
+    fn check_trust_bar_context_buttons() -> Vec<String> {
+        let mut failures = Vec::new();
+        let (mut st, mut rx) = connected_owner_state();
+        let cwd = st.app.rooms[&101].agent.cwd.clone();
+        st.app.rooms.get_mut(&101).unwrap().project_trust = Some((
+            cwd.clone(),
+            ProjectTrust {
+                folder: cwd.clone(),
+                parent: Some("/mnt/games/Development".into()),
+                saved: None,
+                default_project_trust: Some(serde_json::Value::String("ask".into())),
+                trusted: false,
+                folders: vec![format!("{cwd}/.agents/skills")],
+                skills: vec![NamedSkill {
+                    name: "review".into(),
+                    description: "Review PRs".into(),
+                }],
+                own_skills: Vec::new(),
+                settings: true,
+                ask: true,
+                unreadable: false,
+            },
+        ));
+        drain_cmds(&mut rx);
+        let ring_color = build_kit_cached_for_state(&st).c.border_focus;
+
+        let mut rt = Runtime::new(st, composer_only_view, (720.0, 520.0), Env::new(true, 1.0));
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            rt.frame(clock);
+            clock += 0.25;
+        }
+
+        for key in ["trust-bar-distrust", "trust-bar-review", "trust-bar-not-now"] {
+            let Some(el) = find_by_key(&rt, key) else {
+                failures.push(format!("missing trust bar button `{key}`"));
+                continue;
+            };
+            if el.role != "button" || !el.focusable {
+                failures.push(format!(
+                    "`{key}` must be a focusable button (role={:?}, focusable={})",
+                    el.role, el.focusable
+                ));
+            }
+            if el.rect[2] < 24.0 || el.rect[3] < 24.0 {
+                failures.push(format!(
+                    "`{key}` rect {:.1}x{:.1} is smaller than 24x24 pt",
+                    el.rect[2], el.rect[3]
+                ));
+            }
+        }
+
+        if !tab_until_key(&mut rt, "trust-bar-distrust", &mut clock) {
+            failures.push("Tab did not reach `trust-bar-distrust`".into());
+        } else {
+            if !has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused `trust-bar-distrust` must paint kit focus ring".into());
+            }
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: Mods::NONE,
+            });
+            clock += 0.1;
+            rt.frame(clock);
+            let cmds = drain_cmds(&mut rx);
+            if !cmds.iter().any(|c| {
+                matches!(
+                    c,
+                    BackendCommand::SetTrust {
+                        id: 101,
+                        choice: TrustChoice::Distrust
+                    }
+                )
+            }) {
+                failures.push(format!(
+                    "Return on `trust-bar-distrust` must dispatch SetTrust(Distrust), got {cmds:?}"
+                ));
+            }
+        }
+
+        rt.state.trust_saving = None;
+        rt.invalidate();
+        clock += 0.25;
+        rt.frame(clock);
+
+        if !tab_until_key(&mut rt, "trust-bar-review", &mut clock) {
+            failures.push("Tab did not reach `trust-bar-review`".into());
+        } else {
+            if !has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused `trust-bar-review` must paint kit focus ring".into());
+            }
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: Mods::NONE,
+            });
+            clock += 0.1;
+            rt.frame(clock);
+            if rt.state.overlay != Some(Overlay::Trust) {
+                failures.push("Return on `trust-bar-review` must open Overlay::Trust".into());
+            }
+        }
+
+        rt.state.overlay = None;
+        rt.invalidate();
+        clock += 0.25;
+        rt.frame(clock);
+
+        if !tab_until_key(&mut rt, "trust-bar-not-now", &mut clock) {
+            failures.push("Tab did not reach `trust-bar-not-now`".into());
+        } else {
+            if !has_kit_focus_ring(&mut rt, clock, ring_color) {
+                failures.push("focused `trust-bar-not-now` must paint kit focus ring".into());
+            }
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: Mods::NONE,
+            });
+            clock += 0.1;
+            rt.frame(clock);
+            if !rt.state.trust_deferred_folders.contains(&cwd) {
+                failures.push("Return on `trust-bar-not-now` must defer project trust".into());
+            }
+        }
+
+        failures
+    }
+
+    #[test]
+    fn a11y18_context_bar_buttons_press_on_return() {
+        let mut failures = Vec::new();
+        failures.extend(check_driver_and_held_context_bars());
+        failures.extend(check_goal_and_watch_context_bars());
+        failures.extend(check_trust_bar_context_buttons());
+        assert!(
+            failures.is_empty(),
+            "A11Y-18 context bar button failures ({}):\n- {}",
+            failures.len(),
+            failures.join("\n- ")
+        );
+    }
+
+    #[inline(never)]
+    fn check_empty_input_height_and_first_line() -> Vec<String> {
+        let mut failures = Vec::new();
+        let (st, _rx) = connected_owner_state();
+        let mut rt = Runtime::new(st, composer_only_view, (720.0, 480.0), Env::new(true, 1.0));
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            rt.frame(clock);
+            clock += 0.25;
+        }
+
+        let Some(empty_input) = find_by_key(&rt, "input") else {
+            return vec!["missing composer `input` element".into()];
+        };
+        let Some(empty_card) = find_by_key(&rt, "composer-card") else {
+            return vec!["missing `composer-card` element".into()];
+        };
+
+        if empty_input.rect[3] < 24.0 {
+            failures.push(format!(
+                "empty composer `input` height {:.1} pt < 24.0 pt",
+                empty_input.rect[3]
+            ));
+        }
+        if empty_input.target[3] < 24.0 {
+            failures.push(format!(
+                "empty composer `input` target height {:.1} pt < 24.0 pt",
+                empty_input.target[3]
+            ));
+        }
+        for issue in rt.a11y_audit() {
+            if issue.rule == A11yAuditRule::SmallTarget && issue.key.as_deref() == Some("input") {
+                failures.push(format!(
+                    "empty composer `input` failed SmallTarget audit: {}",
+                    issue.detail
+                ));
+            }
+        }
+
+        // Focus the empty composer and type a first line: height must not jump.
+        rt.click("input");
+        clock += 0.1;
+        rt.frame(clock);
+        rt.key(KeyEvent {
+            key: Key::Text("Hello Pi".into()),
+            mods: Mods::NONE,
+        });
+        for _ in 0..4 {
+            clock += 0.1;
+            rt.frame(clock);
+        }
+
+        let typed_input = find_by_key(&rt, "input").expect("composer input after typing");
+        let typed_card = find_by_key(&rt, "composer-card").expect("composer card after typing");
+        if (typed_input.rect[3] - empty_input.rect[3]).abs() >= 0.5 {
+            failures.push(format!(
+                "typing first line jumped composer `input` height from {:.1} to {:.1} pt",
+                empty_input.rect[3], typed_input.rect[3]
+            ));
+        }
+        if (typed_card.rect[3] - empty_card.rect[3]).abs() >= 0.5 {
+            failures.push(format!(
+                "typing first line jumped `composer-card` height from {:.1} to {:.1} pt",
+                empty_card.rect[3], typed_card.rect[3]
+            ));
+        }
+
+        // Adding a second line must still grow the composer smoothly.
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::SHIFT,
+        });
+        clock += 0.1;
+        rt.frame(clock);
+        rt.key(KeyEvent {
+            key: Key::Text("Second line".into()),
+            mods: Mods::NONE,
+        });
+        for _ in 0..6 {
+            clock += 0.2;
+            rt.frame(clock);
+        }
+        let two_line_input = find_by_key(&rt, "input").expect("composer input on 2 lines");
+        if two_line_input.rect[3] <= typed_input.rect[3] + 4.0 {
+            failures.push(format!(
+                "second line did not grow composer `input` (1-line={:.1}, 2-line={:.1})",
+                typed_input.rect[3], two_line_input.rect[3]
+            ));
+        }
+
+        failures
+    }
+
+    #[test]
+    fn a11y18_empty_input_24pt() {
+        let failures = check_empty_input_height_and_first_line();
+        assert!(
+            failures.is_empty(),
+            "A11Y-18 empty input failures ({}):\n- {}",
+            failures.len(),
+            failures.join("\n- ")
         );
     }
 }

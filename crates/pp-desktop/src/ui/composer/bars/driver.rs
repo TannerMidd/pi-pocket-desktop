@@ -10,6 +10,7 @@ use rune_kit::{
 };
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 
 
@@ -40,7 +41,7 @@ pub(crate) fn render_driver_bar(s: &DesktopState, room: &RoomState, k: &Kit, t: 
         .items_center()
         .gap(8.0)
         .px(12.0)
-        .py(6.0)
+        .py(4.0)
         .radius(t.r_row)
         .fill(t.card)
         .border(1.0, if is_me { t.ok.alpha(0.35) } else { t.hair })
@@ -54,7 +55,8 @@ pub(crate) fn render_driver_bar(s: &DesktopState, room: &RoomState, k: &Kit, t: 
                 .font(k.ty.text_xsmall_medium)
                 .color(if is_me { t.ok } else { t.body })
                 .truncate()
-                .grow(1.0),
+                .grow(1.0)
+                .fluid(),
         );
 
     if !room.turns.asks.is_empty() {
@@ -74,14 +76,16 @@ pub(crate) fn render_driver_bar(s: &DesktopState, room: &RoomState, k: &Kit, t: 
             } else {
                 ButtonVariant::Neutral
             })
-            .control_size(ControlSize::Mini)
+            .control_size(ControlSize::Regular)
+            .press_on_return(true)
             .on_press(move |s: &mut DesktopState| {
                 s.dispatch(AppAction::TurnsAction {
                     id: room_id,
                     action: action_name.to_string(),
                 });
             })
-            .build(k),
+            .build(k)
+            .key("composer-driver-action"),
     )
 }
 

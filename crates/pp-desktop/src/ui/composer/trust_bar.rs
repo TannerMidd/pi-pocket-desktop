@@ -1,6 +1,6 @@
 use pp_protocol::types::TrustChoice;
 use pp_state::RoomState;
-use rune::{Color, Cursor, El, col, el, row, text};
+use rune::{Color, El, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app_state::{
@@ -9,6 +9,7 @@ use crate::app_state::{
 use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::sheet_button;
 
 /// Renders the project-trust prompt bar above the composer card when the owner opens a session
 /// whose project has `.agents/skills` or `.pi/settings.json` and no decision yet (`web/trust.js`).
@@ -53,7 +54,8 @@ pub(super) fn render_trust_bar(
 
     let distrust_btn = Button::new("Don't trust")
         .variant(ButtonVariant::Ghost)
-        .control_size(ControlSize::Mini)
+        .control_size(ControlSize::Regular)
+        .press_on_return(true)
         .disabled(saving)
         .on_press(move |st: &mut DesktopState| {
             st.set_project_trust(room_id, TrustChoice::Distrust);
@@ -63,7 +65,8 @@ pub(super) fn render_trust_bar(
 
     let review_btn = Button::new("Review")
         .variant(ButtonVariant::Submit)
-        .control_size(ControlSize::Mini)
+        .control_size(ControlSize::Regular)
+        .press_on_return(true)
         .disabled(saving)
         .on_press(|st: &mut DesktopState| {
             st.open_overlay(Overlay::Trust);
@@ -71,24 +74,23 @@ pub(super) fn render_trust_bar(
         .build(k)
         .key("trust-bar-review");
 
-    let not_now_btn = row()
-        .key("trust-bar-not-now")
-        .role("button")
-        .focusable(true)
-        .press_on_return()
-        .label("Not now")
-        .help("Not now: ask again in a new tab")
-        .center()
-        .size(24.0, 24.0)
-        .radius(t.r_control)
-        .fill(Color::TRANSPARENT)
-        .hover_fill(k.c.hover)
-        .cursor(Cursor::Pointer)
-        .hit()
-        .on_press(move |st: &mut DesktopState| {
+    let not_now_btn = sheet_button(
+        row()
+            .key("trust-bar-not-now")
+            .help("Not now: ask again in a new tab")
+            .center()
+            .size(24.0, 24.0)
+            .radius(t.r_control)
+            .fill(Color::TRANSPARENT)
+            .hover_fill(k.c.hover)
+            .child(icons::svg(&icons::CLOSE, 13.0, t.muted).a11y_hidden()),
+        "Not now",
+        false,
+        k,
+        move |st: &mut DesktopState| {
             st.defer_project_trust(folder_for_later.clone());
-        })
-        .child(icons::svg(&icons::CLOSE, 13.0, t.muted));
+        },
+    );
 
     Some(
         row()
