@@ -20,12 +20,14 @@ fn user_initials(name: &str) -> String {
     }
 }
 
-/// Makes `body` a named rail button: role, accessible name, tooltip to the right (so it never
-/// covers the next rail button), and `aria-current` when it is the open place. Rune hides the
-/// tooltip on press until the pointer leaves the button.
+/// Makes `body` a named rail button that Tab, Space and Return reach: role, accessible name,
+/// tooltip to the right (so it never covers the next rail button), and `aria-current` when it
+/// is the open place. Rune hides the tooltip on press until the pointer leaves the button.
 fn rail_button(body: El, name: impl Into<String>, tooltip: impl Into<String>, current: bool) -> El {
     let body = body
         .role("button")
+        .focusable(true)
+        .press_on_return()
         .label(name)
         .help(tooltip)
         .help_side(Side::Right);
@@ -95,10 +97,7 @@ struct NavItemSpec<'a> {
     t: &'a PocketTokens,
 }
 
-fn render_nav_item(
-    spec: NavItemSpec<'_>,
-    on_click: impl Fn(&mut DesktopState) + 'static,
-) -> El {
+fn render_nav_item(spec: NavItemSpec<'_>, on_click: impl Fn(&mut DesktopState) + 'static) -> El {
     let t = spec.t;
     let label_style = TextStyle::new(9.5, if spec.active { 580.0 } else { 460.0 }).lh(11.5);
     let fg = if spec.active { t.text } else { t.muted };
@@ -116,11 +115,11 @@ fn render_nav_item(
         .center()
         .child(icons::svg(spec.icon, 17.0, icon_fg));
 
-    let left_pip = el()
-        .w(2.5)
-        .h(18.0)
-        .radius(t.r_pill)
-        .fill(if spec.active { t.brand } else { Color::TRANSPARENT });
+    let left_pip = el().w(2.5).h(18.0).radius(t.r_pill).fill(if spec.active {
+        t.brand
+    } else {
+        Color::TRANSPARENT
+    });
 
     let right_balance = el().w(2.5).h(18.0);
 
@@ -142,8 +141,8 @@ fn render_nav_item(
     button_body = rail_button(button_body, spec.label, spec.tooltip, spec.active);
 
     if let Some((count, badge_fg, badge_bg)) = spec.badge {
-        button_body = button_body
-            .child(render_badge_pill(count, badge_fg, badge_bg, t).absolute(30.0, 2.0));
+        button_body =
+            button_body.child(render_badge_pill(count, badge_fg, badge_bg, t).absolute(30.0, 2.0));
     }
 
     row()
@@ -193,11 +192,11 @@ fn render_account_button(s: &DesktopState, active: bool, t: &PocketTokens) -> El
                 .absolute(18.0, 18.0),
         );
 
-    let left_pip = el()
-        .w(2.5)
-        .h(18.0)
-        .radius(t.r_pill)
-        .fill(if active { t.brand } else { Color::TRANSPARENT });
+    let left_pip = el().w(2.5).h(18.0).radius(t.r_pill).fill(if active {
+        t.brand
+    } else {
+        Color::TRANSPARENT
+    });
 
     let right_balance = el().w(2.5).h(18.0);
 
@@ -282,11 +281,11 @@ fn render_folded_session_tile(
             s.select_session(sess_id);
         })
         .child(el().w(2.5).h(14.0).radius(2.0).fill(folder_color))
-        .child(
-            text(slot.to_string())
-                .font(k.ty.mono)
-                .color(if is_active { t.text } else { t.muted }),
-        )
+        .child(text(slot.to_string()).font(k.ty.mono).color(if is_active {
+            t.text
+        } else {
+            t.muted
+        }))
         .child(status_dot);
     let name = format!("{} · {}", sess.display_title(), sess.folder_basename());
     let tip = format!("[{slot}] {name}");
@@ -508,9 +507,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
             .enumerate()
         {
             let seen = s.app.seen_at.get(&sess.id).copied().unwrap_or(0);
-            let is_unread = sess
-                .ended_at
-                .is_some_and(|e| e.max(sess.updated_at) > seen)
+            let is_unread = sess.ended_at.is_some_and(|e| e.max(sess.updated_at) > seen)
                 || sess.chat_at.is_some_and(|c| c > seen);
             tiles = tiles.child(render_folded_session_tile(
                 idx + 1,
@@ -548,7 +545,11 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
         icons::svg(
             &icons::SIDEBAR,
             16.0,
-            if s.app.sidebar_folded { t.text } else { t.muted },
+            if s.app.sidebar_folded {
+                t.text
+            } else {
+                t.muted
+            },
         ),
         &t,
         |s: &mut DesktopState| {
@@ -614,7 +615,12 @@ mod tests {
     use crate::theme_kit::{PocketTokens, build_kit_cached_for_state, tooltip_look};
 
     fn run(st: DesktopState) -> Runtime<DesktopState> {
-        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
         for step in 0..4 {
             rt.frame(step as f64 * 0.5);
         }
@@ -673,10 +679,19 @@ mod tests {
             st.app.sidebar_folded = folded;
             let rt = run(st);
             let buttons = rail_buttons(&rt);
-            assert!(buttons.len() >= 10, "folded={folded}: {} rail buttons", buttons.len());
+            assert!(
+                buttons.len() >= 10,
+                "folded={folded}: {} rail buttons",
+                buttons.len()
+            );
             for b in &buttons {
                 assert_eq!(b.role, "button", "{} must be a button", b.path);
-                let name = b.accessible_name.clone().or(b.label.clone()).unwrap_or_default();
+                assert!(b.focusable, "{} must take keyboard focus", b.path);
+                let name = b
+                    .accessible_name
+                    .clone()
+                    .or(b.label.clone())
+                    .unwrap_or_default();
                 assert!(!name.trim().is_empty(), "{} has no accessible name", b.path);
             }
         }
@@ -697,7 +712,10 @@ mod tests {
             let look = rt.core().help_look();
             let want = tooltip_look(&k);
             assert_eq!(look.fill, want.fill);
-            assert_eq!(look.fill, t.card_raised, "tooltip fill is the raised card token");
+            assert_eq!(
+                look.fill, t.card_raised,
+                "tooltip fill is the raised card token"
+            );
             assert_eq!(look.ink, t.text, "tooltip ink is the text token");
             let white = rune::Color::WHITE;
             if dark {
@@ -718,12 +736,20 @@ mod tests {
         let r = key_rect(&rt, "rail-appearance");
         hover_until_tip(&mut rt, center(r), &mut clock);
         let (_, tip) = rt.help_tooltip().expect("tooltip shows");
-        assert!(tip[0] >= r[0] + r[2], "tooltip {tip:?} must sit right of button {r:?}");
+        assert!(
+            tip[0] >= r[0] + r[2],
+            "tooltip {tip:?} must sit right of button {r:?}"
+        );
     }
 
     #[test]
     fn press_closes_the_tooltip_and_it_stays_closed() {
-        for key in ["rail-dest-Activity", "rail-dest-Tools", "rail-settings", "rail-toggle-sidebar"] {
+        for key in [
+            "rail-dest-Activity",
+            "rail-dest-Tools",
+            "rail-settings",
+            "rail-toggle-sidebar",
+        ] {
             let mut rt = run(DesktopState::default());
             let mut clock = 2.0;
             let at = center(key_rect(&rt, key));
@@ -739,8 +765,25 @@ mod tests {
             }
             clock += 1.5;
             rt.frame(clock);
-            assert!(rt.help_tooltip().is_none(), "{key}: tooltip must stay closed after a press");
+            assert!(
+                rt.help_tooltip().is_none(),
+                "{key}: tooltip must stay closed after a press"
+            );
         }
+    }
+
+    #[test]
+    fn return_on_a_focused_rail_button_opens_its_place() {
+        let mut rt = run(DesktopState::default());
+        assert_ne!(rt.state.app.rail_dest, pp_state::RailDestination::Tools);
+        rt.focus_by_role("button", "Tools");
+        rt.frame(2.1);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(2.2);
+        assert_eq!(rt.state.app.rail_dest, pp_state::RailDestination::Tools);
     }
 
     #[test]
@@ -762,7 +805,10 @@ mod tests {
             }
             clock += 1.5;
             rt.frame(clock);
-            assert!(rt.help_tooltip().is_none(), "{key}: no tooltip after a quick click");
+            assert!(
+                rt.help_tooltip().is_none(),
+                "{key}: no tooltip after a quick click"
+            );
         }
     }
 }
