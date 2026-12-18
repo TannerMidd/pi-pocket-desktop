@@ -371,8 +371,10 @@ async fn handle_command(
         | BackendCommand::CreateSandbox { .. }
         | BackendCommand::StopSandbox { .. }
         | BackendCommand::ResetSandbox { .. }
-        | BackendCommand::DeleteSandbox { .. }) => {
-            super::cmd_sandbox::handle(client, emit, cmd).await?;
+        | BackendCommand::DeleteSandbox { .. }
+        | BackendCommand::LoadSandboxDiff { .. }
+        | BackendCommand::ApplySandbox { .. }) => {
+            super::cmd_sandbox::handle(client, emit, emit_srv, cmd).await?;
         }
         // ── lane: design ──────────────────────────────────────────────────
         //    design: add new items at the end of this lane.

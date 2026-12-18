@@ -560,6 +560,13 @@ pub enum BackendCommand {
     DeleteSandbox {
         id: String,
     },
+    LoadSandboxDiff {
+        id: String,
+    },
+    ApplySandbox {
+        id: String,
+        request: Box<pp_protocol::types::GondolinApplyRequest>,
+    },
     // ── lane: design ──────────────────────────────────────────────────
     //    design: add new items at the end of this lane.
     // ── end of design lane header ──
@@ -1082,12 +1089,13 @@ impl BackendCommand {
             // ── lane: extensions.sandbox ──────────────────────────────────────
             //    extensions.sandbox: add new items at the end of this lane.
             // ── end of extensions.sandbox lane header ──
-            Self::LoadSandboxStatus => true,
+            Self::LoadSandboxStatus | Self::LoadSandboxDiff { .. } => true,
             Self::StartSandboxSetup
             | Self::CreateSandbox { .. }
             | Self::StopSandbox { .. }
             | Self::ResetSandbox { .. }
-            | Self::DeleteSandbox { .. } => false,
+            | Self::DeleteSandbox { .. }
+            | Self::ApplySandbox { .. } => false,
             // ── lane: design ──────────────────────────────────────────────────
             //    design: add new items at the end of this lane.
             // ── end of design lane header ──
@@ -1597,6 +1605,22 @@ pub enum BackendEvent {
         id: String,
     },
     SandboxActionFailed {
+        id: String,
+        error: String,
+    },
+    SandboxDiffLoaded {
+        id: String,
+        diff: Box<pp_protocol::types::GondolinDiff>,
+    },
+    SandboxDiffFailed {
+        id: String,
+        error: String,
+    },
+    SandboxApplied {
+        id: String,
+        result: pp_protocol::types::GondolinApplyResponse,
+    },
+    SandboxApplyFailed {
         id: String,
         error: String,
     },
