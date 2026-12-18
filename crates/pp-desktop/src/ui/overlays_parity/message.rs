@@ -3,13 +3,14 @@ use pp_protocol::types::{
     ClientBlock, ClientEntry,
     ModelSummary,
 };
-use pp_state::{ActiveModal, AppAction};
+use pp_state::{ActiveModal, AppAction, RoomState};
 use rune::{
     Cursor, El, ScrollSpec, TextEdit, Tx, col, row, text,
 };
 use rune_kit::{Kit, ScrollBar, TextArea, TextInput};
 
 use crate::app_state::{DesktopState, full_entry_markdown};
+use crate::text_flow::TextFlow;
 use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::worker::BackendCommand;
@@ -26,8 +27,13 @@ use super::{EDIT_PREFIX, KEY_MSG_MODEL, close_parity_overlay};
 // 2. Overlay::MessageActions { entry_id } (MessageSheet)
 // ===========================================================================
 
+const ATTACHMENTS_HEADING: &str = "\n\nAttached files (saved on the server):\n";
+
 fn is_entry_clipped(entry: &ClientEntry) -> bool {
     match entry {
+        ClientEntry::User { presentation, .. } => {
+            presentation.as_ref().is_some_and(|p| p.clipped.is_some())
+        }
         ClientEntry::ToolResult {
             clipped, partial, ..
         } => clipped.is_some() || partial == &Some(true),
@@ -50,6 +56,99 @@ fn is_entry_clipped(entry: &ClientEntry) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a user entry can be sent to Pi again (`resendable` in `web/entry-presentation.js`).
+/// A module's own entry kind presented as a message (`presentation.prefixed == false`) cannot.
+fn is_resendable(entry: &ClientEntry) -> bool {
+    match entry {
+        ClientEntry::User { presentation, .. } => {
+            presentation.as_ref().is_none_or(|p| p.prefixed)
+        }
+        _ => false,
+    }
+}
+
+/// The resendable user prompt for `entry_id` (`promptBefore` in `web/entry-presentation.js`):
+/// for a user entry, returns it when resendable; for any later entry (assistant, tool, etc.),
+/// walks backward in `room.order` to find the nearest resendable user entry before it.
+fn prompt_for_resend(room: &RoomState, entry_id: u64) -> Option<&ClientEntry> {
+    if let Some(entry) = room
+        .entries
+        .get(&entry_id)
+        .or_else(|| room.history_entries.iter().find(|e| e.id() == entry_id))
+        && matches!(entry, ClientEntry::User { .. })
+    {
+        return is_resendable(entry).then_some(entry);
+    }
+
+    let pos = room.order.iter().position(|&id| id == entry_id)?;
+    for &prev_id in room.order[..pos].iter().rev() {
+        if let Some(prev) = room.entries.get(&prev_id)
+            && is_resendable(prev)
+        {
+            return Some(prev);
+        }
+    }
+    None
+}
+
+/// What a person wrote in a user entry, without the server's trailing attachment list
+/// (`writtenText` / `splitAttachments` in `web/ui.js`).
+fn prompt_written_text(entry: &ClientEntry) -> String {
+    let raw = full_entry_markdown(entry);
+    let trimmed_heading = ATTACHMENTS_HEADING.trim_start();
+    if raw.starts_with(trimmed_heading) {
+        return String::new();
+    }
+    if let Some(at) = raw.rfind(ATTACHMENTS_HEADING) {
+        let fence_end = raw.rfind("\n</linked-session-message>");
+        if fence_end.is_none_or(|end| at >= end) {
+            return raw[..at].to_string();
+        }
+    }
+    raw
+}
+
+/// Only finished assistant replies can be forked (`fork.ts:125-128`, `web/sheets/message.js:497`).
+fn is_forkable_entry(entry: &ClientEntry) -> bool {
+    matches!(
+        entry,
+        ClientEntry::Assistant { stop_reason, .. } if stop_reason.as_deref() != Some("toolUse")
+    )
+}
+
+/// Viewers read and chat; they never steer Pi (`canSteer` in `web/people-state.js`).
+fn can_steer(s: &DesktopState) -> bool {
+    !s.app.user.role.eq_ignore_ascii_case("viewer")
+}
+
+/// People invited to one session cannot start new sessions (`scoped` in `web/people-state.js`).
+fn is_scoped(s: &DesktopState) -> bool {
+    s.app.user.sessions.is_some()
+}
+
+/// Only ordinary sessions (not subagents, board/non-session conversations, or PiP) can branch.
+fn is_branchable_session(room: &RoomState) -> bool {
+    room.header.kind == "session"
+        && room.header.parent.is_none()
+        && room.header.pip != Some(true)
+}
+
+/// Whether this session's worktree is releasing or released (`worktreeReleasedOf` in `web/store-state.js`).
+fn is_worktree_released(s: &DesktopState, cid: u64) -> bool {
+    s.app
+        .session_by_id(cid)
+        .and_then(|sess| sess.worktree_released.as_ref())
+        .is_some()
+}
+
+/// Forks and resends open a new session: who may start one may fork (`canBranch` in `web/sheets/message.js`).
+fn can_branch(s: &DesktopState, room: &RoomState) -> bool {
+    can_steer(s)
+        && !is_scoped(s)
+        && is_branchable_session(room)
+        && !is_worktree_released(s, room.header.id)
 }
 
 pub(super) fn push_message_actions(
@@ -143,6 +242,21 @@ pub(super) fn push_message_actions(
     let (role_label, _) = entry_searchable_text(entry);
     let full_md = full_entry_markdown(entry);
     let clipped = is_entry_clipped(entry);
+    let steer_allowed = can_steer(s);
+    let scoped = is_scoped(s);
+    let branchable_session = is_branchable_session(room);
+    let released_worktree = is_worktree_released(s, cid);
+    let branch_allowed = can_branch(s, room);
+    let resend_entry_allowed = matches!(
+        entry,
+        ClientEntry::User { .. } | ClientEntry::Assistant { .. }
+    );
+    let resend_target: Option<(u64, String)> = resend_entry_allowed
+        .then(|| prompt_for_resend(room, entry_id))
+        .flatten()
+        .map(|prompt| (prompt.id(), prompt_written_text(prompt)));
+    let can_fork = branch_allowed && is_forkable_entry(entry);
+    let can_resend = branch_allowed && resend_target.is_some();
     let presentation = s
         .presentation_mode
         .get(&format!("{cid}:{entry_id}"))
@@ -198,73 +312,108 @@ pub(super) fn push_message_actions(
                 col()
                     .w_full()
                     .min_w(0.0)
-                    .child(text(preview_text).font(k.ty.small).color(t.body).wrap()),
+                    .child(text(preview_text).font(k.ty.small).color(t.body).flow()),
             ),
     );
 
+    if released_worktree && steer_allowed && !scoped && branchable_session {
+        body = body.child(
+            row()
+                .key("msg-sheet-wt-released")
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .radius(t.r_card)
+                .fill(t.warn_soft)
+                .border(1.0, t.warn.alpha(0.35))
+                .child(
+                    text("Worktree released. Start a new session or worker to continue.")
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .flow(),
+                ),
+        );
+    }
+
     // Worktree toggle + live worktree preview status
     let wt_on = s.message_sheet_worktree;
-    let wt_row = row()
-        .key("msg-sheet-wt-toggle")
-        .w_full()
-        .px(10.0)
-        .py(8.0)
-        .gap(10.0)
-        .items_center()
-        .radius(t.r_card)
-        .fill(t.card)
-        .border(1.0, if wt_on { t.brand.alpha(0.45) } else { t.hair })
-        .child(
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(10.0)
-                .items_center()
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState| {
-                    st.message_sheet_worktree = !st.message_sheet_worktree;
-                    if st.message_sheet_worktree {
-                        st.send_command(BackendCommand::LoadWorktreePreview {
-                            conv_id: Some(cid),
-                            cwd: None,
-                        });
-                    }
-                })
-                .child(checkbox_box(wt_on, k, t))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(1.0)
-                        .child(
-                            text("Fork / resend into a new git worktree")
-                                .font(k.ty.ui_medium)
-                                .color(t.text),
-                        )
-                        .child(
-                            text("Isolate the branched session on its own worktree checkout.")
-                                .font(k.ty.small)
-                                .color(t.muted)
-                                .wrap(),
-                        ),
-                ),
-        )
-        .child(icon_secondary_button(&icons::BRANCH, "Check", k, t, move |st| {
-            st.send_command(BackendCommand::LoadWorktreePreview {
-                conv_id: Some(cid),
-                cwd: None,
-            });
-        }));
-    body = body.child(wt_row);
+    if (can_fork || can_resend) && (room.header.in_repository != Some(false) || wt_on) {
+        let wt_row = row()
+            .key("msg-sheet-wt-toggle")
+            .w_full()
+            .px(10.0)
+            .py(8.0)
+            .gap(10.0)
+            .items_center()
+            .radius(t.r_card)
+            .fill(t.card)
+            .border(1.0, if wt_on { t.brand.alpha(0.45) } else { t.hair })
+            .child(
+                row()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(10.0)
+                    .items_center()
+                    .cursor(Cursor::Pointer)
+                    .hit()
+                    .on_press(move |st: &mut DesktopState| {
+                        st.message_sheet_worktree = !st.message_sheet_worktree;
+                        if st.message_sheet_worktree {
+                            st.send_command(BackendCommand::LoadWorktreePreview {
+                                conv_id: Some(cid),
+                                cwd: None,
+                            });
+                        }
+                    })
+                    .child(checkbox_box(wt_on, k, t))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(1.0)
+                            .child(
+                                text("Fork / resend into a new git worktree")
+                                    .font(k.ty.ui_medium)
+                                    .color(t.text),
+                            )
+                            .child(
+                                text("Isolate the branched session on its own worktree checkout.")
+                                    .font(k.ty.small)
+                                    .color(t.muted)
+                                    .flow(),
+                            ),
+                    ),
+            )
+            .child(icon_secondary_button(
+                &icons::BRANCH,
+                "Check",
+                k,
+                t,
+                move |st| {
+                    st.send_command(BackendCommand::LoadWorktreePreview {
+                        conv_id: Some(cid),
+                        cwd: None,
+                    });
+                },
+            ));
+        body = body.child(wt_row);
 
-    if let Some(preview) = room.worktree_preview.as_ref() {
-        body = body.child(worktree_preview_banner(preview, k, t));
+        if let Some(preview) = room.worktree_preview.as_ref() {
+            body = body.child(
+                col()
+                    .key("msg-sheet-wt-preview")
+                    .w_full()
+                    .child(worktree_preview_banner(preview, k, t)),
+            );
+        }
     }
 
     // Mode 1: Inline Edit & Send Again
-    if s.message_sheet_edit_mode {
-        let edit_key = format!("{EDIT_PREFIX}msg_edit:{entry_id}");
+    if s.message_sheet_edit_mode
+        && let Some((prompt_id, _)) = resend_target.as_ref().filter(|_| can_resend)
+    {
+        let prompt_id = *prompt_id;
+        let edit_key = format!("{EDIT_PREFIX}msg_edit:{prompt_id}");
         let fallback_edit = TextEdit::new(&s.message_sheet_edit_text);
         let edit_ref = s
             .surface_text_edits
@@ -291,50 +440,67 @@ pub(super) fn push_message_actions(
             })
             .build(k);
 
-        body = body
-            .child(
-                col()
-                    .w_full()
-                    .gap(6.0)
-                    .child(
-                        text("EDIT & SEND IN NEW SESSION")
-                            .font(k.ty.small_medium)
-                            .color(t.faint),
-                    )
-                    .child(area),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .justify_end()
-                    .child(icon_secondary_button(&icons::ARROW_LEFT, "Back", k, t, |st| {
-                        st.message_sheet_edit_mode = false;
-                    }))
-                    .child(icon_primary_button(
-                        &icons::SEND,
-                        "Send in new session",
-                        k,
-                        t,
-                        move |st| {
-                            let edited = st
-                                .surface_text_edits
-                                .get(&edit_key_for_send)
-                                .map(|e| e.text.clone())
-                                .unwrap_or_else(|| st.message_sheet_edit_text.clone());
-                            let wt = st.message_sheet_worktree;
-                            st.send_command(BackendCommand::ResendEntry {
-                                id: cid,
-                                entry_id,
-                                text: Some(edited),
-                                model: None,
-                                worktree: wt,
-                            });
-                            close_parity_overlay(st);
-                        },
-                    )),
-            );
-    } else if s.message_sheet_model_picker {
+        body = body.child(
+            col()
+                .key("msg-sheet-mode-edit")
+                .w_full()
+                .gap(12.0)
+                .child(
+                    col()
+                        .w_full()
+                        .gap(6.0)
+                        .child(
+                            text("EDIT & SEND IN NEW SESSION")
+                                .font(k.ty.small_medium)
+                                .color(t.faint),
+                        )
+                        .child(area),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .justify_end()
+                        .child(icon_secondary_button(
+                            &icons::ARROW_LEFT,
+                            "Back",
+                            k,
+                            t,
+                            |st| {
+                                st.message_sheet_edit_mode = false;
+                            },
+                        ))
+                        .child(
+                            icon_primary_button(
+                                &icons::SEND,
+                                "Send in new session",
+                                k,
+                                t,
+                                move |st| {
+                                    let edited = st
+                                        .surface_text_edits
+                                        .get(&edit_key_for_send)
+                                        .map(|e| e.text.clone())
+                                        .unwrap_or_else(|| st.message_sheet_edit_text.clone());
+                                    let wt = st.message_sheet_worktree;
+                                    st.send_command(BackendCommand::ResendEntry {
+                                        id: cid,
+                                        entry_id: prompt_id,
+                                        text: Some(edited),
+                                        model: None,
+                                        worktree: wt,
+                                    });
+                                    close_parity_overlay(st);
+                                },
+                            )
+                            .key("msg-act-edit-send"),
+                        ),
+                ),
+        );
+    } else if s.message_sheet_model_picker
+        && let Some((prompt_id, _)) = resend_target.as_ref().filter(|_| can_resend)
+    {
+        let prompt_id = *prompt_id;
         // Mode 2: Resend with Another Model picker
         let q = overlay_edit_text(s, KEY_MSG_MODEL, &s.message_sheet_model_query)
             .trim()
@@ -410,7 +576,7 @@ pub(super) fn push_message_actions(
                             let wt = st.message_sheet_worktree;
                             st.send_command(BackendCommand::ResendEntry {
                                 id: cid,
-                                entry_id,
+                                entry_id: prompt_id,
                                 text: None,
                                 model: Some((prov.clone(), mid.clone())),
                                 worktree: wt,
@@ -438,45 +604,55 @@ pub(super) fn push_message_actions(
             }
         }
 
-        body = body
-            .child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        text("SEND AGAIN WITH ANOTHER MODEL")
-                            .font(k.ty.small_medium)
-                            .color(t.faint),
-                    )
-                    .child(icon_secondary_button(&icons::ARROW_LEFT, "Back", k, t, |st| {
-                        st.message_sheet_model_picker = false;
-                    })),
-            )
-            .child(search)
-            .child(
-                col()
-                    .key("msg-sheet-models-scroll")
-                    .w_full()
-                    .h(220.0)
-                    .min_h(0.0)
-                    .radius(t.r_card)
-                    .fill(t.well)
-                    .border(1.0, t.hair)
-                    .scroll(ScrollSpec::default())
-                    .child(model_rows)
-                    .scroll_bar(k),
-            );
+        body = body.child(
+            col()
+                .key("msg-sheet-mode-model")
+                .w_full()
+                .gap(12.0)
+                .child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            text("SEND AGAIN WITH ANOTHER MODEL")
+                                .font(k.ty.small_medium)
+                                .color(t.faint),
+                        )
+                        .child(icon_secondary_button(
+                            &icons::ARROW_LEFT,
+                            "Back",
+                            k,
+                            t,
+                            |st| {
+                                st.message_sheet_model_picker = false;
+                            },
+                        )),
+                )
+                .child(search)
+                .child(
+                    col()
+                        .key("msg-sheet-models-scroll")
+                        .w_full()
+                        .h(220.0)
+                        .min_h(0.0)
+                        .radius(t.r_card)
+                        .fill(t.well)
+                        .border(1.0, t.hair)
+                        .scroll(ScrollSpec::default())
+                        .child(model_rows)
+                        .scroll_bar(k),
+                ),
+        );
     } else {
         // Mode 0: Primary Action Menu
-        let full_md_edit = full_md.clone();
         let full_md_lesson = full_md.clone();
         let full_md_copy = full_md.clone();
 
-        let mut actions = col().w_full().gap(2.0);
+        let mut actions = col().key("msg-sheet-mode-actions").w_full().gap(2.0);
 
-        actions = actions
-            .child(sheet_action_row(
+        if can_fork {
+            actions = actions.child(sheet_action_row(
                 "msg-act-fork",
                 &icons::FORK,
                 "Fork from here",
@@ -493,59 +669,68 @@ pub(super) fn push_message_actions(
                     });
                     close_parity_overlay(st);
                 },
-            ))
-            .child(sheet_action_row(
-                "msg-act-edit",
-                &icons::EDIT,
-                "Edit & send again",
-                "Modify and branch",
-                false,
-                k,
-                t,
-                move |st: &mut DesktopState| {
-                    st.message_sheet_edit_text = full_md_edit.clone();
-                    st.surface_text_edits.insert(
-                        format!("{EDIT_PREFIX}msg_edit:{entry_id}"),
-                        TextEdit::new(&full_md_edit),
-                    );
-                    st.message_sheet_edit_mode = true;
-                },
-            ))
-            .child(sheet_action_row(
-                "msg-act-resend-same",
-                &icons::RELOAD,
-                "Send again with same model",
-                "Re-run current model",
-                false,
-                k,
-                t,
-                move |st: &mut DesktopState| {
-                    let wt = st.message_sheet_worktree;
-                    st.send_command(BackendCommand::ResendEntry {
-                        id: cid,
-                        entry_id,
-                        text: None,
-                        model: None,
-                        worktree: wt,
-                    });
-                    close_parity_overlay(st);
-                },
-            ))
-            .child(sheet_action_row(
-                "msg-act-resend-model",
-                &icons::SPARKLE,
-                "Send again with another model",
-                "Compare another model",
-                false,
-                k,
-                t,
-                |st: &mut DesktopState| {
-                    st.message_sheet_model_query.clear();
-                    st.surface_text_edits.remove(KEY_MSG_MODEL);
-                    st.message_sheet_model_picker = true;
-                },
-            ))
-            .child(sheet_action_row(
+            ));
+        }
+
+        if let Some((prompt_id, prompt_text)) = resend_target.as_ref().filter(|_| can_resend) {
+            let prompt_id = *prompt_id;
+            let prompt_text_edit = prompt_text.clone();
+            actions = actions
+                .child(sheet_action_row(
+                    "msg-act-edit",
+                    &icons::EDIT,
+                    "Edit & send again",
+                    "Modify and branch",
+                    false,
+                    k,
+                    t,
+                    move |st: &mut DesktopState| {
+                        st.message_sheet_edit_text = prompt_text_edit.clone();
+                        st.surface_text_edits.insert(
+                            format!("{EDIT_PREFIX}msg_edit:{prompt_id}"),
+                            TextEdit::new(&prompt_text_edit),
+                        );
+                        st.message_sheet_edit_mode = true;
+                    },
+                ))
+                .child(sheet_action_row(
+                    "msg-act-resend-same",
+                    &icons::RELOAD,
+                    "Send again with same model",
+                    "Re-run current model",
+                    false,
+                    k,
+                    t,
+                    move |st: &mut DesktopState| {
+                        let wt = st.message_sheet_worktree;
+                        st.send_command(BackendCommand::ResendEntry {
+                            id: cid,
+                            entry_id: prompt_id,
+                            text: None,
+                            model: None,
+                            worktree: wt,
+                        });
+                        close_parity_overlay(st);
+                    },
+                ))
+                .child(sheet_action_row(
+                    "msg-act-resend-model",
+                    &icons::SPARKLE,
+                    "Send again with another model",
+                    "Compare another model",
+                    false,
+                    k,
+                    t,
+                    |st: &mut DesktopState| {
+                        st.message_sheet_model_query.clear();
+                        st.surface_text_edits.remove(KEY_MSG_MODEL);
+                        st.message_sheet_model_picker = true;
+                    },
+                ));
+        }
+
+        if steer_allowed {
+            actions = actions.child(sheet_action_row(
                 "msg-act-memory",
                 &icons::BOOK,
                 "Remember as lesson",
@@ -563,40 +748,42 @@ pub(super) fn push_message_actions(
                         pending_all: false,
                     });
                 },
-            ))
-            .child(
-                row()
-                    .key("msg-act-copy")
-                    .w_full()
-                    .px(12.0)
-                    .py(8.0)
-                    .gap(10.0)
-                    .items_center()
-                    .radius(8.0)
-                    .hover_fill(t.card_raised)
-                    .cursor(Cursor::Pointer)
-                    .hit()
-                    .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
-                        tx.copy(full_md_copy.clone());
-                        st.app.push_notice("info", "Copied full entry text");
-                        close_parity_overlay(st);
-                    })
-                    .child(icons::svg(&icons::COPY, 15.0, t.muted))
-                    .child(
-                        text("Copy full text")
-                            .font(k.ty.ui_medium)
-                            .color(t.text)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate(),
-                    )
-                    .child(
-                        text("Copy raw Markdown")
-                            .font(k.ty.small)
-                            .color(t.muted),
-                    )
-                    .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint)),
-            );
+            ));
+        }
+
+        actions = actions.child(
+            row()
+                .key("msg-act-copy")
+                .w_full()
+                .px(12.0)
+                .py(8.0)
+                .gap(10.0)
+                .items_center()
+                .radius(8.0)
+                .hover_fill(t.card_raised)
+                .cursor(Cursor::Pointer)
+                .hit()
+                .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+                    tx.copy(full_md_copy.clone());
+                    st.app.push_notice("info", "Copied full entry text");
+                    close_parity_overlay(st);
+                })
+                .child(icons::svg(&icons::COPY, 15.0, t.muted))
+                .child(
+                    text("Copy full text")
+                        .font(k.ty.ui_medium)
+                        .color(t.text)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    text("Copy raw Markdown")
+                        .font(k.ty.small)
+                        .color(t.muted),
+                )
+                .child(icons::svg(&icons::CHEVRON_RIGHT, 13.0, t.faint)),
+        );
 
         if clipped {
             actions = actions.child(sheet_action_row(
@@ -638,5 +825,459 @@ pub(super) fn push_message_actions(
         card,
         close_parity_overlay,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{
+        ClientBlock, ClientEntry, ConversationHeader, EntryPresentation, ModelSummary,
+        SessionListItem, WorktreeReleased,
+    };
+    use pp_state::RoomState;
+    use rune::{Env, Runtime};
+    use tokio::sync::mpsc as tokio_mpsc;
+
+    use super::{prompt_for_resend, prompt_written_text};
+    use crate::app_state::{DesktopState, Overlay};
+    use crate::text_flow::check::assert_no_horizontal_overflow;
+    use crate::worker::BackendCommand;
+
+    #[test]
+    fn b107b_p078_prompt_lookup_finds_nearest_user_prompt() {
+        let room = make_room(vec![
+            user_entry(1, "First prompt"),
+            assistant_entry(2, "Calling tool", Some("toolUse")),
+            tool_entry(3),
+            assistant_entry(4, "Final answer", Some("stop")),
+        ]);
+
+        assert_eq!(prompt_for_resend(&room, 4).map(ClientEntry::id), Some(1));
+        assert_eq!(prompt_for_resend(&room, 3).map(ClientEntry::id), Some(1));
+        assert_eq!(prompt_for_resend(&room, 2).map(ClientEntry::id), Some(1));
+        assert_eq!(prompt_for_resend(&room, 1).map(ClientEntry::id), Some(1));
+
+        // Reply with no user entry before it returns None.
+        let orphan_room = make_room(vec![
+            assistant_entry(10, "System intro", Some("stop")),
+            tool_entry(11),
+            assistant_entry(12, "Follow-up", Some("stop")),
+        ]);
+        assert!(prompt_for_resend(&orphan_room, 10).is_none());
+        assert!(prompt_for_resend(&orphan_room, 12).is_none());
+
+        // Non-prefixed module-presented user entries are skipped; prefixed ones are resendable.
+        let presented_room = make_room(vec![
+            user_entry(1, "Real user prompt"),
+            presented_user_entry(2, "Module event", false),
+            assistant_entry(3, "Reply after module event", Some("stop")),
+            presented_user_entry(4, "Prefixed prompt", true),
+            assistant_entry(5, "Reply after prefixed prompt", Some("stop")),
+        ]);
+        assert!(prompt_for_resend(&presented_room, 2).is_none());
+        assert_eq!(
+            prompt_for_resend(&presented_room, 3).map(ClientEntry::id),
+            Some(1)
+        );
+        assert_eq!(
+            prompt_for_resend(&presented_room, 4).map(ClientEntry::id),
+            Some(4)
+        );
+        assert_eq!(
+            prompt_for_resend(&presented_room, 5).map(ClientEntry::id),
+            Some(4)
+        );
+
+        // Attachment list is stripped from prompt text before editing.
+        let with_files = user_entry(
+            9,
+            "Review this diff\n\nAttached files (saved on the server):\n- patch.diff",
+        );
+        assert_eq!(prompt_written_text(&with_files), "Review this diff");
+    }
+
+    fn user_entry(id: u64, text: &str) -> ClientEntry {
+        ClientEntry::User {
+            id,
+            text: text.into(),
+            images: 0,
+            from: Some("u-owner".into()),
+            files: None,
+            at: None,
+            presentation: None,
+        }
+    }
+
+    fn presented_user_entry(id: u64, text: &str, prefixed: bool) -> ClientEntry {
+        ClientEntry::User {
+            id,
+            text: text.into(),
+            images: 0,
+            from: None,
+            files: None,
+            at: None,
+            presentation: Some(EntryPresentation {
+                entry_kind: "x.mod.event".into(),
+                label: "Event".into(),
+                summary: Some("summary".into()),
+                clipped: None,
+                prefixed,
+            }),
+        }
+    }
+
+    fn assistant_entry(id: u64, text: &str, stop_reason: Option<&str>) -> ClientEntry {
+        ClientEntry::Assistant {
+            id,
+            blocks: vec![ClientBlock::Text { text: text.into() }],
+            stop_reason: stop_reason.map(str::to_string),
+            error: None,
+            model: Some("claude-sonnet-4-6".into()),
+            provider: Some("anthropic".into()),
+            at: None,
+            partial: None,
+        }
+    }
+
+    fn tool_entry(id: u64) -> ClientEntry {
+        ClientEntry::ToolResult {
+            id,
+            call_id: format!("call-{id}"),
+            name: "bash".into(),
+            text: "ok".into(),
+            is_error: false,
+            at: None,
+            details: None,
+            clipped: None,
+            images: None,
+            partial: None,
+        }
+    }
+
+    fn make_room(entries: Vec<ClientEntry>) -> RoomState {
+        let mut room = RoomState {
+            header: ConversationHeader {
+                id: 101,
+                kind: "session".into(),
+                title: "Test session".into(),
+                cwd: "/tmp/repo".into(),
+                in_repository: Some(true),
+                ..ConversationHeader::default()
+            },
+            ..RoomState::default()
+        };
+        for entry in entries {
+            let id = entry.id();
+            room.order.push(id);
+            room.entries.insert(id, entry);
+        }
+        room
+    }
+
+    fn make_state(
+        room: RoomState,
+        role: &str,
+        sessions_scope: Option<Vec<u64>>,
+        worktree_released: Option<WorktreeReleased>,
+    ) -> (DesktopState, tokio_mpsc::UnboundedReceiver<BackendCommand>) {
+        let (tx, rx) = tokio_mpsc::unbounded_channel();
+        let mut st = DesktopState::new(Some(tx), None);
+        st.app.user.id = "u-me".into();
+        st.app.user.name = "Tester".into();
+        st.app.user.role = role.into();
+        st.app.user.sessions = sessions_scope;
+        st.app.models.push(ModelSummary {
+            provider: "anthropic".into(),
+            id: "claude-opus-4-6".into(),
+            name: "Claude Opus 4.6".into(),
+            context_window: 200_000,
+            reasoning: true,
+            images: true,
+            levels: vec![],
+            scoped: None,
+            sign_in: None,
+        });
+        let cid = room.header.id;
+        st.app.sessions.push(SessionListItem {
+            id: cid,
+            title: Some(room.header.title.clone()),
+            cwd: room.header.cwd.clone(),
+            worktree_released,
+            ..SessionListItem::default()
+        });
+        st.app.rooms.insert(cid, room);
+        st.app.active_session = Some(cid);
+        (st, rx)
+    }
+
+    fn run_ui(st: DesktopState) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1440.0, 900.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..3 {
+            rt.frame(step as f64 * 0.1);
+        }
+        rt
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn drain_cmds(rx: &mut tokio_mpsc::UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
+        let mut out = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            out.push(cmd);
+        }
+        out
+    }
+
+    #[test]
+    fn b107b_p078_resend_same_model_from_assistant_uses_preceding_user_id() {
+        let room = make_room(vec![
+            user_entry(1, "Explain the borrow checker"),
+            assistant_entry(2, "Running a tool", Some("toolUse")),
+            tool_entry(3),
+            assistant_entry(4, "Here is the final answer.", Some("stop")),
+        ]);
+        let (mut st, mut rx) = make_state(room, "owner", None, None);
+        st.open_overlay(Overlay::MessageActions { entry_id: 4 });
+        let mut rt = run_ui(st);
+
+        assert_no_horizontal_overflow(&rt, "message-actions", "message sheet assistant");
+        assert!(has_key(&rt, "msg-act-fork"));
+        assert!(has_key(&rt, "msg-act-resend-same"));
+
+        rt.click("msg-act-resend-same");
+        rt.frame(0.4);
+
+        let cmds = drain_cmds(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::ResendEntry {
+                    id: 101,
+                    entry_id: 1,
+                    text: None,
+                    model: None,
+                    worktree: false,
+                }
+            )),
+            "expected ResendEntry for user entry 1, got: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn b107b_p078_resend_another_model_from_assistant_uses_preceding_user_id() {
+        let room = make_room(vec![
+            user_entry(1, "Explain the borrow checker"),
+            assistant_entry(4, "Here is the final answer.", Some("stop")),
+        ]);
+        let (mut st, mut rx) = make_state(room, "owner", None, None);
+        st.open_overlay(Overlay::MessageActions { entry_id: 4 });
+        let mut rt = run_ui(st);
+
+        rt.click("msg-act-resend-model");
+        rt.frame(0.4);
+        rt.frame(0.5);
+        rt.click("resend-model-anthropic-claude-opus-4-6");
+        rt.frame(0.6);
+
+        let cmds = drain_cmds(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::ResendEntry {
+                    id: 101,
+                    entry_id: 1,
+                    text: None,
+                    model: Some((prov, mid)),
+                    worktree: false,
+                } if prov == "anthropic" && mid == "claude-opus-4-6"
+            )),
+            "expected ResendEntry with model for user entry 1, got: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn b107b_p078_edit_and_send_from_assistant_prefills_prompt_and_resends_user_id() {
+        let room = make_room(vec![
+            user_entry(1, "Explain the borrow checker"),
+            assistant_entry(4, "Here is the final answer.", Some("stop")),
+        ]);
+        let (mut st, mut rx) = make_state(room, "owner", None, None);
+        st.open_overlay(Overlay::MessageActions { entry_id: 4 });
+        let mut rt = run_ui(st);
+
+        rt.click("msg-act-edit");
+        rt.frame(0.4);
+        rt.frame(0.5);
+
+        assert!(rt.state.message_sheet_edit_mode);
+        assert_eq!(
+            rt.state.message_sheet_edit_text,
+            "Explain the borrow checker",
+            "edit box must prefill with the preceding user prompt, not the reply"
+        );
+
+        rt.click("msg-act-edit-send");
+        rt.frame(0.6);
+
+        let cmds = drain_cmds(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::ResendEntry {
+                    id: 101,
+                    entry_id: 1,
+                    text: Some(txt),
+                    model: None,
+                    worktree: false,
+                } if txt == "Explain the borrow checker"
+            )),
+            "expected ResendEntry for user entry 1 with prompt text, got: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn b107b_p078_assistant_without_preceding_user_hides_resend_keeps_fork() {
+        let room = make_room(vec![assistant_entry(10, "Opening reply", Some("stop"))]);
+        let (mut st, _rx) = make_state(room, "owner", None, None);
+        st.open_overlay(Overlay::MessageActions { entry_id: 10 });
+        let rt = run_ui(st);
+
+        assert!(has_key(&rt, "msg-act-fork"));
+        assert!(!has_key(&rt, "msg-act-edit"));
+        assert!(!has_key(&rt, "msg-act-resend-same"));
+        assert!(!has_key(&rt, "msg-act-resend-model"));
+    }
+
+    #[test]
+    fn b107b_p077_viewer_hides_fork_and_resend_rows() {
+        let room = make_room(vec![
+            user_entry(1, "Prompt"),
+            assistant_entry(4, "Reply", Some("stop")),
+        ]);
+        let (mut st, _rx) = make_state(room, "viewer", None, None);
+        st.open_overlay(Overlay::MessageActions { entry_id: 4 });
+        let rt = run_ui(st);
+
+        assert!(!has_key(&rt, "msg-act-fork"));
+        assert!(!has_key(&rt, "msg-act-edit"));
+        assert!(!has_key(&rt, "msg-act-resend-same"));
+        assert!(!has_key(&rt, "msg-act-resend-model"));
+        assert!(!has_key(&rt, "msg-sheet-wt-toggle"));
+        assert!(has_key(&rt, "msg-act-copy"));
+    }
+
+    #[test]
+    fn b107b_p077_subagent_scoped_released_worktree_and_entry_kind_rules() {
+        // 1. Subagent room hides fork and resend.
+        let mut sub_room = make_room(vec![
+            user_entry(1, "Task"),
+            assistant_entry(2, "Done", Some("stop")),
+        ]);
+        sub_room.header.kind = "subagent".into();
+        let (mut st, _rx) = make_state(sub_room, "owner", None, None);
+        st.open_overlay(Overlay::MessageActions { entry_id: 2 });
+        let rt = run_ui(st);
+        assert!(!has_key(&rt, "msg-act-fork"));
+        assert!(!has_key(&rt, "msg-act-resend-same"));
+        assert!(!has_key(&rt, "msg-act-edit"));
+
+        // 2. Scoped user (invited to one session) hides fork and resend.
+        let room = make_room(vec![
+            user_entry(1, "Task"),
+            assistant_entry(2, "Done", Some("stop")),
+        ]);
+        let (mut st, _rx) = make_state(room, "collaborator", Some(vec![101]), None);
+        st.open_overlay(Overlay::MessageActions { entry_id: 2 });
+        let rt = run_ui(st);
+        assert!(!has_key(&rt, "msg-act-fork"));
+        assert!(!has_key(&rt, "msg-act-resend-same"));
+
+        // 3. Released worktree hides fork and resend and shows notice without overflow.
+        let room = make_room(vec![
+            user_entry(1, "Task"),
+            assistant_entry(2, "Done", Some("stop")),
+        ]);
+        let (mut st, _rx) = make_state(
+            room,
+            "owner",
+            None,
+            Some(WorktreeReleased {
+                branch: "wt-1".into(),
+                source: Some("main".into()),
+                at: 1000,
+                state: "released".into(),
+            }),
+        );
+        st.open_overlay(Overlay::MessageActions { entry_id: 2 });
+        let rt = run_ui(st);
+        assert_no_horizontal_overflow(&rt, "message-actions", "released worktree notice");
+        assert!(!has_key(&rt, "msg-act-fork"));
+        assert!(!has_key(&rt, "msg-act-resend-same"));
+        assert!(!has_key(&rt, "msg-sheet-wt-toggle"));
+        assert!(has_key(&rt, "msg-sheet-wt-released"));
+
+        // 4. User entry hides Fork from here, keeps Edit & Send again.
+        let room = make_room(vec![
+            user_entry(1, "Task"),
+            assistant_entry(2, "Calling tool", Some("toolUse")),
+            tool_entry(3),
+            assistant_entry(4, "Done", Some("stop")),
+            presented_user_entry(5, "Module event", false),
+        ]);
+        let (mut st, _rx) = make_state(room.clone(), "owner", None, None);
+        st.open_overlay(Overlay::MessageActions { entry_id: 1 });
+        let rt = run_ui(st);
+        assert!(!has_key(&rt, "msg-act-fork"));
+        assert!(has_key(&rt, "msg-act-edit"));
+        assert!(has_key(&rt, "msg-act-resend-same"));
+        assert!(has_key(&rt, "msg-act-resend-model"));
+
+        // 5. ToolResult entry hides Fork and Resend.
+        let (mut st, _rx) = make_state(room.clone(), "owner", None, None);
+        st.open_overlay(Overlay::MessageActions { entry_id: 3 });
+        let rt = run_ui(st);
+        assert!(!has_key(&rt, "msg-act-fork"));
+        assert!(!has_key(&rt, "msg-act-edit"));
+        assert!(!has_key(&rt, "msg-act-resend-same"));
+        assert!(!has_key(&rt, "msg-act-resend-model"));
+
+        // 6. Unfinished toolUse assistant reply hides Fork from here, keeps Resend.
+        let (mut st, _rx) = make_state(room.clone(), "owner", None, None);
+        st.open_overlay(Overlay::MessageActions { entry_id: 2 });
+        let rt = run_ui(st);
+        assert!(!has_key(&rt, "msg-act-fork"));
+        assert!(has_key(&rt, "msg-act-resend-same"));
+
+        // 7. Non-prefixed module-presented user entry hides Fork and Resend.
+        let (mut st, _rx) = make_state(room, "owner", None, None);
+        st.open_overlay(Overlay::MessageActions { entry_id: 5 });
+        let rt = run_ui(st);
+        assert!(!has_key(&rt, "msg-act-fork"));
+        assert!(!has_key(&rt, "msg-act-edit"));
+        assert!(!has_key(&rt, "msg-act-resend-same"));
+        assert!(!has_key(&rt, "msg-act-resend-model"));
+
+        // 8. PiP room hides Fork and Resend.
+        let mut pip_room = make_room(vec![
+            user_entry(1, "Hey PiP"),
+            assistant_entry(2, "Hi there", Some("stop")),
+        ]);
+        pip_room.header.pip = Some(true);
+        let (mut st, _rx) = make_state(pip_room, "owner", None, None);
+        st.open_overlay(Overlay::MessageActions { entry_id: 2 });
+        let rt = run_ui(st);
+        assert!(!has_key(&rt, "msg-act-fork"));
+        assert!(!has_key(&rt, "msg-act-edit"));
+        assert!(!has_key(&rt, "msg-act-resend-same"));
+        assert!(!has_key(&rt, "msg-act-resend-model"));
+    }
 }
 
