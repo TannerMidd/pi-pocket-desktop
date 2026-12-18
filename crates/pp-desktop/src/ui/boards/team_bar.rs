@@ -2332,5 +2332,91 @@ mod tests {
             );
         }
     }
-}
 
+    /// X-101: a new job list of a worker session (`BackgroundLoaded`, no session change) must
+    /// reach the open Stop confirm: the team bar memo reads a background revision.
+    #[test]
+    fn t57_x101_new_background_tasks_redraw_the_team_bar() {
+        let (mut st, mut rx) = base_state();
+        let mut w = linked_worker(201, "Builder");
+        w.busy = true;
+        st.app.sessions.push(w);
+        let mut worker_room = RoomState::default();
+        worker_room.header.id = 201;
+        worker_room.background = vec![BackgroundTaskItem {
+            id: "t-11".into(),
+            task_id: 11,
+            command: "cargo test".into(),
+            status: "running".into(),
+            ..Default::default()
+        }];
+        st.app.rooms.insert(201, worker_room);
+
+        let mut rt = run_app(st, (1280.0, 900.0));
+        rt.click("team-stop-201");
+        rt.frame(0.1);
+        drain_cmds(&mut rx);
+        let text = element_text_inside(&rt, "team-stop-also-jobs-201");
+        assert!(text.contains("Also stop its"), "{text:?}");
+        assert!(!text.contains("3 jobs"), "{text:?}");
+
+        let tasks: Vec<BackgroundTaskItem> = ["cargo test", "npm run watch", "vite dev"]
+            .iter()
+            .enumerate()
+            .map(|(i, cmd)| BackgroundTaskItem {
+                id: format!("t-{i}"),
+                task_id: i as u64,
+                command: (*cmd).into(),
+                status: "running".into(),
+                ..Default::default()
+            })
+            .collect();
+        let before = rt.state.app.sessions_rev;
+        rt.update(move |s, _tx| {
+            s.take_backend_event(crate::worker::BackendEvent::Server(
+                pp_protocol::ServerEvent::BackgroundLoaded {
+                    conversation_id: 201,
+                    tasks,
+                },
+            ));
+        });
+        rt.frame(0.2);
+        assert_eq!(rt.state.app.sessions_rev, before, "no session change");
+        let text = element_text_inside(&rt, "team-stop-also-jobs-201");
+        assert!(text.contains("Also stop its 3 jobs"), "stale job label: {text:?}");
+    }
+
+    /// X-101: a change of the approval rule (or of the person's role) redraws the team bar.
+    #[test]
+    fn t57_x101_approval_rule_change_redraws_the_team_bar() {
+        let (mut st, _rx) = base_state();
+        st.app.user.id = "u-alice".into();
+        st.app.user.role = "member".into();
+        let mut w = linked_worker(201, "Alice worker");
+        w.waiting = true;
+        w.busy = true;
+        w.approval = Some(brief_approval(
+            "appr-own",
+            201,
+            "bash",
+            "ls -la",
+            None,
+            Some("u-alice"),
+        ));
+        st.app.sessions.push(w);
+
+        let mut rt = run_app(st, (1280.0, 900.0));
+        assert!(has_key(&rt, "team-allow-201"), "no rule: Allow shows");
+
+        rt.update(|s, _tx| s.app.server_meta.approval_rule = Some("others".into()));
+        rt.frame(0.2);
+        assert!(
+            !has_key(&rt, "team-allow-201"),
+            "rule \"others\": a member must not get Allow on an own call"
+        );
+
+        rt.update(|s, _tx| s.app.user.role = "owner".into());
+        rt.frame(0.3);
+        assert!(has_key(&rt, "team-allow-201"), "the owner gets Allow again");
+    }
+}

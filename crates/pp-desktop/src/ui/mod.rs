@@ -262,6 +262,14 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
                 s.app.work_cleared_at.get(&rid).copied().unwrap_or(0),
                 theme_key,
             ),
+            // The jobs of worker sessions, the Stop-jobs box, and who may allow a call (X-101).
+            (
+                s.app.background_rev,
+                s.team_bar_stop_jobs,
+                s.app.server_meta.approval_rule.as_deref(),
+                s.app.user.role.as_str(),
+                s.app.user.id.as_str(),
+            ),
         );
 
         main_pane = main_pane
@@ -332,13 +340,16 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
                     s.diff_wrap,
                     s.diff_selected_idx,
                     s.app.viewed_diffs.len(),
-                    s.app.peeks.len(),
+                    s.app.peeks_rev,
                     s.app.subagents_board.len(),
                     s.decoded_images.len(),
                 ),
                 (
                     insp_room_sig,
                     s.app.user.role.as_str(),
+                    // Peeks: who may allow a call (X-130).
+                    s.app.server_meta.approval_rule.as_deref(),
+                    s.app.user.id.as_str(),
                     s.file_filter_edit.text.as_str(),
                     theme_key,
                 ),

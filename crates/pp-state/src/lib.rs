@@ -1119,4 +1119,51 @@ mod tests {
         assert!(st.notices.is_empty());
         assert!(st.front_notice(None).is_none());
     }
+
+    /// X-149: a `seen` mark from another device bumps `sessions_rev` (the sidebar memo key);
+    /// the same mark again does not.
+    #[test]
+    fn t57_x149_seen_from_another_device_bumps_sessions_rev() {
+        let mut st = AppState::default();
+        let before = st.sessions_rev;
+        apply_server_event(
+            &mut st,
+            ServerEvent::Seen(HashMap::from([("7".to_string(), 1_000_u64)])),
+        );
+        assert_eq!(st.seen_at.get(&7), Some(&1_000));
+        assert_ne!(st.sessions_rev, before, "a new mark must redraw the sidebar");
+
+        let after = st.sessions_rev;
+        apply_server_event(
+            &mut st,
+            ServerEvent::Seen(HashMap::from([("7".to_string(), 1_000_u64)])),
+        );
+        assert_eq!(st.sessions_rev, after, "the same mark changes nothing");
+    }
+
+    /// X-101 / X-130: a background list, a running board and a peek bump their revisions.
+    #[test]
+    fn t57_x101_x130_background_and_peeks_bump_their_revisions() {
+        let mut st = AppState::default();
+        apply_server_event(
+            &mut st,
+            ServerEvent::BackgroundLoaded {
+                conversation_id: 7,
+                tasks: Vec::new(),
+            },
+        );
+        assert_eq!(st.background_rev, 1);
+        apply_server_event(&mut st, ServerEvent::RunningBoardLoaded(Default::default()));
+        assert_eq!(st.background_rev, 2);
+        apply_server_event(
+            &mut st,
+            ServerEvent::Peek(pp_protocol::types::PeekSummary {
+                conversation_id: 7,
+                lines: Vec::new(),
+                agents: Vec::new(),
+                approvals: Vec::new(),
+            }),
+        );
+        assert_eq!(st.peeks_rev, 1);
+    }
 }

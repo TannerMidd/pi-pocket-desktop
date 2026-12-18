@@ -89,10 +89,15 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             state.folder_favorites = favs;
         }
         ServerEvent::Seen(seen_map) => {
+            let mut changed = false;
             for (k, ts) in seen_map {
                 if let Ok(id) = k.parse::<ConversationId>() {
-                    state.seen_at.insert(id, ts);
+                    changed |= state.seen_at.insert(id, ts) != Some(ts);
                 }
+            }
+            // A read on another device must reach the sidebar memo (X-149).
+            if changed {
+                state.sessions_rev = state.sessions_rev.wrapping_add(1);
             }
         }
         ServerEvent::Missing(missing) => {
@@ -305,6 +310,7 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
             tasks,
         } => {
             state.rooms.entry(conversation_id).or_default().background = tasks;
+            state.background_rev = state.background_rev.wrapping_add(1);
         }
         ServerEvent::BackgroundOutputLoaded {
             conversation_id,
@@ -326,12 +332,14 @@ pub fn apply_server_event(state: &mut AppState, ev: ServerEvent) {
         // ── end of boards.running lane header ──
         ServerEvent::RunningBoardLoaded(board) => {
             state.running_board = Some(board);
+            state.background_rev = state.background_rev.wrapping_add(1);
         }
         // ── lane: boards.team ─────────────────────────────────────────────
         //    boards.team: add new items at the end of this lane.
         // ── end of boards.team lane header ──
         ServerEvent::Peek(peek) => {
             state.peeks.insert(peek.conversation_id, peek);
+            state.peeks_rev = state.peeks_rev.wrapping_add(1);
         }
         ServerEvent::SubagentsBoardLoaded(entries) => {
             state.subagents_board = entries;

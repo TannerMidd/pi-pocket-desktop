@@ -934,5 +934,66 @@ mod tests {
         );
         assert_no_horizontal_overflow(&rt, "peeks-tab", "peek card after live peek load");
     }
-}
 
+    fn t57_has_text(rt: &Runtime<DesktopState>, needle: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(needle)))
+    }
+
+    fn t57_peek_event(text: &str) -> crate::worker::BackendEvent {
+        crate::worker::BackendEvent::Server(pp_protocol::ServerEvent::Peek(PeekSummary {
+            conversation_id: PEEK_ID,
+            lines: vec![json!({ "text": text })],
+            agents: Vec::new(),
+            approvals: Vec::new(),
+        }))
+    }
+
+    /// X-130: a new peek line with the same number of peeks shows at once: the inspector memo
+    /// reads a peeks revision, not the count.
+    #[test]
+    fn t57_x130_new_peek_line_with_the_same_count_redraws_peeks() {
+        let (st, _rx) = peeks_state(None);
+        let mut rt = run_app(st, (1280.0, 900.0));
+        let first = t57_peek_event("Running cargo test");
+        rt.update(move |s, _tx| s.take_backend_event(first));
+        rt.frame(0.2);
+        assert!(t57_has_text(&rt, "Running cargo test"));
+
+        let second = t57_peek_event("Writing the report");
+        rt.update(move |s, _tx| s.take_backend_event(second));
+        rt.frame(0.3);
+        assert_eq!(rt.state.app.peeks.len(), 1, "same count");
+        assert!(
+            t57_has_text(&rt, "Writing the report"),
+            "the new peek line must show"
+        );
+        assert!(!t57_has_text(&rt, "Running cargo test"));
+    }
+
+    /// X-130: the approval rule changes who gets Allow in a peek card.
+    #[test]
+    fn t57_x130_approval_rule_change_redraws_peeks() {
+        let (mut st, _rx) = peeks_state(Some(brief(
+            "appr-own",
+            PEEK_ID,
+            "bash",
+            "ls -la",
+            None,
+            Some("u-alice"),
+        )));
+        st.app.user.id = "u-alice".into();
+        st.app.user.role = "member".into();
+        let card_key = format!("peek-card-{PEEK_ID}");
+        let mut rt = run_app(st, (1280.0, 900.0));
+        assert!(has_named_in_card(&rt, &card_key, "Allow"), "no rule: Allow");
+
+        rt.update(|s, _tx| s.app.server_meta.approval_rule = Some("others".into()));
+        rt.frame(0.2);
+        assert!(
+            !has_named_in_card(&rt, &card_key, "Allow"),
+            "rule \"others\": a member must not get Allow on an own call"
+        );
+    }
+}

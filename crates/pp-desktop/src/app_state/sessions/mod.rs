@@ -240,30 +240,10 @@ impl DesktopState {
     }
 
     pub fn open_inspector(&mut self, tab: InspectorTab) {
-        let was_browser = self.app.inspector == InspectorTab::Browser;
-        let was_subagents = self.app.inspector == InspectorTab::Subagents;
-        let was_pip = self.app.inspector == InspectorTab::Pip;
-        let was_peeks = self.app.inspector == InspectorTab::Peeks;
+        let was = self.app.inspector;
         self.app.toggle_inspector(tab);
         let now = self.app.inspector;
-
-        if was_browser && now != InspectorTab::Browser {
-            self.send_command(BackendCommand::StopBrowserFrames);
-        }
-        // The board and the tab share one server subscription: it ends when neither shows.
-        if was_subagents
-            && now != InspectorTab::Subagents
-            && !matches!(self.workspace_board, Some(WorkspaceBoard::Subagents))
-        {
-            self.send_command(BackendCommand::SubscribeSubagents { on: false });
-        }
-        if was_pip && now != InspectorTab::Pip {
-            self.dispatch(AppAction::TogglePip(false));
-        }
-        if was_peeks && now != InspectorTab::Peeks {
-            // An empty list ends the peeks of this connection (TR-14, `web/peeks.js`).
-            self.dispatch(AppAction::SubscribePeeks(Vec::new()));
-        }
+        self.leave_inspector_tab(was, now);
 
         if now == InspectorTab::None {
             return;
@@ -305,6 +285,28 @@ impl DesktopState {
                 self.open_design_studio(self.design.selected_artifact.clone());
             }
             InspectorTab::None => {}
+        }
+    }
+
+    /// Ends what the inspector tab `was` keeps live when the inspector shows `now` instead:
+    /// browser frames, the subagents subscription (unless the board still shows), PiP, and peeks.
+    /// Every way that changes the tab uses it (X-106).
+    pub(crate) fn leave_inspector_tab(&mut self, was: InspectorTab, now: InspectorTab) {
+        if was == now {
+            return;
+        }
+        match was {
+            InspectorTab::Browser => self.send_command(BackendCommand::StopBrowserFrames),
+            // The board and the tab share one server subscription: it ends when neither shows.
+            InspectorTab::Subagents
+                if !matches!(self.workspace_board, Some(WorkspaceBoard::Subagents)) =>
+            {
+                self.send_command(BackendCommand::SubscribeSubagents { on: false });
+            }
+            InspectorTab::Pip => self.dispatch(AppAction::TogglePip(false)),
+            // An empty list ends the peeks of this connection (TR-14, `web/peeks.js`).
+            InspectorTab::Peeks => self.dispatch(AppAction::SubscribePeeks(Vec::new())),
+            _ => {}
         }
     }
 
