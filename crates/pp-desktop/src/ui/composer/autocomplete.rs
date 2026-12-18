@@ -636,7 +636,7 @@ mod tests {
             url: None,
             token: None,
             data_dir: None,
-            repo_dir: std::path::PathBuf::from("/mnt/games/Development/pi-pocket"),
+            repo_dir: None,
             auto_spawn: false,
             access_mode: None,
             demo_scene: Some("chat".into()),
