@@ -9,14 +9,14 @@ use pp_state::{
     Priority, SidebarTab, Slot, filter_sessions, folder_color_hex, group_sessions_priority,
 };
 use rune::{Cursor, El, TextStyle, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::boards::local_date_bucket;
 use crate::ui::icons;
-use crate::ui::sheets_settings::widgets::sheet_button;
+use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
 use crate::worker::cmd_schedules::{TzData, local_tz};
 
 use super::row::render_session_row_with_priority;
@@ -435,6 +435,17 @@ fn apply_priority_hold<'a>(
     });
 }
 
+/// A group head as a keyboard disclosure button (web `group-head`, `aria-expanded`): the role,
+/// `label` as its name, a Tab stop with the kit focus ring, and Return and Space. `content`
+/// carries its own `on_press`.
+fn group_head_button(content: El, label: String, expanded: bool, k: &Kit) -> El {
+    headless::Button::new(kit_focus_ring(content.cursor(Cursor::Pointer).hit(), k))
+        .label(label)
+        .expanded(expanded)
+        .press_on_return(true)
+        .build()
+}
+
 fn render_ready_section_header(
     count: usize,
     unread_ids: Vec<ConversationId>,
@@ -478,27 +489,26 @@ fn render_ready_section_header(
         );
 
     if !unread_ids.is_empty() {
-        bar = bar.child(
+        bar = bar.child(sheet_button(
             el().key("sec-ready-mark-all-read")
                 .h(24.0)
                 .px(6.0)
                 .center()
                 .radius(t.r_row)
                 .hover_fill(t.card)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .role("button")
-                .label("Mark all read")
                 .help("Mark all sessions in Ready to read as read")
-                .on_press(move |st: &mut DesktopState| {
-                    mark_group_all_read(st, &unread_ids);
-                })
                 .child(
                     text("Mark all read")
                         .font(TextStyle::new(10.5, 520.0).lh(13.0))
                         .color(t.muted),
                 ),
-        );
+            "Mark all read",
+            false,
+            k,
+            move |st: &mut DesktopState| {
+                mark_group_all_read(st, &unread_ids);
+            },
+        ));
     }
 
     bar
@@ -701,43 +711,46 @@ pub(super) fn render_grouped_sessions_list(
                     } else {
                         &icons::CHEVRON_RIGHT
                     };
-                    list_inner = list_inner.child(
-                        row()
-                            .key("sec-quiet-toggle")
-                            .w_full()
-                            .px(6.0)
-                            .pt(6.0)
-                            .pb(2.0)
-                            .gap(5.0)
-                            .items_center()
-                            .cursor(Cursor::Pointer)
-                            .radius(t.r_row)
-                            .hover_fill(t.card)
-                            .hit()
-                            .on_press(|st: &mut DesktopState| {
-                                st.quiet_expanded = !st.quiet_expanded;
-                            })
-                            .child(icons::svg(quiet_chevron, 12.0, t.faint))
-                            .child(
-                                text("Quiet")
-                                    .font(k.ty.small_medium)
-                                    .color(t.muted)
-                                    .truncate()
-                                    .shrink()
-                                    .min_w(0.0),
-                            )
-                            .child(
-                                el().px(5.0)
-                                    .py(1.0)
-                                    .radius(t.r_pill)
-                                    .fill(t.well)
-                                    .child(
-                                        text(quiet_count.to_string())
-                                            .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
-                                            .color(t.muted),
-                                    ),
-                            ),
-                    );
+                    let quiet_head = row()
+                        .key("sec-quiet-toggle")
+                        .w_full()
+                        .min_h(24.0)
+                        .px(6.0)
+                        .pt(6.0)
+                        .pb(2.0)
+                        .gap(5.0)
+                        .items_center()
+                        .radius(t.r_row)
+                        .hover_fill(t.card)
+                        .child(icons::svg(quiet_chevron, 12.0, t.faint).a11y_hidden())
+                        .child(
+                            text("Quiet")
+                                .font(k.ty.small_medium)
+                                .color(t.muted)
+                                .truncate()
+                                .shrink()
+                                .min_w(0.0),
+                        )
+                        .child(
+                            el().px(5.0)
+                                .py(1.0)
+                                .radius(t.r_pill)
+                                .fill(t.well)
+                                .child(
+                                    text(quiet_count.to_string())
+                                        .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
+                                        .color(t.muted),
+                                ),
+                        );
+                    // AY-03 (web `group-head`): a keyboard disclosure button.
+                    list_inner = list_inner.child(group_head_button(
+                        quiet_head.on_press(|st: &mut DesktopState| {
+                            st.quiet_expanded = !st.quiet_expanded;
+                        }),
+                        format!("Quiet {quiet_count}"),
+                        quiet_open,
+                        k,
+                    ));
                     if let Some(active_sess) = active_in_folded_quiet {
                         note_first(active_sess.id, "quiet");
                         list_inner = list_inner.child(render_session_row_with_priority(
@@ -886,11 +899,13 @@ pub(super) fn render_grouped_sessions_list(
                     let is_open =
                         searching || filtering_tags || !s.app.expanded_groups.contains(&collapse_key);
 
-                    list_inner = list_inner.child(render_date_bucket_header(
-                        *bucket,
-                        items.len(),
+                    // AY-03: the date head keeps its own press handler and gets the button
+                    // role, a name, the Tab stop and the focus ring.
+                    list_inner = list_inner.child(group_head_button(
+                        render_date_bucket_header(*bucket, items.len(), is_open, t),
+                        format!("{} {}", bucket.heading(), items.len()),
                         is_open,
-                        t,
+                        k,
                     ));
 
                     if is_open {
