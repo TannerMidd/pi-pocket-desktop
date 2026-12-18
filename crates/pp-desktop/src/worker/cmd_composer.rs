@@ -11,12 +11,8 @@ const MAX_UPLOAD_PREVIEW_BYTES: usize = 5 * 1024 * 1024;
 ///
 /// `ForkSession` and `ResendEntry` do not switch here: they emit
 /// `BackendEvent::SwitchedToNewSession`, and `select_session` sends the one switch (TR-13).
-/// `_conn_id` and `_seq` stay in the signature until the `dispatch.rs` composer lanes drop them.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle(
     client: PocketClient,
-    _conn_id: Option<String>,
-    _seq: u64,
     emit: &Arc<dyn Fn(BackendEvent) + Send + Sync>,
     emit_srv: &Arc<dyn Fn(ServerEvent) + Send + Sync>,
     cmd: BackendCommand,

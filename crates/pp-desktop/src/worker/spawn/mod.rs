@@ -1180,13 +1180,6 @@ pub fn spawn_backend_worker(
                                 let emit_ev = scope.emit.clone();
                                 let emit_srv = scope.emit_server.clone();
                                 let bg_map = bg_attempt_ids.clone();
-                                if matches!(
-                                    other,
-                                    BackendCommand::ForkSession { .. }
-                                        | BackendCommand::ResendEntry { .. }
-                                ) {
-                                    switch_seq += 1;
-                                }
                                 let seq = subscription_seqs.next(&other).unwrap_or(switch_seq);
                                 let guard_update = server_app_owned.load(Ordering::Relaxed)
                                     && matches!(other, BackendCommand::ApplyUpdates { .. });

@@ -1998,8 +1998,8 @@ impl DesktopState {
                 room.agent.cwd = cwd.clone();
                 self.app.sessions.insert(0, item);
                 self.app.rooms.insert(next_id, room);
-                self.app.active_session = Some(next_id);
                 self.app.active_modal = None;
+                self.select_session(next_id);
             }
             AppAction::Connect { url, token } => {
                 self.app.server_url = url.clone();
