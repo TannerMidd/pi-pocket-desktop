@@ -640,9 +640,9 @@ const BUDGET_A11Y_11: PkgBudget = PkgBudget {
         "family-scope-",
     ],
     rows: &[
-        (View::RunningBoard, WIDE, budget(0, 5, 9, 0, 0, 0, 3)),
-        (View::RunningBoard, SMALL, budget(0, 5, 9, 0, 0, 0, 3)),
-        (View::SessionIndex, WIDE, budget(0, 4, 0, 0, 0, 0, 0)),
+        (View::RunningBoard, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::RunningBoard, SMALL, budget(0, 0, 0, 0, 0, 0, 0)),
+        (View::SessionIndex, WIDE, budget(0, 0, 0, 0, 0, 0, 0)),
     ],
 };
 
