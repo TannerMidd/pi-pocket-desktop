@@ -581,6 +581,10 @@ pub fn render_transcript_pane(
     // Gentle bottom breathing room above the composer.
     content = content.child(el().key(format!("{pane_key}-bottom-pad")).h(14.0));
 
+    let has_approvals = !room.approvals.is_empty();
+    let approval_out_of_view = has_approvals && !approvals_in_view.unwrap_or(!far_from_bottom);
+    let show_jump_pill = approval_out_of_view || (!has_approvals && far_from_bottom);
+
     let pane_for_far = pane_key.to_string();
     let pane_for_unmount = pane_key.to_string();
     let fr = k
@@ -591,7 +595,15 @@ pub fn render_transcript_pane(
     // expand the revealed rect by the focused control's outer focus ring. Reserve ring width +
     // outward offset (+ 2 pt breathing room) so Tab-scrolled transcript controls never clip their
     // focus ring at the scroll viewport edge.
+    // SN-04: While the floating Jump pill shows at the bottom-right, also clear the pill height,
+    // its bottom inset, and a small gap so Tab-revealed controls and their focus rings stop above
+    // the pill (Rune's `El::scroll_margin` is symmetric, so top headroom stays >= `ring_headroom`).
     let ring_headroom = (fr.width + fr.offset.max(0.0) + 2.0).max(4.0);
+    let scroll_margin = if show_jump_pill {
+        ring_headroom + jump_pill_clearance(k)
+    } else {
+        ring_headroom
+    };
     let mut scroll_col = col()
         .key(format!("{pane_key}-scroll"))
         .label("Transcript")
@@ -601,7 +613,7 @@ pub fn render_transcript_pane(
         .w_full()
         .items_center()
         .scroll(ScrollSpec { stick_bottom: true })
-        .scroll_margin(ring_headroom)
+        .scroll_margin(scroll_margin)
         .on_far_from_bottom_if(0.0, None, move |st: &mut DesktopState, far| {
             let slot = st
                 .pane_scroll
@@ -652,9 +664,7 @@ pub fn render_transcript_pane(
         .child(el().key(format!("{pane_key}-top-gap")).h(6.0))
         .child(viewport);
 
-    let has_approvals = !room.approvals.is_empty();
-    let approval_out_of_view = has_approvals && !approvals_in_view.unwrap_or(!far_from_bottom);
-    if approval_out_of_view || (!has_approvals && far_from_bottom) {
+    if show_jump_pill {
         let approval_label = approval_out_of_view.then(|| pending_approval_label(&room.approvals));
         root = root.child(render_jump_pill(
             pane_key,
@@ -1435,6 +1445,19 @@ fn pending_approval_label(approvals: &[ApprovalRequest]) -> &'static str {
     }
 }
 
+const JUMP_PILL_BOTTOM_INSET: f32 = 12.0;
+const JUMP_PILL_MIN_H: f32 = 28.0;
+const JUMP_PILL_PY: f32 = 5.0;
+const JUMP_PILL_BORDER: f32 = 1.0;
+const JUMP_PILL_CLEARANCE_GAP: f32 = 6.0;
+
+fn jump_pill_clearance(k: &Kit) -> f32 {
+    let pill_h = JUMP_PILL_MIN_H.max(
+        k.ty.small_medium.line_px().max(13.0) + 2.0 * (JUMP_PILL_PY + JUMP_PILL_BORDER),
+    );
+    JUMP_PILL_BOTTOM_INSET + pill_h + JUMP_PILL_CLEARANCE_GAP
+}
+
 fn render_jump_pill(
     pane_key: &str,
     approval_label: Option<&'static str>,
@@ -1471,17 +1494,17 @@ fn render_jump_pill(
         .role("button")
         .focusable(true)
         .hit()
-        .pin(None, None, Some(18.0), Some(12.0))
-        .min_h(28.0)
+        .pin(None, None, Some(18.0), Some(JUMP_PILL_BOTTOM_INSET))
+        .min_h(JUMP_PILL_MIN_H)
         .px(12.0)
-        .py(5.0)
+        .py(JUMP_PILL_PY)
         .items_center()
         .gap(6.0)
         .radius(t.r_pill)
         .fill(fill)
         .hover_fill(hover_fill)
         .press_fill(k.c.pressed)
-        .border(1.0, border)
+        .border(JUMP_PILL_BORDER, border)
         .cursor(Cursor::Pointer)
         .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
             if let Some(slot) = st.pane_scroll.get_mut().get_mut(&pane_for_press) {
@@ -3526,5 +3549,118 @@ mod tests {
     #[test]
     fn a11y25_sm03_focus_scroll_keeps_ring_headroom() {
         a11y25_sm03_check_ring_headroom();
+    }
+
+    #[inline(never)]
+    fn a11y27_sn04_check_jump_pill_clearance() {
+        let mut st = long_demo_state();
+        st.app.demo_mode = false;
+        st.transcript_limit = 100;
+        st.app.server_url = "https://pocket.example.test".into();
+        st.app.connection = pp_state::ConnectionStatus::Connected {
+            url: st.app.server_url.clone(),
+        };
+        let kit = crate::theme_kit::build_kit_cached_for_state(&st);
+        let fr = kit
+            .metrics
+            .focus_ring
+            .unwrap_or_else(|| rune_kit::FocusRingMetrics::kit(&kit));
+        let ring_extent = fr.width + fr.offset.max(0.0);
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..8 {
+            clock += 0.05;
+            rt.frame(clock);
+        }
+
+        // Scroll to top so the floating "Jump to bottom" pill shows.
+        rt.update(|_, tx| {
+            tx.release_stick_bottom("primary-scroll");
+            tx.scroll_to_instant("primary-scroll", 0.0, 0.0);
+        });
+        for _ in 0..6 {
+            clock += 0.05;
+            rt.frame(clock);
+        }
+        assert!(
+            has_key(&rt, "primary-jump-pill"),
+            "SN-04 setup: `primary-jump-pill` must show when scrolled to top"
+        );
+
+        // Start inside the top of the transcript and Tab forward until a right-aligned
+        // button (`primary-user-*-more`) triggers a bottom-edge scroll-into-view while the
+        // Jump pill is still showing.
+        rt.update(|_, tx| {
+            tx.focus("primary-user-1-more", true);
+        });
+        for _ in 0..4 {
+            clock += 0.05;
+            rt.frame(clock);
+        }
+
+        let mut target: Option<String> = None;
+        let mut steps = 0usize;
+        for step in 1..=400 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::NONE,
+            });
+            clock += 0.05;
+            rt.frame(clock);
+            let (_, off_y) = rt.scroll_offset_f64("primary-scroll").unwrap_or((0.0, 0.0));
+            if let Some(key) = rt.presented_focus_key()
+                && key.starts_with("primary-user-")
+                && key.ends_with("-more")
+                && off_y > 10.0
+                && has_key(&rt, "primary-jump-pill")
+            {
+                target = Some(key.to_string());
+                steps = step;
+                break;
+            }
+        }
+        eprintln!(
+            "a11y27_sn04_focused_control_not_under_jump_pill: reached {:?} in {steps} Tab steps",
+            target
+        );
+        let target = target.unwrap_or_else(|| {
+            panic!(
+                "SN-04: Tab must reach a bottom-scrolled `primary-user-*-more` button while \
+                 `primary-jump-pill` shows within 400 steps (last focus: {:?})",
+                rt.presented_focus_key()
+            )
+        });
+
+        // Settle any scroll glide.
+        for _ in 0..16 {
+            clock += 0.05;
+            rt.frame(clock);
+        }
+        assert!(
+            has_key(&rt, "primary-jump-pill"),
+            "SN-04 setup: `primary-jump-pill` must still show after settling on `{target}`"
+        );
+
+        let btn_rect = crate::text_flow::check::rect_of(&rt, &target);
+        let pill_rect = crate::text_flow::check::rect_of(&rt, "primary-jump-pill");
+        let btn_bottom = btn_rect[1] + btn_rect[3];
+        let pill_top = pill_rect[1];
+        assert!(
+            btn_bottom + ring_extent <= pill_top,
+            "SN-04: Tab scroll-into-view left `{target}` (and its focus ring) under `primary-jump-pill`: \
+             btn_rect={btn_rect:?} btn_bottom={btn_bottom:.2} ring_extent={ring_extent:.2} \
+             pill_rect={pill_rect:?} pill_top={pill_top:.2}"
+        );
+    }
+
+    #[test]
+    fn a11y27_sn04_focused_control_not_under_jump_pill() {
+        a11y27_sn04_check_jump_pill_clearance();
     }
 }
