@@ -2,6 +2,8 @@ mod attachments;
 mod autocomplete;
 mod bars;
 mod mode;
+#[cfg(test)]
+pub(crate) use mode::open_mode_menu_without_focus_for_test;
 mod toolbar;
 mod trust_bar;
 
