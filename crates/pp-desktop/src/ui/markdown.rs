@@ -1038,7 +1038,7 @@ fn may_have_diagram(src: &str) -> bool {
 /// view.
 fn column_width(key: &str) -> Option<f32> {
     let steps = rune::memo::layout_with(key, |r| (r[2] / DIAGRAM_WIDTH_STEP).floor() as u32)?;
-    (steps > 0).then(|| steps as f32 * DIAGRAM_WIDTH_STEP)
+    (steps > 0).then_some(steps as f32 * DIAGRAM_WIDTH_STEP)
 }
 
 /// Opens what a pressed link names.
