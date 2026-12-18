@@ -569,3 +569,49 @@ fn quiet_failure_events_update_feature_state_without_pushing_notices() {
     }));
     assert_eq!(st.app.rooms.get(&42).unwrap().browser_error, None);
 }
+
+/// ST-17: clicking the session that is already open does not switch again.
+#[test]
+fn t01_st17_select_open_session_twice_switches_once() {
+    let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.app.connection_id = Some("conn-1".into());
+    st.app.active_session = Some(1);
+    st.open_workspace_board(WorkspaceBoard::Running);
+
+    st.select_session(2);
+    st.open_workspace_board(WorkspaceBoard::Running);
+    st.select_session(2);
+
+    let mut switches = 0;
+    while let Ok(cmd) = rx.try_recv() {
+        if matches!(cmd, BackendCommand::App(AppAction::SwitchSession(_))) {
+            switches += 1;
+        }
+    }
+    assert_eq!(switches, 1, "one SwitchSession for two clicks on the same session");
+    assert_eq!(st.app.active_session, Some(2));
+    assert_eq!(st.workspace_board, None, "the click still closes the board");
+}
+
+/// TR-09 (+ST-15): a `switched` answer for another session keeps the session on screen and its
+/// draft in the composer.
+#[test]
+fn t01_tr09_switched_echo_keeps_session_and_draft() {
+    let (tx, _rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.app.connection_id = Some("conn-1".into());
+    st.select_session(1);
+    st.composer_edit.replace_text("draft A");
+
+    st.apply_backend_event(BackendEvent::Server(ServerEvent::Switched(
+        pp_protocol::types::SwitchedEvent {
+            seq: 5,
+            conversation_id: Some(9),
+        },
+    )));
+
+    assert_eq!(st.app.active_session, Some(1));
+    assert_eq!(st.composer_edit.text, "draft A");
+    assert_eq!(st.app.switch_seq, 5);
+}

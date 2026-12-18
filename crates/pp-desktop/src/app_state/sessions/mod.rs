@@ -61,10 +61,16 @@ impl DesktopState {
         }
     }
 
+    /// The one place that changes the session on screen: it swaps the drafts, sends the one
+    /// `SwitchSession` (the worker numbers it), and loads the panels of the new session.
     pub fn select_session(&mut self, id: ConversationId) {
         let prev_session = self.app.active_session;
         if self.workspace_board.is_some() {
             self.close_workspace_board();
+        }
+        // ST-17, as web `navigate`: the session is already shown on an open connection.
+        if prev_session == Some(id) && self.app.connection_id.is_some() {
+            return;
         }
         self.transcript_limit = 36;
         self.dispatch(AppAction::SwitchSession(Some(id)));
