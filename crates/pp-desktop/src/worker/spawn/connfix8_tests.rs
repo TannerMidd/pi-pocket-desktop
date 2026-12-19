@@ -26,7 +26,7 @@ use super::{AccessSwitch, AccessSwitchRun, EmitServer, SwitchStop, current_switc
 /// the worker never shows the key.
 #[test]
 fn connfix8_x224_debug_has_no_token() {
-    let cases: [(&str, String); 4] = [
+    let cases: [(&str, String); 5] = [
         (
             "BackendCommand::TryConnect",
             format!(
@@ -67,6 +67,17 @@ fn connfix8_x224_debug_has_no_token() {
                     url: "http://127.0.0.1:4001".into(),
                     token: "tok-secret-switch".into(),
                     person: Some("person-a".into()),
+                }
+            ),
+        ),
+        (
+            "ConnectStep::Failed",
+            format!(
+                "{:?}",
+                ConnectStep::Failed {
+                    url: "http://127.0.0.1:4001".into(),
+                    token: "tk-20".into(),
+                    reason: "The server refused this key".into(),
                 }
             ),
         ),

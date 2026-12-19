@@ -93,7 +93,16 @@ xattr -dr com.apple.quarantine "/Applications/Pi Pocket Desktop.app"
 
 If macOS says that the app "is damaged and can't be opened", the file changed after the build. Download it again and compare its hash with `SHA256SUMS`.
 
-### Updates on macOS
+### Remote servers and remembered connections
+
+When you connect to a server through **Connect to Pi Pocket Server** (for example, a Pi Pocket server reached over Tailscale), Pi Pocket Desktop remembers that server and reconnects to it on the next start instead of starting a local server on this computer.
+
+- **Where it is kept:** `~/.config/pi-pocket-rune/connection.json` (or `$XDG_CONFIG_HOME/pi-pocket-rune/connection.json`) on Linux and macOS, written atomically with owner-only permissions (`0600`), and `%APPDATA%\pi-pocket-rune\connection.json` on Windows. Access keys are never written to `prefs.json` or logs.
+- **Startup order:** an explicit `--url` flag or `PI_POCKET_URL` (with optional `PI_POCKET_TOKEN`) always wins and does not overwrite `connection.json`. Otherwise, if `connection.json` exists, the app checks that server first with a short timeout and connects directly when it answers.
+- **When the remembered server is unavailable:** if it cannot be reached or times out, the app falls back to discovering or starting this computer's local server, keeps `connection.json` for later restarts, shows a notice naming the saved address, and prefills that address in the Connect dialog. If the server refuses the saved access key (HTTP 401 or 403), `connection.json` is cleared before falling back, while the address is still prefilled so you only need to enter the new key.
+- **Forgetting or replacing it:** **Sign out** clears `connection.json`, **Forget server** in the Connect dialog clears it, and connecting to another server replaces it.
+
+## Updates on macOS
 
 <!-- UPD-MACOS: the owner checks on a Mac that no "Not Opened" message comes after an update -->
 When a newer Pi Pocket Desktop is out, the **Update Pi Pocket** screen shows it. **Update and restart** downloads the disk image from GitHub, checks its SHA-256 against `SHA256SUMS`, checks the signature, the bundle id and the version of the new app, replaces the app in its folder, and starts the new version. The old version stays as `.Pi Pocket Desktop.app.old` (hidden, beside the app) until the new version has started once. macOS does not show the "Not Opened" message again for an update that the app installed itself.
@@ -151,7 +160,16 @@ The installer and the app are not signed. `Unblock-File` removes the download ma
 - Microsoft Defender SmartScreen can show a warning like "Windows protected your PC", with an unknown publisher. Select **More info**, then **Run anyway**.
 - Smart App Control (Windows 11, when it is on in **Windows Security → App & browser control**) can block an unsigned program: the installer, and also `pi-pocket-desktop.exe` from the zip. It shows no **Run anyway** button. Nobody has tried the zip with Smart App Control on yet. If it blocks the app, the only way is to turn Smart App Control off.
 
-### Updates on Windows
+### Remote servers and remembered connections
+
+When you connect to a server through **Connect to Pi Pocket Server** (for example, a Pi Pocket server reached over Tailscale), Pi Pocket Desktop remembers that server and reconnects to it on the next start instead of starting a local server on this computer.
+
+- **Where it is kept:** `~/.config/pi-pocket-rune/connection.json` (or `$XDG_CONFIG_HOME/pi-pocket-rune/connection.json`) on Linux and macOS, written atomically with owner-only permissions (`0600`), and `%APPDATA%\pi-pocket-rune\connection.json` on Windows. Access keys are never written to `prefs.json` or logs.
+- **Startup order:** an explicit `--url` flag or `PI_POCKET_URL` (with optional `PI_POCKET_TOKEN`) always wins and does not overwrite `connection.json`. Otherwise, if `connection.json` exists, the app checks that server first with a short timeout and connects directly when it answers.
+- **When the remembered server is unavailable:** if it cannot be reached or times out, the app falls back to discovering or starting this computer's local server, keeps `connection.json` for later restarts, shows a notice naming the saved address, and prefills that address in the Connect dialog. If the server refuses the saved access key (HTTP 401 or 403), `connection.json` is cleared before falling back, while the address is still prefilled so you only need to enter the new key.
+- **Forgetting or replacing it:** **Sign out** clears `connection.json`, **Forget server** in the Connect dialog clears it, and connecting to another server replaces it.
+
+## Updates on Windows
 
 An installed copy updates itself. When a newer release exists, **Update Pi Pocket → Pi Pocket Desktop** shows it; select **Update and restart**. The app downloads the new setup program from GitHub into `%LOCALAPPDATA%\pi-pocket-desktop\updates`, checks it against the release's `SHA256SUMS`, and closes. A helper then checks the file again, runs Setup silently over the installed copy, and starts the app again. Your settings, your shortcuts and your Pi Pocket data stay.
 
@@ -186,6 +204,15 @@ The app runs from the folder, next to its `node` and `server` folders.
 
 The app opens no console window. Started from PowerShell or Command Prompt, it prints its log there. To keep the log in a file, start it as `pi-pocket-desktop.exe 2> "%TEMP%\pi-pocket-desktop.log"` in Command Prompt. The local Pi Pocket server writes its log to `%USERPROFILE%\.pi-pocket\launcher.log`.
 
+## Remote servers and remembered connections
+
+When you connect to a server through **Connect to Pi Pocket Server** (for example, a Pi Pocket server reached over Tailscale), Pi Pocket Desktop remembers that server and reconnects to it on the next start instead of starting a local server on this computer.
+
+- **Where it is kept:** `~/.config/pi-pocket-rune/connection.json` (or `$XDG_CONFIG_HOME/pi-pocket-rune/connection.json`) on Linux and macOS, written atomically with owner-only permissions (`0600`), and `%APPDATA%\pi-pocket-rune\connection.json` on Windows. Access keys are never written to `prefs.json` or logs.
+- **Startup order:** an explicit `--url` flag or `PI_POCKET_URL` (with optional `PI_POCKET_TOKEN`) always wins and does not overwrite `connection.json`. Otherwise, if `connection.json` exists, the app checks that server first with a short timeout and connects directly when it answers.
+- **When the remembered server is unavailable:** if it cannot be reached or times out, the app falls back to discovering or starting this computer's local server, keeps `connection.json` for later restarts, shows a notice naming the saved address, and prefills that address in the Connect dialog. If the server refuses the saved access key (HTTP 401 or 403), `connection.json` is cleared before falling back, while the address is still prefilled so you only need to enter the new key.
+- **Forgetting or replacing it:** **Sign out** clears `connection.json`, **Forget server** in the Connect dialog clears it, and connecting to another server replaces it.
+
 ## Updates
 
 The app checks GitHub for a newer Pi Pocket Desktop 5 seconds after it starts, then every 6 hours, and when you select **Check now**. It sends no token and no data about you. The **Pi Pocket Desktop** section of the **Update Pi Pocket** screen (in the menu, or `/updates`) shows your version and a newer one, and the menu row says when a newer version is out. If sessions are working, the app asks first. To turn the automatic check off, clear **Check for new versions automatically** there. Before anything changes, the app checks each download against the release's `SHA256SUMS`, and it accepts files only from GitHub. If a step fails, the installed app stays as it was. A newer Pi Pocket Desktop also brings a newer Pi Pocket server.
@@ -209,5 +236,5 @@ The update files go to `~/.cache/pi-pocket-desktop/updates` on Linux, `~/Library
 - macOS: drag `/Applications/Pi Pocket Desktop.app` to the Trash, or delete the extracted folder of the archive. In Terminal, also delete `"/Applications/.Pi Pocket Desktop.app.old"` and `"/Applications/.Pi Pocket Desktop.app.update"` if they exist (left by an update). If `~/.local/share/pi-pocket-desktop/` exists (a server update from the app), delete it too.
 - Windows installer: **Settings → Apps → Installed apps → Pi Pocket Desktop → … → Uninstall**. It closes the app and its local server first. It then asks if it must also delete the app's preferences (`%APPDATA%\pi-pocket-rune`) and a Node.js or server that the app downloaded itself (`%USERPROFILE%\.local\share\pi-pocket-desktop`). The default answer is **No**.
 - Windows zip: delete the extracted folder.
-- Preferences: the app keeps them in `~/.config/pi-pocket-rune/prefs.json` on Linux and macOS, and in `%APPDATA%\pi-pocket-rune\prefs.json` on Windows. Delete that `pi-pocket-rune` folder too.
+- Preferences and remembered server: the app keeps them in `~/.config/pi-pocket-rune/` (`prefs.json` and `connection.json`) on Linux and macOS, and in `%APPDATA%\pi-pocket-rune\` on Windows. Delete that `pi-pocket-rune` folder too.
 - Your Pi Pocket data in `~/.pi-pocket` stays.

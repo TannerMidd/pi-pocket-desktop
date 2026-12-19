@@ -30,6 +30,8 @@ mod paint_keep_tests;
 #[cfg(test)]
 mod platform_keys_tests;
 #[cfg(test)]
+mod remember_server_tests;
+#[cfg(test)]
 mod size_tests;
 #[cfg(test)]
 mod t74_tests;

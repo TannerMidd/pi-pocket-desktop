@@ -1008,23 +1008,23 @@ impl Default for LocalPrefs {
     }
 }
 
-/// Returns the preferences file: `$XDG_CONFIG_HOME/pi-pocket-rune/prefs.json` when that is set,
-/// else `%APPDATA%\pi-pocket-rune\prefs.json` on Windows,
-/// else `~/.config/pi-pocket-rune/prefs.json`.
+/// Returns the app's config folder: `$XDG_CONFIG_HOME/pi-pocket-rune` when set,
+/// else `%APPDATA%\pi-pocket-rune` on Windows,
+/// else `~/.config/pi-pocket-rune`.
 /// Windows does not set `HOME` (REL-1): there the home folder is `USERPROFILE`.
-pub fn default_prefs_path() -> Option<PathBuf> {
+pub fn default_config_dir() -> Option<PathBuf> {
     let var = |key: &str| std::env::var_os(key).filter(|v| !v.is_empty());
     let windows = cfg!(windows);
-    prefs_path_from(
+    config_dir_from(
         var("XDG_CONFIG_HOME"),
         if windows { var("APPDATA") } else { None },
         var("HOME").or_else(|| if windows { var("USERPROFILE") } else { None }),
     )
 }
 
-/// [`default_prefs_path`] from the values of `XDG_CONFIG_HOME`, `APPDATA` (Windows only) and the
+/// [`default_config_dir`] from the values of `XDG_CONFIG_HOME`, `APPDATA` (Windows only) and the
 /// home folder. Empty values count as unset.
-fn prefs_path_from(
+pub(crate) fn config_dir_from(
     xdg_config_home: Option<std::ffi::OsString>,
     app_data: Option<std::ffi::OsString>,
     home: Option<std::ffi::OsString>,
@@ -1034,7 +1034,26 @@ fn prefs_path_from(
         .or_else(|| set(app_data))
         .or_else(|| set(home).map(|home| home.join(".config")))?;
 
-    Some(config.join("pi-pocket-rune").join("prefs.json"))
+    Some(config.join("pi-pocket-rune"))
+}
+
+/// Returns the preferences file: `$XDG_CONFIG_HOME/pi-pocket-rune/prefs.json` when that is set,
+/// else `%APPDATA%\pi-pocket-rune\prefs.json` on Windows,
+/// else `~/.config/pi-pocket-rune/prefs.json`.
+/// Windows does not set `HOME` (REL-1): there the home folder is `USERPROFILE`.
+pub fn default_prefs_path() -> Option<PathBuf> {
+    default_config_dir().map(|dir| dir.join("prefs.json"))
+}
+
+/// [`default_prefs_path`] from the values of `XDG_CONFIG_HOME`, `APPDATA` (Windows only) and the
+/// home folder. Empty values count as unset.
+#[cfg(test)]
+fn prefs_path_from(
+    xdg_config_home: Option<std::ffi::OsString>,
+    app_data: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    config_dir_from(xdg_config_home, app_data, home).map(|dir| dir.join("prefs.json"))
 }
 
 /// Returns `<path>.bak` alongside `path` (e.g. `prefs.json` -> `prefs.json.bak`).
@@ -1045,7 +1064,7 @@ fn backup_path(path: &Path) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn ensure_private_dir(parent: &Path) -> io::Result<()> {
+pub(crate) fn ensure_private_dir(parent: &Path) -> io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     fs::DirBuilder::new()
@@ -1062,11 +1081,11 @@ fn ensure_private_dir(parent: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn ensure_private_dir(parent: &Path) -> io::Result<()> {
+pub(crate) fn ensure_private_dir(parent: &Path) -> io::Result<()> {
     fs::create_dir_all(parent)
 }
 
-fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
 
     let mut opts = fs::OpenOptions::new();

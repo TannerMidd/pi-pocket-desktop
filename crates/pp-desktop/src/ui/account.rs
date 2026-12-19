@@ -327,6 +327,9 @@ impl DesktopState {
         self.app.server_token.clear();
         self.app.pending_connect_token = None;
         self.app.pending_token_found = false;
+        self.saved_server_url = None;
+        self.fallback_saved_url = None;
+        self.fallback_saved_kept = false;
         if let Some(orig) = origin.as_deref() {
             self.app.server_tokens.remove(orig);
             self.app.found_token_origins.remove(orig);

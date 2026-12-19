@@ -52,6 +52,10 @@ pub use spawn::{LaunchConfig, QUIT_SERVER_WAIT, QuitSignal, spawn_backend_worker
 pub(crate) use spawn::connfix6_probe;
 #[cfg(test)]
 pub(crate) use spawn::cancel_connect_during_switch;
+#[cfg(test)]
+pub(crate) use spawn::{saved, spawn_backend_worker_with_store};
+#[cfg(test)]
+pub(crate) use tests::reserve_refused_loopback_url;
 
 /// Normalized server origin for tagging server-scoped worker notices (X-162).
 pub(crate) fn server_origin_of(url: &str) -> Option<String> {

@@ -8,6 +8,7 @@ pub mod prefs;
 pub mod priority;
 pub mod priority_rows;
 pub mod reducer;
+pub mod saved_connection;
 pub mod state;
 pub mod surfaces_expr;
 pub mod themes;
@@ -29,6 +30,10 @@ pub use priority_rows::{
     row_count,
 };
 pub use reducer::*;
+pub use saved_connection::{
+    SAVED_CONNECTION_FILE, SavedConnection, SavedConnectionLoad, canonical_server_url,
+    default_connection_path,
+};
 pub use state::*;
 pub use surfaces_expr::*;
 pub use themes::*;

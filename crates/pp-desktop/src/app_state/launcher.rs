@@ -530,9 +530,14 @@ impl DesktopState {
 
     /// Opens the Connect modal, filling the token field only with a token remembered for the
     /// URL field's normalized origin (SEC-05). A token that the app found itself never shows
-    /// (SF-02): an empty key field uses it.
+    /// (SF-02): an empty key field uses it. When startup fell back from a saved remote server,
+    /// prefills that saved address so the user does not have to hunt for it again.
     pub fn open_connect_modal(&mut self) {
-        self.connect_url_edit.replace_text(&self.app.server_url);
+        let prefill_url = self
+            .fallback_saved_url
+            .as_deref()
+            .unwrap_or(&self.app.server_url);
+        self.connect_url_edit.replace_text(prefill_url);
         let origin = pp_state::normalize_origin(&self.connect_url_edit.text);
         let token = origin
             .as_deref()
@@ -543,8 +548,43 @@ impl DesktopState {
         self.connect_token_edit.replace_text(token);
         self.connect_url_origin = origin.clone();
         self.connect_token_origin = if token.is_empty() { None } else { origin };
-        self.connect_token_hint = false;
+        self.connect_token_hint =
+            self.fallback_saved_url.is_some() && !self.fallback_saved_kept && token.is_empty();
         self.app.active_modal = Some(ActiveModal::Connect);
+    }
+
+    /// Updates UI tracking of the remembered server in `connection.json`.
+    pub(crate) fn on_saved_server_changed(&mut self, url: Option<String>) {
+        self.saved_server_url = url.clone();
+        if url.is_some() {
+            self.fallback_saved_url = None;
+            self.fallback_saved_kept = false;
+        } else {
+            self.fallback_saved_kept = false;
+        }
+    }
+
+    /// Applies a startup fallback from a saved server: surfaces a non-fatal connection notice and
+    /// remembers the address so opening the Connect dialog prefills it.
+    pub(crate) fn on_saved_server_fallback(&mut self, url: String, message: String, kept: bool) {
+        self.saved_server_url = kept.then(|| url.clone());
+        self.fallback_saved_url = Some(url);
+        self.fallback_saved_kept = kept;
+        self.app.push_connection_notice("warning", message);
+    }
+
+    /// Forgets the saved server (`connection.json`) so the next launch uses local discovery/spawn.
+    pub fn forget_saved_server(&mut self) {
+        self.saved_server_url = None;
+        self.fallback_saved_url = None;
+        self.fallback_saved_kept = false;
+        if !self.app.demo_mode && self.cmd_tx.is_some() {
+            self.send_command(BackendCommand::ForgetSavedServer);
+        }
+        self.app.push_connection_notice(
+            "info",
+            "Forgot saved server. Next start will use this computer's server.",
+        );
     }
 
     /// Keeps the Connect modal's token field bound to the URL field's normalized origin.
@@ -566,11 +606,17 @@ impl DesktopState {
         let found = new_origin
             .as_deref()
             .is_some_and(|o| self.app.found_token_origins.contains(o));
+        let has_saved_disk_key = new_origin.is_some()
+            && self
+                .saved_server_url
+                .as_deref()
+                .and_then(pp_state::normalize_origin)
+                == new_origin;
         if let Some(saved) = saved.as_deref().filter(|_| !found) {
             self.connect_token_edit.replace_text(saved);
             self.connect_token_origin = new_origin;
             self.connect_token_hint = false;
-        } else if saved.is_some() {
+        } else if saved.is_some() || has_saved_disk_key {
             // SF-02: the app knows a key for this server, but it never shows it.
             self.connect_token_edit.clear();
             self.connect_token_origin = None;
