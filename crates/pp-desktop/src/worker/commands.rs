@@ -619,6 +619,9 @@ pub enum BackendCommand {
     HushSetTier {
         tier: String,
     },
+    LoadLocalClassifier,
+    SetupLocalClassifier,
+    RemoveLocalClassifier,
     // ── lane: design ──────────────────────────────────────────────────
     //    design: add new items at the end of this lane.
     // ── end of design lane header ──
@@ -1210,8 +1213,12 @@ impl BackendCommand {
             // ── lane: extensions.hush ────────────────────────────────────────
             //    extensions.hush: add new items at the end of this lane.
             // ── end of extensions.hush lane header ──
-            Self::LoadHushStatus => true,
-            Self::HushSetup | Self::HushRemove | Self::HushSetTier { .. } => false,
+            Self::LoadHushStatus | Self::LoadLocalClassifier => true,
+            Self::HushSetup
+            | Self::HushRemove
+            | Self::HushSetTier { .. }
+            | Self::SetupLocalClassifier
+            | Self::RemoveLocalClassifier => false,
             // ── lane: design ──────────────────────────────────────────────────
             //    design: add new items at the end of this lane.
             // ── end of design lane header ──
@@ -1867,6 +1874,10 @@ pub enum BackendEvent {
     // ── end of extensions.hush lane header ──
     HushStatusLoaded(Box<pp_protocol::types::HushStatus>),
     HushFailed {
+        error: String,
+    },
+    LocalClassifierLoaded(Box<pp_protocol::types::LocalClassifierStatus>),
+    LocalClassifierFailed {
         error: String,
     },
     // ── lane: design ──────────────────────────────────────────────────

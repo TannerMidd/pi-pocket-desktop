@@ -1,26 +1,44 @@
-//! Native Hush dictation setup sheet (`ActiveModal::Hush`, P-151).
+//! Native Pocket Models sheet (`ActiveModal::Hush`, P-151 / ALPHA7).
 //!
-//! Mirrors the Hush card in the web app's Pocket Models sheet: the model status, the tiers the
-//! server sends (Lite Moonshine, Accurate Parakeet v2, Multilingual Parakeet v3), Set up /
-//! Update / Remove, and the tier choice. Only the owner changes model files; other people see
-//! the status read-only.
+//! Mirrors the web app's Pocket Models sheet (`web/sheets/models.js`) for the local models
+//! supported on desktop:
+//! - **Hush** (local dictation): model status, real download progress (`percent` and `X of Y MB`
+//!   parsed from the server's status detail), tiers (Lite Moonshine, Accurate Parakeet v2,
+//!   Multilingual Parakeet v3), Set up / Update / Remove, and tier choice.
+//! - **Pulse Nano** (local classifier, owner-only): status from `GET /api/classifier/local` and
+//!   `hello.server.localClassifier`, Set up / Update / Remove, progress step readout, and
+//!   "Use as classifier" toggle.
+//!
+//! Only the owner changes model files; other people see Hush read-only and Pulse Nano as
+//! owner-only.
 
-use pp_protocol::types::{HushStatus, HushTier};
-use pp_state::ActiveModal;
-use rune::{Color, El, Icon, ScrollSpec, col, row, text};
+use pp_protocol::types::{HushStatus, HushTier, LocalClassifierStatus};
+use pp_state::{ActiveModal, AppAction};
+use rune::{Color, El, Icon, ScrollSpec, col, el, row, text};
 use rune_kit::Kit;
+use serde_json::Value;
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{
-    badge_pill_icon, modal_header, sheet_button, sheet_toggle,
+    badge_pill, badge_pill_icon, modal_header, progress_bar, sheet_button, sheet_toggle,
 };
+use crate::ui::working_mark::{WorkingKind, working_mark};
 use crate::worker::BackendCommand;
 
+/// Server classifier spec for the local Pulse Nano bundle (`src/server/local-classifier.ts`).
+pub(crate) const LOCAL_CLASSIFIER_SPEC: &str = "local/pulse-nano";
+
+const SHEET_TITLE: &str = "Pocket Models";
+const SHEET_SUBTITLE: &str = "Local models on this server";
 const HUSH_ABOUT: &str = "Local dictation: speech to text on this server. English on Lite and Accurate; 25 European languages on Multilingual.";
-const HUSH_SUBTITLE: &str = "Local dictation on this server";
+const PULSE_ABOUT: &str = "Local classifier: run outcomes, stall checks, memory, PiP search, relay screening. English only for now. Images and custom schemas still need a cloud classifier.";
+const PULSE_OWNER_ONLY: &str = "Managed by the owner.";
+const PULSE_REMOVE_TEXT: &str = "Its files are deleted from this server, and the features that use it stop until another classifier is chosen.";
+const CAN_CLOSE: &str = "You can close this sheet; setup goes on.";
+const OWNER_SETTING_UP: &str = "The owner is setting it up.";
 const ASK_OWNER: &str = "Ask the owner to set up dictation in Pocket Models.";
 const VIEW_ONLY: &str =
     "Hush is for the owner and the people who can send messages here; you can view only.";
@@ -37,7 +55,61 @@ static HUSH_ICON: Icon = Icon {
     body: r#"<path d="M12 2a3 3 0 00-3 3v7a3 3 0 006 0V5a3 3 0 00-3-3z M19 10v2a7 7 0 01-14 0v-2 M12 19v3" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-/// UI state of the Hush sheet, stored behind `Box` on `DesktopState`.
+/// Real download progress parsed from a server status `detail` string (`"<done> of <total> MB"`),
+/// matching `web/pocket-models.js`'s `downloadProgress`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DownloadProgress {
+    pub done_mb: u32,
+    pub total_mb: u32,
+    pub percent: u8,
+}
+
+/// Parses `"Downloading the model: 31 of 74 MB…"` while `state` is `"installing"` or
+/// `"downloading"`. Returns `None` when the server has not sent real byte progress so the UI
+/// never invents fake percentages.
+pub(crate) fn parse_download_progress(state: &str, detail: &str) -> Option<DownloadProgress> {
+    if !matches!(state, "installing" | "downloading") {
+        return None;
+    }
+    let bytes = detail.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start1 = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let rest = detail.get(i..)?;
+            if let Some(after_of) = rest.strip_prefix(" of ") {
+                let digits2_len = after_of.bytes().take_while(u8::is_ascii_digit).count();
+                if digits2_len > 0
+                    && after_of
+                        .get(digits2_len..)
+                        .is_some_and(|tail| tail.starts_with(" MB"))
+                {
+                    let done_mb = detail[start1..i].parse::<u32>().ok()?;
+                    let total_mb = after_of[..digits2_len].parse::<u32>().ok()?;
+                    let percent = if total_mb > 0 {
+                        (((done_mb as u64) * 100 + (total_mb as u64) / 2) / (total_mb as u64))
+                            .min(100) as u8
+                    } else {
+                        0
+                    };
+                    return Some(DownloadProgress {
+                        done_mb,
+                        total_mb,
+                        percent,
+                    });
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// UI state of the Pocket Models sheet, stored behind `Box` on `DesktopState`.
 #[derive(Debug, Default)]
 pub struct HushSheetState {
     pub status: Option<HushStatus>,
@@ -45,6 +117,12 @@ pub struct HushSheetState {
     pub busy: bool,
     pub error: Option<String>,
     pub confirm_remove: bool,
+    /// Local Pulse Nano classifier status (owner-only).
+    pub pulse_status: Option<LocalClassifierStatus>,
+    pub pulse_loading: bool,
+    pub pulse_busy: bool,
+    pub pulse_error: Option<String>,
+    pub pulse_confirm_remove: bool,
 }
 
 impl HushSheetState {
@@ -61,6 +139,38 @@ impl HushSheetState {
         self.busy = false;
         self.error = Some(error);
     }
+
+    pub fn pulse_status_updated(&mut self, status: LocalClassifierStatus) {
+        self.pulse_status = Some(status);
+        self.pulse_loading = false;
+        self.pulse_busy = false;
+        self.pulse_error = None;
+        self.pulse_confirm_remove = false;
+    }
+
+    /// Applies an updated `hello.server.localClassifier` snapshot pushed by the server during
+    /// setup/removal without clobbering an unrelated card error when state did not advance.
+    pub fn sync_pulse_from_hello(&mut self, status: LocalClassifierStatus) {
+        let prev_state = self.pulse_status.as_ref().map(|s| s.state.as_str());
+        let changed = self.pulse_status.as_ref() != Some(&status);
+        let clear_error = matches!(status.state.as_str(), "ready" | "downloading")
+            && prev_state != Some(status.state.as_str());
+        self.pulse_status = Some(status);
+        self.pulse_loading = false;
+        if changed {
+            self.pulse_busy = false;
+            self.pulse_confirm_remove = false;
+        }
+        if clear_error {
+            self.pulse_error = None;
+        }
+    }
+
+    pub fn pulse_failed(&mut self, error: String) {
+        self.pulse_loading = false;
+        self.pulse_busy = false;
+        self.pulse_error = Some(error);
+    }
 }
 
 fn is_owner(s: &DesktopState) -> bool {
@@ -71,10 +181,13 @@ fn can_view_status(s: &DesktopState) -> bool {
     !s.app.user.role.eq_ignore_ascii_case("viewer")
 }
 
-/// Opens the Hush sheet and asks the server for its status (when the person may read it).
-pub fn open_hush_sheet(st: &mut DesktopState) {
+/// Opens the Pocket Models sheet and asks the server for Hush status (when the person may read
+/// it) and Pulse Nano status (for the owner).
+pub fn open_pocket_models_sheet(st: &mut DesktopState) {
     st.hush_ui.error = None;
     st.hush_ui.confirm_remove = false;
+    st.hush_ui.pulse_error = None;
+    st.hush_ui.pulse_confirm_remove = false;
     st.app.active_modal = Some(ActiveModal::Hush);
     if can_view_status(st) {
         st.hush_ui.loading = st.hush_ui.status.is_none();
@@ -82,6 +195,22 @@ pub fn open_hush_sheet(st: &mut DesktopState) {
     } else {
         st.hush_ui.loading = false;
     }
+    if is_owner(st) {
+        if st.hush_ui.pulse_status.is_none()
+            && let Some(local) = st.app.server_meta.local_classifier.clone()
+        {
+            st.hush_ui.pulse_status = Some(local);
+        }
+        st.hush_ui.pulse_loading = st.hush_ui.pulse_status.is_none();
+        st.send_command(BackendCommand::LoadLocalClassifier);
+    } else {
+        st.hush_ui.pulse_loading = false;
+    }
+}
+
+/// Existing Hush entry point alias: opens the unified Pocket Models sheet.
+pub fn open_hush_sheet(st: &mut DesktopState) {
+    open_pocket_models_sheet(st);
 }
 
 fn failure_text(detail: &str) -> String {
@@ -95,7 +224,7 @@ fn failure_text(detail: &str) -> String {
     }
 }
 
-fn state_chip(status: &HushStatus, t: &PocketTokens) -> (&'static str, Color, Color) {
+fn hush_state_chip(status: &HushStatus, t: &PocketTokens) -> (&'static str, Color, Color) {
     let ready = status.model.state == "ready";
     if ready && status.model.update_available {
         ("Update", t.warn, t.warn_soft)
@@ -107,6 +236,39 @@ fn state_chip(status: &HushStatus, t: &PocketTokens) -> (&'static str, Color, Co
             "unavailable" => ("Unavailable", t.muted, t.well),
             _ => ("Not set up", t.muted, t.well),
         }
+    }
+}
+
+fn pulse_state_chip(
+    status: &LocalClassifierStatus,
+    t: &PocketTokens,
+) -> (&'static str, Color, Color) {
+    let ready = status.state == "ready";
+    if ready && status.update_available == Some(true) {
+        ("Update", t.warn, t.warn_soft)
+    } else {
+        match status.state.as_str() {
+            "ready" => ("Ready", t.ok, t.ok_soft),
+            "downloading" => ("Setting up", t.brand, t.brand_soft),
+            "failed" => ("Failed", t.err, t.err_soft),
+            "unavailable" => ("Unavailable", t.muted, t.well),
+            _ => ("Not set up", t.muted, t.well),
+        }
+    }
+}
+
+fn format_size_mb(size_mb: f64) -> String {
+    if (size_mb.fract()).abs() < 0.05 {
+        format!("{} MB", size_mb.round() as u64)
+    } else {
+        format!("{size_mb:.1} MB")
+    }
+}
+
+fn choose_words(chosen: Option<&str>) -> String {
+    match chosen.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(spec) => format!("Currently using {spec}."),
+        None => "No classifier selected yet.".to_string(),
     }
 }
 
@@ -127,9 +289,11 @@ fn selected_engine(status: &HushStatus) -> String {
         .unwrap_or_else(|| "Moonshine".to_string())
 }
 
-fn action_button(
+#[allow(clippy::too_many_arguments)]
+fn action_button_named(
     key: &str,
     label: &str,
+    accessible_name: &str,
     tone: ButtonTone,
     disabled: bool,
     k: &Kit,
@@ -158,11 +322,23 @@ fn action_button(
     }
     sheet_button(
         body.child(text(label).font(k.ty.small_medium).color(fg)),
-        label,
+        accessible_name,
         disabled,
         k,
         on_press,
     )
+}
+
+fn action_button(
+    key: &str,
+    label: &str,
+    tone: ButtonTone,
+    disabled: bool,
+    k: &Kit,
+    t: &PocketTokens,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    action_button_named(key, label, label, tone, disabled, k, t, on_press)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -175,6 +351,7 @@ enum ButtonTone {
 fn error_box(key: &str, message: &str, k: &Kit, t: &PocketTokens) -> El {
     col()
         .key(key)
+        .role("alert")
         .w_full()
         .min_w(0.0)
         .padding(10.0)
@@ -184,7 +361,167 @@ fn error_box(key: &str, message: &str, k: &Kit, t: &PocketTokens) -> El {
         .child(text(message).font(k.ty.small).color(t.err).flow())
 }
 
-fn render_status_body(s: &DesktopState, status: &HushStatus, k: &Kit, t: &PocketTokens) -> Vec<El> {
+fn facts_row(key: &str, facts: &[(&str, String)], k: &Kit, t: &PocketTokens) -> El {
+    let mut row_el = row().key(key).w_full().min_w(0.0).gap(16.0).flex_wrap();
+    for (label, value) in facts {
+        row_el = row_el.child(
+            col()
+                .key(format!(
+                    "{key}-{}",
+                    label.to_ascii_lowercase().replace(' ', "-")
+                ))
+                .gap(1.0)
+                .child(text(*label).font(k.ty.small).color(t.muted))
+                .child(text(value.as_str()).font(k.ty.small_medium).color(t.text)),
+        );
+    }
+    row_el
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_progress_box(
+    key_prefix: &str,
+    model_name: &str,
+    state: &str,
+    detail: &str,
+    note: &str,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let progress = parse_download_progress(state, detail);
+    let detail_trimmed = detail.trim();
+    let line = if detail_trimmed.is_empty() {
+        "Preparing…".to_string()
+    } else {
+        detail_trimmed.to_string()
+    };
+
+    let mut head = row()
+        .key(format!("{key_prefix}-progress-head"))
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .items_center()
+        .child(working_mark(
+            WorkingKind::Spinner,
+            12.0,
+            t.brand,
+            &format!("{key_prefix}-progress-spinner"),
+            t,
+        ))
+        .child(
+            text("Setting up…")
+                .font(k.ty.small_medium)
+                .color(t.brand)
+                .grow(1.0)
+                .flow(),
+        );
+
+    let mut box_el = col()
+        .key(format!("{key_prefix}-progress"))
+        .role("status")
+        .w_full()
+        .min_w(0.0)
+        .padding(10.0)
+        .gap(6.0)
+        .radius(8.0)
+        .fill(t.brand_soft)
+        .border(1.0, t.brand.alpha(0.35));
+
+    if let Some(p) = progress {
+        head = head.child(
+            text(format!("{}%", p.percent))
+                .key(format!("{key_prefix}-progress-percent"))
+                .font(k.ty.small_medium)
+                .color(t.brand),
+        );
+        box_el = box_el
+            .child(head)
+            .child(
+                progress_bar(p.percent as f32 / 100.0, 6.0, t.brand, t)
+                    .key(format!("{key_prefix}-progress-bar"))
+                    .role("progressbar")
+                    .label(format!(
+                        "{model_name} setup: {}%, {} of {} MB",
+                        p.percent, p.done_mb, p.total_mb
+                    )),
+            )
+            .child(text(line).font(k.ty.small).color(t.text).flow());
+    } else {
+        box_el = box_el
+            .child(head)
+            .child(text(line).font(k.ty.small).color(t.text).flow());
+    }
+
+    box_el.child(text(note).font(k.ty.small).color(t.muted).flow())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn model_card(
+    key: &str,
+    icon: &'static Icon,
+    title: &str,
+    tag: Option<&str>,
+    chip: (&'static str, Color, Color, &'static Icon),
+    about: &str,
+    children: Vec<El>,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let (chip_word, chip_fg, chip_bg, chip_icon) = chip;
+    let icon_badge = el()
+        .size(24.0, 24.0)
+        .center()
+        .radius(7.0)
+        .fill(t.brand_soft)
+        .border(1.0, t.brand.alpha(0.28))
+        .child(icons::svg(icon, 13.0, t.brand).a11y_hidden());
+
+    let mut head = row()
+        .key(format!("{key}-head"))
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .items_center()
+        .flex_wrap()
+        .child(icon_badge)
+        .child(text(title).font(k.ty.ui_medium).color(t.text));
+
+    if let Some(tag_text) = tag {
+        head = head.child(badge_pill(tag_text, t.muted, t.well, k, t));
+    }
+
+    head = head.child(badge_pill_icon(
+        chip_icon, 12.5, chip_word, chip_fg, chip_bg, k, t,
+    ));
+
+    let mut card = col()
+        .key(key)
+        .role("group")
+        .label(title)
+        .w_full()
+        .min_w(0.0)
+        .padding(13.0)
+        .gap(10.0)
+        .radius(10.0)
+        .fill(t.card)
+        .border(1.0, t.hair_strong)
+        .child(head)
+        .child(text(about).font(k.ty.small).color(t.muted).flow());
+
+    for child in children {
+        card = card.child(child);
+    }
+
+    card
+}
+
+fn render_hush_status_body(
+    s: &DesktopState,
+    status: &HushStatus,
+    k: &Kit,
+    t: &PocketTokens,
+) -> Vec<El> {
     let owner = is_owner(s);
     let state = status.model.state.as_str();
     let installing = state == "installing";
@@ -194,32 +531,7 @@ fn render_status_body(s: &DesktopState, status: &HushStatus, k: &Kit, t: &Pocket
     let update_available = ready && status.model.update_available;
     let working = s.hush_ui.busy || installing;
 
-    let (chip_word, chip_fg, chip_bg) = state_chip(status, t);
-    let mut out = vec![
-        row()
-            .key("hush-state-row")
-            .w_full()
-            .min_w(0.0)
-            .gap(8.0)
-            .items_center()
-            .flex_wrap()
-            .child(badge_pill_icon(
-                if failed { &icons::ALERT } else { &icons::CHECK },
-                12.5,
-                chip_word,
-                chip_fg,
-                chip_bg,
-                k,
-                t,
-            ))
-            .child(
-                text(HUSH_ABOUT)
-                    .font(k.ty.small)
-                    .color(t.muted)
-                    .grow(1.0)
-                    .flow(),
-            ),
-    ];
+    let mut out = Vec::new();
 
     let size_mb = if status.model.size_mb > 0 {
         status.model.size_mb
@@ -239,48 +551,31 @@ fn render_status_body(s: &DesktopState, status: &HushStatus, k: &Kit, t: &Pocket
         .filter(|v| !v.trim().is_empty())
         .map(|v| format!("v{v}"))
         .unwrap_or_else(|| "—".to_string());
+    let size_label = if ready || update_available {
+        "On disk"
+    } else {
+        "Size"
+    };
     let size = if ready || update_available {
         format!("{size_mb} MB")
     } else {
         format!("≈{size_mb} MB")
     };
     let engine = selected_engine(status);
-    let facts = [("Version", version), ("On disk", size), ("Engine", engine)];
-    let mut facts_row = row().key("hush-facts").w_full().gap(16.0).flex_wrap();
-    for (label, value) in facts {
-        facts_row = facts_row.child(
-            col()
-                .key(format!(
-                    "hush-fact-{}",
-                    label.to_ascii_lowercase().replace(' ', "-")
-                ))
-                .gap(1.0)
-                .child(text(label).font(k.ty.small).color(t.muted))
-                .child(text(value).font(k.ty.small_medium).color(t.text)),
-        );
-    }
-    out.push(facts_row);
+    let facts = [("Version", version), (size_label, size), ("Engine", engine)];
+    out.push(facts_row("hush-facts", &facts, k, t));
 
-    // Status detail: progress step while installing, failure text, or the server's sentence.
-    if installing && !status.model.detail.trim().is_empty() {
-        out.push(
-            col()
-                .key("hush-progress")
-                .w_full()
-                .min_w(0.0)
-                .padding(10.0)
-                .gap(4.0)
-                .radius(8.0)
-                .fill(t.brand_soft)
-                .border(1.0, t.brand.alpha(0.35))
-                .child(text("Setting up…").font(k.ty.small_medium).color(t.brand))
-                .child(
-                    text(status.model.detail.trim())
-                        .font(k.ty.small)
-                        .color(t.text)
-                        .flow(),
-                ),
-        );
+    // Status detail: real progress bar + percent + MB while installing, failure text, or server note.
+    if installing {
+        out.push(render_progress_box(
+            "hush",
+            "Hush",
+            state,
+            &status.model.detail,
+            if owner { CAN_CLOSE } else { OWNER_SETTING_UP },
+            k,
+            t,
+        ));
     } else if failed && !status.model.detail.trim().is_empty() {
         out.push(error_box(
             "hush-failure",
@@ -334,7 +629,7 @@ fn render_status_body(s: &DesktopState, status: &HushStatus, k: &Kit, t: &Pocket
                 .min_w(0.0)
                 .padding(10.0)
                 .radius(8.0)
-                .fill(t.card)
+                .fill(t.well)
                 .border(1.0, t.hair)
                 .child(
                     text(if can_view_status(s) {
@@ -354,11 +649,13 @@ fn render_status_body(s: &DesktopState, status: &HushStatus, k: &Kit, t: &Pocket
         return out;
     }
 
-    // Tier choice: Lite vs Accurate.
+    // Tier choice: Lite, Accurate, Multilingual (and any server-sent tiers).
     if status.tiers.len() >= 2 {
         let tiers_disabled = working || unavailable;
         let mut tier_col = col()
             .key("hush-tiers")
+            .role("group")
+            .label("Hush model")
             .w_full()
             .min_w(0.0)
             .gap(6.0)
@@ -382,7 +679,7 @@ fn render_status_body(s: &DesktopState, status: &HushStatus, k: &Kit, t: &Pocket
                 .py(6.0)
                 .gap(1.0)
                 .radius(t.r_control)
-                .fill(if on { t.brand_soft } else { t.card })
+                .fill(if on { t.brand_soft } else { t.card_raised })
                 .border(
                     1.0,
                     if on {
@@ -397,10 +694,9 @@ fn render_status_body(s: &DesktopState, status: &HushStatus, k: &Kit, t: &Pocket
                 } else {
                     t.text
                 }))
-                .child(text(facts).font(k.ty.small).color(t.muted));
+                .child(text(facts).font(k.ty.small).color(t.muted).flow());
             if tiers_disabled {
-                let dimmed = k.disabled_dim(body, true);
-                tier_col = tier_col.child(sheet_button(dimmed, &label, true, k, |_| {}));
+                tier_col = tier_col.child(sheet_button(body, &label, true, k, |_| {}));
             } else {
                 let tier_id = tier.id.clone();
                 let active = on;
@@ -421,10 +717,10 @@ fn render_status_body(s: &DesktopState, status: &HushStatus, k: &Kit, t: &Pocket
         out.push(tier_col);
     }
 
-    // Actions: Set up / Retry, Update, Remove.
+    // Actions: Set up / Retry, Update, Remove (no Cancel button: server has no cancel route).
     let show_setup = matches!(state, "missing" | "failed") && !unavailable && !installing;
-    let show_update = update_available && !working;
-    let show_remove = (ready || update_available) && !working;
+    let show_update = update_available && !installing;
+    let show_remove = (ready || update_available) && !installing;
     let mut actions = row()
         .key("hush-actions")
         .w_full()
@@ -436,9 +732,15 @@ fn render_status_body(s: &DesktopState, status: &HushStatus, k: &Kit, t: &Pocket
 
     if show_setup {
         has_actions = true;
-        actions = actions.child(action_button(
+        let (vis, acc) = if failed {
+            ("Retry", "Retry Hush")
+        } else {
+            ("Set up", "Set up Hush")
+        };
+        actions = actions.child(action_button_named(
             "hush-setup",
-            if failed { "Retry" } else { "Set up" },
+            vis,
+            acc,
             ButtonTone::Primary,
             working,
             k,
@@ -478,9 +780,10 @@ fn render_status_body(s: &DesktopState, status: &HushStatus, k: &Kit, t: &Pocket
 
     if show_remove {
         has_actions = true;
-        actions = actions.child(action_button(
+        actions = actions.child(action_button_named(
             "hush-remove",
             "Remove",
+            "Remove Hush",
             ButtonTone::Secondary,
             working,
             k,
@@ -525,11 +828,14 @@ fn render_status_body(s: &DesktopState, status: &HushStatus, k: &Kit, t: &Pocket
                 .child(
                     row()
                         .w_full()
+                        .min_w(0.0)
                         .gap(8.0)
                         .items_center()
-                        .child(action_button(
+                        .flex_wrap()
+                        .child(action_button_named(
                             "hush-remove-cancel",
                             "Cancel",
+                            "Cancel removing Hush",
                             ButtonTone::Secondary,
                             false,
                             k,
@@ -538,9 +844,10 @@ fn render_status_body(s: &DesktopState, status: &HushStatus, k: &Kit, t: &Pocket
                                 st.hush_ui.confirm_remove = false;
                             },
                         ))
-                        .child(action_button(
+                        .child(action_button_named(
                             "hush-remove-confirm-yes",
                             "Remove",
+                            "Remove Hush's model",
                             ButtonTone::Danger,
                             false,
                             k,
@@ -563,63 +870,45 @@ fn render_status_body(s: &DesktopState, status: &HushStatus, k: &Kit, t: &Pocket
         _ => None,
     };
     if let Some((key, credit)) = credit {
-        out.push(
-            text(credit)
-                .key(key)
-                .font(k.ty.small)
-                .color(t.faint)
-                .flow(),
-        );
+        out.push(text(credit).key(key).font(k.ty.small).color(t.faint).flow());
     }
 
     out
 }
 
-/// Renders the Hush setup modal card (`ActiveModal::Hush`).
-pub fn render_hush_modal(s: &DesktopState, k: &Kit) -> El {
-    let t = k.ext::<PocketTokens>();
+fn render_hush_card(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
     let status = s.hush_ui.status.as_ref();
-    let subtitle = match status {
-        Some(status) => format!("{} · {}", HUSH_SUBTITLE, state_chip(status, &t).0),
-        None => HUSH_SUBTITLE.to_string(),
+    let chip = match status {
+        Some(st) => {
+            let (word, fg, bg) = hush_state_chip(st, t);
+            let icon = if st.model.state == "failed" {
+                &icons::ALERT
+            } else {
+                &icons::CHECK
+            };
+            (word, fg, bg, icon)
+        }
+        None if s.hush_ui.loading && can_view_status(s) => {
+            ("Checking", t.muted, t.well, &icons::CHECK)
+        }
+        None if !can_view_status(s) => ("Unavailable", t.muted, t.well, &icons::ALERT),
+        None => ("Not loaded", t.muted, t.well, &icons::CHECK),
     };
-    let refresh = can_view_status(s).then(|| {
-        action_button(
-            "hush-refresh",
-            "Refresh",
-            ButtonTone::Secondary,
-            false,
-            k,
-            &t,
-            |st: &mut DesktopState| {
-                st.hush_ui.loading = true;
-                st.hush_ui.error = None;
-                st.send_command(BackendCommand::LoadHushStatus);
-            },
-        )
-    });
-    let header = modal_header("hush", &HUSH_ICON, "Hush", Some(&subtitle), refresh, k, &t);
 
-    let mut body = col()
-        .key("hush-body")
-        .w_full()
-        .min_w(0.0)
-        .padding(14.0)
-        .gap(12.0);
-
-    match status {
+    let children = match status {
+        Some(st) => render_hush_status_body(s, st, k, t),
         None => {
             if let Some(err) = s.hush_ui.error.as_deref() {
-                body = body.child(error_box("hush-load-error", err, k, &t));
+                vec![error_box("hush-load-error", err, k, t)]
             } else if s.hush_ui.loading && can_view_status(s) {
-                body = body.child(
+                vec![
                     text("Checking Hush…")
                         .font(k.ty.small)
                         .color(t.muted)
                         .flow(),
-                );
+                ]
             } else if !is_owner(s) {
-                body = body.child(
+                vec![
                     text(if can_view_status(s) {
                         ASK_OWNER
                     } else {
@@ -629,22 +918,451 @@ pub fn render_hush_modal(s: &DesktopState, k: &Kit) -> El {
                     .font(k.ty.small)
                     .color(t.muted)
                     .flow(),
-                );
+                ]
             } else {
-                body = body.child(
+                vec![
                     text("Hush status is not loaded yet.")
                         .font(k.ty.small)
                         .color(t.muted)
                         .flow(),
-                );
+                ]
             }
         }
-        Some(status) => {
-            for child in render_status_body(s, status, k, &t) {
-                body = body.child(child);
-            }
+    };
+
+    model_card(
+        "hush-card",
+        &HUSH_ICON,
+        "Hush",
+        None,
+        chip,
+        HUSH_ABOUT,
+        children,
+        k,
+        t,
+    )
+}
+
+fn render_pulse_status_body(
+    s: &DesktopState,
+    status: &LocalClassifierStatus,
+    k: &Kit,
+    t: &PocketTokens,
+) -> Vec<El> {
+    let state = status.state.as_str();
+    let downloading = state == "downloading";
+    let unavailable = state == "unavailable";
+    let ready = state == "ready";
+    let failed = state == "failed";
+    let update_available = ready && status.update_available == Some(true);
+    let working = s.hush_ui.pulse_busy || downloading;
+    let used = s.app.server_meta.classifier_model.as_deref() == Some(LOCAL_CLASSIFIER_SPEC);
+
+    let mut out = Vec::new();
+
+    // Facts: Version, On disk / Size, Runs on.
+    let version = status
+        .version
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| format!("v{v}"))
+        .unwrap_or_else(|| "—".to_string());
+    let size_label = if ready { "On disk" } else { "Size" };
+    let size = if ready {
+        format_size_mb(status.size_mb.unwrap_or(123.0))
+    } else {
+        "≈123 MB".to_string()
+    };
+    let facts = [
+        ("Version", version),
+        (size_label, size),
+        ("Runs on", "CPU".to_string()),
+    ];
+    out.push(facts_row("pulse-facts", &facts, k, t));
+
+    if downloading {
+        out.push(render_progress_box(
+            "pulse",
+            "Pulse Nano",
+            state,
+            &status.detail,
+            CAN_CLOSE,
+            k,
+            t,
+        ));
+    } else if failed && !status.detail.trim().is_empty() {
+        out.push(error_box(
+            "pulse-failure",
+            &failure_text(&status.detail),
+            k,
+            t,
+        ));
+    } else if (unavailable || state == "missing") && !status.detail.trim().is_empty() {
+        out.push(
+            col().key("pulse-note").w_full().min_w(0.0).child(
+                text(status.detail.trim())
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .flow(),
+            ),
+        );
+    } else if ready && !used {
+        out.push(
+            col().key("pulse-choose-note").w_full().min_w(0.0).child(
+                text(choose_words(s.app.server_meta.classifier_model.as_deref()))
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .flow(),
+            ),
+        );
+    }
+
+    if let Some(err) = s.hush_ui.pulse_error.as_deref() {
+        out.push(error_box("pulse-action-error", err, k, t));
+    }
+
+    // Actions: Set up / Retry, Update, Remove, Use as classifier (no Cancel button).
+    let show_setup = matches!(state, "missing" | "failed") && !unavailable && !downloading;
+    let show_update = update_available && !downloading;
+    let show_remove = ready && !downloading;
+    let mut actions = row()
+        .key("pulse-actions")
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .items_center()
+        .flex_wrap();
+    let mut has_actions = false;
+
+    if show_setup {
+        has_actions = true;
+        let (vis, acc) = if failed {
+            ("Retry", "Retry Pulse Nano")
+        } else {
+            ("Set up", "Set up Pulse Nano")
+        };
+        actions = actions.child(action_button_named(
+            "pulse-setup",
+            vis,
+            acc,
+            ButtonTone::Primary,
+            working,
+            k,
+            t,
+            |st| {
+                st.hush_ui.pulse_busy = true;
+                st.hush_ui.pulse_error = None;
+                st.hush_ui.pulse_confirm_remove = false;
+                st.send_command(BackendCommand::SetupLocalClassifier);
+            },
+        ));
+    }
+
+    if show_update {
+        has_actions = true;
+        let latest = status
+            .latest_version
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("");
+        let (vis, acc) = if latest.is_empty() {
+            ("Update".to_string(), "Update Pulse Nano".to_string())
+        } else {
+            let v = format!("Update to v{latest}");
+            (v.clone(), format!("{v} (Pulse Nano)"))
+        };
+        actions = actions.child(action_button_named(
+            "pulse-update",
+            &vis,
+            &acc,
+            ButtonTone::Primary,
+            working,
+            k,
+            t,
+            |st| {
+                st.hush_ui.pulse_busy = true;
+                st.hush_ui.pulse_error = None;
+                st.hush_ui.pulse_confirm_remove = false;
+                st.send_command(BackendCommand::SetupLocalClassifier);
+            },
+        ));
+    }
+
+    if show_remove {
+        has_actions = true;
+        actions = actions.child(action_button_named(
+            "pulse-remove",
+            "Remove",
+            "Remove Pulse Nano",
+            ButtonTone::Secondary,
+            working,
+            k,
+            t,
+            |st| {
+                st.hush_ui.pulse_confirm_remove = true;
+            },
+        ));
+
+        let toggle_body = row()
+            .key("pulse-use-toggle")
+            .min_h(24.0)
+            .px(11.0)
+            .py(6.0)
+            .gap(6.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(if used { t.brand_soft } else { t.card_raised })
+            .border(
+                1.0,
+                if used {
+                    t.brand.alpha(0.5)
+                } else {
+                    t.hair_strong
+                },
+            )
+            .hover_fill(if used { t.brand_soft } else { k.c.hover })
+            .child(
+                text("Use as classifier")
+                    .font(k.ty.small_medium)
+                    .color(if used { t.brand } else { t.text }),
+            );
+        if working {
+            actions = actions.child(sheet_button(
+                toggle_body,
+                "Use as classifier",
+                true,
+                k,
+                |_| {},
+            ));
+        } else {
+            actions = actions.child(sheet_toggle(
+                toggle_body,
+                "Use as classifier",
+                None,
+                used,
+                k,
+                move |st| {
+                    let next_on = st.app.server_meta.classifier_model.as_deref()
+                        != Some(LOCAL_CLASSIFIER_SPEC);
+                    st.app.server_meta.classifier_model = if next_on {
+                        Some(LOCAL_CLASSIFIER_SPEC.to_string())
+                    } else {
+                        None
+                    };
+                    st.dispatch(AppAction::UpdateServerSetting {
+                        key: "classifierModel".to_string(),
+                        value: if next_on {
+                            Value::String(LOCAL_CLASSIFIER_SPEC.to_string())
+                        } else {
+                            Value::Null
+                        },
+                    });
+                },
+            ));
         }
     }
+
+    if has_actions {
+        out.push(actions);
+    }
+
+    if s.hush_ui.pulse_confirm_remove {
+        out.push(
+            col()
+                .key("pulse-remove-confirm")
+                .w_full()
+                .min_w(0.0)
+                .padding(12.0)
+                .gap(8.0)
+                .radius(10.0)
+                .fill(t.warn_soft)
+                .border(1.0, t.warn.alpha(0.55))
+                .child(
+                    text("Remove Pulse Nano's model?")
+                        .font(k.ty.small_medium)
+                        .color(t.warn),
+                )
+                .child(
+                    text(PULSE_REMOVE_TEXT)
+                        .font(k.ty.small)
+                        .color(t.text)
+                        .flow(),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(8.0)
+                        .items_center()
+                        .flex_wrap()
+                        .child(action_button_named(
+                            "pulse-remove-cancel",
+                            "Cancel",
+                            "Cancel removing Pulse Nano",
+                            ButtonTone::Secondary,
+                            false,
+                            k,
+                            t,
+                            |st| {
+                                st.hush_ui.pulse_confirm_remove = false;
+                            },
+                        ))
+                        .child(action_button_named(
+                            "pulse-remove-confirm-yes",
+                            "Remove",
+                            "Remove Pulse Nano's model",
+                            ButtonTone::Danger,
+                            false,
+                            k,
+                            t,
+                            |st| {
+                                st.hush_ui.pulse_confirm_remove = false;
+                                st.hush_ui.pulse_busy = true;
+                                st.hush_ui.pulse_error = None;
+                                st.send_command(BackendCommand::RemoveLocalClassifier);
+                            },
+                        )),
+                ),
+        );
+    }
+
+    out
+}
+
+fn render_pulse_card(s: &DesktopState, k: &Kit, t: &PocketTokens) -> El {
+    if !is_owner(s) {
+        return model_card(
+            "pulse-card",
+            &icons::SPARKLE,
+            "Pulse Nano",
+            None,
+            ("Owner only", t.muted, t.well, &icons::ALERT),
+            PULSE_OWNER_ONLY,
+            Vec::new(),
+            k,
+            t,
+        );
+    }
+
+    let status = s
+        .hush_ui
+        .pulse_status
+        .as_ref()
+        .or(s.app.server_meta.local_classifier.as_ref());
+
+    let chip = match status {
+        Some(st) => {
+            let (word, fg, bg) = pulse_state_chip(st, t);
+            let icon = if st.state == "failed" {
+                &icons::ALERT
+            } else {
+                &icons::CHECK
+            };
+            (word, fg, bg, icon)
+        }
+        None if s.hush_ui.pulse_loading => ("Checking", t.muted, t.well, &icons::CHECK),
+        None => ("Not loaded", t.muted, t.well, &icons::CHECK),
+    };
+
+    let children = match status {
+        Some(st) => render_pulse_status_body(s, st, k, t),
+        None => {
+            if let Some(err) = s.hush_ui.pulse_error.as_deref() {
+                vec![error_box("pulse-load-error", err, k, t)]
+            } else if s.hush_ui.pulse_loading {
+                vec![
+                    text("Checking Pulse Nano…")
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .flow(),
+                ]
+            } else {
+                vec![
+                    text("Pulse Nano status is not loaded yet.")
+                        .font(k.ty.small)
+                        .color(t.muted)
+                        .flow(),
+                ]
+            }
+        }
+    };
+
+    model_card(
+        "pulse-card",
+        &icons::SPARKLE,
+        "Pulse Nano",
+        Some("Experimental"),
+        chip,
+        PULSE_ABOUT,
+        children,
+        k,
+        t,
+    )
+}
+
+/// Renders the unified Pocket Models modal card (`ActiveModal::Hush`).
+pub fn render_hush_modal(s: &DesktopState, k: &Kit) -> El {
+    let t = k.ext::<PocketTokens>();
+    let hush_status = s.hush_ui.status.as_ref();
+    let pulse_status = s.hush_ui.pulse_status.as_ref().or(s
+        .app
+        .server_meta
+        .local_classifier
+        .as_ref());
+
+    let subtitle = if is_owner(s) {
+        if hush_status.is_some() || pulse_status.is_some() {
+            let ready_count = usize::from(hush_status.is_some_and(|h| h.model.state == "ready"))
+                + usize::from(pulse_status.is_some_and(|p| p.state == "ready"));
+            format!("{ready_count} of 2 set up · on this server")
+        } else {
+            SHEET_SUBTITLE.to_string()
+        }
+    } else {
+        "The owner sets these up".to_string()
+    };
+
+    let refresh = (can_view_status(s) || is_owner(s)).then(|| {
+        action_button(
+            "hush-refresh",
+            "Refresh",
+            ButtonTone::Secondary,
+            false,
+            k,
+            &t,
+            |st: &mut DesktopState| {
+                if can_view_status(st) {
+                    st.hush_ui.loading = true;
+                    st.hush_ui.error = None;
+                    st.send_command(BackendCommand::LoadHushStatus);
+                }
+                if is_owner(st) {
+                    st.hush_ui.pulse_loading = true;
+                    st.hush_ui.pulse_error = None;
+                    st.send_command(BackendCommand::LoadLocalClassifier);
+                }
+            },
+        )
+    });
+
+    let header = modal_header(
+        "hush",
+        &HUSH_ICON,
+        SHEET_TITLE,
+        Some(&subtitle),
+        refresh,
+        k,
+        &t,
+    );
+
+    let body = col()
+        .key("hush-body")
+        .w_full()
+        .min_w(0.0)
+        .padding(14.0)
+        .gap(12.0)
+        .child(render_hush_card(s, k, &t))
+        .child(render_pulse_card(s, k, &t));
 
     col()
         .key("hush-modal-card")
@@ -657,7 +1375,7 @@ pub fn render_hush_modal(s: &DesktopState, k: &Kit) -> El {
                 .key("hush-scroll")
                 .w_full()
                 .min_w(0.0)
-                .h(440.0)
+                .h(520.0)
                 .shrink()
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
@@ -718,7 +1436,14 @@ mod tests {
             tiers: vec![
                 tier("lite", "Lite", "Moonshine", 74, 250, false),
                 tier("accurate", "Accurate", "Parakeet", 344, 700, false),
-                tier("multilingual", "Multilingual", "Parakeet v3", 671, 1900, false),
+                tier(
+                    "multilingual",
+                    "Multilingual",
+                    "Parakeet v3",
+                    671,
+                    1900,
+                    false,
+                ),
             ],
         }
     }
@@ -763,7 +1488,31 @@ mod tests {
         }
     }
 
+    fn scroll_into_hush_view(rt: &mut Runtime<DesktopState>, target_key: &str, clock: &mut f64) {
+        if !rt
+            .elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("hush-scroll"))
+        {
+            return;
+        }
+        for _ in 0..16 {
+            let body = rect_of(rt, "hush-scroll");
+            let target = rect_of(rt, target_key);
+            if target[1] >= body[1] && target[1] + target[3] <= body[1] + body[3] {
+                return;
+            }
+            let (cx, cy) = (body[0] + body[2] * 0.5, body[1] + body[3] * 0.5);
+            let dy = if target[1] < body[1] { 160.0 } else { -160.0 };
+            rt.wheel(cx, cy, dy);
+            *clock += 0.1;
+            rt.frame(*clock);
+        }
+        settle(rt, clock);
+    }
+
     fn click_key(rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64) {
+        scroll_into_hush_view(rt, key, clock);
         let _ = rect_of(rt, key);
         rt.click(key);
         *clock += 0.1;
@@ -856,7 +1605,10 @@ mod tests {
         ));
         assert!(has_text(&rt, "Moonshine · 74 MB · about 250 MB of memory"));
         assert!(has_text(&rt, "Parakeet · 344 MB · about 700 MB of memory"));
-        assert!(has_text(&rt, "Parakeet v3 · 671 MB · about 1900 MB of memory"));
+        assert!(has_text(
+            &rt,
+            "Parakeet v3 · 671 MB · about 1900 MB of memory"
+        ));
         assert!(has_text(&rt, "≈74 MB"));
         assert!(has_text(&rt, "Moonshine Base (MIT)"));
         assert!(
@@ -942,7 +1694,11 @@ mod tests {
         );
 
         // The tier choices are disabled controls with names.
-        for key in ["hush-tier-lite", "hush-tier-accurate", "hush-tier-multilingual"] {
+        for key in [
+            "hush-tier-lite",
+            "hush-tier-accurate",
+            "hush-tier-multilingual",
+        ] {
             let el = find_live(&rt, key);
             assert_eq!(el.role, "button", "{key} must be a button");
             assert!(
@@ -1062,7 +1818,10 @@ mod tests {
 
     #[test]
     fn p151_three_tiers_choose_multilingual_and_show_installed_marker() {
-        let mut s = status("missing", "Set up downloads the Moonshine Base model (about 74 MB).");
+        let mut s = status(
+            "missing",
+            "Set up downloads the Moonshine Base model (about 74 MB).",
+        );
         s.tiers[2].installed = true;
         let (st, mut rx) = hush_state("owner", Some(s));
         let mut rt = run(st);
@@ -1109,7 +1868,10 @@ mod tests {
         let rt = run(st);
         assert!(has_text(&rt, "Parakeet TDT 0.6B v3 speech model"));
         assert!(has_text(&rt, "onnx-asr-v0.13 revision"));
-        assert!(has_text(&rt, "CC-BY-4.0 (huggingface.co/nvidia/parakeet-tdt-0.6b-v3)"));
+        assert!(has_text(
+            &rt,
+            "CC-BY-4.0 (huggingface.co/nvidia/parakeet-tdt-0.6b-v3)"
+        ));
         assert!(has_text(&rt, "ONNX Runtime (MIT)"));
         assert!(has_text(&rt, "Parakeet v3"));
         assert!(has_text(&rt, "671 MB"));
@@ -1130,19 +1892,16 @@ mod tests {
         let mut s = status("missing", "Set up downloads a model.");
         s.tier = "future".into();
         s.model.size_mb = 999;
-        s.tiers.push(tier(
-            "future",
-            "Future",
-            "FutureEngine",
-            999,
-            4000,
-            true,
-        ));
+        s.tiers
+            .push(tier("future", "Future", "FutureEngine", 999, 4000, true));
         let (st, mut rx) = hush_state("owner", Some(s));
         let mut rt = run(st);
         let mut clock = 1.0;
 
-        assert!(has_text(&rt, "FutureEngine · 999 MB · about 4000 MB of memory"));
+        assert!(has_text(
+            &rt,
+            "FutureEngine · 999 MB · about 4000 MB of memory"
+        ));
         assert!(has_text(&rt, "FutureEngine"));
         assert!(has_text(&rt, "≈999 MB"));
         assert_button_props(&rt, "hush-tier-future", "Future");
@@ -1315,5 +2074,401 @@ mod tests {
             c,
             BackendCommand::LoadHushStatus
         )));
+        assert!(has_command(&cmds, |c| matches!(
+            c,
+            BackendCommand::LoadLocalClassifier
+        )));
+    }
+
+    fn pulse_status(state: &str, detail: &str) -> LocalClassifierStatus {
+        LocalClassifierStatus {
+            spec: LOCAL_CLASSIFIER_SPEC.into(),
+            available: state == "ready",
+            runtime_available: state != "unavailable",
+            state: state.into(),
+            version: if state == "ready" {
+                Some("0.5.0".into())
+            } else {
+                None
+            },
+            latest_version: Some("0.5.0".into()),
+            update_available: Some(false),
+            backbone: Some("modernbert-tiny".into()),
+            size_mb: if state == "ready" { Some(123.0) } else { None },
+            detail: detail.into(),
+        }
+    }
+
+    #[test]
+    fn alpha7_parse_download_progress_handles_real_and_non_progress_details() {
+        assert_eq!(
+            parse_download_progress("installing", "Downloading the model: 31 of 74 MB…"),
+            Some(DownloadProgress {
+                done_mb: 31,
+                total_mb: 74,
+                percent: 42,
+            })
+        );
+        assert_eq!(
+            parse_download_progress("installing", "Downloading the model: 0 of 74 MB…"),
+            Some(DownloadProgress {
+                done_mb: 0,
+                total_mb: 74,
+                percent: 0,
+            })
+        );
+        assert_eq!(
+            parse_download_progress("installing", "Downloading the model: 74 of 74 MB…"),
+            Some(DownloadProgress {
+                done_mb: 74,
+                total_mb: 74,
+                percent: 100,
+            })
+        );
+        assert_eq!(
+            parse_download_progress("installing", "Downloading the model: 80 of 74 MB…"),
+            Some(DownloadProgress {
+                done_mb: 80,
+                total_mb: 74,
+                percent: 100,
+            })
+        );
+        assert_eq!(
+            parse_download_progress("installing", "Downloading the model: 10 of 0 MB…"),
+            Some(DownloadProgress {
+                done_mb: 10,
+                total_mb: 0,
+                percent: 0,
+            })
+        );
+        assert_eq!(
+            parse_download_progress("installing", "Installing onnxruntime-node 1.24.3…"),
+            None
+        );
+        assert_eq!(
+            parse_download_progress(
+                "downloading",
+                "Downloading backbone.int8.onnx (118.4 MB, 1/5)…"
+            ),
+            None
+        );
+        assert_eq!(
+            parse_download_progress("ready", "Downloading the model: 31 of 74 MB…"),
+            None
+        );
+    }
+
+    #[test]
+    fn alpha7_hush_real_download_progress_and_no_cancel_button() {
+        let (st, _rx) = hush_state(
+            "owner",
+            Some(status("installing", "Downloading the model: 31 of 74 MB…")),
+        );
+        let rt = run(st);
+
+        assert!(has_text(&rt, "Pocket Models"));
+        assert!(has_text(&rt, "Setting up…"));
+        assert!(has_text(&rt, "42%"));
+        assert!(has_text(&rt, "Downloading the model: 31 of 74 MB…"));
+        assert!(has_text(&rt, CAN_CLOSE));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("hush-progress-bar")),
+            "determinate Hush download must render progress bar"
+        );
+        assert!(
+            !all_texts(&rt).iter().any(|t| t == "Cancel"),
+            "no Cancel button while installing (owner decision)"
+        );
+
+        // Indeterminate step must NOT invent fake percentages or render a determinate bar.
+        let (st2, _rx2) = hush_state(
+            "owner",
+            Some(status("installing", "Installing onnxruntime-node 1.24.3…")),
+        );
+        let rt2 = run(st2);
+        assert!(has_text(&rt2, "Installing onnxruntime-node 1.24.3…"));
+        assert!(
+            rt2.elements()
+                .iter()
+                .all(|e| e.key.as_deref() != Some("hush-progress-bar")),
+            "indeterminate step must not render fake determinate bar"
+        );
+        assert!(
+            rt2.elements()
+                .iter()
+                .all(|e| e.key.as_deref() != Some("hush-progress-percent")),
+            "indeterminate step must not invent fake percent"
+        );
+    }
+
+    #[test]
+    fn alpha7_pulse_nano_lifecycle_setup_progress_ready_toggle_and_remove() {
+        use pp_protocol::types::{HelloPayload, ServerMeta, UserInfo};
+
+        let (mut st, mut rx) = hush_state("owner", Some(ready_status()));
+        st.hush_ui.pulse_status = Some(pulse_status(
+            "missing",
+            "Pulse Nano is not set up yet (installs local ONNX runtime + ~123 MB model on demand).",
+        ));
+        let mut rt = run(st);
+        let mut clock = 1.0;
+
+        assert!(has_text(&rt, "Pocket Models"));
+        assert!(has_text(&rt, "Pulse Nano"));
+        assert!(has_text(&rt, "Experimental"));
+        assert!(has_text(&rt, "≈123 MB"));
+        assert!(has_text(&rt, "CPU"));
+        assert_button_props(&rt, "pulse-setup", "Set up");
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|e| e.key.as_deref() != Some("pulse-remove"))
+        );
+
+        // Click Set up -> sends SetupLocalClassifier, sets busy, disables button.
+        click_key(&mut rt, "pulse-setup", &mut clock);
+        let cmds = drain(&mut rx);
+        assert!(has_command(&cmds, |c| matches!(
+            c,
+            BackendCommand::SetupLocalClassifier
+        )));
+        assert!(rt.state.hush_ui.pulse_busy);
+        let setup_el = find_live(&rt, "pulse-setup");
+        assert!(
+            setup_el.disabled,
+            "pulse-setup must be disabled while setup request is in flight"
+        );
+
+        // Server pushes live progress via Hello SSE event (`server.localClassifier`).
+        let meta = ServerMeta {
+            local_classifier: Some(pulse_status(
+                "downloading",
+                "Downloading backbone.int8.onnx (118.4 MB, 1/5)…",
+            )),
+            ..ServerMeta::default()
+        };
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::Server(ServerEvent::Hello(Box::new(
+                HelloPayload {
+                    connection: "conn-1".into(),
+                    user: UserInfo {
+                        id: "u-owner".into(),
+                        name: "Owner".into(),
+                        role: "owner".into(),
+                        sessions: None,
+                    },
+                    users: Vec::new(),
+                    models: Vec::new(),
+                    guard: Default::default(),
+                    server: meta,
+                    folder_favorites: Vec::new(),
+                    themes: Vec::new(),
+                },
+            ))));
+        });
+        settle(&mut rt, &mut clock);
+        assert!(has_text(&rt, "Setting up…"));
+        assert!(has_text(
+            &rt,
+            "Downloading backbone.int8.onnx (118.4 MB, 1/5)…"
+        ));
+        assert!(has_text(&rt, CAN_CLOSE));
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|e| e.key.as_deref() != Some("pulse-setup")),
+            "pulse-setup hides while server reports downloading"
+        );
+        assert!(
+            !all_texts(&rt).iter().any(|t| t == "Cancel"),
+            "no Cancel button while downloading Pulse Nano"
+        );
+
+        // Failure event -> shows error box and Retry.
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::LocalClassifierLoaded(Box::new(pulse_status(
+                "failed",
+                "Pulse Nano setup failed: network down",
+            ))));
+        });
+        settle(&mut rt, &mut clock);
+        assert!(has_text(&rt, "Pulse Nano setup failed: network down"));
+        assert_button_props(&rt, "pulse-setup", "Retry");
+
+        // Ready state -> shows version, size, Remove, and Use as classifier toggle.
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::LocalClassifierLoaded(Box::new(pulse_status(
+                "ready",
+                "Pulse Nano v0.5.0 is installed (123 MB, offline CPU).",
+            ))));
+        });
+        settle(&mut rt, &mut clock);
+        assert!(has_text(&rt, "v0.5.0"));
+        assert!(has_text(&rt, "123 MB"));
+        assert!(has_text(&rt, "No classifier selected yet."));
+        assert_button_props(&rt, "pulse-remove", "Remove");
+        assert_button_props(&rt, "pulse-use-toggle", "Use as classifier");
+
+        // Toggle "Use as classifier" on -> dispatches UpdateServerSetting classifierModel.
+        click_key(&mut rt, "pulse-use-toggle", &mut clock);
+        let cmds = drain(&mut rx);
+        assert!(
+            has_command(&cmds, |c| matches!(
+                c,
+                BackendCommand::App(AppAction::UpdateServerSetting { key, value })
+                    if key == "classifierModel" && value.as_str() == Some(LOCAL_CLASSIFIER_SPEC)
+            )),
+            "expected UpdateServerSetting classifierModel=local/pulse-nano, got {cmds:?}"
+        );
+        assert_eq!(
+            rt.state.app.server_meta.classifier_model.as_deref(),
+            Some(LOCAL_CLASSIFIER_SPEC)
+        );
+
+        // Remove flow: Cancel then Confirm.
+        click_key(&mut rt, "pulse-remove", &mut clock);
+        assert!(has_text(&rt, "Remove Pulse Nano's model?"));
+        assert!(has_text(&rt, PULSE_REMOVE_TEXT));
+        assert_button_props(&rt, "pulse-remove-cancel", "Cancel");
+        assert_button_props(&rt, "pulse-remove-confirm-yes", "Remove");
+
+        click_key(&mut rt, "pulse-remove-cancel", &mut clock);
+        assert!(!has_text(&rt, "Remove Pulse Nano's model?"));
+        assert!(drain(&mut rx).is_empty());
+
+        click_key(&mut rt, "pulse-remove", &mut clock);
+        click_key(&mut rt, "pulse-remove-confirm-yes", &mut clock);
+        let cmds = drain(&mut rx);
+        assert!(has_command(&cmds, |c| matches!(
+            c,
+            BackendCommand::RemoveLocalClassifier
+        )));
+        assert!(rt.state.hush_ui.pulse_busy);
+
+        // Server responds with missing after removal -> clears classifier_model selection.
+        rt.update(|s, _| {
+            s.apply_backend_event(BackendEvent::LocalClassifierLoaded(Box::new(pulse_status(
+                "missing",
+                "Pulse Nano is not set up yet.",
+            ))));
+        });
+        settle(&mut rt, &mut clock);
+        assert_eq!(rt.state.app.server_meta.classifier_model, None);
+        assert!(!rt.state.hush_ui.pulse_busy);
+    }
+
+    #[test]
+    fn alpha7_pulse_nano_non_owner_is_locked_and_does_not_fetch() {
+        let (mut st, mut rx) = hush_state("editor", Some(ready_status()));
+        st.app.active_modal = None;
+        open_pocket_models_sheet(&mut st);
+        let cmds = drain(&mut rx);
+        assert!(has_command(&cmds, |c| matches!(
+            c,
+            BackendCommand::LoadHushStatus
+        )));
+        assert!(
+            !has_command(&cmds, |c| matches!(c, BackendCommand::LoadLocalClassifier)),
+            "non-owner must not call GET /api/classifier/local"
+        );
+
+        let rt = run(st);
+        assert!(has_text(&rt, "Pulse Nano"));
+        assert!(has_text(&rt, "Owner only"));
+        assert!(has_text(&rt, PULSE_OWNER_ONLY));
+        for key in ["pulse-setup", "pulse-remove", "pulse-use-toggle"] {
+            assert!(
+                rt.elements().iter().all(|e| e.key.as_deref() != Some(key)),
+                "non-owner must not see {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn alpha7_pocket_models_narrow_viewport_focus_a11y_and_reduced_motion() {
+        use rune::{Key, KeyEvent, Mods};
+
+        // 1. Narrow viewport (420x800): no horizontal overflow, zero a11y audit issues.
+        let (mut st, _rx) = hush_state(
+            "owner",
+            Some(status("installing", "Downloading the model: 31 of 74 MB…")),
+        );
+        st.hush_ui.pulse_status = Some(pulse_status(
+            "missing",
+            "Pulse Nano is not set up yet (installs local ONNX runtime + ~123 MB model on demand).",
+        ));
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (420.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        settle(&mut rt, &mut clock);
+
+        assert_no_horizontal_overflow(&rt, "hush-modal-card", "pocket models 420x800");
+        let a11y_bad: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("hush-") || k.starts_with("pulse-"))
+                    && matches!(
+                        i.rule,
+                        A11yAuditRule::UnnamedControl
+                            | A11yAuditRule::LabelInNameMismatch
+                            | A11yAuditRule::SmallTarget
+                            | A11yAuditRule::FocusRoleMismatch
+                            | A11yAuditRule::DuplicateSiblingName
+                    )
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            a11y_bad.is_empty(),
+            "Pocket Models must have zero a11y issues on narrow viewport: {a11y_bad:#?}"
+        );
+
+        // 2. Keyboard Tab reaches header refresh, close, and pulse-setup.
+        let mut seen = Vec::new();
+        for _ in 0..24 {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            clock += 0.1;
+            rt.frame(clock);
+            if let Some(k) = rt.presented_focus_key() {
+                seen.push(k.to_string());
+            }
+        }
+        for expected in ["hush-refresh", "hush-close", "pulse-setup"] {
+            assert!(
+                seen.iter().any(|k| k == expected),
+                "Tab must reach `{expected}`, visited: {seen:?}"
+            );
+        }
+
+        // 3. Reduced motion holds the progress spinner still.
+        let prev_still = crate::ui::working_mark::draws_still();
+        crate::ui::working_mark::draw_still(false);
+        let (mut st_rm, _rx_rm) = hush_state(
+            "owner",
+            Some(status("installing", "Downloading the model: 31 of 74 MB…")),
+        );
+        st_rm.app.motion = pp_state::MotionPref::Reduced;
+        let mut rt_rm = Runtime::new(st_rm, crate::ui::render_root, VIEW, Env::new(true, 1.0));
+        rt_rm.set_system_reduced_motion(true);
+        rt_rm.frame(0.0);
+        let snap1 = rt_rm.frame_snapshot(0.1).snapshot.commands;
+        let snap2 = rt_rm.frame_snapshot(0.9).snapshot.commands;
+        crate::ui::working_mark::draw_still(prev_still);
+        assert_eq!(
+            snap1, snap2,
+            "reduced motion must keep Pocket Models progress spinner still across frames"
+        );
     }
 }

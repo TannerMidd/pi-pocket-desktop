@@ -677,3 +677,68 @@ fn t62_x148_default_model_picker_close_and_rows_keyboard_and_a11y() {
         "X-148: Return on `settings-default-model-close` must close the Default Model picker"
     );
 }
+
+#[test]
+fn alpha7_settings_classifier_links_to_pocket_models_sheet() {
+    let (mut st, mut rx) = settings_state();
+    st.app.user.role = "owner".into();
+    let mut rt = run(st);
+    let _ = drain_cmds(&mut rx);
+
+    scroll_into_view(
+        &mut rt,
+        "settings-modal-scroll",
+        "settings-clf-pocket-models",
+    );
+    let link = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("settings-clf-pocket-models"))
+        .expect("settings-clf-pocket-models button");
+    assert_eq!(link.role, "button");
+    assert!(link.focusable);
+    assert!(
+        link.target[2] >= 24.0 && link.target[3] >= 24.0,
+        "Pocket Models link must meet 24x24 hit target, got {}x{}",
+        link.target[2],
+        link.target[3]
+    );
+    let name = link.accessible_name.or(link.label).unwrap_or_default();
+    assert_eq!(name, "Pocket Models");
+
+    let bad: Vec<_> = rt
+        .a11y_audit()
+        .into_iter()
+        .filter(|i| {
+            i.key.as_deref() == Some("settings-clf-pocket-models")
+                && matches!(
+                    i.rule,
+                    rune::A11yAuditRule::UnnamedControl
+                        | rune::A11yAuditRule::LabelInNameMismatch
+                        | rune::A11yAuditRule::SmallTarget
+                        | rune::A11yAuditRule::FocusRoleMismatch
+                )
+        })
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "Pocket Models link must have zero a11y audit issues: {bad:#?}"
+    );
+
+    assert!(has_text_ci(&rt, "Pulse Nano"));
+
+    rt.click("settings-clf-pocket-models");
+    settle(&mut rt, 4.0);
+    assert_eq!(rt.state.app.active_modal, Some(ActiveModal::Hush));
+    let cmds = drain_cmds(&mut rx);
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, BackendCommand::LoadHushStatus)),
+        "opening Pocket Models from Settings must load Hush status, got {cmds:?}"
+    );
+    assert!(
+        cmds.iter()
+            .any(|c| matches!(c, BackendCommand::LoadLocalClassifier)),
+        "opening Pocket Models from Settings must load local Pulse Nano status, got {cmds:?}"
+    );
+}

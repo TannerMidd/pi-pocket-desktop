@@ -344,6 +344,15 @@ impl DesktopState {
                 if view_conv_id.is_some() {
                     self.prune_surface_pending();
                 }
+                if is_hello {
+                    if let Some(local) = self.app.server_meta.local_classifier.clone() {
+                        self.hush_ui.sync_pulse_from_hello(local);
+                    } else if !self.app.user.role.eq_ignore_ascii_case("owner") {
+                        self.hush_ui.pulse_status = None;
+                        self.hush_ui.pulse_loading = false;
+                        self.hush_ui.pulse_busy = false;
+                    }
+                }
                 if is_hello && self.app.rooms.is_empty() {
                     self.find.reset();
                     self.session_hold.holding = None;
@@ -1507,6 +1516,20 @@ impl DesktopState {
             }
             BackendEvent::HushFailed { error } => {
                 self.hush_ui.failed(error);
+            }
+            BackendEvent::LocalClassifierLoaded(status) => {
+                let status = *status;
+                if status.state != "ready"
+                    && self.app.server_meta.classifier_model.as_deref()
+                        == Some(crate::ui::sheets_extensions::LOCAL_CLASSIFIER_SPEC)
+                {
+                    self.app.server_meta.classifier_model = None;
+                }
+                self.app.server_meta.local_classifier = Some(status.clone());
+                self.hush_ui.pulse_status_updated(status);
+            }
+            BackendEvent::LocalClassifierFailed { error } => {
+                self.hush_ui.pulse_failed(error);
             }
             // ── lane: design ──────────────────────────────────────────────────
             //    design: add new items at the end of this lane.
