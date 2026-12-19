@@ -12,8 +12,8 @@ mod failures;
 mod find;
 
 pub use failures::DismissedSeen;
-pub use find::FindState;
 pub(crate) use find::FIND_FULL_READS_LIMIT;
+pub use find::FindState;
 
 impl DesktopState {
     /// Alias for [`Self::select_session`].
@@ -70,6 +70,26 @@ impl DesktopState {
         }
     }
 
+    /// Snapshot of a session's list summary for Appearance's "Wait for updates" (P-055).
+    pub(crate) fn session_seen_snapshot(
+        &self,
+        id: ConversationId,
+    ) -> Option<super::RoomSeenSnapshot> {
+        let s = self.app.sessions.iter().find(|each| each.id == id)?;
+        Some(super::RoomSeenSnapshot {
+            updated_at: s.updated_at,
+            ended_at: s.ended_at,
+            busy: s.busy,
+        })
+    }
+
+    /// Records the session summary last observed while `id` was shown.
+    pub(crate) fn record_session_seen_snapshot(&mut self, id: ConversationId) {
+        if let Some(snap) = self.session_seen_snapshot(id) {
+            self.session_hold.seen_snapshots.insert(id, snap);
+        }
+    }
+
     /// The one place that changes the session on screen: it swaps the drafts, sends the one
     /// `SwitchSession` (the worker numbers it), and loads the panels of the new session.
     pub fn select_session(&mut self, id: ConversationId) {
@@ -80,6 +100,29 @@ impl DesktopState {
         // ST-17, as web `navigate`: the session is already shown on an open connection.
         if prev_session == Some(id) && self.app.connection_id.is_some() {
             return;
+        }
+        if let Some(prev_id) = prev_session {
+            self.record_session_seen_snapshot(prev_id);
+        }
+        self.session_hold.holding = None;
+        if self.app.wait_for_updates
+            && self.app.connection_id.is_some()
+            && !self.app.demo_mode
+            && self.app.rooms.contains_key(&id)
+            && let Some(prev) = self.session_hold.seen_snapshots.get(&id).copied()
+        {
+            let changed = match self.session_seen_snapshot(id) {
+                None => true,
+                Some(cur) => {
+                    cur.busy
+                        || prev.busy
+                        || cur.updated_at != prev.updated_at
+                        || cur.ended_at != prev.ended_at
+                }
+            };
+            if changed {
+                self.session_hold.holding = Some(id);
+            }
         }
         self.transcript_limit = 36;
         self.dispatch(AppAction::SwitchSession(Some(id)));

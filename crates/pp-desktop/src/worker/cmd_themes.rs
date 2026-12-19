@@ -33,6 +33,17 @@ pub(super) async fn handle(
             }
             emit(BackendEvent::ThemeStylesheetsLoaded { tokens });
         }
+        BackendCommand::FetchThemeWallpaper { stamp } => {
+            let key = format!("wallpaper:{stamp}");
+            match client.fetch_theme_wallpaper().await {
+                Ok(bytes) if !bytes.is_empty() => {
+                    emit(BackendEvent::ImageBytesReady { key, bytes });
+                }
+                _ => {
+                    emit(BackendEvent::ImageFetchFailed { key });
+                }
+            }
+        }
         BackendCommand::SetThemeDefault { choice, message } => {
             client
                 .set_default_theme(

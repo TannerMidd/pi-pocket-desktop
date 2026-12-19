@@ -40,9 +40,9 @@ use self::assistant::render_assistant_entry;
 use self::dividers::render_static_divider;
 use self::entry::render_entry;
 use self::live::render_live_section;
+pub(crate) use self::tools::{extract_tool_subject, friendly_tool_label};
 use self::user::parse_attached_image_lines;
 use self::util::folder_basename;
-pub(crate) use self::tools::{extract_tool_subject, friendly_tool_label};
 
 /// Where a transcript pane's view is: far from its bottom, whether its approvals are in view,
 /// and whether new rows came while the person read higher up. `DesktopState::pane_scroll` keeps
@@ -286,18 +286,17 @@ impl TranscriptMetrics {
 /// Renders the scrollable conversation transcript, collapsible activity timelines,
 /// GPU-accelerated Markdown, ANSI terminal output, live streaming state, rich agent/task
 /// cards, inline images, AskCard forms, and Lancet Guard approval cards.
-pub fn render_transcript_pane(
-    s: &DesktopState,
-    room: &RoomState,
-    pane_key: &str,
-    k: &Kit,
-) -> El {
+pub fn render_transcript_pane(s: &DesktopState, room: &RoomState, pane_key: &str, k: &Kit) -> El {
     let t = *k.ext::<PocketTokens>();
     let metrics = TranscriptMetrics::from_density(s.app.density);
     let conv_id = room.header.id;
 
     if let Some(missing) = room.missing.as_deref() {
         return render_missing_state(missing, conv_id, pane_key, k, &t);
+    }
+
+    if pane_key == "primary" && s.session_hold.holding == Some(conv_id) {
+        return render_holding_updates_state(conv_id, pane_key, k, &t);
     }
 
     if pane_key == "primary" {
@@ -468,11 +467,7 @@ pub fn render_transcript_pane(
             for sid in unanchored_surfaces {
                 if let Some(surface) = room.surfaces.get(sid) {
                     surfaces_col = surfaces_col.child(crate::ui::surfaces::render_surface_card(
-                        s,
-                        conv_id,
-                        surface,
-                        pane_key,
-                        k,
+                        s, conv_id, surface, pane_key, k,
                     ));
                 }
             }
@@ -559,8 +554,7 @@ pub fn render_transcript_pane(
                 },
             );
         for approval in &room.approvals {
-            approvals_col =
-                approvals_col.child(render_approval_card(s, approval, pane_key, k, &t));
+            approvals_col = approvals_col.child(render_approval_card(s, approval, pane_key, k, &t));
         }
         content = content.child(approvals_col);
     }
@@ -686,7 +680,15 @@ fn render_transcript_segments_col(
     room: &RoomState,
     pane_key: &str,
     metrics: TranscriptMetrics,
-    theme_key: (crate::theme_kit::PocketPaletteSpec, u32, u8, u8, u8, bool, u64),
+    theme_key: (
+        crate::theme_kit::PocketPaletteSpec,
+        u32,
+        u8,
+        u8,
+        u8,
+        bool,
+        u64,
+    ),
     has_ask_someone: bool,
     k: &Kit,
     t: &PocketTokens,
@@ -722,7 +724,12 @@ fn render_transcript_segments_col(
     let first_id = room.order.first().copied();
     let first_is_boundary = first_id
         .and_then(|id| room.entries.get(&id))
-        .is_some_and(|e| matches!(e, ClientEntry::Compaction { .. } | ClientEntry::Reset { .. }));
+        .is_some_and(|e| {
+            matches!(
+                e,
+                ClientEntry::Compaction { .. } | ClientEntry::Reset { .. }
+            )
+        });
     // History rows the active context has draw once, from the context (web `transcript.js:72-74`).
     let history_rows: Vec<&ClientEntry> = room
         .history_entries
@@ -973,7 +980,10 @@ fn render_transcript_segments_col(
                     }),
                 );
             }
-            TranscriptPart::Reply { entry, blocks: range } => {
+            TranscriptPart::Reply {
+                entry,
+                blocks: range,
+            } => {
                 let ClientEntry::Assistant {
                     id,
                     blocks,
@@ -1075,13 +1085,10 @@ fn render_transcript_segments_col(
                         )
                         .unwrap_or_else(|| el().key(empty_key));
                         let wrapped = wrap_highlight_if_needed(rendered, is_highlighted, hl_key, t);
-                        col().w_full().min_w(0.0).child(
-                            col()
-                                .key(entry_key)
-                                .w_full()
-                                .min_w(0.0)
-                                .child(wrapped),
-                        )
+                        col()
+                            .w_full()
+                            .min_w(0.0)
+                            .child(col().key(entry_key).w_full().min_w(0.0).child(wrapped))
                     }),
                 );
             }
@@ -1222,10 +1229,9 @@ pub(crate) fn loaded_parts(room: &RoomState) -> Vec<TranscriptPart<'_>> {
             TranscriptPart::Reply { entry, blocks } => {
                 (!stray.contains(&entry.id())).then_some(TranscriptPart::Reply { entry, blocks })
             }
-            TranscriptPart::Segment(TranscriptSegment::Entry(entry)) => {
-                (!stray.contains(&entry.id()))
-                    .then_some(TranscriptPart::Segment(TranscriptSegment::Entry(entry)))
-            }
+            TranscriptPart::Segment(TranscriptSegment::Entry(entry)) => (!stray
+                .contains(&entry.id()))
+            .then_some(TranscriptPart::Segment(TranscriptSegment::Entry(entry))),
             TranscriptPart::Segment(TranscriptSegment::ActivityGroup { id, items, .. }) => {
                 let first_before = items.first().map(item_entry_id);
                 let items: Vec<ActivityItem<'_>> = items
@@ -1310,7 +1316,11 @@ fn is_hidden_presented_anchor(
     else {
         return false;
     };
-    if s.presentation_mode.get(&pres.entry_kind).map(String::as_str) != Some("hidden") {
+    if s.presentation_mode
+        .get(&pres.entry_kind)
+        .map(String::as_str)
+        != Some("hidden")
+    {
         return false;
     }
     let expand_key = format!("presented:{conv_id}:{id}");
@@ -1401,6 +1411,7 @@ fn step_extras_sig(s: &DesktopState, room: &RoomState) -> u64 {
     (s.app.inspector == pp_state::InspectorTab::Browser).hash(&mut h);
     room.browser.as_ref().map(|b| b.available).hash(&mut h);
     s.app.user.role.hash(&mut h);
+    s.app.folded_lessons.hash(&mut h);
     s.app.server_meta.extensions.len().hash(&mut h);
     s.artifact_contents.len().hash(&mut h);
     s.svg_rasters_drawn_count().hash(&mut h);
@@ -1430,7 +1441,10 @@ fn step_extras_sig(s: &DesktopState, room: &RoomState) -> u64 {
 }
 
 fn pending_approval_label(approvals: &[ApprovalRequest]) -> &'static str {
-    let questions = approvals.iter().filter(|a| a.parsed_form().is_some()).count();
+    let questions = approvals
+        .iter()
+        .filter(|a| a.parsed_form().is_some())
+        .count();
     if questions > 0 && questions != approvals.len() {
         "Decisions pending"
     } else if questions > 0 {
@@ -1453,9 +1467,8 @@ const JUMP_PILL_BORDER: f32 = 1.0;
 const JUMP_PILL_CLEARANCE_GAP: f32 = 6.0;
 
 fn jump_pill_clearance(k: &Kit) -> f32 {
-    let pill_h = JUMP_PILL_MIN_H.max(
-        k.ty.small_medium.line_px().max(13.0) + 2.0 * (JUMP_PILL_PY + JUMP_PILL_BORDER),
-    );
+    let pill_h = JUMP_PILL_MIN_H
+        .max(k.ty.small_medium.line_px().max(13.0) + 2.0 * (JUMP_PILL_PY + JUMP_PILL_BORDER));
     JUMP_PILL_BOTTOM_INSET + pill_h + JUMP_PILL_CLEARANCE_GAP
 }
 
@@ -1484,7 +1497,11 @@ fn render_jump_pill(
         (
             t.card_raised,
             k.c.hover,
-            if new_while_away { t.brand } else { t.hair_strong },
+            if new_while_away {
+                t.brand
+            } else {
+                t.hair_strong
+            },
             t.text,
             t.muted,
         )
@@ -1548,7 +1565,12 @@ fn active_run_failure<'a>(s: &'a DesktopState, room: &RoomState) -> Option<&'a s
         .iter()
         .rev()
         .filter_map(|id| room.entries.get(id))
-        .find(|entry| matches!(entry, ClientEntry::Assistant { .. } | ClientEntry::User { .. }))
+        .find(|entry| {
+            matches!(
+                entry,
+                ClientEntry::Assistant { .. } | ClientEntry::User { .. }
+            )
+        })
         .is_some_and(|entry| match entry {
             ClientEntry::Assistant {
                 stop_reason, error, ..
@@ -1623,8 +1645,7 @@ fn wrap_highlight_if_needed(inner: El, highlighted: bool, key: String, t: &Pocke
 pub(crate) fn has_ask_someone_extension(s: &DesktopState) -> bool {
     s.app.server_meta.extensions.iter().any(|e| {
         let base = e.strip_suffix(".ts").unwrap_or(e);
-        base.eq_ignore_ascii_case("ask-someone")
-            || base.eq_ignore_ascii_case("pocket-ask-someone")
+        base.eq_ignore_ascii_case("ask-someone") || base.eq_ignore_ascii_case("pocket-ask-someone")
     })
 }
 
@@ -1774,12 +1795,7 @@ fn render_fork_banner(
     }
 }
 
-fn render_workspace_warning(
-    reason: &str,
-    pane_key: &str,
-    k: &Kit,
-    t: &PocketTokens,
-) -> El {
+fn render_workspace_warning(reason: &str, pane_key: &str, k: &Kit, t: &PocketTokens) -> El {
     row()
         .key(format!("{pane_key}-ws-warn"))
         .w_full()
@@ -1882,6 +1898,45 @@ fn render_missing_state(
         .w_full()
         .fill(t.pane)
         .child(viewport)
+}
+
+fn render_holding_updates_state(
+    conv_id: ConversationId,
+    pane_key: &str,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let spinner = crate::ui::working_mark::working_mark(
+        crate::ui::working_mark::WorkingKind::Spinner,
+        14.0,
+        t.brand,
+        &format!("{pane_key}-holding-spin-{conv_id}"),
+        t,
+    );
+    col()
+        .key(format!("{pane_key}-holding-updates-{conv_id}"))
+        .grow(1.0)
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .center()
+        .fill(t.pane)
+        .child(
+            row()
+                .items_center()
+                .gap(8.0)
+                .px(14.0)
+                .py(10.0)
+                .radius(t.r_card)
+                .fill(t.card)
+                .border(1.0, t.hair)
+                .child(spinner)
+                .child(
+                    text("Loading latest updates…")
+                        .font(k.ty.small_medium)
+                        .color(t.muted),
+                ),
+        )
 }
 
 fn render_empty_state(room: &RoomState, pane_key: &str, k: &Kit, t: &PocketTokens) -> El {
@@ -2150,9 +2205,7 @@ mod tests {
             !has_key(&rt, "primary-jump-pill"),
             "jump pill must hide after jumping back to the bottom"
         );
-        let (_, cur_y) = rt
-            .scroll_offset_f64("primary-scroll")
-            .unwrap_or((0.0, 0.0));
+        let (_, cur_y) = rt.scroll_offset_f64("primary-scroll").unwrap_or((0.0, 0.0));
         let (_, end_y) = rt.scroll_max_f64("primary-scroll").unwrap_or((0.0, 0.0));
         assert!(
             end_y - cur_y < 10.0,
@@ -3517,7 +3570,9 @@ mod tests {
                 break;
             }
         }
-        eprintln!("a11y25_sm03_focus_scroll_keeps_ring_headroom: reached `{target}` in {steps} Tab steps");
+        eprintln!(
+            "a11y25_sm03_focus_scroll_keeps_ring_headroom: reached `{target}` in {steps} Tab steps"
+        );
         assert!(
             reached,
             "SM-03: Tab must reach `{target}` within 400 steps (last focus: {:?})",

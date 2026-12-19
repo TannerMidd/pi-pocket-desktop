@@ -184,7 +184,9 @@ impl DesktopState {
             self.cache_image_bytes(key.clone(), source.as_bytes().to_vec());
         }
         if let Some(intrinsic) = svg_intrinsic_size_from_source(source) {
-            self.svg_rasters.intrinsic_sizes.insert(key.clone(), intrinsic);
+            self.svg_rasters
+                .intrinsic_sizes
+                .insert(key.clone(), intrinsic);
         }
         let rasters = &mut *self.svg_rasters;
         if rasters.drawn.contains(&key) || rasters.jobs.iter().any(|(k, _)| *k == key) {
@@ -489,6 +491,34 @@ impl DesktopState {
         let _ = tx.send(BackendCommand::FetchFileImage {
             conv_id,
             path: path.to_string(),
+        });
+    }
+
+    /// Starts fetching the desktop theme's wallpaper image when needed (deduplicated per stamp, P-054).
+    pub fn request_theme_wallpaper(&self, stamp: &str) {
+        if self.app.demo_mode || stamp.trim().is_empty() {
+            return;
+        }
+        let Some(tx) = &self.cmd_tx else {
+            return;
+        };
+        let key = format!("wallpaper:{stamp}");
+        if self.decoded_images.contains_key(&key)
+            || self.image_requests_inflight.contains(&key)
+            || self.image_fetch_failed.contains(&key)
+        {
+            return;
+        }
+        let inserted = self
+            .image_auto_requested
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key);
+        if !inserted {
+            return;
+        }
+        let _ = tx.send(BackendCommand::FetchThemeWallpaper {
+            stamp: stamp.to_string(),
         });
     }
 }

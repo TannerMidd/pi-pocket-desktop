@@ -67,6 +67,11 @@ impl DesktopState {
                     ServerEvent::View(v) => Some(v.conversation.id),
                     _ => None,
                 };
+                let missing_conv_id = match &sev {
+                    ServerEvent::Missing(m) => Some(m.conversation_id),
+                    _ => None,
+                };
+                let is_disconnected = matches!(sev, ServerEvent::Disconnected { .. });
                 let sync_notes = matches!(sev, ServerEvent::Notes(_));
                 let sync_diff = matches!(
                     sev,
@@ -236,6 +241,21 @@ impl DesktopState {
                         self.access_mode = mode.to_string();
                     }
                 }
+                if is_disconnected {
+                    self.session_hold.holding = None;
+                }
+                if let Some(cid) = missing_conv_id {
+                    if self.session_hold.holding == Some(cid) {
+                        self.session_hold.holding = None;
+                    }
+                    self.session_hold.seen_snapshots.remove(&cid);
+                }
+                if let Some(cid) = view_conv_id {
+                    if self.session_hold.holding == Some(cid) {
+                        self.session_hold.holding = None;
+                    }
+                    self.record_session_seen_snapshot(cid);
+                }
                 if let Some(cid) = view_conv_id
                     && self.app.active_session == Some(cid)
                 {
@@ -277,6 +297,8 @@ impl DesktopState {
                 }
                 if is_hello && self.app.rooms.is_empty() {
                     self.find.reset();
+                    self.session_hold.holding = None;
+                    self.session_hold.seen_snapshots.clear();
                 }
                 if let Some((cid, count, around)) = history_loaded {
                     self.on_find_history_loaded(cid, count);
@@ -304,10 +326,9 @@ impl DesktopState {
                 self.cleanup_ui.plan_error = None;
                 self.cleanup_job = plan.job.clone();
                 if let Some(auto_val) = plan.auto_cleanup.as_ref()
-                    && let Ok(status) =
-                        serde_json::from_value::<pp_protocol::types::AutoCleanupStatus>(
-                            auto_val.clone(),
-                        )
+                    && let Ok(status) = serde_json::from_value::<
+                        pp_protocol::types::AutoCleanupStatus,
+                    >(auto_val.clone())
                 {
                     if status.config.idle_days > 0 {
                         self.cleanup_ui.auto_selected_days = status.config.idle_days;
@@ -467,13 +488,7 @@ impl DesktopState {
                     .get(&conv_id)
                     .and_then(pp_state::earlier_anchor);
                 let applied = pp_state::merge_context_page(&mut self.app, conv_id, before, entries);
-                self.on_find_context_page_loaded(
-                    conv_id,
-                    before,
-                    prev_anchor,
-                    applied,
-                    page_empty,
-                );
+                self.on_find_context_page_loaded(conv_id, before, prev_anchor, applied, page_empty);
             }
             BackendEvent::ContextPageFailed { conv_id } => {
                 self.on_find_context_page_failed(conv_id);
@@ -944,8 +959,7 @@ impl DesktopState {
                     self.hook_editing_id = None;
                 }
                 if let Some(hooks_resp) = self.app.hooks.as_mut()
-                    && let Some(existing) =
-                        hooks_resp.hooks.iter_mut().find(|h| h.id == updated.id)
+                    && let Some(existing) = hooks_resp.hooks.iter_mut().find(|h| h.id == updated.id)
                 {
                     if updated.target_title.is_empty() {
                         updated.target_title = existing.target_title.clone();
@@ -970,8 +984,7 @@ impl DesktopState {
                 self.hook_fresh_id = Some(rotated.id.clone());
                 self.hook_fresh_rotated = true;
                 if let Some(hooks_resp) = self.app.hooks.as_mut()
-                    && let Some(existing) =
-                        hooks_resp.hooks.iter_mut().find(|h| h.id == rotated.id)
+                    && let Some(existing) = hooks_resp.hooks.iter_mut().find(|h| h.id == rotated.id)
                 {
                     if rotated.target_title.is_empty() {
                         rotated.target_title = existing.target_title.clone();
@@ -1056,7 +1069,8 @@ impl DesktopState {
             } => {
                 let key = format!("browser:{conv_id}");
                 self.cache_image_bytes(key, jpeg);
-                self.browser_frame_meta.insert(conv_id, (seq, width, height));
+                self.browser_frame_meta
+                    .insert(conv_id, (seq, width, height));
                 self.browser_frame_rev = self.browser_frame_rev.wrapping_add(1);
             }
             BackendEvent::BrowserLoadFailed { conv_id, error } => {
@@ -1104,10 +1118,8 @@ impl DesktopState {
                         self.access_mode = mode.clone();
                     }
                     if self.app.server_meta.access.is_none() {
-                        self.app.server_meta.access = Some(pp_protocol::types::ServerAccessInfo {
-                            mode,
-                            url,
-                        });
+                        self.app.server_meta.access =
+                            Some(pp_protocol::types::ServerAccessInfo { mode, url });
                     }
                 }
             }
@@ -1307,7 +1319,9 @@ impl DesktopState {
             BackendEvent::DesignArtifactsLoaded { conv_id, artifacts } => {
                 self.design.artifacts_loading = false;
                 self.design.artifacts_error = None;
-                self.design.artifacts_by_room.insert(conv_id, artifacts.clone());
+                self.design
+                    .artifacts_by_room
+                    .insert(conv_id, artifacts.clone());
                 if self.app.active_session == Some(conv_id) {
                     let selected_valid = self
                         .design
@@ -1335,9 +1349,10 @@ impl DesktopState {
                         }
                     } else if let Some(sel) = self.design.selected_artifact.clone() {
                         if let Some(art) = artifacts.iter().find(|a| a.id == sel) {
-                            let ver_ok = self.design.selected_version.is_some_and(|v| {
-                                art.versions.iter().any(|m| m.version == v)
-                            });
+                            let ver_ok = self
+                                .design
+                                .selected_version
+                                .is_some_and(|v| art.versions.iter().any(|m| m.version == v));
                             if !ver_ok {
                                 self.design.selected_version = Some(art.latest_version());
                             }
@@ -1624,7 +1639,9 @@ fn is_svg_artifact_payload(app: &pp_state::AppState, key: &str, content: &str) -
         let probe: String = trimmed.chars().take(512).collect();
         let lower = probe.to_ascii_lowercase();
         if let Some(svg_pos) = lower.find("<svg") {
-            return lower.find("<html").is_none_or(|html_pos| svg_pos < html_pos);
+            return lower
+                .find("<html")
+                .is_none_or(|html_pos| svg_pos < html_pos);
         }
     }
     false
