@@ -385,6 +385,15 @@ async fn handle_command(
         | BackendCommand::ApplySandbox { .. }) => {
             super::cmd_sandbox::handle(client, emit, emit_srv, cmd).await?;
         }
+        // ── lane: extensions.hush ────────────────────────────────────────
+        //    extensions.hush: add new items at the end of this lane.
+        // ── end of extensions.hush lane header ──
+        cmd @ (BackendCommand::LoadHushStatus
+        | BackendCommand::HushSetup
+        | BackendCommand::HushRemove
+        | BackendCommand::HushSetTier { .. }) => {
+            super::cmd_hush::handle(client, emit, cmd).await?;
+        }
         // ── lane: design ──────────────────────────────────────────────────
         //    design: add new items at the end of this lane.
         // ── end of design lane header ──

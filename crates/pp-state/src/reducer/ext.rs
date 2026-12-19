@@ -107,14 +107,17 @@ pub(super) fn apply_ext_event(state: &mut AppState, ext: ExtSseEvent) {
                 state.push_notice("info", format!("{who} answered \"{title}\"."));
             }
         }
-        "status" if ext.module == "updates" => {
-            if let Ok(status) = serde_json::from_value::<UpdatesStatus>(ext.data.clone()) {
+        "status" => {
+            if ext.module == "updates"
+                && let Ok(status) = serde_json::from_value::<UpdatesStatus>(ext.data.clone())
+            {
                 state.updates_status = Some(Box::new(status));
             }
-        }
-        "status" if !ext.module.trim().is_empty() && ext.data.is_object() => {
             let key = ext.module.trim().to_string();
-            if state.ext_statuses.contains_key(&key) || state.ext_statuses.len() < MAX_EXT_STATUSES
+            if !key.is_empty()
+                && ext.data.is_object()
+                && (state.ext_statuses.contains_key(&key)
+                    || state.ext_statuses.len() < MAX_EXT_STATUSES)
             {
                 state.ext_statuses.insert(key, ext.data);
             }

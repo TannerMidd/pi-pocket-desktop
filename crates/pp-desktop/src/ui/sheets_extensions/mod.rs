@@ -2,6 +2,7 @@ mod agy_defaults;
 mod capabilities;
 mod discover;
 mod gallery_state;
+mod hush;
 mod inspector;
 mod installed;
 mod settings_form;
@@ -28,6 +29,8 @@ use self::share_view::render_share_view;
 use self::source_view::render_source_view;
 use self::updates::render_updates_tab;
 use self::widgets::{badge_pill, secondary_icon_button};
+
+pub(crate) use self::hush::{HushSheetState, open_hush_sheet, render_hush_modal};
 
 /// Full-parity 960×640 Extensions Manager, Dynamic Extension Settings Schema Editor,
 /// Lancet Guard Installer, and Community Extension Gallery Hub modal card.

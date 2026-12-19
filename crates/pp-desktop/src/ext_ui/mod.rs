@@ -66,6 +66,10 @@ pub const NATIVE_PORTS: &[NativePort] = &[
         place: "Sandbox (Gondolin)",
     },
     NativePort {
+        module: "hush",
+        place: "Hush",
+    },
+    NativePort {
         module: "pocket-relay",
         place: "Relay",
     },
@@ -580,6 +584,7 @@ mod tests {
             "session-cleanup",
             "gallery",
             "gondolin",
+            "hush",
             "pocket-relay",
             "agent-teams",
             "diagrams",
@@ -597,7 +602,7 @@ mod tests {
 
     #[test]
     fn modules_without_a_port_are_not_in_the_table() {
-        for module in ["hush", "pippen-voice", "change-atlas", "Design", ""] {
+        for module in ["pippen-voice", "change-atlas", "Design", ""] {
             assert!(!has_native_port(module), "{module:?} has no native port");
         }
         assert_eq!(
@@ -666,7 +671,7 @@ mod tests {
             .map(|each| each.title)
             .collect();
 
-        assert_eq!(names, ["Change Atlas", "hush"]);
+        assert_eq!(names, ["Change Atlas"]);
     }
 
     /// The `server.ui` list of `GET /api/me` on a throwaway server with the built-ins only
@@ -936,6 +941,19 @@ mod tests {
         assert_eq!(
             native_port_for(&modules, "pocket-relay").map(|p| p.place),
             Some("Relay")
+        );
+        assert!(unsupported_modules(&modules).is_empty());
+    }
+
+    #[test]
+    fn p151_hush_has_native_port() {
+        assert!(has_native_port("hush"));
+        assert_eq!(native_port("hush").map(|p| p.place), Some("Hush"));
+        let modules = vec![info("hush", "Hush")];
+        assert!(unsupported_module_for(&modules, "hush").is_none());
+        assert_eq!(
+            native_port_for(&modules, "hush").map(|p| p.place),
+            Some("Hush")
         );
         assert!(unsupported_modules(&modules).is_empty());
     }

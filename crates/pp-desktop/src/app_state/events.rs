@@ -112,6 +112,12 @@ impl DesktopState {
                     }
                     _ => None,
                 };
+                let hush_status_event = match &sev {
+                    ServerEvent::ExtEvent(e) if e.module == "hush" && e.event == "status" => {
+                        Some(e.data.clone())
+                    }
+                    _ => None,
+                };
                 let prev_detected_access = if is_hello {
                     self.app.server_meta.access.clone()
                 } else {
@@ -305,6 +311,12 @@ impl DesktopState {
                 }
                 if let Some((ev_name, data)) = sandbox_ext_event {
                     crate::ui::sheets_sandbox::handle_sandbox_ext_event(self, &ev_name, &data);
+                }
+                if let Some(data) = hush_status_event
+                    && let Ok(status) =
+                        serde_json::from_value::<pp_protocol::types::HushStatus>(data)
+                {
+                    self.hush_ui.status_updated(status);
                 }
                 if view_conv_id.is_some() {
                     self.prune_surface_pending();
@@ -1450,6 +1462,15 @@ impl DesktopState {
             }
             BackendEvent::SandboxApplyFailed { id, error } => {
                 self.sandbox_ui.apply_sandbox_failed(&id, error);
+            }
+            // ── lane: extensions.hush ────────────────────────────────────────
+            //    extensions.hush: add new items at the end of this lane.
+            // ── end of extensions.hush lane header ──
+            BackendEvent::HushStatusLoaded(status) => {
+                self.hush_ui.status_updated(*status);
+            }
+            BackendEvent::HushFailed { error } => {
+                self.hush_ui.failed(error);
             }
             // ── lane: design ──────────────────────────────────────────────────
             //    design: add new items at the end of this lane.

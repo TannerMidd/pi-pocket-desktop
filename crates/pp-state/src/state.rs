@@ -241,6 +241,7 @@ pub enum ActiveModal {
     Notifications,
     Relay,
     Sandbox,
+    Hush,
     PiSessions,
     SessionInstructions,
     CompactCustom,

@@ -815,6 +815,11 @@ pub struct DesktopState {
     // ── end of extensions.sandbox lane header ──
     /// Sandbox (Gondolin) sheet state (B3-33a: P-231). Boxed to keep `DesktopState` compact.
     pub(crate) sandbox_ui: Box<crate::ui::sheets_sandbox::SandboxSheetState>,
+    // ── lane: extensions.hush ────────────────────────────────────────
+    //    extensions.hush: add new items at the end of this lane.
+    // ── end of extensions.hush lane header ──
+    /// Hush dictation setup sheet state (P-151). Boxed to keep `DesktopState` compact.
+    pub(crate) hush_ui: Box<crate::ui::sheets_extensions::HushSheetState>,
     // ── lane: design ──────────────────────────────────────────────────
     //    design: add new items at the end of this lane.
     // ── end of design lane header ──
@@ -1207,6 +1212,10 @@ impl DesktopState {
             //    extensions.sandbox: add new items at the end of this lane.
             // ── end of extensions.sandbox lane header ──
             sandbox_ui: Box::default(),
+            // ── lane: extensions.hush ────────────────────────────────────────
+            //    extensions.hush: add new items at the end of this lane.
+            // ── end of extensions.hush lane header ──
+            hush_ui: Box::default(),
             // ── lane: design ──────────────────────────────────────────────────
             //    design: add new items at the end of this lane.
             // ── end of design lane header ──
@@ -1995,6 +2004,7 @@ impl DesktopState {
         *self.relay_ui = Default::default();
         *self.sandbox_ui = Default::default();
         *self.classifier_hub = Default::default();
+        *self.hush_ui = Default::default();
         self.invite_qr_pixels = None;
         self.tag_edit_ids.clear();
         self.undo_archive_ids.clear();

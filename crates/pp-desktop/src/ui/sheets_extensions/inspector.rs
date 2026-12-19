@@ -419,27 +419,37 @@ fn render_module_inspector(
                 ),
         );
     } else if let Some(port) = crate::ext_ui::native_port_for(&s.app.server_meta.ui, m.slug()) {
-        body = body.child(
-            row()
-                .key(format!("ext-native-port-{}", m.file))
-                .w_full()
-                .min_w(0.0)
-                .px(10.0)
-                .py(7.0)
-                .gap(6.0)
-                .items_center()
-                .radius(t.r_row)
-                .fill(t.card)
-                .border(1.0, t.hair)
-                .child(icons::svg(&icons::CHECK, 12.5, t.ok))
-                .child(
-                    text(format!("Desktop screen: {}", port.place))
-                        .font(k.ty.small)
-                        .color(t.muted)
-                        .grow(1.0)
-                        .flow(),
-                ),
-        );
+        let mut native_row = row()
+            .key(format!("ext-native-port-{}", m.file))
+            .w_full()
+            .min_w(0.0)
+            .px(10.0)
+            .py(7.0)
+            .gap(6.0)
+            .items_center()
+            .radius(t.r_row)
+            .fill(t.card)
+            .border(1.0, t.hair)
+            .child(icons::svg(&icons::CHECK, 12.5, t.ok))
+            .child(
+                text(format!("Desktop screen: {}", port.place))
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .grow(1.0)
+                    .flow(),
+            );
+        if port.module == "hush" {
+            native_row = native_row.child(primary_button(
+                format!("ext-open-native-{}", m.file),
+                "Open Hush",
+                k,
+                t,
+                |st| {
+                    crate::ui::sheets_extensions::open_hush_sheet(st);
+                },
+            ));
+        }
+        body = body.child(native_row);
     } else if m.enabled
         && m.web
             .as_ref()
