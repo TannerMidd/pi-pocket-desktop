@@ -87,7 +87,7 @@ cargo run --release -p pp-desktop
 
 ## Status
 
-Alpha, version `v0.1.0-alpha.3`. Three pre-releases are published: `v0.1.0-alpha.1`, `v0.1.0-alpha.2`, and `v0.1.0-alpha.3`.
+Alpha, version `v0.1.0-alpha.4`. Three pre-releases are published: `v0.1.0-alpha.1`, `v0.1.0-alpha.2`, and `v0.1.0-alpha.3`.
 
 Linux x86_64 is tested live. An isolated test showed an in-app update from the published `v0.1.0-alpha.2` AppImage to `v0.1.0-alpha.3` on Linux. One person ran `v0.1.0-alpha.2` on a Windows 10 work PC: it installed, drew its window, connected to a remote server, and streamed. The macOS and Windows builds pass their tests on CI. Not tested: the Windows taskbar icon (alpha.3 adds one), the macOS `.dmg`, updates on Windows and macOS, Smart App Control, real GPUs and HiDPI screens, X11, and the Cloudflare tunnel.
 
@@ -108,7 +108,7 @@ Feature parity with the Pi Pocket web app (`pi-pocket@0.36.1`, measured on `v0.1
 | Design canvas | 50 % |
 | Voice | 0 % |
 
-Not in the alpha: voice, the Design canvas editing tools, and third-party extension pages. Voice is deferred until the owner says otherwise. The Design canvas editing tools, third-party extension pages, and other rows are being worked on. What is missing in each area, and the method: [docs/parity.md](docs/parity.md).
+Not in the alpha: spoken replies, voice assistant mode, local models other than Hush dictation, interactive browser-side Design canvas editing (handled via Open in Browser), and third-party browser-JS extension pages (the app shows a notice and opens the web app). What was measured on alpha.1 and the method: [docs/parity.md](docs/parity.md).
 
 Report defects in an [issue](https://github.com/TannerMidd/pi-pocket-desktop/issues) with your OS, desktop, GPU, and screen scale.
 

@@ -118,10 +118,8 @@ impl DesktopState {
                     }
                     _ => None,
                 };
-                let is_disconnected = matches!(
-                    sev,
-                    ServerEvent::Disconnected { .. } | ServerEvent::Closing
-                );
+                let is_disconnected_or_closing =
+                    matches!(sev, ServerEvent::Disconnected { .. } | ServerEvent::Closing);
                 let prev_detected_access = if is_hello {
                     self.app.server_meta.access.clone()
                 } else {
@@ -326,7 +324,7 @@ impl DesktopState {
                     }
                     self.handle_hush_ext_event(&ev_name, &data);
                 }
-                if is_disconnected {
+                if is_disconnected_or_closing {
                     self.stop_dictation(true);
                 } else {
                     self.stop_session_dictation_if_leaving();
