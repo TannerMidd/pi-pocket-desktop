@@ -537,6 +537,68 @@ where
         .unwrap_or_default())
 }
 
+/// How running and finished tool calls (and pending `!` shell rows) behave in the transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolCallsPref {
+    /// A running tool streams in its row and stays open with its output after finishing until
+    /// manually folded (no collapse at hand-off, no jump).
+    #[default]
+    StayOpen,
+    /// A running tool streams live output and collapses to its one-line step when finished.
+    FoldWhenFinished,
+    /// Hidden while running (the working indicator remains); the folded step appears on finish.
+    OnlyWhenFinished,
+}
+
+impl ToolCallsPref {
+    pub const ALL: &'static [ToolCallsPref] = &[
+        ToolCallsPref::StayOpen,
+        ToolCallsPref::FoldWhenFinished,
+        ToolCallsPref::OnlyWhenFinished,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::StayOpen => "stay-open",
+            Self::FoldWhenFinished => "fold-when-finished",
+            Self::OnlyWhenFinished => "only-when-finished",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::StayOpen => "Stay open",
+            Self::FoldWhenFinished => "Fold when finished",
+            Self::OnlyWhenFinished => "Only when finished",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "stay-open" | "stay_open" | "stayopen" => Some(Self::StayOpen),
+            "fold-when-finished" | "fold_when_finished" | "foldwhenfinished" | "fold" => {
+                Some(Self::FoldWhenFinished)
+            }
+            "only-when-finished" | "only_when_finished" | "onlywhenfinished" | "finished" => {
+                Some(Self::OnlyWhenFinished)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn deserialize_tool_calls_pref<'de, D>(deserializer: D) -> Result<ToolCallsPref, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .and_then(ToolCallsPref::from_id)
+        .unwrap_or_default())
+}
+
 /// Per-device OS notification settings (`web/notify.js`, P-165, owner decision A6).
 /// Every switch defaults to `true`, matching `pi-pocket/src/server/push.ts` `DEFAULT_PREFS`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -748,6 +810,9 @@ pub struct LocalPrefs {
     /// Motion preference for animated working marks (`web/theme.js` `motion`, P-054).
     #[serde(default, deserialize_with = "deserialize_motion_pref")]
     pub motion: MotionPref,
+    /// How running and finished tool calls (and pending `!` shells) behave in the transcript.
+    #[serde(default, deserialize_with = "deserialize_tool_calls_pref")]
+    pub tool_calls: ToolCallsPref,
     /// Pending lessons in folded activity groups: card or badge (`web/theme.js` `foldedLessons`, P-055).
     #[serde(default, deserialize_with = "deserialize_folded_lessons")]
     pub folded_lessons: FoldedLessons,
@@ -905,6 +970,7 @@ impl Default for LocalPrefs {
             sidebar_folded: false,
             fold_activity: true,
             motion: MotionPref::default(),
+            tool_calls: ToolCallsPref::default(),
             folded_lessons: FoldedLessons::default(),
             wait_for_updates: false,
             // ── lane: extensions.ui ───────────────────────────────────────────
@@ -2115,6 +2181,7 @@ mod tests {
         assert!(!defaults.sidebar_folded);
         assert!(defaults.fold_activity);
         assert_eq!(defaults.motion, MotionPref::Auto);
+        assert_eq!(defaults.tool_calls, ToolCallsPref::StayOpen);
         assert_eq!(defaults.folded_lessons, FoldedLessons::Card);
         assert!(!defaults.wait_for_updates);
 
@@ -2127,6 +2194,7 @@ mod tests {
         assert!(!from_old.sidebar_folded);
         assert!(from_old.fold_activity);
         assert_eq!(from_old.motion, MotionPref::Auto);
+        assert_eq!(from_old.tool_calls, ToolCallsPref::StayOpen);
         assert_eq!(from_old.folded_lessons, FoldedLessons::Card);
         assert!(!from_old.wait_for_updates);
 
@@ -2138,6 +2206,7 @@ mod tests {
             sidebar_folded: true,
             fold_activity: false,
             motion: MotionPref::Reduced,
+            tool_calls: ToolCallsPref::OnlyWhenFinished,
             folded_lessons: FoldedLessons::Badge,
             wait_for_updates: true,
             ..LocalPrefs::default()
@@ -2150,22 +2219,34 @@ mod tests {
         assert!(loaded.sidebar_folded);
         assert!(!loaded.fold_activity);
         assert_eq!(loaded.motion, MotionPref::Reduced);
+        assert_eq!(loaded.tool_calls, ToolCallsPref::OnlyWhenFinished);
         assert_eq!(loaded.folded_lessons, FoldedLessons::Badge);
         assert!(loaded.wait_for_updates);
+
+        // Also roundtrip FoldWhenFinished explicitly.
+        let fold_custom = LocalPrefs {
+            tool_calls: ToolCallsPref::FoldWhenFinished,
+            ..LocalPrefs::default()
+        };
+        fold_custom.save_to(&path).expect("save fold_when_finished");
+        let loaded_fold = LocalPrefs::load_from(&path);
+        assert_eq!(loaded_fold.tool_calls, ToolCallsPref::FoldWhenFinished);
 
         // Web "fluid" maps to Full; unknown enum values fall back to defaults without corrupting file.
         fs::write(
             &path,
-            r#"{"motion":"fluid","foldedLessons":"unknown-mode"}"#,
+            r#"{"motion":"fluid","toolCalls":"fold-when-finished","foldedLessons":"unknown-mode"}"#,
         )
         .unwrap();
         let lenient = LocalPrefs::load_from(&path);
         assert_eq!(lenient.motion, MotionPref::Full);
+        assert_eq!(lenient.tool_calls, ToolCallsPref::FoldWhenFinished);
         assert_eq!(lenient.folded_lessons, FoldedLessons::Card);
 
-        fs::write(&path, r#"{"motion":"bogus"}"#).unwrap();
+        fs::write(&path, r#"{"motion":"bogus","toolCalls":"bogus"}"#).unwrap();
         let unknown = LocalPrefs::load_from(&path);
         assert_eq!(unknown.motion, MotionPref::Auto);
+        assert_eq!(unknown.tool_calls, ToolCallsPref::StayOpen);
 
         let _ = fs::remove_dir_all(&dir);
     }
