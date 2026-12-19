@@ -115,7 +115,6 @@ impl DesktopState {
                 } else {
                     None
                 };
-                let clear_surface_pending = matches!(sev, ServerEvent::View(_));
                 let updates_status_arrived = matches!(sev, ServerEvent::UpdatesStatusLoaded(_))
                     || matches!(
                         &sev,
@@ -272,8 +271,8 @@ impl DesktopState {
                 if let Some((ev_name, data)) = sandbox_ext_event {
                     crate::ui::sheets_sandbox::handle_sandbox_ext_event(self, &ev_name, &data);
                 }
-                if clear_surface_pending {
-                    self.surface_pending.clear();
+                if view_conv_id.is_some() {
+                    self.prune_surface_pending();
                 }
                 if is_hello && self.app.rooms.is_empty() {
                     self.find.reset();
@@ -439,6 +438,46 @@ impl DesktopState {
                 {
                     self.worktree_remove_busy = None;
                 }
+            }
+            BackendEvent::SurfaceActed {
+                conv_id,
+                surface_id,
+                rev,
+            } => {
+                let paths: Vec<String> = self
+                    .surface_pending
+                    .get(&surface_id)
+                    .map(|p| p.keys().cloned().collect())
+                    .unwrap_or_default();
+                if !paths.is_empty() {
+                    let untils = self
+                        .surface_pending_until
+                        .entry(surface_id.clone())
+                        .or_default();
+                    for path in paths {
+                        untils.entry(path).or_insert(rev);
+                    }
+                }
+                self.surface_busy.remove(&surface_id);
+                self.surface_error.remove(&surface_id);
+                let _ = conv_id;
+                self.prune_surface_pending();
+            }
+            BackendEvent::SurfaceActionFailed {
+                conv_id,
+                surface_id,
+                error,
+            } => {
+                let _ = conv_id;
+                self.surface_pending.remove(&surface_id);
+                self.surface_pending_until.remove(&surface_id);
+                self.surface_busy.remove(&surface_id);
+                let message = if error.trim().is_empty() {
+                    "That did not work".to_string()
+                } else {
+                    error
+                };
+                self.surface_error.insert(surface_id, message);
             }
             // ── lane: sessions.find ───────────────────────────────────────────
             //    sessions.find: add new items at the end of this lane.

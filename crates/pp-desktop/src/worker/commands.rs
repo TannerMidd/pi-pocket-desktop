@@ -1202,6 +1202,18 @@ pub enum BackendEvent {
     WorktreeRemoveFailed {
         conv_id: ConversationId,
     },
+    /// A surface action was accepted with the surface's new revision (P-112).
+    SurfaceActed {
+        conv_id: ConversationId,
+        surface_id: String,
+        rev: u64,
+    },
+    /// A surface action failed; clears busy and shows the error line (P-112).
+    SurfaceActionFailed {
+        conv_id: ConversationId,
+        surface_id: String,
+        error: String,
+    },
     /// Worktree inventory scan completed (P-018).
     CleanupWorktreeInventoryLoaded(WorktreeInventory),
     /// Worktree inventory scan or removal failed with a user-facing message (P-018).
