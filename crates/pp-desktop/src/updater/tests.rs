@@ -874,6 +874,7 @@ fn upd_seam_after_start_calls_each_platform_hook() {
 }
 
 /// A refused download is deleted from the cache; a `Manual` outcome keeps the file for its steps.
+#[cfg(unix)]
 #[test]
 fn upd_fix1_refused_download_is_deleted_manual_keeps_it() {
     let dir = test_dir("discard");
@@ -892,7 +893,6 @@ fn upd_fix1_refused_download_is_deleted_manual_keeps_it() {
     assert!(app.is_file(), "the app stays");
 
     // A read-only folder gives `Manual`, whose steps use the file: it stays.
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         let app_dir = dir.join("ro");
