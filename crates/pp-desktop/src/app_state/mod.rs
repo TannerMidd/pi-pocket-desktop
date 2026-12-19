@@ -1183,6 +1183,8 @@ impl DesktopState {
             self.app.font_size = prefs.font_size.clamp(10.0, 28.0);
         }
         self.app.set_pinned_sessions(prefs.pinned_sessions);
+        self.ask_drafts = prefs.ask_drafts;
+        self.ask_other_drafts = prefs.ask_other_drafts;
         self.app.favorite_models = prefs.favorite_models.into_iter().collect();
         self.app.viewed_diffs = prefs
             .viewed_diff_files
@@ -1317,6 +1319,49 @@ impl DesktopState {
     }
 
     /// Snapshots current desktop state into a [`LocalPrefs`] value.
+    /// Drafts of waiting ask cards that may be saved: no secret fields, only live approvals
+    /// (P-111; web `keptAsks` in `web/transcript-approvals.js`).
+    fn ask_drafts_for_prefs(
+        &self,
+    ) -> (
+        HashMap<String, HashMap<String, String>>,
+        HashMap<String, HashMap<String, String>>,
+    ) {
+        let mut live: HashMap<String, Vec<String>> = HashMap::new();
+        let mut secret_fields: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+        for room in self.app.rooms.values() {
+            for approval in &room.approvals {
+                live.entry(approval.id.clone()).or_default();
+                if let Some(form) = approval.parsed_form() {
+                    for field in form.fields {
+                        if field.secret {
+                            secret_fields
+                                .entry(approval.id.clone())
+                                .or_default()
+                                .insert(field.name);
+                        }
+                    }
+                }
+            }
+        }
+        let filter = |source: &HashMap<String, HashMap<String, String>>| {
+            source
+                .iter()
+                .filter(|(id, _)| live.contains_key(*id))
+                .filter_map(|(id, fields)| {
+                    let secrets = secret_fields.get(id);
+                    let kept: HashMap<String, String> = fields
+                        .iter()
+                        .filter(|(name, _)| !secrets.is_some_and(|s| s.contains(*name)))
+                        .map(|(name, value)| (name.clone(), value.clone()))
+                        .collect();
+                    (!kept.is_empty()).then(|| (id.clone(), kept))
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        (filter(&self.ask_drafts), filter(&self.ask_other_drafts))
+    }
+
     pub fn to_local_prefs(&self) -> LocalPrefs {
         let pinned_sessions = self.unscoped_pinned_for_prefs();
         let mut favorite_models: Vec<String> = self.app.favorite_models.iter().cloned().collect();
@@ -1436,6 +1481,8 @@ impl DesktopState {
             status_hidden: self.app.status_hidden.clone(),
             show_hidden_folders: self.show_hidden_folders,
             always_default_folder: self.always_default_folder,
+            ask_drafts: self.ask_drafts_for_prefs().0,
+            ask_other_drafts: self.ask_drafts_for_prefs().1,
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──

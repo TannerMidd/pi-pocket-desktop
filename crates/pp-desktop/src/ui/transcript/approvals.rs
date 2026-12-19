@@ -249,6 +249,7 @@ pub(super) fn respond_approval_with_values(
     for room in state.app.rooms.values_mut() {
         room.approvals.retain(|a| a.id != id);
     }
+    state.save_prefs();
     for sess in &mut state.app.sessions {
         if sess.approval.as_ref().is_some_and(|a| a.id == id) {
             sess.approval = None;

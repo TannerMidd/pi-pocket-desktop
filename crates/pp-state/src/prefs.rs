@@ -532,6 +532,12 @@ pub struct LocalPrefs {
     /// Open new sessions in the server's default workspace (`pocket.folderAlwaysDefault`, P-021).
     #[serde(default)]
     pub always_default_folder: bool,
+    /// Ask card choices/text drafts kept across a reload or restart (P-111). Secrets are not kept.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub ask_drafts: HashMap<String, HashMap<String, String>>,
+    /// Ask card typed-other drafts kept across a reload or restart (P-111).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub ask_other_drafts: HashMap<String, HashMap<String, String>>,
 
     // Lanes: a package appends new items only at the end of its own lane.
     // ── lane: sessions.list ───────────────────────────────────────────
@@ -680,6 +686,8 @@ impl Default for LocalPrefs {
             diff_layout: None,
             show_hidden_folders: false,
             always_default_folder: false,
+            ask_drafts: HashMap::new(),
+            ask_other_drafts: HashMap::new(),
             // Lanes: a package appends new items only at the end of its own lane.
             // ── lane: sessions.list ───────────────────────────────────────────
             //    sessions.list: add new items at the end of this lane.
