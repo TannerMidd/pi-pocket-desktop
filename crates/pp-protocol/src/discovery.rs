@@ -934,20 +934,28 @@ impl NodeDistTarget {
     }
 }
 
-fn escape_powershell_single_quoted(path: &Path) -> String {
-    path.to_string_lossy().replace('\'', "''")
+/// Windows PowerShell by its full path, never a `powershell.exe` from `PATH` (SEC-FIX-1). A path
+/// goes to its script through an environment variable, never inside the script text.
+fn windows_powershell() -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
+    PathBuf::from(root)
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe")
 }
 
 async fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), DiscoveryError> {
     #[cfg(windows)]
     let (label, output) = {
-        let escaped = escape_powershell_single_quoted(path);
-        let script = format!("(Get-FileHash -LiteralPath '{escaped}' -Algorithm SHA256).Hash");
-        let out = no_console_async(&mut tokio::process::Command::new("powershell"))
+        let out = no_console_async(&mut tokio::process::Command::new(windows_powershell()))
             .arg("-NoProfile")
             .arg("-NonInteractive")
             .arg("-Command")
-            .arg(script)
+            .arg("(Get-FileHash -LiteralPath $env:PPD_HASH_FILE -Algorithm SHA256).Hash")
+            .env("PPD_HASH_FILE", path)
             .stdin(Stdio::null())
             .output()
             .await
@@ -1073,16 +1081,15 @@ async fn extract_node_archive(
             ("tar -xzf", out)
         }
         NodeArchiveFormat::Zip => {
-            let src = escape_powershell_single_quoted(archive_path);
-            let dst = escape_powershell_single_quoted(extract_dir);
-            let script = format!(
-                "Expand-Archive -LiteralPath '{src}' -DestinationPath '{dst}' -Force"
-            );
-            let out = no_console_async(&mut tokio::process::Command::new("powershell"))
+            let out = no_console_async(&mut tokio::process::Command::new(windows_powershell()))
                 .arg("-NoProfile")
                 .arg("-NonInteractive")
                 .arg("-Command")
-                .arg(script)
+                .arg(
+                    "Expand-Archive -LiteralPath $env:PPD_ZIP_SRC -DestinationPath $env:PPD_ZIP_DEST -Force",
+                )
+                .env("PPD_ZIP_SRC", archive_path)
+                .env("PPD_ZIP_DEST", extract_dir)
                 .stdin(Stdio::null())
                 .output()
                 .await
@@ -1965,6 +1972,18 @@ mod tests {
                 .unwrap();
         assert_eq!(socket_running.url, None);
         assert!(!socket_running.desktop);
+    }
+
+    /// SEC-FIX-1 (finding 6): PowerShell runs by its full path in `System32`, never from `PATH`.
+    #[test]
+    fn sec6_powershell_by_full_path() {
+        let exe = windows_powershell();
+        assert!(exe.is_absolute() || exe.starts_with(r"C:\Windows"), "{exe:?}");
+        assert!(exe.ends_with("powershell.exe"));
+        assert!(
+            exe.components().any(|c| c.as_os_str() == "System32"),
+            "{exe:?}"
+        );
     }
 
     /// SEC-FIX-1 (finding 7): the owner token goes only to an address that a launcher writes.

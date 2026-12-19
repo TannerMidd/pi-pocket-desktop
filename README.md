@@ -87,7 +87,7 @@ cargo run --release -p pp-desktop
 
 ## Status
 
-Alpha, version `v0.1.0-alpha.1`. Linux x86_64 is tested live. The macOS and Windows builds pass their tests on CI; no person has run them yet. Not tested: real GPUs and HiDPI screens, X11, and the Cloudflare tunnel.
+Alpha, version `v0.1.0-alpha.2`. Linux x86_64 is tested live. The macOS and Windows builds pass their tests on CI; no person has run them yet. Not tested: real GPUs and HiDPI screens, X11, and the Cloudflare tunnel.
 
 Feature parity with the Pi Pocket web app (`pi-pocket@0.36.1`, measured 2026-12-18): **90 %**. It is counted from a list of the web app's features taken from its code (478 features); a partial feature counts half. Defects are not in the figure.
 

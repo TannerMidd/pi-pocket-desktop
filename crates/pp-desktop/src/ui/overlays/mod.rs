@@ -1,6 +1,6 @@
 pub(crate) mod appearance;
 mod branch_picker;
-mod connect;
+pub(crate) mod connect;
 mod launcher;
 mod model_picker;
 pub(crate) mod new_session;

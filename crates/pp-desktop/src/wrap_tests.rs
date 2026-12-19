@@ -2766,3 +2766,52 @@ fn t28_sb06_artifact_viewer_content_children_are_keyed_across_load() {
         rt.duplicate_keys()
     );
 }
+
+/// SEC-FIX-1 (finding 3): the Connect dialog warns about `http://` to a host that is not on this
+/// computer, in softer words for a private network, and the warning wraps at a narrow width.
+#[test]
+fn sec3_connect_warns_about_plain_http_and_wraps() {
+    use crate::ui::overlays::connect::plain_http_warning;
+
+    for local in [
+        "http://127.0.0.1:8787",
+        "http://localhost:8787",
+        "http://[::1]:8787",
+        "http://127.5.6.7",
+        "https://pocket.example.com",
+        "https://192.168.1.5",
+        "",
+        "not a url",
+    ] {
+        assert_eq!(plain_http_warning(local), None, "{local:?}");
+    }
+    let lan = plain_http_warning("http://192.168.1.5:8787").expect("LAN warns");
+    for private in [
+        "http://10.0.0.2",
+        "http://172.16.4.4",
+        "http://100.101.102.103:8787",
+        "http://[fd00::1]:8787",
+        "http://mybox.local:8787",
+        "http://mybox:8787",
+    ] {
+        assert_eq!(plain_http_warning(private), Some(lan), "{private:?}");
+    }
+    let internet = plain_http_warning("http://pocket.example.com").expect("internet warns");
+    assert_ne!(lan, internet);
+    assert_eq!(plain_http_warning("HTTP://8.8.8.8:80/x"), Some(internet));
+
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    st.run_named_action("connect");
+    *st.connect_url_edit = rune::TextEdit::new("http://pocket.example.com:8787");
+    let rt = run(st, (420.0, 720.0));
+    assert!(has_key(&rt, "connect-plain-http-warning"));
+    assert!(has_text(&rt, "Not encrypted (http)"));
+    assert_no_horizontal_overflow(&rt, "connect-plain-http-warning", "plain http warning");
+    assert_no_horizontal_overflow(&rt, "connect-scroll", "connect dialog with the warning");
+
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    st.run_named_action("connect");
+    *st.connect_url_edit = rune::TextEdit::new("http://127.0.0.1:8787");
+    let rt = run(st, (420.0, 720.0));
+    assert!(!has_key(&rt, "connect-plain-http-warning"));
+}

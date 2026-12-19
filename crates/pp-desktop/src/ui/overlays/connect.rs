@@ -92,6 +92,17 @@ pub(super) fn push_connect(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
                 .build(k),
         );
 
+    let url_field = match plain_http_warning(&s.connect_url_edit.text) {
+        Some(warning) => url_field.child(
+            col()
+                .key("connect-plain-http-warning")
+                .w_full()
+                .min_w(0.0)
+                .child(text(warning).font(k.ty.small).color(t.warn).wrap()),
+        ),
+        None => url_field,
+    };
+
     let mut token_field = col()
         .w_full()
         .gap(4.0)
@@ -367,6 +378,44 @@ fn connect_error_banner(url: &str, reason: &str, k: &Kit, t: &PocketTokens) -> E
                     .flow(),
             ),
         )
+}
+
+/// The warning for an `http://` address that is not on this computer: the access key and all
+/// data go unencrypted (SEC-FIX-1, finding 3). A private network address gets softer words. The
+/// connection is never blocked: a LAN server over http is common.
+pub(crate) fn plain_http_warning(raw: &str) -> Option<&'static str> {
+    let url = url::Url::parse(raw.trim()).ok()?;
+    if url.scheme() != "http" {
+        return None;
+    }
+    let private = match url.host()? {
+        url::Host::Domain(d) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            if d == "localhost" || d.ends_with(".localhost") {
+                return None;
+            }
+            d.ends_with(".local") || d.ends_with(".lan") || d.ends_with(".home.arpa") || !d.contains('.')
+        }
+        url::Host::Ipv4(ip) => {
+            if ip.is_loopback() {
+                return None;
+            }
+            let [a, b, ..] = ip.octets();
+            ip.is_private() || ip.is_link_local() || (a == 100 && (64..128).contains(&b))
+        }
+        url::Host::Ipv6(ip) => {
+            if ip.is_loopback() {
+                return None;
+            }
+            let first = ip.segments()[0];
+            (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    };
+    Some(if private {
+        "Not encrypted (http): others on this network can read the access key. Use https when the network is not yours."
+    } else {
+        "Not encrypted (http): the access key and all data travel in plain text over the internet. Use https for this server."
+    })
 }
 
 fn submit_connect(st: &mut DesktopState) {
