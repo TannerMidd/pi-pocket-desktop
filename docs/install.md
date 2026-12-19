@@ -43,7 +43,7 @@ The server inside the AppImage is read-only. A newer Pi Pocket Desktop brings a 
 
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS
-sudo apt install ./pi-pocket-desktop_0.1.0-alpha.2_amd64.deb
+sudo apt install ./pi-pocket-desktop_0.1.0-alpha.3_amd64.deb
 pi-pocket-desktop
 ```
 
@@ -63,10 +63,10 @@ pi-pocket-desktop
 
 ## macOS
 
-macOS 13.5 or newer. Download `pi-pocket-desktop-macos-arm64.dmg` for Apple silicon (M1 or newer), or `pi-pocket-desktop-macos-x64.dmg` for Intel.
+macOS 13.5 or newer, on Apple silicon (M1 or newer). Download `pi-pocket-desktop-macos-arm64.dmg`. There is no package for Intel Macs; the last one is in `v0.1.0-alpha.2`.
 
 ```sh
-grep ' pi-pocket-desktop-macos-arm64.dmg$' SHA256SUMS | shasum -a 256 -c     # or macos-x64.dmg
+grep ' pi-pocket-desktop-macos-arm64.dmg$' SHA256SUMS | shasum -a 256 -c
 ```
 
 1. Open the `.dmg` file.
@@ -120,8 +120,8 @@ The `.tar.gz` archive does not update itself: download the newer archive.
 The `.tar.gz` archive holds the same files without the app bundle:
 
 ```sh
-grep ' pi-pocket-desktop-macos-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c     # or macos-x64.tar.gz
-tar -xzf pi-pocket-desktop-macos-arm64.tar.gz      # or -macos-x64 on Intel
+grep ' pi-pocket-desktop-macos-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c
+tar -xzf pi-pocket-desktop-macos-arm64.tar.gz
 cd pi-pocket-desktop-macos-arm64
 xattr -dr com.apple.quarantine .
 ./pi-pocket-desktop

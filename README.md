@@ -38,11 +38,12 @@ Download a file and `SHA256SUMS` from the [releases page](https://github.com/Tan
 |---|---|---|---|
 | Linux x86_64 | `pi-pocket-desktop-x86_64.AppImage` (no install), or `pi-pocket-desktop_<version>_amd64.deb` (Debian, Ubuntu) | `pi-pocket-desktop-linux-x86_64.tar.gz` with `install.sh` | Tested live |
 | macOS, Apple silicon | `pi-pocket-desktop-macos-arm64.dmg` | `pi-pocket-desktop-macos-arm64.tar.gz` | Tests pass on CI; not run by a person |
-| macOS, Intel | `pi-pocket-desktop-macos-x64.dmg` | `pi-pocket-desktop-macos-x64.tar.gz` | Built by the release workflow; not run by a person |
 | Windows x64 | `pi-pocket-desktop-windows-x64-setup.exe` (for your user, no admin rights) | `pi-pocket-desktop-windows-x64.zip` | Tests pass on CI; not run by a person |
 
 > [!IMPORTANT]
 > The app uses the same data folder as Pi Pocket, `~/.pi-pocket`. Make a copy of it before the first start.
+
+The macOS package is for Apple silicon (M1 or newer). There is no package for Intel Macs; the last one is in `v0.1.0-alpha.2`.
 
 Check the download with `sha256sum --ignore-missing -c SHA256SUMS` (macOS: `shasum -a 256`; Windows: `Get-FileHash`).
 
@@ -86,7 +87,7 @@ cargo run --release -p pp-desktop
 
 ## Status
 
-Alpha, version `v0.1.0-alpha.2`. Linux x86_64 is tested live. The macOS and Windows builds pass their tests on CI; no person has run them yet. Not tested: real GPUs and HiDPI screens, X11, and the Cloudflare tunnel.
+Alpha, version `v0.1.0-alpha.3`. Linux x86_64 is tested live. The macOS and Windows builds pass their tests on CI; no person has run them yet. Not tested: real GPUs and HiDPI screens, X11, and the Cloudflare tunnel.
 
 Feature parity with the Pi Pocket web app (`pi-pocket@0.36.1`, measured 2026-12-18): **90 %**. It is counted from a list of the web app's features taken from its code (478 features); a partial feature counts half. Defects are not in the figure.
 
