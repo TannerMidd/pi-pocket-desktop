@@ -1,0 +1,45 @@
+# Server routes that the desktop does not call, each with its triage (X-03).
+#
+# Format: `METHOD /path  TAG [text]`. TAG is an ISSUES id (P-123, L-004, X-03, Q-01) or `n/a:`
+# followed by the reason. The key is the route key of tests/fixtures/server-routes-<version>.json
+# (`:param` = a path parameter, `/**` = more path parts may follow, method `ANY` = a top-level
+# path such as `/a/…` that takes every method).
+#
+# The contract test (`tests/contract.rs`) fails on a server route that is in neither the desktop
+# nor this list, and on a line whose route is not in the fixture. A line whose route the desktop
+# now calls prints a note: remove the line when the feature lands.
+#
+# `X-03 NEW:` lines are gaps with no ISSUES row yet: give them an id.
+
+PUT /api/app-icon                                 n/a: P-260 web app icon colours; the desktop has its own native icon
+GET /api/c/:id/artifact-state/:param              n/a: artifact bridge state; needs an HTML runtime (ISSUES not-applicable table)
+POST /api/c/:id/artifact-state/:param             n/a: artifact bridge state; needs an HTML runtime (ISSUES not-applicable table)
+HEAD /api/c/:id/artifacts/:param/download         n/a: the desktop downloads with GET (download_artifact); HEAD is for browsers
+GET /api/c/:id/messages/**                        n/a: P-253 only extension web modules call it
+GET /api/folder-favorites                         n/a: the desktop reads favorites from hello and the folder-favorites SSE event, as the web does
+GET /api/poll/**                                  P-254 long-poll transport fallback
+GET /api/push                                     n/a: Web Push; the desktop uses embedder-notify events (P-047)
+GET /api/push/device/**                           n/a: Web Push; the desktop uses embedder-notify events (P-047)
+POST /api/push/prefs/**                           n/a: Web Push prefs; a desktop mirror is an open choice of WP-21 (P-047, design note 6)
+POST /api/push/subscribe/**                       n/a: Web Push; the desktop uses embedder-notify events (P-047)
+POST /api/push/test/**                            n/a: Web Push; the desktop uses embedder-notify events (P-047)
+POST /api/push/unsubscribe/**                     n/a: Web Push; the desktop uses embedder-notify events (P-047)
+GET /api/x/relay-triage/status                    n/a: the web app does not call it either
+ANY /                                             n/a: the web app page
+ANY /app-icon.png                                 n/a: P-260 web app icon; the desktop has its own native icon
+GET /apple-touch-icon.png                         n/a: phone home-screen icon
+HEAD /apple-touch-icon.png                        n/a: phone home-screen icon
+ANY /hook/:param/**                               n/a: webhook entry for other services, not for a client
+ANY /join/:param/**                               n/a: invite page for a browser; the desktop shows the invite link and QR
+ANY /l/**                                         n/a: extension link pages for a browser
+GET /login/**                                     n/a: browser sign-in page; the desktop signs in with the owner token
+POST /login/**                                    n/a: browser sign-in page; the desktop signs in with the owner token
+GET /manifest.webmanifest                         n/a: PWA manifest
+ANY /pub/**                                       n/a: published artifact pages for anyone with the link
+ANY /s/**                                         n/a: web app deep links
+POST /share/**                                    n/a: PWA share target
+ANY /themes/**                                    P-051 P-052 server theme files (CSS, fonts)
+ANY /vendor/:param/**                             n/a: browser libraries of the web app
+ANY /vendor/fonts/:param                          n/a: KaTeX fonts of the web app; math in the desktop is WP-15 (P-106)
+ANY /vendor/katex.css                             n/a: KaTeX CSS of the web app; math in the desktop is WP-15 (P-106)
+ANY /x/:param/**                                  n/a: P-234 extension browser modules; the desktop runs no extension JS (WP-22, WP-31)

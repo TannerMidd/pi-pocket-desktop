@@ -1,0 +1,626 @@
+//! The Colors grid of Appearance, as the web `ThemeCard` (`web/sheets/appearance.js:46-90`) draws
+//! it: each card is a tiny desktop in the palette's own colors (`style.css:18499-18636`).
+
+use pp_state::{PALETTES, Palette, PaletteDef, palette_by_id, server_palette, server_palette_ids};
+use rune::{Color, Cursor, El, Tx, col, el, row, text};
+use rune_kit::Kit;
+
+use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
+use crate::theme_kit::{PocketTokens, color_u32};
+use crate::ui::sheets_settings::widgets::sheet_button;
+use crate::worker::BackendCommand;
+
+/// The narrowest card: the web grid is `repeat(auto-fill, minmax(130px, 1fr))` (`.theme-grid`,
+/// `style.css:18493-18497`).
+const CARD_MIN_W: f32 = 130.0;
+
+/// The palette tokens a card paints with (`themeVars`).
+#[derive(Clone, Copy)]
+struct CardColors {
+    bg: u32,
+    bg_darker: u32,
+    fg: u32,
+    fg_bright: u32,
+    accent: u32,
+    /// `--o-red`, `--o-yellow`, `--o-green`, `--o-cyan`, `--o-blue`, `--o-magenta` (`.tc-dots`).
+    dots: [u32; 6],
+}
+
+impl From<&PaletteDef> for CardColors {
+    fn from(p: &PaletteDef) -> Self {
+        Self {
+            bg: p.bg,
+            bg_darker: p.bg_darker,
+            fg: p.fg,
+            fg_bright: p.fg_bright,
+            accent: p.accent,
+            dots: palette_dots(p),
+        }
+    }
+}
+
+impl From<&Palette> for CardColors {
+    fn from(p: &Palette) -> Self {
+        Self {
+            bg: p.bg,
+            bg_darker: p.bg_darker,
+            fg: p.fg,
+            fg_bright: p.fg_bright,
+            accent: p.accent,
+            dots: [p.red, p.yellow, p.green, p.cyan, p.blue, p.magenta],
+        }
+    }
+}
+
+/// The six dots of a palette card, red to magenta (`web/sheets/appearance.js:54`).
+pub(crate) fn palette_dots(p: &PaletteDef) -> [u32; 6] {
+    [p.red, p.yellow, p.green, p.cyan, p.blue, p.magenta]
+}
+
+/// `color-mix(in srgb, fg share%, bg)`: a translucent `fg` over `bg`, as the browser paints it.
+fn over(bg: u32, fg: u32, share: f32) -> Color {
+    let ch = |c: u32, shift: u32| ((c >> shift) & 0xff) as f32;
+    let one = |shift: u32| {
+        (ch(bg, shift) * (1.0 - share) + ch(fg, shift) * share)
+            .round()
+            .clamp(0.0, 255.0) as u32
+    };
+    color_u32((one(16) << 16) | (one(8) << 8) | one(0))
+}
+
+/// `.tc-desk`: two windows on the palette's darkest ground; the right one is lit by the accent.
+fn mini_desk(c: CardColors) -> El {
+    let bar = |frac: f32| {
+        el().h(4.0)
+            .w_frac(frac)
+            .radius(2.0)
+            .fill(over(c.bg, c.fg, 0.4))
+    };
+    let window = |lit: bool| {
+        col()
+            .h_full()
+            .padding(6.0)
+            .gap(4.0)
+            .radius(5.0)
+            .fill(color_u32(c.bg))
+            .border(
+                1.0,
+                if lit {
+                    color_u32(c.accent)
+                } else {
+                    over(c.bg, c.fg, 0.13)
+                },
+            )
+            .child(bar(0.8))
+            .child(bar(0.55))
+            .child(el().grow(1.0))
+            .child(
+                el().h(8.0)
+                    .w_frac(0.3)
+                    .radius(3.0)
+                    .self_end()
+                    .fill(color_u32(c.accent)),
+            )
+    };
+    row()
+        .w_full()
+        .h(62.0)
+        .padding(6.0)
+        .gap(5.0)
+        .radius(9.0)
+        .fill(color_u32(c.bg_darker))
+        .child(window(false).w_frac(0.34))
+        .child(window(true).grow(1.0).min_w(0.0))
+}
+
+/// `.tc-dots`: 10 pt squares, 3 pt corners, 4 pt apart.
+fn dot_row(dots: [u32; 6]) -> El {
+    let mut r = row().gap(4.0).items_center();
+    for dot in dots {
+        r = r.child(el().size(10.0, 10.0).radius(3.0).fill(color_u32(dot)));
+    }
+    r
+}
+
+/// `.tc-name`, with `<small>light</small>` for a light palette. Wraps instead of truncating so
+/// long titles like `Pocket neutral light` show in full next to or above the `light` badge
+/// (X-276).
+fn card_name(name: &str, light: bool, c: CardColors, k: &Kit) -> El {
+    let mut r = row()
+        .w_full()
+        .min_w(0.0)
+        .flex_wrap()
+        .gap(4.0)
+        .items_center()
+        .child(
+            text(name.to_string())
+                .font(k.ty.ui_medium)
+                .color(color_u32(c.fg_bright))
+                .flow(),
+        );
+    if light {
+        r = r.child(
+            text("light")
+                .font(k.ty.small)
+                .color(over(c.bg, c.fg_bright, 0.6)),
+        );
+    }
+    r
+}
+
+/// The frame of a card: `.theme-card` (the palette ground and text, a hairline of its own text
+/// color, the accent on hover) and `.theme-card.on` (the accent border and a ring 2 pt out).
+fn card_frame(key: String, on: bool, previewed: bool, c: CardColors, t: &PocketTokens) -> El {
+    let accent = color_u32(c.accent);
+    let frame = col()
+        .key(key)
+        .pt(8.0)
+        .px(8.0)
+        .pb(10.0)
+        .gap(8.0)
+        .radius(t.r_window)
+        .fill(color_u32(c.bg))
+        .border(
+            1.0,
+            if on || previewed {
+                accent
+            } else {
+                over(c.bg, c.fg, 0.17)
+            },
+        )
+        .hover_border(accent)
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .hit();
+    if on { frame.outline(2.0, 2.0, accent) } else { frame }
+}
+
+pub(super) fn render_palette_grid(
+    s: &DesktopState,
+    is_desktop_theme: bool,
+    _desktop_name: &str,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    // The desktop card spans the row (`.theme-desktop`). Without a desktop theme, it shows the
+    // fallback palette, as the web `paletteOf("desktop")` does.
+    let desktop_palette = s
+        .app
+        .desktop_theme
+        .as_ref()
+        .map(|dt| Palette::from_desktop_theme(&dt.name, &dt.colors))
+        .unwrap_or_else(|| {
+            Palette::from(
+                palette_by_id("tokyo-night")
+                    .map(|(_, p)| p)
+                    .unwrap_or(&PALETTES[0]),
+            )
+        });
+    let dc = CardColors::from(&desktop_palette);
+    let desktop_previewed = s.app.preview_palette_id.as_deref() == Some("desktop");
+    let desktop_card = card_frame(
+        "pal-card-desktop-omarchy".to_string(),
+        is_desktop_theme,
+        desktop_previewed,
+        dc,
+        t,
+    )
+    .w_full()
+    .label("Follow your Omarchy desktop theme")
+    .on_press(|st: &mut DesktopState| {
+        st.select_theme_id("desktop");
+        st.save_prefs();
+        st.send_command(BackendCommand::LoadDesktopTheme);
+        st.send_command(BackendCommand::SetDesktopThemePolling { enabled: true });
+    })
+    .on_hover_change(|st: &mut DesktopState, inside: bool, _tx: &mut Tx| {
+        if inside {
+            st.app.preview_palette_id = Some("desktop".to_string());
+        } else if st.app.preview_palette_id.as_deref() == Some("desktop") {
+            st.app.preview_palette_id = None;
+        }
+    })
+    .child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .items_center()
+            .child(
+                el().w_frac(0.42)
+                    .min_h(70.0)
+                    .child(mini_desk(dc).h(70.0)),
+            )
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(4.0)
+                    .child(card_name(
+                        &format!("Desktop · {}", desktop_palette.name),
+                        desktop_palette.is_light,
+                        dc,
+                        k,
+                    ))
+                    .child(
+                        text("Follows your Omarchy theme.")
+                            .font(k.ty.small)
+                            .color(over(dc.bg, dc.fg, 0.75)),
+                    )
+                    .child(dot_row(dc.dots)),
+            ),
+    );
+
+    let mut cards = el()
+        .key("pal-grid")
+        .w_full()
+        .auto_fill_columns(CARD_MIN_W)
+        .gap(10.0);
+    let is_server_theme = !is_desktop_theme
+        && palette_by_id(&s.theme_id).is_none()
+        && s.app
+            .server_themes
+            .as_deref()
+            .and_then(|themes| server_palette(themes, &s.theme_id, crate::theme_kit::system_light()))
+            .is_some();
+    for (idx, pal) in PALETTES.iter().enumerate() {
+        let selected = !is_desktop_theme && !is_server_theme && s.app.palette_index == idx;
+        let previewed = s.app.preview_palette_id.as_deref() == Some(pal.id);
+        cards = cards.child(render_palette_card(pal, selected, previewed, k, t));
+    }
+    // The server's theme folders add their palettes after the app's own (web `folderPaletteIds`,
+    // P-051). One the app has built in (Lantern) shows once.
+    if let Some(themes) = s.app.server_themes.as_deref() {
+        for id in server_palette_ids(themes) {
+            if palette_by_id(&id).is_some() {
+                continue;
+            }
+            if let Some(pal) = server_palette(themes, &id, crate::theme_kit::system_light()) {
+                let selected = s.theme_id == id;
+                let previewed = s.app.preview_palette_id.as_deref() == Some(id.as_str());
+                cards = cards.child(render_server_palette_card(id, &pal, selected, previewed, k, t));
+            }
+        }
+    }
+
+    col().w_full().gap(10.0).child(desktop_card).child(cards)
+}
+
+fn render_palette_card(
+    pal: &PaletteDef,
+    selected: bool,
+    previewed: bool,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let pal_id = pal.id;
+    let c = CardColors::from(pal);
+    card_frame(format!("pal-card-{}", pal.id), selected, previewed, c, t)
+        .min_w(0.0)
+        .label(pal.name)
+        .on_press(move |st: &mut DesktopState| {
+            st.select_theme_id(pal_id);
+            st.save_prefs();
+        })
+        .on_hover_change(move |st: &mut DesktopState, inside: bool, _tx: &mut Tx| {
+            if inside {
+                st.app.preview_palette_id = Some(pal_id.to_string());
+            } else if st.app.preview_palette_id.as_deref() == Some(pal_id) {
+                st.app.preview_palette_id = None;
+            }
+        })
+        .child(mini_desk(c))
+        .child(card_name(pal.name, pal.is_light, c, k))
+        .child(dot_row(c.dots).key(format!("pal-dots-{}", pal.id)))
+}
+
+/// A card for a palette of a server theme folder (`<id>`, `<id>@dark`, or `<id>@light`).
+fn render_server_palette_card(
+    id: String,
+    pal: &Palette,
+    selected: bool,
+    previewed: bool,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let c = CardColors::from(pal);
+    let key = format!("pal-card-{id}");
+    let hover_id = id.clone();
+    let card = card_frame(key, selected, previewed, c, t)
+        .min_w(0.0)
+        .child(mini_desk(c))
+        .child(card_name(&pal.name, pal.is_light, c, k))
+        .child(dot_row(c.dots));
+    sheet_button(card, pal.name.clone(), false, k, move |st: &mut DesktopState| {
+        st.select_theme_id(id.clone());
+    })
+    .min_w(0.0)
+    .on_hover_change(move |st: &mut DesktopState, inside: bool, _tx: &mut Tx| {
+        if inside {
+            st.app.preview_palette_id = Some(hover_id.clone());
+        } else if st.app.preview_palette_id.as_deref() == Some(hover_id.as_str()) {
+            st.app.preview_palette_id = None;
+        }
+    })
+}
+
+/// The launcher's swatch of a palette (`.launcher-item .swatch`, `web/launcher.js:1368-1377`,
+/// `style.css:18263-18272`): a 28 pt square of four tiles, `--o-bg` and `--o-accent` over
+/// `--o-green` and `--o-red`.
+pub(crate) fn launcher_swatch(p: &PaletteDef, t: &PocketTokens) -> El {
+    let tile = |rgb: u32| el().grow(1.0).flex_basis(0.0).h_full().fill(color_u32(rgb));
+    col()
+        .size(28.0, 28.0)
+        .radius((t.r_row - 1.0).max(0.0))
+        .clip_rounded((t.r_row - 1.0).max(0.0))
+        .border(1.0, t.hair_strong)
+        .child(
+            row()
+                .w_full()
+                .grow(1.0)
+                .child(tile(p.bg))
+                .child(tile(p.accent)),
+        )
+        .child(
+            row()
+                .w_full()
+                .grow(1.0)
+                .child(tile(p.green))
+                .child(tile(p.red)),
+        )
+}
+
+#[cfg(test)]
+mod t80_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use pp_protocol::types::{ServerEvent, ThemeInfo};
+    use rune::{Env, Runtime};
+    use tokio::sync::mpsc::unbounded_channel;
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::rect_of;
+    use crate::theme_kit::PocketTheme;
+    use crate::worker::BackendEvent;
+
+    const THEMES: &str = r##"[
+      {"id": "pocket", "name": "Pocket", "builtIn": true, "css": ["/themes/pocket/r1/theme.css"],
+       "fonts": [], "rev": "r1", "usable": true},
+      {"id": "cat", "name": "Cat", "builtIn": false, "css": [],
+       "colors": {"mode": "dark", "background": "#1e1e2e", "foreground": "#cdd6f4", "accent": "#89b4fa"},
+       "colorsLight": {"mode": "light", "background": "#eff1f5", "foreground": "#4c4f69", "accent": "#1e66f5"},
+       "fonts": [], "rev": "c1", "usable": true}
+    ]"##;
+
+    fn make_state() -> DesktopState {
+        let mut st = DesktopState::default();
+        st.apply_scene("appearance");
+        st.app.demo_mode = false;
+        st.set_prefs_saver_for_test(Duration::from_secs(3600), Arc::new(|_| Ok(())));
+        let (tx, _rx) = unbounded_channel();
+        st.cmd_tx = Some(tx);
+        let list: Vec<ThemeInfo> = serde_json::from_str(THEMES).expect("theme list parses");
+        st.apply_backend_event(BackendEvent::Server(ServerEvent::Themes(list)));
+        st.select_theme_id("gruvbox");
+        st
+    }
+
+    fn scroll_into_view(rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64) {
+        for _ in 0..24 {
+            let scroller = rect_of(rt, "appearance-scroll");
+            let target = rect_of(rt, key);
+            if target[1] >= scroller[1] + 4.0
+                && target[1] + target[3] <= scroller[1] + scroller[3] - 4.0
+            {
+                break;
+            }
+            let delta = if target[1] + target[3] > scroller[1] + scroller[3] - 4.0 {
+                -((target[1] + target[3]) - (scroller[1] + scroller[3] - 48.0)).max(160.0)
+            } else {
+                ((scroller[1] + 48.0) - target[1]).max(160.0)
+            };
+            rt.wheel(
+                scroller[0] + scroller[2] * 0.5,
+                scroller[1] + scroller[3] * 0.5,
+                delta,
+            );
+            for _ in 0..4 {
+                *clock += 0.25;
+                rt.frame(*clock);
+            }
+        }
+    }
+
+    #[test]
+    fn t80_x180_server_card_hover_previews() {
+        let mut rt = Runtime::new(
+            make_state(),
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        let mut clock = 0.0;
+        for _ in 0..4 {
+            clock += 0.5;
+            rt.frame(clock);
+        }
+        assert_eq!(PocketTheme::from_state(&rt.state).spec.bg, 0x282828, "starts on Gruvbox");
+
+        // Hover server theme card `cat` -> live preview switches to Cat dark (#1e1e2e).
+        scroll_into_view(&mut rt, "pal-card-cat", &mut clock);
+        let cat_rect = rect_of(&rt, "pal-card-cat");
+        rt.pointer_move(cat_rect[0] + cat_rect[2] * 0.5, cat_rect[1] + cat_rect[3] * 0.5);
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(
+            PocketTheme::from_state(&rt.state).spec.bg,
+            0x1e1e2e,
+            "X-180: hovering server palette card `cat` must preview its dark colors"
+        );
+        assert_eq!(rt.state.theme_id, "gruvbox", "hover preview must not overwrite chosen theme_id");
+
+        // Hover server light half card `cat@light` -> previews Cat light (#eff1f5).
+        scroll_into_view(&mut rt, "pal-card-cat@light", &mut clock);
+        let light_rect = rect_of(&rt, "pal-card-cat@light");
+        rt.pointer_move(
+            light_rect[0] + light_rect[2] * 0.5,
+            light_rect[1] + light_rect[3] * 0.5,
+        );
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(
+            PocketTheme::from_state(&rt.state).spec.bg,
+            0xeff1f5,
+            "X-180: hovering server palette card `cat@light` must preview its light colors"
+        );
+
+        // Moving pointer off the card reverts to Gruvbox (#282828).
+        rt.pointer_move(8.0, 8.0);
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(
+            PocketTheme::from_state(&rt.state).spec.bg,
+            0x282828,
+            "X-180: leaving server palette card must revert to the active palette"
+        );
+
+        // Built-in palette hover preview still works (`nord` = #2e3440).
+        scroll_into_view(&mut rt, "pal-card-nord", &mut clock);
+        let nord_rect = rect_of(&rt, "pal-card-nord");
+        rt.pointer_move(
+            nord_rect[0] + nord_rect[2] * 0.5,
+            nord_rect[1] + nord_rect[3] * 0.5,
+        );
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(
+            PocketTheme::from_state(&rt.state).spec.bg,
+            0x2e3440,
+            "X-180: built-in palette card hover preview must keep working"
+        );
+        rt.pointer_move(8.0, 8.0);
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(PocketTheme::from_state(&rt.state).spec.bg, 0x282828);
+    }
+
+    #[test]
+    fn t132_x276_palette_title_not_cut_at_1280() {
+        let mut st = DesktopState::default();
+        st.apply_scene("appearance");
+        st.app.demo_mode = false;
+        st.set_prefs_saver_for_test(Duration::from_secs(3600), Arc::new(|_| Ok(())));
+        st.select_theme_id("pocket-light");
+
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+
+        crate::text_flow::check::assert_no_horizontal_overflow(
+            &rt,
+            "pal-grid",
+            "X-276: palette grid at 1280x800",
+        );
+
+        let all = rt.elements();
+        let card_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("pal-card-pocket-light"))
+            .expect("pal-card-pocket-light must exist");
+        let is_descendant = |mut idx: usize, ancestor: usize| -> bool {
+            while let Some(p) = all[idx].parent {
+                if p == ancestor {
+                    return true;
+                }
+                idx = p;
+            }
+            false
+        };
+
+        let title = all
+            .iter()
+            .enumerate()
+            .find(|&(idx, e)| {
+                !e.exiting
+                    && e.text.as_deref() == Some("Pocket neutral light")
+                    && is_descendant(idx, card_idx)
+            })
+            .map(|(_, e)| e)
+            .expect("Pocket neutral light title must render inside pal-card-pocket-light");
+        assert!(
+            !title.text_cut,
+            "X-276: `Pocket neutral light` must not be truncated at 1280x800 (rect={:?}, card={:?})",
+            title.rect,
+            all[card_idx].rect
+        );
+        assert!(
+            title.rect[2] > 0.0 && title.rect[3] > 0.0,
+            "title must have non-zero size: {:?}",
+            title.rect
+        );
+
+        let badge = all
+            .iter()
+            .enumerate()
+            .find(|&(idx, e)| {
+                !e.exiting
+                    && e.text.as_deref() == Some("light")
+                    && is_descendant(idx, card_idx)
+            })
+            .map(|(_, e)| e)
+            .expect("light badge must render inside pal-card-pocket-light");
+        assert!(
+            badge.rect[2] > 0.0 && badge.rect[3] > 0.0,
+            "light badge must have non-zero size: {:?}",
+            badge.rect
+        );
+        let card_rect = all[card_idx].rect;
+        let overlaps = title.rect[0] < badge.rect[0] + badge.rect[2] - 0.5
+            && badge.rect[0] < title.rect[0] + title.rect[2] - 0.5
+            && title.rect[1] < badge.rect[1] + badge.rect[3] - 0.5
+            && badge.rect[1] < title.rect[1] + title.rect[3] - 0.5;
+        assert!(
+            !overlaps,
+            "X-276: title {:?} and light badge {:?} must not overlap inside card {:?}",
+            title.rect, badge.rect, card_rect
+        );
+        assert!(
+            title.rect[0] + title.rect[2] <= card_rect[0] + card_rect[2] + 0.5
+                && badge.rect[0] + badge.rect[2] <= card_rect[0] + card_rect[2] + 0.5,
+            "X-276: title {:?} and light badge {:?} must fit inside card {:?}",
+            title.rect, badge.rect, card_rect
+        );
+
+        for pal in pp_state::PALETTES {
+            let key = format!("pal-card-{}", pal.id);
+            let c_idx = all
+                .iter()
+                .position(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+                .unwrap_or_else(|| panic!("palette card {key} must exist"));
+            let name_el = all
+                .iter()
+                .enumerate()
+                .find(|&(idx, e)| {
+                    !e.exiting
+                        && e.text.as_deref() == Some(pal.name)
+                        && is_descendant(idx, c_idx)
+                })
+                .map(|(_, e)| e)
+                .unwrap_or_else(|| panic!("title `{}` must exist in {key}", pal.name));
+            assert!(
+                !name_el.text_cut,
+                "X-276: palette card title `{}` must not be truncated at 1280x800 (rect={:?}, card={:?})",
+                pal.name,
+                name_el.rect,
+                all[c_idx].rect
+            );
+        }
+    }
+}

@@ -1,0 +1,1598 @@
+//! Applies [`BackendEvent`]s from the worker to the desktop state.
+
+use pp_protocol::types::ServerEvent;
+use pp_state::{ActiveModal, AppAction, InspectorTab, apply_server_event};
+
+use crate::worker::{BackendCommand, BackendEvent};
+
+use super::{DesktopState, Overlay, format_agy_diff_value, merge_agy_steps_response};
+
+impl DesktopState {
+    /// Applies a single [`BackendEvent`] from the background worker onto [`DesktopState`].
+    pub fn apply_backend_event(&mut self, ev: BackendEvent) {
+        let _ = self.apply_backend_event_changed(ev);
+    }
+
+    /// Applies a single [`BackendEvent`] and returns whether any value read by a view changed
+    /// (X-277). Only `BackgroundOutputPolled`, `ServerEvent::Presence`, and `ServerEvent::Notify`
+    /// filter no-op updates; every other event keeps returning `true`.
+    pub(super) fn apply_backend_event_changed(&mut self, ev: BackendEvent) -> bool {
+        match ev {
+            BackendEvent::Server(ServerEvent::Presence(pres_ev)) => {
+                let cid = pres_ev.conversation_id;
+                let visible_change = self.app.active_session == Some(cid)
+                    && !self
+                        .app
+                        .rooms
+                        .get(&cid)
+                        .is_some_and(|room| presence_same(&room.presence, &pres_ev.people));
+                apply_server_event(&mut self.app, ServerEvent::Presence(pres_ev));
+                return visible_change;
+            }
+            BackendEvent::Server(ServerEvent::Notify(notify)) => {
+                // L-018, P-047: one rule for the OS notification and the notice in the app.
+                if !self.on_embedder_notify(&notify) {
+                    return false;
+                }
+                let before = (
+                    self.app.front_notice(self.notice_hovered_id).map(|n| n.id),
+                    self.app.notices.len(),
+                );
+                apply_server_event(&mut self.app, ServerEvent::Notify(notify));
+                let after = (
+                    self.app.front_notice(self.notice_hovered_id).map(|n| n.id),
+                    self.app.notices.len(),
+                );
+                return before != after;
+            }
+            BackendEvent::Server(sev) => {
+                let is_hello = matches!(sev, ServerEvent::Hello(_));
+                let is_users = matches!(sev, ServerEvent::Users(_));
+                let history_loaded = match &sev {
+                    ServerEvent::HistoryLoaded {
+                        conversation_id,
+                        page,
+                    } => {
+                        let around = page
+                            .extra
+                            .get(pp_state::HISTORY_REQUEST_KEY)
+                            .and_then(|req| req.get("around"))
+                            .and_then(serde_json::Value::as_u64);
+                        Some((*conversation_id, page.entries.len(), around))
+                    }
+                    _ => None,
+                };
+                let is_invite_created = matches!(sev, ServerEvent::InviteCreated(_));
+                let view_conv_id = match &sev {
+                    ServerEvent::View(v) => Some(v.conversation.id),
+                    _ => None,
+                };
+                let sync_notes = matches!(sev, ServerEvent::Notes(_));
+                let sync_diff = matches!(
+                    sev,
+                    ServerEvent::DiffLoaded { .. }
+                        | ServerEvent::ChangesLoaded { .. }
+                        | ServerEvent::View(_)
+                );
+                let sync_ext_settings = match &sev {
+                    ServerEvent::ExtensionSettingsLoaded { slug, .. } => Some(slug.clone()),
+                    _ => None,
+                };
+                let ext_settings_invalidated = match &sev {
+                    ServerEvent::ExtEvent(e) if e.event == "pocket:settings" => {
+                        Some(e.module.clone())
+                    }
+                    _ => None,
+                };
+                let design_ext_event = match &sev {
+                    ServerEvent::ExtEvent(e)
+                        if e.module.eq_ignore_ascii_case("design")
+                            || e.module.eq_ignore_ascii_case("pocket-design") =>
+                    {
+                        Some((e.event.clone(), e.data.clone()))
+                    }
+                    _ => None,
+                };
+                let relay_ext_event = match &sev {
+                    ServerEvent::ExtEvent(e) if e.module == "pocket-relay" => {
+                        Some((e.event.clone(), e.data.clone()))
+                    }
+                    _ => None,
+                };
+                let sandbox_ext_event = match &sev {
+                    ServerEvent::ExtEvent(e) if e.module == "gondolin" => {
+                        Some((e.event.clone(), e.data.clone()))
+                    }
+                    _ => None,
+                };
+                let prev_detected_access = if is_hello {
+                    self.app.server_meta.access.clone()
+                } else {
+                    None
+                };
+                let prev_connection_id = if is_hello {
+                    self.app.connection_id.clone()
+                } else {
+                    None
+                };
+                let clear_surface_pending = matches!(sev, ServerEvent::View(_));
+                let updates_status_arrived = matches!(sev, ServerEvent::UpdatesStatusLoaded(_))
+                    || matches!(
+                        &sev,
+                        ServerEvent::ExtEvent(e) if e.module == "updates" && e.event == "status"
+                    );
+                let activity_jobs_before =
+                    crate::ui::sidebar::capture_activity_jobs_before(&self.app, &sev);
+                let files_event = crate::ui::composer::capture_files_event(&self.app, &sev);
+                let themes_listed = is_hello || matches!(sev, ServerEvent::Themes(_));
+                let memory_rev_before = self.app.memory_rev;
+                apply_server_event(&mut self.app, sev);
+                if themes_listed {
+                    self.request_theme_stylesheets();
+                }
+                if self.app.memory_rev != memory_rev_before {
+                    crate::ui::sheets_tools::on_memory_changed(self);
+                }
+                if updates_status_arrived {
+                    self.on_updates_status_updated();
+                }
+                // A live delta that did not fit asks once for a full view (ST-08).
+                if is_hello {
+                    self.live_resync_asked = false;
+                    self.account_ui.name_saving = false;
+                    self.account_ui.name_prev = None;
+                    self.account_ui.avatar_busy = false;
+                    self.account_ui.avatar_prev = None;
+                }
+                if is_hello || is_users {
+                    self.sync_account_name_from_state();
+                }
+                if std::mem::take(&mut self.app.resync_needed) && !self.live_resync_asked {
+                    self.live_resync_asked = true;
+                    self.send_command(BackendCommand::Resync);
+                }
+                if is_hello {
+                    self.migrate_legacy_drafts_once();
+                    self.restore_kept_scope();
+                    if self.app.server_meta.access.is_none() && prev_detected_access.is_some() {
+                        self.app.server_meta.access = prev_detected_access;
+                    }
+                    self.agy_runs_requested.clear();
+                    self.ask_someone_requested.clear();
+                    self.trust_requested_for.clear();
+                    self.trust_load_error.clear();
+                    self.trust_saving = None;
+                    if !self.access_switching
+                        && let Some(mode) = self
+                            .app
+                            .server_meta
+                            .access
+                            .as_ref()
+                            .map(|a| a.mode.as_str())
+                            .filter(|m| pp_protocol::types::is_valid_access_mode(m))
+                    {
+                        self.access_mode = mode.to_string();
+                    }
+                    if self.regenerate_invite_on_hello {
+                        self.regenerate_invite_on_hello = false;
+                        if self.overlay == Some(Overlay::Invite) {
+                            self.create_current_invite();
+                        }
+                    }
+                    if self.theme_id == "desktop" {
+                        self.send_command(BackendCommand::SetDesktopThemePolling { enabled: true });
+                    }
+                    if self.updates.polling_since.is_some() {
+                        self.send_command(BackendCommand::LoadUpdatesStatus);
+                    }
+                    if crate::ui::sheets_relay::relay_available(self) && !self.app.demo_mode {
+                        self.send_command(BackendCommand::LoadRelayConnectors);
+                    }
+                    if crate::ui::sheets_sandbox::sandbox_available(self) && !self.app.demo_mode {
+                        self.send_command(BackendCommand::LoadSandboxStatus);
+                    }
+                    if let Some(cid) = self.app.active_session {
+                        self.maybe_load_room_extensions(cid, true);
+                        self.maybe_load_trust(cid, false);
+                    }
+                    if self.app.connection_id.is_some()
+                        && self.app.connection_id != prev_connection_id
+                    {
+                        self.last_peeks_sent = None;
+                        self.resubscribe_open_panels();
+                    }
+                    // Once per module and server: the extension screens that only the web app can show (X-80, X-209).
+                    if let Some(notice) = crate::ext_ui::unseen_startup_unsupported_notice(self) {
+                        let server_origin = pp_state::normalize_origin(&self.app.server_url);
+                        let modules: Vec<String> = notice
+                            .modules
+                            .iter()
+                            .map(|each| each.module.clone())
+                            .collect();
+                        self.ext_notices
+                            .mark_notified_this_launch(&self.app.server_url, &notice);
+                        self.app.push_labeled_typed_notice(
+                            "info",
+                            notice.body(),
+                            notice.action_label(),
+                            pp_state::UiNoticeAction::OpenInWebApp {
+                                server_origin,
+                                modules,
+                            },
+                        );
+                    }
+                }
+                if is_invite_created {
+                    self.sync_invite_qr();
+                    if !self.access_switching
+                        && let Some(mode) = self
+                            .app
+                            .active_invite
+                            .as_ref()
+                            .and_then(|inv| inv.access.as_ref())
+                            .map(|a| a.mode.as_str())
+                            .filter(|m| pp_protocol::types::is_valid_access_mode(m))
+                    {
+                        self.access_mode = mode.to_string();
+                    }
+                }
+                if let Some(cid) = view_conv_id
+                    && self.app.active_session == Some(cid)
+                {
+                    self.maybe_mark_seen(cid);
+                    if !self.app.demo_mode {
+                        self.prefetch_visible_entry_images(cid);
+                        self.maybe_load_room_extensions(cid, false);
+                        self.maybe_load_trust(cid, false);
+                        if self.app.inspector == InspectorTab::Design {
+                            self.maybe_reload_design_artifacts(cid);
+                        }
+                    }
+                }
+                if sync_notes {
+                    self.sync_notes_editor();
+                }
+                if sync_diff {
+                    self.sync_diff_state();
+                }
+                if let Some(slug) = sync_ext_settings {
+                    self.sync_extension_setting_edits(&slug);
+                }
+                if let Some(slug) = ext_settings_invalidated
+                    && self.app.active_modal == Some(ActiveModal::Extensions)
+                {
+                    self.dispatch(AppAction::LoadExtensionSettings(slug));
+                }
+                if let Some((ev_name, data)) = design_ext_event {
+                    self.handle_design_ext_event(&ev_name, &data);
+                }
+                if let Some((ev_name, data)) = relay_ext_event {
+                    crate::ui::sheets_relay::handle_relay_ext_event(self, &ev_name, &data);
+                }
+                if let Some((ev_name, data)) = sandbox_ext_event {
+                    crate::ui::sheets_sandbox::handle_sandbox_ext_event(self, &ev_name, &data);
+                }
+                if clear_surface_pending {
+                    self.surface_pending.clear();
+                }
+                if is_hello && self.app.rooms.is_empty() {
+                    self.find.reset();
+                }
+                if let Some((cid, count, around)) = history_loaded {
+                    self.on_find_history_loaded(cid, count);
+                    self.on_history_loaded_scroll(cid, around);
+                }
+                if crate::ui::sidebar::activity_jobs_changed(
+                    self,
+                    activity_jobs_before,
+                    is_hello,
+                    prev_connection_id.as_deref(),
+                ) {
+                    self.send_command(BackendCommand::LoadRunningBoard);
+                }
+                crate::ui::composer::handle_files_event(self, files_event);
+                self.sync_peeks_subscription();
+            }
+            // Lanes: a package appends new items only at the end of its own lane.
+            // ── lane: sessions.list ───────────────────────────────────────────
+            //    sessions.list: add new items at the end of this lane.
+            // ── end of sessions.list lane header ──
+            // ── lane: sessions.actions ────────────────────────────────────────
+            //    sessions.actions: add new items at the end of this lane.
+            // ── end of sessions.actions lane header ──
+            BackendEvent::CleanupPlanLoaded(plan) => {
+                self.cleanup_ui.plan_error = None;
+                self.cleanup_job = plan.job.clone();
+                if let Some(auto_val) = plan.auto_cleanup.as_ref()
+                    && let Ok(status) =
+                        serde_json::from_value::<pp_protocol::types::AutoCleanupStatus>(
+                            auto_val.clone(),
+                        )
+                {
+                    if status.config.idle_days > 0 {
+                        self.cleanup_ui.auto_selected_days = status.config.idle_days;
+                    }
+                    self.cleanup_ui.auto_status = Some(status);
+                }
+                if plan.storage.is_object() {
+                    self.cleanup_ui.scheduled_purge = plan
+                        .storage
+                        .get("scheduledPurge")
+                        .filter(|v| !v.is_null())
+                        .and_then(|v| {
+                            serde_json::from_value::<pp_protocol::types::ScheduledPurge>(v.clone())
+                                .ok()
+                        });
+                }
+                self.cleanup_plan = Some(plan);
+            }
+            BackendEvent::CleanupJobLoaded(job) => {
+                self.cleanup_job = job.job;
+            }
+            BackendEvent::CleanupWorktreeInventoryLoaded(inventory) => {
+                self.cleanup_ui.inventory_scanning = false;
+                self.cleanup_ui.inventory_error = None;
+                self.cleanup_ui.inventory = Some(inventory);
+            }
+            BackendEvent::CleanupWorktreeInventoryFailed { error } => {
+                self.cleanup_ui.inventory_scanning = false;
+                self.cleanup_ui.inventory_removing_label = None;
+                self.cleanup_ui.inventory_error = Some(error);
+            }
+            BackendEvent::CleanupInventoryRemoveDone => {
+                self.cleanup_ui.inventory_removing_label = None;
+            }
+            BackendEvent::CleanupAutoStatusLoaded(status) => {
+                self.cleanup_ui.auto_loading_status = false;
+                self.cleanup_ui.auto_saving = false;
+                self.cleanup_ui.auto_confirm_enable = false;
+                self.cleanup_ui.auto_error = None;
+                if status.config.idle_days > 0 {
+                    self.cleanup_ui.auto_selected_days = status.config.idle_days;
+                }
+                self.cleanup_ui.auto_status = Some(status);
+            }
+            BackendEvent::CleanupAutoPreviewLoaded {
+                preview,
+                open_confirm,
+            } => {
+                self.cleanup_ui.auto_loading_preview = false;
+                self.cleanup_ui.auto_error = None;
+                self.cleanup_ui.auto_preview = Some(preview);
+                if open_confirm {
+                    self.cleanup_ui.auto_confirm_enable = true;
+                }
+            }
+            BackendEvent::CleanupAutoFailed { error } => {
+                self.cleanup_ui.auto_loading_status = false;
+                self.cleanup_ui.auto_loading_preview = false;
+                self.cleanup_ui.auto_saving = false;
+                self.cleanup_ui.auto_error = Some(error);
+            }
+            BackendEvent::CleanupPurgeScheduled(scheduled) => {
+                self.cleanup_ui.purge_busy = false;
+                self.cleanup_ui.purge_confirm_compact = false;
+                self.cleanup_ui.purge_error = None;
+                self.cleanup_ui.scheduled_purge = Some(scheduled);
+            }
+            BackendEvent::CleanupPurgeCancelled { cancelled } => {
+                self.cleanup_ui.purge_busy = false;
+                self.cleanup_ui.purge_confirm_compact = false;
+                self.cleanup_ui.purge_error = None;
+                if cancelled {
+                    self.cleanup_ui.scheduled_purge = None;
+                }
+            }
+            BackendEvent::CleanupPurgeFailed { error } => {
+                self.cleanup_ui.purge_busy = false;
+                self.cleanup_ui.purge_error = Some(error);
+            }
+            BackendEvent::CleanupPlanFailed { error } => {
+                self.cleanup_plan = None;
+                self.cleanup_ui.plan_error = Some(error);
+            }
+            BackendEvent::WorktreeRemoved { conv_id } => {
+                let branch = self
+                    .worktree_remove_busy
+                    .take()
+                    .filter(|(id, _)| *id == conv_id)
+                    .map(|(_, branch)| branch)
+                    .or_else(|| {
+                        self.app
+                            .rooms
+                            .get(&conv_id)
+                            .and_then(|r| r.header.worktree.as_ref())
+                            .map(|wt| wt.branch.clone())
+                    })
+                    .unwrap_or_default();
+                if self.worktree_remove_dirty == Some(conv_id) {
+                    self.worktree_remove_dirty = None;
+                }
+                if self.overlay == Some(Overlay::Worktree)
+                    && self.app.active_session == Some(conv_id)
+                {
+                    self.overlay = None;
+                    self.change_folder_session = None;
+                }
+                let notice = if branch.is_empty() {
+                    "Removed the worktree.".to_string()
+                } else {
+                    format!("Removed the worktree. The branch {branch} stays.")
+                };
+                self.app.push_notice("info", notice);
+            }
+            BackendEvent::WorktreeRemoveDirty { conv_id } => {
+                if self
+                    .worktree_remove_busy
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == conv_id)
+                {
+                    self.worktree_remove_busy = None;
+                }
+                self.worktree_remove_dirty = Some(conv_id);
+            }
+            BackendEvent::WorktreeRemoveFailed { conv_id } => {
+                if self
+                    .worktree_remove_busy
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == conv_id)
+                {
+                    self.worktree_remove_busy = None;
+                }
+            }
+            // ── lane: sessions.find ───────────────────────────────────────────
+            //    sessions.find: add new items at the end of this lane.
+            // ── end of sessions.find lane header ──
+            BackendEvent::HistoryPageFailed { conv_id } => {
+                self.on_find_history_page_failed(conv_id);
+                if self
+                    .pending_scroll_to_entry
+                    .is_some_and(|(cid, _)| cid == conv_id)
+                {
+                    self.pending_scroll_to_entry = None;
+                }
+            }
+            // ── lane: conversation ────────────────────────────────────────────
+            //    conversation: add new items at the end of this lane.
+            // ── end of conversation lane header ──
+            BackendEvent::ContextPageLoaded {
+                conv_id,
+                before,
+                entries,
+            } => {
+                let page_empty = entries.is_empty();
+                let prev_anchor = self
+                    .app
+                    .rooms
+                    .get(&conv_id)
+                    .and_then(pp_state::earlier_anchor);
+                let applied = pp_state::merge_context_page(&mut self.app, conv_id, before, entries);
+                self.on_find_context_page_loaded(
+                    conv_id,
+                    before,
+                    prev_anchor,
+                    applied,
+                    page_empty,
+                );
+            }
+            BackendEvent::ContextPageFailed { conv_id } => {
+                self.on_find_context_page_failed(conv_id);
+            }
+            BackendEvent::FullEntryLoaded { conv_id, entry } => {
+                let room = self.app.rooms.entry(conv_id).or_default();
+                let eid = entry.id();
+                let rev = room.entry_revs.entry(eid).or_insert(0);
+                *rev = rev.wrapping_add(1);
+                room.entries.insert(eid, entry);
+                room.entries_rev = room.entries_rev.wrapping_add(1);
+                self.on_find_full_entry_loaded(conv_id, eid);
+            }
+            BackendEvent::FullEntryFailed { conv_id, entry_id } => {
+                self.on_find_full_entry_failed(conv_id, entry_id);
+            }
+            BackendEvent::ExportedMarkdown {
+                conv_id: _,
+                markdown,
+            } => {
+                self.exported_markdown_preview = Some(markdown);
+                self.app
+                    .push_notice("info", "Exported transcript as Markdown");
+            }
+            BackendEvent::TrustLoaded { conv_id, trust } => {
+                let current_cwd = self
+                    .app
+                    .rooms
+                    .get(&conv_id)
+                    .map(super::effective_room_cwd)
+                    .unwrap_or("")
+                    .to_string();
+                let stale = !current_cwd.is_empty()
+                    && self
+                        .trust_requested_for
+                        .get(&conv_id)
+                        .is_some_and(|req| req != &current_cwd);
+                if !stale {
+                    self.trust_load_error.remove(&conv_id);
+                    let room = self.app.rooms.entry(conv_id).or_default();
+                    let key_cwd = if current_cwd.is_empty() {
+                        trust.folder.clone()
+                    } else {
+                        current_cwd
+                    };
+                    room.project_trust = Some((key_cwd, trust));
+                }
+            }
+            BackendEvent::TrustLoadFailed { conv_id, error } => {
+                let cwd = self
+                    .app
+                    .rooms
+                    .get(&conv_id)
+                    .map(super::effective_room_cwd)
+                    .unwrap_or("")
+                    .to_string();
+                self.trust_load_error.insert(conv_id, (cwd, error));
+            }
+            BackendEvent::TrustUpdated {
+                conv_id,
+                choice,
+                trust,
+            } => {
+                if self.trust_saving == Some(conv_id) {
+                    self.trust_saving = None;
+                }
+                self.trust_load_error.remove(&conv_id);
+                self.trust_deferred_folders.remove(&trust.folder);
+
+                let current_cwd = self
+                    .app
+                    .rooms
+                    .get(&conv_id)
+                    .map(super::effective_room_cwd)
+                    .unwrap_or("")
+                    .to_string();
+                let key_cwd = if current_cwd.is_empty() {
+                    trust.folder.clone()
+                } else {
+                    current_cwd
+                };
+                let notice = super::format_trust_notice(
+                    choice,
+                    &trust,
+                    self.app.server_meta.home.as_deref(),
+                );
+                let room = self.app.rooms.entry(conv_id).or_default();
+                room.project_trust = Some((key_cwd, trust));
+                if !self.app.demo_mode {
+                    self.dispatch(AppAction::LoadPrompts(conv_id));
+                }
+                if self.overlay == Some(Overlay::Trust) && self.app.active_session == Some(conv_id)
+                {
+                    self.overlay = None;
+                }
+                self.app.push_notice("info", notice);
+            }
+            BackendEvent::TrustUpdateFailed { conv_id } => {
+                if self.trust_saving == Some(conv_id) {
+                    self.trust_saving = None;
+                }
+            }
+            // ── lane: composer.send ───────────────────────────────────────────
+            //    composer.send: add new items at the end of this lane.
+            // ── end of composer.send lane header ──
+            BackendEvent::SwitchedToNewSession(new_id) => {
+                self.select_session(new_id);
+            }
+            BackendEvent::SubmitAccepted {
+                conv_id,
+                request_id,
+            } => {
+                self.submit_accepted(conv_id, &request_id);
+            }
+            BackendEvent::SubmitFailed {
+                conv_id,
+                request_id,
+                error,
+            } => {
+                self.submit_failed(conv_id, &request_id, &error);
+            }
+            BackendEvent::ShellStarted {
+                conv_id,
+                task_id,
+                command,
+            } => {
+                let server = pp_state::normalize_server_url(&self.app.server_url);
+                let now = self.now_secs;
+                let is_new_shell = !self.started_shells.iter().any(|sh| {
+                    sh.server == server
+                        && sh.is_fresh(now)
+                        && sh.conv_id == conv_id
+                        && sh.task_id == task_id
+                });
+                self.started_shells.retain(|sh| {
+                    sh.server == server
+                        && sh.is_fresh(now)
+                        && !(sh.conv_id == conv_id && sh.task_id == task_id)
+                });
+                let started = crate::ui::transcript::StartedShell {
+                    conv_id,
+                    task_id,
+                    command,
+                    server,
+                    at_secs: now,
+                };
+                self.started_shells.push(started);
+                if is_new_shell && crate::ui::sidebar::is_activity_page_open(self) {
+                    self.send_command(BackendCommand::LoadRunningBoard);
+                }
+            }
+            // ── lane: composer.queue ──────────────────────────────────────────
+            //    composer.queue: add new items at the end of this lane.
+            // ── end of composer.queue lane header ──
+            BackendEvent::DraftTakenBack { conv_id, draft } => {
+                self.apply_taken_back_draft(conv_id, draft);
+            }
+            // ── lane: composer.input ──────────────────────────────────────────
+            //    composer.input: add new items at the end of this lane.
+            // ── end of composer.input lane header ──
+            BackendEvent::AttachmentUploaded {
+                conv_id,
+                local_id,
+                result,
+                preview_bytes,
+            } => {
+                let mut preview_to_decode: Option<(String, Vec<u8>)> = None;
+                let mut err_notice: Option<String> = None;
+                if let Some(att) = self
+                    .pending_attachments
+                    .of_mut(conv_id)
+                    .iter_mut()
+                    .find(|a| a.local_id == local_id)
+                {
+                    att.uploading = false;
+                    match result {
+                        Ok(uploaded) => {
+                            att.size = uploaded.size;
+                            if !uploaded.mime.is_empty() {
+                                att.mime = uploaded.mime.clone();
+                            }
+                            att.uploaded = Some(uploaded);
+                            att.error = None;
+                            if let Some(bytes) = preview_bytes {
+                                let key = format!("upload:{local_id}");
+                                att.preview_key = Some(key.clone());
+                                preview_to_decode = Some((key, bytes));
+                            }
+                        }
+                        Err(err) => {
+                            att.error = Some(err.clone());
+                            err_notice = Some(err);
+                        }
+                    }
+                }
+                if let Some((key, bytes)) = preview_to_decode {
+                    self.cache_image_bytes(key, bytes);
+                }
+                if let Some(err) = err_notice {
+                    self.app
+                        .push_notice("error", format!("Attachment upload failed: {err}"));
+                }
+            }
+            // ── lane: composer.slash ──────────────────────────────────────────
+            //    composer.slash: add new items at the end of this lane.
+            // ── end of composer.slash lane header ──
+            BackendEvent::SlashCommandAccepted {
+                conv_id,
+                request_id,
+            } => {
+                self.submit_accepted(conv_id, &request_id);
+            }
+            BackendEvent::SlashCommandFailed {
+                conv_id,
+                request_id,
+                error,
+            } => {
+                self.slash_command_failed(conv_id, &request_id, &error);
+            }
+            // ── lane: transcript.view ─────────────────────────────────────────
+            //    transcript.view: add new items at the end of this lane.
+            // ── end of transcript.view lane header ──
+            BackendEvent::ImageBytesReady { key, bytes } => {
+                let is_file = key.starts_with("file:");
+                let file_key = is_file.then(|| key.clone());
+                if is_file
+                    && key.to_ascii_lowercase().ends_with(".svg")
+                    && let Ok(svg_src) = std::str::from_utf8(&bytes)
+                    && svg_src.contains("<svg")
+                {
+                    self.preview_svg(key, svg_src);
+                } else {
+                    self.cache_image_bytes(key, bytes);
+                }
+                if let Some(file_key) = file_key {
+                    self.attach_restored_preview_for_key(&file_key);
+                    self.bump_file_viewer_ui();
+                }
+            }
+            BackendEvent::ImageFetchFailed { key } => {
+                self.mark_image_fetch_failed(&key);
+                if key.starts_with("file:") {
+                    self.bump_file_viewer_ui();
+                }
+            }
+            // ── lane: transcript.tools ────────────────────────────────────────
+            //    transcript.tools: add new items at the end of this lane.
+            // ── end of transcript.tools lane header ──
+            // ── lane: transcript.cards ────────────────────────────────────────
+            //    transcript.cards: add new items at the end of this lane.
+            // ── end of transcript.cards lane header ──
+            BackendEvent::ArtifactContentLoaded { key, content } => {
+                self.artifact_contents.insert(key.clone(), content.clone());
+                let img_key = format!("artifact:{key}");
+                self.image_fetch_failed.remove(&img_key);
+                self.image_auto_requested
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&img_key);
+                if is_svg_artifact_payload(&self.app, &key, &content) {
+                    self.preview_svg(img_key, &content);
+                }
+                if let Some(viewer) = &mut self.artifact_viewer {
+                    let expected_ver = format!(
+                        "{}:{}:{}",
+                        viewer.conv_id, viewer.artifact_id, viewer.version
+                    );
+                    let expected_latest =
+                        format!("{}:{}:latest", viewer.conv_id, viewer.artifact_id);
+                    if key == expected_ver || key == expected_latest {
+                        viewer.content = Some(content);
+                        viewer.loading = false;
+                    }
+                }
+            }
+            BackendEvent::ArtifactContentFailed { key } => {
+                self.mark_image_fetch_failed(&format!("artifact:{key}"));
+                if let Some(viewer) = &mut self.artifact_viewer {
+                    let expected_ver = format!(
+                        "{}:{}:{}",
+                        viewer.conv_id, viewer.artifact_id, viewer.version
+                    );
+                    let expected_latest =
+                        format!("{}:{}:latest", viewer.conv_id, viewer.artifact_id);
+                    if key == expected_ver || key == expected_latest {
+                        viewer.loading = false;
+                    }
+                }
+            }
+            BackendEvent::AskSomeoneFailed { conv_id, error } => {
+                let room = self.app.rooms.entry(conv_id).or_default();
+                room.ask_someone_error = Some(error);
+            }
+            // ── lane: transcript.live ─────────────────────────────────────────
+            //    transcript.live: add new items at the end of this lane.
+            // ── end of transcript.live lane header ──
+            BackendEvent::LimitRetryResult { conv_id, accepted } => {
+                self.live_retry_inflight.remove(&conv_id);
+                if !accepted {
+                    self.app
+                        .push_notice("info", "Already trying: wait a moment.");
+                }
+            }
+            BackendEvent::LimitRetryFailed { conv_id } => {
+                self.live_retry_inflight.remove(&conv_id);
+            }
+            // ── lane: settings.providers ──────────────────────────────────────
+            //    settings.providers: add new items at the end of this lane.
+            // ── end of settings.providers lane header ──
+            BackendEvent::ModelsRefreshed(result) => {
+                self.provider_refresh_loading = false;
+                self.provider_refresh_error = None;
+                self.provider_refresh_errors.clear();
+                for err in &result.errors {
+                    let key = err.provider.trim().to_ascii_lowercase();
+                    if !key.is_empty() && !err.message.trim().is_empty() {
+                        self.provider_refresh_errors
+                            .insert(key, err.message.clone());
+                    }
+                }
+                self.provider_refresh_result = Some(result);
+            }
+            BackendEvent::ModelsRefreshFailed(err) => {
+                self.provider_refresh_loading = false;
+                self.provider_refresh_result = None;
+                self.provider_refresh_errors.clear();
+                self.provider_refresh_error = Some(err);
+            }
+            BackendEvent::CustomModelsDiscovered { models } => {
+                self.custom_prov.apply_discovered(models);
+            }
+            BackendEvent::CustomModelsDiscoverFailed { error } => {
+                self.custom_prov.discover_loading = false;
+                self.custom_prov.discover_error = Some(error);
+            }
+            BackendEvent::CustomProviderSaved { .. } => {
+                self.custom_prov_name_edit.clear();
+                self.custom_prov_url_edit.clear();
+                self.custom_prov_key_edit.clear();
+                self.custom_prov.reset_form();
+            }
+            BackendEvent::CustomProviderSaveFailed { error } => {
+                self.custom_prov.save_loading = false;
+                self.custom_prov.save_error = Some(error);
+            }
+            // ── lane: settings.server ─────────────────────────────────────────
+            //    settings.server: add new items at the end of this lane.
+            // ── end of settings.server lane header ──
+            BackendEvent::UpdatesStatusFailed { error } => {
+                self.on_updates_status_failed(error);
+            }
+            BackendEvent::UpdatesCheckFailed { error } => {
+                self.on_updates_check_failed(error);
+            }
+            BackendEvent::UpdatesApplyStarted { version } => {
+                self.on_updates_apply_started(version);
+            }
+            BackendEvent::UpdatesApplyBusy { message } => {
+                self.on_updates_apply_busy(message);
+            }
+            BackendEvent::UpdatesApplyFailed {
+                error,
+                lost_contact,
+            } => {
+                self.on_updates_apply_failed(error, lost_contact);
+            }
+            BackendEvent::ManagedServerUpdated {
+                version,
+                managed_dir,
+            } => {
+                self.on_managed_server_updated(version, managed_dir);
+            }
+            ev @ (BackendEvent::AppUpdateChecking
+            | BackendEvent::AppUpdateChecked { .. }
+            | BackendEvent::AppUpdateProgress { .. }
+            | BackendEvent::AppUpdateInstalling
+            | BackendEvent::AppUpdateRestarting
+            | BackendEvent::AppUpdateManual { .. }
+            | BackendEvent::AppUpdateFailed { .. }
+            | BackendEvent::AppUpdateLastResult { .. }) => {
+                self.on_app_update_event(ev);
+            }
+            BackendEvent::ManagedServerUpdateFailed { error } => {
+                self.on_managed_server_update_failed(error);
+            }
+            // ── lane: settings.usage ──────────────────────────────────────────
+            //    settings.usage: add new items at the end of this lane.
+            // ── end of settings.usage lane header ──
+            BackendEvent::SpendBudgetSaved => {
+                self.usage_spend_ui.on_save_succeeded();
+                self.budget_edit.clear();
+            }
+            BackendEvent::SpendBudgetFailed { error } => {
+                self.usage_spend_ui.on_save_failed(error);
+            }
+            // ── lane: tools.memory_schedules ──────────────────────────────────
+            //    tools.memory_schedules: add new items at the end of this lane.
+            // ── end of tools.memory_schedules lane header ──
+            BackendEvent::ScheduleSaved { conv_id, item } => {
+                let room = self.app.rooms.entry(conv_id).or_default();
+                if let Some(existing) = room.schedules.iter_mut().find(|s| s.id == item.id) {
+                    *existing = item;
+                } else {
+                    room.schedules.push(item);
+                }
+                room.schedules.sort_by_key(|s| s.next);
+                if self.schedules_ui.is_editing_conv(conv_id) {
+                    self.schedules_ui.close_editor();
+                }
+            }
+            BackendEvent::ScheduleSaveFailed { conv_id, error } => {
+                if self.schedules_ui.is_editing_conv(conv_id) {
+                    self.schedules_ui.on_save_failed(error);
+                }
+            }
+            BackendEvent::MemoryEdited { conv_id, lesson } => {
+                if self.memory_ui.is_editing(conv_id, &lesson.id) {
+                    self.memory_ui.cancel_edit();
+                }
+                if let Some(view) = self
+                    .app
+                    .rooms
+                    .get_mut(&conv_id)
+                    .and_then(|r| r.memory.as_mut())
+                    && let Some(existing) = view.lessons.iter_mut().find(|l| l.id == lesson.id)
+                {
+                    *existing = lesson;
+                }
+            }
+            BackendEvent::MemoryEditFailed {
+                conv_id,
+                lesson_id,
+                error,
+            } => {
+                if self.memory_ui.is_editing(conv_id, &lesson_id) {
+                    self.memory_ui.edit_saving = false;
+                    self.memory_ui.edit_error = Some(error);
+                }
+            }
+            // ── lane: tools.hooks_background ──────────────────────────────────
+            //    tools.hooks_background: add new items at the end of this lane.
+            // ── end of tools.hooks_background lane header ──
+            BackendEvent::HookCreated(hook) => {
+                self.hook_creating = false;
+                self.hook_name_edit.clear();
+                self.hook_instructions_edit.clear();
+                self.hook_create_anyone = false;
+                self.hook_fresh_id = Some(hook.id.clone());
+                self.hook_fresh_rotated = false;
+                let hooks_resp = self
+                    .app
+                    .hooks
+                    .get_or_insert_with(pp_protocol::types::HooksResponse::default);
+                if let Some(existing) = hooks_resp.hooks.iter_mut().find(|h| h.id == hook.id) {
+                    *existing = hook;
+                } else {
+                    hooks_resp.hooks.insert(0, hook);
+                }
+            }
+            BackendEvent::HookCreateFailed => {
+                self.hook_creating = false;
+            }
+            BackendEvent::HookUpdated(mut updated) => {
+                if self.hook_edit_saving_id.as_deref() == Some(updated.id.as_str()) {
+                    self.hook_edit_saving_id = None;
+                }
+                if self.hook_editing_id.as_deref() == Some(updated.id.as_str()) {
+                    self.hook_editing_id = None;
+                }
+                if let Some(hooks_resp) = self.app.hooks.as_mut()
+                    && let Some(existing) =
+                        hooks_resp.hooks.iter_mut().find(|h| h.id == updated.id)
+                {
+                    if updated.target_title.is_empty() {
+                        updated.target_title = existing.target_title.clone();
+                    }
+                    updated.pip = updated.pip || existing.pip;
+                    if updated.secret.is_none() {
+                        updated.secret = existing.secret.clone();
+                    }
+                    *existing = updated;
+                }
+            }
+            BackendEvent::HookUpdateFailed { hook_id } => {
+                if self.hook_edit_saving_id.as_deref() == Some(hook_id.as_str()) {
+                    self.hook_edit_saving_id = None;
+                }
+            }
+            BackendEvent::HookRotated(mut rotated) => {
+                if self.hook_rotating_id.as_deref() == Some(rotated.id.as_str()) {
+                    self.hook_rotating_id = None;
+                }
+                let signed = rotated.signed;
+                self.hook_fresh_id = Some(rotated.id.clone());
+                self.hook_fresh_rotated = true;
+                if let Some(hooks_resp) = self.app.hooks.as_mut()
+                    && let Some(existing) =
+                        hooks_resp.hooks.iter_mut().find(|h| h.id == rotated.id)
+                {
+                    if rotated.target_title.is_empty() {
+                        rotated.target_title = existing.target_title.clone();
+                    }
+                    rotated.pip = rotated.pip || existing.pip;
+                    *existing = rotated;
+                }
+                let notice = if signed {
+                    "New secret ready. Use Copy secret to paste it into GitHub."
+                } else {
+                    "New address ready. Use Copy address to update what posts to it."
+                };
+                self.app.push_notice("info", notice);
+            }
+            BackendEvent::HookRotateFailed { hook_id } => {
+                if self.hook_rotating_id.as_deref() == Some(hook_id.as_str()) {
+                    self.hook_rotating_id = None;
+                }
+            }
+            BackendEvent::BackgroundOutputPolled {
+                conv_id,
+                task_id,
+                attempt_id,
+                requested_from,
+                output,
+            } => {
+                return self.apply_background_output_polled(
+                    conv_id,
+                    task_id,
+                    attempt_id,
+                    requested_from,
+                    output,
+                );
+            }
+            BackendEvent::BackgroundOutputFailed {
+                conv_id,
+                task_id,
+                error,
+            } => {
+                self.apply_background_output_failed(conv_id, task_id, error);
+            }
+            BackendEvent::BackgroundJobsLoaded {
+                conv_id,
+                after,
+                page,
+            } => {
+                self.apply_background_jobs_loaded(conv_id, after, page);
+            }
+            BackendEvent::BackgroundJobsFailed {
+                conv_id,
+                after,
+                error,
+            } => {
+                self.apply_background_jobs_failed(conv_id, after, error);
+            }
+            // ── lane: boards.running ──────────────────────────────────────────
+            //    boards.running: add new items at the end of this lane.
+            // ── end of boards.running lane header ──
+            // ── lane: boards.team ─────────────────────────────────────────────
+            //    boards.team: add new items at the end of this lane.
+            // ── end of boards.team lane header ──
+            // ── lane: panels.changes ──────────────────────────────────────────
+            //    panels.changes: add new items at the end of this lane.
+            // ── end of panels.changes lane header ──
+            BackendEvent::DiffContextLoaded {
+                conv_id,
+                path,
+                file_idx,
+                text,
+            } => {
+                self.apply_diff_context_text(conv_id, &path, file_idx, text);
+            }
+            // ── lane: panels.files_browser ────────────────────────────────────
+            //    panels.files_browser: add new items at the end of this lane.
+            // ── end of panels.files_browser lane header ──
+            BackendEvent::BrowserFrame {
+                conv_id,
+                seq,
+                width,
+                height,
+                jpeg,
+            } => {
+                let key = format!("browser:{conv_id}");
+                self.cache_image_bytes(key, jpeg);
+                self.browser_frame_meta.insert(conv_id, (seq, width, height));
+                self.browser_frame_rev = self.browser_frame_rev.wrapping_add(1);
+            }
+            BackendEvent::BrowserLoadFailed { conv_id, error } => {
+                let room = self.app.rooms.entry(conv_id).or_default();
+                room.browser = None;
+                room.browser_error = Some(error);
+            }
+            BackendEvent::FileDownloaded {
+                dest,
+                server_origin,
+            } => {
+                let matches_current = match server_origin
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(origin) => match (
+                        pp_state::normalize_origin(origin),
+                        pp_state::normalize_origin(&self.app.server_url),
+                    ) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => {
+                            !self.app.server_url.trim().is_empty()
+                                && pp_state::normalize_server_url(origin)
+                                    == pp_state::normalize_server_url(&self.app.server_url)
+                        }
+                    },
+                    None => true,
+                };
+                if matches_current {
+                    let short = crate::ui::topbar::notices::short_display_path(&dest);
+                    self.app.push_typed_notice(
+                        "info",
+                        format!("Saved to {short}"),
+                        pp_state::UiNoticeAction::ShowInFolder { path: dest },
+                    );
+                }
+            }
+            // ── lane: people ──────────────────────────────────────────────────
+            //    people: add new items at the end of this lane.
+            // ── end of people lane header ──
+            BackendEvent::DetectedServerAccess { mode, url } => {
+                if pp_protocol::types::is_valid_access_mode(&mode) {
+                    if !self.access_switching {
+                        self.access_mode = mode.clone();
+                    }
+                    if self.app.server_meta.access.is_none() {
+                        self.app.server_meta.access = Some(pp_protocol::types::ServerAccessInfo {
+                            mode,
+                            url,
+                        });
+                    }
+                }
+            }
+            BackendEvent::AccessModeSwitched {
+                mode,
+                url: _,
+                message,
+            } => {
+                self.access_switching = false;
+                self.access_switch_from_connect = false;
+                self.access_switch_error = None;
+                self.access_mode = mode;
+                self.app.push_notice("info", message);
+            }
+            BackendEvent::AccessModeError {
+                mode: _,
+                message,
+                external_command,
+            } => {
+                self.access_switching = false;
+                self.access_switch_from_connect = false;
+                self.regenerate_invite_on_hello = false;
+                // X-170: an access switch ended the local start that the dialog waited for.
+                if std::mem::take(&mut self.local_start_try) {
+                    self.app.connect_keeps_current = false;
+                }
+                self.access_switch_error = Some((message.clone(), external_command));
+                self.app.push_notice("warning", message);
+            }
+            BackendEvent::AccessSwitchEnded { mode: _, message } => {
+                // X-194: the panel leaves "Switching…"; the local start of the dialog goes on.
+                self.access_switching = false;
+                self.access_switch_from_connect = false;
+                self.regenerate_invite_on_hello = false;
+                self.access_switch_error = Some((message.clone(), None));
+                self.app.push_notice("info", message);
+            }
+            BackendEvent::MyNameSaved { name } => {
+                self.on_my_name_saved(name);
+            }
+            BackendEvent::MyNameSaveFailed => {
+                self.on_my_name_save_failed();
+            }
+            BackendEvent::AvatarUpdated => {
+                self.on_avatar_updated();
+            }
+            BackendEvent::AvatarRemoved => {
+                self.on_avatar_removed();
+            }
+            BackendEvent::AvatarActionFailed => {
+                self.on_avatar_action_failed();
+            }
+            BackendEvent::SignedOut => {
+                self.on_signed_out_event();
+            }
+            // ── lane: appearance ──────────────────────────────────────────────
+            //    appearance: add new items at the end of this lane.
+            // ── end of appearance lane header ──
+            BackendEvent::ThemeStylesheetsLoaded { tokens } => {
+                self.apply_theme_stylesheet_tokens(tokens);
+            }
+            BackendEvent::ThemeMade { id, name, .. } => {
+                self.on_theme_made(id, name);
+            }
+            BackendEvent::ThemeEditOpened { conv_id, draft } => {
+                self.set_draft_for(conv_id, draft);
+                self.app.active_modal = None;
+            }
+            BackendEvent::ThemeNotice { message } => {
+                self.app.push_notice("info", message);
+            }
+            // ── lane: extensions.ui ───────────────────────────────────────────
+            //    extensions.ui: add new items at the end of this lane.
+            // ── end of extensions.ui lane header ──
+            // ── lane: extensions.gallery ──────────────────────────────────────
+            //    extensions.gallery: add new items at the end of this lane.
+            // ── end of extensions.gallery lane header ──
+            // ── lane: extensions.relay ────────────────────────────────────────
+            //    extensions.relay: add new items at the end of this lane.
+            // ── end of extensions.relay lane header ──
+            BackendEvent::RelayConnectorsLoaded(resp) => {
+                self.relay_ui.data = Some(resp);
+                self.relay_ui.loading = false;
+                self.relay_ui.load_error = None;
+                self.relay_ui.prune_confirm();
+            }
+            BackendEvent::RelayConnectorsFailed { error } => {
+                self.relay_ui.loading = false;
+                self.relay_ui.load_error = Some(error);
+            }
+            BackendEvent::RelayConnectorUpdated(view) => {
+                self.relay_ui.busy_ids.remove(&view.id);
+                self.relay_ui.row_errors.remove(&view.id);
+                self.relay_ui.upsert(*view);
+            }
+            BackendEvent::RelayConnectorUpdateFailed { id, error } => {
+                self.relay_ui.busy_ids.remove(&id);
+                self.relay_ui.row_errors.insert(id, error);
+            }
+            BackendEvent::RelayConnectorDeleted { id } => {
+                if self.relay_ui.is_editing(&id) {
+                    self.relay_ui.close_form();
+                }
+                self.relay_ui.drop_connector(&id);
+            }
+            BackendEvent::RelayConnectorDeleteFailed { id, error } => {
+                self.relay_ui.busy_ids.remove(&id);
+                if self.relay_ui.is_editing(&id) {
+                    self.relay_ui.set_form_error(error.clone());
+                }
+                self.relay_ui.row_errors.insert(id, error);
+            }
+            BackendEvent::RelayConnectorCreated(view) => {
+                self.relay_ui.upsert(*view);
+                self.relay_ui.close_form();
+                self.send_command(BackendCommand::LoadRelayConnectors);
+            }
+            BackendEvent::RelayConnectorSaved(view) => {
+                self.relay_ui.busy_ids.remove(&view.id);
+                self.relay_ui.row_errors.remove(&view.id);
+                self.relay_ui.upsert(*view);
+                self.relay_ui.close_form();
+                self.send_command(BackendCommand::LoadRelayConnectors);
+            }
+            BackendEvent::RelayConnectorSaveFailed { error } => {
+                self.relay_ui.set_form_error(error);
+            }
+            // ── lane: extensions.sandbox ──────────────────────────────────────
+            //    extensions.sandbox: add new items at the end of this lane.
+            // ── end of extensions.sandbox lane header ──
+            BackendEvent::SandboxStatusLoaded(status) => {
+                self.sandbox_ui.data = Some(*status);
+                self.sandbox_ui.loading = false;
+                self.sandbox_ui.load_error = None;
+                self.sandbox_ui.prune_confirm();
+                self.sandbox_ui.init_form_defaults(self.app.active_session);
+            }
+            BackendEvent::SandboxStatusFailed { error } => {
+                self.sandbox_ui.loading = false;
+                self.sandbox_ui.load_error = Some(error);
+            }
+            BackendEvent::SandboxSetupStarted(setup) => {
+                self.sandbox_ui.apply_setup_started(setup);
+                self.send_command(BackendCommand::LoadSandboxStatus);
+            }
+            BackendEvent::SandboxSetupFailed { error } => {
+                self.sandbox_ui.setting_up = false;
+                self.sandbox_ui.setup_error = Some(error);
+            }
+            BackendEvent::SandboxCreated(resp) => {
+                self.sandbox_ui.creating = false;
+                self.sandbox_ui.create_error = None;
+                self.sandbox_ui.title_edit.clear();
+                self.send_command(BackendCommand::LoadSandboxStatus);
+                if self.app.active_modal == Some(ActiveModal::Sandbox) {
+                    self.app.active_modal = None;
+                }
+                if resp.conversation_id != 0 {
+                    self.select_session(resp.conversation_id);
+                }
+            }
+            BackendEvent::SandboxCreateFailed { error } => {
+                self.sandbox_ui.creating = false;
+                self.sandbox_ui.create_error = Some(error);
+            }
+            BackendEvent::SandboxStopped { id } => {
+                self.sandbox_ui.mark_stopped(&id);
+                self.send_command(BackendCommand::LoadSandboxStatus);
+            }
+            BackendEvent::SandboxReset { id } => {
+                self.sandbox_ui.mark_reset(&id);
+                self.send_command(BackendCommand::LoadSandboxStatus);
+            }
+            BackendEvent::SandboxDeleted { id } => {
+                self.sandbox_ui.drop_sandbox(&id);
+                self.send_command(BackendCommand::LoadSandboxStatus);
+            }
+            BackendEvent::SandboxActionFailed { id, error } => {
+                self.sandbox_ui.row_busy.remove(&id);
+                self.sandbox_ui.row_errors.insert(id, error);
+            }
+            BackendEvent::SandboxDiffLoaded { id, diff } => {
+                self.sandbox_ui.apply_diff_loaded(&id, *diff);
+            }
+            BackendEvent::SandboxDiffFailed { id, error } => {
+                self.sandbox_ui.apply_diff_failed(&id, error);
+            }
+            BackendEvent::SandboxApplied { id, result } => {
+                self.sandbox_ui.apply_sandbox_applied(&id, result);
+            }
+            BackendEvent::SandboxApplyFailed { id, error } => {
+                self.sandbox_ui.apply_sandbox_failed(&id, error);
+            }
+            // ── lane: design ──────────────────────────────────────────────────
+            //    design: add new items at the end of this lane.
+            // ── end of design lane header ──
+            BackendEvent::DesignArtifactsLoaded { conv_id, artifacts } => {
+                self.design.artifacts_loading = false;
+                self.design.artifacts_error = None;
+                self.design.artifacts_by_room.insert(conv_id, artifacts.clone());
+                if self.app.active_session == Some(conv_id) {
+                    let selected_valid = self
+                        .design
+                        .selected_artifact
+                        .as_deref()
+                        .is_some_and(|sel| artifacts.iter().any(|a| a.id == sel));
+                    if !selected_valid {
+                        if let Some(first) = artifacts.first() {
+                            let art_id = first.id.clone();
+                            let latest = first.latest_version();
+                            self.design.selected_artifact = Some(art_id.clone());
+                            self.design.selected_version = Some(latest);
+                            self.send_command(BackendCommand::LoadDesignDetail {
+                                conv_id,
+                                artifact_id: art_id,
+                            });
+                            if self.app.inspector == InspectorTab::Design {
+                                self.render_active_design_preview();
+                            }
+                        } else {
+                            self.design.selected_artifact = None;
+                            self.design.selected_version = None;
+                            self.design.preview_key = None;
+                            self.design.preview_loading = false;
+                        }
+                    } else if let Some(sel) = self.design.selected_artifact.clone() {
+                        if let Some(art) = artifacts.iter().find(|a| a.id == sel) {
+                            let ver_ok = self.design.selected_version.is_some_and(|v| {
+                                art.versions.iter().any(|m| m.version == v)
+                            });
+                            if !ver_ok {
+                                self.design.selected_version = Some(art.latest_version());
+                            }
+                        }
+                        if self.design.preview_key.is_none()
+                            && !self.design.preview_loading
+                            && self.app.inspector == InspectorTab::Design
+                        {
+                            self.render_active_design_preview();
+                        }
+                    }
+                }
+            }
+            BackendEvent::DesignArtifactsFailed { conv_id, error } => {
+                if self.app.active_session == Some(conv_id) {
+                    self.design.artifacts_loading = false;
+                    self.design.artifacts_error = Some(error);
+                }
+            }
+            BackendEvent::DesignDetailLoaded {
+                conv_id,
+                artifact_id,
+                detail,
+            } => {
+                self.design
+                    .detail_by_key
+                    .insert((conv_id, artifact_id), detail);
+            }
+            BackendEvent::DesignDetailFailed {
+                conv_id: _,
+                artifact_id: _,
+                error: _,
+            } => {}
+            BackendEvent::DesignPreviewReady {
+                conv_id,
+                artifact_id,
+                version,
+                viewport,
+                key,
+                bytes,
+            } => {
+                self.cache_image_bytes(key.clone(), bytes);
+                if self.app.active_session == Some(conv_id)
+                    && self.design.selected_artifact.as_deref() == Some(artifact_id.as_str())
+                    && self.design.viewport.as_api_str() == viewport
+                {
+                    if version > 0 {
+                        self.design.selected_version = Some(version);
+                    }
+                    self.design.preview_key = Some(key);
+                    self.design.preview_loading = false;
+                    self.design.preview_error = None;
+                }
+            }
+            BackendEvent::DesignPreviewFailed {
+                conv_id,
+                artifact_id,
+                viewport,
+                error,
+            } => {
+                if self.app.active_session == Some(conv_id)
+                    && self.design.selected_artifact.as_deref() == Some(artifact_id.as_str())
+                    && self.design.viewport.as_api_str() == viewport
+                {
+                    self.design.preview_loading = false;
+                    self.design.preview_error = Some(error);
+                }
+            }
+            BackendEvent::DesignExported {
+                conv_id,
+                artifact_id: _,
+                export,
+            } => {
+                if self.app.active_session == Some(conv_id) {
+                    self.design.last_export = Some(export);
+                }
+            }
+            BackendEvent::DesignVersionRestored {
+                conv_id,
+                artifact_id,
+                new_version,
+            } => {
+                if self.app.active_session == Some(conv_id)
+                    && self.design.selected_artifact.as_deref() == Some(artifact_id.as_str())
+                {
+                    self.design.selected_version = Some(new_version);
+                    self.render_active_design_preview();
+                }
+            }
+            BackendEvent::DesignSystemLoaded { conv_id, response } => {
+                self.design.system_loading = false;
+                self.design.system_error = None;
+                if self.app.active_session == Some(conv_id)
+                    && let Some(sys) = response.system.as_ref()
+                    && self
+                        .design
+                        .system_selected_mode
+                        .as_deref()
+                        .is_none_or(|m| !sys.modes.iter().any(|x| x == m))
+                {
+                    self.design.system_selected_mode = sys.modes.first().cloned();
+                }
+                self.design.system_by_room.insert(conv_id, response);
+            }
+            BackendEvent::DesignSystemFailed { conv_id, error } => {
+                if self.app.active_session == Some(conv_id) {
+                    self.design.system_loading = false;
+                    self.design.system_error = Some(error);
+                }
+            }
+            BackendEvent::DesignCheckLoaded {
+                conv_id,
+                artifact_id,
+                response,
+            } => {
+                self.design.check_loading = false;
+                self.design.check_error = None;
+                self.design
+                    .check_by_key
+                    .insert((conv_id, artifact_id), response);
+            }
+            BackendEvent::DesignCheckFailed {
+                conv_id,
+                artifact_id,
+                error,
+            } => {
+                if self.app.active_session == Some(conv_id)
+                    && self.design.selected_artifact.as_deref() == Some(artifact_id.as_str())
+                {
+                    self.design.check_loading = false;
+                    self.design.check_error = Some(error);
+                }
+            }
+            // ── lane: agy ─────────────────────────────────────────────────────
+            //    agy: add new items at the end of this lane.
+            // ── end of agy lane header ──
+            BackendEvent::AgyRunsStatus {
+                conv_id,
+                eligible,
+                runs,
+                error,
+            } => {
+                let room = self.app.rooms.entry(conv_id).or_default();
+                room.agy_eligible = Some(eligible);
+                room.agy_error = error;
+                if eligible {
+                    if room.agy_error.is_none() {
+                        room.agy_runs = runs;
+                    }
+                } else {
+                    room.agy_runs.clear();
+                }
+            }
+            BackendEvent::AgyStepsLoaded {
+                conv_id,
+                run_id,
+                steps,
+            } => {
+                if let Some(viewer) = &mut self.agy_run_viewer
+                    && viewer.conv_id == conv_id
+                    && viewer.run_id == run_id
+                {
+                    merge_agy_steps_response(&mut viewer.steps, steps);
+                }
+            }
+            BackendEvent::AgyDiffLoaded {
+                conv_id,
+                run_id,
+                path,
+                diff,
+            } => {
+                if let Some(viewer) = &self.agy_run_viewer
+                    && viewer.conv_id == conv_id
+                    && viewer.run_id == run_id
+                {
+                    let formatted = format_agy_diff_value(&diff);
+                    self.agy_step_diffs.insert(path, formatted);
+                }
+            }
+            BackendEvent::AgyRawOutputLoaded {
+                conv_id,
+                run_id,
+                output,
+            } => {
+                if let Some(viewer) = &mut self.agy_run_viewer
+                    && viewer.conv_id == conv_id
+                    && viewer.run_id == run_id
+                {
+                    viewer.raw_output = Some(output);
+                }
+            }
+            // ── lane: pip_voice ───────────────────────────────────────────────
+            //    pip_voice: add new items at the end of this lane.
+            // ── end of pip_voice lane header ──
+            // ── lane: notify ──────────────────────────────────────────────────
+            //    notify: add new items at the end of this lane.
+            // ── end of notify lane header ──
+            // ── lane: protocol ────────────────────────────────────────────────
+            //    protocol: add new items at the end of this lane.
+            // ── end of protocol lane header ──
+            BackendEvent::ConnectionStarted { url, token } => {
+                self.on_connection_started(url, token.0);
+            }
+            BackendEvent::ConnectProbeFailed { url, reason } => {
+                self.on_connect_probe_failed(&url, &reason);
+            }
+            BackendEvent::LocalStartFailed { reason } => {
+                self.on_local_start_failed(reason);
+            }
+        }
+        true
+    }
+}
+
+fn presence_same(
+    a: &[pp_protocol::types::PresencePerson],
+    b: &[pp_protocol::types::PresencePerson],
+) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.id == y.id
+                && x.name == y.name
+                && x.role == y.role
+                && x.tabs == y.tabs
+                && x.typing == y.typing
+                && x.away == y.away
+        })
+}
+
+fn is_svg_artifact_payload(app: &pp_state::AppState, key: &str, content: &str) -> bool {
+    let mut parts = key.splitn(3, ':');
+    if let (Some(cid_s), Some(art_id), _) = (parts.next(), parts.next(), parts.next())
+        && let Ok(cid) = cid_s.parse::<pp_protocol::types::ConversationId>()
+        && let Some(room) = app.rooms.get(&cid)
+        && let Some(art) = room.artifacts.iter().find(|a| a.id == art_id)
+        && art.r#type.to_ascii_lowercase().contains("svg")
+    {
+        return true;
+    }
+
+    let trimmed = content.trim_start();
+    let head: String = trimmed.chars().take(32).collect();
+    let head_lower = head.to_ascii_lowercase();
+    if head_lower.starts_with("<!doctype") || head_lower.starts_with("<html") {
+        return false;
+    }
+    if head_lower.starts_with("<svg") {
+        return true;
+    }
+    if head_lower.starts_with("<?xml") {
+        let probe: String = trimmed.chars().take(512).collect();
+        let lower = probe.to_ascii_lowercase();
+        if let Some(svg_pos) = lower.find("<svg") {
+            return lower.find("<html").is_none_or(|html_pos| svg_pos < html_pos);
+        }
+    }
+    false
+}

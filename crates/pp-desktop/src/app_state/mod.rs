@@ -1,0 +1,2461 @@
+#![allow(dead_code)]
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::mpsc;
+
+use pp_protocol::types::{
+    CleanupPlanResponse, ClientBlock, ClientEntry, ConversationId, NamedSkill, ProjectTrust,
+    ServerEvent, TrustChoice, UploadedAttachment,
+};
+use pp_state::{
+    ActiveModal, AppAction, AppState, ConnectionStatus, LocalPrefs, PaletteDef, PresentationModes,
+    RoomState, ThemeLook, ThinkingMode, apply_demo_scene, palette_at, palette_by_id,
+};
+use rune::{Image, ImageCache, Pixels, TextEdit};
+use rune_kit::diff::DiffState;
+use rune_kit::shell::PaneState;
+
+use crate::theme_kit::{PocketPaletteSpec, PocketTheme, palette_spec_from_def};
+use crate::worker::{BackendCommand, BackendEvent};
+
+mod agy;
+mod composer;
+mod design;
+mod events;
+mod history;
+mod images;
+mod invite;
+mod kept_prefs;
+mod launcher;
+mod notices;
+mod prefs_saver;
+mod sessions;
+mod slash;
+mod viewer;
+#[cfg(test)]
+mod tests;
+
+pub use agy::{AgyRunViewerState, merge_agy_steps_response};
+pub use composer::{
+    ComposerInputState, PipQuote, ReplySelection, SendingMessage, SessionAttachments,
+};
+#[cfg(test)]
+pub(crate) use composer::broken_pastes;
+pub(crate) use composer::{
+    mentions_files, restored_attachment_preview_key, restored_image_upload_path,
+};
+use agy::format_agy_diff_value;
+pub use design::{DesignBackdrop, DesignStudioState, DesignTab, DesignViewport};
+pub use sessions::FindState;
+pub(crate) use sessions::FIND_FULL_READS_LIMIT;
+
+fn normalized_peek_ids(ids: &[ConversationId]) -> Vec<ConversationId> {
+    let mut out = ids.to_vec();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Matches a server extension name against `base` (e.g. `"antigravity"` matches
+/// `"antigravity"`, `"pocket-antigravity"`, `"antigravity.ts"`, or `"*-antigravity"`).
+pub fn has_extension_named(extensions: &[String], base: &str) -> bool {
+    let base_lower = base.to_ascii_lowercase();
+    let pocket_prefixed = format!("pocket-{base_lower}");
+    let dash_suffix = format!("-{base_lower}");
+    extensions.iter().any(|raw| {
+        let name = raw
+            .strip_suffix(".ts")
+            .unwrap_or(raw)
+            .to_ascii_lowercase();
+        name == base_lower || name == pocket_prefixed || name.ends_with(&dash_suffix)
+    })
+}
+
+/// Converts a `pp_state::PaletteDef` + `ThemeLook` into `theme_kit::PocketPaletteSpec`.
+pub fn palette_to_spec(p: &PaletteDef, look: ThemeLook) -> PocketPaletteSpec {
+    palette_spec_from_def(p, look)
+}
+
+/// Extracts the full (untruncated) markdown/text content from a [`ClientEntry`].
+pub fn full_entry_markdown(entry: &ClientEntry) -> String {
+    match entry {
+        ClientEntry::User { text, .. } => text.clone(),
+        ClientEntry::Assistant { blocks, error, .. } => {
+            let parts: Vec<&str> = blocks
+                .iter()
+                .filter_map(|b| match b {
+                    ClientBlock::Text { text } if !text.is_empty() => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if !parts.is_empty() {
+                parts.join("\n\n")
+            } else {
+                error.clone().unwrap_or_default()
+            }
+        }
+        ClientEntry::ToolResult { text, .. } => text.clone(),
+        ClientEntry::Compaction { summary, .. } => summary.clone(),
+        ClientEntry::Reset { text, .. } => text.clone().unwrap_or_default(),
+        ClientEntry::Shell {
+            command, output, ..
+        } => {
+            if output.is_empty() {
+                format!("$ {command}")
+            } else {
+                format!("$ {command}\n{output}")
+            }
+        }
+        ClientEntry::Command {
+            command, output, ..
+        } => {
+            if output.is_empty() {
+                format!("/{command}")
+            } else {
+                format!("/{command}\n{output}")
+            }
+        }
+        ClientEntry::Note { text, .. } | ClientEntry::TurnNote { text, .. } => text.clone(),
+        ClientEntry::FromPi { title, file, .. } => {
+            if title.is_empty() {
+                file.clone()
+            } else if file.is_empty() {
+                title.clone()
+            } else {
+                format!("{title} ({file})")
+            }
+        }
+        ClientEntry::Other { .. } => String::new(),
+    }
+}
+
+/// Full-pane workspace board displayed in place of the session transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkspaceBoard {
+    Subagents,
+    Running,
+    Family {
+        root_id: ConversationId,
+        filter: String,
+        page: usize,
+    },
+}
+
+/// Client-side state for an attachment currently uploading or queued on the composer.
+#[derive(Debug, Clone)]
+pub struct PendingAttachment {
+    pub local_id: u64,
+    pub filename: String,
+    pub mime: String,
+    pub size: u64,
+    pub uploading: bool,
+    pub error: Option<String>,
+    pub uploaded: Option<UploadedAttachment>,
+    pub preview_key: Option<String>,
+}
+
+/// Viewer state for inspecting and sharing a session artifact.
+#[derive(Debug, Clone)]
+pub struct ArtifactViewerState {
+    pub conv_id: ConversationId,
+    pub artifact_id: String,
+    pub title: String,
+    pub artifact_type: String,
+    pub version: u32,
+    pub versions: u32,
+    pub content: Option<String>,
+    pub loading: bool,
+    pub share_open: bool,
+    pub share_hours: Option<u32>,
+    pub share_follow_newest: bool,
+}
+
+/// Desktop overlays extending `pp_state::ActiveModal` for full web parity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Overlay {
+    ModelPicker,
+    Shortcuts,
+    Find,
+    MessageActions { entry_id: u64 },
+    SessionActions { session_id: ConversationId },
+    ImageLightbox,
+    ArtifactViewer,
+    Invite,
+    People,
+    EditTags,
+    FilterTags,
+    AgyRuns,
+    AgyRunView,
+    AskSomeone,
+    Updates,
+    SessionCleanup,
+    Worktree,
+    HistorySearch,
+    Trust,
+
+    // Lanes: a package appends new items only at the end of its own lane.
+    // ── lane: sessions.list ───────────────────────────────────────────
+    //    sessions.list: add new items at the end of this lane.
+    // ── end of sessions.list lane header ──
+    // ── lane: sessions.actions ────────────────────────────────────────
+    //    sessions.actions: add new items at the end of this lane.
+    // ── end of sessions.actions lane header ──
+    // ── lane: sessions.find ───────────────────────────────────────────
+    //    sessions.find: add new items at the end of this lane.
+    // ── end of sessions.find lane header ──
+    // ── lane: conversation ────────────────────────────────────────────
+    //    conversation: add new items at the end of this lane.
+    // ── end of conversation lane header ──
+    // ── lane: composer.send ───────────────────────────────────────────
+    //    composer.send: add new items at the end of this lane.
+    // ── end of composer.send lane header ──
+    // ── lane: composer.queue ──────────────────────────────────────────
+    //    composer.queue: add new items at the end of this lane.
+    // ── end of composer.queue lane header ──
+    // ── lane: composer.input ──────────────────────────────────────────
+    //    composer.input: add new items at the end of this lane.
+    // ── end of composer.input lane header ──
+    // ── lane: composer.slash ──────────────────────────────────────────
+    //    composer.slash: add new items at the end of this lane.
+    // ── end of composer.slash lane header ──
+    // ── lane: transcript.view ─────────────────────────────────────────
+    //    transcript.view: add new items at the end of this lane.
+    // ── end of transcript.view lane header ──
+    // ── lane: transcript.tools ────────────────────────────────────────
+    //    transcript.tools: add new items at the end of this lane.
+    // ── end of transcript.tools lane header ──
+    // ── lane: transcript.cards ────────────────────────────────────────
+    //    transcript.cards: add new items at the end of this lane.
+    // ── end of transcript.cards lane header ──
+    // ── lane: transcript.live ─────────────────────────────────────────
+    //    transcript.live: add new items at the end of this lane.
+    // ── end of transcript.live lane header ──
+    // ── lane: settings.providers ──────────────────────────────────────
+    //    settings.providers: add new items at the end of this lane.
+    // ── end of settings.providers lane header ──
+    // ── lane: settings.server ─────────────────────────────────────────
+    //    settings.server: add new items at the end of this lane.
+    // ── end of settings.server lane header ──
+    // ── lane: settings.usage ──────────────────────────────────────────
+    //    settings.usage: add new items at the end of this lane.
+    // ── end of settings.usage lane header ──
+    // ── lane: tools.memory_schedules ──────────────────────────────────
+    //    tools.memory_schedules: add new items at the end of this lane.
+    // ── end of tools.memory_schedules lane header ──
+    // ── lane: tools.hooks_background ──────────────────────────────────
+    //    tools.hooks_background: add new items at the end of this lane.
+    // ── end of tools.hooks_background lane header ──
+    // ── lane: boards.running ──────────────────────────────────────────
+    //    boards.running: add new items at the end of this lane.
+    // ── end of boards.running lane header ──
+    // ── lane: boards.team ─────────────────────────────────────────────
+    //    boards.team: add new items at the end of this lane.
+    // ── end of boards.team lane header ──
+    // ── lane: panels.changes ──────────────────────────────────────────
+    //    panels.changes: add new items at the end of this lane.
+    // ── end of panels.changes lane header ──
+    // ── lane: panels.files_browser ────────────────────────────────────
+    //    panels.files_browser: add new items at the end of this lane.
+    // ── end of panels.files_browser lane header ──
+    // ── lane: people ──────────────────────────────────────────────────
+    //    people: add new items at the end of this lane.
+    // ── end of people lane header ──
+    // ── lane: appearance ──────────────────────────────────────────────
+    //    appearance: add new items at the end of this lane.
+    // ── end of appearance lane header ──
+    // ── lane: extensions.ui ───────────────────────────────────────────
+    //    extensions.ui: add new items at the end of this lane.
+    // ── end of extensions.ui lane header ──
+    // ── lane: extensions.gallery ──────────────────────────────────────
+    //    extensions.gallery: add new items at the end of this lane.
+    // ── end of extensions.gallery lane header ──
+    // ── lane: extensions.relay ────────────────────────────────────────
+    //    extensions.relay: add new items at the end of this lane.
+    // ── end of extensions.relay lane header ──
+    // ── lane: extensions.sandbox ──────────────────────────────────────
+    //    extensions.sandbox: add new items at the end of this lane.
+    // ── end of extensions.sandbox lane header ──
+    // ── lane: design ──────────────────────────────────────────────────
+    //    design: add new items at the end of this lane.
+    // ── end of design lane header ──
+    // ── lane: agy ─────────────────────────────────────────────────────
+    //    agy: add new items at the end of this lane.
+    // ── end of agy lane header ──
+    // ── lane: pip_voice ───────────────────────────────────────────────
+    //    pip_voice: add new items at the end of this lane.
+    // ── end of pip_voice lane header ──
+    // ── lane: notify ──────────────────────────────────────────────────
+    //    notify: add new items at the end of this lane.
+    // ── end of notify lane header ──
+    // ── lane: protocol ────────────────────────────────────────────────
+    //    protocol: add new items at the end of this lane.
+    // ── end of protocol lane header ──
+}
+
+/// Complete UI-thread state for the Rune desktop application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeKind {
+    Sidebar,
+    Inspector,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ActiveResizeGuide {
+    pub kind: ResizeKind,
+    pub start_width: f32,
+    pub target_width: f32,
+    pub min_width: f32,
+    pub max_width: f32,
+}
+
+pub struct DesktopState {
+    pub app: Box<AppState>,
+
+    // Active theme identifier (including `"desktop"` for Omarchy live theme sync)
+    pub theme_id: String,
+    pub presentation_mode: PresentationModes,
+    last_synced_palette_index: usize,
+
+    // Rich parity overlays
+    pub overlay: Option<Overlay>,
+    /// SH-02: an element of the workspace had focus when focus last left it for an overlay.
+    /// Rune's modal layer keeps that element and gives focus back to it when the overlay
+    /// closes. `false` when nothing had focus: the overlay then gives focus to the composer.
+    pub(crate) workspace_had_focus: bool,
+
+    // Off-thread image decoding & live browser frame state
+    pub image_cache: Option<ImageCache>,
+    pub decoded_images: HashMap<String, Image>,
+    pub svg_rasters: Box<images::SvgRasters>,
+    pub image_requests_inflight: HashSet<String>,
+    pub browser_frame_meta: HashMap<ConversationId, (u64, u32, u32)>,
+    pub browser_frame_rev: u64,
+    pub browser_fit: bool,
+
+    // Workspace boards, team bar, and subagent/running board state
+    pub workspace_board: Option<WorkspaceBoard>,
+    pub team_bar_open: HashMap<ConversationId, bool>,
+    pub team_bar_show_finished: HashMap<ConversationId, bool>,
+    pub team_bar_stop_confirm: Option<ConversationId>,
+    pub team_bar_stop_jobs: bool,
+    pub subagents_board_filter: String,
+    pub subagents_board_search: String,
+    pub subagents_board_selected: Option<ConversationId>,
+    pub running_board_window_hours: u32,
+
+    // AskCard form drafts & composer attachments
+    pub ask_drafts: HashMap<String, HashMap<String, String>>,
+    pub ask_other_drafts: HashMap<String, HashMap<String, String>>,
+    pub next_attachment_id: u64,
+    pub composer_inline_files: bool,
+
+    // History search, in-transcript Find, and Message Actions sheet
+    pub history_search_query: String,
+    pub find_query: String,
+    pub find_selected_idx: usize,
+    pub find_loading_history: bool,
+    pub highlighted_entry_id: Option<u64>,
+    pub scroll_to_entry_id: Option<u64>,
+    pub message_sheet_edit_mode: bool,
+    pub message_sheet_edit_text: String,
+    pub message_sheet_worktree: bool,
+    pub message_sheet_model_picker: bool,
+    pub message_sheet_model_query: String,
+
+    // Lightbox, Artifact Viewer, Antigravity Run Viewer, Cleanup, Invites, Tags, Diff, Export
+    pub lightbox_image_key: Option<String>,
+    pub lightbox_title: String,
+    pub artifact_viewer: Option<ArtifactViewerState>,
+    pub artifact_contents: HashMap<String, String>,
+    pub agy_run_viewer: Option<Box<AgyRunViewerState>>,
+    pub agy_expanded_steps: HashSet<String>,
+    pub agy_step_diffs: HashMap<String, String>,
+    pub agy_stop_armed: bool,
+    pub agy_expand_all: bool,
+    agy_runs_requested: HashSet<ConversationId>,
+    ask_someone_requested: HashSet<ConversationId>,
+    pub cleanup_plan: Option<CleanupPlanResponse>,
+    pub cleanup_age_days: u32,
+    pub cleanup_job: Option<serde_json::Value>,
+    pub invite_role: String,
+    pub invite_scope_session: bool,
+    pub invite_minutes: u32,
+    pub invite_as_owner: bool,
+    pub invite_qr_pixels: Option<(String, Pixels)>,
+    pub access_mode: String,
+    pub access_switching: bool,
+    /// The access switch that runs started in the Connect dialog while a connection worked: a
+    /// close of the dialog stops it (SL-01). The worker stops only a switch that keeps that
+    /// connection; for another switch it does nothing, and the switch ends with its own event.
+    pub access_switch_from_connect: bool,
+    pub access_switch_error: Option<(String, Option<String>)>,
+    pub regenerate_invite_on_hello: bool,
+    pub tag_edit_ids: Vec<ConversationId>,
+    pub tag_edit_input: String,
+    pub diff_selected_idx: usize,
+    pub diff_wrap: bool,
+    pub undo_archive_ids: Vec<ConversationId>,
+    pub notice_hovered_id: Option<u64>,
+    pub notice_active_id: Option<u64>,
+    pub notice_active_deadline: Option<f64>,
+    pub exported_markdown_preview: Option<String>,
+    pub last_seen_sent: HashMap<ConversationId, u64>,
+
+    // Interactive Rune text editors
+    pub composer_edit: Box<TextEdit>,
+    pub sidebar_search_edit: Box<TextEdit>,
+    pub launcher_edit: Box<TextEdit>,
+    pub chat_edit: Box<TextEdit>,
+    pub notes_edit: Box<TextEdit>,
+    pub connect_url_edit: Box<TextEdit>,
+    pub connect_token_edit: Box<TextEdit>,
+    pub new_session_title_edit: Box<TextEdit>,
+    pub new_session_cwd_edit: Box<TextEdit>,
+    pub model_filter_edit: Box<TextEdit>,
+    pub file_filter_edit: Box<TextEdit>,
+
+    // Full Feature Parity editors & sheet state
+    pub auto_compact_edit: Box<TextEdit>,
+    pub instructions_edit: Box<TextEdit>,
+    pub compact_instructions_edit: Box<TextEdit>,
+    pub reset_handoff_edit: Box<TextEdit>,
+    pub auth_prompt_edit: Box<TextEdit>,
+    pub custom_prov_name_edit: Box<TextEdit>,
+    pub custom_prov_url_edit: Box<TextEdit>,
+    pub custom_prov_key_edit: Box<TextEdit>,
+    pub budget_edit: Box<TextEdit>,
+    pub ext_search_edit: Box<TextEdit>,
+    pub ext_tab: u8,
+    pub ext_state_filter: u8,
+    pub ext_setting_edits: HashMap<String, TextEdit>,
+    pub ext_setting_drafts: HashMap<String, HashMap<String, serde_json::Value>>,
+    pub ext_confirm_toggle: Option<(String, bool, String)>,
+    pub memory_new_edit: Box<TextEdit>,
+    pub memory_scope: String,
+    pub schedule_when_edit: Box<TextEdit>,
+    pub schedule_compact_before: bool,
+    pub hook_name_edit: Box<TextEdit>,
+    pub hook_instructions_edit: Box<TextEdit>,
+    pub pi_sessions_search_edit: Box<TextEdit>,
+    pub browser_url_edit: Box<TextEdit>,
+    pub pip_edit: Box<TextEdit>,
+    pub surface_pending: HashMap<String, HashMap<String, serde_json::Value>>,
+    pub surface_text_edits: HashMap<String, TextEdit>,
+    pub surface_confirm: Option<(String, String, u64, String)>,
+
+    // Native Design Studio state (`InspectorTab::Design`)
+    pub design: Box<DesignStudioState>,
+
+    // Resizable shell panes
+    pub sidebar_pane: PaneState,
+    pub inspector_pane: PaneState,
+    pub active_resize: Option<ActiveResizeGuide>,
+
+    // Cached diff viewer state (kept in sync with active room's selected_diff_patch)
+    pub diff_state: Box<DiffState>,
+    pub diff_cache_key: Option<(ConversationId, String, usize, bool)>,
+
+    // Composer autocomplete popup selection
+    pub autocomplete_idx: usize,
+
+    // Performance windowing & progressive disclosure for large workspaces (200+ sessions)
+    pub quiet_expanded: bool,
+    pub sidebar_limit: usize,
+    pub transcript_limit: usize,
+
+    // Async bridge to background Tokio network worker
+    pub cmd_tx: Option<tokio::sync::mpsc::UnboundedSender<BackendCommand>>,
+    pub event_rx: Option<mpsc::Receiver<BackendEvent>>,
+
+    // Monotonic app clock in seconds (updated in poll)
+    pub now_secs: f64,
+
+    // Lanes: a package appends new items only at the end of its own lane.
+    // ── lane: sessions.list ───────────────────────────────────────────
+    //    sessions.list: add new items at the end of this lane.
+    // ── end of sessions.list lane header ──
+    /// Session index / family board view state (scope, sort, dropdowns, search) (B3-26g).
+    pub(crate) session_index: Option<Box<crate::ui::boards::SessionIndexState>>,
+    /// Whether Alt is held to show 1–9 shortcut badges on sidebar rows and top-bar tabs (P-034).
+    pub alt_held: bool,
+    // ── lane: sessions.actions ────────────────────────────────────────
+    //    sessions.actions: add new items at the end of this lane.
+    // ── end of sessions.actions lane header ──
+    /// In-flight worktree removal `(conversation_id, branch)` (P-026).
+    pub worktree_remove_busy: Option<(ConversationId, String)>,
+    /// Conversation whose worktree removal hit 409 "uncommitted changes" (P-026).
+    pub worktree_remove_dirty: Option<ConversationId>,
+    /// When `Some(id)`, the worktree overlay shows the folder picker in change-folder mode (P-025).
+    pub change_folder_session: Option<ConversationId>,
+    /// What the Undo of the last "Dismissed …" notice of a failed run puts back (X-160).
+    pub undo_dismiss_seen: Vec<sessions::DismissedSeen>,
+    /// Worktree inventory, auto clean-up settings/preview, and purge scheduling state (P-018).
+    pub(crate) cleanup_ui: Box<crate::ui::overlays_parity::CleanupUiState>,
+    // ── lane: sessions.find ───────────────────────────────────────────
+    //    sessions.find: add new items at the end of this lane.
+    // ── end of sessions.find lane header ──
+    /// Whole-session Find paging, cut-entry full reads, and Pinned sub-view state (P-029, P-030).
+    pub find: FindState,
+    // ── lane: conversation ────────────────────────────────────────────
+    //    conversation: add new items at the end of this lane.
+    // ── end of conversation lane header ──
+    /// Project folders whose trust bar was dismissed with "Not now" for this tab (P-050).
+    pub trust_deferred_folders: HashSet<String>,
+    /// Last `cwd` per conversation for which `LoadTrust` was requested so repeated views skip refetching (P-050).
+    pub trust_requested_for: HashMap<ConversationId, String>,
+    /// Inline load error for the Project Trust sheet, keyed by conversation id `(cwd, message)` (P-050).
+    pub trust_load_error: HashMap<ConversationId, (String, String)>,
+    /// Conversation currently saving a `SetTrust` decision (prevents duplicate submits, P-050).
+    pub trust_saving: Option<ConversationId>,
+    /// Open state and anchor key of the top bar's "More" overflow menu (X-26).
+    pub topbar_more_menu: Option<crate::ui::topbar::TopbarMoreMenu>,
+    // ── lane: composer.send ───────────────────────────────────────────
+    //    composer.send: add new items at the end of this lane.
+    // ── end of composer.send lane header ──
+    /// Composer attachments of each session (P-128).
+    pub pending_attachments: SessionAttachments,
+    /// Messages on their way to the server, by request id (P-121).
+    pub sending_messages: HashMap<String, SendingMessage>,
+    /// The fingerprint and request id of the last failed send of each session: the same message
+    /// sent again keeps its id, so the server does not post it twice.
+    pub retry_requests: HashMap<ConversationId, (String, String)>,
+    /// `!` commands this window started that have no entry yet (X-119, web `pendingShells`).
+    pub(crate) started_shells: Vec<crate::ui::transcript::StartedShell>,
+    // ── lane: composer.queue ──────────────────────────────────────────
+    //    composer.queue: add new items at the end of this lane.
+    // ── end of composer.queue lane header ──
+    /// Pending two-step Interrupt confirmation for a queued inbox message:
+    /// `(conversation_id, submission_id, armed_at_secs)` (4 s window, P-143).
+    pub queue_interrupt_pending: Option<(ConversationId, u64, f64)>,
+    // ── lane: composer.input ──────────────────────────────────────────
+    //    composer.input: add new items at the end of this lane.
+    // ── end of composer.input lane header ──
+    /// Whether Escape hid the `/` slash-command popup for the current command draft (SB-01).
+    pub autocomplete_hide_slash: bool,
+    /// Byte start offset of the `@` file-mention token dismissed by Escape (SB-01).
+    pub autocomplete_hidden_mention: Option<usize>,
+    /// Long-paste placeholders (P-126) and typing throttle (P-049).
+    pub composer_input: Box<ComposerInputState>,
+    /// File-list refresh tracking for `@` mention autocomplete (P-137).
+    pub(crate) autocomplete_files: Box<crate::ui::composer::AutocompleteFilesState>,
+    // ── lane: composer.slash ──────────────────────────────────────────
+    //    composer.slash: add new items at the end of this lane.
+    // ── end of composer.slash lane header ──
+    /// Set by a slash command when refused (offline or missing args) so the composer keeps its text.
+    pub(crate) slash_keep_text: bool,
+    /// Text queued for Rune's clipboard by a slash command such as `/copy` (P-136).
+    pub pending_clipboard: Option<String>,
+    // ── lane: transcript.view ─────────────────────────────────────────
+    //    transcript.view: add new items at the end of this lane.
+    // ── end of transcript.view lane header ──
+    /// Image keys whose latest fetch failed (P-068): shows an inline error line and stops auto-refetch loops.
+    pub image_fetch_failed: HashSet<String>,
+    /// Image keys already auto-requested during row rendering (interior-mutable so `&DesktopState` views deduplicate).
+    pub(crate) image_auto_requested: std::sync::Mutex<HashSet<String>>,
+    /// Active transient "Copied" code-bar label `(block_id, expires_at_secs)` (X-30, 1.2 s).
+    pub code_copied: Option<(String, f64)>,
+    /// Long code blocks (> 30 lines) expanded by the user, keyed by block id (X-30).
+    pub code_expanded: HashSet<String>,
+    /// Text selected in a reply, for its Reply pill (P-117).
+    pub(crate) reply_selection: Option<Box<ReplySelection>>,
+    /// The passage in PiP's quote strip (X-289, `web/pip.js` `pipQuote`).
+    pub(crate) pip_quote: Option<Box<PipQuote>>,
+    /// Where each transcript pane's view is, by pane key (X-99). Interior-mutable: the view
+    /// notes new rows while it draws.
+    pub(crate) pane_scroll:
+        std::cell::RefCell<HashMap<String, crate::ui::transcript::PaneScrollState>>,
+    /// Saved reading place per session for `primary-scroll` (X-145).
+    pub(crate) transcript_places: Box<crate::ui::transcript::TranscriptScrollPlaces>,
+    // ── lane: transcript.tools ────────────────────────────────────────
+    //    transcript.tools: add new items at the end of this lane.
+    // ── end of transcript.tools lane header ──
+    /// Entry waiting for `ServerEvent::HistoryLoaded` before setting `scroll_to_entry_id` (P-095).
+    pub pending_scroll_to_entry: Option<(ConversationId, u64)>,
+    // ── lane: transcript.cards ────────────────────────────────────────
+    //    transcript.cards: add new items at the end of this lane.
+    // ── end of transcript.cards lane header ──
+    // ── lane: transcript.live ─────────────────────────────────────────
+    //    transcript.live: add new items at the end of this lane.
+    // ── end of transcript.live lane header ──
+    /// Anchor `(epoch_ms, frame_secs)` for deterministic elapsed/countdown clock reads (P-085, P-086).
+    pub live_clock_anchor: std::cell::Cell<Option<(u64, f64)>>,
+    /// Per-conversation run start `(newest_user_entry_id, start_epoch_ms)` (mirrors web `runsSeen`, P-085).
+    pub live_run_starts: std::cell::RefCell<HashMap<ConversationId, (Option<u64>, u64)>>,
+    /// Per-conversation expanded rate-limit / retry reason text (`whyOpen` in web, P-086, P-087).
+    pub live_why_expanded: HashMap<ConversationId, String>,
+    /// Last whole frame second ticked by `tick_live_line` (P-085, P-086).
+    pub live_last_tick_sec: Option<i64>,
+    /// Conversations with an in-flight `POST /api/c/:id/limit/retry` request (P-087).
+    pub live_retry_inflight: HashSet<ConversationId>,
+    /// Per-conversation turn-exit hand-off state `(active_user_id, Option<(ending_user_id, started_frame_secs)>)` (P-083).
+    #[allow(clippy::type_complexity)]
+    pub live_turn_exit: std::cell::RefCell<HashMap<ConversationId, (Option<u64>, Option<(u64, f64)>)>>,
+    /// A `Resync` was sent and no new connection (`hello`) came since (ST-08): later misfits of
+    /// the old stream ask for no second one.
+    pub(crate) live_resync_asked: bool,
+    // ── lane: settings.providers ──────────────────────────────────────
+    //    settings.providers: add new items at the end of this lane.
+    // ── end of settings.providers lane header ──
+    /// Search query for the Providers sheet (X-78).
+    pub providers_search_edit: Box<TextEdit>,
+    /// Search query for the Subagent models chooser in Providers (X-78).
+    pub providers_subagent_search_edit: Box<TextEdit>,
+    /// Filter for Subagent models in Providers: 0 = All models, 1 = Allowed (X-78).
+    pub providers_subagent_filter: u8,
+    /// True while `POST /api/models/refresh` is in flight (X-117).
+    pub provider_refresh_loading: bool,
+    /// Last successful `POST /api/models/refresh` result (X-117).
+    pub provider_refresh_result: Option<pp_protocol::types::ModelRefreshResult>,
+    /// Last top-level error when `POST /api/models/refresh` failed (X-117).
+    pub provider_refresh_error: Option<String>,
+    /// Last per-provider refresh errors keyed by lowercased provider id or name (X-117).
+    pub provider_refresh_errors: HashMap<String, String>,
+    /// Custom provider add/edit form, model discovery, and remove confirmation (P-169..P-171, X-08).
+    pub custom_prov: Box<crate::ui::sheets_settings::CustomProviderFormState>,
+    // ── lane: settings.server ─────────────────────────────────────────
+    //    settings.server: add new items at the end of this lane.
+    // ── end of settings.server lane header ──
+    /// Local state for the Update Pi Pocket overlay and restart polling (B1-12c).
+    pub updates: crate::ui::overlays_parity::UpdatesUiState,
+    /// The update of this app itself: check, download, install (UPD).
+    pub app_update: Box<crate::updater::AppUpdateState>,
+    // ── lane: settings.usage ──────────────────────────────────────────
+    //    settings.usage: add new items at the end of this lane.
+    // ── end of settings.usage lane header ──
+    /// Inline limit editor and team expansion state for Usage & Spend (P-172, X-16).
+    pub usage_spend_ui: crate::ui::sheets_settings::UsageSpendUiState,
+    // ── lane: tools.memory_schedules ──────────────────────────────────
+    //    tools.memory_schedules: add new items at the end of this lane.
+    // ── end of tools.memory_schedules lane header ──
+    /// Structured schedule editor and cancel-confirmation state for the Schedules sheet (B2-27b).
+    pub(crate) schedules_ui: Box<crate::ui::sheets_tools::SchedulesSheetState>,
+    /// Inline edit, two-tap remove confirm, scope filter, and pending-all state for the Memory sheet (B2-27a).
+    pub(crate) memory_ui: Box<crate::ui::sheets_tools::MemorySheetState>,
+    // ── lane: tools.hooks_background ──────────────────────────────────
+    //    tools.hooks_background: add new items at the end of this lane.
+    // ── end of tools.hooks_background lane header ──
+    /// Hooks sheet create form & inline row state (B2-28a: P-180..P-184).
+    pub hook_create_signed: bool,
+    pub hook_create_anyone: bool,
+    pub hook_create_target_pip: bool,
+    pub hook_creating: bool,
+    pub hook_fresh_id: Option<String>,
+    pub hook_fresh_rotated: bool,
+    pub hook_editing_id: Option<String>,
+    pub hook_edit_instructions: Box<TextEdit>,
+    pub hook_edit_saving_id: Option<String>,
+    pub hook_confirm_rotate_id: Option<String>,
+    pub hook_rotating_id: Option<String>,
+    pub hook_confirm_remove_id: Option<String>,
+    pub watch_confirm_anyone_id: Option<String>,
+    pub watch_confirm_remove_id: Option<String>,
+    /// Background sheet live-tail output, auto-follow, and job status paging state (B2-28b: P-197, P-198).
+    pub(crate) background_ui: Box<crate::ui::sheets_tools::BackgroundSheetState>,
+    // ── lane: boards.running ──────────────────────────────────────────
+    //    boards.running: add new items at the end of this lane.
+    // ── end of boards.running lane header ──
+    /// Whether the current open visit to the Activity sidebar page has already sent its
+    /// visit-entry `LoadRunningBoard` request (SG-01). Cleared when Activity unmounts.
+    pub activity_running_board_loaded_visit: bool,
+    // ── lane: boards.team ─────────────────────────────────────────────
+    //    boards.team: add new items at the end of this lane.
+    // ── end of boards.team lane header ──
+    // ── lane: panels.changes ──────────────────────────────────────────
+    //    panels.changes: add new items at the end of this lane.
+    // ── end of panels.changes lane header ──
+    /// Pending two-step revert confirmations keyed by `(conversation_id, file.path)`,
+    /// storing the app clock (`now_secs`) of the first press (4 s confirm window).
+    pub changes_revert_pending: HashMap<(ConversationId, String), f64>,
+    /// Last measured width of the Changes inspector tab (`changes-tab`) for `DiffLayout::Auto`.
+    pub changes_inspector_width: f32,
+    /// Collapsed directory paths in the Changes folder tree (`P-209`).
+    pub changes_folded_dirs: HashSet<String>,
+    /// Generation cell tracked inside `render_changes_tab` so layout/tree/viewed updates
+    /// invalidate the enclosing `inspector-window` memo immediately.
+    pub changes_ui_gen: std::rc::Rc<std::cell::Cell<u64>>,
+    // ── lane: panels.files_browser ────────────────────────────────────
+    //    panels.files_browser: add new items at the end of this lane.
+    // ── end of panels.files_browser lane header ──
+    /// Normalized (sorted, deduped) set of peek tile ids last sent via `SubscribePeeks`
+    /// while the Peeks tab is open (X-107).
+    pub last_peeks_sent: Option<Vec<ConversationId>>,
+    /// Per-conversation soft line wrap switch for the Files inspector viewer (SC-04).
+    pub file_viewer_wrap: HashMap<ConversationId, bool>,
+    /// Generation cell tracked inside `render_file_viewer` so wrap toggles and image fetch
+    /// updates invalidate the enclosing `inspector-window` memo immediately (SC-04, SC-05).
+    pub file_viewer_ui_gen: std::rc::Rc<std::cell::Cell<u64>>,
+    /// Per-conversation expanded folder paths in the Files panel tree (B3-35a, P-201).
+    pub files_tree_expanded: HashMap<ConversationId, HashSet<String>>,
+    /// Generation cell tracked inside `render_files_tab` so folder expand/collapse changes
+    /// invalidate the enclosing `inspector-window` memo immediately (B3-35a, P-201).
+    pub files_tree_ui_gen: std::rc::Rc<std::cell::Cell<u64>>,
+    /// Per-conversation Markdown preview toggle override `(file_path, preview_on)` (P-202).
+    /// Boxed to keep `DesktopState` stack frames compact in debug test builds.
+    #[allow(clippy::box_collection)]
+    pub file_viewer_preview: Box<HashMap<ConversationId, (String, bool)>>,
+    /// Monotonic counter bumped on each `open_file_in_viewer` jump so re-clicking the same
+    /// `path:line` link remounts the scroll anchor (X-58).
+    pub file_viewer_jump_gen: u64,
+    // ── lane: people ──────────────────────────────────────────────────
+    //    people: add new items at the end of this lane.
+    // ── end of people lane header ──
+    /// Account card "Your name" and profile photo state (P-041, P-048).
+    pub(crate) account_ui: Box<crate::ui::account::AccountUiState>,
+    // ── lane: appearance ──────────────────────────────────────────────
+    //    appearance: add new items at the end of this lane.
+    // ── end of appearance lane header ──
+    /// The server themes section of Appearance (P-051, X-35), on the heap.
+    pub(crate) theme_ui: Box<crate::ui::overlays::appearance::ThemeUiState>,
+    // ── lane: extensions.ui ───────────────────────────────────────────
+    //    extensions.ui: add new items at the end of this lane.
+    // ── end of extensions.ui lane header ──
+    /// Per-server dismissed unsupported-extension start-up notices (X-209), on the heap.
+    pub(crate) ext_notices: Box<crate::ext_ui::ExtensionNoticeState>,
+    // ── lane: extensions.gallery ──────────────────────────────────────
+    //    extensions.gallery: add new items at the end of this lane.
+    // ── end of extensions.gallery lane header ──
+    // ── lane: extensions.relay ────────────────────────────────────────
+    //    extensions.relay: add new items at the end of this lane.
+    // ── end of extensions.relay lane header ──
+    /// Relay connectors sheet state (B3-32a: P-230). Boxed to keep `DesktopState` compact.
+    pub(crate) relay_ui: Box<crate::ui::sheets_relay::RelaySheetState>,
+    // ── lane: extensions.sandbox ──────────────────────────────────────
+    //    extensions.sandbox: add new items at the end of this lane.
+    // ── end of extensions.sandbox lane header ──
+    /// Sandbox (Gondolin) sheet state (B3-33a: P-231). Boxed to keep `DesktopState` compact.
+    pub(crate) sandbox_ui: Box<crate::ui::sheets_sandbox::SandboxSheetState>,
+    // ── lane: design ──────────────────────────────────────────────────
+    //    design: add new items at the end of this lane.
+    // ── end of design lane header ──
+    // ── lane: agy ─────────────────────────────────────────────────────
+    //    agy: add new items at the end of this lane.
+    // ── end of agy lane header ──
+    // ── lane: pip_voice ───────────────────────────────────────────────
+    //    pip_voice: add new items at the end of this lane.
+    // ── end of pip_voice lane header ──
+    // ── lane: notify ──────────────────────────────────────────────────
+    //    notify: add new items at the end of this lane.
+    // ── end of notify lane header ──
+    /// OS notifications: their rules, and what shows (P-047). A [`crate::notify::FakeNotifier`]
+    /// until `main` installs the system's notifier, so tests and demo runs never post.
+    pub notify: crate::notify::NotifyCenter,
+    /// The window has focus (`App::on_focus`). No OS notification posts while it has, and the
+    /// server hears it as this tab's visibility (P-046, P-047).
+    pub window_focused: bool,
+    /// The last visibility sent to the server, with the connection it went to (P-046).
+    pub visibility_sent: Option<(String, bool)>,
+    /// `sessions_rev` when the OS notifications last met the session list.
+    pub notify_sessions_rev: u64,
+    // ── lane: protocol ────────────────────────────────────────────────
+    //    protocol: add new items at the end of this lane.
+    // ── end of protocol lane header ──
+    /// The server version whose compatibility warning the user dismissed (X-01).
+    pub server_compat_dismissed: Option<String>,
+    /// After Connect to another server: the address of the server that this window left, until
+    /// another server says `connected`. Events of the old server that were on their way are
+    /// dropped until then (ST-14, TR-12).
+    pub leaving_server: Option<String>,
+    /// After a Connect to another server and until the worker starts the new connection
+    /// (`ConnectionStarted`): a notice in that time comes from the server that this window left,
+    /// and is dropped (X-131).
+    pub awaiting_switch: bool,
+    /// Debounced off-UI-thread preferences saver (ST-13); flushes on Drop/exit.
+    prefs_saver: prefs_saver::PrefsSaver,
+    /// What the prefs keep per server and person (T-45).
+    kept: Box<kept_prefs::KeptScopes>,
+    /// Normalized origin currently shown in `connect_url_edit` (SEC-05).
+    pub connect_url_origin: Option<String>,
+    /// Normalized origin that the current text in `connect_token_edit` belongs to (SEC-05).
+    pub connect_token_origin: Option<String>,
+    /// True after the Connect URL's origin changed to one with no saved token, so the dialog
+    /// displays "Enter the key for this server" (SEC-05).
+    pub connect_token_hint: bool,
+    /// "Start Local Pi Pocket Server" while a connection works: the working connection stays
+    /// until the local server answers (`ConnectionStarted`), as a Connect try does (X-161).
+    pub local_start_try: bool,
+}
+
+impl Default for DesktopState {
+    fn default() -> Self {
+        Self::new_with_demo(None, None, true)
+    }
+}
+
+impl DesktopState {
+    pub fn new(
+        cmd_tx: Option<tokio::sync::mpsc::UnboundedSender<BackendCommand>>,
+        event_rx: Option<mpsc::Receiver<BackendEvent>>,
+    ) -> Self {
+        Self::new_with_demo(cmd_tx, event_rx, false)
+    }
+
+    pub fn new_with_demo(
+        cmd_tx: Option<tokio::sync::mpsc::UnboundedSender<BackendCommand>>,
+        event_rx: Option<mpsc::Receiver<BackendEvent>>,
+        demo_mode: bool,
+    ) -> Self {
+        #[cfg(test)]
+        crate::test_fonts::use_app_fonts();
+        // OWN-1c: test threads draw the working marks still. A headless `Runtime::frame(dt)` runs
+        // 1 frame at each periodic wake inside `dt`, and about 550 test calls pass the absolute
+        // clock as `dt`: a 10 Hz mark made them run millions of frames (`ui/working_mark.rs`).
+        #[cfg(test)]
+        crate::ui::working_mark::draw_still(true);
+        let mut app = AppState::new();
+        app.server_url = "http://127.0.0.1:8787".to_string();
+        app.demo_mode = demo_mode;
+
+        let mut st = Self {
+            theme_id: palette_at(app.palette_index).id.to_string(),
+            presentation_mode: PresentationModes::new(),
+            last_synced_palette_index: app.palette_index,
+            overlay: None,
+            workspace_had_focus: false,
+            image_cache: None,
+            decoded_images: HashMap::new(),
+            svg_rasters: Default::default(),
+            image_requests_inflight: HashSet::new(),
+            browser_frame_meta: HashMap::new(),
+            browser_frame_rev: 0,
+            browser_fit: true,
+            workspace_board: None,
+            team_bar_open: HashMap::new(),
+            team_bar_show_finished: HashMap::new(),
+            team_bar_stop_confirm: None,
+            team_bar_stop_jobs: false,
+            subagents_board_filter: String::new(),
+            subagents_board_search: String::new(),
+            subagents_board_selected: None,
+            running_board_window_hours: 24,
+            ask_drafts: HashMap::new(),
+            ask_other_drafts: HashMap::new(),
+            next_attachment_id: 1,
+            composer_inline_files: false,
+            history_search_query: String::new(),
+            find_query: String::new(),
+            find_selected_idx: 0,
+            find_loading_history: false,
+            highlighted_entry_id: None,
+            scroll_to_entry_id: None,
+            message_sheet_edit_mode: false,
+            message_sheet_edit_text: String::new(),
+            message_sheet_worktree: false,
+            message_sheet_model_picker: false,
+            message_sheet_model_query: String::new(),
+            lightbox_image_key: None,
+            lightbox_title: String::new(),
+            artifact_viewer: None,
+            artifact_contents: HashMap::new(),
+            agy_run_viewer: None,
+            agy_expanded_steps: HashSet::new(),
+            agy_step_diffs: HashMap::new(),
+            agy_stop_armed: false,
+            agy_expand_all: false,
+            agy_runs_requested: HashSet::new(),
+            ask_someone_requested: HashSet::new(),
+            cleanup_plan: None,
+            cleanup_age_days: 30,
+            cleanup_job: None,
+            invite_role: "guest".to_string(),
+            invite_scope_session: false,
+            invite_minutes: 60,
+            invite_as_owner: false,
+            invite_qr_pixels: None,
+            access_mode: "local".to_string(),
+            access_switching: false,
+            access_switch_from_connect: false,
+            access_switch_error: None,
+            regenerate_invite_on_hello: false,
+            tag_edit_ids: Vec::new(),
+            tag_edit_input: String::new(),
+            diff_selected_idx: 0,
+            diff_wrap: false,
+            undo_archive_ids: Vec::new(),
+            notice_hovered_id: None,
+            notice_active_id: None,
+            notice_active_deadline: None,
+            exported_markdown_preview: None,
+            last_seen_sent: HashMap::new(),
+            connect_url_edit: Box::new(TextEdit::new(&app.server_url)),
+            connect_token_edit: Box::default(),
+            new_session_title_edit: Box::default(),
+            new_session_cwd_edit: Box::default(),
+            composer_edit: Box::default(),
+            sidebar_search_edit: Box::default(),
+            launcher_edit: Box::default(),
+            chat_edit: Box::default(),
+            notes_edit: Box::default(),
+            model_filter_edit: Box::default(),
+            file_filter_edit: Box::default(),
+            auto_compact_edit: Box::default(),
+            instructions_edit: Box::default(),
+            compact_instructions_edit: Box::default(),
+            reset_handoff_edit: Box::default(),
+            auth_prompt_edit: Box::default(),
+            custom_prov_name_edit: Box::default(),
+            custom_prov_url_edit: Box::default(),
+            custom_prov_key_edit: Box::default(),
+            budget_edit: Box::default(),
+            ext_search_edit: Box::default(),
+            ext_tab: 0,
+            ext_state_filter: 0,
+            ext_setting_edits: HashMap::new(),
+            ext_setting_drafts: HashMap::new(),
+            ext_confirm_toggle: None,
+            memory_new_edit: Box::default(),
+            memory_scope: "project".to_string(),
+            schedule_when_edit: Box::default(),
+            schedule_compact_before: false,
+            hook_name_edit: Box::default(),
+            hook_instructions_edit: Box::default(),
+            pi_sessions_search_edit: Box::default(),
+            browser_url_edit: Box::default(),
+            pip_edit: Box::default(),
+            surface_pending: HashMap::new(),
+            surface_text_edits: HashMap::new(),
+            surface_confirm: None,
+            design: Box::default(),
+            sidebar_pane: PaneState::new(300.0).range(220.0, 480.0),
+            inspector_pane: PaneState::new(460.0).range(280.0, 960.0),
+            active_resize: None,
+            diff_state: Box::new(DiffState::new(Vec::new())),
+            diff_cache_key: None,
+            autocomplete_idx: 0,
+            quiet_expanded: false,
+            sidebar_limit: 24,
+            transcript_limit: 36,
+            cmd_tx,
+            event_rx,
+            now_secs: 0.0,
+            app: Box::new(app),
+            // Lanes: a package appends new items only at the end of its own lane.
+            // ── lane: sessions.list ───────────────────────────────────────────
+            //    sessions.list: add new items at the end of this lane.
+            // ── end of sessions.list lane header ──
+            session_index: None,
+            alt_held: false,
+            // ── lane: sessions.actions ────────────────────────────────────────
+            //    sessions.actions: add new items at the end of this lane.
+            // ── end of sessions.actions lane header ──
+            worktree_remove_busy: None,
+            worktree_remove_dirty: None,
+            change_folder_session: None,
+            undo_dismiss_seen: Vec::new(),
+            cleanup_ui: Box::default(),
+            // ── lane: sessions.find ───────────────────────────────────────────
+            //    sessions.find: add new items at the end of this lane.
+            // ── end of sessions.find lane header ──
+            find: FindState::default(),
+            // ── lane: conversation ────────────────────────────────────────────
+            //    conversation: add new items at the end of this lane.
+            // ── end of conversation lane header ──
+            trust_deferred_folders: HashSet::new(),
+            trust_requested_for: HashMap::new(),
+            trust_load_error: HashMap::new(),
+            trust_saving: None,
+            topbar_more_menu: None,
+            // ── lane: composer.send ───────────────────────────────────────────
+            //    composer.send: add new items at the end of this lane.
+            // ── end of composer.send lane header ──
+            pending_attachments: SessionAttachments::default(),
+            sending_messages: HashMap::new(),
+            retry_requests: HashMap::new(),
+            started_shells: Vec::new(),
+            // ── lane: composer.queue ──────────────────────────────────────────
+            //    composer.queue: add new items at the end of this lane.
+            // ── end of composer.queue lane header ──
+            queue_interrupt_pending: None,
+            // ── lane: composer.input ──────────────────────────────────────────
+            //    composer.input: add new items at the end of this lane.
+            // ── end of composer.input lane header ──
+            autocomplete_hide_slash: false,
+            autocomplete_hidden_mention: None,
+            composer_input: Box::default(),
+            autocomplete_files: Box::default(),
+            // ── lane: composer.slash ──────────────────────────────────────────
+            //    composer.slash: add new items at the end of this lane.
+            // ── end of composer.slash lane header ──
+            slash_keep_text: false,
+            pending_clipboard: None,
+            // ── lane: transcript.view ─────────────────────────────────────────
+            //    transcript.view: add new items at the end of this lane.
+            // ── end of transcript.view lane header ──
+            image_fetch_failed: HashSet::new(),
+            image_auto_requested: std::sync::Mutex::new(HashSet::new()),
+            code_copied: None,
+            code_expanded: HashSet::new(),
+            reply_selection: None,
+            pip_quote: None,
+            pane_scroll: std::cell::RefCell::new(HashMap::new()),
+            transcript_places: Box::default(),
+            // ── lane: transcript.tools ────────────────────────────────────────
+            //    transcript.tools: add new items at the end of this lane.
+            // ── end of transcript.tools lane header ──
+            pending_scroll_to_entry: None,
+            // ── lane: transcript.cards ────────────────────────────────────────
+            //    transcript.cards: add new items at the end of this lane.
+            // ── end of transcript.cards lane header ──
+            // ── lane: transcript.live ─────────────────────────────────────────
+            //    transcript.live: add new items at the end of this lane.
+            // ── end of transcript.live lane header ──
+            live_clock_anchor: std::cell::Cell::new(None),
+            live_run_starts: std::cell::RefCell::new(HashMap::new()),
+            live_why_expanded: HashMap::new(),
+            live_last_tick_sec: None,
+            live_retry_inflight: HashSet::new(),
+            live_turn_exit: std::cell::RefCell::new(HashMap::new()),
+            live_resync_asked: false,
+            // ── lane: settings.providers ──────────────────────────────────────
+            //    settings.providers: add new items at the end of this lane.
+            // ── end of settings.providers lane header ──
+            providers_search_edit: Box::default(),
+            providers_subagent_search_edit: Box::default(),
+            providers_subagent_filter: 0,
+            provider_refresh_loading: false,
+            provider_refresh_result: None,
+            provider_refresh_error: None,
+            provider_refresh_errors: HashMap::new(),
+            custom_prov: Box::default(),
+            // ── lane: settings.server ─────────────────────────────────────────
+            //    settings.server: add new items at the end of this lane.
+            // ── end of settings.server lane header ──
+            updates: crate::ui::overlays_parity::UpdatesUiState::default(),
+            app_update: Box::default(),
+            // ── lane: settings.usage ──────────────────────────────────────────
+            //    settings.usage: add new items at the end of this lane.
+            // ── end of settings.usage lane header ──
+            usage_spend_ui: crate::ui::sheets_settings::UsageSpendUiState::default(),
+            // ── lane: tools.memory_schedules ──────────────────────────────────
+            //    tools.memory_schedules: add new items at the end of this lane.
+            // ── end of tools.memory_schedules lane header ──
+            schedules_ui: Box::default(),
+            memory_ui: Box::default(),
+            // ── lane: tools.hooks_background ──────────────────────────────────
+            //    tools.hooks_background: add new items at the end of this lane.
+            // ── end of tools.hooks_background lane header ──
+            hook_create_signed: true,
+            hook_create_anyone: false,
+            hook_create_target_pip: false,
+            hook_creating: false,
+            hook_fresh_id: None,
+            hook_fresh_rotated: false,
+            hook_editing_id: None,
+            hook_edit_instructions: Box::default(),
+            hook_edit_saving_id: None,
+            hook_confirm_rotate_id: None,
+            hook_rotating_id: None,
+            hook_confirm_remove_id: None,
+            watch_confirm_anyone_id: None,
+            watch_confirm_remove_id: None,
+            background_ui: Box::default(),
+            // ── lane: boards.running ──────────────────────────────────────────
+            //    boards.running: add new items at the end of this lane.
+            // ── end of boards.running lane header ──
+            activity_running_board_loaded_visit: false,
+            // ── lane: boards.team ─────────────────────────────────────────────
+            //    boards.team: add new items at the end of this lane.
+            // ── end of boards.team lane header ──
+            // ── lane: panels.changes ──────────────────────────────────────────
+            //    panels.changes: add new items at the end of this lane.
+            // ── end of panels.changes lane header ──
+            changes_revert_pending: HashMap::new(),
+            changes_inspector_width: 0.0,
+            changes_folded_dirs: HashSet::new(),
+            changes_ui_gen: std::rc::Rc::new(std::cell::Cell::new(0)),
+            // ── lane: panels.files_browser ────────────────────────────────────
+            //    panels.files_browser: add new items at the end of this lane.
+            // ── end of panels.files_browser lane header ──
+            last_peeks_sent: None,
+            file_viewer_wrap: HashMap::new(),
+            file_viewer_ui_gen: std::rc::Rc::new(std::cell::Cell::new(0)),
+            files_tree_expanded: HashMap::new(),
+            files_tree_ui_gen: std::rc::Rc::new(std::cell::Cell::new(0)),
+            file_viewer_preview: Box::default(),
+            file_viewer_jump_gen: 0,
+            // ── lane: people ──────────────────────────────────────────────────
+            //    people: add new items at the end of this lane.
+            // ── end of people lane header ──
+            account_ui: Box::default(),
+            // ── lane: appearance ──────────────────────────────────────────────
+            //    appearance: add new items at the end of this lane.
+            // ── end of appearance lane header ──
+            theme_ui: Box::default(),
+            // ── lane: extensions.ui ───────────────────────────────────────────
+            //    extensions.ui: add new items at the end of this lane.
+            // ── end of extensions.ui lane header ──
+            ext_notices: Box::default(),
+            // ── lane: extensions.gallery ──────────────────────────────────────
+            //    extensions.gallery: add new items at the end of this lane.
+            // ── end of extensions.gallery lane header ──
+            // ── lane: extensions.relay ────────────────────────────────────────
+            //    extensions.relay: add new items at the end of this lane.
+            // ── end of extensions.relay lane header ──
+            relay_ui: Box::default(),
+            // ── lane: extensions.sandbox ──────────────────────────────────────
+            //    extensions.sandbox: add new items at the end of this lane.
+            // ── end of extensions.sandbox lane header ──
+            sandbox_ui: Box::default(),
+            // ── lane: design ──────────────────────────────────────────────────
+            //    design: add new items at the end of this lane.
+            // ── end of design lane header ──
+            // ── lane: agy ─────────────────────────────────────────────────────
+            //    agy: add new items at the end of this lane.
+            // ── end of agy lane header ──
+            // ── lane: pip_voice ───────────────────────────────────────────────
+            //    pip_voice: add new items at the end of this lane.
+            // ── end of pip_voice lane header ──
+            // ── lane: notify ──────────────────────────────────────────────────
+            //    notify: add new items at the end of this lane.
+            // ── end of notify lane header ──
+            notify: crate::notify::NotifyCenter::new(std::sync::Arc::new(
+                crate::notify::FakeNotifier::new(),
+            )),
+            window_focused: true,
+            visibility_sent: None,
+            notify_sessions_rev: 0,
+            // ── lane: protocol ────────────────────────────────────────────────
+            //    protocol: add new items at the end of this lane.
+            // ── end of protocol lane header ──
+            server_compat_dismissed: None,
+            leaving_server: None,
+            awaiting_switch: false,
+            prefs_saver: if demo_mode || cfg!(test) {
+                prefs_saver::PrefsSaver::disabled()
+            } else {
+                prefs_saver::PrefsSaver::new_default()
+            },
+            kept: Box::default(),
+            connect_url_origin: None,
+            connect_token_origin: None,
+            connect_token_hint: false,
+            local_start_try: false,
+        };
+        st.connect_url_origin = pp_state::normalize_origin(&st.connect_url_edit.text);
+
+        if !demo_mode && !cfg!(test) {
+            st.hydrate_from_prefs(LocalPrefs::load());
+            st.sync_app_update_checks();
+        }
+        st
+    }
+
+    /// Hydrates desktop state from a loaded [`LocalPrefs`] snapshot.
+    pub fn hydrate_from_prefs(&mut self, prefs: LocalPrefs) {
+        self.load_kept_prefs(&prefs);
+        if let Some(builtin) = ThemeLook::from_id(&prefs.look) {
+            self.app.look = builtin;
+            self.theme_ui.server_look = None;
+        } else {
+            let id = prefs.look.trim();
+            self.app.look = ThemeLook::Pocket;
+            self.theme_ui.server_look = (!id.is_empty()).then(|| id.to_string());
+        }
+        self.theme_id = prefs.theme_id;
+        if self.theme_id != "desktop"
+            && let Some((idx, _)) = palette_by_id(&self.theme_id)
+        {
+            self.app.palette_index = idx;
+        }
+        self.last_synced_palette_index = self.app.palette_index;
+        self.app.density = prefs.density;
+        self.app.column_width = prefs.column_width;
+        self.app.thinking_mode = prefs.thinking_mode;
+        if prefs.font_size.is_finite() && prefs.font_size > 0.0 {
+            self.app.font_size = prefs.font_size.clamp(10.0, 28.0);
+        }
+        self.app.set_pinned_sessions(prefs.pinned_sessions);
+        self.app.favorite_models = prefs.favorite_models.into_iter().collect();
+        self.app.viewed_diffs = prefs
+            .viewed_diff_files
+            .into_iter()
+            .filter_map(|(k, viewed)| viewed.then_some(k))
+            .collect();
+        self.app.work_cleared_at = prefs.work_cleared_at;
+        self.app.drafts = prefs.drafts;
+        self.app.sent_history = prefs.sent_history;
+        self.app.tag_filter = prefs.tag_filter;
+        if let Some(w) = prefs.sidebar_width
+            && w.is_finite()
+        {
+            self.sidebar_pane.set_width(w.clamp(220.0, 480.0));
+        }
+        if let Some(w) = prefs.inspector_width
+            && w.is_finite()
+        {
+            self.inspector_pane.set_width(w.clamp(280.0, 960.0));
+        }
+        self.presentation_mode = prefs.presentation_mode;
+        // SEC-01: an earlier access choice is not restored; the server says its mode in `hello`.
+        // Lanes: a package appends new items only at the end of its own lane.
+        // ── lane: sessions.list ───────────────────────────────────────────
+        //    sessions.list: add new items at the end of this lane.
+        // ── end of sessions.list lane header ──
+        // ── lane: sessions.actions ────────────────────────────────────────
+        //    sessions.actions: add new items at the end of this lane.
+        // ── end of sessions.actions lane header ──
+        // ── lane: sessions.find ───────────────────────────────────────────
+        //    sessions.find: add new items at the end of this lane.
+        // ── end of sessions.find lane header ──
+        // ── lane: conversation ────────────────────────────────────────────
+        //    conversation: add new items at the end of this lane.
+        // ── end of conversation lane header ──
+        // ── lane: composer.send ───────────────────────────────────────────
+        //    composer.send: add new items at the end of this lane.
+        // ── end of composer.send lane header ──
+        // ── lane: composer.queue ──────────────────────────────────────────
+        //    composer.queue: add new items at the end of this lane.
+        // ── end of composer.queue lane header ──
+        // ── lane: composer.input ──────────────────────────────────────────
+        //    composer.input: add new items at the end of this lane.
+        // ── end of composer.input lane header ──
+        self.composer_input.load_legacy_drafts(self.app.drafts.clone());
+        // ── lane: composer.slash ──────────────────────────────────────────
+        //    composer.slash: add new items at the end of this lane.
+        // ── end of composer.slash lane header ──
+        // ── lane: transcript.view ─────────────────────────────────────────
+        //    transcript.view: add new items at the end of this lane.
+        // ── end of transcript.view lane header ──
+        // ── lane: transcript.tools ────────────────────────────────────────
+        //    transcript.tools: add new items at the end of this lane.
+        // ── end of transcript.tools lane header ──
+        // ── lane: transcript.cards ────────────────────────────────────────
+        //    transcript.cards: add new items at the end of this lane.
+        // ── end of transcript.cards lane header ──
+        // ── lane: transcript.live ─────────────────────────────────────────
+        //    transcript.live: add new items at the end of this lane.
+        // ── end of transcript.live lane header ──
+        // ── lane: settings.providers ──────────────────────────────────────
+        //    settings.providers: add new items at the end of this lane.
+        // ── end of settings.providers lane header ──
+        // ── lane: settings.server ─────────────────────────────────────────
+        //    settings.server: add new items at the end of this lane.
+        // ── end of settings.server lane header ──
+        self.app_update.check_enabled = prefs.check_app_updates;
+        // ── lane: settings.usage ──────────────────────────────────────────
+        //    settings.usage: add new items at the end of this lane.
+        // ── end of settings.usage lane header ──
+        // ── lane: tools.memory_schedules ──────────────────────────────────
+        //    tools.memory_schedules: add new items at the end of this lane.
+        // ── end of tools.memory_schedules lane header ──
+        // ── lane: tools.hooks_background ──────────────────────────────────
+        //    tools.hooks_background: add new items at the end of this lane.
+        // ── end of tools.hooks_background lane header ──
+        // ── lane: boards.running ──────────────────────────────────────────
+        //    boards.running: add new items at the end of this lane.
+        // ── end of boards.running lane header ──
+        // ── lane: boards.team ─────────────────────────────────────────────
+        //    boards.team: add new items at the end of this lane.
+        // ── end of boards.team lane header ──
+        // ── lane: panels.changes ──────────────────────────────────────────
+        //    panels.changes: add new items at the end of this lane.
+        // ── end of panels.changes lane header ──
+        // ── lane: panels.files_browser ────────────────────────────────────
+        //    panels.files_browser: add new items at the end of this lane.
+        // ── end of panels.files_browser lane header ──
+        // ── lane: people ──────────────────────────────────────────────────
+        //    people: add new items at the end of this lane.
+        // ── end of people lane header ──
+        // ── lane: appearance ──────────────────────────────────────────────
+        //    appearance: add new items at the end of this lane.
+        // ── end of appearance lane header ──
+        self.app.quote_reply = prefs.quote_reply;
+        self.app.ask_pip_quote = prefs.ask_pip_quote;
+        self.app.quote_style = prefs.quote_style;
+        // ── lane: extensions.ui ───────────────────────────────────────────
+        //    extensions.ui: add new items at the end of this lane.
+        // ── end of extensions.ui lane header ──
+        self.ext_notices
+            .load_from_prefs(&prefs.dismissed_extension_notices);
+        // ── lane: extensions.gallery ──────────────────────────────────────
+        //    extensions.gallery: add new items at the end of this lane.
+        // ── end of extensions.gallery lane header ──
+        // ── lane: extensions.relay ────────────────────────────────────────
+        //    extensions.relay: add new items at the end of this lane.
+        // ── end of extensions.relay lane header ──
+        // ── lane: extensions.sandbox ──────────────────────────────────────
+        //    extensions.sandbox: add new items at the end of this lane.
+        // ── end of extensions.sandbox lane header ──
+        // ── lane: design ──────────────────────────────────────────────────
+        //    design: add new items at the end of this lane.
+        // ── end of design lane header ──
+        // ── lane: agy ─────────────────────────────────────────────────────
+        //    agy: add new items at the end of this lane.
+        // ── end of agy lane header ──
+        // ── lane: pip_voice ───────────────────────────────────────────────
+        //    pip_voice: add new items at the end of this lane.
+        // ── end of pip_voice lane header ──
+        // ── lane: notify ──────────────────────────────────────────────────
+        //    notify: add new items at the end of this lane.
+        // ── end of notify lane header ──
+        // ── lane: protocol ────────────────────────────────────────────────
+        //    protocol: add new items at the end of this lane.
+        // ── end of protocol lane header ──
+    }
+
+    /// Snapshots current desktop state into a [`LocalPrefs`] value.
+    pub fn to_local_prefs(&self) -> LocalPrefs {
+        let pinned_sessions = self.unscoped_pinned_for_prefs();
+        let mut favorite_models: Vec<String> = self.app.favorite_models.iter().cloned().collect();
+        favorite_models.sort();
+        let viewed_diff_files = self.unscoped_viewed_for_prefs();
+        let look = if !self.has_safe_live_scope()
+            && let Some(server_look) = self
+                .theme_ui
+                .server_look
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+        {
+            server_look.to_string()
+        } else {
+            self.app.look.id().to_string()
+        };
+        LocalPrefs {
+            look,
+            theme_id: self.theme_id.clone(),
+            density: self.app.density,
+            column_width: self.app.column_width,
+            thinking_mode: self.app.thinking_mode,
+            font_size: self.app.font_size,
+            pinned_sessions,
+            favorite_models,
+            viewed_diff_files,
+            work_cleared_at: self.app.work_cleared_at.clone(),
+            drafts: self.drafts_for_prefs(),
+            // X-154: the flat list names no conversation and no person, so no scope can
+            // recall it (web `person-storage.js` drops such records too); the scoped `history`
+            // replaces it.
+            sent_history: Vec::new(),
+            tag_filter: self.app.tag_filter.clone(),
+            sidebar_width: Some(self.sidebar_pane.width()),
+            inspector_width: Some(self.inspector_pane.width()),
+            presentation_mode: self.presentation_mode.clone(),
+            // X-68 / SEC-01: access mode belongs to the running server and is never persisted.
+            access_mode: None,
+            scopes: self.kept_scopes_for_prefs(),
+            diff_layout: Some(kept_prefs::diff_layout_name(self.app.diff_layout).to_string()),
+            // Lanes: a package appends new items only at the end of its own lane.
+            // ── lane: sessions.list ───────────────────────────────────────────
+            //    sessions.list: add new items at the end of this lane.
+            // ── end of sessions.list lane header ──
+            // ── lane: sessions.actions ────────────────────────────────────────
+            //    sessions.actions: add new items at the end of this lane.
+            // ── end of sessions.actions lane header ──
+            // ── lane: sessions.find ───────────────────────────────────────────
+            //    sessions.find: add new items at the end of this lane.
+            // ── end of sessions.find lane header ──
+            // ── lane: conversation ────────────────────────────────────────────
+            //    conversation: add new items at the end of this lane.
+            // ── end of conversation lane header ──
+            // ── lane: composer.send ───────────────────────────────────────────
+            //    composer.send: add new items at the end of this lane.
+            // ── end of composer.send lane header ──
+            // ── lane: composer.queue ──────────────────────────────────────────
+            //    composer.queue: add new items at the end of this lane.
+            // ── end of composer.queue lane header ──
+            // ── lane: composer.input ──────────────────────────────────────────
+            //    composer.input: add new items at the end of this lane.
+            // ── end of composer.input lane header ──
+            // ── lane: composer.slash ──────────────────────────────────────────
+            //    composer.slash: add new items at the end of this lane.
+            // ── end of composer.slash lane header ──
+            // ── lane: transcript.view ─────────────────────────────────────────
+            //    transcript.view: add new items at the end of this lane.
+            // ── end of transcript.view lane header ──
+            // ── lane: transcript.tools ────────────────────────────────────────
+            //    transcript.tools: add new items at the end of this lane.
+            // ── end of transcript.tools lane header ──
+            // ── lane: transcript.cards ────────────────────────────────────────
+            //    transcript.cards: add new items at the end of this lane.
+            // ── end of transcript.cards lane header ──
+            // ── lane: transcript.live ─────────────────────────────────────────
+            //    transcript.live: add new items at the end of this lane.
+            // ── end of transcript.live lane header ──
+            // ── lane: settings.providers ──────────────────────────────────────
+            //    settings.providers: add new items at the end of this lane.
+            // ── end of settings.providers lane header ──
+            // ── lane: settings.server ─────────────────────────────────────────
+            //    settings.server: add new items at the end of this lane.
+            // ── end of settings.server lane header ──
+            check_app_updates: self.app_update.check_enabled,
+            // ── lane: settings.usage ──────────────────────────────────────────
+            //    settings.usage: add new items at the end of this lane.
+            // ── end of settings.usage lane header ──
+            // ── lane: tools.memory_schedules ──────────────────────────────────
+            //    tools.memory_schedules: add new items at the end of this lane.
+            // ── end of tools.memory_schedules lane header ──
+            // ── lane: tools.hooks_background ──────────────────────────────────
+            //    tools.hooks_background: add new items at the end of this lane.
+            // ── end of tools.hooks_background lane header ──
+            // ── lane: boards.running ──────────────────────────────────────────
+            //    boards.running: add new items at the end of this lane.
+            // ── end of boards.running lane header ──
+            // ── lane: boards.team ─────────────────────────────────────────────
+            //    boards.team: add new items at the end of this lane.
+            // ── end of boards.team lane header ──
+            // ── lane: panels.changes ──────────────────────────────────────────
+            //    panels.changes: add new items at the end of this lane.
+            // ── end of panels.changes lane header ──
+            // ── lane: panels.files_browser ────────────────────────────────────
+            //    panels.files_browser: add new items at the end of this lane.
+            // ── end of panels.files_browser lane header ──
+            // ── lane: people ──────────────────────────────────────────────────
+            //    people: add new items at the end of this lane.
+            // ── end of people lane header ──
+            // ── lane: appearance ──────────────────────────────────────────────
+            //    appearance: add new items at the end of this lane.
+            // ── end of appearance lane header ──
+            quote_reply: self.app.quote_reply,
+            ask_pip_quote: self.app.ask_pip_quote,
+            quote_style: self.app.quote_style,
+            // ── lane: extensions.ui ───────────────────────────────────────────
+            //    extensions.ui: add new items at the end of this lane.
+            // ── end of extensions.ui lane header ──
+            dismissed_extension_notices: self.ext_notices.to_prefs(),
+            // ── lane: extensions.gallery ──────────────────────────────────────
+            //    extensions.gallery: add new items at the end of this lane.
+            // ── end of extensions.gallery lane header ──
+            // ── lane: extensions.relay ────────────────────────────────────────
+            //    extensions.relay: add new items at the end of this lane.
+            // ── end of extensions.relay lane header ──
+            // ── lane: extensions.sandbox ──────────────────────────────────────
+            //    extensions.sandbox: add new items at the end of this lane.
+            // ── end of extensions.sandbox lane header ──
+            // ── lane: design ──────────────────────────────────────────────────
+            //    design: add new items at the end of this lane.
+            // ── end of design lane header ──
+            // ── lane: agy ─────────────────────────────────────────────────────
+            //    agy: add new items at the end of this lane.
+            // ── end of agy lane header ──
+            // ── lane: pip_voice ───────────────────────────────────────────────
+            //    pip_voice: add new items at the end of this lane.
+            // ── end of pip_voice lane header ──
+            // ── lane: notify ──────────────────────────────────────────────────
+            //    notify: add new items at the end of this lane.
+            // ── end of notify lane header ──
+            // ── lane: protocol ────────────────────────────────────────────────
+            //    protocol: add new items at the end of this lane.
+            // ── end of protocol lane header ──
+        }
+    }
+
+    /// Marks local preferences dirty and wakes the debounced background saver (ST-13, X-98).
+    /// No-op in demo/headless scene mode; the UI thread never writes the file.
+    pub fn save_prefs(&self) {
+        if self.app.demo_mode || !self.prefs_saver.is_enabled() {
+            return;
+        }
+        self.note_kept_saved();
+        self.prefs_saver.mark_dirty(self.to_local_prefs());
+    }
+
+    /// Writes any text queued by a slash command (such as `/copy`, P-136) to Rune's clipboard.
+    pub(crate) fn flush_pending_clipboard(&mut self, tx: &mut rune::Tx) -> bool {
+        if let Some(text) = self.pending_clipboard.take() {
+            tx.copy(text);
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_prefs_saver_for_test(
+        &mut self,
+        debounce: std::time::Duration,
+        sink: prefs_saver::PrefsSaveSink,
+    ) {
+        self.prefs_saver = prefs_saver::PrefsSaver::with_sink(debounce, sink);
+    }
+
+    /// Selects a theme by ID (including `"desktop"` for Omarchy live theme sync),
+    /// updates desktop theme polling, and persists preferences. The look stays: as the web
+    /// app's `chooseTheme`, a palette changes only the colors.
+    pub fn select_theme_id(&mut self, theme_id: impl Into<String>) {
+        let id = theme_id.into();
+        let is_desktop = id == "desktop";
+        if !is_desktop
+            && let Some((idx, _)) = palette_by_id(&id)
+        {
+            self.app.palette_index = idx;
+        }
+        self.theme_id = id;
+        self.app.preview_palette_id = None;
+        self.last_synced_palette_index = self.app.palette_index;
+        self.send_command(BackendCommand::SetDesktopThemePolling {
+            enabled: is_desktop,
+        });
+        if is_desktop {
+            self.send_command(BackendCommand::LoadDesktopTheme);
+        }
+        self.save_prefs();
+    }
+
+    pub fn palette_spec(&self) -> PocketPaletteSpec {
+        PocketTheme::from_state(self).spec
+    }
+
+    /// Compact hashable version tuple covering all visual/theme/reading settings for `rune::memo`.
+    pub fn theme_memo_key(&self) -> (PocketPaletteSpec, u32, u8, u8, u8, bool, u64) {
+        let theme = PocketTheme::from_state(self);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        theme.stamp.hash(&mut hasher);
+        if let Some((id, until)) = &self.code_copied
+            && self.now_secs < *until
+        {
+            id.hash(&mut hasher);
+        }
+        if !self.code_expanded.is_empty() {
+            let mut xor = 0u64;
+            for id in &self.code_expanded {
+                let mut ih = std::collections::hash_map::DefaultHasher::new();
+                id.hash(&mut ih);
+                xor ^= ih.finish();
+            }
+            (self.code_expanded.len(), xor).hash(&mut hasher);
+        }
+        let stamp_hash = hasher.finish();
+        let density = match self.app.density {
+            pp_state::Density::Comfortable => 0,
+            pp_state::Density::Compact => 1,
+            pp_state::Density::Tight => 2,
+        };
+        let width = match self.app.column_width {
+            pp_state::ColumnWidth::Comfortable => 0,
+            pp_state::ColumnWidth::Wide => 1,
+            pp_state::ColumnWidth::Full => 2,
+        };
+        let thinking = match self.app.thinking_mode {
+            ThinkingMode::Off => 0,
+            ThinkingMode::Folded => 1,
+            ThinkingMode::Open => 2,
+        };
+        (
+            theme.spec,
+            self.app.font_size.to_bits(),
+            density,
+            width,
+            thinking,
+            self.app.fold_activity,
+            stamp_hash,
+        )
+    }
+
+    /// Sends a [`BackendCommand`] to the background worker (no-op in demo/offline mode except local fallbacks).
+    pub fn send_command(&mut self, cmd: BackendCommand) {
+        if let BackendCommand::App(action) = cmd {
+            self.dispatch(action);
+            return;
+        }
+        if self.app.demo_mode || self.cmd_tx.is_none() {
+            return;
+        }
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(cmd);
+        }
+    }
+
+    /// Drains all pending [`BackendEvent`]s from the background Tokio worker in one frame.
+    pub fn drain_events(&mut self) -> bool {
+        let mut changed = self.end_connect_try_if_closed();
+
+        // Expire transient code-bar "Copied" feedback (X-30, 1.2 s).
+        if self
+            .code_copied
+            .as_ref()
+            .is_some_and(|(_, until)| self.now_secs >= *until)
+        {
+            self.code_copied = None;
+            changed = true;
+        }
+
+        // Keep `theme_id` & persisted prefs in sync if legacy UI directly mutated `app.palette_index`.
+        if self.app.palette_index != self.last_synced_palette_index {
+            let was_desktop = self.theme_id == "desktop";
+            self.last_synced_palette_index = self.app.palette_index;
+            self.theme_id = palette_at(self.app.palette_index).id.to_string();
+            if was_desktop {
+                self.send_command(BackendCommand::SetDesktopThemePolling { enabled: false });
+            }
+            self.save_prefs();
+            changed = true;
+        }
+
+        changed |= self.finish_svg_rasters();
+        let mut drained = Vec::new();
+        if let Some(rx) = &self.event_rx {
+            while let Ok(ev) = rx.try_recv() {
+                drained.push(ev);
+            }
+        }
+        for ev in drained {
+            if self.backend_event_changes_nothing(&ev) {
+                continue;
+            }
+            changed |= self.take_backend_event_changed(ev);
+        }
+        self.sync_peeks_subscription();
+        self.save_prefs_if_kept_changed();
+        changed
+    }
+
+    /// An event that would leave the state as it is (X-246). The Background sheet asks for the
+    /// job list every 3 s; the same list again must not count as a change for `poll`.
+    fn backend_event_changes_nothing(&self, ev: &BackendEvent) -> bool {
+        match ev {
+            BackendEvent::Server(ServerEvent::BackgroundLoaded {
+                conversation_id,
+                tasks,
+            }) => self
+                .app
+                .rooms
+                .get(conversation_id)
+                .is_some_and(|room| room.background == *tasks),
+            _ => false,
+        }
+    }
+
+    /// Applies one event of the worker. After Connect to another server, it drops the events of
+    /// the old server until another server says `connected`; a `connected` or `hello` that starts
+    /// another server or person also forgets this window's server state (ST-14, TR-12).
+    pub fn take_backend_event(&mut self, ev: BackendEvent) {
+        let _ = self.take_backend_event_changed(ev);
+    }
+
+    fn take_backend_event_changed(&mut self, ev: BackendEvent) -> bool {
+        let mut changed = self.end_connect_try_if_closed();
+        if let Some(left) = &self.leaving_server {
+            match &ev {
+                BackendEvent::Server(ServerEvent::Connected { url }) => {
+                    if pp_state::normalize_server_url(url) == *left {
+                        // A late reconnect of the old server's stream.
+                        return changed;
+                    }
+                    self.leaving_server = None;
+                    self.awaiting_switch = false;
+                    changed = true;
+                }
+                BackendEvent::Server(ServerEvent::Notice(_)) if self.awaiting_switch => {
+                    return changed;
+                }
+                BackendEvent::Server(
+                    ServerEvent::Reconnecting { .. }
+                    | ServerEvent::Disconnected { .. }
+                    | ServerEvent::Closing
+                    | ServerEvent::Notice(_),
+                )
+                | BackendEvent::ConnectionStarted { .. }
+                | BackendEvent::ConnectProbeFailed { .. }
+                | BackendEvent::LocalStartFailed { .. }
+                | BackendEvent::DetectedServerAccess { .. }
+                | BackendEvent::AccessModeSwitched { .. }
+                | BackendEvent::AccessModeError { .. }
+                | BackendEvent::AccessSwitchEnded { .. } => {}
+                _ => return changed,
+            }
+        }
+        let other_server = match &ev {
+            BackendEvent::Server(ServerEvent::Connected { url }) => {
+                pp_state::starts_other_server(&self.app, url)
+            }
+            BackendEvent::Server(ServerEvent::Hello(hello)) => {
+                pp_state::is_other_person(&self.app, &hello.user.id)
+            }
+            _ => false,
+        };
+        if other_server {
+            self.forget_server_scope();
+            changed = true;
+        }
+        changed | self.apply_backend_event_changed(ev)
+    }
+
+    /// Forgets what this window keeps of one server: the `AppState` part
+    /// ([`pp_state::reset_server_scope`]) and the desktop caches and views of its sessions. Keeps
+    /// the look, the layout, and the local prefs; saves the draft of the open session first.
+    pub fn forget_server_scope(&mut self) {
+        if self.app.active_session.is_some() {
+            self.save_current_draft();
+        }
+        self.stash_kept_scope();
+        pp_state::reset_server_scope(&mut self.app);
+        self.forget_server_notices();
+        self.composer_edit.replace_text("");
+        self.pip_edit.clear();
+        self.pip_quote = None;
+        self.overlay = None;
+        self.decoded_images.clear();
+        self.image_requests_inflight.clear();
+        self.image_fetch_failed.clear();
+        if let Ok(mut asked) = self.image_auto_requested.lock() {
+            asked.clear();
+        }
+        self.browser_frame_meta.clear();
+        self.browser_frame_rev = self.browser_frame_rev.wrapping_add(1);
+        self.workspace_board = None;
+        self.team_bar_open.clear();
+        self.team_bar_show_finished.clear();
+        self.team_bar_stop_confirm = None;
+        self.subagents_board_selected = None;
+        self.ask_drafts.clear();
+        self.ask_other_drafts.clear();
+        self.find_loading_history = false;
+        self.highlighted_entry_id = None;
+        self.scroll_to_entry_id = None;
+        self.pending_scroll_to_entry = None;
+        self.transcript_places.clear();
+        self.lightbox_image_key = None;
+        self.artifact_viewer = None;
+        self.artifact_contents.clear();
+        self.agy_run_viewer = None;
+        self.agy_expanded_steps.clear();
+        self.agy_step_diffs.clear();
+        self.agy_stop_armed = false;
+        self.agy_runs_requested.clear();
+        self.ask_someone_requested.clear();
+        self.cleanup_plan = None;
+        self.cleanup_job = None;
+        *self.cleanup_ui = Default::default();
+        *self.relay_ui = Default::default();
+        *self.sandbox_ui = Default::default();
+        self.invite_qr_pixels = None;
+        self.tag_edit_ids.clear();
+        self.undo_archive_ids.clear();
+        self.exported_markdown_preview = None;
+        self.last_seen_sent.clear();
+        self.ext_setting_edits.clear();
+        self.ext_setting_drafts.clear();
+        self.ext_confirm_toggle = None;
+        self.surface_pending.clear();
+        self.surface_text_edits.clear();
+        self.surface_confirm = None;
+        *self.design = DesignStudioState::default();
+        self.diff_cache_key = None;
+        self.diff_selected_idx = 0;
+        self.pending_attachments = SessionAttachments::default();
+        self.sending_messages.clear();
+        self.retry_requests.clear();
+        self.changes_revert_pending.clear();
+        self.last_peeks_sent = None;
+        self.file_viewer_wrap.clear();
+        self.file_viewer_preview.clear();
+        self.queue_interrupt_pending = None;
+        self.autocomplete_idx = 0;
+        self.autocomplete_hide_slash = false;
+        self.autocomplete_hidden_mention = None;
+        self.reset_history_browsing();
+    }
+
+    /// Sends an `AppAction` to the background worker and applies responsive optimistic updates.
+    pub fn dispatch(&mut self, action: AppAction) {
+        if self.app.demo_mode || self.cmd_tx.is_none() {
+            self.apply_local_fallback(&action);
+            return;
+        }
+
+        // Optimistic UI feedback where appropriate
+        match &action {
+            AppAction::Connect { url, token } => {
+                // ST-14: another server shows none of the old one's sessions, and the old one's
+                // late answers are dropped until the new one says `connected`.
+                let left = pp_state::normalize_server_url(&self.app.server_url);
+                self.leaving_server = None;
+                self.awaiting_switch = false;
+                self.app.connect_keeps_current = false;
+                if pp_state::normalize_server_url(url) != left {
+                    self.forget_server_scope();
+                    self.leaving_server = Some(left);
+                    self.awaiting_switch = true;
+                }
+                self.app.server_url = url.clone();
+                self.app.server_token = token.clone();
+                self.set_pending_connect_token(url, token);
+                self.app.connection = ConnectionStatus::Connecting { url: url.clone() };
+            }
+            AppAction::SpawnLocalServer => {
+                // The local server can be the one that was left: its events are its own.
+                self.leaving_server = None;
+                self.awaiting_switch = false;
+                self.app.pending_connect_token = None;
+                self.app.pending_token_found = false;
+                self.app.connect_trial = None;
+                self.app.connect_error = None;
+                if self.app.connection.is_connected() && self.app.connection_id.is_some() {
+                    // X-161: a connection works. It stays, with its sessions, until the local
+                    // server answers; the Connect dialog shows the start and its Cancel.
+                    self.app.connect_keeps_current = true;
+                    self.local_start_try = true;
+                    self.app.active_modal = Some(ActiveModal::Connect);
+                } else {
+                    self.app.connect_keeps_current = false;
+                    self.local_start_try = false;
+                    self.app.server_token.clear();
+                    self.app.connection = ConnectionStatus::Discovering;
+                    self.app
+                        .push_connection_notice("info", "Starting local Pi Pocket server…");
+                }
+            }
+            AppAction::SwitchSession(id) => {
+                let changed = self.app.active_session != *id;
+                self.save_current_draft();
+                self.app.active_session = *id;
+                if changed {
+                    self.app.people_quote = None;
+                }
+                if let Some(cid) = *id {
+                    self.app.seen_clock.opened(cid);
+                    self.app.mark_session_seen(cid);
+                    // Seed an instant placeholder room from session metadata so switching
+                    // between sessions never flashes Home while SSE `view` is in flight.
+                    if !self.app.rooms.contains_key(&cid)
+                        && let Some(meta) = self.app.session_by_id(cid).cloned()
+                    {
+                        let mut placeholder = RoomState::default();
+                        placeholder.header.id = cid;
+                        placeholder.header.title = meta.display_title().to_string();
+                        placeholder.header.cwd = meta.cwd.clone();
+                        placeholder.header.worktree = meta.worktree.clone();
+                        placeholder.agent.cwd = meta.cwd;
+                        placeholder.agent.model_name = meta.model;
+                        self.app.rooms.insert(cid, placeholder);
+                    }
+                }
+                self.load_current_draft();
+                self.sync_notes_editor();
+                self.sync_diff_state();
+            }
+            AppAction::RespondApproval { approval_id, allow } => {
+                for room in self.app.rooms.values_mut() {
+                    room.approvals.retain(|a| a.id != *approval_id);
+                }
+                for sess in &mut self.app.sessions {
+                    if let Some(ask) = sess.approval.take_if(|a| a.id == *approval_id) {
+                        // X-85: more calls behind it keep the session in Needs you (web `answeredNow`).
+                        sess.waiting = ask.count > 1;
+                    }
+                }
+                self.app.push_notice(
+                    "info",
+                    if *allow { "Approval allowed" } else { "Approval denied" },
+                );
+            }
+            AppAction::SubscribePeeks(ids) => {
+                self.last_peeks_sent = if ids.is_empty()
+                    && self.app.inspector != pp_state::InspectorTab::Peeks
+                {
+                    None
+                } else {
+                    Some(normalized_peek_ids(ids))
+                };
+            }
+            AppAction::ViewFile { id, .. } => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    room.selected_file_line = None;
+                }
+            }
+            _ => {}
+        }
+
+        let is_switch = matches!(&action, AppAction::SwitchSession(_));
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(BackendCommand::App(action));
+        }
+        if is_switch {
+            self.sync_peeks_subscription();
+        }
+    }
+
+    /// The sessions whose peeks the app shows now (`web/peeks.js` `screenIds`): the Peeks tab's
+    /// tiles while it is open, then the working members of the open session's team bar, whose
+    /// rows say what each one does now (`web/team-bar.js` `Bar` watches its rows, CG-01). At
+    /// most 20, the server's limit (`MAX_PEEKS`).
+    pub(crate) fn wanted_peek_ids(&self) -> Vec<ConversationId> {
+        let mut ids = if self.app.inspector == pp_state::InspectorTab::Peeks {
+            crate::ui::inspector::peek_candidate_ids(self)
+        } else {
+            Vec::new()
+        };
+        if let Some(lead) = self.app.active_session {
+            if let Some(room) = self.app.rooms.get(&lead) {
+                ids.extend(
+                    room.subagents
+                        .iter()
+                        .filter(|sub| sub.busy)
+                        .map(|sub| sub.conversation_id),
+                );
+            }
+            ids.extend(
+                self.app
+                    .sessions
+                    .iter()
+                    .filter(|sess| {
+                        sess.busy
+                            && !sess.is_archived()
+                            && sess.linked_from.as_ref().map(|l| l.id) == Some(lead)
+                    })
+                    .map(|sess| sess.id),
+            );
+        }
+        let mut seen = HashSet::new();
+        ids.retain(|id| seen.insert(*id));
+        ids.truncate(20);
+        ids
+    }
+
+    /// Sends `AppAction::SubscribePeeks` when the set of sessions whose peeks show changed since
+    /// the last send (X-107, CG-01); an empty list ends them.
+    pub fn sync_peeks_subscription(&mut self) {
+        if self.app.demo_mode || self.cmd_tx.is_none() {
+            return;
+        }
+        let ids = self.wanted_peek_ids();
+        let key = normalized_peek_ids(&ids);
+        if self.last_peeks_sent.as_ref() == Some(&key) {
+            return;
+        }
+        if self.last_peeks_sent.is_none() && key.is_empty() {
+            self.last_peeks_sent = Some(key);
+            return;
+        }
+        self.dispatch(AppAction::SubscribePeeks(ids));
+    }
+
+    fn apply_local_fallback(&mut self, action: &AppAction) {
+        match action {
+            AppAction::SwitchSession(id) => {
+                let changed = self.app.active_session != *id;
+                self.save_current_draft();
+                self.app.active_session = *id;
+                if changed {
+                    self.app.people_quote = None;
+                }
+                if let Some(cid) = *id {
+                    self.app.seen_clock.opened(cid);
+                    self.app.mark_session_seen(cid);
+                    // Seed an instant placeholder room from session metadata so switching
+                    // between sessions never flashes Home while SSE `view` is in flight.
+                    if !self.app.rooms.contains_key(&cid)
+                        && let Some(meta) = self.app.session_by_id(cid).cloned()
+                    {
+                        let mut placeholder = RoomState::default();
+                        placeholder.header.id = cid;
+                        placeholder.header.title = meta.display_title().to_string();
+                        placeholder.header.cwd = meta.cwd.clone();
+                        placeholder.header.worktree = meta.worktree.clone();
+                        placeholder.agent.cwd = meta.cwd;
+                        placeholder.agent.model_name = meta.model;
+                        self.app.rooms.insert(cid, placeholder);
+                    }
+                }
+                self.load_current_draft();
+                self.sync_notes_editor();
+                self.sync_diff_state();
+            }
+            AppAction::Submit { id, text, .. } => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    let next_id = room.order.iter().copied().max().unwrap_or(100) + 1;
+                    room.entries.insert(
+                        next_id,
+                        ClientEntry::User {
+                            id: next_id,
+                            text: text.clone(),
+                            images: 0,
+                            from: Some(self.app.user.name.clone()),
+                            files: None,
+                            at: Some(1_765_970_000_000),
+                            presentation: None,
+                        },
+                    );
+                    room.order.push(next_id);
+                    room.live.busy = true;
+                    room.live_blocks = vec![ClientBlock::Text {
+                        text: format!(
+                            "*(Demo mode)* Received your prompt: **{}**\n\nConnect to a running Pi Pocket server via **Server** in the rail to stream live Pi Durable responses.",
+                            text.lines().next().unwrap_or(text)
+                        ),
+                    }];
+                }
+            }
+            AppAction::Abort(id) => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    room.live.busy = false;
+                    room.live.generation = None;
+                    room.live_blocks.clear();
+                }
+                self.app.push_notice("info", "Stopped active run");
+            }
+            AppAction::RespondApproval { approval_id, allow } => {
+                for room in self.app.rooms.values_mut() {
+                    room.approvals.retain(|a| a.id != *approval_id);
+                }
+                for sess in &mut self.app.sessions {
+                    if let Some(ask) = sess.approval.take_if(|a| a.id == *approval_id) {
+                        // X-85: more calls behind it keep the session in Needs you (web `answeredNow`).
+                        sess.waiting = ask.count > 1;
+                    }
+                }
+                self.app.push_notice(
+                    "info",
+                    if *allow { "Approved command" } else { "Denied command" },
+                );
+            }
+            AppAction::SetPlan { id, on } => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    room.plan = Some(pp_protocol::types::PlanState {
+                        on: *on,
+                        by: Some(self.app.user.name.clone()),
+                        at: None,
+                    });
+                }
+            }
+            AppAction::ApprovePlan(id) => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    room.plan = None;
+                }
+                self.app.push_notice("info", "Plan approved");
+            }
+            AppAction::Configure {
+                id,
+                model,
+                thinking_level,
+                cwd,
+            } => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    if let Some(m) = model {
+                        room.agent.model = Some(m.clone());
+                        if let Some(ms) = self
+                            .app
+                            .models
+                            .iter()
+                            .find(|x| x.provider == m.provider && x.id == m.model_id)
+                        {
+                            room.agent.model_name = Some(ms.name.clone());
+                            room.agent.context_window = Some(ms.context_window);
+                        }
+                    }
+                    if let Some(tl) = thinking_level {
+                        room.agent.thinking_level = tl.clone();
+                    }
+                    if let Some(dir) = cwd {
+                        room.agent.cwd = dir.clone();
+                        room.header.cwd = dir.clone();
+                    }
+                }
+            }
+            AppAction::SendChat {
+                id,
+                text,
+                quote_entry_id,
+            } => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    let quote = quote_entry_id.map(|entry_id| {
+                        let excerpt = room
+                            .entries
+                            .get(&entry_id)
+                            .map(full_entry_markdown)
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| format!("Entry #{entry_id}"));
+                        pp_protocol::types::ChatQuote {
+                            entry_id,
+                            text: excerpt,
+                        }
+                    });
+                    room.chat.push(pp_protocol::types::ChatMessage {
+                        id: format!("local-{}", room.chat.len() + 1),
+                        user_id: self.app.user.id.clone(),
+                        name: if self.app.user.name.is_empty() {
+                            "You".into()
+                        } else {
+                            self.app.user.name.clone()
+                        },
+                        text: text.clone(),
+                        at: 1_765_970_000_000,
+                        kind: None,
+                        mentions: None,
+                        quote,
+                    });
+                }
+            }
+            AppAction::TogglePin { id, entry_id } => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    if let Some(pos) = room.pins.iter().position(|p| p.entry_id == Some(*entry_id)) {
+                        room.pins.remove(pos);
+                    } else {
+                        room.pins.push(pp_protocol::types::PinItem {
+                            entry_id: Some(*entry_id),
+                            chat_id: None,
+                            by: Some(self.app.user.name.clone()),
+                            at: None,
+                        });
+                    }
+                }
+            }
+            AppAction::ToggleReaction { id, entry_id, emoji } => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    let key = entry_id.to_string();
+                    let by_emoji = room.reactions.entry(key).or_default();
+                    let users = by_emoji.entry(emoji.clone()).or_default();
+                    let uid = self.app.user.id.clone();
+                    if let Some(p) = users.iter().position(|u| u == &uid) {
+                        users.remove(p);
+                    } else {
+                        users.push(uid);
+                    }
+                }
+            }
+            AppAction::SaveNotes { id, text, rev } => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    room.notes = Some(pp_protocol::types::NotesEvent {
+                        conversation_id: *id,
+                        text: text.clone(),
+                        rev: rev + 1,
+                        by: Some(self.app.user.name.clone()),
+                        at: None,
+                    });
+                }
+                self.app.push_notice("info", "Notes saved");
+            }
+            AppAction::CreateSession { cwd, title, .. } => {
+                let next_id = self.app.sessions.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+                let item = pp_protocol::types::SessionListItem {
+                    id: next_id,
+                    title: title.clone().or_else(|| Some("New session".into())),
+                    cwd: cwd.clone(),
+                    updated_at: 1_765_970_000_000,
+                    ..Default::default()
+                };
+                let mut room = RoomState::default();
+                room.header.id = next_id;
+                room.header.title = item.display_title().to_string();
+                room.header.cwd = cwd.clone();
+                room.agent.cwd = cwd.clone();
+                self.app.sessions.insert(0, item);
+                self.app.rooms.insert(next_id, room);
+                self.app.active_modal = None;
+                self.select_session(next_id);
+            }
+            AppAction::Connect { url, token } => {
+                self.app.server_url = url.clone();
+                self.app.server_token = token.clone();
+                self.app.pending_connect_token = None;
+                self.app.push_notice("warning", "Network worker inactive in demo mode");
+            }
+            AppAction::ViewFile { id, .. } => {
+                if let Some(room) = self.app.rooms.get_mut(id) {
+                    room.selected_file_line = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens a rich desktop overlay (mapping `ModelPicker`/`Shortcuts` cleanly onto existing modals).
+    pub fn open_overlay(&mut self, ov: Overlay) {
+        let was_agy = matches!(self.overlay, Some(Overlay::AgyRunView));
+        let now_agy = matches!(ov, Overlay::AgyRunView);
+        if was_agy && !now_agy {
+            self.agy_stop_armed = false;
+            self.send_command(BackendCommand::StopAgyPolling);
+        }
+        match ov {
+            Overlay::ModelPicker => {
+                self.overlay = None;
+                self.app.active_modal = Some(ActiveModal::ModelPicker);
+            }
+            Overlay::Shortcuts => {
+                self.overlay = None;
+                self.app.active_modal = Some(ActiveModal::Shortcuts);
+            }
+            other => {
+                self.app.active_modal = None;
+                self.overlay = Some(other);
+            }
+        }
+        if now_agy {
+            self.agy_stop_armed = false;
+            self.agy_expand_all = false;
+            self.agy_expanded_steps.clear();
+            self.agy_step_diffs.clear();
+            if let Some(viewer) = self.agy_run_viewer.as_ref() {
+                let conv_id = viewer.conv_id;
+                let run_id = viewer.run_id.clone();
+                self.send_command(BackendCommand::StartAgyPolling { conv_id, run_id });
+            }
+        }
+        if matches!(self.overlay, Some(Overlay::Trust))
+            && let Some(cid) = self.app.active_session
+        {
+            self.maybe_load_trust(cid, true);
+        }
+    }
+
+    pub fn sync_extension_setting_edits(&mut self, slug: &str) {
+        if let Some(schema) = self.app.extension_settings.get(slug).cloned() {
+            for field in &schema.fields {
+                let edit_key = format!("{slug}:{}", field.name);
+                let val_str = if field.secret.unwrap_or(false) {
+                    String::new()
+                } else {
+                    match schema.values.get(&field.name) {
+                        Some(serde_json::Value::String(s)) => s.clone(),
+                        Some(serde_json::Value::Number(n)) => n.to_string(),
+                        _ => String::new(),
+                    }
+                };
+                self.ext_setting_edits
+                    .insert(edit_key, TextEdit::new(&val_str));
+            }
+            self.ext_setting_drafts.remove(slug);
+        }
+    }
+
+    pub fn sync_auto_compact_edit(&mut self) {
+        let model_key = self
+            .app
+            .active_room()
+            .and_then(|r| r.agent.model.as_ref())
+            .map(|m| format!("{}/{}", m.provider, m.model_id));
+        let existing = model_key
+            .as_deref()
+            .and_then(|k| self.app.server_meta.model_auto_compact_at.get(k))
+            .copied();
+        let text = existing.map(pp_state::format_token_count).unwrap_or_default();
+        self.auto_compact_edit.replace_text(&text);
+    }
+
+    pub fn apply_scene(&mut self, scene: &str) {
+        self.workspace_board = None;
+        self.overlay = None;
+        self.surface_pending.clear();
+        self.surface_confirm = None;
+        self.team_bar_open.clear();
+        self.team_bar_show_finished.clear();
+        let scene_lower = scene.trim().to_ascii_lowercase();
+        if scene_lower == "stress" {
+            apply_demo_scene(&mut self.app, "chat");
+            // Simulate a heavy real-world server with 226 sessions!
+            let base_len = self.app.sessions.len();
+            for i in base_len..226 {
+                let id = 1000 + i as u64;
+                self.app.sessions.push(pp_protocol::types::SessionListItem {
+                    id,
+                    title: Some(format!("Session #{id} · Refactor worker module {}", i % 17)),
+                    cwd: format!("/home/user/Development/project-{}", i % 9),
+                    updated_at: 1_760_000_000_000 - (i as u64 * 60_000),
+                    model: Some("claude-sonnet-4-6".into()),
+                    ..Default::default()
+                });
+            }
+            self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
+        } else {
+            apply_demo_scene(&mut self.app, &scene_lower);
+        }
+        if scene_lower == "boards" {
+            self.workspace_board = Some(WorkspaceBoard::Subagents);
+        } else if scene_lower == "ask"
+            && let Some(active_id) = self.app.active_session
+        {
+            self.team_bar_open.insert(active_id, true);
+            self.team_bar_show_finished.insert(active_id, true);
+        }
+        self.theme_id = palette_at(self.app.palette_index).id.to_string();
+        self.last_synced_palette_index = self.app.palette_index;
+        self.connect_url_edit.replace_text(&self.app.server_url);
+        self.launcher_edit.replace_text(&self.app.launcher_query);
+        self.sync_notes_editor();
+        self.sync_diff_state();
+        self.load_current_draft();
+    }
+
+    /// Requests `GET /api/c/:id/trust` when the owner is viewing a live session whose current
+    /// folder has not been loaded yet (or when `force` is true, as when opening `/trust`).
+    pub fn maybe_load_trust(&mut self, conv_id: ConversationId, force: bool) {
+        if self.cmd_tx.is_none() || self.app.demo_mode {
+            return;
+        }
+        let Some(room) = self.app.rooms.get(&conv_id) else {
+            return;
+        };
+        if !trust_available(self, room) {
+            return;
+        }
+        let cwd = effective_room_cwd(room);
+        if cwd.is_empty() {
+            return;
+        }
+        let already_known = !force
+            && (self
+                .trust_requested_for
+                .get(&conv_id)
+                .is_some_and(|prev| prev == cwd)
+                || room
+                    .project_trust
+                    .as_ref()
+                    .is_some_and(|(for_cwd, _)| for_cwd == cwd));
+        if already_known {
+            return;
+        }
+        self.trust_requested_for.insert(conv_id, cwd.to_string());
+        self.trust_load_error.remove(&conv_id);
+        self.send_command(BackendCommand::LoadTrust { id: conv_id });
+    }
+
+    /// Submits an owner trust choice (`POST /api/c/:id/trust`) unless a save is already in flight.
+    pub fn set_project_trust(&mut self, conv_id: ConversationId, choice: TrustChoice) {
+        if self.trust_saving == Some(conv_id) {
+            return;
+        }
+        self.trust_saving = Some(conv_id);
+        self.send_command(BackendCommand::SetTrust {
+            id: conv_id,
+            choice,
+        });
+    }
+
+    /// Hides the trust bar for `folder` in this window/tab until restart ("Not now", P-050).
+    pub fn defer_project_trust(&mut self, folder: String) {
+        self.trust_deferred_folders.insert(folder);
+    }
+
+    /// Returns `true` when `entry_id` is already loaded and drawable in `conv_id`'s transcript.
+    pub(crate) fn room_has_loaded_entry(&self, conv_id: ConversationId, entry_id: u64) -> bool {
+        self.app.rooms.get(&conv_id).is_some_and(|room| {
+            if room.entries.contains_key(&entry_id) {
+                let start = pp_state::loaded_from(room);
+                if !room.order[..start].contains(&entry_id) {
+                    return true;
+                }
+            }
+            room.history_entries.iter().any(|e| e.id() == entry_id)
+        })
+    }
+
+    /// Highlights `entry_id` and scrolls to it once loaded, fetching history around it if needed (P-095).
+    pub fn jump_to_transcript_entry(&mut self, conv_id: ConversationId, entry_id: u64) {
+        self.highlighted_entry_id = Some(entry_id);
+        if self.room_has_loaded_entry(conv_id, entry_id) {
+            self.pending_scroll_to_entry = None;
+            self.scroll_to_entry_id = Some(entry_id);
+        } else {
+            self.scroll_to_entry_id = None;
+            self.pending_scroll_to_entry = Some((conv_id, entry_id));
+            self.send_command(BackendCommand::LoadEarlierHistory {
+                id: conv_id,
+                before: None,
+                around: Some(entry_id),
+                until: None,
+            });
+        }
+    }
+
+    /// Finishes a pending history jump after `ServerEvent::HistoryLoaded` is applied (P-095).
+    pub(crate) fn on_history_loaded_scroll(
+        &mut self,
+        conv_id: ConversationId,
+        around: Option<u64>,
+    ) {
+        let Some((pending_cid, pending_eid)) = self.pending_scroll_to_entry else {
+            return;
+        };
+        if pending_cid != conv_id {
+            return;
+        }
+        if self.room_has_loaded_entry(conv_id, pending_eid) {
+            self.pending_scroll_to_entry = None;
+            if self.app.active_session == Some(conv_id) {
+                self.scroll_to_entry_id = Some(pending_eid);
+            }
+        } else if around == Some(pending_eid) {
+            self.pending_scroll_to_entry = None;
+        }
+    }
+}
+
+/// Active working directory of `room` (`agent.cwd` when present, else `header.cwd`).
+pub(crate) fn effective_room_cwd(room: &RoomState) -> &str {
+    if !room.agent.cwd.is_empty() {
+        room.agent.cwd.as_str()
+    } else {
+        room.header.cwd.as_str()
+    }
+}
+
+/// Whether `conv_id`'s worktree has been released (checked on both room header and session list).
+pub(crate) fn is_worktree_released(s: &DesktopState, conv_id: ConversationId) -> bool {
+    s.app
+        .rooms
+        .get(&conv_id)
+        .is_some_and(|r| r.header.worktree_released.is_some())
+        || s.app
+            .session_by_id(conv_id)
+            .is_some_and(|sess| sess.worktree_released.is_some())
+}
+
+/// Only the owner decides project trust, and not after a worktree has been released (`web/trust.js:17`).
+pub(crate) fn trust_available(s: &DesktopState, room: &RoomState) -> bool {
+    s.app.user.role.eq_ignore_ascii_case("owner") && !is_worktree_released(s, room.header.id)
+}
+
+/// Loaded [`ProjectTrust`] for `room`, only when it matches `room`'s current folder (`web/trust.js:37`).
+pub(crate) fn current_trust(room: &RoomState) -> Option<&ProjectTrust> {
+    let cwd = effective_room_cwd(room);
+    if cwd.is_empty() {
+        return None;
+    }
+    room.project_trust
+        .as_ref()
+        .and_then(|(for_cwd, info)| (for_cwd == cwd).then_some(info))
+}
+
+/// Formats skill names as `"deploy, review, and 3 more"` (`web/trust.js:78`).
+pub(crate) fn format_skill_names(skills: &[NamedSkill], most: usize) -> String {
+    if skills.len() <= most {
+        return skills
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+    }
+    let head = skills[..most]
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{head}, and {} more", skills.len() - most)
+}
+
+/// Formats the confirmation toast after `POST /api/c/:id/trust` (`web/trust.js:109-129`).
+pub(crate) fn format_trust_notice(
+    choice: TrustChoice,
+    info: &ProjectTrust,
+    home: Option<&str>,
+) -> String {
+    if !info.trusted {
+        return "Not trusted: project model defaults and its own skills stay off. /trust changes that."
+            .to_string();
+    }
+    let where_str = if choice == TrustChoice::TrustParent {
+        let parent = info.parent.as_deref().unwrap_or(&info.folder);
+        format!(
+            "{} and the folders in it",
+            pp_state::paths::short_path(parent, home)
+        )
+    } else {
+        "this project".to_string()
+    };
+    let skills = if !info.skills.is_empty() {
+        format!(
+            " Pi has its skills from now on: {}.",
+            format_skill_names(&info.skills, 3)
+        )
+    } else {
+        String::new()
+    };
+    let defaults = if info.settings {
+        " Project model defaults apply only to later new sessions; this session will not change."
+    } else {
+        ""
+    };
+    format!("Trusted {where_str}.{skills}{defaults}")
+}

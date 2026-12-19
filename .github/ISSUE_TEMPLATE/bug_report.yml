@@ -1,0 +1,66 @@
+name: Bug report
+description: Something in Pi Pocket Desktop does not work as expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. Pi Pocket Desktop is an alpha, so details about your system help a lot.
+        For a security problem, do not use this form: see [SECURITY.md](https://github.com/TannerMidd/pi-pocket-desktop/blob/main/SECURITY.md).
+  - type: input
+    id: os
+    attributes:
+      label: OS and version
+      placeholder: "Arch Linux, Ubuntu 24.04, macOS 15.2, Windows 11 24H2"
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: Pi Pocket Desktop version or commit
+      placeholder: "v0.1.0-alpha.1, or a commit id for a source build"
+    validations:
+      required: true
+  - type: input
+    id: server-version
+    attributes:
+      label: Pi Pocket server version
+      description: The bundled server, or the version of the server you connect to.
+      placeholder: "0.36.1"
+  - type: input
+    id: system
+    attributes:
+      label: GPU, desktop session, and screen scale
+      placeholder: "AMD RX 7800 XT, Wayland (Hyprland), scale 1.5"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open …
+        2. Click …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: Add a screenshot if it helps.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log tail
+      description: |
+        Run `pi-pocket-desktop` from a terminal and paste the last 50 lines it printed.
+        **Remove tokens, addresses, and paths that you do not want to share.**
+      render: text

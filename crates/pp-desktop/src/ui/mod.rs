@@ -1,19 +1,33 @@
+pub mod account;
 pub mod boards;
 pub mod composer;
 pub mod design;
 pub mod home;
 pub mod icons;
 pub mod inspector;
+pub mod markdown;
+mod memo_versions;
 pub mod overlays;
+pub mod overlays_parity;
+pub(crate) mod pane_focus;
 pub mod rail;
+pub mod server_compat;
 pub mod sheets_extensions;
+pub mod sheets_relay;
+pub mod sheets_sandbox;
 pub mod sheets_settings;
 pub mod sheets_tools;
 pub mod sidebar;
 pub mod status_line;
 pub mod surfaces;
+pub(crate) mod tab_list;
 pub mod topbar;
+pub mod working_mark;
 pub mod transcript;
+#[cfg(test)]
+mod a11y_budget_tests;
+#[cfg(test)]
+mod own1c_tests;
 
 use rune::{Cursor, Cx, El, col, el, memo, row, text};
 use rune_kit::Kit;
@@ -21,32 +35,72 @@ use rune_kit::Kit;
 use crate::app_state::{ActiveResizeGuide, DesktopState, ResizeKind};
 use crate::theme_kit::{PocketTokens, build_kit_cached_for_state};
 
+/// Memo version of `sidebar-panel` (`render_sidebar`). Kept cheap so unchanged poll ticks
+/// produce the exact same hash and do not rebuild the sidebar.
+pub(crate) fn sidebar_memo_version(s: &DesktopState) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let sidebar_width_bucket =
+        (s.sidebar_pane.width().clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH) / 8.0).floor() as u32;
+
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (
+        (
+            s.app.sessions_rev,
+            s.app.active_session,
+            s.app.rail_dest as u8,
+            s.app.sidebar_tab as u8,
+            s.app.sidebar_search.as_str(),
+            s.sidebar_search_edit.text.as_str(),
+        ),
+        (
+            s.quiet_expanded,
+            s.sidebar_limit,
+            sidebar_width_bucket,
+            s.app.expanded_families.len(),
+            s.app.multi_selected.len(),
+            s.app.tag_filter.len(),
+            s.app.session_tags.len(),
+        ),
+        (
+            s.app.connection.label(),
+            s.app.guard.enabled,
+            s.app.guard.ready,
+            s.app.guard.available,
+            sidebar::activity_boards_memo_key(s),
+            account::account_memo_key(s),
+            sheets_relay::relay_sidebar_memo_key(s),
+            sheets_sandbox::sandbox_sidebar_memo_key(s),
+            server_compat::feature_mask(s),
+        ),
+    )
+        .hash(&mut h);
+    h.finish()
+}
+
 /// Root view of Pi Pocket Desktop (`AppSpec::view`).
-pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
+pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
+    crate::theme_kit::follow_system_scheme(cx);
     let k = build_kit_cached_for_state(s);
+    crate::theme_kit::apply_view_defaults(cx, &k);
     let t = k.ext::<PocketTokens>().into_owned();
     let theme_key = s.theme_memo_key();
+    // The view reads the window width (not the height) to place the inspector.
+    let window_w = cx.window_width();
 
     let mut workspace = row()
         .key("root-workspace")
+        .on_focus_within_change(note_workspace_focus)
+        .on_selection_change(composer::note_quote_selection)
         .w_full()
         .h_full()
         .min_h(0.0)
-        .padding(8.0)
-        .gap(6.0)
+        .padding(ROOT_PAD)
+        .gap(ROOT_GAP)
         .fill(t.desk);
 
     // 1 + 2. Unified Left Navigation Window (Places Rail + Resizable Sidebar with zero gap)
-    let rail_ver = (
-        s.app.sessions_rev,
-        s.app.active_session,
-        s.app.rail_dest as u8,
-        s.app.sidebar_folded,
-        s.app.connection.label(),
-        s.app.user.name.as_str(),
-        s.workspace_board.is_some(),
-        theme_key,
-    );
+    let rail_ver = (memo_versions::rail_version(s), theme_key);
 
     let mut nav_window = row()
         .key("nav-window")
@@ -56,44 +110,35 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
         .radius(t.r_window)
         .border(1.0, t.window_border)
         .clip_rounded(t.r_window)
-        .child(memo("rail-memo", rail_ver, || rail::render_rail(s, &k)));
+        .child(memo("rail", rail_ver, || rail::render_rail(s, &k)));
 
-    if !s.app.sidebar_folded {
-        let sb_width = s.sidebar_pane.width().clamp(220.0, 480.0);
-        let sidebar_ver = (
-            (
-                s.app.sessions_rev,
-                s.app.active_session,
-                s.app.split_session,
-                s.app.rail_dest as u8,
-                s.app.sidebar_tab as u8,
-                s.app.sidebar_search.as_str(),
-                s.sidebar_search_edit.text.as_str(),
-            ),
-            (
-                s.quiet_expanded,
-                s.sidebar_limit,
-                s.recent_filter_pinned,
-                s.app.expanded_families.len(),
-                s.app.multi_selected.len(),
-                s.app.tag_filter.len(),
-                s.app.session_tags.len(),
-            ),
-            (
-                s.app.connection.label(),
-                s.app.guard.enabled,
-                s.app.guard.ready,
-                s.app.guard.available,
-                theme_key,
-            ),
-        );
+    // The sidebar gives way before the conversation column gets under its floor (the saved
+    // width stays as it is).
+    let sb_max = sidebar_fit_max(window_w);
+    let sb_width = (!s.app.sidebar_folded).then(|| {
+        s.sidebar_pane
+            .width()
+            .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+            .min(sb_max)
+    });
+    let insp_place = s.app.inspector.is_open().then(|| {
+        place_inspector(
+            window_w,
+            sb_width,
+            s.inspector_pane.width(),
+            inspector_max_width(s.app.inspector),
+        )
+    });
+
+    if let Some(sb_width) = sb_width {
+        let sidebar_ver = (sidebar_memo_version(s), theme_key);
         nav_window = nav_window.child(
             col()
                 .key("sidebar-slot")
                 .w(sb_width)
                 .h_full()
                 .min_h(0.0)
-                .child(memo("sidebar-memo", sidebar_ver, || {
+                .child(memo("sidebar-panel", sidebar_ver, || {
                     sidebar::render_sidebar(s, &k)
                 })),
         );
@@ -109,9 +154,9 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
                 .is_some_and(|g| g.kind == ResizeKind::Sidebar),
             t.hair,
             t.brand,
-            (220.0, 480.0),
+            (SIDEBAR_MIN_WIDTH, sb_max),
             |s| s.sidebar_pane.width(),
-            |s, w| s.sidebar_pane.set_width(w.clamp(220.0, 480.0)),
+            |s, w| s.sidebar_pane.set_width(w.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)),
             1.0,
         ));
     }
@@ -130,31 +175,29 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
         .grow(1.0)
         .h_full()
         .min_h(0.0)
-        .min_w(320.0)
+        .min_w(MAIN_MIN_WIDTH_FLOOR)
         .fill(t.pane)
         .radius(t.r_window)
         .border(1.0, main_border)
         .clip_rounded(t.r_window);
+
+    if let Some(banner) = server_compat::render_server_compat_banner(s, &k) {
+        main_pane = main_pane.child(banner);
+    }
 
     // Optional horizontal numbered session tabs strip (memoized)
     if s.app.show_session_tabs && !s.app.sessions.is_empty() {
         let tabs_ver = (
             s.app.sessions_rev,
             s.app.active_session,
-            s.app.split_session,
             theme_key,
         );
-        main_pane = main_pane.child(memo("session-tabs-memo", tabs_ver, || {
+        main_pane = main_pane.child(memo("session-tabs", tabs_ver, || {
             topbar::render_session_tabs(s, &k)
         }));
     }
 
-    let has_notices = !s.app.notices.is_empty() || !s.undo_archive_ids.is_empty();
-
     if let Some(board) = s.workspace_board.as_ref() {
-        if has_notices {
-            main_pane = main_pane.child(topbar::render_notices(s, &k));
-        }
         main_pane = main_pane.child(boards::render_workspace_board(s, board, &k));
     } else if let Some(room) = s.app.active_room() {
         let rid = room.header.id;
@@ -173,86 +216,24 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
             .iter()
             .filter(|a| a.is_unresolved_failure())
             .count();
-        let topbar_ver = (
-            (
-                rid,
-                room.header.title.as_str(),
-                room.live.busy,
-                room.approvals.len(),
-                room.changes.as_ref().map_or(0, |c| c.files.len()),
-                room.viewers.len(),
-                room.plan.as_ref().map(|p| p.on),
-            ),
-            (
-                sub_busy_count,
-                sub_wait_count,
-                sub_fail_count,
-                s.app.inspector.is_open(),
-                s.app.inspector as u8,
-                s.app.split_session,
-                s.app.session_tags.get(&rid).map_or(0, Vec::len),
-                s.team_bar_open.get(&rid).copied().unwrap_or(false),
-                theme_key,
-            ),
-        );
+        let topbar_ver = (memo_versions::topbar_version(s, room, rid), theme_key);
         let linked_ver = (s.app.sessions_rev, rid, theme_key);
         main_pane = main_pane
-            .child(memo("topbar-memo", topbar_ver, || {
+            .child(memo(format!("topbar-{rid}"), topbar_ver, || {
                 topbar::render_topbar(s, room, &k)
             }))
-            .child(memo("linked-bar-memo", linked_ver, || {
+            .child(memo(format!("linked-sessions-bar-{rid}"), linked_ver, || {
                 topbar::render_linked_sessions_bar(s, room, &k)
             }));
 
-        if has_notices {
-            main_pane = main_pane.child(topbar::render_notices(s, &k));
-        }
-
-        // Primary or Dual-Pane Split Transcript area
-        let transcript_area = if let Some(split_room) = s.app.split_room() {
-            row()
-                .key("split-transcript-row")
-                .grow(1.0)
-                .w_full()
-                .min_h(0.0)
-                .child(
-                    col()
-                        .key("primary-split-col")
-                        .grow(1.0)
-                        .h_full()
-                        .min_h(0.0)
-                        .min_w(0.0)
-                        .child(transcript::render_transcript_pane(
-                            s, room, "primary", false, &k,
-                        )),
-                )
-                .child(
-                    el().key("split-divider")
-                        .w(1.0)
-                        .h_full()
-                        .fill(t.hair_strong),
-                )
-                .child(
-                    col()
-                        .key("secondary-split-col")
-                        .grow(1.0)
-                        .h_full()
-                        .min_h(0.0)
-                        .min_w(0.0)
-                        .child(transcript::render_transcript_pane(
-                            s, split_room, "split", true, &k,
-                        )),
-                )
-        } else {
-            col()
-                .key("single-transcript-col")
-                .grow(1.0)
-                .w_full()
-                .min_h(0.0)
-                .child(transcript::render_transcript_pane(
-                    s, room, "primary", false, &k,
-                ))
-        };
+        let transcript_area = col()
+            .key("single-transcript-col")
+            .grow(1.0)
+            .w_full()
+            .min_h(0.0)
+            .child(transcript::render_transcript_pane(
+                s, room, "primary", &k,
+            ));
 
         let mut sub_done_count = 0usize;
         let mut sub_stopped_count = 0usize;
@@ -300,62 +281,45 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
                 s.app.work_cleared_at.get(&rid).copied().unwrap_or(0),
                 theme_key,
             ),
+            // The jobs of worker sessions, the Stop-jobs box, and who may allow a call (X-101).
+            (
+                s.app.background_rev,
+                s.team_bar_stop_jobs,
+                s.app.server_meta.approval_rule.as_deref(),
+                s.app.user.role.as_str(),
+                s.app.user.id.as_str(),
+                // A new peek changes what a working row does now (CG-02).
+                s.app.peeks_rev,
+            ),
         );
 
         main_pane = main_pane
             .child(transcript_area)
-            .child(memo("team-bar-memo", team_bar_ver, || {
+            .child(memo(format!("team-bar-wrap-{rid}"), team_bar_ver, || {
                 boards::render_team_bar(s, room, &k)
             }))
             .child(composer::render_composer(s, room, &k));
     } else {
-        if has_notices {
-            main_pane = main_pane.child(topbar::render_notices(s, &k));
-        }
         main_pane = main_pane.child(home::render_home(s, &k));
     }
 
     let active_room_ref = s.app.active_room();
-    let status_room_sig = active_room_ref.map(|r| {
-        (
-            (
-                r.header.id,
-                r.stats.context_tokens.unwrap_or(0),
-                r.stats.ttft_ms.unwrap_or(0),
-                r.stats.tokens_per_sec.map_or(0, |v| (v * 10.0) as u64),
-                r.stats.cache_rate.map_or(0, |v| (v * 100.0) as u64),
-                (r.header.spend.spent * 100.0) as u64,
-            ),
-            (
-                r.background.len(),
-                r.agy_runs.len(),
-                r.ask_someone_questions.len(),
-                r.schedules.len(),
-                r.viewers.len(),
-            ),
-        )
-    });
     let status_ver = (
-        (
-            s.app.connection.label(),
-            s.app.sessions_rev,
-            s.app.guard.enabled,
-            s.app.guard.ready,
-            s.app.guard.available,
-            s.app.usage_snapshot.as_ref().map(|u| u.providers.len()),
-        ),
-        (status_room_sig, theme_key),
+        memo_versions::status_version(s, active_room_ref),
+        theme_key,
     );
-    main_pane = main_pane.child(memo("status-line-memo", status_ver, || {
+    main_pane = main_pane.child(memo("status-line", status_ver, || {
         status_line::render_status_line(s, active_room_ref, &k)
     }));
 
-    workspace = workspace.child(main_pane);
-
-    // 4. Right Docked Inspector Window (Files / Changes Diff / People / Peeks / Subagents / Design)
-    if s.app.inspector.is_open() {
-        let insp_max = inspector_max_width(s.app.inspector);
-        let insp_width = s.inspector_pane.width().clamp(INSPECTOR_MIN_WIDTH, insp_max);
+    // 4. Right Inspector Window (Files / Changes Diff / People / Peeks / Subagents / Design):
+    // docked beside the conversation, or over it in a narrow window.
+    let mut docked_inspector = None;
+    if let Some(place) = insp_place {
+        let frame = inspector::InspectorFrame {
+            width: place.width,
+            overlay: place.overlay,
+        };
         let insp_memoizable = matches!(
             s.app.inspector,
             pp_state::InspectorTab::Changes
@@ -368,7 +332,14 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
             let insp_room_sig = active_room_ref.map(|r| {
                 (
                     r.header.id,
-                    r.changes.as_ref().map_or(0, |c| c.files.len()),
+                    r.changes.as_ref().map(|c| {
+                        (
+                            c.repo.is_some(),
+                            c.files.len(),
+                            c.pi_only.len(),
+                            c.pi_only.first().map(|p| (p.path.as_str(), p.entry_id)),
+                        )
+                    }),
                     r.files.len(),
                     r.subagents.len(),
                     r.artifacts.len(),
@@ -377,33 +348,57 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
                     r.selected_file_path.as_deref(),
                     r.selected_file_view
                         .as_ref()
-                        .map(|f| (f.path.as_str(), f.size)),
+                        .map(|f| (f.path.as_str(), f.size, r.selected_file_line)),
                 )
             });
             let insp_ver = (
                 (
+                    frame.overlay,
+                    inspector::header_version(s, frame),
                     s.app.inspector as u8,
                     s.app.sessions_rev,
                     s.app.diff_split,
                     s.diff_wrap,
                     s.diff_selected_idx,
                     s.app.viewed_diffs.len(),
-                    s.app.peeks.len(),
+                    s.app.peeks_rev,
                     s.app.subagents_board.len(),
                     s.decoded_images.len(),
                 ),
                 (
                     insp_room_sig,
+                    s.app.user.role.as_str(),
+                    // Peeks: who may allow a call (X-130).
+                    s.app.server_meta.approval_rule.as_deref(),
+                    s.app.user.id.as_str(),
                     s.file_filter_edit.text.as_str(),
                     theme_key,
                 ),
             );
-            memo("inspector-memo", insp_ver, || {
-                inspector::render_inspector(s, &k)
+            memo("inspector-window", insp_ver, || {
+                inspector::render_inspector(s, &k, frame)
             })
         } else {
-            inspector::render_inspector(s, &k)
+            inspector::render_inspector(s, &k, frame)
         };
+        let slot = col()
+            .key("inspector-slot")
+            .w(place.width)
+            .min_h(0.0)
+            .child(insp_el);
+        if place.overlay {
+            // Over the conversation, right-aligned and full height (pinned to the top, right
+            // and bottom inside the main pane's border), under its rounded clip. No resize
+            // gutter in this mode.
+            main_pane = main_pane.child(slot.pin(None, Some(1.0), Some(1.0), Some(1.0)));
+        } else {
+            docked_inspector = Some((slot.h_full(), place.max_width));
+        }
+    }
+
+    workspace = workspace.child(main_pane);
+
+    if let Some((slot, fit_max)) = docked_inspector {
         workspace = workspace
             .child(resize_gutter(
                 "inspector-resize",
@@ -412,7 +407,7 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
                     .is_some_and(|g| g.kind == ResizeKind::Inspector),
                 t.hair,
                 t.brand,
-                (INSPECTOR_MIN_WIDTH, insp_max),
+                (INSPECTOR_MIN_WIDTH, fit_max),
                 |s| s.inspector_pane.width(),
                 |s, w| {
                     let max_w = inspector_max_width(s.app.inspector);
@@ -421,36 +416,181 @@ pub fn render_root(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
                 },
                 -1.0,
             ))
-            .child(
-                col()
-                    .key("inspector-slot")
-                    .w(insp_width)
-                    .h_full()
-                    .min_h(0.0)
-                    .child(insp_el),
-            );
+            .child(slot);
     }
 
     let mut overlay_layer = overlays::render_overlays(s, &k);
+    // SH-02: an overlay that opened while nothing had focus gives focus to the composer when
+    // it closes. With an opener, Rune's modal layer gives focus back to it.
+    if !s.workspace_had_focus && s.app.active_session.is_some() {
+        overlay_layer = overlay_layer
+            .into_iter()
+            .map(|o| o.focus_return(COMPOSER_FOCUS))
+            .collect();
+    }
+    // X-185: the Reply pill sits next to the selected lines. The view reads their boxes only
+    // while a released selection holds a passage, so a drag does not run it every frame.
+    if let Some(pick) = s.reply_selection.as_deref() {
+        let rects = cx.selection_rects();
+        let view = (!pick.bounds.is_empty())
+            .then(|| cx.layout(&pick.bounds))
+            .flatten();
+        if let Some(pill) = composer::render_reply_pill(s, &rects, view, &k) {
+            overlay_layer.push(pill);
+        }
+    }
+    if !s.app.notices.is_empty() || !s.undo_archive_ids.is_empty() {
+        overlay_layer.push(topbar::render_notices(s, &k));
+    }
     if let Some(guide) = s.active_resize {
         overlay_layer.push(render_resize_guide_overlay(guide, &k, &t));
     }
     rune_kit::root(workspace, overlay_layer)
+        .on_focus_within_change(note_window_focus)
+        .on_paste(sheets_tools::handle_browser_stage_paste)
+}
+
+/// The composer's text area is the first control in this box that can take focus.
+const COMPOSER_FOCUS: &str = "composer-card-inner";
+
+/// Whether focus currently sits inside a modal layer rendered within `root-workspace` (X-233).
+pub(crate) fn focus_in_workspace_modal(tx: &rune::Tx) -> bool {
+    if tx.focus_within("composer-send-mode-menu")
+        || tx.focus_within("family-filter-menu")
+        || tx.focus_within("family-sort-menu")
+    {
+        return true;
+    }
+    tx.focused_path().is_some_and(|path| {
+        path.split('/')
+            .any(|seg| seg.starts_with("topbar-more-menu-"))
+    })
+}
+
+/// SH-02 / X-233: focus came into the workspace, or left it. It keeps its value when focus goes
+/// into an overlay (the overlay's opener had focus) or into an in-workspace modal layer (such as
+/// the top-bar More menu), so a redraw while that modal is open does not drop the composer
+/// fallback.
+fn note_workspace_focus(s: &mut DesktopState, within: bool, tx: &mut rune::Tx) {
+    if within {
+        if !focus_in_workspace_modal(tx) {
+            s.workspace_had_focus = true;
+        }
+    } else if tx.focused().is_none() {
+        s.workspace_had_focus = false;
+    }
+}
+
+/// SH-02: focus left the window's content: nothing has focus. While an overlay is open, the
+/// value stays: focus goes nowhere for a moment when a menu row opens a sheet in the menu's
+/// place, and the sheet keeps the menu's opener.
+fn note_window_focus(s: &mut DesktopState, within: bool, _tx: &mut rune::Tx) {
+    let overlay_open =
+        s.app.active_modal.is_some() || s.overlay.is_some() || s.app.launcher_open;
+    if !within && !overlay_open {
+        s.workspace_had_focus = false;
+    }
 }
 
 const INSPECTOR_MIN_WIDTH: f32 = 280.0;
 const INSPECTOR_MAX_WIDTH: f32 = 760.0;
 const DESIGN_INSPECTOR_MAX_WIDTH: f32 = 960.0;
+const CHANGES_INSPECTOR_MAX_WIDTH: f32 = 960.0;
+
+const SIDEBAR_MIN_WIDTH: f32 = 220.0;
+const SIDEBAR_MAX_WIDTH: f32 = 480.0;
+
+/// Padding of `root-workspace` on each side.
+const ROOT_PAD: f32 = 8.0;
+/// Gap between the windows of `root-workspace`.
+const ROOT_GAP: f32 = 6.0;
+/// Width of a resize gutter.
+const GUTTER_W: f32 = 4.0;
+/// Width of `nav-window` with the sidebar folded: the 64 pt Places rail (the window border
+/// is drawn inside it and takes no width).
+const NAV_RAIL_W: f32 = 64.0;
+/// The narrowest the conversation column gets while the inspector is docked beside it. The
+/// top bar moves its buttons into "More" and keeps 150 pt for its title, and the status line
+/// drops items by priority. The composer toolbar (attach, model chip, Plan, history, send)
+/// needs about 360 pt with a short model name plus 28 pt of card padding: VERIFY-01 shows it
+/// whole in a 406 pt column at 1280 x 800. The web keeps at least 368 px for the
+/// conversation when a panel docks (`web/style.css`, `.layout:is(.filing, …) > .pane`).
+/// Below this the inspector shrinks first, down to [`INSPECTOR_MIN_WIDTH`], and then draws
+/// over the conversation.
+const MAIN_MIN_WIDTH: f32 = 400.0;
+/// The flex floor of `main-pane` when nothing is docked beside it (a narrow window with a
+/// wide sidebar).
+const MAIN_MIN_WIDTH_FLOOR: f32 = 320.0;
+/// At this window width and below, the inspector draws over the conversation and does not
+/// dock beside it (web: panels go over the conversation below 1100 px).
+const INSPECTOR_OVERLAY_MAX_WINDOW: f32 = 1100.0;
+/// In overlay mode, a strip of conversation narrower than this beside the inspector is not
+/// useful: the inspector then covers the whole column, as the web panel does.
+const OVERLAY_MIN_REST: f32 = 240.0;
 
 /// Exact horizontal offset of `sidebar-slot` from the left edge of the window:
 /// `8.0` root workspace padding + `1.0` `nav-window` border + `64.0` Places rail width.
 const SIDEBAR_GUIDE_LEFT_OFFSET: f32 = 8.0 + 1.0 + 64.0;
 
-fn inspector_max_width(tab: pp_state::InspectorTab) -> f32 {
-    if tab == pp_state::InspectorTab::Design {
-        DESIGN_INSPECTOR_MAX_WIDTH
+/// The widest the sidebar can show in a window `window_w` wide and keep the conversation
+/// column at [`MAIN_MIN_WIDTH_FLOOR`] or wider (never under [`SIDEBAR_MIN_WIDTH`]).
+fn sidebar_fit_max(window_w: f32) -> f32 {
+    let room = window_w - 2.0 * ROOT_PAD - NAV_RAIL_W - 2.0 * ROOT_GAP - GUTTER_W - MAIN_MIN_WIDTH_FLOOR;
+    room.floor().clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+}
+
+/// Where and how wide the inspector shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct InspectorPlace {
+    /// Width of `inspector-slot`.
+    width: f32,
+    /// The inspector draws over the conversation column, not beside it.
+    overlay: bool,
+    /// The widest the docked inspector can get in this window (the resize gutter's limit).
+    max_width: f32,
+}
+
+/// Places the inspector in a window `window_w` wide, with the sidebar `sidebar_w` wide (or
+/// folded), for a saved inspector width `wanted` and a tab limit `tab_max`.
+///
+/// Docked: the inspector takes `wanted`, but never so much that the conversation gets less
+/// than [`MAIN_MIN_WIDTH`]; it shrinks first, down to [`INSPECTOR_MIN_WIDTH`]. When even that
+/// does not fit, or the window is [`INSPECTOR_OVERLAY_MAX_WINDOW`] wide or less, it draws over
+/// the conversation column, right-aligned (L-004).
+fn place_inspector(window_w: f32, sidebar_w: Option<f32>, wanted: f32, tab_max: f32) -> InspectorPlace {
+    let wanted = wanted.clamp(INSPECTOR_MIN_WIDTH, tab_max);
+    let nav = NAV_RAIL_W + sidebar_w.map_or(0.0, |w| w + ROOT_GAP + GUTTER_W);
+    // The conversation column with nothing docked beside it.
+    let main_alone = (window_w - 2.0 * ROOT_PAD - nav - ROOT_GAP).max(0.0);
+    // What the docked inspector can take: its gutter and two gaps come out of the column.
+    let dock_max = (main_alone - 2.0 * ROOT_GAP - GUTTER_W - MAIN_MIN_WIDTH).floor();
+    if window_w > INSPECTOR_OVERLAY_MAX_WINDOW && dock_max >= INSPECTOR_MIN_WIDTH {
+        let max_width = tab_max.min(dock_max);
+        return InspectorPlace {
+            width: wanted.min(max_width),
+            overlay: false,
+            max_width,
+        };
+    }
+    // The inspector sits inside the 1 pt border of the main pane on each side.
+    let inner = main_alone.max(MAIN_MIN_WIDTH_FLOOR) - 2.0;
+    let width = if inner - wanted < OVERLAY_MIN_REST {
+        inner
     } else {
-        INSPECTOR_MAX_WIDTH
+        wanted
+    };
+    InspectorPlace {
+        width,
+        overlay: true,
+        max_width: width,
+    }
+}
+
+fn inspector_max_width(tab: pp_state::InspectorTab) -> f32 {
+    match tab {
+        pp_state::InspectorTab::Design => DESIGN_INSPECTOR_MAX_WIDTH,
+        pp_state::InspectorTab::Changes => CHANGES_INSPECTOR_MAX_WIDTH,
+        _ => INSPECTOR_MAX_WIDTH,
     }
 }
 
@@ -741,7 +881,14 @@ mod tests {
         // Render both inspector and resize guide overlay while Design tab + active resize are open
         let k = build_kit_cached_for_state(&s);
         let t = k.ext::<PocketTokens>().into_owned();
-        let _insp_el = inspector::render_inspector(&s, &k);
+        let _insp_el = inspector::render_inspector(
+            &s,
+            &k,
+            inspector::InspectorFrame {
+                width: 920.0,
+                overlay: false,
+            },
+        );
         let _guide_el = render_resize_guide_overlay(s.active_resize.unwrap(), &k, &t);
 
         apply_resize_drag_phase(
@@ -757,5 +904,637 @@ mod tests {
         );
         assert_eq!(s.active_resize, None);
         assert_eq!(s.inspector_pane.width(), 920.0);
+    }
+
+    use crate::text_flow::check::{horizontal_overflows, rect_of};
+    use pp_protocol::types::{ConversationId, PresencePerson};
+    use pp_state::InspectorTab;
+    use rune::{Env, Runtime};
+
+    fn run(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    /// The main demo session with the inspector open on `tab`.
+    fn inspector_state(tab: InspectorTab) -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.open_inspector(tab);
+        st.app.inspector = tab;
+        st
+    }
+
+    /// The inspector stays inside the window, Close is fully visible, and nothing in the
+    /// workspace runs past its parent.
+    fn assert_inspector_inside(rt: &Runtime<DesktopState>, (w, h): (f32, f32), label: &str) {
+        let slot = rect_of(rt, "inspector-slot");
+        assert!(
+            slot[0] >= 0.0 && slot[0] + slot[2] <= w + 0.5,
+            "{label}: inspector-slot {slot:?} runs past the window width {w}"
+        );
+        let close = rect_of(rt, "insp-close");
+        assert!(
+            close[0] >= slot[0] - 0.5
+                && close[0] + close[2] <= (slot[0] + slot[2]).min(w) + 0.5
+                && close[1] >= 0.0
+                && close[1] + close[3] <= h + 0.5,
+            "{label}: insp-close {close:?} is not fully inside the window {w}x{h} (slot {slot:?})"
+        );
+        let strip = rect_of(rt, "inspector-tabs-strip");
+        assert!(
+            strip[0] + strip[2] <= close[0] + 0.5,
+            "{label}: the tab strip {strip:?} covers insp-close {close:?}"
+        );
+        let ws = rect_of(rt, "root-workspace");
+        assert!(ws[0] + ws[2] <= w + 0.5, "{label}: root-workspace {ws:?} wider than {w}");
+        let found: Vec<String> = horizontal_overflows(rt)
+            .into_iter()
+            .filter(|o| o.within("root-workspace"))
+            .map(|o| o.to_string())
+            .collect();
+        assert!(
+            found.is_empty(),
+            "{label}: {} element(s) run past their parent:\n{}",
+            found.len(),
+            found.join("\n")
+        );
+    }
+
+    #[test]
+    fn l004_changes_inspector_fits_the_window_at_common_sizes() {
+        for (size, overlay) in [
+            ((900.0, 700.0), true),
+            ((1100.0, 800.0), true),
+            ((1280.0, 800.0), false),
+            ((1440.0, 900.0), false),
+        ] {
+            let rt = run(inspector_state(InspectorTab::Changes), size);
+            let label = format!("Changes at {}x{}", size.0, size.1);
+            assert_inspector_inside(&rt, size, &label);
+            assert_eq!(
+                !has_key(&rt, "inspector-resize"),
+                overlay,
+                "{label}: overlay mode expected {overlay} (the resize gutter shows only when docked)"
+            );
+            let main = rect_of(&rt, "main-pane");
+            let slot = rect_of(&rt, "inspector-slot");
+            if overlay {
+                assert!(
+                    slot[0] >= main[0] && slot[0] + slot[2] <= main[0] + main[2] + 0.5,
+                    "{label}: the overlay inspector {slot:?} must sit over main-pane {main:?}"
+                );
+                assert!(
+                    (slot[1] - (main[1] + 1.0)).abs() <= 0.5
+                        && (slot[1] + slot[3] - (main[1] + main[3] - 1.0)).abs() <= 0.5,
+                    "{label}: the overlay inspector {slot:?} must take the full height of {main:?}"
+                );
+            } else {
+                assert!(
+                    main[2] >= MAIN_MIN_WIDTH - 0.5,
+                    "{label}: main-pane {main:?} is under {MAIN_MIN_WIDTH} pt"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn l004_every_inspector_tab_fits_at_900() {
+        for tab in [
+            InspectorTab::Files,
+            InspectorTab::Changes,
+            InspectorTab::Subagents,
+            InspectorTab::Design,
+            InspectorTab::Browser,
+        ] {
+            let rt = run(inspector_state(tab), (900.0, 700.0));
+            assert_inspector_inside(&rt, (900.0, 700.0), &format!("tab {tab:?} at 900x700"));
+        }
+    }
+
+    #[test]
+    fn l004_inspector_shrinks_before_the_conversation_and_keeps_the_saved_width() {
+        let wide = place_inspector(1440.0, Some(300.0), 760.0, INSPECTOR_MAX_WIDTH);
+        assert!(!wide.overlay);
+        // 1440 - 16 - 64 - 310 - 6 = 1044 for main + inspector; 16 for gutter and gaps.
+        assert_eq!(wide.width, 1044.0 - 16.0 - MAIN_MIN_WIDTH);
+        assert_eq!(wide.max_width, wide.width);
+
+        let roomy = place_inspector(1920.0, Some(300.0), 460.0, INSPECTOR_MAX_WIDTH);
+        assert_eq!((roomy.width, roomy.overlay), (460.0, false));
+
+        // Not even the minimum inspector fits beside the minimum conversation: overlay.
+        let tight = place_inspector(1180.0, Some(480.0), 460.0, INSPECTOR_MAX_WIDTH);
+        assert!(tight.overlay, "{tight:?}");
+
+        // At 1100 and below: always overlay; a thin strip of conversation is not kept.
+        let narrow = place_inspector(1100.0, None, 460.0, INSPECTOR_MAX_WIDTH);
+        assert_eq!((narrow.width, narrow.overlay), (460.0, true));
+        let covered = place_inspector(900.0, Some(300.0), 460.0, INSPECTOR_MAX_WIDTH);
+        assert!(covered.overlay);
+        assert_eq!(covered.width, 900.0 - 16.0 - 64.0 - 310.0 - 6.0 - 2.0);
+
+        // The saved width does not change when the window is narrow.
+        let mut st = inspector_state(InspectorTab::Changes);
+        st.inspector_pane.set_width(700.0);
+        let rt = run(st, (1280.0, 800.0));
+        assert_eq!(rt.state.inspector_pane.width(), 700.0);
+        assert!(rect_of(&rt, "inspector-slot")[2] < 700.0);
+    }
+
+    #[test]
+    fn l004_wide_sidebar_gives_way_to_the_conversation_floor() {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        st.sidebar_pane.set_width(480.0);
+        let rt = run(st, (860.0, 600.0));
+        let main = rect_of(&rt, "main-pane");
+        let ws = rect_of(&rt, "root-workspace");
+        assert!(main[2] >= MAIN_MIN_WIDTH_FLOOR - 0.5, "main-pane {main:?}");
+        assert!(main[0] + main[2] <= ws[0] + ws[2] - ROOT_PAD + 0.5, "main {main:?} ws {ws:?}");
+        assert_eq!(rt.state.sidebar_pane.width(), 480.0);
+    }
+
+    /// The stray `G` of L-026 was the Design tab's palette icon, cut by the edge of the
+    /// scrolling tab strip. Every tab must now sit fully inside the strip.
+    #[test]
+    fn l026_inspector_tabs_are_never_cut_at_the_strip_edge() {
+        for (window, pane) in [
+            ((1280.0, 800.0), 460.0),
+            ((1440.0, 900.0), 280.0),
+            ((1440.0, 900.0), 340.0),
+            ((1440.0, 900.0), 420.0),
+            ((1440.0, 900.0), 600.0),
+            ((1100.0, 800.0), 460.0),
+        ] {
+            let mut st = inspector_state(InspectorTab::Changes);
+            st.inspector_pane.set_width(pane);
+            if let Some(room) = st.app.active_room_mut() {
+                room.artifacts.clear();
+            }
+            let rt = run(st, window);
+            let label = format!("window {window:?}, inspector {pane}");
+            let strip = rect_of(&rt, "inspector-tabs-strip");
+            for e in rt.elements() {
+                let Some(key) = e.key.as_deref() else { continue };
+                if e.exiting || !key.starts_with("insp-tab-wrap-") {
+                    continue;
+                }
+                assert!(
+                    e.rect[0] >= strip[0] - 0.5 && e.rect[0] + e.rect[2] <= strip[0] + strip[2] + 0.5,
+                    "{label}: tab `{key}` {:?} is cut by the strip {strip:?}",
+                    e.rect
+                );
+            }
+            assert_inspector_inside(&rt, window, &label);
+        }
+    }
+
+    const SWFIX5_TABS: [(InspectorTab, &str, &str); 8] = [
+        (InspectorTab::Files, "insp-tab-Files", "Files"),
+        (InspectorTab::Changes, "insp-tab-Diff", "Diff"),
+        (InspectorTab::People, "insp-tab-People", "People"),
+        (InspectorTab::Peeks, "insp-tab-Peeks", "Peeks"),
+        (InspectorTab::Subagents, "insp-tab-Agents", "Agents"),
+        (InspectorTab::Browser, "insp-tab-Web", "Web"),
+        (InspectorTab::Pip, "insp-tab-PiP", "PiP"),
+        (InspectorTab::Design, "insp-tab-Design", "Design"),
+    ];
+
+    /// Minimum right-edge safety margin (in points) inside `inspector-tabs-strip` for the
+    /// non-scrolling layout so font-metric differences across platforms never clip a tab.
+    const SWFIX5_STRIP_MARGIN: f32 = 12.0;
+
+    fn swfix5_seed_artifacts(st: &mut DesktopState, count: usize) {
+        if let Some(room) = st.app.active_room_mut() {
+            room.artifacts = (0..count)
+                .map(|i| pp_protocol::types::SessionArtifact {
+                    id: format!("swfix5-art-{i}"),
+                    title: format!("Artifact {i}"),
+                    r#type: "html".into(),
+                    current: 1,
+                    versions: 1,
+                    size: 128,
+                    updated_at: 1,
+                    ..Default::default()
+                })
+                .collect();
+        }
+    }
+
+    fn swfix5_set_counts(
+        st: &mut DesktopState,
+        changes: usize,
+        online: usize,
+        running: usize,
+        artifacts: usize,
+    ) {
+        for sess in &mut st.app.sessions {
+            sess.busy = false;
+            sess.waiting = false;
+        }
+        if let Some(room) = st.app.active_room_mut() {
+            room.changes = Some(pp_protocol::types::ChangesResponse {
+                files: (0..changes)
+                    .map(|i| pp_protocol::types::ChangedFile {
+                        path: format!("src/file_{i}.rs"),
+                        kind: "M".into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            });
+            room.presence = (0..online)
+                .map(|i| PresencePerson {
+                    id: format!("p-{i}"),
+                    name: format!("Person {i}"),
+                    role: String::new(),
+                    tabs: 1,
+                    typing: None,
+                    away: Some(false),
+                })
+                .collect();
+            room.subagents = (0..running)
+                .map(|i| pp_protocol::types::SubagentSummary {
+                    conversation_id: (i as u64) + 9000,
+                    name: format!("agent-{i}"),
+                    busy: true,
+                    ..Default::default()
+                })
+                .collect();
+        }
+        swfix5_seed_artifacts(st, artifacts);
+    }
+
+    fn assert_swfix5_strip_fits(
+        rt: &Runtime<DesktopState>,
+        window: (f32, f32),
+        expect_artifacts: bool,
+        label: &str,
+    ) {
+        let strip = rect_of(rt, "inspector-tabs-strip");
+        let strip_right = strip[0] + strip[2];
+        let limit_right = strip_right - SWFIX5_STRIP_MARGIN + 0.5;
+        let els = rt.elements();
+
+        for &(_, tab_key, name_prefix) in &SWFIX5_TABS {
+            let el = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(tab_key))
+                .unwrap_or_else(|| panic!("{label}: missing live tab `{tab_key}`"));
+            assert_eq!(el.role, "tab", "{label}: `{tab_key}` must keep role tab");
+            assert!(el.focusable, "{label}: `{tab_key}` must stay focusable");
+            let acc = el.accessible_name.as_deref().unwrap_or_default();
+            assert!(
+                acc.starts_with(name_prefix),
+                "{label}: `{tab_key}` accessible name {acc:?} must start with {name_prefix:?}"
+            );
+            assert!(
+                el.target[2] >= 24.0 && el.target[3] >= 24.0,
+                "{label}: `{tab_key}` hit target {:?} must be at least 24x24 pt",
+                el.target
+            );
+            let right = el.rect[0] + el.rect[2];
+            assert!(
+                el.rect[0] >= strip[0] - 0.5 && right <= limit_right,
+                "{label}: `{tab_key}` rect {:?} (right {right:.2}) violates strip {strip:?} \
+                 (right {strip_right:.2}, margin >= {SWFIX5_STRIP_MARGIN} pt)",
+                el.rect
+            );
+        }
+
+        if expect_artifacts {
+            let art = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("insp-artifacts-trigger"))
+                .unwrap_or_else(|| panic!("{label}: missing live `insp-artifacts-trigger`"));
+            assert_eq!(art.role, "button", "{label}: artifacts trigger must keep role button");
+            assert!(art.focusable, "{label}: artifacts trigger must stay focusable");
+            assert!(
+                art.target[2] >= 24.0 && art.target[3] >= 24.0,
+                "{label}: artifacts trigger hit target {:?} must be at least 24x24 pt",
+                art.target
+            );
+            let art_right = art.rect[0] + art.rect[2];
+            assert!(
+                art.rect[0] >= strip[0] - 0.5 && art_right <= limit_right,
+                "{label}: `insp-artifacts-trigger` rect {:?} (right {art_right:.2}) violates \
+                 strip {strip:?} (right {strip_right:.2}, margin >= {SWFIX5_STRIP_MARGIN} pt)",
+                art.rect
+            );
+        }
+
+        let header_issues: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                i.key.as_deref().is_some_and(|k| {
+                    k.starts_with("insp-tab-")
+                        || k == "insp-artifacts-trigger"
+                        || k == "insp-close"
+                })
+            })
+            .map(|i| format!("{i:?}"))
+            .collect();
+        assert!(
+            header_issues.is_empty(),
+            "{label}: inspector header must have zero a11y audit issues, got {header_issues:#?}"
+        );
+        let slot = rect_of(rt, "inspector-slot");
+        assert!(
+            slot[0] >= 0.0 && slot[0] + slot[2] <= window.0 + 0.5,
+            "{label}: inspector-slot {slot:?} runs past the window width {}",
+            window.0
+        );
+        let close = rect_of(rt, "insp-close");
+        assert!(
+            close[0] >= slot[0] - 0.5
+                && close[0] + close[2] <= (slot[0] + slot[2]).min(window.0) + 0.5
+                && close[1] >= 0.0
+                && close[1] + close[3] <= window.1 + 0.5,
+            "{label}: insp-close {close:?} is not fully inside the window {}x{} (slot {slot:?})",
+            window.0,
+            window.1
+        );
+        assert!(
+            strip_right <= close[0] + 0.5,
+            "{label}: the tab strip {strip:?} covers insp-close {close:?}"
+        );
+        let header_overflows: Vec<String> = horizontal_overflows(rt)
+            .into_iter()
+            .filter(|o| o.within("inspector-header"))
+            .map(|o| o.to_string())
+            .collect();
+        assert!(
+            header_overflows.is_empty(),
+            "{label}: {} element(s) run past their parent inside inspector-header:\n{}",
+            header_overflows.len(),
+            header_overflows.join("\n")
+        );
+    }
+
+    #[inline(never)]
+    fn swfix5_check_demo_case(
+        window: (f32, f32),
+        tab: InspectorTab,
+        artifacts: usize,
+    ) {
+        let mut st = inspector_state(tab);
+        if artifacts > 0 {
+            swfix5_seed_artifacts(&mut st, artifacts);
+        } else if let Some(room) = st.app.active_room_mut() {
+            room.artifacts.clear();
+        }
+        st.inspector_pane.set_width(INSPECTOR_MIN_WIDTH);
+        let rt = run(st, window);
+        let label = format!("SWFIX-5 demo window={window:?} tab={tab:?} art={artifacts}");
+        assert_swfix5_strip_fits(&rt, window, artifacts > 0, &label);
+    }
+
+    #[inline(never)]
+    fn swfix5_check_counted_case(
+        window: (f32, f32),
+        tab: InspectorTab,
+        changes: usize,
+        online: usize,
+        running: usize,
+        artifacts: usize,
+    ) {
+        let mut st = inspector_state(tab);
+        swfix5_set_counts(&mut st, changes, online, running, artifacts);
+        st.inspector_pane.set_width(INSPECTOR_MIN_WIDTH);
+        let rt = run(st, window);
+        let label = format!(
+            "SWFIX-5 counted window={window:?} tab={tab:?} counts=({changes},{online},{running}) art={artifacts}"
+        );
+        assert_swfix5_strip_fits(&rt, window, artifacts > 0, &label);
+    }
+
+    /// CP-01: at the narrowest inspector width (280 pt), every tab and the artifacts trigger
+    /// stay whole inside `inspector-tabs-strip` with >= 12 pt margin, for every active tab,
+    /// across all window sizes used by L-026 plus 1440x900.
+    #[test]
+    fn swfix5_cp01_all_tabs_and_artifacts_fit_at_min_width_demo_counts() {
+        for window in [(1280.0, 800.0), (1440.0, 900.0), (1100.0, 800.0)] {
+            for &(tab, ..) in &SWFIX5_TABS {
+                swfix5_check_demo_case(window, tab, 6);
+            }
+        }
+        // Also verify with 0 artifacts at 1440x900 (no tab cut even when active tab is narrow/wide).
+        for &(tab, ..) in &SWFIX5_TABS {
+            swfix5_check_demo_case((1440.0, 900.0), tab, 0);
+        }
+    }
+
+    /// CP-01: with Agents, Diff, and People counts of 1, 12, and 123 (plus artifacts), every
+    /// tab and the artifacts trigger stay whole inside the strip with >= 12 pt margin at 280 pt.
+    #[test]
+    fn swfix5_cp01_all_tabs_and_artifacts_fit_with_large_counts() {
+        // Test each counted tab at 1, 12, and 123 at 1440x900 (280 pt inspector) with artifacts.
+        for (changes, online, running, artifacts) in [
+            (1, 12, 123, 6),
+            (12, 123, 1, 12),
+            (123, 1, 12, 123),
+        ] {
+            for tab in [InspectorTab::Changes, InspectorTab::People, InspectorTab::Subagents] {
+                swfix5_check_counted_case((1440.0, 900.0), tab, changes, online, running, artifacts);
+                swfix5_check_counted_case((1440.0, 900.0), tab, changes, online, running, 0);
+            }
+        }
+        // Test every tab active with 3-digit counts across all L-026 window sizes + 1440x900.
+        for window in [(1280.0, 800.0), (1440.0, 900.0), (1100.0, 800.0)] {
+            for &(tab, ..) in &SWFIX5_TABS {
+                swfix5_check_counted_case(window, tab, 123, 123, 123, 123);
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn swfix5_check_default_and_resize() {
+        let mut st = inspector_state(InspectorTab::Subagents);
+        swfix5_set_counts(&mut st, 3, 1, 1, 6);
+        st.inspector_pane.set_width(460.0);
+        let mut rt = run(st, (1440.0, 900.0));
+
+        // At default width (460 pt), the active tab keeps its text label + count and the
+        // artifacts trigger keeps its count badge (look unchanged at default width).
+        assert_swfix5_strip_fits(&rt, (1440.0, 900.0), true, "SWFIX-5 default 460pt");
+        let agents_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("insp-tab-Agents"))
+            .expect("insp-tab-Agents at 460pt");
+        assert_eq!(
+            agents_el.accessible_name.as_deref(),
+            Some("Agents 1"),
+            "SWFIX-5: default 460 pt width must keep active tab label + count"
+        );
+        assert!(
+            agents_el.rect[2] > 50.0,
+            "SWFIX-5: default 460 pt width must render active tab label, got width {}",
+            agents_el.rect[2]
+        );
+
+        // Live resize down to 280 pt must invalidate header memo and keep every tab + trigger whole.
+        rt.update(|s, _| s.inspector_pane.set_width(INSPECTOR_MIN_WIDTH));
+        for step in 4..8 {
+            rt.frame(step as f64 * 0.5);
+        }
+        assert_swfix5_strip_fits(&rt, (1440.0, 900.0), true, "SWFIX-5 live resize 460->280pt");
+        let strip_280 = rect_of(&rt, "inspector-tabs-strip");
+        let design_280 = rect_of(&rt, "insp-tab-Design");
+        let art_280 = rect_of(&rt, "insp-artifacts-trigger");
+        println!(
+            "SWFIX-5 280pt Agents(1) art=6: strip={strip_280:?} (right={:.2}) \
+             insp-tab-Design={design_280:?} (right={:.2}, margin={:.2}) \
+             insp-artifacts-trigger={art_280:?} (right={:.2}, margin={:.2})",
+            strip_280[0] + strip_280[2],
+            design_280[0] + design_280[2],
+            (strip_280[0] + strip_280[2]) - (design_280[0] + design_280[2]),
+            art_280[0] + art_280[2],
+            (strip_280[0] + strip_280[2]) - (art_280[0] + art_280[2]),
+        );
+
+        // Resize back to 460 pt restores the active tab label.
+        rt.update(|s, _| s.inspector_pane.set_width(460.0));
+        for step in 8..12 {
+            rt.frame(step as f64 * 0.5);
+        }
+        let agents_restored = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("insp-tab-Agents"))
+            .expect("insp-tab-Agents restored at 460pt");
+        assert!(
+            agents_restored.rect[2] > 50.0,
+            "SWFIX-5: resizing back to 460 pt must restore active tab label, got width {}",
+            agents_restored.rect[2]
+        );
+    }
+
+    /// CP-01: default width (460 pt) keeps the active tab label; live resize to 280 pt and back
+    /// invalidates the header memo cleanly.
+    #[test]
+    fn swfix5_cp01_default_width_and_live_resize() {
+        swfix5_check_default_and_resize();
+    }
+
+    fn new_person() -> PresencePerson {
+        PresencePerson {
+            id: "p-new".into(),
+            name: "New Person".into(),
+            role: String::new(),
+            tabs: 1,
+            typing: None,
+            away: None,
+        }
+    }
+
+    /// The memo version of `st` after `change`, for the active room.
+    fn version_after(
+        change: impl FnOnce(&mut DesktopState, ConversationId),
+        version: impl Fn(&DesktopState, ConversationId) -> u64,
+    ) -> u64 {
+        let mut st = inspector_state(InspectorTab::Changes);
+        let rid = st.app.active_session.expect("active session");
+        change(&mut st, rid);
+        version(&st, rid)
+    }
+
+    fn topbar(st: &DesktopState, rid: ConversationId) -> u64 {
+        memo_versions::topbar_version(st, st.app.rooms.get(&rid).expect("room"), rid)
+    }
+
+    fn status(st: &DesktopState, rid: ConversationId) -> u64 {
+        memo_versions::status_version(st, st.app.rooms.get(&rid))
+    }
+
+    #[test]
+    fn x27_topbar_version_follows_what_the_bar_shows() {
+        let v0 = version_after(|_, _| {}, topbar);
+        assert_eq!(version_after(|_, _| {}, topbar), v0, "stable for the same state");
+        let branch = version_after(
+            |st, rid| {
+                st.app.rooms.get_mut(&rid).unwrap().branch =
+                    Some(pp_protocol::types::BranchStatus::Branch {
+                        branch: "feature/other-branch".into(),
+                    });
+            },
+            topbar,
+        );
+        assert_ne!(branch, v0, "branch label");
+        let presence = version_after(
+            |st, rid| st.app.rooms.get_mut(&rid).unwrap().presence.push(new_person()),
+            topbar,
+        );
+        assert_ne!(presence, v0, "presence count");
+        let seen = |st: &mut DesktopState, rid: ConversationId| {
+            st.app.seen_at.insert(rid, 1);
+            if let Some(item) = st.app.sessions.iter_mut().find(|x| x.id == rid) {
+                item.chat_at = None;
+            }
+        };
+        let read = version_after(seen, topbar);
+        let unread = version_after(
+            |st, rid| {
+                seen(st, rid);
+                if let Some(item) = st.app.sessions.iter_mut().find(|x| x.id == rid) {
+                    item.chat_at = Some(u64::MAX / 2);
+                }
+            },
+            topbar,
+        );
+        assert_ne!(unread, read, "chat unread");
+        let worktree = version_after(
+            |st, rid| {
+                st.app.rooms.get_mut(&rid).unwrap().header.worktree =
+                    Some(pp_protocol::types::SessionWorktree {
+                        path: None,
+                        branch: "wt-branch".into(),
+                        source: "pocket".into(),
+                    });
+            },
+            topbar,
+        );
+        assert_ne!(worktree, v0, "worktree");
+    }
+
+    #[test]
+    fn x27_rail_and_status_versions_follow_what_they_show() {
+        let rail = |st: &DesktopState, _: ConversationId| memo_versions::rail_version(st);
+        let rail0 = version_after(|_, _| {}, rail);
+        let design = version_after(|st, _| st.app.inspector = InspectorTab::Design, rail);
+        assert_ne!(design, rail0, "Design tab open");
+
+        let s0 = version_after(|_, _| {}, status);
+        let presence = version_after(
+            |st, rid| st.app.rooms.get_mut(&rid).unwrap().presence.push(new_person()),
+            status,
+        );
+        assert_ne!(presence, s0, "presence");
+        let budget = version_after(
+            |st, rid| st.app.rooms.get_mut(&rid).unwrap().header.spend.budget = Some(12.5),
+            status,
+        );
+        assert_ne!(budget, s0, "budget");
+        let at = |url: &'static str| {
+            move |st: &mut DesktopState, _: ConversationId| {
+                st.app.connection = pp_state::ConnectionStatus::Connected { url: url.into() };
+            }
+        };
+        assert_ne!(
+            version_after(at("http://10.0.0.9:1234"), status),
+            version_after(at("http://10.0.0.7:1234"), status),
+            "connection URL"
+        );
     }
 }

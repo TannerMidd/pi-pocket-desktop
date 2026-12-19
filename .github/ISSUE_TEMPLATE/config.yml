@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Pi Pocket server and web app
+    url: https://github.com/TannerMidd/pi-pocket/issues
+    about: Questions and bugs about the Pi Pocket server or the web app belong in the main Pi Pocket repository.
+  - name: Report a security problem
+    url: https://github.com/TannerMidd/pi-pocket-desktop/security/advisories/new
+    about: Report vulnerabilities privately, not in a public issue.

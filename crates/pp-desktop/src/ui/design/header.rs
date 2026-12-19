@@ -1,0 +1,357 @@
+use pp_protocol::types::{ConversationId, DesignArtifactSummary};
+use pp_state::InspectorTab;
+use rune::{Color, Cursor, El, TextStyle, Tx, col, el, row, text};
+use rune_kit::{Kit, headless};
+
+use crate::app_state::{DesignTab, DesktopState};
+use crate::text_flow::TextFlow;
+use crate::theme_kit::PocketTokens;
+use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::kit_focus_ring;
+use crate::worker::BackendCommand;
+
+use super::widgets::{pill_badge, small_action_btn};
+
+/// Builds the safe `http(s)` address for opening the active design in the real browser
+/// (`/a/<conv>/<id>/<ver>`), stripped of any query/fragment/userinfo so no token ever enters
+/// the URL.
+fn design_browser_url(
+    server_url: &str,
+    conv_id: ConversationId,
+    selected_art: Option<&DesignArtifactSummary>,
+    active_version: Option<u32>,
+) -> Option<String> {
+    let mut parsed = crate::links::safe_web_url(server_url)?;
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    let base_url = parsed.as_str().trim_end_matches('/');
+    let raw = if let Some(art) = selected_art {
+        let ver = active_version.unwrap_or_else(|| art.latest_version());
+        crate::ui::overlays_parity::artifact_browser_url(base_url, conv_id, &art.id, ver)
+    } else {
+        format!("{base_url}/")
+    };
+    crate::links::safe_web_url(&raw).map(String::from)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_studio_header(
+    s: &DesktopState,
+    conv_id: ConversationId,
+    artifacts: &[DesignArtifactSummary],
+    selected_art: Option<&DesignArtifactSummary>,
+    active_version: Option<u32>,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let browser_url = design_browser_url(&s.app.server_url, conv_id, selected_art, active_version);
+
+    let refresh_btn = small_action_btn(
+        "design-hdr-refresh",
+        &icons::RELOAD,
+        "Refresh",
+        false,
+        k,
+        t,
+        move |st: &mut DesktopState| {
+            st.design.artifacts_loading = true;
+            st.design.system_loading = true;
+            st.send_command(BackendCommand::LoadDesignArtifacts { conv_id });
+            if crate::ui::server_compat::server_feature_available(
+                st,
+                crate::ui::server_compat::ServerFeature::DesignSystem,
+            ) {
+                st.send_command(BackendCommand::LoadDesignSystem { conv_id });
+            }
+            if let Some(aid) = st.design.selected_artifact.clone() {
+                let ver_num = st.design.selected_version.unwrap_or(0);
+                let vp = st.design.viewport.as_api_str();
+                let key = format!("design:{conv_id}:{aid}:{ver_num}:{vp}");
+                st.decoded_images.remove(&key);
+                st.send_command(BackendCommand::LoadDesignDetail {
+                    conv_id,
+                    artifact_id: aid,
+                });
+                st.render_active_design_preview();
+            }
+        },
+    );
+
+    let open_browser_body = row()
+        .key("design-hdr-browser")
+        .h(26.0)
+        .px(8.5)
+        .gap(5.0)
+        .items_center()
+        .fluid()
+        .radius(t.r_control)
+        .fill(t.card)
+        .border(1.0, t.hair_strong)
+        .hover_fill(t.card_raised)
+        .cursor(Cursor::Pointer)
+        .help("Open this design in your browser")
+        .hit()
+        .child(icons::svg(&icons::EXTERNAL, 12.5, t.muted).a11y_hidden())
+        .child(
+            text("Open in Browser")
+                .font(k.ty.small_medium)
+                .color(t.text)
+                .truncate()
+                .fluid(),
+        );
+    let open_browser_btn = headless::Button::new(kit_focus_ring(open_browser_body, k))
+        .label("Open in Browser")
+        .press_on_return(true)
+        .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+            let Some(url) = browser_url.as_deref() else {
+                st.app
+                    .push_notice("error", "No valid server address to open in browser.");
+                return;
+            };
+            if let Err(err) = tx.open_url(url) {
+                st.app
+                    .push_notice("error", format!("Could not open browser: {err}"));
+            }
+        })
+        .build();
+
+    let close_btn = el()
+        .key("design-hdr-close")
+        .size(26.0, 26.0)
+        .center()
+        .radius(t.r_control)
+        .fill(Color::TRANSPARENT)
+        .hover_fill(t.card_raised)
+        .cursor(Cursor::Pointer)
+        .help("Close Design Studio")
+        .hit()
+        .on_press(|st: &mut DesktopState| {
+            st.open_inspector(InspectorTab::Design);
+        })
+        .child(icons::svg(&icons::CLOSE, 14.0, t.muted));
+
+    let title_group = row()
+        .key("design-hdr-title")
+        .gap(6.0)
+        .items_center()
+        .fluid()
+        .child(icons::svg(&icons::SPARKLE, 15.0, t.brand))
+        .child(
+            text("Design Studio")
+                .font(TextStyle::new(13.0, 640.0).lh(16.0))
+                .color(t.text)
+                .truncate()
+                .fluid(),
+        )
+        .child(pill_badge(
+            format!("{}", artifacts.len()),
+            t.muted,
+            t.well,
+            t.hair,
+            k,
+            t,
+        ));
+
+    let mut actions_group = row()
+        .key("design-hdr-actions")
+        .gap(4.0)
+        .items_center()
+        .flex_wrap()
+        .min_w(0.0)
+        .child(refresh_btn)
+        .child(open_browser_btn);
+    if s.app.inspector != InspectorTab::Design {
+        actions_group = actions_group.child(close_btn);
+    }
+
+    let title_row = row()
+        .key("design-hdr-top")
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .child(title_group)
+        .child(actions_group);
+
+    let mut header = col()
+        .key("design-studio-header")
+        .w_full()
+        .min_w(0.0)
+        .px(12.0)
+        .py(9.0)
+        .gap(7.0)
+        .fill(t.pane)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
+        .child(title_row);
+
+    // Artifact picker pills row
+    if !artifacts.is_empty() {
+        let mut picker = row()
+            .key("design-artifact-picker")
+            .w_full()
+            .min_w(0.0)
+            .gap(5.0)
+            .flex_wrap()
+            .items_center();
+
+        for art in artifacts {
+            let is_sel = selected_art.is_some_and(|a| a.id == art.id);
+            let art_id = art.id.clone();
+            let title = if art.title.trim().is_empty() {
+                art.id.as_str()
+            } else {
+                art.title.as_str()
+            };
+            let latest = art.latest_version();
+            let mut pill = row()
+                .key(format!("design-pick-{}", art.id))
+                .h(25.0)
+                .px(8.0)
+                .gap(5.0)
+                .items_center()
+                .fluid()
+                .radius(t.r_pill)
+                .fill(if is_sel { t.brand_soft } else { t.card })
+                .border(
+                    1.0,
+                    if is_sel {
+                        t.brand.alpha(0.55)
+                    } else {
+                        t.hair
+                    },
+                )
+                .hover_fill(if is_sel { t.brand_soft } else { t.card_raised })
+                .cursor(Cursor::Pointer)
+                .hit()
+                .on_press(move |st: &mut DesktopState| {
+                    st.select_design_artifact(art_id.clone(), None);
+                })
+                .child(
+                    text(title)
+                        .font(if is_sel { k.ty.small_medium } else { k.ty.small })
+                        .color(if is_sel { t.brand } else { t.text })
+                        .truncate()
+                        .fluid()
+                        .max_w(160.0),
+                )
+                .child(pill_badge(
+                    if art.is_deck() { "deck" } else { "page" },
+                    if art.is_deck() { t.spark } else { t.muted },
+                    t.well,
+                    t.hair,
+                    k,
+                    t,
+                ));
+
+            if let Some(grp) = art.group.as_deref().filter(|g| !g.trim().is_empty()) {
+                pill = pill.child(
+                    pill_badge(grp, t.link, t.well, t.link.alpha(0.35), k, t).max_w(96.0),
+                );
+            }
+
+            pill = pill.child(
+                text(format!("v{latest}"))
+                    .font(TextStyle::new(10.0, 560.0).mono().lh(12.0))
+                    .color(if is_sel { t.brand } else { t.faint }),
+            );
+
+            picker = picker.child(pill);
+        }
+
+        header = header.child(picker);
+    }
+
+    header
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_mode_tabs(
+    active: DesignTab,
+    version_count: usize,
+    open_comments: usize,
+    has_system: bool,
+    design_system_available: bool,
+    check_errors: u32,
+    check_warnings: u32,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let tab_btn = |tab: DesignTab, label: String, badge: Option<(String, Color, Color)>| -> El {
+        let is_on = active == tab;
+        let mut item = row()
+            .key(format!("design-tab-{tab:?}"))
+            .h(26.0)
+            .px(9.0)
+            .gap(5.0)
+            .items_center()
+            .radius(t.r_control)
+            .fill(if is_on { t.card_raised } else { Color::TRANSPARENT })
+            .border(
+                1.0,
+                if is_on {
+                    t.hair_strong
+                } else {
+                    Color::TRANSPARENT
+                },
+            )
+            .hover_fill(if is_on { t.card_raised } else { t.card })
+            .cursor(Cursor::Pointer)
+            .hit()
+            .on_press(move |st: &mut DesktopState| {
+                st.design.tab = tab;
+            })
+            .child(
+                text(label)
+                    .font(if is_on { k.ty.small_medium } else { k.ty.small })
+                    .color(if is_on { t.text } else { t.muted }),
+            );
+
+        if let Some((btxt, bfg, bbg)) = badge {
+            item = item.child(pill_badge(btxt, bfg, bbg, bfg.alpha(0.35), k, t));
+        }
+        item
+    };
+
+    let check_badge = if check_errors > 0 {
+        Some((format!("{check_errors}E"), t.err, t.err_soft))
+    } else if check_warnings > 0 {
+        Some((format!("{check_warnings}W"), t.warn, t.warn_soft))
+    } else {
+        None
+    };
+
+    row()
+        .key("design-mode-tabs")
+        .w_full()
+        .min_w(0.0)
+        .px(12.0)
+        .py(6.0)
+        .gap(4.0)
+        .flex_wrap()
+        .items_center()
+        .fill(t.well)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
+        .child(tab_btn(DesignTab::Canvas, "Canvas".into(), None))
+        .child(tab_btn(
+            DesignTab::Versions,
+            "Versions".into(),
+            (version_count > 0).then(|| (version_count.to_string(), t.muted, t.card)),
+        ))
+        .child(tab_btn(
+            DesignTab::Comments,
+            "Comments".into(),
+            (open_comments > 0).then(|| (open_comments.to_string(), t.brand, t.brand_soft)),
+        ))
+        .children(design_system_available.then(|| {
+            tab_btn(
+                DesignTab::System,
+                "System".into(),
+                has_system.then(|| ("DS".into(), t.ok, t.ok_soft)),
+            )
+        }))
+        .children(
+            design_system_available.then(|| tab_btn(DesignTab::Check, "Check".into(), check_badge)),
+        )
+}

@@ -1,58 +1,166 @@
+// The Windows release build is a GUI program: no console window opens behind the app
+// (PKG-WINDOWS). Debug builds and tests keep the console for their output.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app_state;
+mod ext_ui;
+mod file_dialogs;
+mod keys;
+mod links;
+mod notify;
+mod prefs_writer;
+mod proc_tree;
 mod qr;
+mod quit_signals;
+mod text_flow;
 mod theme_kit;
 mod ui;
+mod updater;
+mod win_console;
 mod worker;
+#[cfg(test)]
+mod b221b_tests;
+#[cfg(test)]
+mod connfix_tests;
+#[cfg(test)]
+mod connfix10_tests;
+#[cfg(test)]
+mod paint_keep_tests;
+#[cfg(test)]
+mod platform_keys_tests;
+#[cfg(test)]
+mod size_tests;
+#[cfg(test)]
+mod t74_tests;
+#[cfg(test)]
+mod t89_tests;
+#[cfg(test)]
+mod t43_wire_tests;
+#[cfg(test)]
+mod wrap_tests;
+#[cfg(test)]
+mod t90_tests;
+#[cfg(test)]
+mod t95_tests;
+#[cfg(test)]
+mod t110_tests;
+#[cfg(test)]
+mod t130_tests;
+#[cfg(test)]
+mod test_fonts;
 
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
-use pp_protocol::types::ConversationId;
-use pp_state::{
-    ActivityItem, AppAction, InspectorTab, TranscriptSegment, build_transcript_segments,
-};
-use rune::{App, AppHandle, AppSpec, Key, KeyEvent, Tx, Waker};
+use pp_state::{ActivityItem, TranscriptPart, TranscriptSegment};
+use rune::{App, AppHandle, AppSpec, Tx, Waker};
 use tokio::sync::mpsc as tokio_mpsc;
 
-use crate::app_state::{DesktopState, Overlay, WorkspaceBoard};
-use crate::worker::{BackendCommand, BackendEvent, LaunchConfig};
+use crate::app_state::DesktopState;
+use crate::keys::{on_key, on_key_capture};
+use crate::notify::Notifier as _;
+use crate::worker::{BackendCommand, BackendEvent, LaunchConfig, QUIT_SERVER_WAIT};
+
+/// Which `poll` sources said that they changed something in one frame (X-246). A debug build logs
+/// them with `RUST_LOG=pp_desktop::poll=debug`, to find a source that says so with no change.
+#[derive(Default)]
+struct PollTrace {
+    #[cfg(debug_assertions)]
+    hits: Vec<&'static str>,
+}
+
+impl PollTrace {
+    fn note(&mut self, _source: &'static str, hit: bool) -> bool {
+        #[cfg(debug_assertions)]
+        {
+            if hit {
+                self.hits.push(_source);
+            }
+        }
+        hit
+    }
+
+    fn log(&self, _now: f64) {
+        #[cfg(debug_assertions)]
+        {
+            if !self.hits.is_empty() {
+                tracing::debug!(
+                    target: "pp_desktop::poll",
+                    now = _now,
+                    sources = ?self.hits,
+                    "poll changed"
+                );
+            }
+        }
+    }
+}
 
 fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
     s.now_secs = now;
-    let mut changed = s.drain_events();
+    let mut trace = PollTrace::default();
+    let mut changed = trace.note("drain_events", s.drain_events());
+    changed |= trace.note("tick_notices", s.tick_notices(now, tx));
+    changed |= trace.note("tick_revert_pending", s.tick_revert_pending(now, tx));
+    changed |= trace.note("tick_queue_interrupt", s.tick_queue_interrupt(now, tx));
+    changed |= trace.note(
+        "tick_running_schedule_confirm",
+        s.tick_running_schedule_confirm(now, tx),
+    );
+    changed |= trace.note("tick_updates_poll", s.tick_updates_poll(now, tx));
+    changed |= trace.note("tick_background_poll", s.tick_background_poll(now, tx));
+    crate::ui::transcript::observe_turn_exit(s);
+    changed |= trace.note("tick_live_line", s.tick_live_line(now, tx));
+    changed |= trace.note("tick_cleanup_clock", s.tick_cleanup_clock(now, tx));
+    changed |= trace.note(
+        "follow_theme_fonts",
+        crate::theme_kit::follow_theme_fonts(s, tx),
+    );
+    changed |= trace.note("flush_pending_clipboard", s.flush_pending_clipboard(tx));
+    s.tick_notify();
+
+    if crate::ui::transcript::primary_session_switched(s, tx) {
+        changed |= trace.note("primary_session_switched", true);
+    }
+    trace.note("scroll_to_entry", s.scroll_to_entry_id.is_some());
+    trace.log(now);
 
     if let Some(eid) = s.scroll_to_entry_id.take() {
         let mut target_key = format!("primary-entry-{eid}");
         if let Some(room) = s.app.active_room() {
-            let segments = build_transcript_segments(room);
-            let total_segments = segments.len();
-            if let Some(seg_idx) = segments.iter().position(|seg| match seg {
-                TranscriptSegment::Entry(entry) => entry.id() == eid,
-                TranscriptSegment::ActivityGroup { .. } => false,
-            }) {
-                let from_end = total_segments - seg_idx;
-                if from_end > s.transcript_limit {
-                    s.transcript_limit = from_end.saturating_add(10);
-                }
-            } else if let Some((seg_idx, group_id)) =
-                segments.iter().enumerate().find_map(|(idx, seg)| {
-                    let TranscriptSegment::ActivityGroup { id, items, .. } = seg else {
-                        return None;
-                    };
-                    let contains = items.iter().any(|item| match item {
-                        ActivityItem::Thinking { entry_id, .. } => *entry_id == eid,
-                        ActivityItem::Tool {
-                            entry_id, result, ..
-                        } => *entry_id == eid || result.is_some_and(|r| r.id() == eid),
-                        ActivityItem::OrphanToolResult { entry } => entry.id() == eid,
-                    });
-                    contains.then(|| (idx, id.clone()))
+            // The renderer's own list: runs of words and activity groups in block order (T-11).
+            let parts = crate::ui::transcript::loaded_parts(room);
+            let total_parts = parts.len();
+            let in_group = |item: &ActivityItem<'_>| match item {
+                ActivityItem::Thinking { entry_id, .. } => *entry_id == eid,
+                ActivityItem::Tool {
+                    entry_id, result, ..
+                } => *entry_id == eid || result.is_some_and(|r| r.id() == eid),
+                ActivityItem::OrphanToolResult { entry } => entry.id() == eid,
+            };
+            let found = parts
+                .iter()
+                .position(|part| match part {
+                    TranscriptPart::Reply { entry, .. }
+                    | TranscriptPart::Segment(TranscriptSegment::Entry(entry)) => entry.id() == eid,
+                    TranscriptPart::Segment(TranscriptSegment::ActivityGroup { .. }) => false,
                 })
-            {
-                let from_end = total_segments - seg_idx;
+                .map(|idx| (idx, None))
+                .or_else(|| {
+                    parts.iter().enumerate().find_map(|(idx, part)| match part {
+                        TranscriptPart::Segment(TranscriptSegment::ActivityGroup {
+                            id, items, ..
+                        }) if items.iter().any(in_group) => Some((idx, Some(id.clone()))),
+                        _ => None,
+                    })
+                });
+            if let Some((part_idx, group_id)) = found {
+                let from_end = total_parts - part_idx;
                 if from_end > s.transcript_limit {
                     s.transcript_limit = from_end.saturating_add(10);
                 }
-                target_key = format!("primary-seg-grp-{group_id}");
+                if let Some(group_id) = group_id {
+                    target_key = format!("primary-seg-grp-{group_id}");
+                }
             } else if let Some(order_idx) = room.order.iter().position(|&id| id == eid) {
                 let from_end = room.order.len() - order_idx;
                 if from_end > s.transcript_limit {
@@ -68,454 +176,47 @@ fn poll(s: &mut DesktopState, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-fn is_cmd(ev: &KeyEvent, ch: char) -> bool {
-    if ev.is_command(ch) {
-        return true;
+/// The window gained or lost focus: OS notifications post only while it has none, and the
+/// server hears it as this tab's visibility (P-046, P-047).
+fn on_focus(s: &mut DesktopState, focused: bool, _tx: &mut Tx) {
+    s.set_window_focused(focused);
+    if !focused && s.alt_held {
+        s.alt_held = false;
+        s.app.sessions_rev = s.app.sessions_rev.wrapping_add(1);
     }
-    let primary_or_ctrl = ev.mods.primary() || ev.mods.ctrl;
-    if !primary_or_ctrl {
-        return false;
-    }
-    if let Key::Text(c) = &ev.key {
-        let lower = ch.to_ascii_lowercase();
-        if c.len() == 1 {
-            let b = c.as_bytes()[0];
-            if (b as char).to_ascii_lowercase() == lower {
-                return true;
-            }
-            if lower.is_ascii_lowercase() && b == (lower as u8 - b'a' + 1) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
-fn subagents_board_ids(s: &DesktopState) -> Vec<ConversationId> {
-    let mut ids = Vec::new();
-    for entry in &s.app.subagents_board {
-        let sub_id = if entry.conversation_id != 0 {
-            entry.conversation_id
-        } else {
-            entry.id
-        };
-        if !ids.contains(&sub_id) {
-            ids.push(sub_id);
-        }
+/// Holding plain Alt reveals 1–9 session shortcut badges in the sidebar and top-bar tabs (P-034).
+fn on_modifiers(s: &mut DesktopState, mods: rune::Mods, tx: &mut Tx) {
+    let next = mods.alt && !mods.ctrl && !mods.cmd && !tx.key_modifier_state().alt_graph();
+    if s.alt_held != next {
+        s.alt_held = next;
+        s.app.sessions_rev = s.app.sessions_rev.wrapping_add(1);
     }
-    ids
 }
 
-fn step_diff_selection(s: &mut DesktopState, delta: isize) -> bool {
-    let Some(cid) = s.app.active_session else {
-        return false;
-    };
-    let (len, current_idx) = {
-        let Some(room) = s.app.rooms.get(&cid) else {
-            return false;
-        };
-        let Some(changes) = room.changes.as_ref() else {
-            return false;
-        };
-        if changes.files.is_empty() {
-            return false;
-        }
-        let cur = room
-            .selected_diff_path
-            .as_deref()
-            .and_then(|sel| changes.files.iter().position(|f| f.path == sel))
-            .unwrap_or_else(|| s.diff_selected_idx.min(changes.files.len() - 1));
-        (changes.files.len(), cur)
-    };
-
-    let next_idx = if delta > 0 {
-        (current_idx + 1).min(len - 1)
-    } else {
-        current_idx.saturating_sub(1)
-    };
-
-    let target_path = s
-        .app
-        .rooms
-        .get(&cid)
-        .and_then(|r| r.changes.as_ref())
-        .and_then(|c| c.files.get(next_idx))
-        .map(|f| f.path.clone());
-
-    let Some(path) = target_path else {
-        return false;
-    };
-    s.diff_selected_idx = next_idx;
-    if let Some(room) = s.app.rooms.get_mut(&cid) {
-        room.selected_diff_path = Some(path.clone());
-    }
-    s.dispatch(AppAction::LoadDiff { id: cid, path });
-    s.sync_diff_state();
-    s.diff_state.set_wrap(s.diff_wrap);
-    true
-}
-
-fn toggle_selected_diff_viewed(s: &mut DesktopState) -> bool {
-    let Some(cid) = s.app.active_session else {
-        return false;
-    };
-    let selected_path = s.app.rooms.get(&cid).and_then(|room| {
-        let changes = room.changes.as_ref()?;
-        if changes.files.is_empty() {
-            return None;
-        }
-        room.selected_diff_path
-            .clone()
-            .filter(|p| changes.files.iter().any(|f| f.path == *p))
-            .or_else(|| {
-                changes
-                    .files
-                    .get(s.diff_selected_idx.min(changes.files.len() - 1))
-                    .map(|f| f.path.clone())
-            })
-    });
-    let Some(path) = selected_path else {
-        return false;
-    };
-    let viewed_key = format!("{cid}:{path}");
-    if !s.app.viewed_diffs.remove(&viewed_key) {
-        s.app.viewed_diffs.insert(viewed_key);
-    }
-    s.save_prefs();
-    true
-}
-
-fn on_key_capture(s: &mut DesktopState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
-    // Ctrl+K / Cmd+K: Command Palette / Launcher (fires even while composer is focused)
-    if is_cmd(ev, 'k') {
-        if s.app.launcher_open {
-            s.close_launcher(false);
-        } else {
-            s.open_launcher("");
-        }
-        return true;
-    }
-
-    // Ctrl+B / Cmd+B: Fold / Unfold Sidebar
-    if is_cmd(ev, 'b') {
-        s.run_named_action("toggle-sidebar");
-        return true;
-    }
-
-    // Ctrl+\ / Cmd+\: Toggle Split Workspace Pane
-    if is_cmd(ev, '\\') {
-        s.toggle_split_pane();
-        return true;
-    }
-
-    // Ctrl+F / Cmd+F: In-Transcript Find (when a session is open)
-    if is_cmd(ev, 'f') && s.app.active_session.is_some() {
-        s.open_find("");
-        return true;
-    }
-
-    // Ctrl+M / Cmd+M: Model Picker
-    if is_cmd(ev, 'm') {
-        s.open_overlay(Overlay::ModelPicker);
-        return true;
-    }
-
-    // Ctrl+/ / Cmd+/: Keyboard Shortcuts
-    if is_cmd(ev, '/') {
-        s.open_overlay(Overlay::Shortcuts);
-        return true;
-    }
-
-    // Ctrl+R / Cmd+R: History Search (when in a session)
-    if is_cmd(ev, 'r') && s.app.active_session.is_some() {
-        s.open_overlay(Overlay::HistorySearch);
-        return true;
-    }
-
-    // Ctrl+N / Cmd+N: New Session
-    if is_cmd(ev, 'n') {
-        s.run_named_action("new-session");
-        return true;
-    }
-
-    false
-}
-
-fn on_key(s: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let mod_key = ev.mods.primary() || ev.mods.ctrl || matches!(ev.key, Key::Command(_));
-
-    if on_key_capture(s, ev, tx) {
-        return true;
-    }
-
-    // Alt shortcuts (session jumping, panels, thinking toggle)
-    if ev.mods.alt && !mod_key {
-        match &ev.key {
-            Key::Text(c) if c.len() == 1 && c.as_bytes()[0].is_ascii_digit() => {
-                let d = (c.as_bytes()[0] - b'0') as usize;
-                if (1..=9).contains(&d) {
-                    let ordered = s.app.ordered_sessions_for_shortcuts();
-                    if let Some(sess) = ordered.get(d - 1) {
-                        let id = sess.id;
-                        s.select_session(id);
-                        return true;
-                    }
-                }
-            }
-            Key::Text(c) if c.eq_ignore_ascii_case("n") => {
-                s.run_named_action("new-session");
-                return true;
-            }
-            Key::Text(c) if c.eq_ignore_ascii_case("e") => {
-                s.open_inspector(InspectorTab::Changes);
-                return true;
-            }
-            Key::Text(c) if c.eq_ignore_ascii_case("p") => {
-                s.open_inspector(InspectorTab::Peeks);
-                return true;
-            }
-            Key::Text(c) if c.eq_ignore_ascii_case("b") => {
-                s.open_inspector(InspectorTab::Browser);
-                return true;
-            }
-            Key::Text(c) if c.eq_ignore_ascii_case("a") => {
-                s.open_inspector(InspectorTab::Pip);
-                return true;
-            }
-            Key::Text(c) if c.eq_ignore_ascii_case("t") => {
-                s.run_named_action("toggle-thinking");
-                return true;
-            }
-            Key::Up => {
-                let ordered = s.app.ordered_sessions_for_shortcuts();
-                if let Some(active) = s.app.active_session
-                    && let Some(pos) = ordered.iter().position(|x| x.id == active)
-                    && pos > 0
-                {
-                    let id = ordered[pos - 1].id;
-                    s.select_session(id);
-                    return true;
-                }
-            }
-            Key::Down => {
-                let ordered = s.app.ordered_sessions_for_shortcuts();
-                if let Some(active) = s.app.active_session
-                    && let Some(pos) = ordered.iter().position(|x| x.id == active)
-                    && pos + 1 < ordered.len()
-                {
-                    let id = ordered[pos + 1].id;
-                    s.select_session(id);
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    // Escape: close launcher -> overlay -> modal -> workspace board -> multi_selected -> double-Esc abort -> inspector
-    if matches!(ev.key, Key::Escape) {
-        if s.app.launcher_open {
-            s.close_launcher(false);
-            return true;
-        }
-        if let Some(ov) = s.overlay.take() {
-            if matches!(ov, Overlay::AgyRunView) {
-                s.agy_stop_armed = false;
-                s.send_command(BackendCommand::StopAgyPolling);
-            }
-            return true;
-        }
-        if s.app.active_modal.is_some() {
-            s.app.active_modal = None;
-            s.app.preview_palette_index = None;
-            return true;
-        }
-        if s.workspace_board.is_some() {
-            s.close_workspace_board();
-            return true;
-        }
-        if !s.app.multi_selected.is_empty() {
-            s.app.multi_selected.clear();
-            return true;
-        }
-        if let Some(id) = s.app.active_session
-            && s.app.active_room().is_some_and(|r| r.is_busy())
-        {
-            if let Some(prev) = s.app.esc_pressed_at
-                && (s.now_secs - prev).abs() <= 1.5
-            {
-                s.app.esc_pressed_at = None;
-                s.dispatch(AppAction::Abort(id));
-            } else {
-                s.app.esc_pressed_at = Some(s.now_secs);
-                s.app.push_notice("info", "Press Esc again to stop Pi");
-            }
-            return true;
-        }
-        if s.app.inspector.is_open() {
-            let cur = s.app.inspector;
-            s.open_inspector(cur);
-            return true;
-        }
-    }
-
-    // Launcher arrow navigation fallback (when search input isn't focused)
-    if s.app.launcher_open && !mod_key && !ev.mods.alt && !ev.mods.ctrl {
-        match ev.key {
-            Key::Down => {
-                s.app.launcher_selected = s.app.launcher_selected.saturating_add(1);
-                return true;
-            }
-            Key::Up => {
-                s.app.launcher_selected = s.app.launcher_selected.saturating_sub(1);
-                return true;
-            }
-            _ => {}
-        }
-    }
-
-    // Find arrow navigation fallback (when search input isn't focused)
-    if s.overlay == Some(Overlay::Find) && !mod_key && !ev.mods.alt && !ev.mods.ctrl {
-        match ev.key {
-            Key::Down => {
-                s.find_selected_idx = s.find_selected_idx.saturating_add(1);
-                return true;
-            }
-            Key::Up => {
-                s.find_selected_idx = s.find_selected_idx.saturating_sub(1);
-                return true;
-            }
-            _ => {}
-        }
-    }
-
-    // Subagents Board arrow navigation & Enter to open
-    if s.workspace_board == Some(WorkspaceBoard::Subagents)
-        && !tx.text_focused()
-        && !mod_key
-        && !ev.mods.alt
-        && !ev.mods.ctrl
-        && !s.app.launcher_open
-        && s.overlay.is_none()
-        && s.app.active_modal.is_none()
-    {
-        match ev.key {
-            Key::Down | Key::Right => {
-                let ids = subagents_board_ids(s);
-                if !ids.is_empty() {
-                    let next = match s
-                        .subagents_board_selected
-                        .and_then(|cur| ids.iter().position(|&id| id == cur))
-                    {
-                        Some(pos) => ids[(pos + 1) % ids.len()],
-                        None => ids[0],
-                    };
-                    s.subagents_board_selected = Some(next);
-                    return true;
-                }
-            }
-            Key::Up | Key::Left => {
-                let ids = subagents_board_ids(s);
-                if !ids.is_empty() {
-                    let prev = match s
-                        .subagents_board_selected
-                        .and_then(|cur| ids.iter().position(|&id| id == cur))
-                    {
-                        Some(0) => ids[ids.len() - 1],
-                        Some(pos) => ids[pos - 1],
-                        None => ids[ids.len() - 1],
-                    };
-                    s.subagents_board_selected = Some(prev);
-                    return true;
-                }
-            }
-            Key::Enter => {
-                if let Some(cid) = s.subagents_board_selected {
-                    s.open_subagent(cid);
-                    s.close_workspace_board();
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    // Diff Review keyboard shortcuts (`j`/`k` next/prev file, `v` viewed, `w` wrap)
-    if s.app.inspector == InspectorTab::Changes
-        && !tx.text_focused()
-        && !mod_key
-        && !ev.mods.alt
-        && !ev.mods.ctrl
-        && s.overlay.is_none()
-        && s.app.active_modal.is_none()
-        && !s.app.launcher_open
-        && s.workspace_board.is_none()
-        && let Key::Text(c) = &ev.key
-    {
-        match c.as_str() {
-            "j" => {
-                if step_diff_selection(s, 1) {
-                    return true;
-                }
-            }
-            "k" => {
-                if step_diff_selection(s, -1) {
-                    return true;
-                }
-            }
-            "v" => {
-                if toggle_selected_diff_viewed(s) {
-                    return true;
-                }
-            }
-            "w" => {
-                s.diff_wrap = !s.diff_wrap;
-                s.diff_state.set_wrap(s.diff_wrap);
-                return true;
-            }
-            _ => {}
-        }
-    }
-
-    // `1`..`5` on Home (when no conversation, overlay, modal, launcher, or workspace board is open)
-    if !mod_key
-        && !ev.mods.alt
-        && !ev.mods.ctrl
-        && !tx.text_focused()
-        && s.app.active_session.is_none()
-        && s.overlay.is_none()
-        && s.app.active_modal.is_none()
-        && !s.app.launcher_open
-        && s.workspace_board.is_none()
-        && let Key::Text(c) = &ev.key
-        && c.len() == 1
-    {
-        let b = c.as_bytes()[0];
-        if (b'1'..=b'5').contains(&b) {
-            let idx = (b - b'1') as usize;
-            let ordered = s.app.ordered_sessions_for_shortcuts();
-            if let Some(sess) = ordered.get(idx) {
-                let id = sess.id;
-                s.select_session(id);
-                return true;
+/// The system's notifier (P-047). A click on a notification brings this window forward and
+/// opens what it is about; an approval's Allow or Deny answers where it is (X-31).
+fn system_notifier(handle: AppHandle<DesktopState>) -> Arc<dyn notify::Notifier> {
+    let notifier = notify::RuneNotifier::install();
+    notifier.set_click_handler(Arc::new(move |click: notify::NotifyClick| {
+        let opens = click.action.is_none();
+        if opens {
+            // Wayland lets a window take focus only with the click's XDG activation token.
+            match click.activation_token.as_deref() {
+                Some(token) => handle.activate(token),
+                None => handle.open(),
             }
         }
-    }
-
-    // `?` opens Shortcuts modal when no modal/overlay/launcher is active
-    if !mod_key
-        && !ev.mods.alt
-        && !tx.text_focused()
-        && matches!(&ev.key, Key::Text(c) if c == "?")
-        && !s.app.launcher_open
-        && s.overlay.is_none()
-        && s.app.active_modal.is_none()
-    {
-        s.open_overlay(Overlay::Shortcuts);
-        return true;
-    }
-
-    false
+        handle.update(move |s: &mut DesktopState, _tx: &mut Tx| {
+            if opens {
+                // macOS and Windows: the app comes forward (main thread only).
+                rune_notify::bring_to_front();
+            }
+            s.on_notify_click(click);
+        });
+    }));
+    Arc::new(notifier)
 }
 
 fn scene_home(s: &mut DesktopState) {
@@ -532,9 +233,6 @@ fn scene_people(s: &mut DesktopState) {
 }
 fn scene_launcher(s: &mut DesktopState) {
     s.apply_scene("launcher");
-}
-fn scene_split(s: &mut DesktopState) {
-    s.apply_scene("split");
 }
 fn scene_lantern(s: &mut DesktopState) {
     s.apply_scene("lantern");
@@ -561,13 +259,40 @@ fn scene_ask(s: &mut DesktopState) {
     s.apply_scene("ask");
 }
 
+/// Bundled theme fonts (X-217): Geist, JetBrains Mono (upright + italic), Fira Code, and
+/// Iosevka (6 weights/styles), matching the web app's `web/fonts/`. Decoded via `rune/woff2`.
+const THEME_FONTS: &[&[u8]] = &[
+    include_bytes!("../../../assets/fonts/Geist.woff2"),
+    include_bytes!("../../../assets/fonts/JetBrainsMono.woff2"),
+    include_bytes!("../../../assets/fonts/JetBrainsMono-Italic.woff2"),
+    include_bytes!("../../../assets/fonts/FiraCode-VF.woff2"),
+    include_bytes!("../../../assets/fonts/Iosevka-Regular.woff2"),
+    include_bytes!("../../../assets/fonts/Iosevka-Italic.woff2"),
+    include_bytes!("../../../assets/fonts/Iosevka-SemiBold.woff2"),
+    include_bytes!("../../../assets/fonts/Iosevka-SemiBoldItalic.woff2"),
+    include_bytes!("../../../assets/fonts/Iosevka-Bold.woff2"),
+    include_bytes!("../../../assets/fonts/Iosevka-BoldItalic.woff2"),
+];
+
+/// All bundled fonts registered at startup (`AppSpec::fonts`): Inter and IBM Plex Mono from
+/// `rune_theme_opencode::FONTS` plus the 4 Pi Pocket theme families in `assets/fonts/`.
+pub(crate) fn app_fonts() -> &'static [&'static [u8]] {
+    static FONTS: std::sync::OnceLock<&'static [&'static [u8]]> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        let mut all = Vec::with_capacity(rune_theme_opencode::FONTS.len() + THEME_FONTS.len());
+        all.extend_from_slice(rune_theme_opencode::FONTS);
+        all.extend_from_slice(THEME_FONTS);
+        Box::leak(all.into_boxed_slice())
+    })
+}
+
 pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
     let (ev_tx, ev_rx) = mpsc::channel::<BackendEvent>();
     let (cmd_tx, cmd_rx) = tokio_mpsc::unbounded_channel::<BackendCommand>();
 
     let spec = AppSpec {
         min_size: Some((860.0, 560.0)),
-        fonts: rune_theme_opencode::FONTS,
+        fonts: app_fonts(),
         families: rune_theme_opencode::FAMILIES,
         poll: Some(poll),
         on_key: Some(on_key),
@@ -577,7 +302,6 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
             ("diff", scene_diff),
             ("people", scene_people),
             ("launcher", scene_launcher),
-            ("split", scene_split),
             ("lantern", scene_lantern),
             ("light", scene_light),
             ("tools", scene_tools),
@@ -593,6 +317,7 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
     let app = App::new(spec);
     let handle: AppHandle<DesktopState> = app.handle();
     let wake_handle = handle.clone();
+    let notify_handle = handle.clone();
     let demo_scene = cfg.demo_scene.clone();
     let tab_id = uuid::Uuid::new_v4().to_string();
     let tab_id_for_state = tab_id.clone();
@@ -600,12 +325,32 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
     let mut cmd_rx_opt = Some(cmd_rx);
 
     app.on_key_capture(on_key_capture)
+        .on_focus(on_focus)
+        .on_modifiers(on_modifiers)
+        .on_quit_cleanup(QUIT_SERVER_WAIT + Duration::from_secs(1), |st, cleanup, _| {
+            // X-116: the newest snapshot goes to the one writer, which writes it once.
+            st.save_prefs();
+            // CONN-FIX-7b: the servers that this app started stop with it (bounded).
+            let servers = st.stop_servers_for_quit();
+            let deadline = std::time::Instant::now() + QUIT_SERVER_WAIT;
+            std::thread::spawn(move || {
+                prefs_writer::flush(Duration::from_secs(2));
+                if let Some(done) = servers {
+                    done.wait(deadline.saturating_duration_since(std::time::Instant::now()));
+                }
+                cleanup.finish();
+            });
+        })
         .init(move || {
         let is_demo = demo_scene.is_some();
         let mut st = DesktopState::new_with_demo(Some(cmd_tx.clone()), Some(ev_rx), is_demo);
         let waker: Waker = Arc::new(move || wake_handle.wake());
         st.init_image_cache(waker);
         st.app.tab_id = tab_id_for_state.clone();
+        // Tests and demo runs keep the recording notifier: they never post.
+        if !is_demo && !cfg!(test) {
+            st.notify = notify::NotifyCenter::new(system_notifier(notify_handle.clone()));
+        }
         if let Some(ref sc) = demo_scene {
             st.apply_scene(sc);
         } else if st.theme_id == "desktop" {
@@ -625,11 +370,35 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
                 ev_tx.clone(),
                 rx,
             );
+            // CONN-FIX-8: SIGTERM and SIGINT quit as the Quit command, with its cleanup.
+            #[cfg(unix)]
+            {
+                let quit = handle.clone();
+                if let Err(err) = quit_signals::quit_on_stop_signals(
+                    move || quit.quit(),
+                    |code| std::process::exit(code),
+                ) {
+                    tracing::warn!("Could not watch for stop signals: {err}");
+                }
+            }
         }
     })
 }
 
+/// What the app is: the name and the package version, which is the release tag without its `v`
+/// (`pi-pocket-desktop 0.1.0-alpha.1` for the tag `v0.1.0-alpha.1`).
+fn version_line() -> String {
+    format!("pi-pocket-desktop {}", env!("CARGO_PKG_VERSION"))
+}
+
 fn main() {
+    win_console::attach_parent_console();
+    if std::env::args().skip(1).any(|arg| arg == "--version" || arg == "-V") {
+        println!("{}", version_line());
+
+        return;
+    }
+
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -637,24 +406,67 @@ fn main() {
         )
         .try_init();
 
+    tracing::info!("{}", version_line());
+    // Wayland `app_id` and X11 `WM_CLASS`: docks match the window to `pi-pocket-desktop.desktop`.
+    // Rune ignores it on macOS and Windows.
+    rune::set_app_id(notify::APP_ID);
     let cfg = LaunchConfig::from_env_and_args();
+    file_dialogs::start_probe();
     build_app(cfg).run();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_state::Overlay;
+    use pp_state::build_transcript_segments;
+    use pp_state::InspectorTab;
     use rune::Env;
+    use rune::{Key, KeyEvent};
+
+    #[test]
+    fn rel1_version_line_names_the_app_and_the_workspace_version() {
+        let line = version_line();
+        assert_eq!(line, format!("pi-pocket-desktop {}", env!("CARGO_PKG_VERSION")));
+        // A release tag is `v` + this version; a pre-release tag has a hyphen (`v0.1.0-alpha.1`).
+        let version = line.strip_prefix("pi-pocket-desktop ").unwrap();
+        let core = version.split('-').next().unwrap();
+        assert_eq!(core.split('.').count(), 3, "version must be SemVer: {version}");
+        assert!(core.split('.').all(|n| n.parse::<u64>().is_ok()), "version must be SemVer: {version}");
+    }
 
     fn test_cfg() -> LaunchConfig {
         LaunchConfig {
             url: None,
             token: None,
             data_dir: None,
-            repo_dir: std::path::PathBuf::from("/mnt/games/Development/pi-pocket"),
+            repo_dir: None,
             auto_spawn: false,
             access_mode: None,
             demo_scene: Some("chat".into()),
+        }
+    }
+
+    /// The window's app id (`rune::set_app_id` in `main`) must name the desktop entry, icon and
+    /// `StartupWMClass` that every Linux package installs, or docks show a second, generic app.
+    #[test]
+    fn own3_window_app_id_matches_the_linux_desktop_entries() {
+        assert_eq!(notify::APP_ID, "pi-pocket-desktop");
+        assert!(include_str!("main.rs").contains("rune::set_app_id(notify::APP_ID);"));
+        let install = include_str!("../../../scripts/install.sh");
+        for line in [
+            "DESKTOP_FILE=\"$APP_DIR/pi-pocket-desktop.desktop\"",
+            "Icon=pi-pocket-desktop",
+            "StartupWMClass=pi-pocket-desktop",
+        ] {
+            assert!(install.contains(line), "install.sh lacks {line}");
+        }
+        for script in [
+            include_str!("../../../scripts/package-appimage.sh"),
+            include_str!("../../../scripts/package-deb.sh"),
+        ] {
+            assert!(script.contains("APP_ID=\"pi-pocket-desktop\""));
+            assert!(script.contains("Icon=$APP_ID") && script.contains("StartupWMClass=$APP_ID"));
         }
     }
 
@@ -666,7 +478,6 @@ mod tests {
             "diff",
             "people",
             "launcher",
-            "split",
             "lantern",
             "light",
             "tools",
@@ -738,6 +549,9 @@ mod tests {
             mods: rune::Mods::NONE,
         });
         rt.frame(0.064);
+        // Alt+letter outside a text field: on macOS, Option types inside one (web `altTypes`).
+        rt.update(|_, tx| tx.blur());
+        rt.frame(0.072);
         rt.key(KeyEvent {
             key: Key::Text("b".into()),
             mods: rune::Mods::ALT,
@@ -1073,5 +887,684 @@ mod tests {
             "connect modal with access mode panel must have no duplicate keys: {:?}",
             rt.duplicate_keys()
         );
+    }
+
+    #[test]
+    fn floating_notice_overlay_preserves_transcript_rect_wraps_and_auto_expires() {
+        let mut cfg = test_cfg();
+        cfg.demo_scene = Some("chat".into());
+        let mut rt = build_app(cfg).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        let transcript_rect_before = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("single-transcript-col"))
+            .expect("single-transcript-col must exist")
+            .rect;
+
+        // Push a long error notice (9.0s TTL) and verify layout does NOT shift and text wraps within 520pt.
+        let long_err = "Failed to save session configuration because the remote endpoint rejected the request payload with a very long diagnostic explanation that must wrap cleanly inside the floating toast card.";
+        let mut err_id = 0u64;
+        rt.update(|s, _tx| {
+            s.app.push_notice("error", long_err);
+            err_id = s.app.notices[0].id;
+        });
+        rt.frame(0.016);
+
+        let els = rt.elements();
+        let transcript_rect_after = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some("single-transcript-col"))
+            .expect("single-transcript-col must still exist")
+            .rect;
+        assert_eq!(
+            transcript_rect_before, transcript_rect_after,
+            "floating notice overlay must not shift or shrink the transcript viewport"
+        );
+
+        let toast_key = format!("notice-{err_id}");
+        let toast_rect = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some(toast_key.as_str()))
+            .expect("floating toast card must render")
+            .rect;
+        let main_rect = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some("main-pane"))
+            .expect("main-pane must exist")
+            .rect;
+        assert!(
+            toast_rect[2] <= 420.5,
+            "floating toast width ({}) must be capped at 420 pt",
+            toast_rect[2]
+        );
+        let main_center_x = main_rect[0] + main_rect[2] * 0.5;
+        let toast_center_x = toast_rect[0] + toast_rect[2] * 0.5;
+        assert!(
+            (toast_center_x - main_center_x).abs() <= 2.0,
+            "floating toast must be centered inside main-pane (center_x={toast_center_x}, main_center_x={main_center_x})"
+        );
+
+        let text_key = format!("notice-text-{err_id}");
+        let text_rect = els
+            .iter()
+            .find(|e| e.key.as_deref() == Some(text_key.as_str()))
+            .expect("notice text must render")
+            .rect;
+        assert!(
+            text_rect[0] + text_rect[2] <= toast_rect[0] + toast_rect[2] + 1.0,
+            "wrapped notice text ({text_rect:?}) must fit inside toast ({toast_rect:?})"
+        );
+        assert!(
+            text_rect[3] > 24.0,
+            "long notice text must wrap across multiple lines (h={})",
+            text_rect[3]
+        );
+
+        // Error notice must remain visible after 5.0s and expire after 9.1s total.
+        rt.frame_after_gap(5.0);
+        assert_eq!(rt.state.app.notices.len(), 1);
+        rt.frame_after_gap(4.1);
+        assert!(
+            rt.state.app.notices.is_empty(),
+            "error notice must auto-expire after 9s"
+        );
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("notices-overlay")),
+            "notices overlay must disappear after expiration"
+        );
+
+        // Info notice (4.5s TTL) pauses while hovered and resumes with >= 1.0s floor.
+        let mut info_id = 0u64;
+        rt.update(|s, _tx| {
+            s.app.push_notice("info", "Copied reply");
+            info_id = s.app.notices[0].id;
+        });
+        rt.frame(0.016);
+        assert_eq!(rt.state.app.notices.len(), 1);
+
+        // Advance 4.0s (0.5s left), hover, and hold for 16.0s.
+        rt.frame_after_gap(4.0);
+        rt.update(|s, tx| {
+            s.set_notice_hovered(info_id, true, tx);
+        });
+        rt.frame_after_gap(16.0);
+        assert_eq!(
+            rt.state.app.notices.len(),
+            1,
+            "hovered notice must stay paused indefinitely"
+        );
+
+        // Unhover -> clamped to at least 1.0s remaining.
+        rt.update(|s, tx| {
+            s.set_notice_hovered(info_id, false, tx);
+        });
+        rt.frame_after_gap(0.5);
+        assert_eq!(
+            rt.state.app.notices.len(),
+            1,
+            "unhovered notice must remain visible for at least 1.0s"
+        );
+        rt.frame_after_gap(0.6);
+        assert!(
+            rt.state.app.notices.is_empty(),
+            "unhovered notice must expire after its resumed remaining time"
+        );
+
+        // Close button dismisses a notice immediately.
+        let mut dismiss_id = 0u64;
+        rt.update(|s, _tx| {
+            s.app.push_notice("warning", "Click close to dismiss");
+            dismiss_id = s.app.notices[0].id;
+        });
+        rt.frame(0.016);
+        let dismiss_key = format!("notice-dismiss-{dismiss_id}");
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some(dismiss_key.as_str())),
+            "close button must render"
+        );
+        rt.click(&dismiss_key);
+        rt.frame(0.016);
+        assert!(
+            rt.state.app.notices.is_empty(),
+            "clicking close button must dismiss notice immediately"
+        );
+    }
+
+    #[test]
+    fn subagent_topbar_shows_subagent_of_and_no_lead_row_while_linked_keeps_lead() {
+        use pp_protocol::types::{LinkRef, ParentRef, SessionListItem};
+        use pp_state::RoomState;
+
+        let mut cfg = test_cfg();
+        cfg.demo_scene = Some("chat".into());
+        let mut rt = build_app(cfg).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        // Parent session 100 and linked child session 200 are in the session catalogue;
+        // subagent 500 is NOT in the catalogue.
+        rt.update(|s, _tx| {
+            s.app.sessions.push(SessionListItem {
+                id: 100,
+                title: Some("Storefront (cart rework)".into()),
+                ..Default::default()
+            });
+            s.app.sessions.push(SessionListItem {
+                id: 200,
+                title: Some("Linked branch session".into()),
+                linked_from: Some(LinkRef { id: 100 }),
+                ..Default::default()
+            });
+            s.app.sessions_rev = s.app.sessions_rev.wrapping_add(1);
+
+            let mut sub_room = RoomState::default();
+            sub_room.header.id = 500;
+            sub_room.header.kind = "subagent".into();
+            sub_room.header.title = "desktop-app-review".into();
+            sub_room.header.parent = Some(ParentRef {
+                id: 100,
+                title: "Storefront (cart rework)".into(),
+            });
+            s.app.rooms.insert(500, sub_room);
+            s.app.active_session = Some(500);
+        });
+        rt.frame(0.016);
+
+        let els = rt.elements();
+        assert!(
+            els.iter()
+                .any(|e| e.key.as_deref() == Some("topbar-subagent-parent-100")),
+            "subagent topbar must render parent link"
+        );
+        assert!(
+            els.iter().any(|e| {
+                e.text
+                    .as_deref()
+                    .is_some_and(|t| t == "subagent of Storefront (cart rework)")
+            }),
+            "subagent topbar must display `subagent of <parent>`"
+        );
+        let topbar_idx = els
+            .iter()
+            .position(|e| e.key.as_deref() == Some("topbar-row-500"))
+            .expect("subagent topbar row must render");
+        let in_topbar = |mut parent: Option<usize>| {
+            while let Some(idx) = parent {
+                if idx == topbar_idx {
+                    return true;
+                }
+                parent = els[idx].parent;
+            }
+            false
+        };
+        assert!(
+            !els.iter().any(|e| {
+                in_topbar(e.parent)
+                    && e.text.as_deref().is_some_and(|t| t.starts_with("Back to "))
+            }),
+            "subagent topbar must not display `Back to ...` pill text"
+        );
+        assert!(
+            !els.iter()
+                .any(|e| e.key.as_deref() == Some("linked-lead-btn-100")),
+            "subagent session must not render the Lead button"
+        );
+        assert!(
+            !els.iter().any(|e| e.text.as_deref() == Some("Lead")),
+            "subagent session must not render a Lead row"
+        );
+
+        // Linked/forked session 200 MUST still show its Lead row.
+        rt.update(|s, _tx| {
+            let mut linked_room = RoomState::default();
+            linked_room.header.id = 200;
+            linked_room.header.kind = "session".into();
+            linked_room.header.title = "Linked branch session".into();
+            s.app.rooms.insert(200, linked_room);
+            s.app.active_session = Some(200);
+        });
+        rt.frame(0.016);
+
+        let linked_els = rt.elements();
+        assert!(
+            linked_els
+                .iter()
+                .any(|e| e.key.as_deref() == Some("linked-lead-btn-100")),
+            "linked session must still render the Lead button"
+        );
+        assert!(
+            linked_els.iter().any(|e| e.text.as_deref() == Some("Lead")),
+            "linked session must still render the Lead label"
+        );
+    }
+
+    #[test]
+    fn subagent_user_messages_render_main_agent_author_label() {
+        use pp_protocol::types::{ClientEntry, ParentRef};
+        use pp_state::{RoomState, ThemeLook};
+
+        let mut cfg = test_cfg();
+        cfg.demo_scene = Some("chat".into());
+        let mut rt = build_app(cfg).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        rt.update(|s, _tx| {
+            // Clear local user name to also verify author label shows even when user.name is empty.
+            s.app.user.name.clear();
+            s.app.user.id.clear();
+
+            let mut sub_room = RoomState::default();
+            sub_room.header.id = 501;
+            sub_room.header.kind = "subagent".into();
+            sub_room.header.title = "worker-brief".into();
+            sub_room.header.parent = Some(ParentRef {
+                id: 100,
+                title: "Parent".into(),
+            });
+            sub_room.entries.insert(
+                1,
+                ClientEntry::User {
+                    id: 1,
+                    text: "Please review the repository and report findings.".into(),
+                    images: 0,
+                    from: None,
+                    files: None,
+                    at: Some(1_765_970_000_000),
+                    presentation: None,
+                },
+            );
+            sub_room.order.push(1);
+            s.app.rooms.insert(501, sub_room);
+            s.app.active_session = Some(501);
+        });
+
+        for look in [ThemeLook::Pocket, ThemeLook::Lantern] {
+            rt.update(|s, _tx| {
+                s.app.look = look;
+            });
+            rt.frame(0.016);
+            let els = rt.elements();
+            assert!(
+                els.iter()
+                    .any(|e| e.text.as_deref() == Some("Main agent")),
+                "subagent user message with no `from` must render `Main agent` label in {look:?} look"
+            );
+        }
+
+        // Ordinary session user message with no `from` must NOT show `Main agent`.
+        rt.update(|s, _tx| {
+            let mut normal_room = RoomState::default();
+            normal_room.header.id = 502;
+            normal_room.header.kind = "session".into();
+            normal_room.header.title = "Ordinary".into();
+            normal_room.entries.insert(
+                1,
+                ClientEntry::User {
+                    id: 1,
+                    text: "Hello Pi".into(),
+                    images: 0,
+                    from: None,
+                    files: None,
+                    at: Some(1_765_970_000_000),
+                    presentation: None,
+                },
+            );
+            normal_room.order.push(1);
+            s.app.rooms.insert(502, normal_room);
+            s.app.active_session = Some(502);
+            s.app.look = ThemeLook::Pocket;
+        });
+        rt.frame(0.016);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Main agent")),
+            "ordinary session user message must not show `Main agent`"
+        );
+    }
+
+    #[test]
+    fn browser_off_error_renders_inline_in_browser_inspector_with_no_notice() {
+        let mut cfg = test_cfg();
+        cfg.demo_scene = Some("chat".into());
+        let mut rt = build_app(cfg).headless_runtime((1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        rt.update(|s, _tx| {
+            let cid = s.app.active_session.expect("active session");
+            s.app.inspector = InspectorTab::Browser;
+            s.apply_backend_event(BackendEvent::BrowserLoadFailed {
+                conv_id: cid,
+                error: "The browser is off.".into(),
+            });
+        });
+        rt.frame(0.016);
+
+        assert!(
+            rt.state.app.notices.is_empty(),
+            "browser off failure must not create a global notice"
+        );
+        let els = rt.elements();
+        assert!(
+            els.iter()
+                .any(|e| e.text.as_deref() == Some("The browser is off.")),
+            "browser inspector must render the inline error message"
+        );
+    }
+
+    #[test]
+    fn no_split_view_element_at_1280_and_900() {
+        let is_diff_mode_control = |e: &rune::ElementInfo| {
+            let key_is_diff = e.key.as_deref().is_some_and(|k| {
+                let low = k.to_ascii_lowercase();
+                low.starts_with("changes-mode")
+                    || low.starts_with("changes-layout")
+                    || low.starts_with("diff-layout")
+                    || low.starts_with("diff-mode")
+            });
+            let name_is_diff = e.accessible_name.as_deref().is_some_and(|n| {
+                let low = n.to_ascii_lowercase();
+                low == "split" || low.contains("diff")
+            });
+            key_is_diff || name_is_diff
+        };
+
+        for (w, h) in [(1280.0, 800.0), (900.0, 700.0)] {
+            for (scene, allow_diff_mode) in [("chat", false), ("tools", false), ("diff", true)] {
+                let mut cfg = test_cfg();
+                cfg.demo_scene = Some(scene.into());
+                let mut rt = build_app(cfg).headless_runtime((w, h), Env::new(true, 1.0));
+                for step in 0..4 {
+                    rt.frame(step as f64 * 0.5);
+                }
+
+                // Also inspect the top bar's More overflow menu when it is present.
+                let mut passes: Vec<(&str, Vec<rune::ElementInfo>)> =
+                    vec![("closed", rt.elements())];
+                if rt
+                    .elements()
+                    .iter()
+                    .any(|e| !e.exiting && e.key.as_deref() == Some("topbar-more-101"))
+                {
+                    rt.click("topbar-more-101");
+                    for step in 4..8 {
+                        rt.frame(step as f64 * 0.5);
+                    }
+                    passes.push(("more-open", rt.elements()));
+                    rt.key(KeyEvent {
+                        key: Key::Escape,
+                        mods: rune::Mods::NONE,
+                    });
+                    rt.frame(4.5);
+                }
+
+                for (phase, els) in passes {
+                    let offenders: Vec<String> = els
+                        .iter()
+                        .filter(|e| !e.exiting)
+                        .filter(|e| {
+                            let key_hit = e
+                                .key
+                                .as_deref()
+                                .is_some_and(|k| k.to_ascii_lowercase().contains("split"));
+                            let name_hit = e
+                                .accessible_name
+                                .as_deref()
+                                .is_some_and(|n| n.to_ascii_lowercase().contains("split"));
+                            (key_hit || name_hit) && !(allow_diff_mode && is_diff_mode_control(e))
+                        })
+                        .map(|e| format!("key={:?} name={:?}", e.key, e.accessible_name))
+                        .collect();
+                    assert!(
+                        offenders.is_empty(),
+                        "scene `{scene}` ({phase}) at {w}x{h} must have no split view element: {offenders:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ctrl_backslash_changes_nothing_and_prints_no_warning() {
+        use std::sync::{Arc, Mutex};
+
+        struct WarnCapture(Arc<Mutex<Vec<String>>>);
+        impl tracing::Subscriber for WarnCapture {
+            fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
+                *meta.level() <= tracing::Level::WARN
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                if *event.metadata().level() <= tracing::Level::WARN {
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push(format!("{}: {}", event.metadata().level(), event.metadata().target()));
+                }
+            }
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+
+        let mut cfg = test_cfg();
+        cfg.demo_scene = Some("chat".into());
+        let mut rt = build_app(cfg).headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.016);
+
+        let before_session = rt.state.app.active_session;
+        let before_inspector = rt.state.app.inspector;
+        let before_overlay = rt.state.overlay.clone();
+        let before_modal = rt.state.app.active_modal;
+        let before_launcher = rt.state.app.launcher_open;
+        let before_folded = rt.state.app.sidebar_folded;
+        let before_tabs = rt.state.app.show_session_tabs;
+        let before_board = rt.state.workspace_board.clone();
+        let before_composer = rt.state.composer_edit.text.clone();
+        let before_notices: Vec<(String, String)> = rt
+            .state
+            .app
+            .notices
+            .iter()
+            .map(|n| (n.level.clone(), n.message.clone()))
+            .collect();
+
+        let warnings = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = WarnCapture(warnings.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            for (i, ev) in [
+                KeyEvent {
+                    key: Key::Command('\\'),
+                    mods: rune::Mods::CTRL,
+                },
+                KeyEvent {
+                    key: Key::Text("\\".into()),
+                    mods: rune::Mods::CTRL,
+                },
+                KeyEvent {
+                    key: Key::Text("\\".into()),
+                    mods: rune::Mods::CMD,
+                },
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                rt.key(ev);
+                rt.frame(0.032 + i as f64 * 0.016);
+            }
+        });
+
+        assert_eq!(rt.state.app.active_session, before_session);
+        assert_eq!(rt.state.app.inspector, before_inspector);
+        assert_eq!(rt.state.overlay, before_overlay);
+        assert_eq!(rt.state.app.active_modal, before_modal);
+        assert_eq!(rt.state.app.launcher_open, before_launcher);
+        assert_eq!(rt.state.app.sidebar_folded, before_folded);
+        assert_eq!(rt.state.app.show_session_tabs, before_tabs);
+        assert_eq!(rt.state.workspace_board, before_board);
+        assert_eq!(rt.state.composer_edit.text, before_composer);
+        let after_notices: Vec<(String, String)> = rt
+            .state
+            .app
+            .notices
+            .iter()
+            .map(|n| (n.level.clone(), n.message.clone()))
+            .collect();
+        assert_eq!(after_notices, before_notices);
+        assert!(
+            warnings.lock().unwrap().is_empty(),
+            "Ctrl+\\ must print no warnings: {:?}",
+            warnings.lock().unwrap()
+        );
+        assert!(rt.duplicate_keys().is_empty());
+    }
+
+    #[test]
+    fn t39_b107d_poll_expires_armed_queue_interrupt_and_resets_idle_interrupt_mode() {
+        use pp_protocol::types::InboxItem;
+        use pp_state::SendMode;
+
+        let mut cfg = test_cfg();
+        cfg.demo_scene = Some("chat".into());
+        let mut rt = build_app(cfg).headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.016);
+
+        rt.update(|s, _| {
+            let room = s.app.rooms.get_mut(&101).expect("demo room 101");
+            room.live.busy = true;
+            room.inbox = vec![InboxItem {
+                id: 401,
+                mode: "followUp".into(),
+                by: Some("u-jordan".into()),
+                name: Some("Jordan".into()),
+                text: Some("Queued follow-up".into()),
+                label: None,
+                summary: None,
+            }];
+            s.app.send_mode = SendMode::Interrupt;
+        });
+        rt.frame(0.1);
+
+        // Arm the queued Interrupt confirmation; stays armed after 0.1 s.
+        rt.click("inbox-interrupt-401");
+        rt.frame(0.1);
+        assert!(
+            rt.state.queue_interrupt_pending.is_some(),
+            "first click must arm queued Interrupt"
+        );
+
+        // Advance past the 4 s confirmation window while idle: poll must expire it.
+        rt.frame(4.5);
+        assert!(
+            rt.state.queue_interrupt_pending.is_none(),
+            "poll must expire armed queued Interrupt after 4 s while idle"
+        );
+
+        // While the room is still busy, SendMode::Interrupt remains until used or room goes idle.
+        assert_eq!(rt.state.app.send_mode, SendMode::Interrupt);
+
+        // When the room becomes idle, poll resets unused SendMode::Interrupt back to Steer.
+        rt.update(|s, _| {
+            let room = s.app.rooms.get_mut(&101).expect("demo room 101");
+            room.live.busy = false;
+            room.live.generation = None;
+            room.live.tools.clear();
+        });
+        rt.frame(0.1);
+        assert_eq!(
+            rt.state.app.send_mode,
+            SendMode::Steer,
+            "unused SendMode::Interrupt must reset to Steer when the room becomes idle"
+        );
+
+        // FollowUp stays as chosen when the room is idle (web composer.js:598-602).
+        rt.update(|s, _| {
+            s.app.send_mode = SendMode::FollowUp;
+        });
+        rt.frame(0.1);
+        assert_eq!(rt.state.app.send_mode, SendMode::FollowUp);
+    }
+
+    #[test]
+    fn t20_sec03_manifest_gates_rune_tooling_behind_opt_in_feature() {
+        let manifest_path = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        let manifest = std::fs::read_to_string(manifest_path).expect("read pp-desktop Cargo.toml");
+
+        let mut section = "";
+        let mut saw_rune_dep = false;
+        let mut saw_dev_tooling = false;
+
+        for raw_line in manifest.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                section = line;
+                continue;
+            }
+            if section == "[dependencies]"
+                && (line.starts_with("rune ") || line.starts_with("rune="))
+            {
+                saw_rune_dep = true;
+                assert!(
+                    !line.contains("\"tooling\""),
+                    "pp-desktop [dependencies] must not enable rune/tooling by default: {line}"
+                );
+                assert!(
+                    line.contains("\"native-file-dialog\""),
+                    "pp-desktop [dependencies] must keep rune/native-file-dialog enabled: {line}"
+                );
+            }
+            if section == "[features]" {
+                if line.starts_with("default") {
+                    assert!(
+                        !line.contains("\"dev-tooling\"") && !line.contains("\"rune/tooling\""),
+                        "pp-desktop default features must not enable dev-tooling: {line}"
+                    );
+                }
+                if line.starts_with("dev-tooling") {
+                    saw_dev_tooling = true;
+                    assert!(
+                        line.contains("\"rune/tooling\""),
+                        "pp-desktop dev-tooling feature must enable rune/tooling: {line}"
+                    );
+                }
+            }
+        }
+
+        assert!(saw_rune_dep, "expected `rune` entry under [dependencies]");
+        assert!(
+            saw_dev_tooling,
+            "expected `dev-tooling` feature under [features]"
+        );
+    }
+
+    #[test]
+    fn t20_sec03_rune_inspect_socket_flag_matches_profile_and_dev_tooling_feature() {
+        let has_inspect = rune::tooling::flags()
+            .iter()
+            .any(|f| f.name == "--inspect-socket");
+        let expected = cfg!(debug_assertions) || cfg!(feature = "dev-tooling");
+        assert_eq!(
+            has_inspect, expected,
+            "Rune --inspect-socket must be active only in debug builds or with feature `dev-tooling`"
+        );
+        if !expected {
+            assert!(
+                rune::tooling::flags().is_empty(),
+                "release builds without `dev-tooling` must expose no Rune tooling CLI flags"
+            );
+        }
     }
 }

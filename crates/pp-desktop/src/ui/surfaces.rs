@@ -10,6 +10,7 @@ use rune_kit::{Kit, TextInput};
 use serde_json::Value;
 
 use crate::app_state::DesktopState;
+use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, mix};
 use crate::ui::icons;
 
@@ -93,8 +94,15 @@ pub fn render_surface_card(
         card_col = card_col.child(footer_el);
     }
 
+    let card_title = if surface.title.trim().is_empty() {
+        "Interactive Card"
+    } else {
+        surface.title.trim()
+    };
     row()
         .key(format!("{pane_key}-surf-{}", surface.id))
+        .role("group")
+        .label(format!("Pi's card: {card_title}"))
         .w_full()
         .min_w(0.0)
         .items_stretch()
@@ -132,20 +140,102 @@ impl<'a> SurfaceRenderCtx<'a> {
         }
     }
 
-    fn control_enabled(&self, comp_id: &str, comp: &Value) -> bool {
-        if self.surface.status != "open" {
-            return false;
+    /// Whether this person may use a control now, and the reason when the role is why not.
+    /// The `disabled` expression of the component turns it off too, but with no reason.
+    fn control(&self, comp_id: &str, comp: &Value) -> ControlState {
+        if !crate::ui::server_compat::server_feature_available(
+            self.state,
+            crate::ui::server_compat::ServerFeature::Surfaces,
+        ) {
+            return ControlState {
+                enabled: false,
+                why: crate::ui::server_compat::feature_needs_version(
+                    crate::ui::server_compat::ServerFeature::Surfaces,
+                ),
+            };
         }
-        if !self.surface.can.get(comp_id).copied().unwrap_or(false) {
-            return false;
-        }
-        if let Some(disabled_expr) = comp.get("disabled")
+        let mut state = control_state(self.surface, comp_id);
+        if state.enabled
+            && let Some(disabled_expr) = comp.get("disabled")
             && is_truthy(&eval_expr(disabled_expr, self.scope))
         {
-            return false;
+            state.enabled = false;
         }
-        true
+        state
     }
+
+    /// The visible line that says why a control is off, or nothing.
+    fn why_line(&self, comp_id: &str, why: &str) -> Option<El> {
+        (!why.is_empty()).then(|| {
+            row()
+                .key(self.key(comp_id, "why"))
+                .fluid()
+                .gap(5.0)
+                .items_center()
+                .child(icons::svg(&icons::SHIELD, 11.0, self.t.muted))
+                .child(text(why).font(self.k.ty.small).color(self.t.muted).flow())
+        })
+    }
+}
+
+/// The state of one control for the person who looks at the card (web: `controlState` in
+/// `surfaces-model.js`). The server sends `can` for this person: it holds their role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ControlState {
+    enabled: bool,
+    /// Why the control is off, when the role is the reason. Empty when the card has ended (the
+    /// footer says so) or when the whole card is closed to this person (the footer says it once).
+    why: String,
+}
+
+fn control_state(surface: &SurfaceView, comp_id: &str) -> ControlState {
+    if surface.status != "open" {
+        return ControlState {
+            enabled: false,
+            why: String::new(),
+        };
+    }
+    if surface.can.get(comp_id).copied() == Some(true) {
+        return ControlState {
+            enabled: true,
+            why: String::new(),
+        };
+    }
+    let why = if locked_for(surface).is_some() {
+        String::new()
+    } else {
+        let own = surface
+            .components
+            .get(comp_id)
+            .and_then(|c| c.get("who"))
+            .and_then(Value::as_str);
+        format!(
+            "Only {} can use this",
+            who_word(own.unwrap_or(&surface.who), &surface.by)
+        )
+    };
+    ControlState {
+        enabled: false,
+        why,
+    }
+}
+
+/// Who may use a control, as the words of "Only <who> can use this" (web: `whoWord`).
+fn who_word(who: &str, by: &str) -> String {
+    let by = by.trim();
+    match who {
+        "requester" if !by.is_empty() => format!("{by} and the owner"),
+        "requester" => "the person Pi works for and the owner".to_string(),
+        "steer" => "guests who can steer and the owner".to_string(),
+        "anyone" => "someone else".to_string(),
+        _ => "the owner".to_string(),
+    }
+}
+
+/// The footer line of an open card that this person cannot use at all (web: `lockedFor`).
+fn locked_for(surface: &SurfaceView) -> Option<String> {
+    (surface.status == "open" && !surface.can.is_empty() && !surface.can.values().any(|&v| v))
+        .then(|| format!("Only {} can use this", who_word(&surface.who, &surface.by)))
 }
 
 fn render_surface_header(surface: &SurfaceView, pane_key: &str, k: &Kit, t: &PocketTokens) -> El {
@@ -245,7 +335,8 @@ fn render_surface_header(surface: &SurfaceView, pane_key: &str, k: &Kit, t: &Poc
         header = header.child(
             text(format!("by {}", surface.by.trim()))
                 .font(k.ty.small)
-                .color(t.muted),
+                .color(t.muted)
+                .truncate(),
         );
     }
 
@@ -291,23 +382,12 @@ fn render_surface_footer(
         );
     }
 
-    let locked = !surface.can.is_empty() && !surface.can.values().any(|&v| v);
-    let hint = if locked {
-        let who = match surface.who.as_str() {
-            "requester" if !surface.by.is_empty() => format!("{} and the owner", surface.by),
-            "requester" => "the requester and the owner".to_string(),
-            "steer" => "guests who can steer and the owner".to_string(),
-            _ => "the owner".to_string(),
-        };
-        Some((
-            &icons::SHIELD,
-            format!("Only {who} can interact with this card"),
-            t.muted,
-        ))
+    let hint = if let Some(locked) = locked_for(surface) {
+        Some((&icons::SHIELD, locked, t.muted))
     } else if surface.waiting {
         Some((
             &icons::SPARKLE,
-            "Waiting for your response".to_string(),
+            "Pi is waiting for you".to_string(),
             t.brand,
         ))
     } else {
@@ -505,30 +585,7 @@ fn render_image(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
         } else {
             format!("{} · {host}", alt.trim())
         };
-        let href_notice = href.clone();
-        return row()
-            .key(ctx.key(comp_id, "img-link"))
-            .px(10.0)
-            .py(5.0)
-            .gap(6.0)
-            .items_center()
-            .radius(ctx.t.r_pill)
-            .fill(ctx.t.card_raised)
-            .border(1.0, ctx.t.hair_strong)
-            .hover_fill(ctx.k.c.hover)
-            .cursor(Cursor::Pointer)
-            .hit()
-            .on_press(move |st: &mut DesktopState| {
-                st.app
-                    .push_notice("info", format!("External image link: {href_notice}"));
-            })
-            .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, ctx.t.link))
-            .child(
-                text(label)
-                    .font(ctx.k.ty.small_medium)
-                    .color(ctx.t.link)
-                    .truncate(),
-            );
+        return link_chip(ctx, ctx.key(comp_id, "img-link"), href, label, &alt);
     }
 
     let fallback = if !alt.trim().is_empty() {
@@ -569,32 +626,15 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
             .map(|e| text_of(&eval_expr(e, ctx.scope)))
             .unwrap_or_default();
         if let Some((href, host)) = extract_https_host(&url_str) {
-            let href_click = href.clone();
-            return row()
-                .key(ctx.key(comp_id, "open-btn"))
-                .px(11.0)
-                .py(6.0)
-                .gap(5.0)
-                .items_center()
-                .radius(ctx.t.r_pill)
-                .fill(ctx.t.card_raised)
-                .border(1.0, ctx.t.hair_strong)
-                .hover_fill(ctx.k.c.hover)
-                .cursor(Cursor::Pointer)
-                .hit()
-                .on_press(move |st: &mut DesktopState| {
-                    st.app.push_notice("info", format!("Link: {href_click}"));
-                })
-                .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, ctx.t.link))
-                .child(
-                    text(format!("Open {host}"))
-                        .font(ctx.k.ty.small_medium)
-                        .color(ctx.t.link),
-                );
+            let visible = format!("Open {host}");
+            return link_chip(ctx, ctx.key(comp_id, "open-btn"), href, visible, &label);
         }
 
         return row()
             .key(ctx.key(comp_id, "open-btn-disabled"))
+            .role("button")
+            .label(label.clone())
+            .disabled(true)
             .px(12.0)
             .py(9.0)
             .radius(8.0)
@@ -607,7 +647,7 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
             );
     }
 
-    let enabled = ctx.control_enabled(comp_id, comp);
+    let ControlState { enabled, why } = ctx.control(comp_id, comp);
     let confirm_text = comp
         .get("action")
         .and_then(|a| a.get("event"))
@@ -630,12 +670,12 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
     } else if style == "primary" {
         el().size(14.0, 14.0)
             .radius(ctx.t.r_pill)
-            .border(1.5, ctx.t.brand_ink.alpha(0.85))
+            .border(1.5, ctx.t.brand_fill_ink.alpha(0.85))
             .center()
             .child(
                 el().size(5.0, 5.0)
                     .radius(ctx.t.r_pill)
-                    .fill(ctx.t.brand_ink),
+                    .fill(ctx.t.brand_fill_ink),
             )
     } else if style == "danger" {
         el().size(14.0, 14.0)
@@ -649,6 +689,9 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
 
     let mut btn = row()
         .key(ctx.key(comp_id, "btn"))
+        .role("button")
+        .label(label.clone())
+        .disabled(!enabled)
         .px(12.0)
         .py(9.0)
         .gap(9.0)
@@ -658,14 +701,14 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
         .border(1.0, border)
         .child(indicator)
         .child(
-            text(label)
+            text(&label)
                 .font(TextStyle::new(13.0, if enabled { 520.0 } else { 440.0 }).lh(17.5))
                 .color(fg),
         );
 
     if enabled {
         let (hover_bg, hover_bd) = match style {
-            "primary" => (ctx.t.brand.alpha(0.88), ctx.t.brand),
+            "primary" => (ctx.t.brand_fill_hover, ctx.t.brand_fill),
             "danger" => (ctx.t.err.alpha(0.22), ctx.t.err.alpha(0.65)),
             _ => (ctx.t.brand_soft, ctx.t.brand.alpha(0.45)),
         };
@@ -674,6 +717,7 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
             .hover_border(hover_bd)
             .cursor(Cursor::Pointer)
             .hit()
+            .focusable(true)
             .on_press(move |st: &mut DesktopState| {
                 if let Some(msg) = confirm_for_press.clone() {
                     st.surface_confirm = Some((surface_id.clone(), comp_id_owned.clone(), pv, msg));
@@ -698,6 +742,10 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
             enabled && sid == &ctx.surface.id && cid == comp_id && *asked_pv == ctx.surface.pv
         });
 
+    if !why.is_empty() {
+        btn = btn.description(why.clone()).help(why.clone());
+    }
+
     if let Some((_, _, asked_pv, msg)) = asking {
         let asked_pv = *asked_pv;
         let sid_confirm = ctx.surface.id.clone();
@@ -706,6 +754,8 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
 
         let confirm_btn = row()
             .key(ctx.key(comp_id, "confirm-yes"))
+            .role("button")
+            .label("Yes")
             .px(10.0)
             .py(5.0)
             .radius(ctx.t.r_control)
@@ -713,6 +763,7 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
             .border(1.0, cf_border)
             .cursor(Cursor::Pointer)
             .hit()
+            .focusable(true)
             .on_press(move |st: &mut DesktopState| {
                 st.surface_confirm = None;
                 flush_and_dispatch_event(
@@ -723,10 +774,12 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
                     cid_confirm.clone(),
                 );
             })
-            .child(text("Confirm").font(ctx.k.ty.small_medium).color(cf_fg));
+            .child(text("Yes").font(ctx.k.ty.small_medium).color(cf_fg));
 
         let cancel_btn = row()
             .key(ctx.key(comp_id, "confirm-cancel"))
+            .role("button")
+            .label("Cancel")
             .px(10.0)
             .py(5.0)
             .radius(ctx.t.r_control)
@@ -735,6 +788,7 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
             .hover_fill(ctx.k.c.hover)
             .cursor(Cursor::Pointer)
             .hit()
+            .focusable(true)
             .on_press(|st: &mut DesktopState| {
                 st.surface_confirm = None;
             })
@@ -742,6 +796,8 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
 
         let confirm_strip = col()
             .key(ctx.key(comp_id, "confirm-strip"))
+            .role("group")
+            .label(label)
             .w_full()
             .min_w(0.0)
             .padding(10.0)
@@ -772,7 +828,63 @@ fn render_button(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El 
             .child(confirm_strip);
     }
 
-    btn
+    match ctx.why_line(comp_id, &why) {
+        Some(why_el) => col()
+            .key(ctx.key(comp_id, "btn-cell"))
+            .fluid()
+            .gap(4.0)
+            .child(btn)
+            .child(why_el),
+        None => btn,
+    }
+}
+
+/// A chip that opens an `https` address in the system browser (web: an `<a target=_blank>`).
+/// `name` is the accessible name; it starts with the visible text.
+fn link_chip(
+    ctx: &SurfaceRenderCtx<'_>,
+    key: String,
+    href: String,
+    visible: String,
+    tip: &str,
+) -> El {
+    let href_open = href.clone();
+    let mut chip = row()
+        .key(key)
+        .href(href.clone())
+        .label(visible.clone())
+        .fluid()
+        .px(11.0)
+        .py(6.0)
+        .gap(5.0)
+        .items_center()
+        .radius(ctx.t.r_pill)
+        .fill(ctx.t.card_raised)
+        .border(1.0, ctx.t.hair_strong)
+        .hover_fill(ctx.k.c.hover)
+        .cursor(Cursor::Pointer)
+        .hit()
+        .focusable(true)
+        .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+            if let Err(err) = tx.open_url(&href_open) {
+                st.app
+                    .push_notice("error", format!("Could not open {href_open}: {err:?}"));
+            }
+        })
+        .child(icons::svg(&icons::ARROW_UP_RIGHT, 12.0, ctx.t.link))
+        .child(
+            text(visible)
+                .font(ctx.k.ty.small_medium)
+                .color(ctx.t.link)
+                .truncate(),
+        );
+    let tip = tip.trim();
+    chip = chip.help(if tip.is_empty() || tip == href {
+        href
+    } else {
+        format!("{tip}\n{href}")
+    });
+    chip
 }
 
 fn button_palette(style: &str, enabled: bool, t: &PocketTokens) -> (Color, Color, Color) {
@@ -780,7 +892,7 @@ fn button_palette(style: &str, enabled: bool, t: &PocketTokens) -> (Color, Color
         return (t.well.alpha(0.50), t.hair.alpha(0.60), t.faint.alpha(0.72));
     }
     match style {
-        "primary" => (t.brand, t.brand, t.brand_ink),
+        "primary" => (t.brand_fill, t.brand_fill, t.brand_fill_ink),
         "danger" => (t.err_soft, t.err.alpha(0.48), t.err),
         _ => (t.card_raised, t.hair_strong, t.text),
     }
@@ -793,7 +905,8 @@ fn render_checkbox(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> E
         .map(|e| text_of(&eval_expr(e, ctx.scope)))
         .unwrap_or_default();
     let checked = read_path(bind, ctx.scope).as_bool().unwrap_or(false);
-    let enabled = ctx.control_enabled(comp_id, comp) && !bind.is_empty();
+    let ControlState { enabled, why } = ctx.control(comp_id, comp);
+    let enabled = enabled && !bind.is_empty();
 
     let conv_id = ctx.conv_id;
     let surface_id = ctx.surface.id.clone();
@@ -802,6 +915,10 @@ fn render_checkbox(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> E
 
     let mut item = row()
         .key(ctx.key(comp_id, "chk"))
+        .role("checkbox")
+        .label(label.clone())
+        .checked(checked)
+        .disabled(!enabled)
         .w_full()
         .min_w(0.0)
         .px(6.0)
@@ -824,6 +941,7 @@ fn render_checkbox(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> E
             .hover_fill(ctx.k.c.hover)
             .cursor(Cursor::Pointer)
             .hit()
+            .focusable(true)
             .on_press(move |st: &mut DesktopState| {
                 set_surface_value(
                     st,
@@ -836,7 +954,21 @@ fn render_checkbox(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> E
             });
     }
 
-    item
+    with_why(ctx, comp_id, item, &why)
+}
+
+/// A control with the line under it that says why it is off, when there is one.
+fn with_why(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, control: El, why: &str) -> El {
+    match ctx.why_line(comp_id, why) {
+        Some(why_el) => col()
+            .key(ctx.key(comp_id, "cell"))
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .child(control.description(why.to_string()))
+            .child(why_el),
+        None => control,
+    }
 }
 
 #[derive(Clone)]
@@ -883,7 +1015,13 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
         .unwrap_or(false);
     let options = parse_picker_options(comp.get("options"));
     let current = read_path(bind, ctx.scope);
-    let enabled = ctx.control_enabled(comp_id, comp) && !bind.is_empty();
+    let ControlState { enabled, why } = ctx.control(comp_id, comp);
+    let enabled = enabled && !bind.is_empty();
+    let group_name = if label.is_empty() {
+        "Choices".to_string()
+    } else {
+        label.clone()
+    };
 
     let mut wrapper = col()
         .key(ctx.key(comp_id, "picker"))
@@ -914,7 +1052,13 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
             .unwrap_or_default();
         let all_values: Vec<String> = options.iter().map(|o| o.value.clone()).collect();
 
-        let mut list = col().w_full().min_w(0.0).gap(4.0);
+        let mut list = col()
+            .key(ctx.key(comp_id, "multi"))
+            .role("group")
+            .label(group_name)
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0);
         for (idx, opt) in options.iter().enumerate() {
             let is_checked = selected_set.iter().any(|v| v == &opt.value);
             let conv_id = ctx.conv_id;
@@ -927,6 +1071,10 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
 
             let mut opt_row = row()
                 .key(ctx.key(comp_id, &format!("multi-{idx}")))
+                .role("checkbox")
+                .label(opt.label.clone())
+                .checked(is_checked)
+                .disabled(!enabled)
                 .w_full()
                 .min_w(0.0)
                 .px(6.0)
@@ -949,6 +1097,7 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
                     .hover_fill(ctx.k.c.hover)
                     .cursor(Cursor::Pointer)
                     .hit()
+                    .focusable(true)
                     .on_press(move |st: &mut DesktopState| {
                         let next_arr: Vec<Value> = ordered_vals
                             .iter()
@@ -977,6 +1126,9 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
     } else {
         let current_str = current.as_str().unwrap_or("");
         let mut pills = row()
+            .key(ctx.key(comp_id, "options"))
+            .role("radiogroup")
+            .label(group_name)
             .w_full()
             .min_w(0.0)
             .gap(6.0)
@@ -1015,12 +1167,12 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
                 el().size(14.0, 14.0)
                     .radius(ctx.t.r_pill)
                     .fill(if enabled {
-                        ctx.t.brand
+                        ctx.t.brand_fill
                     } else {
-                        ctx.t.brand.alpha(0.55)
+                        ctx.t.brand_fill.alpha(0.55)
                     })
                     .center()
-                    .child(icons::svg(&icons::CHECK, 9.5, ctx.t.brand_ink))
+                    .child(icons::svg(&icons::CHECK, 9.5, ctx.t.brand_fill_ink))
             } else {
                 el().size(14.0, 14.0).radius(ctx.t.r_pill).border(
                     1.4,
@@ -1034,6 +1186,10 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
 
             let mut pill = row()
                 .key(ctx.key(comp_id, &format!("opt-{idx}")))
+                .role("radio")
+                .label(opt.label.clone())
+                .checked(active)
+                .disabled(!enabled)
                 .px(12.0)
                 .py(8.0)
                 .gap(8.0)
@@ -1045,7 +1201,8 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
                 .child(
                     text(&opt.label)
                         .font(TextStyle::new(12.5, if enabled { 520.0 } else { 440.0 }).lh(16.5))
-                        .color(fg),
+                        .color(fg)
+                        .flow(),
                 );
 
             if enabled {
@@ -1054,6 +1211,7 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
                     .hover_border(ctx.t.brand.alpha(0.45))
                     .cursor(Cursor::Pointer)
                     .hit()
+                    .focusable(true)
                     .on_press(move |st: &mut DesktopState| {
                         if !active {
                             set_surface_value(
@@ -1072,6 +1230,9 @@ fn render_choice_picker(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value)
         wrapper = wrapper.child(pills);
     }
 
+    if let Some(why_el) = ctx.why_line(comp_id, &why) {
+        wrapper = wrapper.child(why_el);
+    }
     wrapper
 }
 
@@ -1086,7 +1247,13 @@ fn render_text_field(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) ->
         .and_then(Value::as_str)
         .unwrap_or("Enter value…");
     let current_val = text_of(&read_path(bind, ctx.scope));
-    let enabled = ctx.control_enabled(comp_id, comp) && !bind.is_empty();
+    let ControlState { enabled, why } = ctx.control(comp_id, comp);
+    let enabled = enabled && !bind.is_empty();
+    let field_name = if label.is_empty() {
+        placeholder.to_string()
+    } else {
+        label.clone()
+    };
 
     let edit_key = format!("{}:{comp_id}", ctx.surface.id);
     let fallback_edit = TextEdit::new(&current_val);
@@ -1106,10 +1273,15 @@ fn render_text_field(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) ->
     let edit_key_sub = edit_key.clone();
     let fallback_sub = current_val.clone();
 
-    let input_el = TextInput::new(edit_ref)
+    let mut input = TextInput::new(edit_ref)
         .placeholder(placeholder)
+        .label(field_name.clone())
         .width(None)
-        .disabled(!enabled)
+        .disabled(!enabled);
+    if !why.is_empty() {
+        input = input.description(why.clone());
+    }
+    let input_el = input
         .on_edit(move |st: &mut DesktopState| {
             st.surface_text_edits
                 .entry(edit_key_for_edit.clone())
@@ -1139,6 +1311,9 @@ fn render_text_field(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) ->
 
     let mut apply_btn = row()
         .key(ctx.key(comp_id, "apply"))
+        .role("button")
+        .label(format!("Apply {field_name}"))
+        .disabled(!enabled)
         .px(10.0)
         .py(6.0)
         .radius(ctx.t.r_control)
@@ -1166,6 +1341,7 @@ fn render_text_field(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) ->
             .hover_fill(ctx.k.c.hover)
             .cursor(Cursor::Pointer)
             .hit()
+            .focusable(true)
             .on_press(move |st: &mut DesktopState| {
                 let val = st
                     .surface_text_edits
@@ -1200,7 +1376,7 @@ fn render_text_field(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) ->
         );
     }
 
-    field.child(
+    field = field.child(
         row()
             .w_full()
             .min_w(0.0)
@@ -1213,7 +1389,11 @@ fn render_text_field(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) ->
                     .child(input_el),
             )
             .child(apply_btn),
-    )
+    );
+    if let Some(why_el) = ctx.why_line(comp_id, &why) {
+        field = field.child(why_el);
+    }
+    field
 }
 
 fn render_table(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
@@ -1226,7 +1406,12 @@ fn render_table(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let select_field = comp.get("select").and_then(Value::as_str);
-    let enabled = ctx.control_enabled(comp_id, comp);
+    let ControlState { enabled, why } = ctx.control(comp_id, comp);
+    let has_controls = select_field.is_some()
+        || columns
+            .iter()
+            .any(|c| c.get("bind").is_some_and(Value::is_string));
+    let why = if has_controls { why } else { String::new() };
 
     let mut table = col()
         .key(ctx.key(comp_id, "table"))
@@ -1249,7 +1434,7 @@ fn render_table(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], ctx.t.hair);
 
     if select_field.is_some() {
-        head_row = head_row.child(el().w(22.0));
+        head_row = head_row.child(el().w(24.0));
     }
 
     for (c_idx, col_def) in columns.iter().enumerate() {
@@ -1325,13 +1510,20 @@ fn render_table(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
 
             let mut pick_cell = row()
                 .key(ctx.key(comp_id, &format!("sel-{r_idx}")))
-                .w(22.0)
+                .role("checkbox")
+                .label(format!("Select row {}", r_idx + 1))
+                .checked(checked)
+                .disabled(!enabled)
+                .size(24.0, 24.0)
                 .center()
                 .child(checkbox_glyph(checked, enabled, ctx.k, ctx.t));
 
             if enabled {
-                pick_cell = pick_cell.cursor(Cursor::Pointer).hit().on_press(
-                    move |st: &mut DesktopState| {
+                pick_cell = pick_cell
+                    .cursor(Cursor::Pointer)
+                    .hit()
+                    .focusable(true)
+                    .on_press(move |st: &mut DesktopState| {
                         set_surface_value(
                             st,
                             conv_id,
@@ -1340,8 +1532,7 @@ fn render_table(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
                             cell_path.clone(),
                             Value::Bool(!checked),
                         );
-                    },
-                );
+                    });
             }
             data_row = data_row.child(pick_cell);
         }
@@ -1385,7 +1576,7 @@ fn render_table(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
         table = table.child(data_row);
     }
 
-    table
+    with_why(ctx, comp_id, table, &why)
 }
 
 fn render_status(ctx: &SurfaceRenderCtx<'_>, comp_id: &str, comp: &Value) -> El {
@@ -1504,30 +1695,58 @@ fn render_extension_fallback(
                 .unwrap_or_else(|| comp_type.to_string())
         });
 
+    let note = unsupported_note(comp_type);
+
+    // Only text: the desktop has no renderer for this component, so it offers no control
+    // that could fail. The server's text copy of the component says what it holds.
     let mut box_el = col()
         .key(ctx.key(comp_id, "ext-fallback"))
         .w_full()
         .min_w(0.0)
-        .gap(4.0);
+        .padding(10.0)
+        .gap(6.0)
+        .radius(ctx.t.r_row)
+        .fill(ctx.t.well.alpha(0.6))
+        .border(1.0, ctx.t.hair)
+        .child(
+            row()
+                .key(ctx.key(comp_id, "ext-note"))
+                .w_full()
+                .min_w(0.0)
+                .gap(6.0)
+                .items_start()
+                .child(icons::svg(&icons::LAYERS, 12.0, ctx.t.muted))
+                .child(text(note).font(ctx.k.ty.small).color(ctx.t.muted).flow()),
+        );
 
-    if comp_type.starts_with("x.") {
-        box_el = box_el.child(row().gap(6.0).items_center().child(status_pill(
-            comp_type,
-            ctx.t.muted,
-            ctx.t.card_raised,
-            ctx.k,
-            ctx.t,
-        )));
+    let shown = fallback_text.trim();
+    if !shown.is_empty() && shown != comp_type {
+        box_el = box_el.child(
+            col()
+                .w_full()
+                .min_w(0.0)
+                .child(text(shown).font(ctx.k.ty.ui).color(ctx.t.body).wrap()),
+        );
     }
+    box_el
+}
 
-    box_el.child(
-        col().w_full().min_w(0.0).child(
-            text(fallback_text)
-                .font(ctx.k.ty.ui)
-                .color(ctx.t.body)
-                .wrap(),
-        ),
-    )
+/// The line that names a component the desktop app cannot draw.
+fn unsupported_note(comp_type: &str) -> String {
+    let comp_type = comp_type.trim();
+    if comp_type.is_empty() {
+        "The desktop app cannot draw this part of the card: it has no type.".to_string()
+    } else if comp_type.starts_with("x.") {
+        format!(
+            "The desktop app cannot draw the extension component “{comp_type}”. \
+             Open this session in the web app to use it."
+        )
+    } else {
+        format!(
+            "The desktop app cannot draw the component “{comp_type}”. \
+             It may need a newer version of the app."
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1628,21 +1847,23 @@ fn is_truthy(val: &Value) -> bool {
 }
 
 fn extract_https_host(raw: &str) -> Option<(String, String)> {
-    let trimmed = raw.trim();
-    let rest = trimmed.strip_prefix("https://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    if authority.is_empty() || authority.contains('@') {
+    let url = crate::links::safe_web_url(raw)?;
+    if url.scheme() != "https" {
         return None;
     }
-    Some((trimmed.to_string(), authority.to_string()))
+    let host = crate::links::host_label(&url);
+    if host.is_empty() {
+        return None;
+    }
+    Some((url.into(), host))
 }
 
 fn checkbox_glyph(checked: bool, enabled: bool, _k: &Kit, t: &PocketTokens) -> El {
     let fill = if checked {
         if enabled {
-            t.brand
+            t.brand_fill
         } else {
-            t.brand.alpha(0.45)
+            t.brand_fill.alpha(0.45)
         }
     } else {
         t.well
@@ -1661,7 +1882,7 @@ fn checkbox_glyph(checked: bool, enabled: bool, _k: &Kit, t: &PocketTokens) -> E
         .fill(fill)
         .border(1.0, border)
         .child(if checked {
-            icons::svg(&icons::CHECK, 10.5, t.brand_ink)
+            icons::svg(&icons::CHECK, 10.5, t.brand_fill_ink)
         } else {
             el()
         })
@@ -1673,5 +1894,557 @@ fn status_pill(label: &str, fg: Color, bg: Color, k: &Kit, t: &PocketTokens) -> 
         .radius(t.r_pill)
         .fill(bg)
         .border(1.0, t.hair_strong)
-        .child(text(label).font(k.ty.small_medium).color(fg))
+        .fluid()
+        .child(text(label).font(k.ty.small_medium).color(fg).truncate())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Cx, ElementInfo, Env, Runtime};
+    use serde_json::json;
+
+    const ROOM: ConversationId = 101;
+    const SID: &str = "s1";
+    const IDS: [&str; 7] = ["chk", "pick", "name", "go", "mine", "rows", "chart"];
+
+    /// A card with one of each control, a link, an extension component, and an unknown type.
+    fn fixture(can: &[(&str, bool)]) -> SurfaceView {
+        let components: HashMap<String, Value> = [
+            (
+                "root",
+                json!({ "type": "Column", "children":
+                    ["chk", "pick", "name", "acts", "rows", "chart", "future"] }),
+            ),
+            (
+                "chk",
+                json!({ "type": "CheckBox", "label": "Include logs", "bind": "/ok" }),
+            ),
+            (
+                "pick",
+                json!({ "type": "ChoicePicker", "label": "Preset", "bind": "/pick",
+                         "options": ["Light", "Dark"] }),
+            ),
+            (
+                "name",
+                json!({ "type": "TextField", "label": "Name", "bind": "/name" }),
+            ),
+            (
+                "acts",
+                json!({ "type": "Row", "children": ["go", "mine", "docs"] }),
+            ),
+            (
+                "go",
+                json!({ "type": "Button", "label": "Run", "style": "primary",
+                         "action": { "event": { "name": "run", "confirm": "Run it?" } } }),
+            ),
+            (
+                "mine",
+                json!({ "type": "Button", "label": "Owner only", "who": "owner",
+                         "action": { "event": { "name": "own" } } }),
+            ),
+            (
+                "docs",
+                json!({ "type": "Button", "label": "Docs",
+                         "action": { "open": { "url": "https://example.com/docs" } } }),
+            ),
+            (
+                "rows",
+                json!({ "type": "Table", "rows": "/rows", "select": "picked",
+                         "columns": [{ "label": "File", "value": "name" }] }),
+            ),
+            (
+                "chart",
+                json!({ "type": "x.acme.Chart", "bind": "/series" }),
+            ),
+            (
+                "future",
+                json!({ "type": "Timeline", "text": "Step 1, then step 2" }),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        SurfaceView {
+            id: SID.into(),
+            title: "Release check".into(),
+            status: "open".into(),
+            who: "steer".into(),
+            by: String::new(),
+            call_id: "c1".into(),
+            rev: 1,
+            pv: 1,
+            root: "root".into(),
+            components,
+            data: json!({ "ok": false, "pick": "Light", "name": "",
+                          "rows": [{ "name": "a.rs", "picked": false }] }),
+            computed: None,
+            waiting: true,
+            final_note: None,
+            fallbacks: [("chart".to_string(), "Chart: 3 bars".to_string())]
+                .into_iter()
+                .collect(),
+            can: can.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+        }
+    }
+
+    fn all(can: bool) -> Vec<(&'static str, bool)> {
+        IDS.iter().map(|id| (*id, can)).collect()
+    }
+
+    fn view(s: &DesktopState, _cx: &mut Cx<DesktopState>) -> El {
+        let k = crate::theme_kit::build_kit_cached_for_state(s);
+        let surface = &s.app.rooms[&ROOM].surfaces[SID];
+        col()
+            .key("test-root")
+            .w_full()
+            .h_full()
+            .padding(12.0)
+            .child(render_surface_card(s, ROOM, surface, "t", &k))
+    }
+
+    fn run(surface: SurfaceView, width: f32) -> Runtime<DesktopState> {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("chat");
+        let room = st.app.rooms.get_mut(&ROOM).expect("demo room");
+        room.surfaces.clear();
+        room.surfaces.insert(SID.into(), surface);
+        let mut rt = Runtime::new(st, view, (width, 1400.0), Env::new(true, 1.0));
+        for step in 0..3 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        rt
+    }
+
+    fn find(rt: &Runtime<DesktopState>, key: &str) -> ElementInfo {
+        let full = format!("t-surf-{SID}-{key}");
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(full.as_str()))
+            .unwrap_or_else(|| panic!("no element `{full}`"))
+    }
+
+    fn texts(rt: &Runtime<DesktopState>) -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text)
+            .collect()
+    }
+
+    fn surface_audit(rt: &Runtime<DesktopState>) -> Vec<String> {
+        rt.a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("t-surf-")))
+            .map(|i| format!("{:?} {:?} {}", i.key, i.rule, i.detail))
+            .collect()
+    }
+
+    #[test]
+    fn owner_sees_live_named_controls() {
+        let mut rt = run(fixture(&all(true)), 900.0);
+
+        for (key, role, name) in [
+            ("go-btn", "button", "Run"),
+            ("mine-btn", "button", "Owner only"),
+            ("chk-chk", "checkbox", "Include logs"),
+            ("pick-opt-0", "radio", "Light"),
+            ("name-apply", "button", "Apply Name"),
+            ("rows-sel-0", "checkbox", "Select row 1"),
+            ("docs-open-btn", "link", "Open example.com"),
+        ] {
+            let e = find(&rt, key);
+            assert_eq!(e.role, role, "{key}");
+            assert_eq!(e.label.as_deref(), Some(name), "{key}");
+            assert!(!e.disabled, "{key} must be live for the owner");
+        }
+        assert!(
+            !texts(&rt).iter().any(|t| t.contains("can use this")),
+            "no lock text for the owner"
+        );
+        assert!(texts(&rt).iter().any(|t| t == "Pi is waiting for you"));
+        let audit = surface_audit(&rt);
+        assert!(audit.is_empty(), "a11y issues: {audit:#?}");
+
+        rt.click(&format!("t-surf-{SID}-chk-chk"));
+        assert_eq!(
+            rt.state.surface_pending.get(SID).and_then(|p| p.get("/ok")),
+            Some(&Value::Bool(true))
+        );
+        rt.click(&format!("t-surf-{SID}-go-btn"));
+        assert!(rt.state.surface_confirm.is_some(), "confirm opens");
+        assert_eq!(find(&rt, "go-confirm-yes").label.as_deref(), Some("Yes"));
+        assert_eq!(
+            find(&rt, "go-confirm-cancel").label.as_deref(),
+            Some("Cancel")
+        );
+    }
+
+    #[test]
+    fn viewer_sees_disabled_controls_and_the_reason() {
+        let mut rt = run(fixture(&all(false)), 900.0);
+
+        for key in [
+            "go-btn",
+            "mine-btn",
+            "chk-chk",
+            "pick-opt-0",
+            "name-apply",
+            "rows-sel-0",
+        ] {
+            assert!(find(&rt, key).disabled, "{key} must be off for a viewer");
+        }
+        assert!(
+            texts(&rt)
+                .iter()
+                .any(|t| t == "Only guests who can steer and the owner can use this"),
+            "the footer names who can use the card: {:?}",
+            texts(&rt)
+        );
+        assert!(
+            !texts(&rt).iter().any(|t| t == "Pi is waiting for you"),
+            "a locked card does not say it waits for this person"
+        );
+        let audit = surface_audit(&rt);
+        assert!(audit.is_empty(), "a11y issues: {audit:#?}");
+
+        let _ = rt.try_click(&format!("t-surf-{SID}-chk-chk"));
+        let _ = rt.try_click(&format!("t-surf-{SID}-go-btn"));
+        assert!(
+            rt.state
+                .surface_pending
+                .get(SID)
+                .is_none_or(HashMap::is_empty)
+        );
+        assert!(rt.state.surface_confirm.is_none(), "a press does nothing");
+    }
+
+    #[test]
+    fn one_locked_control_says_why_under_it() {
+        let mut can = all(true);
+        can.retain(|(id, _)| *id != "mine");
+        can.push(("mine", false));
+        let rt = run(fixture(&can), 900.0);
+
+        let mine = find(&rt, "mine-btn");
+        assert!(mine.disabled);
+        assert_eq!(
+            mine.description.as_deref(),
+            Some("Only the owner can use this")
+        );
+        assert!(find(&rt, "mine-why").rect[2] > 0.0);
+        assert!(!find(&rt, "go-btn").disabled);
+        assert!(
+            !texts(&rt)
+                .iter()
+                .any(|t| t.contains("guests who can steer"))
+        );
+    }
+
+    #[test]
+    fn extension_fallback_names_the_component_and_offers_no_control() {
+        let rt = run(fixture(&all(true)), 900.0);
+        let all_text = texts(&rt);
+        assert!(
+            all_text
+                .iter()
+                .any(|t| t
+                    .contains("cannot draw the extension component \u{201c}x.acme.Chart\u{201d}")),
+            "{all_text:?}"
+        );
+        assert!(all_text.iter().any(|t| t == "Chart: 3 bars"));
+        assert!(
+            all_text
+                .iter()
+                .any(|t| t.contains("cannot draw the component \u{201c}Timeline\u{201d}"))
+        );
+        assert!(all_text.iter().any(|t| t == "Step 1, then step 2"));
+
+        for part in ["chart", "future"] {
+            let prefix = format!("t-surf-{SID}-{part}-");
+            let controls: Vec<_> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(&prefix)))
+                .filter(|e| e.focusable || matches!(e.role, "button" | "link" | "checkbox"))
+                .map(|e| e.key)
+                .collect();
+            assert!(controls.is_empty(), "{part}: {controls:?}");
+        }
+    }
+
+    #[test]
+    fn narrow_card_keeps_every_part_inside() {
+        for (who, surface) in [
+            ("owner", fixture(&all(true))),
+            ("viewer", fixture(&all(false))),
+        ] {
+            let rt = run(surface, 360.0);
+            crate::text_flow::check::assert_no_horizontal_overflow(&rt, "t-surf-", who);
+        }
+    }
+
+    /// Prints the role, name, state, and text of each part of the card as owner, viewer, and
+    /// with one locked control: `cargo test -p pp-desktop surface_semantics -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "evidence dump"]
+    fn dump_surface_semantics() {
+        let mut partly = all(true);
+        partly.retain(|(id, _)| *id != "mine");
+        partly.push(("mine", false));
+        for (who, can) in [
+            ("owner", all(true)),
+            ("viewer", all(false)),
+            ("partly locked", partly),
+        ] {
+            println!("== {who}");
+            let rt = run(fixture(&can), 900.0);
+            for e in rt.elements() {
+                let Some(key) = e.key.as_deref().and_then(|k| k.strip_prefix("t-surf-s1-")) else {
+                    continue;
+                };
+                if e.exiting || (e.role == "group" && e.label.is_none() && e.text.is_none()) {
+                    continue;
+                }
+                println!(
+                    "{key:<22} role={:<10} name={:?} disabled={} focusable={} why={:?} text={:?}",
+                    e.role,
+                    e.accessible_name.unwrap_or_default(),
+                    e.disabled,
+                    e.focusable,
+                    e.description.unwrap_or_default(),
+                    e.text.unwrap_or_default()
+                );
+            }
+            for t in texts(&rt) {
+                if t.starts_with("Only ")
+                    || t.starts_with("The desktop app")
+                    || t.starts_with("Pi is")
+                {
+                    println!("  line: {t}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn control_state_matches_the_web_rules() {
+        let open = fixture(&[("go", true), ("mine", false)]);
+        assert_eq!(
+            control_state(&open, "go"),
+            ControlState {
+                enabled: true,
+                why: String::new()
+            }
+        );
+        assert_eq!(
+            control_state(&open, "mine").why,
+            "Only the owner can use this"
+        );
+        assert_eq!(
+            control_state(&open, "chk").why,
+            "Only guests who can steer and the owner can use this"
+        );
+
+        let locked = fixture(&all(false));
+        assert_eq!(
+            control_state(&locked, "go").why,
+            "",
+            "the footer says it once"
+        );
+        assert!(locked_for(&locked).is_some());
+
+        let mut ended = fixture(&all(true));
+        ended.status = "done".into();
+        assert!(!control_state(&ended, "go").enabled);
+        assert!(locked_for(&ended).is_none());
+
+        assert_eq!(who_word("requester", "Sam"), "Sam and the owner");
+        assert_eq!(
+            who_word("requester", ""),
+            "the person Pi works for and the owner"
+        );
+        assert_eq!(who_word("anyone", ""), "someone else");
+        assert_eq!(who_word("owner", "Sam"), "the owner");
+    }
+
+    fn link_card(components: Vec<(&str, Value)>) -> SurfaceView {
+        let mut s = fixture(&all(true));
+        s.components = components
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        s.fallbacks.clear();
+        s
+    }
+
+    #[test]
+    fn t29_sec14_user_info_and_http_are_refused_for_cards() {
+        for bad in [
+            "http://example.com/docs",
+            "HTTP://example.com/docs",
+            "https://user:pass@example.com/docs",
+            "https://user@example.com/docs",
+            "https://:pass@example.com/docs",
+            "https://@example.com/docs",
+            "https://example.com/a\x00b",
+            "https://example.com/a\tb",
+            "https://example.com:99999/docs",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+        ] {
+            assert_eq!(extract_https_host(bad), None, "must refuse {bad:?}");
+        }
+
+        assert_eq!(
+            extract_https_host("HTTPS://Example.COM/docs"),
+            Some((
+                "https://example.com/docs".to_string(),
+                "example.com".to_string()
+            )),
+            "uppercase HTTPS must parse and normalize"
+        );
+
+        let card = link_card(vec![
+            (
+                "root",
+                json!({
+                    "type": "Column",
+                    "children": ["btn_http", "btn_userinfo", "btn_upper", "img_http", "img_userinfo"]
+                }),
+            ),
+            (
+                "btn_http",
+                json!({
+                    "type": "Button",
+                    "label": "Plain HTTP",
+                    "action": { "open": { "url": "http://example.com/docs" } }
+                }),
+            ),
+            (
+                "btn_userinfo",
+                json!({
+                    "type": "Button",
+                    "label": "Creds",
+                    "action": { "open": { "url": "https://u:p@example.com/docs" } }
+                }),
+            ),
+            (
+                "btn_upper",
+                json!({
+                    "type": "Button",
+                    "label": "Upper",
+                    "action": { "open": { "url": "HTTPS://Example.COM/docs" } }
+                }),
+            ),
+            (
+                "img_http",
+                json!({
+                    "type": "Image",
+                    "url": "http://example.com/pic.png",
+                    "alt": "HTTP image"
+                }),
+            ),
+            (
+                "img_userinfo",
+                json!({
+                    "type": "Image",
+                    "url": "https://u:p@example.com/pic.png",
+                    "alt": "Creds image"
+                }),
+            ),
+        ]);
+        let mut rt = run(card, 900.0);
+
+        assert!(find(&rt, "btn_http-open-btn-disabled").disabled);
+        assert!(find(&rt, "btn_userinfo-open-btn-disabled").disabled);
+        assert!(find(&rt, "img_http-img-alt").rect[2] > 0.0);
+        assert!(find(&rt, "img_userinfo-img-alt").rect[2] > 0.0);
+
+        let upper = find(&rt, "btn_upper-open-btn");
+        assert_eq!(upper.role, "link");
+        assert_eq!(upper.label.as_deref(), Some("Open example.com"));
+        rt.click(&format!("t-surf-{SID}-btn_upper-open-btn"));
+        assert_eq!(rt.take_url_requests(), ["https://example.com/docs"]);
+    }
+
+    #[test]
+    fn t29_sec14_punycode_host_label() {
+        let (href, host) = extract_https_host("https://\u{0430}pple.com/login")
+            .expect("Cyrillic homograph host parses to punycode");
+        assert!(host.starts_with("xn--"), "label must be punycode: {host}");
+        assert_eq!(host, "xn--pple-43d.com");
+        assert_eq!(href, "https://xn--pple-43d.com/login");
+
+        assert_eq!(
+            extract_https_host("https://b\u{00fc}cher.example:8443/book"),
+            Some((
+                "https://xn--bcher-kva.example:8443/book".to_string(),
+                "xn--bcher-kva.example:8443".to_string()
+            ))
+        );
+        assert_eq!(
+            extract_https_host("https://example.com:443/default-port"),
+            Some((
+                "https://example.com/default-port".to_string(),
+                "example.com".to_string()
+            ))
+        );
+        assert_eq!(
+            extract_https_host("https://good.com\\.evil.com/"),
+            Some((
+                "https://good.com/.evil.com/".to_string(),
+                "good.com".to_string()
+            ))
+        );
+
+        let card = link_card(vec![
+            (
+                "root",
+                json!({
+                    "type": "Column",
+                    "children": ["homograph", "pic", "slash"]
+                }),
+            ),
+            (
+                "homograph",
+                json!({
+                    "type": "Button",
+                    "label": "Sign in",
+                    "action": { "open": { "url": "https://\u{0430}pple.com/login" } }
+                }),
+            ),
+            (
+                "pic",
+                json!({
+                    "type": "Image",
+                    "url": "https://\u{0430}pple.com/logo.png"
+                }),
+            ),
+            (
+                "slash",
+                json!({
+                    "type": "Button",
+                    "label": "Slash",
+                    "action": { "open": { "url": "https://good.com\\.evil.com/" } }
+                }),
+            ),
+        ]);
+        let mut rt = run(card, 900.0);
+
+        let homograph = find(&rt, "homograph-open-btn");
+        assert_eq!(homograph.label.as_deref(), Some("Open xn--pple-43d.com"));
+        rt.click(&format!("t-surf-{SID}-homograph-open-btn"));
+        assert_eq!(rt.take_url_requests(), ["https://xn--pple-43d.com/login"]);
+
+        let pic = find(&rt, "pic-img-link");
+        assert_eq!(pic.label.as_deref(), Some("Image from xn--pple-43d.com"));
+        rt.click(&format!("t-surf-{SID}-pic-img-link"));
+        assert_eq!(rt.take_url_requests(), ["https://xn--pple-43d.com/logo.png"]);
+
+        let slash = find(&rt, "slash-open-btn");
+        assert_eq!(slash.label.as_deref(), Some("Open good.com"));
+        rt.click(&format!("t-surf-{SID}-slash-open-btn"));
+        assert_eq!(rt.take_url_requests(), ["https://good.com/.evil.com/"]);
+    }
 }

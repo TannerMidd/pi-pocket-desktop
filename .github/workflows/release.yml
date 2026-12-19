@@ -4,38 +4,154 @@ on:
   push:
     tags:
       - "v*"
+  # A manual run is a dry run: it builds every package and runs `prepare-release` for the tag in
+  # `inputs.tag`, but it never creates a tag or a release (`publish-release` runs on a tag only).
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "The tag that the dry run checks (notes file, version, pre-release)"
+        default: "v0.1.0-alpha.1"
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  # Windows: link the C runtime statically, so the app needs no Visual C++ Redistributable.
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
   NODE_VERSION: "26.13.1"
+  # Cargo fetches git dependencies (Rune) with the git program, not its built-in libgit2. Git stops a
+  # transfer that moves less than 1000 bytes per second for 60 seconds. Dry run 1 hung for 91
+  # minutes in the libgit2 fetch of Rune on the Linux runner, with no output.
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
 
 jobs:
   build-linux:
     name: Linux x86_64 Bundle
-    runs-on: ubuntu-latest
+    # Ubuntu 22.04 (glibc 2.35): the binary and the bundle must run on Ubuntu 22.04, Debian 12
+    # and RHEL 9 too. ci.yml can stay on ubuntu-latest.
+    runs-on: ubuntu-22.04
+    # A cold release build (no build cache in this workflow) takes about 30 minutes.
+    timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-10
+        with:
+          toolchain: stable
+
+      # All downloads first, with a time limit and retries, so a stalled fetch fails in minutes.
+      - name: Fetch the dependencies (crates and Rune)
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          # macOS has no `timeout` program: perl's alarm stops the try after 300 s there.
+          limit() {
+            if command -v timeout >/dev/null 2>&1; then
+              timeout 300 "$@"
+            else
+              perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 300 "$@"
+            fi
+          }
+          for attempt in 1 2 3; do
+            if limit cargo fetch --locked; then
+              exit 0
+            fi
+            echo "::warning::cargo fetch failed or stalled (attempt $attempt of 3)."
+          done
+          exit 1
 
       - name: Install Linux desktop dev libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libxkbcommon-dev libwayland-dev libvulkan-dev \
-            libfontconfig1-dev libfreetype6-dev libdbus-1-dev libasound2-dev xz-utils
+            libfontconfig1-dev libfreetype6-dev libdbus-1-dev libasound2-dev xz-utils \
+            patchelf libatomic1 file
 
       - name: Build self-contained Linux bundle (binary + Node v26.13.1 + Pi Pocket server)
         run: ./scripts/bundle.sh --npm --out dist/pi-pocket-desktop-linux-x86_64.tar.gz
 
-      - uses: actions/upload-artifact@v4
+      - name: Check the Linux bundle (glibc 2.35 at most, no missing library, licences)
+        run: |
+          set -euo pipefail
+          check="$RUNNER_TEMP/bundle-check"
+          mkdir -p "$check"
+          tar -xzf dist/pi-pocket-desktop-linux-x86_64.tar.gz -C "$check"
+          root="$check/pi-pocket-desktop-linux-x86_64"
+          for f in LICENSE THIRD-PARTY-NOTICES node/LICENSE node/LICENSE.libatomic \
+              node/lib/libatomic.so.1 server/lib/node_modules/pi-pocket/LICENSE; do
+            test -s "$root/$f" || { echo "::error::The bundle has no $f"; exit 1; }
+          done
+          for bin in pi-pocket-desktop node/bin/node; do
+            glibc="$(objdump -T "$root/$bin" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n 1)"
+            echo "$bin needs glibc $glibc"
+            if [[ "$(printf '%s\n2.35\n' "$glibc" | sort -V | tail -n 1)" != "2.35" ]]; then
+              echo "::error::$bin needs glibc $glibc; the limit is 2.35 (Ubuntu 22.04, Debian 12, RHEL 9)"
+              exit 1
+            fi
+            if ldd "$root/$bin" | grep 'not found'; then
+              echo "::error::$bin has a missing library"
+              exit 1
+            fi
+          done
+          # shellcheck disable=SC2016 # $ORIGIN is for the dynamic loader, not the shell.
+          readelf -d "$root/node/bin/node" | grep -E 'RUNPATH.*\$ORIGIN/\.\./lib'
+          ldd "$root/node/bin/node" | grep -F "$root/node/bin/../lib/libatomic.so.1"
+          "$root/pi-pocket-desktop" --version
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pi-pocket-desktop-linux-x86_64
           path: dist/pi-pocket-desktop-linux-x86_64.tar.gz
+
+      # PKG-LINUX: the AppImage and the .deb, made from the bundle above.
+      - name: Build the Linux AppImage and .deb (from the bundle above)
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends librsvg2-bin
+          ./scripts/package-appimage.sh --bundle dist/pi-pocket-desktop-linux-x86_64.tar.gz \
+            --out dist/pi-pocket-desktop-x86_64.AppImage
+          # The file name keeps the hyphen of the tag (0.1.0-alpha.1): GitHub renames a release
+          # asset with `~`, and SHA256SUMS would then name a file that the release does not have.
+          # The package's own Version field is 0.1.0~alpha.1 (Debian ordering).
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          ./scripts/package-deb.sh --bundle dist/pi-pocket-desktop-linux-x86_64.tar.gz \
+            --out "dist/pi-pocket-desktop_${version}_amd64.deb"
+
+      # The packages as a user gets them, on Ubuntu 22.04 (the oldest system that the docs name).
+      - name: Check the AppImage and the .deb (start, install, remove)
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          want="pi-pocket-desktop $version"
+          deb="dist/pi-pocket-desktop_${version}_amd64.deb"
+          got="$(dist/pi-pocket-desktop-x86_64.AppImage --appimage-extract-and-run --version)"
+          [[ "$got" == "$want" ]] || { echo "::error::AppImage --version: '$got'"; exit 1; }
+          echo "AppImage --version: $got"
+          dpkg-deb -I "$deb" | grep -E '^ (Package|Version|Depends):'
+          dpkg-deb -c "$deb" | grep -E '/(pi-pocket-desktop|pi-pocket-desktop\.desktop|copyright)$'
+          sudo apt-get install -y "./$deb"
+          got="$(pi-pocket-desktop --version)"
+          [[ "$got" == "$want" ]] || { echo "::error::Installed --version: '$got'"; exit 1; }
+          echo "Installed --version: $got"
+          if ldd /opt/pi-pocket-desktop/pi-pocket-desktop | grep 'not found'; then exit 1; fi
+          /opt/pi-pocket-desktop/node/bin/node --version
+          sudo apt-get remove -y pi-pocket-desktop
+          if test -e /opt/pi-pocket-desktop/pi-pocket-desktop; then exit 1; fi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pi-pocket-desktop-linux-x86_64-packages
+          path: |
+            dist/pi-pocket-desktop-x86_64.AppImage
+            dist/pi-pocket-desktop_*_amd64.deb
+          if-no-files-found: error
 
   build-macos:
     name: macOS ${{ matrix.arch }} Bundle
@@ -44,61 +160,140 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            os: macos-14
+            os: macos-15
             node_sha: aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735
           - arch: x64
             os: macos-15-intel
             node_sha: 82bb96078a24ca50b9c9a38f2379e6be6d87171fcd400fc14c8934b3bce96e2f
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-10
+        with:
+          toolchain: stable
 
+      # All downloads first, with a time limit and retries, so a stalled fetch fails in minutes.
+      - name: Fetch the dependencies (crates and Rune)
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          # macOS has no `timeout` program: perl's alarm stops the try after 300 s there.
+          limit() {
+            if command -v timeout >/dev/null 2>&1; then
+              timeout 300 "$@"
+            else
+              perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 300 "$@"
+            fi
+          }
+          for attempt in 1 2 3; do
+            if limit cargo fetch --locked; then
+              exit 0
+            fi
+            echo "::warning::cargo fetch failed or stalled (attempt $attempt of 3)."
+          done
+          exit 1
+
+      # Built without `--features dev-tooling` so Rune's inspect socket stays out of releases (SEC-03).
       - name: Build release binary
-        run: cargo build --release -p pp-desktop --bin pi-pocket-desktop
+        run: cargo build --locked --release -p pp-desktop --bin pi-pocket-desktop
 
       - name: Bundle macOS package (binary + pinned Node v26.13.1 + Pi Pocket server)
+        env:
+          ARCH: ${{ matrix.arch }}
+          NODE_SHA: ${{ matrix.node_sha }}
+          # macOS tar must not add AppleDouble (`._*`) files or xattr headers to the archive.
+          COPYFILE_DISABLE: "1"
         run: |
           set -euo pipefail
-          STAGE="dist/pi-pocket-desktop-macos-${{ matrix.arch }}"
+          STAGE="dist/pi-pocket-desktop-macos-${ARCH}"
+          SERVER_VERSION="$(sed -n 's/^PI_POCKET_SERVER_VERSION="\([0-9][0-9.]*\)"$/\1/p' scripts/bundle.sh)"
+          if [[ -z "$SERVER_VERSION" ]]; then echo "PI_POCKET_SERVER_VERSION not found in scripts/bundle.sh" >&2; exit 1; fi
           mkdir -p "$STAGE/node" "$STAGE/server" "$STAGE/assets"
           cp target/release/pi-pocket-desktop "$STAGE/"
           cp assets/pi-pocket-desktop.svg "$STAGE/assets/"
-          NODE_TGZ="node-v${NODE_VERSION}-darwin-${{ matrix.arch }}.tar.gz"
-          curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_TGZ}" -o "$NODE_TGZ"
-          echo "${{ matrix.node_sha }}  ${NODE_TGZ}" | shasum -a 256 -c -
+          cp LICENSE THIRD-PARTY-NOTICES "$STAGE/"
+          NODE_TGZ="node-v${NODE_VERSION}-darwin-${ARCH}.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_TGZ}" -o "$NODE_TGZ"
+          echo "${NODE_SHA}  ${NODE_TGZ}" | shasum -a 256 -c -
           tar -xzf "$NODE_TGZ" --strip-components=1 -C "$STAGE/node"
           rm -rf "$STAGE/node/include" "$STAGE/node/share/doc" "$NODE_TGZ"
           PATH="$PWD/$STAGE/node/bin:$PATH" "$PWD/$STAGE/node/bin/node" \
             "$PWD/$STAGE/node/lib/node_modules/npm/bin/npm-cli.js" \
-            install --global --prefix "$PWD/$STAGE/server" --omit=dev --no-audit --no-fund pi-pocket@latest
-          tar -czf "dist/pi-pocket-desktop-macos-${{ matrix.arch }}.tar.gz" -C dist "pi-pocket-desktop-macos-${{ matrix.arch }}"
+            install --global --prefix "$PWD/$STAGE/server" --omit=dev --ignore-scripts --no-audit --no-fund "pi-pocket@${SERVER_VERSION}"
+          tar -czf "dist/pi-pocket-desktop-macos-${ARCH}.tar.gz" -C dist "pi-pocket-desktop-macos-${ARCH}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pi-pocket-desktop-macos-${{ matrix.arch }}
           path: dist/pi-pocket-desktop-macos-${{ matrix.arch }}.tar.gz
 
+      # The drag-to-Applications disk image: ad-hoc signed, not notarized (scripts/package-macos.sh).
+      - name: Make macOS app and disk image
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          ./scripts/package-macos.sh --bundle "dist/pi-pocket-desktop-macos-${ARCH}" --arch "$ARCH" \
+            --version "$version" --out "dist/pi-pocket-desktop-macos-${ARCH}.dmg"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pi-pocket-desktop-macos-${{ matrix.arch }}-dmg
+          path: dist/pi-pocket-desktop-macos-${{ matrix.arch }}.dmg
+
   build-windows:
     name: Windows x64 Bundle
     runs-on: windows-latest
+    # The Windows release build is the slowest: 50 minutes or more when cold.
+    timeout-minutes: 150
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-10
+        with:
+          toolchain: stable
 
+      # All downloads first, with a time limit and retries, so a stalled fetch fails in minutes.
+      - name: Fetch the dependencies (crates and Rune)
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          # macOS has no `timeout` program: perl's alarm stops the try after 300 s there.
+          limit() {
+            if command -v timeout >/dev/null 2>&1; then
+              timeout 300 "$@"
+            else
+              perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 300 "$@"
+            fi
+          }
+          for attempt in 1 2 3; do
+            if limit cargo fetch --locked; then
+              exit 0
+            fi
+            echo "::warning::cargo fetch failed or stalled (attempt $attempt of 3)."
+          done
+          exit 1
+
+      # Built without `--features dev-tooling` so Rune's inspect socket stays out of releases (SEC-03).
       - name: Build release binary
-        run: cargo build --release -p pp-desktop --bin pi-pocket-desktop
+        run: cargo build --locked --release -p pp-desktop --bin pi-pocket-desktop
 
       - name: Bundle Windows package (binary + pinned Node v26.13.1 + Pi Pocket server)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $stage = "dist\pi-pocket-desktop-windows-x64"
+          $serverVersion = (Select-String -Path "scripts/bundle.sh" -Pattern '^PI_POCKET_SERVER_VERSION="([0-9][0-9.]*)"$').Matches[0].Groups[1].Value
+          if (-not $serverVersion) { throw "PI_POCKET_SERVER_VERSION not found in scripts/bundle.sh" }
           New-Item -ItemType Directory -Force -Path "$stage\server", "$stage\assets" | Out-Null
           Copy-Item "target\release\pi-pocket-desktop.exe" "$stage\"
           Copy-Item "assets\pi-pocket-desktop.svg" "$stage\assets\"
+          Copy-Item "LICENSE", "THIRD-PARTY-NOTICES" "$stage\"
 
           $nodeZip = "node-v$($env:NODE_VERSION)-win-x64.zip"
           Invoke-WebRequest -Uri "https://nodejs.org/dist/v$($env:NODE_VERSION)/$nodeZip" -OutFile $nodeZip
@@ -114,26 +309,148 @@ jobs:
           $serverDir = (Resolve-Path "$stage\server").Path
           $env:PATH = "$nodeDir;$env:PATH"
           & "$nodeDir\node.exe" "$nodeDir\node_modules\npm\bin\npm-cli.js" `
-            install --global --prefix $serverDir --omit=dev --no-audit --no-fund pi-pocket@latest
+            install --global --prefix $serverDir --omit=dev --ignore-scripts --no-audit --no-fund "pi-pocket@$serverVersion"
 
           Compress-Archive -Path $stage -DestinationPath "dist\pi-pocket-desktop-windows-x64.zip" -Force
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pi-pocket-desktop-windows-x64
           path: dist/pi-pocket-desktop-windows-x64.zip
 
-  publish-release:
-    if: startsWith(github.ref, 'refs/tags/v')
+      # PKG-WINDOWS: the per-user setup program (Inno Setup), with a silent install and uninstall test.
+      - name: Build and test the Windows installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
+          if (-not $version) { throw "version not found in Cargo.toml" }
+          ./scripts/package-windows.ps1 -Bundle dist\pi-pocket-desktop-windows-x64 -Version $version -Out dist\pi-pocket-desktop-windows-x64-setup.exe
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pi-pocket-desktop-windows-x64-setup
+          path: dist/pi-pocket-desktop-windows-x64-setup.exe
+          if-no-files-found: error
+
+  # Every check of a release, on a tag and in a dry run, with read-only permissions. Its artifact
+  # `release-meta` holds SHA256SUMS, the resolved notes and the release settings.
+  prepare-release:
     needs: [build-linux, build-macos, build-windows]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/release-notes
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: release-artifacts
+          pattern: pi-pocket-desktop-*
           merge-multiple: true
 
-      - uses: softprops/action-gh-release@v2
+      - name: Check the tag, the files and the notes; write SHA256SUMS
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [[ "$TAG" != "v$version" ]]; then
+            echo "::error::The tag $TAG does not match the workspace version $version (Cargo.toml)."
+            exit 1
+          fi
+
+          # Exactly the 9 release files, no more and no fewer.
+          expected=(
+            "pi-pocket-desktop-linux-x86_64.tar.gz"
+            "pi-pocket-desktop-x86_64.AppImage"
+            "pi-pocket-desktop_${version}_amd64.deb"
+            "pi-pocket-desktop-macos-arm64.tar.gz"
+            "pi-pocket-desktop-macos-arm64.dmg"
+            "pi-pocket-desktop-macos-x64.tar.gz"
+            "pi-pocket-desktop-macos-x64.dmg"
+            "pi-pocket-desktop-windows-x64.zip"
+            "pi-pocket-desktop-windows-x64-setup.exe"
+          )
+          found="$(cd release-artifacts && find . -mindepth 1 -printf '%P\n' | sort)"
+          wanted="$(printf '%s\n' "${expected[@]}" | sort)"
+          if [[ "$found" != "$wanted" ]]; then
+            echo "::error::The release files differ from the 9 expected files."
+            diff <(echo "$wanted") <(echo "$found") || true
+            exit 1
+          fi
+
+          mkdir -p release-meta
+          (cd release-artifacts && sha256sum -- "${expected[@]}") > release-meta/SHA256SUMS
+          cat release-meta/SHA256SUMS
+
+          # The release text is `.github/release-notes/<tag>.md` when it exists, followed by the
+          # notes that GitHub generates (the merged pull requests since the last tag).
+          notes=".github/release-notes/${TAG}.md"
+          if [[ -s "$notes" ]]; then
+            cp "$notes" release-meta/RELEASE-NOTES.md
+            echo "Release notes: $notes"
+          else
+            echo "::warning::No $notes: the release text is only the generated notes."
+          fi
+          if grep -q '<!--' release-meta/RELEASE-NOTES.md 2>/dev/null; then
+            echo "::warning::The notes still hold an HTML comment (a marker to fill)."
+          fi
+
+          # A tag with a hyphen (`v0.1.0-alpha.1`, `v0.2.0-rc.1`) is a pre-release, not "Latest".
+          prerelease=false
+          [[ "$TAG" == *-* ]] && prerelease=true
+          printf 'tag=%s\nprerelease=%s\n' "$TAG" "$prerelease" > release-meta/release.env
+
+          flags=(--verify-tag --title "$TAG" --generate-notes)
+          [[ -f release-meta/RELEASE-NOTES.md ]] && flags+=(--notes-file RELEASE-NOTES.md)
+          [[ "$prerelease" == true ]] && flags+=(--prerelease)
+          echo "The release that publish-release makes for this tag (the same as):"
+          echo "gh release create $TAG ${flags[*]} ${expected[*]} SHA256SUMS"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
+          name: release-meta
+          path: release-meta/
+          if-no-files-found: error
+
+  # The only job with write permission. It runs on a pushed `v*` tag only, never in a dry run.
+  publish-release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [prepare-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: release-artifacts
+          pattern: pi-pocket-desktop-*
+          merge-multiple: true
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-meta
+          path: release-meta
+
+      - name: Check the files against SHA256SUMS
+        id: meta
+        run: |
+          set -euo pipefail
+          (cd release-artifacts && sha256sum -c ../release-meta/SHA256SUMS)
+          cp release-meta/SHA256SUMS release-artifacts/
+          cat release-meta/release.env >> "$GITHUB_OUTPUT"
+          if [[ -f release-meta/RELEASE-NOTES.md ]]; then
+            echo "notes=release-meta/RELEASE-NOTES.md" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
           files: release-artifacts/*
+          body_path: ${{ steps.meta.outputs.notes }}
           generate_release_notes: true
+          prerelease: ${{ steps.meta.outputs.prerelease }}
+          fail_on_unmatched_files: true

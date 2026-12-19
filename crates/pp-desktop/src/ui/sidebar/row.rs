@@ -1,0 +1,3642 @@
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+use pp_protocol::types::{ConversationId, SessionListItem};
+use pp_state::family::{FamilyIndex, relative_age};
+use pp_state::{
+    AppAction, Need, Priority, RowStatus, SessionMark, Slot, failing_count, folder_color_hex,
+    live_subagents,
+};
+use rune::{
+    Color, Cursor, Drag, El, ElementInfo, Key, KeyEvent, Mods, Phase, TextStyle, Tx, col, el, row,
+    text,
+};
+use rune_kit::{Kit, headless};
+
+use crate::app_state::{DesktopState, Overlay, WorkspaceBoard};
+use crate::text_flow::TextFlow;
+use crate::theme_kit::{PocketTokens, color_u32};
+use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::kit_focus_ring;
+
+use super::{add_tag_to_filter, toggle_multi_select};
+
+#[derive(Default)]
+struct SelectionDrag {
+    seq: u64,
+    start_id: ConversationId,
+    adding: bool,
+    before: HashSet<ConversationId>,
+    reached: Option<ConversationId>,
+}
+
+#[derive(Default)]
+struct SelectionTrack {
+    state_ptr: usize,
+    last_rev: u64,
+    last_now_secs: f64,
+    last_selected_nonempty: bool,
+    anchor: Option<ConversationId>,
+    suppress_press: Option<ConversationId>,
+    next_drag_seq: u64,
+    active_drag: Option<SelectionDrag>,
+}
+
+thread_local! {
+    static SELECTION_TRACK: RefCell<SelectionTrack> = RefCell::new(SelectionTrack::default());
+}
+
+pub(super) fn clear_selection_anchor() {
+    SELECTION_TRACK.with(|cell| {
+        let mut track = cell.borrow_mut();
+        track.anchor = None;
+        track.last_selected_nonempty = false;
+        track.active_drag = None;
+    });
+}
+
+fn sync_track(track: &mut SelectionTrack, st: &DesktopState) {
+    let ptr = st as *const DesktopState as usize;
+    if track.state_ptr != ptr
+        || st.app.sessions_rev < track.last_rev
+        || st.now_secs < track.last_now_secs
+    {
+        *track = SelectionTrack {
+            state_ptr: ptr,
+            last_rev: st.app.sessions_rev,
+            last_now_secs: st.now_secs,
+            ..SelectionTrack::default()
+        };
+    } else {
+        if track.last_selected_nonempty && st.app.multi_selected.is_empty() {
+            track.anchor = None;
+            track.active_drag = None;
+            track.last_selected_nonempty = false;
+        }
+        track.last_rev = st.app.sessions_rev;
+        track.last_now_secs = st.now_secs;
+    }
+}
+
+struct VisibleSidebarRows {
+    rows: Vec<(ConversationId, [f32; 4])>,
+    scroll_rect: Option<[f32; 4]>,
+}
+
+fn visible_sidebar_rows(elements: &[ElementInfo]) -> VisibleSidebarRows {
+    let list_idx = elements
+        .iter()
+        .position(|e| !e.exiting && e.key.as_deref() == Some("sidebar-grouped-list"));
+    let scroll_rect = elements
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("sidebar-sessions-scroll"))
+        .map(|e| e.rect);
+
+    let mut rows = Vec::new();
+    let mut seen = HashSet::new();
+    for e in elements {
+        if e.exiting {
+            continue;
+        }
+        let Some(key) = e.key.as_deref() else {
+            continue;
+        };
+        let Some(rest) = key.strip_prefix("sess-row-") else {
+            continue;
+        };
+        if let Some(anc) = list_idx {
+            let mut cur = e.parent;
+            let mut under_list = false;
+            while let Some(i) = cur {
+                if i == anc {
+                    under_list = true;
+                    break;
+                }
+                cur = elements[i].parent;
+            }
+            if !under_list {
+                continue;
+            }
+        }
+        let Some(id_str) = rest.rsplit('-').next() else {
+            continue;
+        };
+        let Ok(id) = id_str.parse::<ConversationId>() else {
+            continue;
+        };
+        if seen.insert(id) {
+            rows.push((id, e.rect));
+        }
+    }
+    VisibleSidebarRows { rows, scroll_rect }
+}
+
+fn visible_span(
+    rows: &[(ConversationId, [f32; 4])],
+    from: ConversationId,
+    to: ConversationId,
+) -> Vec<ConversationId> {
+    let a = rows.iter().position(|&(id, _)| id == from);
+    let b = rows.iter().position(|&(id, _)| id == to);
+    match (a, b) {
+        (Some(i), Some(j)) => {
+            let (lo, hi) = if i <= j { (i, j) } else { (j, i) };
+            rows[lo..=hi].iter().map(|&(id, _)| id).collect()
+        }
+        _ => vec![to],
+    }
+}
+
+fn row_at_window_y(
+    rows: &[(ConversationId, [f32; 4])],
+    scroll_rect: Option<[f32; 4]>,
+    wy: f32,
+) -> Option<ConversationId> {
+    let first = rows.first()?;
+    let last = rows.last()?;
+    let clamped_y = match scroll_rect {
+        Some([_, sy, _, sh]) if sh > 4.0 => wy.clamp(sy + 2.0, sy + sh - 2.0),
+        _ => wy,
+    };
+    for &(id, [_, ry, _, rh]) in rows {
+        if rh > 0.0 && clamped_y >= ry && clamped_y <= ry + rh {
+            return Some(id);
+        }
+    }
+    if clamped_y < first.1[1] {
+        return Some(first.0);
+    }
+    if clamped_y > last.1[1] + last.1[3] {
+        return Some(last.0);
+    }
+    None
+}
+
+fn select_range_to(st: &mut DesktopState, target_id: ConversationId, elements: &[ElementInfo]) {
+    let VisibleSidebarRows { rows, .. } = visible_sidebar_rows(elements);
+    let is_visible = |id: ConversationId| rows.iter().any(|&(rid, _)| rid == id);
+
+    let anchor = SELECTION_TRACK.with(|cell| {
+        let mut track = cell.borrow_mut();
+        sync_track(&mut track, st);
+        match track.anchor {
+            Some(a) if is_visible(a) => a,
+            _ => {
+                let single_selected = if st.app.multi_selected.len() == 1 {
+                    st.app
+                        .multi_selected
+                        .iter()
+                        .copied()
+                        .next()
+                        .filter(|&id| is_visible(id))
+                } else {
+                    None
+                };
+                let chosen = single_selected
+                    .or_else(|| st.app.active_session.filter(|&id| is_visible(id)))
+                    .unwrap_or(target_id);
+                track.anchor = Some(chosen);
+                chosen
+            }
+        }
+    });
+
+    for id in visible_span(&rows, anchor, target_id) {
+        st.app.multi_selected.insert(id);
+    }
+    st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+    SELECTION_TRACK.with(|cell| {
+        let mut track = cell.borrow_mut();
+        track.last_rev = st.app.sessions_rev;
+        track.last_selected_nonempty = !st.app.multi_selected.is_empty();
+    });
+}
+
+fn toggle_row_selection(st: &mut DesktopState, id: ConversationId) {
+    toggle_multi_select(st, id);
+    SELECTION_TRACK.with(|cell| {
+        let mut track = cell.borrow_mut();
+        sync_track(&mut track, st);
+        track.anchor = Some(id);
+        track.last_rev = st.app.sessions_rev;
+        track.last_selected_nonempty = !st.app.multi_selected.is_empty();
+    });
+}
+
+fn handle_row_plain_press(st: &mut DesktopState, sess_id: ConversationId) {
+    let suppressed = SELECTION_TRACK.with(|cell| {
+        let mut track = cell.borrow_mut();
+        let hit = track.suppress_press == Some(sess_id);
+        track.suppress_press = None;
+        hit
+    });
+    if suppressed {
+        return;
+    }
+    if !st.app.multi_selected.is_empty() {
+        st.app.multi_selected.clear();
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+    }
+    clear_selection_anchor();
+    st.select_session(sess_id);
+}
+
+fn is_mod_drag(d: &Drag) -> bool {
+    let m = d.press_mods();
+    (m.cmd || m.ctrl) && !m.alt && !m.shift && !d.touch()
+}
+
+fn apply_mod_drag_at(st: &mut DesktopState, seq: u64, wy: f32, elements: &[ElementInfo]) {
+    let VisibleSidebarRows { rows, scroll_rect } = visible_sidebar_rows(elements);
+    let Some(target_id) = row_at_window_y(&rows, scroll_rect, wy) else {
+        return;
+    };
+    let updated = SELECTION_TRACK.with(|cell| {
+        let mut track = cell.borrow_mut();
+        let drag = track.active_drag.as_mut()?;
+        if drag.seq != seq || drag.reached == Some(target_id) {
+            return None;
+        }
+        drag.reached = Some(target_id);
+        let mut next = drag.before.clone();
+        for id in visible_span(&rows, drag.start_id, target_id) {
+            if drag.adding {
+                next.insert(id);
+            } else {
+                next.remove(&id);
+            }
+        }
+        Some(next)
+    });
+    if let Some(next) = updated {
+        st.app.multi_selected = next;
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        SELECTION_TRACK.with(|cell| {
+            let mut track = cell.borrow_mut();
+            track.last_rev = st.app.sessions_rev;
+            track.last_selected_nonempty = !st.app.multi_selected.is_empty();
+        });
+    }
+}
+
+fn handle_row_drag(st: &mut DesktopState, sess_id: ConversationId, d: &mut Drag, tx: &mut Tx) {
+    if !is_mod_drag(d) {
+        if d.phase == Phase::Down {
+            SELECTION_TRACK.with(|cell| {
+                cell.borrow_mut().suppress_press = None;
+            });
+        }
+        return;
+    }
+
+    match d.phase {
+        Phase::Down => {
+            let before = st.app.multi_selected.clone();
+            let adding = !before.contains(&sess_id);
+            if adding {
+                st.app.multi_selected.insert(sess_id);
+            } else {
+                st.app.multi_selected.remove(&sess_id);
+            }
+            st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+            SELECTION_TRACK.with(|cell| {
+                let mut track = cell.borrow_mut();
+                sync_track(&mut track, st);
+                track.next_drag_seq = track.next_drag_seq.wrapping_add(1);
+                let seq = track.next_drag_seq;
+                track.anchor = Some(sess_id);
+                track.suppress_press = Some(sess_id);
+                track.last_rev = st.app.sessions_rev;
+                track.last_selected_nonempty = !st.app.multi_selected.is_empty();
+                track.active_drag = Some(SelectionDrag {
+                    seq,
+                    start_id: sess_id,
+                    adding,
+                    before,
+                    reached: Some(sess_id),
+                });
+            });
+        }
+        Phase::Move => {
+            let seq = SELECTION_TRACK.with(|cell| {
+                cell.borrow()
+                    .active_drag
+                    .as_ref()
+                    .filter(|drag| drag.start_id == sess_id)
+                    .map(|drag| drag.seq)
+            });
+            if let Some(seq) = seq {
+                let wy = d.window_point()[1];
+                tx.read_elements(move |st: &mut DesktopState, elements: &[ElementInfo], _tx| {
+                    apply_mod_drag_at(st, seq, wy, elements);
+                });
+            }
+        }
+        Phase::Up => {
+            if d.cancelled() {
+                let restore = SELECTION_TRACK.with(|cell| {
+                    let mut track = cell.borrow_mut();
+                    track.suppress_press = None;
+                    track
+                        .active_drag
+                        .take_if(|drag| drag.start_id == sess_id)
+                        .map(|drag| drag.before)
+                });
+                if let Some(before) = restore {
+                    st.app.multi_selected = before;
+                    st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+                    SELECTION_TRACK.with(|cell| {
+                        let mut track = cell.borrow_mut();
+                        track.last_rev = st.app.sessions_rev;
+                        track.last_selected_nonempty = !st.app.multi_selected.is_empty();
+                    });
+                }
+                return;
+            }
+
+            let moved_past_slop = d.dx.abs() > 4.0 || d.dy.abs() > 4.0;
+            let seq = SELECTION_TRACK.with(|cell| {
+                let mut track = cell.borrow_mut();
+                if moved_past_slop {
+                    track.suppress_press = None;
+                }
+                track
+                    .active_drag
+                    .as_ref()
+                    .filter(|drag| drag.start_id == sess_id)
+                    .map(|drag| drag.seq)
+            });
+            if let Some(seq) = seq {
+                let wy = d.window_point()[1];
+                tx.read_elements(move |st: &mut DesktopState, elements: &[ElementInfo], _tx| {
+                    apply_mod_drag_at(st, seq, wy, elements);
+                    SELECTION_TRACK.with(|cell| {
+                        let mut track = cell.borrow_mut();
+                        if track
+                            .active_drag
+                            .as_ref()
+                            .is_some_and(|drag| drag.seq == seq)
+                        {
+                            track.active_drag = None;
+                        }
+                    });
+                });
+            }
+        }
+    }
+}
+
+/// The smallest hit area of a row control (WCAG 2.5.8, AY-03).
+const MIN_HIT: f32 = 24.0;
+/// The hit area of a select checkbox: its width sets the tag row indent in select mode.
+const CHECK_HIT: f32 = MIN_HIT;
+
+fn row_action_button(
+    content: El,
+    label: impl Into<String>,
+    help: &str,
+    k: &Kit,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let content = kit_focus_ring(content.cursor(Cursor::Pointer).hit().help(help), k);
+    headless::Button::new(content)
+        .label(label)
+        .press_on_return(true)
+        .on_press(on_press)
+        .build()
+}
+
+fn can_steer(s: &DesktopState) -> bool {
+    !s.app.user.role.eq_ignore_ascii_case("viewer")
+}
+
+/// Whether `sess`'s worktree is released or releasing (`web/store-state.js:363` `worktreeReleasedOf`).
+fn is_released(s: &DesktopState, sess: &SessionListItem) -> bool {
+    sess.worktree_released.is_some()
+        || s.app
+            .rooms
+            .get(&sess.id)
+            .is_some_and(|r| r.header.worktree_released.is_some())
+}
+
+/// Whether the row should show the "Released" status text (`web/sessions.js:1211-1255`).
+fn show_released_badge(sess: &SessionListItem, mark: SessionMark, released: bool) -> bool {
+    released
+        && !sess.waiting
+        && sess.approval.is_none()
+        && !sess.is_failed()
+        && !sess.has_failed_agents()
+        && sess.limited.is_none()
+        && mark != SessionMark::Working
+        && sess.background.unwrap_or(0) == 0
+}
+
+/// Short local-draft marker for the session list (`web/session-draft.js:15-47, 74-140`), never
+/// exposing the draft's words or filenames.
+fn draft_label(s: &DesktopState, sess: &SessionListItem, released: bool) -> Option<String> {
+    if released || !can_steer(s) {
+        return None;
+    }
+
+    let untitled = sess.title.as_deref().is_none_or(|t| t.trim().is_empty());
+    let draft = s.draft_for(sess.id).trim();
+    if !draft.is_empty() {
+        if !untitled || draft.chars().count() > 500 {
+            return Some("Draft".to_string());
+        }
+        if draft.contains("[Pasted text #") {
+            return Some("Draft · paste".to_string());
+        }
+        let words = draft.split_whitespace().count();
+        return Some(format!(
+            "Draft · {words} {}",
+            if words == 1 { "word" } else { "words" }
+        ));
+    }
+
+    if !s.pending_attachments.of(sess.id).is_empty() {
+        return Some(if untitled {
+            "Draft · file".to_string()
+        } else {
+            "Draft".to_string()
+        });
+    }
+
+    None
+}
+
+/// The narrowest a row's title gets before the chips and the state word after it give way
+/// (CB-01): about 5 characters of the 13.5 pt title and its ellipsis, enough to tell rows apart.
+const TITLE_MIN: f32 = 48.0;
+/// The gap between the items of a row's title line.
+const TITLE_GAP: f32 = 5.0;
+/// The count of a row's subagent and background chips.
+const CHIP_FONT: TextStyle = TextStyle::new(10.5, 600.0).lh(13.0);
+/// A row's state word (web `session-status`).
+const STATUS_FONT: TextStyle = TextStyle::new(11.5, 500.0).lh(14.0);
+
+fn text_w(s: &str, style: TextStyle) -> f32 {
+    rune::text::measure(s, &[], style, None).0
+}
+
+/// The width of a subagent or background chip that shows `count`.
+fn chip_w(count: u32) -> f32 {
+    12.0 + 10.0 + 3.0 + text_w(&count.to_string(), CHIP_FONT)
+}
+
+/// Which of a row's title-line items show (CB-01). The web drops only the time beside a state
+/// word on a narrow list (`web/style.css:9168-9172`) and puts the rest on a second line; here the
+/// folder has the second line, so, when the title would get narrower than [`TITLE_MIN`], the
+/// subagent chip goes first, then the background chip, then the state word (the row's
+/// description still says the state).
+fn side_fits(
+    room: f32,
+    status_w: Option<f32>,
+    bg_w: Option<f32>,
+    fork_w: Option<f32>,
+) -> [bool; 3] {
+    let mut left = room - TITLE_MIN;
+    let mut take = |w: Option<f32>| match w {
+        Some(w) if w + TITLE_GAP <= left => {
+            left -= w + TITLE_GAP;
+            true
+        }
+        _ => false,
+    };
+    let status = take(status_w);
+    let bg = take(bg_w);
+    let fork = take(fork_w);
+    [status, bg, fork]
+}
+
+/// The Priority group a row is drawn in, from its section tag (`None` outside Priority).
+fn slot_of_tag(section_tag: &str) -> Option<Slot> {
+    let head = section_tag.split('-').next().unwrap_or("");
+    match head {
+        "needs" => Some(Slot::Needs),
+        "ready" => Some(Slot::Ready),
+        "working" => Some(Slot::Working),
+        "quiet" => Some(Slot::Quiet),
+        _ => None,
+    }
+}
+
+/// What a row's subagent chip says on hover (web `subagentsTip`, `web/sessions.js:898-904`).
+fn subagents_tip(sess: &SessionListItem) -> String {
+    let counts = sess.subagents.as_ref();
+    let get = |kind: &str| counts.and_then(|c| c.get(kind)).copied().unwrap_or(0);
+    let kinds = [
+        ("working", get("working")),
+        ("waiting", get("waiting")),
+        ("failed", failing_count(sess)),
+    ];
+    let shown: Vec<String> = kinds
+        .iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(kind, n)| format!("{n} {kind}"))
+        .collect();
+    let total: u32 = kinds.iter().map(|(_, n)| n).sum();
+    format!("{} subagent{}", shown.join(" · "), if total == 1 { "" } else { "s" })
+}
+
+/// The state mark at the start of a row (web `state-mark`): the one place a row draws it, so a
+/// shared animated mark can take its place.
+fn row_state_mark(mark: SessionMark, folder_color: Color, key: &str, t: &PocketTokens) -> El {
+    match mark {
+        SessionMark::Waiting => el()
+            .size(16.0, 16.0)
+            .radius(t.r_pill)
+            .fill(t.warn_soft)
+            .border(1.0, t.warn.alpha(0.65))
+            .center()
+            .child(icons::svg(&icons::ALERT, 11.5, t.warn)),
+        SessionMark::Limited => el().size(16.0, 16.0).center().child(
+            el().size(9.0, 9.0)
+                .radius(t.r_pill)
+                .fill(Color::TRANSPARENT)
+                .border(1.5, t.warn)
+                .center()
+                .child(el().size(3.0, 3.0).radius(t.r_pill).fill(t.warn)),
+        ),
+        // OWN-1c: the web's working square, 1 lit quadrant stepping clockwise
+        // (`web/style.css:8823-8859`), so a working row never reads as "not read".
+        SessionMark::Working => el().size(16.0, 16.0).center().child(
+            crate::ui::working_mark::working_mark(
+                crate::ui::working_mark::WorkingKind::Quadrant,
+                8.0,
+                t.brand,
+                key,
+                t,
+            ),
+        ),
+        SessionMark::Failed => el()
+            .size(16.0, 16.0)
+            .radius(t.r_pill)
+            .fill(t.err_soft)
+            .border(1.0, t.err.alpha(0.65))
+            .center()
+            .child(icons::svg(&icons::CLOSE, 9.5, t.err)),
+        SessionMark::FailedSeen => el().size(16.0, 16.0).center().child(
+            el().size(9.0, 9.0)
+                .radius(t.r_pill)
+                .fill(Color::TRANSPARENT)
+                .border(1.4, t.err.alpha(0.65))
+                .center()
+                .child(icons::svg(&icons::CLOSE, 5.5, t.err.alpha(0.65))),
+        ),
+        SessionMark::Fresh => el()
+            .size(16.0, 16.0)
+            .center()
+            .child(el().size(7.5, 7.5).radius(t.r_pill).fill(folder_color)),
+        SessionMark::Seen => el().size(16.0, 16.0).center().child(
+            el().size(7.5, 7.5)
+                .radius(t.r_pill)
+                .fill(Color::TRANSPARENT)
+                .border(1.5, folder_color.alpha(0.70)),
+        ),
+    }
+}
+
+fn folder_and_branch(sess: &SessionListItem) -> (String, Option<&str>) {
+    let folder = sess.folder_basename();
+    if folder.is_empty() {
+        return (format!("#{}", sess.id), None);
+    }
+    let branch = sess
+        .worktree
+        .as_ref()
+        .map(|wt| wt.branch.as_str())
+        .filter(|b| !b.is_empty());
+    (folder.to_string(), branch)
+}
+
+/// Opens the Family Board of `root_id` with `filter`.
+fn open_family(st: &mut DesktopState, root_id: ConversationId, filter: &str) {
+    st.open_workspace_board(WorkspaceBoard::Family {
+        root_id,
+        filter: filter.to_string(),
+        page: 0,
+    });
+}
+
+/// A row's linked-session button (web `familyButton`, `web/sessions.js:1046-1080`): it folds and
+/// opens the family inline where the list does that (`inline`: Recent and Folders, web
+/// `expandConfig`), and opens the Family Board elsewhere (Priority, Archived, Activity), on the
+/// archived links when the family has only those.
+#[allow(clippy::too_many_arguments)]
+fn render_family_pill(
+    sess_id: ConversationId,
+    kids: usize,
+    trouble: usize,
+    failed: bool,
+    inline: bool,
+    is_expanded: bool,
+    section_tag: &str,
+    t: &PocketTokens,
+    k: &Kit,
+) -> El {
+    let expanded = inline && is_expanded;
+    let pill_fg = if expanded { t.text } else { t.muted };
+    let mut fam_pill = row()
+        .px(5.5)
+        .py(2.0)
+        .gap(3.0)
+        .items_center()
+        .radius(t.r_pill)
+        .fill(if expanded {
+            t.card_raised
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(
+            1.0,
+            if expanded {
+                t.hair_strong
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .group_fill(t.card_raised);
+
+    if trouble > 0 {
+        fam_pill = fam_pill.child(
+            el().key(format!("sess-fam-att-{section_tag}-{sess_id}"))
+                .size(5.5, 5.5)
+                .radius(t.r_pill)
+                .fill(if failed { t.err } else { t.warn }),
+        );
+    }
+
+    fam_pill = fam_pill
+        .child(icons::svg(&icons::FORK, 10.5, pill_fg).a11y_hidden())
+        .child(
+            text(kids.to_string())
+                .key(format!("sess-fam-count-{section_tag}-{sess_id}"))
+                .font(TextStyle::new(10.5, 520.0).mono().lh(13.0))
+                .color(pill_fg),
+        );
+    if inline {
+        let chevron_icon = if is_expanded {
+            &icons::CHEVRON_DOWN
+        } else {
+            &icons::CHEVRON_RIGHT
+        };
+        fam_pill = fam_pill.child(icons::svg(chevron_icon, 10.5, pill_fg).a11y_hidden());
+    }
+
+    let hit = row()
+        .key(format!("sess-fam-pill-{section_tag}-{sess_id}"))
+        .min_w(MIN_HIT)
+        .min_h(MIN_HIT)
+        .center()
+        .radius(t.r_pill)
+        .hover_group()
+        .child(fam_pill);
+
+    let board = move |st: &mut DesktopState| open_family(st, sess_id, "");
+    if !inline {
+        let need = if trouble > 0 {
+            format!(", {trouble} need attention")
+        } else {
+            String::new()
+        };
+        // The web says "Browse N linked sessions"; the name starts with the count the pill shows
+        // here, as the audit's label-in-name rule asks (WCAG 2.5.3), and the tooltip says it all.
+        let (label, help) = if kids == 0 {
+            (
+                "0 linked sessions, browse archived links".to_string(),
+                "Archived links only".to_string(),
+            )
+        } else {
+            (
+                format!(
+                    "{kids} linked {}{need}, browse",
+                    if kids == 1 { "session" } else { "sessions" }
+                ),
+                format!("{kids} linked{need}"),
+            )
+        };
+        let filter = if kids == 0 { "archived" } else { "all" };
+        let content = kit_focus_ring(hit.cursor(Cursor::Pointer).hit().help(&help), k);
+        return headless::Button::new(content)
+            .label(label)
+            .press_on_return(true)
+            .on_press(move |st: &mut DesktopState| open_family(st, sess_id, filter))
+            .build()
+            .on_press_with(Mods::SHIFT, board)
+            .on_press_with(Mods::ALT, board);
+    }
+
+    // AY-03 (web `session-fold`): a keyboard button whose name starts with the count it
+    // shows; the pill keeps its size inside a 24 pt hit area.
+    let mut fam_name = format!(
+        "{kids} linked {}",
+        if kids == 1 { "session" } else { "sessions" }
+    );
+    if trouble > 0 {
+        fam_name.push_str(&format!(", {trouble} need attention"));
+    }
+    headless::Button::new(kit_focus_ring(
+        hit.cursor(Cursor::Pointer)
+            .hit()
+            .help("Toggle linked sessions (Shift+Click for Family Board)"),
+        k,
+    ))
+    .label(fam_name)
+    .expanded(is_expanded)
+    .press_on_return(true)
+    .on_press(move |st: &mut DesktopState| {
+        if !st.app.expanded_families.remove(&sess_id) {
+            st.app.expanded_families.insert(sess_id);
+        }
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+    })
+    .build()
+    .on_press_with(Mods::SHIFT, board)
+    .on_press_with(Mods::ALT, board)
+}
+
+/// A family's lead in a Priority group that holds only some of its sessions (web `LeadRow`,
+/// `web/sessions.js:1100-1133`): quieter than the rows under it, it opens the lead's session.
+pub(super) fn render_lead_row(
+    lead: &SessionListItem,
+    priority: &Priority<'_>,
+    family: &FamilyIndex,
+    section_tag: &str,
+    t: &PocketTokens,
+    k: &Kit,
+) -> El {
+    let lead_id = lead.id;
+    let folder_color = color_u32(folder_color_hex(&lead.cwd));
+    let fam_att = family.family_attention(lead_id);
+    let title = lead.display_title().to_string();
+    let open = row()
+        .key(format!("sess-lead-main-{section_tag}-{lead_id}"))
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(MIN_HIT)
+        .gap(7.0)
+        .items_center()
+        .radius(6.0)
+        .child(
+            row_state_mark(
+                priority.session_mark(lead),
+                folder_color,
+                &format!("lead-working-{section_tag}-{lead_id}"),
+                t,
+            )
+                .opacity(0.45)
+                .a11y_hidden(),
+        )
+        .child(
+            text(&title)
+                .font(k.ty.ui)
+                .color(t.muted)
+                .truncate()
+                .fluid(),
+        );
+    let open = row_action_button(open, title.clone(), &title, k, move |st: &mut DesktopState| {
+        st.switch_to_session(lead_id);
+    });
+    let mut line = row()
+        .key(format!("sess-lead-{section_tag}-{lead_id}"))
+        .w_full()
+        .px(8.0)
+        .py(2.0)
+        .gap(4.0)
+        .items_center()
+        .child(open);
+    if !family.children_of(lead_id).is_empty() {
+        line = line.child(render_family_pill(
+            lead_id,
+            family.active_kids(lead_id),
+            fam_att.waiting + fam_att.failed,
+            fam_att.failed > 0,
+            false,
+            false,
+            &format!("lead-{section_tag}"),
+            t,
+            k,
+        ));
+    }
+    line
+}
+
+/// What a lead has past the few a Priority group shows (web `MoreRow`, `web/sessions.js:1139-1166`):
+/// "+N more" opens the lead's family on the Family Board, with the group's filter.
+pub(super) fn render_family_more_row(
+    lead: &SessionListItem,
+    count: usize,
+    filter: pp_state::IndexFilter,
+    section_tag: &str,
+    t: &PocketTokens,
+    k: &Kit,
+) -> El {
+    let lead_id = lead.id;
+    // The name starts with the text the button shows (label-in-name, CO-01).
+    let label = format!("+{count} more linked sessions of {}", lead.display_title());
+    let visual = row()
+        .key(format!("sess-fam-more-{section_tag}-{lead_id}"))
+        .w_full()
+        .min_h(MIN_HIT)
+        .pl(29.0)
+        .pr(10.0)
+        .items_center()
+        .radius(t.r_row)
+        .hover_fill(t.card)
+        .child(
+            text(format!("+{count} more"))
+                .font(TextStyle::new(11.0, 450.0).mono().lh(14.0))
+                .color(t.muted)
+                .truncate()
+                .fluid(),
+        );
+    let more = row_action_button(visual, label.clone(), &label, k, move |st: &mut DesktopState| {
+        open_family(st, lead_id, filter.as_str());
+    });
+    row()
+        .key(format!("sess-fam-more-wrap-{section_tag}-{lead_id}"))
+        .w_full()
+        .pl(14.0)
+        .child(more)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_session_row_with_family(
+    s: &DesktopState,
+    sess: &SessionListItem,
+    family: &FamilyIndex,
+    by_id: &HashMap<ConversationId, &SessionListItem>,
+    ref_now_ms: u64,
+    section_tag: &str,
+    needs_wash: bool,
+    show_unarchive: bool,
+    allow_inline_expand: bool,
+    is_child_row: bool,
+    t: &PocketTokens,
+    k: &Kit,
+) -> El {
+    let priority = Priority::new(&s.app);
+    render_session_row_with_priority(
+        s,
+        sess,
+        &priority,
+        family,
+        by_id,
+        ref_now_ms,
+        section_tag,
+        needs_wash,
+        show_unarchive,
+        allow_inline_expand,
+        is_child_row,
+        t,
+        k,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_session_row_with_priority(
+    s: &DesktopState,
+    sess: &SessionListItem,
+    priority: &Priority<'_>,
+    family: &FamilyIndex,
+    by_id: &HashMap<ConversationId, &SessionListItem>,
+    ref_now_ms: u64,
+    section_tag: &str,
+    needs_wash: bool,
+    show_unarchive: bool,
+    allow_inline_expand: bool,
+    is_child_row: bool,
+    t: &PocketTokens,
+    k: &Kit,
+) -> El {
+    let row_el = render_session_row(
+        s,
+        sess,
+        priority,
+        family,
+        ref_now_ms,
+        section_tag,
+        needs_wash,
+        show_unarchive,
+        is_child_row,
+        allow_inline_expand,
+        t,
+        k,
+    );
+
+    if !allow_inline_expand {
+        return row_el;
+    }
+
+    let sess_id = sess.id;
+    let is_expanded = s.app.expanded_families.contains(&sess_id);
+    let direct_children: Vec<&SessionListItem> = family
+        .children_of(sess_id)
+        .iter()
+        .filter_map(|cid| by_id.get(cid).copied())
+        .filter(|child| !child.is_archived())
+        .collect();
+
+    if direct_children.is_empty() {
+        return row_el;
+    }
+
+    // AY-03: a row with linked children always sits in its wrapper, so the family pill keeps
+    // keyboard focus when Return or Space folds or opens the family.
+    let mut wrapper = col()
+        .key(format!("sess-fam-wrap-{section_tag}-{sess_id}"))
+        .w_full()
+        .gap(2.0)
+        .child(row_el);
+    if !is_expanded {
+        return wrapper;
+    }
+
+    let total_linked = family.active_kids(sess_id).max(direct_children.len());
+    const MAX_INLINE_KIDS: usize = 10;
+    let shown_kids = direct_children.len().min(MAX_INLINE_KIDS);
+
+    let mut kids_col = col()
+        .key(format!("sess-fam-kids-{section_tag}-{sess_id}"))
+        .grow(1.0)
+        .min_w(0.0)
+        .pl(10.0)
+        .gap(2.0)
+        .border_sides([0.0, 0.0, 0.0, 1.5], t.hair_strong);
+
+    for child in direct_children.iter().take(shown_kids) {
+        kids_col = kids_col.child(render_session_row(
+            s,
+            child,
+            priority,
+            family,
+            ref_now_ms,
+            &format!("{section_tag}-kid-{sess_id}"),
+            false,
+            false,
+            true,
+            false,
+            t,
+            k,
+        ));
+    }
+
+    let footer_label = format!("All {total_linked} linked");
+    let footer = row()
+        .key(format!("sess-fam-all-{section_tag}-{sess_id}"))
+        .w_full()
+        .min_h(24.0)
+        .px(8.0)
+        .py(5.0)
+        .gap(5.0)
+        .items_center()
+        .radius(t.r_row)
+        .hover_fill(t.card)
+        .child(text(&footer_label).font(k.ty.small_medium).color(t.link))
+        .child(icons::svg(&icons::ARROW_RIGHT, 11.5, t.link).a11y_hidden());
+    kids_col = kids_col.child(row_action_button(
+        footer,
+        footer_label,
+        "Open the Family Board",
+        k,
+        move |st: &mut DesktopState| {
+            st.open_workspace_board(WorkspaceBoard::Family {
+                root_id: sess_id,
+                filter: String::new(),
+                page: 0,
+            });
+        },
+    ));
+
+    wrapper = wrapper.child(row().w_full().pl(14.0).child(kids_col));
+    wrapper
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_session_row(
+    s: &DesktopState,
+    sess: &SessionListItem,
+    priority: &Priority<'_>,
+    family: &FamilyIndex,
+    ref_now_ms: u64,
+    section_tag: &str,
+    needs_wash: bool,
+    show_unarchive: bool,
+    is_child_row: bool,
+    inline_fold: bool,
+    t: &PocketTokens,
+    k: &Kit,
+) -> El {
+    let sess_id = sess.id;
+    let is_active = s.app.active_session == Some(sess_id);
+    let is_pinned = s.app.pinned_sessions.contains(&sess_id);
+    let is_multi_mode = !s.app.multi_selected.is_empty();
+    let is_selected = s.app.multi_selected.contains(&sess_id);
+    let folder_color = color_u32(folder_color_hex(&sess.cwd));
+
+    let is_unread = priority.unread(sess);
+    let has_new_chat = priority.chat_unread(sess);
+    let need = priority.need_of(sess);
+    let steers = can_steer(s);
+    let released = is_released(s, sess);
+
+    let mark = priority.session_mark(sess);
+    // OWN-1b (web `sessionStatus`, `rowStatus`, `web/sessions.js:1346-1390`): the state in words,
+    // and what it says to assistive technology.
+    let slot = slot_of_tag(section_tag);
+    let unseen = priority.finished_unseen(sess);
+    let marked = priority.marked(sess);
+    let limit = slot == Some(Slot::Working) && sess.limited.is_some();
+    let status: Option<RowStatus> = if limit {
+        None
+    } else {
+        priority.row_status(sess, slot, released)
+    };
+    let state_label = status.map_or_else(|| priority.mark_label(sess), |st| st.label());
+    let live = live_subagents(sess);
+    let failed_agents = failing_count(sess);
+    let agents_said = failed_agents > 0
+        && !(sess.is_failed() && (unseen || marked))
+        && !(slot == Some(Slot::Working) && sess.limited.is_some());
+    let fork = !sess.waiting && (live > 0 || (failed_agents > 0 && !agents_said));
+    // OWN-1a: the count is the family's sessions that are not archived (web `descendantCount`,
+    // `web/session-tree.js:79`), as the topbar's "N linked"; archived links alone show 0.
+    let active_kids = family.active_kids(sess_id);
+    let direct_kids = family.children_of(sess_id).len();
+    let linked_count = active_kids;
+    let fam_att = family.family_attention(sess_id);
+    let is_expanded = s.app.expanded_families.contains(&sess_id);
+
+    let (base_fill, hover_fill, border_col) = if is_selected {
+        (t.brand_soft, t.brand.alpha(0.20), t.brand.alpha(0.45))
+    } else if is_active {
+        (t.card_raised, t.card_raised, t.hair_strong)
+    } else if needs_wash && matches!(need, Some(Need::Failed | Need::Agents)) {
+        (t.err_soft, t.card_raised, t.err.alpha(0.35))
+    } else if needs_wash && need == Some(Need::Ask) {
+        (t.warn_soft, t.card_raised, t.warn.alpha(0.38))
+    } else {
+        (Color::TRANSPARENT, t.card, Color::TRANSPARENT)
+    };
+
+    // CB-01: what the title line and the right side hold, worked out from the sidebar's width so
+    // the title keeps [`TITLE_MIN`] at the narrowest sidebar.
+    let background = sess.background.unwrap_or(0);
+    let status_word = status.filter(|st| !matches!(st.text, "Released" | "New chat"));
+    let shows_dot = (has_new_chat || marked)
+        && !is_active
+        && slot != Some(Slot::Needs)
+        && !status.is_some_and(|st| st.shows_unread);
+    let age =
+        (sess.updated_at > 0 && ref_now_ms > 0).then(|| relative_age(sess.updated_at, ref_now_ms));
+    let list_w = s.sidebar_pane.width() - 16.0;
+    // Web `showAge` (`web/sessions.js:1389-1391`), and no time beside a state word on a list of
+    // 335 pt or less (`web/style.css:9168-9172`).
+    let show_age = !limit
+        && (status.is_none()
+            || (direct_kids == 0
+                && !fork
+                && background == 0
+                && age.as_ref().is_none_or(|a| a.chars().count() <= 3)))
+        && !(status_word.is_some() && list_w <= 335.0);
+    let pill_shown = direct_kids > 0 && !is_child_row;
+    let mut right_items: Vec<f32> = Vec::new();
+    if pill_shown {
+        let trouble = fam_att.waiting + fam_att.failed > 0;
+        let inline = inline_fold && linked_count > 0;
+        right_items.push(
+            (2.0 + 11.0
+                + if trouble { 8.5 } else { 0.0 }
+                + 13.5
+                + text_w(
+                    &linked_count.to_string(),
+                    TextStyle::new(10.5, 520.0).mono().lh(13.0),
+                )
+                + if inline { 13.5 } else { 0.0 })
+            .max(MIN_HIT),
+        );
+    }
+    if s.alt_held {
+        right_items.push(16.0);
+    } else if let Some(age) = age.as_deref().filter(|_| show_age) {
+        right_items.push(text_w(age, TextStyle::new(10.5, 450.0).mono().lh(13.0)));
+    }
+    right_items.push(if show_unarchive {
+        16.0 + text_w("Unarchive", k.ty.small_medium)
+    } else {
+        MIN_HIT
+    });
+    let right_w = right_items.iter().sum::<f32>() + 4.0 * (right_items.len() as f32 - 1.0);
+    let indent = if section_tag.contains("-kid-") {
+        25.5
+    } else {
+        0.0
+    };
+    // The list's own padding is in `list_w`; the card's 8 pt sides leave 14 pt with the mark's
+    // optical inset (measured: 99.19 pt at a 220 pt sidebar, `own1d_cb01_…`).
+    let line_room = list_w
+        - indent
+        - 14.0
+        - if is_multi_mode { CHECK_HIT + 7.0 } else { 0.0 }
+        - if is_active { 9.5 } else { 0.0 }
+        - 16.0
+        - 7.0
+        - 7.0
+        - right_w
+        - if is_pinned { 11.0 + TITLE_GAP } else { 0.0 }
+        - if shows_dot { 6.0 + TITLE_GAP } else { 0.0 };
+    let fork_count = if live > 0 { live } else { failed_agents };
+    let [status_on, bg_on, fork_on] = side_fits(
+        line_room,
+        status_word.map(|st| text_w(st.text, STATUS_FONT)),
+        (background > 0).then(|| chip_w(background)),
+        fork.then(|| chip_w(fork_count)),
+    );
+
+    // Title row
+    let title_font = if is_active || is_unread || mark == SessionMark::Waiting {
+        k.ty.ui_medium
+    } else {
+        k.ty.ui
+    };
+    let title_color = if is_active { t.text } else { t.body };
+    let mut title_row = row()
+        .key(format!("sess-title-row-{section_tag}-{sess_id}"))
+        .w_full()
+        .gap(TITLE_GAP)
+        .items_center()
+        .child(super::search::render_highlighted_title(
+            sess.display_title(),
+            &s.app.sidebar_search,
+            title_font,
+            title_color,
+            t,
+        ));
+
+    if is_pinned {
+        title_row = title_row.child(
+            icons::svg(&icons::STAR, 11.0, t.warn)
+                .key(format!("sess-pin-{section_tag}-{sess_id}"))
+                .label("pinned"),
+        );
+    }
+
+    // Web `unread-dot` (`web/sessions.js:1484-1494`): a new chat or Mark unread, where the state
+    // word does not say it already; a run that ended unseen says "Run ended" instead.
+    if shows_dot {
+        title_row = title_row.child(
+            el().key(format!("sess-unread-dot-{section_tag}-{sess_id}"))
+                .size(6.0, 6.0)
+                .radius(t.r_pill)
+                .fill(t.brand),
+        );
+    }
+
+    // Subtitle row: optional Draft mark, folder basename (+ optional worktree branch when not
+    // released), optional Released / New chat badge; tags live on their own wrapped row so 3 tags
+    // never crowd out the folder name.
+    let (folder_sub, raw_worktree_branch) = folder_and_branch(sess);
+    let worktree_branch = if released { None } else { raw_worktree_branch };
+    let tags = s
+        .app
+        .session_tags
+        .get(&sess_id)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+
+    let mut sub_row = row().w_full().gap(5.0).items_center();
+
+    if let Some(draft_text) = draft_label(s, sess, released) {
+        sub_row = sub_row.child(
+            el().key(format!("sess-draft-{section_tag}-{sess_id}"))
+                .fluid()
+                .px(4.5)
+                .py(0.5)
+                .radius(t.r_pill)
+                .fill(t.brand_soft)
+                .border(1.0, t.brand.alpha(0.38))
+                .help("Unsent draft")
+                .child(
+                    text(draft_text)
+                        .font(TextStyle::new(9.5, 600.0).lh(12.0))
+                        .color(t.brand)
+                        .truncate()
+                        .fluid(),
+                ),
+        );
+    }
+
+    sub_row = sub_row.child(
+        text(folder_sub)
+            .font(k.ty.small)
+            .color(t.muted)
+            .truncate()
+            .fluid(),
+    );
+
+    if let Some(branch) = worktree_branch {
+        sub_row = sub_row
+            .child(
+                icons::svg(&icons::BRANCH, 10.5, t.faint)
+                    .key(format!("sess-branch-ico-{section_tag}-{sess_id}"))
+                    .a11y_hidden(),
+            )
+            .child(
+                text(branch)
+                    .key(format!("sess-branch-{section_tag}-{sess_id}"))
+                    .font(k.ty.small)
+                    .color(t.faint)
+                    .truncate()
+                    .w(0.0)
+                    .grow(1.0)
+                    .fluid(),
+            );
+    }
+
+    if show_released_badge(sess, mark, released) {
+        sub_row = sub_row.child(
+            el().key(format!("sess-released-{section_tag}-{sess_id}"))
+                .fluid()
+                .px(5.0)
+                .py(0.5)
+                .radius(t.r_pill)
+                .fill(t.well)
+                .border(1.0, t.hair)
+                .help("Worktree released, read-only")
+                .child(
+                    text("Released")
+                        .font(TextStyle::new(9.5, 560.0).lh(12.0))
+                        .color(t.muted)
+                        .truncate()
+                        .fluid(),
+                ),
+        );
+    }
+
+    if has_new_chat {
+        sub_row = sub_row.child(
+            el().key(format!("sess-new-chat-{section_tag}-{sess_id}"))
+                .fluid()
+                .px(5.0)
+                .py(0.5)
+                .radius(t.r_pill)
+                .fill(t.brand_soft)
+                .border(1.0, t.brand.alpha(0.42))
+                .help("New chat messages")
+                .child(
+                    text("New chat")
+                        .font(TextStyle::new(9.5, 580.0).lh(12.0))
+                        .color(t.brand)
+                        .truncate()
+                        .fluid(),
+                ),
+        );
+    }
+
+    let tags_row = if tags.is_empty() {
+        None
+    } else {
+        let tag_indent = 23.0
+            + if is_active { 9.5 } else { 0.0 }
+            + if is_multi_mode { CHECK_HIT + 7.0 } else { 0.0 };
+        let mut chip_row = row()
+            .key(format!("sess-tags-{section_tag}-{sess_id}"))
+            .w_full()
+            .pl(tag_indent)
+            .gap(4.0)
+            .flex_wrap()
+            .items_center();
+
+        for (t_idx, tag) in tags.iter().take(3).enumerate() {
+            let tag_clone = tag.clone();
+            let active_tag = s
+                .app
+                .tag_filter
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(tag));
+            // AY-03: the chip keeps its web size; the button around it is the 24 pt hit area.
+            let chip = el()
+                .fluid()
+                .px(5.0)
+                .py(0.5)
+                .radius(t.r_pill)
+                .fill(if active_tag { t.brand_soft } else { t.well })
+                .border(
+                    1.0,
+                    if active_tag {
+                        t.brand.alpha(0.45)
+                    } else {
+                        t.hair
+                    },
+                )
+                .group_fill(t.card_raised)
+                .child(
+                    text(tag)
+                        .font(TextStyle::new(9.5, 520.0).lh(12.0))
+                        .color(if active_tag { t.brand } else { t.faint })
+                        .truncate()
+                        .fluid(),
+                );
+            let hit = row()
+                .key(format!("sess-tag-{section_tag}-{sess_id}-{t_idx}"))
+                .max_w(140.0)
+                .shrink()
+                .min_w(MIN_HIT)
+                .min_h(MIN_HIT)
+                .center()
+                .radius(t.r_pill)
+                .hover_group()
+                .child(chip);
+            chip_row = chip_row.child(row_action_button(
+                hit,
+                tag.clone(),
+                "Click to filter by tag",
+                k,
+                move |st: &mut DesktopState| {
+                    add_tag_to_filter(st, &tag_clone);
+                },
+            ));
+        }
+
+        Some(chip_row)
+    };
+
+    if fork && fork_on {
+        let shown = fork_count;
+        let (fill, fg) = if live > 0 {
+            (t.brand_soft, t.brand)
+        } else {
+            (t.err_soft, t.err)
+        };
+        title_row = title_row.child(
+            row()
+                .key(format!("sess-fork-{section_tag}-{sess_id}"))
+                .h(18.0)
+                .px(6.0)
+                .gap(3.0)
+                .items_center()
+                .radius(t.r_pill)
+                .fill(fill)
+                .help(subagents_tip(sess))
+                .child(icons::svg(&icons::FORK, 10.0, fg).a11y_hidden())
+                .child(
+                    text(shown.to_string())
+                        .key(format!("sess-fork-count-{section_tag}-{sess_id}"))
+                        .font(CHIP_FONT)
+                        .color(fg),
+                ),
+        );
+    }
+
+    if background > 0 && bg_on {
+        let help = if background == 1 {
+            "1 command runs in the background".to_string()
+        } else {
+            format!("{background} commands run in the background")
+        };
+        title_row = title_row.child(
+            row()
+                .key(format!("sess-bg-{section_tag}-{sess_id}"))
+                .h(18.0)
+                .px(6.0)
+                .gap(3.0)
+                .items_center()
+                .radius(t.r_pill)
+                .fill(t.well)
+                .help(help)
+                .child(icons::svg(&icons::TERMINAL, 10.0, t.muted).a11y_hidden())
+                .child(
+                    text(background.to_string())
+                        .key(format!("sess-bg-count-{section_tag}-{sess_id}"))
+                        .font(CHIP_FONT)
+                        .color(t.muted),
+                ),
+        );
+    }
+
+    // OWN-1b (web `session-side`): subagents, background commands, and the state word end the
+    // title line, so the folder line under it keeps its width.
+    // "Released" and "New chat" have their own badges under the title.
+    if let Some(st) = status_word.filter(|_| status_on) {
+        let color = if st.alert {
+            t.err
+        } else if mark == SessionMark::Waiting {
+            t.warn
+        } else if st.shows_unread || mark == SessionMark::Fresh {
+            t.text
+        } else {
+            t.muted
+        };
+        title_row = title_row.child(
+            text(st.text)
+                .key(format!("sess-status-{section_tag}-{sess_id}"))
+                .font(STATUS_FONT)
+                .color(color),
+        );
+    }
+
+    let mut text_col = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(1.5)
+        .child(title_row)
+        .child(sub_row);
+
+    if let Some(step) = &sess.step
+        && !step.text.trim().is_empty()
+        && mark == SessionMark::Working
+    {
+        text_col = text_col.child(
+            text(&step.text)
+                .key(format!("sess-step-{section_tag}-{sess_id}"))
+                .font(TextStyle::new(10.5, 440.0).mono().lh(13.0))
+                .color(t.faint)
+                .truncate()
+                .shrink()
+                .min_w(0.0),
+        );
+    }
+
+    // Right cluster: linked-session family pill + relative age + hover ⋯ (or Unarchive)
+    let mut right_cluster = row().gap(4.0).items_center();
+
+
+    if direct_kids > 0 && !is_child_row {
+        right_cluster = right_cluster.child(render_family_pill(
+            sess_id,
+            linked_count,
+            fam_att.waiting + fam_att.failed,
+            fam_att.failed > 0,
+            inline_fold && linked_count > 0,
+            is_expanded,
+            section_tag,
+            t,
+            k,
+        ));
+    }
+
+    let alt_num = if s.alt_held {
+        s.app
+            .ordered_sessions_for_shortcuts()
+            .iter()
+            .take(9)
+            .position(|each| each.id == sess_id)
+            .map(|pos| pos + 1)
+    } else {
+        None
+    };
+
+    if let Some(num) = alt_num {
+        right_cluster = right_cluster.child(
+            el().key(format!("sess-alt-num-{section_tag}-{sess_id}"))
+                .min_w(16.0)
+                .h(16.0)
+                .px(4.0)
+                .center()
+                .radius(4.0)
+                .fill(t.well)
+                .border(1.0, t.hair_strong)
+                .child(
+                    text(num.to_string())
+                        .font(TextStyle::new(10.0, 620.0).mono().lh(12.0))
+                        .color(t.text),
+                ),
+        );
+    } else if let Some(age) = age.filter(|_| show_age) {
+        right_cluster = right_cluster.child(
+            text(age)
+                .key(format!("sess-age-{section_tag}-{sess_id}"))
+                .font(TextStyle::new(10.5, 450.0).mono().lh(13.0))
+                .color(t.faint),
+        );
+    }
+
+    if show_unarchive {
+        let unarchive = el()
+            .key(format!("sess-unarchive-{section_tag}-{sess_id}"))
+            .min_h(MIN_HIT)
+            .px(7.0)
+            .center()
+            .radius(t.r_row)
+            .fill(t.card)
+            .border(1.0, t.hair)
+            .hover_fill(t.card_raised)
+            .child(text("Unarchive").font(k.ty.small_medium).color(t.text));
+        right_cluster = right_cluster.child(row_action_button(
+            unarchive,
+            "Unarchive",
+            "Restore session from archive",
+            k,
+            move |st: &mut DesktopState| {
+                st.dispatch(AppAction::UpdateSession {
+                    id: sess_id,
+                    title: None,
+                    archived: Some(false),
+                });
+            },
+        ));
+    } else {
+        // AY-03 / SM-02: the row menu button is a Tab stop; it shows on hover and while it has
+        // focus. Scale `icons::MORE` stroke above Rune's 1px hairline threshold so its three
+        // `h.01` dots rasterize with round caps at 1x DPI instead of sub-pixel hairline alpha.
+        let more_key = format!("sess-more-{section_tag}-{sess_id}");
+        let more = el()
+            .key(more_key.clone())
+            .size(MIN_HIT, MIN_HIT)
+            .center()
+            .radius(t.r_row)
+            .hover_fill(t.card_raised)
+            .group_opacity(0.0, 1.0)
+            .group_focus_within(more_key)
+            .child(
+                icons::svg(&icons::MORE, 14.0, t.muted)
+                    .icon_stroke_scale(1.75)
+                    .a11y_hidden(),
+            );
+        right_cluster = right_cluster.child(row_action_button(
+            more,
+            "Session actions",
+            "Session actions",
+            k,
+            move |st: &mut DesktopState| {
+                st.open_overlay(Overlay::SessionActions {
+                    session_id: sess_id,
+                });
+            },
+        ));
+    }
+
+    // Main clickable session row header: named from its visible content (title first, then
+    // optional pinned mark, folder, state, and age) rather than an explicit label that would
+    // hide the title from AccessKit's label-in-name check (SK-01).
+    // OWN-1b: the row's state for assistive technology (web: the mark's `aria-label`).
+    let main_base = row()
+        .key(format!("sess-main-{section_tag}-{sess_id}"))
+        .w_full()
+        .gap(7.0)
+        .items_center()
+        .radius(6.0)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .role("button");
+    let main_base = if state_label.is_empty() {
+        main_base
+    } else {
+        main_base.description_static(state_label)
+    };
+    let mut main_row = kit_focus_ring(
+        main_base
+            .on_press(move |st: &mut DesktopState| {
+                handle_row_plain_press(st, sess_id);
+            })
+            .on_press_with(Mods::SHIFT, move |_st: &mut DesktopState, tx: &mut Tx| {
+                tx.read_elements(move |st: &mut DesktopState, elements: &[ElementInfo], _tx| {
+                    select_range_to(st, sess_id, elements);
+                });
+            })
+            .on_drag(move |st: &mut DesktopState, d: &mut Drag, tx: &mut Tx| {
+                handle_row_drag(st, sess_id, d, tx);
+            })
+            .on_secondary_press(move |st: &mut DesktopState, _pt, _tx| {
+                st.open_overlay(Overlay::SessionActions {
+                    session_id: sess_id,
+                });
+            })
+            .on_key(move |st: &mut DesktopState, ev: &KeyEvent, tx: &mut Tx| {
+                // AY-03: a key of a focused control inside the row (checkbox, family pill,
+                // More) is that control's own; the row acts only on its own keys.
+                if ev.mods.alt || !tx.key_on_focused() {
+                    return false;
+                }
+                let is_activate = matches!(&ev.key, Key::Enter)
+                    || matches!(&ev.key, Key::Text(ch) if ch == " ");
+                if !is_activate {
+                    return false;
+                }
+                if ev.mods.shift {
+                    tx.read_elements(move |st: &mut DesktopState, elements: &[ElementInfo], _tx| {
+                        select_range_to(st, sess_id, elements);
+                    });
+                    return true;
+                }
+                if ev.mods.cmd || ev.mods.ctrl {
+                    toggle_row_selection(st, sess_id);
+                    return true;
+                }
+                handle_row_plain_press(st, sess_id);
+                true
+            }),
+        k,
+    );
+
+    if is_multi_mode {
+        // AY-03: a named checkbox with its checked state; the 15 pt box sits in a 24 pt hit
+        // area, and Space and Return toggle it.
+        let check_box = el()
+            .size(15.0, 15.0)
+            .center()
+            .radius(4.0)
+            .fill(if is_selected { t.brand_fill } else { t.well })
+            .border(1.0, if is_selected { t.brand_fill } else { t.hair_strong })
+            .child(if is_selected {
+                icons::svg(&icons::CHECK, 10.0, t.brand_fill_ink).a11y_hidden()
+            } else {
+                el()
+            });
+        let hit = el()
+            .key(format!("sess-chk-{section_tag}-{sess_id}"))
+            .size(CHECK_HIT, CHECK_HIT)
+            .center()
+            .radius(t.r_row)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .child(check_box);
+        let checkbox = headless::Checkbox::new(is_selected, kit_focus_ring(hit, k))
+            .label(format!("Select {}", sess.display_title()))
+            .on_toggle(move |st: &mut DesktopState| {
+                toggle_row_selection(st, sess_id);
+            })
+            .build()
+            .press_on_return()
+            .on_press_with(Mods::SHIFT, move |_st: &mut DesktopState, tx: &mut Tx| {
+                tx.read_elements(move |st: &mut DesktopState, elements: &[ElementInfo], _tx| {
+                    select_range_to(st, sess_id, elements);
+                });
+            });
+        main_row = main_row.child(checkbox);
+    }
+
+    if is_active {
+        main_row = main_row.child(
+            el().key(format!("sess-active-bar-{section_tag}-{sess_id}"))
+                .w(2.5)
+                .h(22.0)
+                .radius(t.r_pill)
+                .fill(t.brand),
+        );
+    }
+
+    main_row = main_row
+        .child(row_state_mark(
+            mark,
+            folder_color,
+            &format!("row-working-{section_tag}-{sess_id}"),
+            t,
+        ))
+        .child(text_col)
+        .child(right_cluster);
+
+    // AY-03: the 24 pt hit areas of the tag chips take the 5 pt gap above them and the bottom
+    // padding below them, so a row with tags keeps its height (5 + 13 + 6.5 = 24 + 0.5).
+    let has_tail = sess.approval.is_some()
+        || (needs_wash && matches!(need, Some(Need::Failed | Need::Agents)));
+    let pad_bottom = if tags_row.is_some() && !has_tail { 0.5 } else { 6.5 };
+    let head = match tags_row {
+        Some(tags_row) => col().w_full().child(main_row).child(tags_row),
+        None => main_row,
+    };
+    let mut card = col()
+        .key(format!("sess-row-{section_tag}-{sess_id}"))
+        .w_full()
+        .px(8.0)
+        .pt(6.5)
+        .pb(pad_bottom)
+        .gap(5.0)
+        .radius(8.0)
+        .fill(base_fill)
+        .border(1.0, border_col)
+        .hover_fill(hover_fill)
+        .hover_group()
+        .child(head);
+
+    // Inline approval prompt: Decline-only from the list (X-14: the whole command is not seen
+    // here; Open inspects or answers it inside the session).
+    if let Some(approval) = &sess.approval {
+        let is_pi_question = approval.form == Some(true)
+            && approval.tool == "ask"
+            && approval.subject == "Pi asks"
+            && !approval.reason.trim().is_empty();
+
+        let summary = if is_pi_question {
+            approval.reason.clone()
+        } else if !approval.subject.trim().is_empty() {
+            format!("{} · {}", approval.tool, approval.subject)
+        } else if !approval.reason.trim().is_empty() {
+            format!("{} · {}", approval.tool, approval.reason)
+        } else {
+            format!("Approval required: {}", approval.tool)
+        };
+
+        let mut actions_row = row().w_full().gap(6.0);
+
+        if steers {
+            let is_form = approval.form == Some(true);
+            let deny_label = if is_form { "Decline" } else { "Deny" };
+            let deny_help = if is_form {
+                "Decline it from here; answer it where it waits"
+            } else {
+                "Deny from the list; open the session to review and allow"
+            };
+            let approval_id_decline = approval.id.clone();
+            let decline_visual = el()
+                .key(format!("sess-decline-{section_tag}-{sess_id}-{}", approval.id))
+                .grow(1.0)
+                .fluid()
+                .h(24.0)
+                .center()
+                .radius(t.r_row)
+                .fill(t.err_soft)
+                .border(1.0, t.err.alpha(0.45))
+                .hover_fill(t.err.alpha(0.24))
+                .child(
+                    text(deny_label)
+                        .font(k.ty.small_medium)
+                        .color(t.err)
+                        .truncate()
+                        .fluid(),
+                );
+            actions_row = actions_row.child(row_action_button(
+                decline_visual,
+                deny_label,
+                deny_help,
+                k,
+                move |st: &mut DesktopState| {
+                    st.dispatch(AppAction::RespondApproval {
+                        approval_id: approval_id_decline.clone(),
+                        allow: false,
+                    });
+                },
+            ));
+        }
+
+        let open_help = if approval.form == Some(true) {
+            "Open session to answer the question"
+        } else {
+            "Open session to see the full command"
+        };
+        let open_visual = el()
+            .key(format!(
+                "sess-approval-open-{section_tag}-{sess_id}-{}",
+                approval.id
+            ))
+            .grow(1.0)
+            .fluid()
+            .h(24.0)
+            .center()
+            .radius(t.r_row)
+            .fill(t.card)
+            .border(1.0, t.hair_strong)
+            .hover_fill(t.card_raised)
+            .child(
+                text("Open")
+                    .font(k.ty.small_medium)
+                    .color(t.text)
+                    .truncate()
+                    .fluid(),
+            );
+        actions_row = actions_row.child(row_action_button(
+            open_visual,
+            "Open",
+            open_help,
+            k,
+            move |st: &mut DesktopState| {
+                st.select_session(sess_id);
+            },
+        ));
+
+        let approval_box = col()
+            .key(format!("sess-approval-{section_tag}-{sess_id}-{}", approval.id))
+            .w_full()
+            .px(8.0)
+            .py(6.0)
+            .gap(6.0)
+            .radius(t.r_row)
+            .fill(t.panel.alpha(0.75))
+            .border(1.0, t.warn.alpha(0.32))
+            .child(
+                text(summary)
+                    .font(TextStyle::new(11.0, 500.0).mono().lh(14.0))
+                    .color(t.warn)
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0),
+            )
+            .child(actions_row);
+
+        card = card.child(approval_box);
+    } else if needs_wash && matches!(need, Some(Need::Failed | Need::Agents)) {
+        let failure_msg = if need == Some(Need::Failed) {
+            sess.failure
+                .as_deref()
+                .filter(|f| !f.trim().is_empty())
+                .unwrap_or("Run failed")
+                .to_string()
+        } else {
+            let agents = sess.failed_agents.as_deref().unwrap_or(&[]);
+            let failed_count = sess
+                .subagents
+                .as_ref()
+                .map(|counts| {
+                    counts
+                        .get("failed")
+                        .copied()
+                        .unwrap_or(0)
+                        .saturating_sub(counts.get("dealt").copied().unwrap_or(0))
+                })
+                .unwrap_or(0)
+                .max(agents.len() as u32);
+            if failed_count == 1
+                && let Some(first) = agents.first()
+                && !first.name.trim().is_empty()
+            {
+                format!("Subagent {} failed", first.name)
+            } else if failed_count > 1 {
+                format!("{failed_count} subagents failed")
+            } else {
+                "Subagent failed".to_string()
+            }
+        };
+
+        let can_dismiss = need == Some(Need::Failed)
+            || (need == Some(Need::Agents) && steers && sess.has_failed_agents());
+
+        let mut failed_row = row()
+            .key(format!("sess-failed-{section_tag}-{sess_id}"))
+            .w_full()
+            .gap(6.0)
+            .items_center()
+            .child(
+                text(failure_msg)
+                    .font(k.ty.small)
+                    .color(t.err)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
+            );
+
+        if can_dismiss {
+            let dismiss_visual = el()
+                .key(format!("sess-dismiss-{section_tag}-{sess_id}"))
+                .h(24.0)
+                .px(7.0)
+                .center()
+                .radius(t.r_row)
+                .fill(t.card)
+                .border(1.0, t.err.alpha(0.35))
+                .hover_fill(t.err_soft)
+                .child(text("Dismiss").font(k.ty.small_medium).color(t.err));
+
+            failed_row = failed_row.child(row_action_button(
+                dismiss_visual,
+                "Dismiss",
+                "Dismiss failed status",
+                k,
+                move |st: &mut DesktopState| {
+                    st.dismiss_session_failure(sess_id);
+                },
+            ));
+        }
+
+        card = card.child(failed_row);
+    }
+
+    card
+}
+
+#[cfg(test)]
+mod tests {
+    use pp_protocol::types::{
+        FailedSubagentBrief, SessionApprovalBrief, SessionListItem, SessionWorktree,
+        WorktreeReleased,
+    };
+    use pp_state::{AppAction, Priority, SidebarTab};
+    use rune::{Color, Env, Key, KeyEvent, Mods, PaintCommand, PhysicalInput, Runtime};
+    use tokio::sync::mpsc;
+
+    use crate::app_state::DesktopState;
+    use crate::text_flow::check::{assert_no_horizontal_overflow, rect_of};
+    use crate::theme_kit::build_kit_cached_for_state;
+    use crate::worker::BackendCommand;
+
+    fn run(st: DesktopState, viewport: (f32, f32)) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, viewport, Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn find_el(rt: &Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("expected element with key `{key}`"))
+    }
+
+    fn has_key(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn descendant_texts(rt: &Runtime<DesktopState>, ancestor_key: &str) -> Vec<String> {
+        let all = rt.elements();
+        let anc_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(ancestor_key))
+            .unwrap_or_else(|| panic!("no ancestor element with key `{ancestor_key}`"));
+
+        let mut out = Vec::new();
+        for e in &all {
+            if e.exiting {
+                continue;
+            }
+            let Some(txt) = e.text.as_ref() else {
+                continue;
+            };
+            let mut cur = e.parent;
+            while let Some(i) = cur {
+                if i == anc_idx {
+                    out.push(txt.clone());
+                    break;
+                }
+                cur = all[i].parent;
+            }
+        }
+        out
+    }
+
+    fn descendant_text_rect(
+        rt: &Runtime<DesktopState>,
+        ancestor_key: &str,
+        needle: &str,
+    ) -> [f32; 4] {
+        let all = rt.elements();
+        let anc_idx = all
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(ancestor_key))
+            .unwrap_or_else(|| panic!("no ancestor element with key `{ancestor_key}`"));
+
+        for e in &all {
+            if e.exiting || e.text.as_deref() != Some(needle) {
+                continue;
+            }
+            let mut cur = e.parent;
+            while let Some(i) = cur {
+                if i == anc_idx {
+                    return e.rect;
+                }
+                cur = all[i].parent;
+            }
+        }
+        panic!("no descendant text `{needle}` under `{ancestor_key}`");
+    }
+
+    fn key_press(rt: &mut Runtime<DesktopState>, key: Key, clock: &mut f64) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::NONE,
+        });
+        *clock += 0.05;
+        rt.frame(*clock);
+    }
+
+    fn color_close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 1e-3
+            && (a.g - b.g).abs() < 1e-3
+            && (a.b - b.b).abs() < 1e-3
+            && (a.a - b.a).abs() < 1e-3
+    }
+
+    fn has_kit_focus_ring(
+        rt: &mut Runtime<DesktopState>,
+        clock: f64,
+        ring_color: Color,
+    ) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline {
+                    width,
+                    offset,
+                    color,
+                    ..
+                } if (*width - 2.0).abs() < 0.05
+                    && (*offset - 2.0).abs() < 0.05
+                    && color_close(*color, ring_color)
+            )
+        })
+    }
+
+    fn drain_commands(rx: &mut mpsc::UnboundedReceiver<BackendCommand>) -> Vec<BackendCommand> {
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            cmds.push(cmd);
+        }
+        cmds
+    }
+
+    /// P-007: Dismissing a failed top-level session marks it seen (sends `MarkSeen`) and clears
+    /// any Mark unread flag — never `POST /api/c/:id/dismiss` with `at: 0`. Failed subagents are
+    /// dismissed with each subagent's own `conversation_id` and `at` (and only when steering).
+    #[test]
+    fn b326a_p007_dismiss_failed_top_level_session_uses_failures_path_not_subagent_at_zero() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.apply_scene("home");
+        st.app.demo_mode = false;
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        let focus_ring_color = build_kit_cached_for_state(&st).c.border_focus;
+
+        let now = 1_700_000_000_000u64;
+        st.app.sessions = vec![
+            // Top-level failed session (no failed subagents).
+            SessionListItem {
+                id: 501,
+                title: Some("Deploy pipeline".into()),
+                cwd: "/work/shop-web".into(),
+                created_at: now - 5_000,
+                updated_at: now - 1_000,
+                ended_at: Some(now - 1_000),
+                failed: Some(true),
+                failure: Some("exit code 1".into()),
+                ..SessionListItem::default()
+            },
+            // Top-level session with a failed subagent (must dismiss subagent 901 with at 555_000).
+            SessionListItem {
+                id: 502,
+                title: Some("Lead with failed subagent".into()),
+                cwd: "/work/shop-web".into(),
+                created_at: now - 6_000,
+                updated_at: now - 2_000,
+                ended_at: Some(now - 2_000),
+                failed_agents: Some(vec![FailedSubagentBrief {
+                    name: "helper".into(),
+                    conversation_id: 901,
+                    at: 555_000,
+                }]),
+                ..SessionListItem::default()
+            },
+        ];
+        st.app.seen_at.clear();
+        st.app.seen_clock.set_unread(501, true);
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let _ = drain_commands(&mut rx);
+
+        // Dismiss button is a proper accessible button with focus ring and Return/Space support.
+        let dismiss_el = find_el(&rt, "sess-dismiss-needs-501");
+        assert_eq!(dismiss_el.role, "button", "Dismiss must have role button");
+        assert!(dismiss_el.focusable, "Dismiss must be Tab-focusable");
+        assert!(
+            dismiss_el
+                .accessible_name
+                .as_deref()
+                .or(dismiss_el.label.as_deref())
+                .is_some_and(|n| !n.is_empty()),
+            "Dismiss must have an accessible name"
+        );
+        let dismiss_a11y: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("sess-dismiss-needs-501"))
+            .map(|i| format!("{:?}: {}", i.rule, i.detail))
+            .collect();
+        assert!(
+            dismiss_a11y.is_empty(),
+            "Dismiss button must have zero a11y issues: {dismiss_a11y:?}"
+        );
+
+        let mut clock = 2.5;
+        let mut focused_dismiss = false;
+        for _ in 0..80 {
+            key_press(&mut rt, Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some("sess-dismiss-needs-501") {
+                focused_dismiss = true;
+                break;
+            }
+        }
+        assert!(focused_dismiss, "Tab must reach sess-dismiss-needs-501");
+        assert!(
+            has_kit_focus_ring(&mut rt, clock, focus_ring_color),
+            "Tab-focused Dismiss must paint the kit focus ring"
+        );
+
+        // Activate via Return on the top-level failed session.
+        key_press(&mut rt, Key::Enter, &mut clock);
+        let cmds = drain_commands(&mut rx);
+
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| matches!(c, BackendCommand::DismissSubagent { .. })),
+            "P-007: dismissing a failed top-level session must NOT send DismissSubagent: {cmds:?}"
+        );
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::MarkSeen { items }
+                    if items.iter().any(|&(id, ts)| id == 501 && ts >= now - 1_000)
+            )),
+            "P-007: dismissing a failed top-level session must send MarkSeen for 501: {cmds:?}"
+        );
+        assert!(
+            !rt.state.app.seen_clock.is_unread(501),
+            "P-007: dismissing a marked failed session must clear its Mark unread flag"
+        );
+        let s501 = rt.state.app.session_by_id(501).expect("session 501");
+        assert!(
+            Priority::new(&rt.state.app).need_of(s501).is_none(),
+            "P-007: dismissed top-level failed session must leave Needs you"
+        );
+        assert!(
+            rt.state
+                .app
+                .notices
+                .iter()
+                .any(|n| n.message.contains("Dismissed")),
+            "P-007: dismissing a failure must show a confirmation notice"
+        );
+
+        // Now dismiss session 502 (failed subagent 901 with at = 555_000).
+        rt.click("sess-dismiss-needs-502");
+        clock += 0.25;
+        rt.frame(clock);
+        let cmds = drain_commands(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::DismissSubagent {
+                    conv_id: 901,
+                    at: 555_000,
+                }
+            )),
+            "P-007: dismissing failed subagents must use each subagent's conversation_id and at: {cmds:?}"
+        );
+        assert!(
+            !cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::DismissSubagent {
+                    conv_id: 502,
+                    ..
+                }
+            )),
+            "P-007: must never send DismissSubagent for parent session 502: {cmds:?}"
+        );
+
+        // Viewer cannot dismiss failed subagents (button hidden for Need::Agents).
+        rt.state.app.user.role = "viewer".into();
+        rt.state.app.sessions_rev = rt.state.app.sessions_rev.wrapping_add(1);
+        rt.invalidate();
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(
+            !has_key(&rt, "sess-dismiss-needs-502"),
+            "P-007: viewer must not see Dismiss on a failed-subagents-only row"
+        );
+    }
+
+    /// P-006: Released worktree sessions show "Released" status text and hide stale worktree branch.
+    #[test]
+    fn b326a_p006_released_worktree_row_shows_released_status_and_hides_branch() {
+        for sb_w in [220.0, 320.0] {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("home");
+            st.app.sidebar_folded = false;
+            st.app.sidebar_tab = SidebarTab::Priority;
+            st.quiet_expanded = true;
+            st.sidebar_pane.set_width(sb_w);
+
+            let now = 1_700_000_000_000u64;
+            st.app.sessions = vec![
+                SessionListItem {
+                    id: 601,
+                    title: Some("Accepted worktree task".into()),
+                    cwd: "/work/shop-web".into(),
+                    created_at: now - 5_000,
+                    updated_at: now - 1_000,
+                    ended_at: Some(now - 1_000),
+                    worktree: Some(SessionWorktree {
+                        path: None,
+                        branch: "pocket/w-601".into(),
+                        source: "/work/shop-web".into(),
+                    }),
+                    worktree_released: Some(WorktreeReleased {
+                        branch: "pocket/w-601".into(),
+                        source: Some("/work/shop-web".into()),
+                        at: now,
+                        state: "released".into(),
+                    }),
+                    ..SessionListItem::default()
+                },
+                SessionListItem {
+                    id: 602,
+                    title: Some("Active worktree task".into()),
+                    cwd: "/work/shop-web".into(),
+                    created_at: now - 5_000,
+                    updated_at: now - 2_000,
+                    ended_at: Some(now - 2_000),
+                    worktree: Some(SessionWorktree {
+                        path: None,
+                        branch: "pocket/w-602".into(),
+                        source: "/work/shop-web".into(),
+                    }),
+                    ..SessionListItem::default()
+                },
+            ];
+            st.app.seen_at.insert(601, now);
+            st.app.seen_at.insert(602, now);
+            st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+            let rt = run(st, (1280.0, 800.0));
+            let released_rect = rect_of(&rt, "sess-released-quiet-601");
+            assert!(
+                released_rect[2] > 20.0 && released_rect[3] > 8.0,
+                "P-006 sb={sb_w}: Released badge must have non-zero rect: {released_rect:?}"
+            );
+            let texts_601 = descendant_texts(&rt, "sess-row-quiet-601");
+            assert!(
+                texts_601.iter().any(|t| t == "Released"),
+                "P-006 sb={sb_w}: released session row must show \"Released\", got {texts_601:?}"
+            );
+            assert!(
+                !has_key(&rt, "sess-branch-quiet-601"),
+                "P-006 sb={sb_w}: released session row must hide stale worktree branch"
+            );
+            assert!(
+                !has_key(&rt, "sess-released-quiet-602"),
+                "P-006 sb={sb_w}: non-released session must not show Released"
+            );
+            let _ = rect_of(&rt, "sess-branch-quiet-602");
+            assert_no_horizontal_overflow(&rt, "sidebar-panel", &format!("p006-released-{sb_w}"));
+        }
+    }
+
+    /// P-141: Sessions with a local draft show a Draft mark (never the draft text itself), hide
+    /// it for released worktrees and viewers, and update when the draft is cleared.
+    #[test]
+    fn b326a_p141_draft_mark_shows_for_session_with_draft_and_hides_for_released_or_viewer() {
+        for sb_w in [220.0, 320.0] {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("home");
+            st.app.user.role = "owner".into();
+            st.app.sidebar_folded = false;
+            st.app.sidebar_tab = SidebarTab::Priority;
+            st.quiet_expanded = true;
+            st.sidebar_pane.set_width(sb_w);
+
+            let now = 1_700_000_000_000u64;
+            st.app.sessions = vec![
+                SessionListItem {
+                    id: 701,
+                    title: Some("Release checklist".into()),
+                    cwd: "/work/shop-web".into(),
+                    created_at: now - 5_000,
+                    updated_at: now - 1_000,
+                    ended_at: Some(now - 1_000),
+                    ..SessionListItem::default()
+                },
+                SessionListItem {
+                    id: 702,
+                    title: None,
+                    cwd: "/work/shop-web".into(),
+                    created_at: now - 5_000,
+                    updated_at: now - 2_000,
+                    ended_at: Some(now - 2_000),
+                    ..SessionListItem::default()
+                },
+                SessionListItem {
+                    id: 703,
+                    title: Some("Released with draft".into()),
+                    cwd: "/work/shop-web".into(),
+                    created_at: now - 5_000,
+                    updated_at: now - 3_000,
+                    ended_at: Some(now - 3_000),
+                    worktree_released: Some(WorktreeReleased {
+                        branch: "pocket/w-703".into(),
+                        source: Some("/work/shop-web".into()),
+                        at: now,
+                        state: "released".into(),
+                    }),
+                    ..SessionListItem::default()
+                },
+                SessionListItem {
+                    id: 704,
+                    title: Some("Whitespace only".into()),
+                    cwd: "/work/shop-web".into(),
+                    created_at: now - 5_000,
+                    updated_at: now - 4_000,
+                    ended_at: Some(now - 4_000),
+                    ..SessionListItem::default()
+                },
+            ];
+            for id in [701, 702, 703, 704] {
+                st.app.seen_at.insert(id, now);
+            }
+            st.set_draft_for(701, "secret draft words".into());
+            st.set_draft_for(702, "check this bug".into());
+            st.set_draft_for(703, "draft on released".into());
+            st.set_draft_for(704, "   \n\t ".into());
+            st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+            let mut rt = run(st, (1280.0, 800.0));
+            let r701 = rect_of(&rt, "sess-draft-quiet-701");
+            assert!(r701[2] > 16.0 && r701[3] > 8.0);
+            let texts_701 = descendant_texts(&rt, "sess-row-quiet-701");
+            assert!(
+                texts_701.iter().any(|t| t == "Draft"),
+                "P-141 sb={sb_w}: titled session with draft must show \"Draft\", got {texts_701:?}"
+            );
+            assert!(
+                !texts_701.iter().any(|t| t.contains("secret draft words")),
+                "P-141: row must never expose draft contents"
+            );
+
+            let _ = rect_of(&rt, "sess-draft-quiet-702");
+            let texts_702 = descendant_texts(&rt, "sess-row-quiet-702");
+            assert!(
+                texts_702.iter().any(|t| t == "Draft · 3 words"),
+                "P-141 sb={sb_w}: untitled session with 3-word draft must show \"Draft · 3 words\", got {texts_702:?}"
+            );
+            assert!(
+                !has_key(&rt, "sess-draft-quiet-703"),
+                "P-141: released worktree row must not show draft mark"
+            );
+            assert!(
+                !has_key(&rt, "sess-draft-quiet-704"),
+                "P-141: whitespace-only draft must not show draft mark"
+            );
+            assert_no_horizontal_overflow(&rt, "sidebar-panel", &format!("p141-draft-{sb_w}"));
+
+            // Clearing the draft via set_draft_for must bump sidebar_memo_version and hide the mark.
+            let ver_before = crate::ui::sidebar_memo_version(&rt.state);
+            rt.state.set_draft_for(701, String::new());
+            assert_ne!(
+                crate::ui::sidebar_memo_version(&rt.state),
+                ver_before,
+                "P-141: clearing draft must invalidate sidebar_memo_version"
+            );
+            rt.invalidate();
+            rt.frame(2.5);
+            assert!(
+                !has_key(&rt, "sess-draft-quiet-701"),
+                "P-141: clearing draft must hide the draft mark immediately"
+            );
+
+            // Viewer must never see draft marks.
+            rt.state.app.user.role = "viewer".into();
+            rt.state.app.sessions_rev = rt.state.app.sessions_rev.wrapping_add(1);
+            rt.invalidate();
+            rt.frame(3.0);
+            assert!(
+                !has_key(&rt, "sess-draft-quiet-702"),
+                "P-141: viewer must not see draft mark"
+            );
+        }
+    }
+
+    /// X-14: Sidebar approval rows never offer Allow (only Decline + Open, or Open-only for
+    /// viewers), and the row action buttons support role, name, Tab focus ring, Return & Space.
+    #[test]
+    fn b326a_x14_approval_row_is_decline_only_with_no_allow_and_accessible_controls() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.apply_scene("home");
+        st.app.demo_mode = false;
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.sidebar_pane.set_width(240.0);
+        let focus_ring_color = build_kit_cached_for_state(&st).c.border_focus;
+
+        let now = 1_700_000_000_000u64;
+        st.app.sessions = vec![SessionListItem {
+            id: 801,
+            title: Some("Run migration".into()),
+            cwd: "/work/shop-web".into(),
+            created_at: now - 5_000,
+            updated_at: now - 1_000,
+            waiting: true,
+            approval: Some(SessionApprovalBrief {
+                id: "appr-801".into(),
+                conversation_id: 801,
+                tool: "bash".into(),
+                subject: "rm -rf /var/data && echo done".into(),
+                reason: "Clean old files".into(),
+                requested_by: None,
+                form: None,
+                at: now - 1_000,
+                count: 1,
+            }),
+            ..SessionListItem::default()
+        }];
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let _ = drain_commands(&mut rx);
+
+        // No Allow button or text anywhere under the approval row.
+        assert!(
+            !has_key(&rt, "sess-allow-needs-801-appr-801"),
+            "X-14: sidebar approval row must not render Allow button"
+        );
+        let texts = descendant_texts(&rt, "sess-row-needs-801");
+        assert!(
+            !texts.iter().any(|t| t == "Allow"),
+            "X-14: sidebar approval row must not contain \"Allow\" text: {texts:?}"
+        );
+
+        let decline_el = find_el(&rt, "sess-decline-needs-801-appr-801");
+        assert_eq!(decline_el.role, "button", "X-14: Deny must have role button");
+        assert!(decline_el.focusable, "X-14: Deny must be Tab-focusable");
+        assert_eq!(
+            decline_el
+                .accessible_name
+                .as_deref()
+                .or(decline_el.label.as_deref()),
+            Some("Deny"),
+            "X-14/X-288: tool approval button must have accessible name \"Deny\""
+        );
+
+        let open_el = find_el(&rt, "sess-approval-open-needs-801-appr-801");
+        assert_eq!(open_el.role, "button", "X-14: Open must have role button");
+        assert!(open_el.focusable, "X-14: Open must be Tab-focusable");
+        assert_eq!(
+            open_el
+                .accessible_name
+                .as_deref()
+                .or(open_el.label.as_deref()),
+            Some("Open"),
+            "X-14: Open must have accessible name \"Open\""
+        );
+        let appr_a11y: Vec<String> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| {
+                matches!(
+                    i.key.as_deref(),
+                    Some("sess-decline-needs-801-appr-801" | "sess-approval-open-needs-801-appr-801")
+                )
+            })
+            .map(|i| format!("{:?}: {}", i.rule, i.detail))
+            .collect();
+        assert!(
+            appr_a11y.is_empty(),
+            "X-14: Decline and Open buttons must have zero a11y issues: {appr_a11y:?}"
+        );
+        assert_no_horizontal_overflow(&rt, "sidebar-panel", "x14-approval-row");
+
+        // Tab to Decline, verify kit focus ring, then Tab to Open and press Space -> selects 801.
+        let mut clock = 2.5;
+        let mut reached_decline = false;
+        for _ in 0..80 {
+            key_press(&mut rt, Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some("sess-decline-needs-801-appr-801") {
+                reached_decline = true;
+                break;
+            }
+        }
+        assert!(reached_decline, "X-14: Tab must reach Decline button");
+        assert!(
+            has_kit_focus_ring(&mut rt, clock, focus_ring_color),
+            "X-14: Tab-focused Decline must paint the kit focus ring"
+        );
+
+        // Tab to Open and activate via Space -> selects session 801 while approval remains visible.
+        key_press(&mut rt, Key::Tab, &mut clock);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("sess-approval-open-needs-801-appr-801"),
+            "Tab after Decline must move to Open"
+        );
+        key_press(&mut rt, Key::Text(" ".into()), &mut clock);
+        assert_eq!(
+            rt.state.app.active_session,
+            Some(801),
+            "Space on Open must select session 801"
+        );
+
+        // Viewer sees Open only (no Decline, no Allow) while approval is still pending.
+        rt.state.app.user.role = "viewer".into();
+        rt.state.app.sessions_rev = rt.state.app.sessions_rev.wrapping_add(1);
+        rt.invalidate();
+        clock += 0.25;
+        rt.frame(clock);
+        assert!(
+            !has_key(&rt, "sess-decline-needs-801-appr-801"),
+            "X-14: viewer must not see Decline on approval row"
+        );
+        let _ = rect_of(&rt, "sess-approval-open-needs-801-appr-801");
+
+        // Switch back to owner, Tab to Decline, press Return -> RespondApproval { allow: false }.
+        rt.state.app.user.role = "owner".into();
+        rt.state.app.sessions_rev = rt.state.app.sessions_rev.wrapping_add(1);
+        rt.invalidate();
+        clock += 0.25;
+        rt.frame(clock);
+        let _ = drain_commands(&mut rx);
+
+        let mut reached_decline_again = false;
+        for _ in 0..80 {
+            key_press(&mut rt, Key::Tab, &mut clock);
+            if rt.presented_focus_key() == Some("sess-decline-needs-801-appr-801") {
+                reached_decline_again = true;
+                break;
+            }
+        }
+        assert!(reached_decline_again, "X-14: Tab must reach Decline again");
+
+        key_press(&mut rt, Key::Enter, &mut clock);
+        let cmds = drain_commands(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::RespondApproval {
+                    approval_id,
+                    allow: false,
+                }) if approval_id == "appr-801"
+            )),
+            "X-14: Return on Decline must dispatch RespondApproval(allow: false): {cmds:?}"
+        );
+        assert!(
+            !cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::RespondApproval { allow: true, .. })
+            )),
+            "X-14: sidebar must never dispatch RespondApproval(allow: true): {cmds:?}"
+        );
+    }
+
+    /// 3 long tags keep the folder name visible and truncate tags cleanly without horizontal
+    /// overflow at narrow (220 pt) and standard (320 pt) sidebar widths, even when active +
+    /// multi-select + draft.
+    #[test]
+    fn b326a_three_tags_keep_folder_visible_and_truncate_tags_first() {
+        let wide_st = {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("home");
+            st.app.sidebar_folded = false;
+            st.app.sidebar_tab = SidebarTab::Priority;
+            st.quiet_expanded = true;
+            st.sidebar_pane.set_width(480.0);
+            let now = 1_700_000_000_000u64;
+            st.app.sessions = vec![SessionListItem {
+                id: 901,
+                title: Some("Tagged session".into()),
+                cwd: "/work/shop-web".into(),
+                created_at: now - 1_000,
+                updated_at: now - 1_000,
+                ended_at: Some(now - 1_000),
+                ..SessionListItem::default()
+            }];
+            st.app.seen_at.insert(901, now);
+            st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+            st
+        };
+        let wide_rt = run(wide_st, (1280.0, 800.0));
+        let natural_folder_w = descendant_text_rect(&wide_rt, "sess-row-quiet-901", "shop-web")[2];
+
+        for (sb_w, multi_active) in [(220.0, false), (220.0, true), (320.0, false)] {
+            let mut st = DesktopState::new_with_demo(None, None, true);
+            st.apply_scene("home");
+            st.app.user.role = "owner".into();
+            st.app.sidebar_folded = false;
+            st.app.sidebar_tab = SidebarTab::Priority;
+            st.quiet_expanded = true;
+            st.sidebar_pane.set_width(sb_w);
+
+            let now = 1_700_000_000_000u64;
+            st.app.sessions = vec![SessionListItem {
+                id: 901,
+                title: Some("Tagged session".into()),
+                cwd: "/work/shop-web".into(),
+                created_at: now - 1_000,
+                updated_at: now - 1_000,
+                ended_at: Some(now - 1_000),
+                ..SessionListItem::default()
+            }];
+            st.app.seen_at.insert(901, now);
+            st.app.session_tags.insert(
+                901,
+                vec![
+                    "extremely-long-priority-tag-one-without-breaks".into(),
+                    "second-super-long-category-tag-name".into(),
+                    "third-long-workspace-tag-label".into(),
+                ],
+            );
+            st.set_draft_for(901, "draft note".into());
+            if multi_active {
+                st.app.active_session = Some(901);
+                st.app.multi_selected.insert(901);
+            }
+            st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+            let rt = run(st, (1280.0, 800.0));
+            assert_no_horizontal_overflow(
+                &rt,
+                "sidebar-panel",
+                &format!("b326a-3tags-sb{sb_w}-multi{multi_active}"),
+            );
+
+            let row_rect = rect_of(&rt, "sess-row-quiet-901");
+            let folder_rect = descendant_text_rect(&rt, "sess-row-quiet-901", "shop-web");
+            assert!(
+                folder_rect[2] > 20.0 && folder_rect[3] > 8.0,
+                "sb={sb_w} multi={multi_active}: folder must stay visible: {folder_rect:?}"
+            );
+            if !multi_active {
+                assert!(
+                    folder_rect[2] >= natural_folder_w - 0.5,
+                    "sb={sb_w}: folder `shop-web` must stay whole with 3 long tags: got {:.1} < natural {:.1}",
+                    folder_rect[2],
+                    natural_folder_w
+                );
+            }
+
+            for t_idx in 0..3 {
+                let pill_key = format!("sess-tag-quiet-901-{t_idx}");
+                let pill_rect = rect_of(&rt, &pill_key);
+                assert!(
+                    pill_rect[0] + pill_rect[2] <= row_rect[0] + row_rect[2] + 0.5,
+                    "sb={sb_w} multi={multi_active}: tag {t_idx} must stay inside row: pill={pill_rect:?} row={row_rect:?}"
+                );
+                assert!(
+                    pill_rect[1] >= folder_rect[1] + folder_rect[3] - 0.5,
+                    "sb={sb_w} multi={multi_active}: tag {t_idx} must stay below folder line"
+                );
+            }
+        }
+    }
+
+    fn make_selection_test_state(ids_and_slots: &[(u64, &str)]) -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.quiet_expanded = true;
+        st.app.active_session = None;
+        st.app.seen_at.clear();
+        st.app.multi_selected.clear();
+
+        let now = 1_700_000_000_000u64;
+        let mut sessions = Vec::new();
+        for (idx, &(id, slot)) in ids_and_slots.iter().enumerate() {
+            let ts = now - (idx as u64 + 1) * 1_000;
+            let mut item = SessionListItem {
+                id,
+                title: Some(format!("Session {id}")),
+                cwd: "/work/shop-web".into(),
+                created_at: ts - 500,
+                updated_at: ts,
+                ended_at: Some(ts),
+                ..SessionListItem::default()
+            };
+            match slot {
+                "needs" => {
+                    item.waiting = true;
+                }
+                "ready" => {}
+                "working" => {
+                    item.busy = true;
+                    item.ended_at = None;
+                }
+                "quiet" => {
+                    st.app.seen_at.insert(id, now);
+                }
+                other => panic!("unknown slot {other}"),
+            }
+            sessions.push(item);
+        }
+        st.app.sessions = sessions;
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        st
+    }
+
+    fn click_key_with_mods(rt: &mut Runtime<DesktopState>, key: &str, mods: Mods, clock: &mut f64) {
+        let (x, y) = rt
+            .find(key)
+            .unwrap_or_else(|| panic!("expected element `{key}`"));
+        rt.physical_input(PhysicalInput::Modifiers(mods));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        *clock += 0.05;
+        rt.frame(*clock);
+        rt.physical_input(PhysicalInput::Modifiers(Mods::NONE));
+    }
+
+    #[inline(never)]
+    fn shift_click_across_groups_scenario() {
+        let st = make_selection_test_state(&[
+            (101, "needs"),
+            (102, "ready"),
+            (103, "ready"),
+            (104, "working"),
+            (105, "quiet"),
+            (106, "quiet"),
+        ]);
+        let mut rt = run(st, (1280.0, 900.0));
+        let mut clock = 2.5;
+
+        // Mod+Click 101 (Needs you) to anchor selection, then Shift+Click 105 (Quiet).
+        click_key_with_mods(&mut rt, "sess-main-needs-101", Mods::CMD, &mut clock);
+        assert_eq!(rt.state.app.multi_selected.len(), 1);
+        assert!(rt.state.app.multi_selected.contains(&101));
+
+        click_key_with_mods(&mut rt, "sess-main-quiet-105", Mods::SHIFT, &mut clock);
+        let expected: std::collections::HashSet<u64> = [101, 102, 103, 104, 105].into_iter().collect();
+        assert_eq!(
+            rt.state.app.multi_selected, expected,
+            "P-011: Shift+Click across groups must select every shown row in range"
+        );
+        assert_eq!(
+            rt.state.app.active_session, None,
+            "P-011: Shift+Click must not open the clicked session"
+        );
+
+        // Clear, then select in reverse (anchor 105 -> Shift+Click 102).
+        rt.click("select-bar-clear");
+        clock += 0.05;
+        rt.frame(clock);
+        assert!(rt.state.app.multi_selected.is_empty());
+
+        click_key_with_mods(&mut rt, "sess-main-quiet-105", Mods::CMD, &mut clock);
+        click_key_with_mods(&mut rt, "sess-main-ready-102", Mods::SHIFT, &mut clock);
+        let expected_rev: std::collections::HashSet<u64> = [102, 103, 104, 105].into_iter().collect();
+        assert_eq!(
+            rt.state.app.multi_selected, expected_rev,
+            "P-011: reverse Shift+Click must select every shown row between anchor and target"
+        );
+    }
+
+    #[inline(never)]
+    fn shift_click_from_open_session_scenario() {
+        let st = make_selection_test_state(&[
+            (111, "needs"),
+            (112, "ready"),
+            (113, "ready"),
+            (114, "working"),
+            (115, "quiet"),
+        ]);
+        let mut rt = run(st, (1280.0, 900.0));
+        let mut clock = 2.5;
+
+        // Plain click opens 112 (no selection yet), then Shift+Click 114 selects 112..=114.
+        rt.click("sess-main-ready-112");
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(rt.state.app.active_session, Some(112));
+        assert!(rt.state.app.multi_selected.is_empty());
+
+        click_key_with_mods(&mut rt, "sess-main-working-114", Mods::SHIFT, &mut clock);
+        let expected: std::collections::HashSet<u64> = [112, 113, 114].into_iter().collect();
+        assert_eq!(
+            rt.state.app.multi_selected, expected,
+            "P-011: Shift+Click with no prior selection must anchor at the open session"
+        );
+
+        // Plain click clears selection and opens 115.
+        rt.click("sess-main-quiet-115");
+        clock += 0.05;
+        rt.frame(clock);
+        assert!(
+            rt.state.app.multi_selected.is_empty(),
+            "plain click on a session row must clear multi_selected"
+        );
+        assert_eq!(rt.state.app.active_session, Some(115));
+    }
+
+    /// P-011: Shift+Click selects the range from the last selected row (or open session) to the
+    /// clicked row in the shown order, across groups.
+    #[test]
+    fn b326d_p011_shift_click_selects_range() {
+        shift_click_across_groups_scenario();
+        shift_click_from_open_session_scenario();
+    }
+
+    /// P-010: Mod+drag adds every row the pointer passes (across groups), shrinks when dragged
+    /// back, unselects a run when started on an already-selected row, and keeps plain Mod+Click
+    /// and subsequent plain clicks working.
+    #[test]
+    fn b326d_p010_mod_drag_selects_run() {
+        let st = make_selection_test_state(&[
+            (201, "needs"),
+            (202, "ready"),
+            (203, "ready"),
+            (204, "working"),
+            (205, "quiet"),
+        ]);
+        let mut rt = run(st, (1280.0, 900.0));
+        let mut clock = 2.5;
+
+        let p201 = rt.find("sess-main-needs-201").expect("row 201");
+        let p202 = rt.find("sess-main-ready-202").expect("row 202");
+        let p203 = rt.find("sess-main-ready-203").expect("row 203");
+        let p204 = rt.find("sess-main-working-204").expect("row 204");
+
+        // Mod+drag from 201 down to 204 across Needs -> Ready -> Working.
+        rt.physical_input(PhysicalInput::Modifiers(Mods::CMD));
+        rt.pointer_move(p201.0, p201.1);
+        rt.pointer_down(p201.0, p201.1);
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.multi_selected,
+            [201].into_iter().collect(),
+            "P-010: Mod+press must select the starting row on pointer down"
+        );
+
+        rt.pointer_move(p202.0, p202.1);
+        clock += 0.05;
+        rt.frame(clock);
+        rt.pointer_move(p203.0, p203.1);
+        clock += 0.05;
+        rt.frame(clock);
+        rt.pointer_move(p204.0, p204.1);
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.multi_selected,
+            [201, 202, 203, 204].into_iter().collect(),
+            "P-010: Mod+drag must select every row passed across groups"
+        );
+
+        // Drag back up to 202 shrinks the drag span cleanly to 201..=202, then back to 204.
+        rt.pointer_move(p202.0, p202.1);
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(
+            rt.state.app.multi_selected,
+            [201, 202].into_iter().collect(),
+            "P-010: dragging back up must shrink the dragged span"
+        );
+
+        rt.pointer_move(p204.0, p204.1);
+        rt.pointer_up(p204.0, p204.1);
+        clock += 0.05;
+        rt.frame(clock);
+        rt.physical_input(PhysicalInput::Modifiers(Mods::NONE));
+        assert_eq!(
+            rt.state.app.multi_selected,
+            [201, 202, 203, 204].into_iter().collect(),
+            "P-010: releasing Mod+drag must keep the selected run"
+        );
+        assert_eq!(
+            rt.state.app.active_session, None,
+            "P-010: Mod+drag must not open any session"
+        );
+
+        // Mod+drag starting on an already-selected row (202 -> 203) unselects that run.
+        let p202 = rt.find("sess-main-ready-202").expect("row 202");
+        let p203 = rt.find("sess-main-ready-203").expect("row 203");
+        rt.physical_input(PhysicalInput::Modifiers(Mods::CMD));
+        rt.pointer_move(p202.0, p202.1);
+        rt.pointer_down(p202.0, p202.1);
+        rt.pointer_move(p203.0, p203.1);
+        rt.pointer_up(p203.0, p203.1);
+        clock += 0.05;
+        rt.frame(clock);
+        rt.physical_input(PhysicalInput::Modifiers(Mods::NONE));
+        assert_eq!(
+            rt.state.app.multi_selected,
+            [201, 204].into_iter().collect(),
+            "P-010: Mod+drag from a selected row must unselect the dragged run"
+        );
+
+        // Plain Mod+Click (no movement) on 205 still toggles 205 without opening it.
+        click_key_with_mods(&mut rt, "sess-main-quiet-205", Mods::CMD, &mut clock);
+        assert_eq!(
+            rt.state.app.multi_selected,
+            [201, 204, 205].into_iter().collect(),
+            "P-010: plain Mod+Click must still toggle selection"
+        );
+        assert_eq!(rt.state.app.active_session, None);
+
+        // Subsequent plain click on 201 opens 201 and clears selection.
+        rt.click("sess-main-needs-201");
+        clock += 0.05;
+        rt.frame(clock);
+        assert_eq!(rt.state.app.active_session, Some(201));
+        assert!(rt.state.app.multi_selected.is_empty());
+    }
+
+    #[inline(never)]
+    fn check_t112_sidebar_rows_a11y(sidebar_w: f32, label: &str) {
+        use pp_protocol::types::SessionStep;
+        use rune::A11yAuditRule;
+
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.sidebar_pane.set_width(sidebar_w);
+        st.app.active_session = None;
+        st.app.seen_at.clear();
+        st.app.pinned_sessions.clear();
+        st.app.pin_session(306);
+
+        let now = 1_700_000_000_000u64;
+        st.app.sessions = vec![
+            SessionListItem {
+                id: 306,
+                title: Some("Guard Approval Check".into()),
+                cwd: "/work/analytics-api".into(),
+                created_at: now - 5_000,
+                updated_at: now - 1_000,
+                waiting: true,
+                worktree: Some(SessionWorktree {
+                    path: None,
+                    branch: "pocket/w-306".into(),
+                    source: "/work/analytics-api".into(),
+                }),
+                ..SessionListItem::default()
+            },
+            SessionListItem {
+                id: 3,
+                title: Some("Pi Pocket Polish Audit & Layout Stress".into()),
+                cwd: "/work/shop-web".into(),
+                created_at: now - 6_000,
+                updated_at: now - 1_000,
+                ended_at: Some(now - 1_000),
+                chat_at: Some(now - 500),
+                chat_by: Some("teammate".into()),
+                ..SessionListItem::default()
+            },
+            SessionListItem {
+                id: 324,
+                title: Some("Live Job Check".into()),
+                cwd: "/work/analytics-api".into(),
+                created_at: now - 7_000,
+                updated_at: now - 1_000,
+                busy: true,
+                step: Some(SessionStep {
+                    text: "Running cargo test".into(),
+                    at: now - 1_000,
+                    eta: None,
+                }),
+                ..SessionListItem::default()
+            },
+        ];
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let rt = run(st, (1280.0, 800.0));
+        let expected_rows = [
+            ("sess-main-needs-306", "Guard Approval Check", true),
+            ("sess-main-ready-3", "Pi Pocket Polish Audit & Layout Stress", false),
+            ("sess-main-working-324", "Live Job Check", false),
+        ];
+
+        let issues = rt.a11y_audit();
+        let mismatches: Vec<String> = issues
+            .iter()
+            .filter(|i| {
+                i.rule == A11yAuditRule::LabelInNameMismatch
+                    && i.key.as_deref().is_some_and(|k| k.starts_with("sess-main-"))
+            })
+            .map(|i| format!("{:?} on {:?} ({}): {}", i.rule, i.key, i.role, i.detail))
+            .collect();
+        assert!(
+            mismatches.is_empty(),
+            "SK-01 ({label}): sidebar rows must have zero LabelInNameMismatch issues:\n{}",
+            mismatches.join("\n")
+        );
+
+        let row_other_issues: Vec<String> = issues
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i.rule,
+                    A11yAuditRule::UnnamedControl | A11yAuditRule::FocusRoleMismatch
+                ) && i.key.as_deref().is_some_and(|k| k.starts_with("sess-main-"))
+            })
+            .map(|i| format!("{:?} on {:?} ({}): {}", i.rule, i.key, i.role, i.detail))
+            .collect();
+        assert!(
+            row_other_issues.is_empty(),
+            "SK-01 ({label}): sidebar rows must have zero UnnamedControl/FocusRoleMismatch:\n{}",
+            row_other_issues.join("\n")
+        );
+
+        let unnamed_row_images: Vec<String> = issues
+            .iter()
+            .filter(|i| {
+                i.rule == A11yAuditRule::UnnamedImage
+                    && i.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("sess-pin-") || k.starts_with("sess-branch-ico-"))
+            })
+            .map(|i| format!("{:?} on {:?} ({}): {}", i.rule, i.key, i.role, i.detail))
+            .collect();
+        assert!(
+            unnamed_row_images.is_empty(),
+            "SK-01 ({label}): sidebar row icons must have zero UnnamedImage issues:\n{}",
+            unnamed_row_images.join("\n")
+        );
+
+        for (key, title, is_pinned) in expected_rows {
+            let row_el = find_el(&rt, key);
+            assert_eq!(row_el.role, "button", "SK-01 ({label}): {key} keeps button role");
+            assert!(row_el.focusable, "SK-01 ({label}): {key} stays focusable");
+            let name = row_el
+                .accessible_name
+                .or(row_el.label)
+                .unwrap_or_default();
+            assert!(
+                name.starts_with(title),
+                "SK-01 ({label}): {key} accessible name {name:?} must start with title {title:?}"
+            );
+            if is_pinned {
+                assert!(
+                    name.to_ascii_lowercase().contains("pinned"),
+                    "SK-01 ({label}): pinned row {key} name {name:?} must include 'pinned'"
+                );
+            } else {
+                assert!(
+                    !name.to_ascii_lowercase().contains("pinned"),
+                    "SK-01 ({label}): unpinned row {key} name {name:?} must not include 'pinned'"
+                );
+            }
+        }
+    }
+
+    /// SK-01: Sidebar session row buttons (`sess-main-*`) must not trigger `LabelInNameMismatch`,
+    /// must keep `role="button"` + `focusable(true)`, start their accessible name with the visible
+    /// title, and announce pinned status without unnamed icons.
+    #[test]
+    fn t112_sk01_sidebar_rows_have_no_label_in_name_mismatch() {
+        check_t112_sidebar_rows_a11y(300.0, "standard-300");
+        check_t112_sidebar_rows_a11y(220.0, "narrow-220-truncated");
+    }
+
+    #[inline(never)]
+    fn t129_check_approval_button(
+        form: Option<bool>,
+        approval_id: &str,
+        expected_label: &str,
+        forbidden_label: &str,
+        expected_help: Option<&str>,
+    ) {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+        st.apply_scene("home");
+        st.app.demo_mode = false;
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.sidebar_pane.set_width(240.0);
+
+        let now = 1_700_000_000_000u64;
+        let is_form = form == Some(true);
+        st.app.sessions = vec![SessionListItem {
+            id: 811,
+            title: Some("Approval Label Check".into()),
+            cwd: "/work/shop-web".into(),
+            created_at: now - 5_000,
+            updated_at: now - 1_000,
+            waiting: true,
+            approval: Some(SessionApprovalBrief {
+                id: approval_id.into(),
+                conversation_id: 811,
+                tool: if is_form { "ask".into() } else { "bash".into() },
+                subject: if is_form {
+                    "Pi asks".into()
+                } else {
+                    "ls -l ./pocket.sqlite".into()
+                },
+                reason: "Confirm next step".into(),
+                requested_by: None,
+                form,
+                at: now - 1_000,
+                count: 1,
+            }),
+            ..SessionListItem::default()
+        }];
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+
+        let mut rt = run(st, (1280.0, 800.0));
+        let _ = drain_commands(&mut rx);
+
+        let btn_key = format!("sess-decline-needs-811-{approval_id}");
+        let btn_el = find_el(&rt, &btn_key);
+        assert_eq!(
+            btn_el.accessible_name.as_deref().or(btn_el.label.as_deref()),
+            Some(expected_label),
+            "X-288 (form={form:?}): accessible name must be {expected_label:?}"
+        );
+        let btn_texts = descendant_texts(&rt, &btn_key);
+        assert!(
+            btn_texts.iter().any(|t| t == expected_label),
+            "X-288 (form={form:?}): button text must contain {expected_label:?}, got {btn_texts:?}"
+        );
+        assert!(
+            !btn_texts.iter().any(|t| t == forbidden_label),
+            "X-288 (form={form:?}): button text must not contain {forbidden_label:?}, got {btn_texts:?}"
+        );
+        if let Some(help) = expected_help {
+            assert_eq!(
+                btn_el.help.as_deref(),
+                Some(help),
+                "X-288 (form={form:?}): tooltip must match web title hint"
+            );
+        }
+
+        let row_texts = descendant_texts(&rt, "sess-row-needs-811");
+        assert!(
+            !row_texts.iter().any(|t| t == "Allow"),
+            "X-288 (form={form:?}): sidebar approval row must never show Allow: {row_texts:?}"
+        );
+
+        rt.click(&btn_key);
+        rt.frame(2.2);
+        let cmds = drain_commands(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::App(AppAction::RespondApproval {
+                    approval_id: id,
+                    allow: false,
+                }) if id == approval_id
+            )),
+            "X-288 (form={form:?}): clicking {expected_label} must dispatch RespondApproval(allow: false): {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn t129_x288_tool_approval_says_deny() {
+        t129_check_approval_button(None, "appr-tool-none", "Deny", "Decline", None);
+        t129_check_approval_button(Some(false), "appr-tool-false", "Deny", "Decline", None);
+        t129_check_approval_button(
+            Some(true),
+            "appr-form-true",
+            "Decline",
+            "Deny",
+            Some("Decline it from here; answer it where it waits"),
+        );
+    }
+}
+
+
+/// A11Y-3 (AY-03): the select checkboxes and the inner controls of a sidebar row are named
+/// keyboard controls with a hit area of at least 24x24 pt.
+#[cfg(test)]
+mod a11y3_tests {
+    use pp_protocol::types::{LinkRef, SessionListItem};
+    use pp_state::SidebarTab;
+    use rune::{Color, Env, Key, KeyEvent, Mods, PaintCommand, Runtime};
+    use serde_json::Value;
+
+    use crate::app_state::{DesktopState, Overlay, WorkspaceBoard};
+    use crate::theme_kit::build_kit_cached_for_state;
+    use crate::ui::a11y_budget_tests::{Counts, View, measure_prefixes};
+
+    const NOW: u64 = 1_700_000_000_000;
+
+    fn run(st: DesktopState) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(st, crate::ui::render_root, (1280.0, 800.0), Env::new(true, 1.0));
+        for step in 0..4 {
+            rt.frame(f64::from(step) * 0.5);
+        }
+        rt
+    }
+
+    fn quiet_session(id: u64, title: &str, age: u64) -> SessionListItem {
+        let ts = NOW - age;
+        SessionListItem {
+            id,
+            title: Some(title.into()),
+            cwd: "/work/shop-web".into(),
+            created_at: ts - 500,
+            updated_at: ts,
+            ended_at: Some(ts),
+            ..SessionListItem::default()
+        }
+    }
+
+    fn base_state(sessions: Vec<SessionListItem>) -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, true);
+        st.apply_scene("home");
+        st.app.demo_mode = false;
+        st.app.user.role = "owner".into();
+        st.app.sidebar_folded = false;
+        st.app.sidebar_tab = SidebarTab::Priority;
+        st.quiet_expanded = true;
+        st.app.active_session = None;
+        st.app.pinned_sessions.clear();
+        st.app.multi_selected.clear();
+        st.app.seen_at.clear();
+        for sess in &sessions {
+            st.app.seen_at.insert(sess.id, NOW);
+        }
+        st.app.sessions = sessions;
+        st.app.sessions_rev = st.app.sessions_rev.wrapping_add(1);
+        st
+    }
+
+    fn el(rt: &Runtime<DesktopState>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("expected element `{key}`"))
+    }
+
+    fn name_of(e: &rune::ElementInfo) -> String {
+        e.accessible_name
+            .clone()
+            .or_else(|| e.label.clone())
+            .unwrap_or_default()
+    }
+
+    fn issues_of(rt: &Runtime<DesktopState>, prefix: &str) -> Vec<String> {
+        rt.a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with(prefix)))
+            .map(|i| format!("{:?} on {:?}: {}", i.rule, i.key, i.detail))
+            .collect()
+    }
+
+    fn a11y_node<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
+        if node.get("key").and_then(Value::as_str) == Some(key) {
+            return Some(node);
+        }
+        node.get("children")
+            .and_then(Value::as_array)
+            .and_then(|kids| kids.iter().find_map(|c| a11y_node(c, key)))
+    }
+
+    fn reports_checked(rt: &Runtime<DesktopState>, key: &str) -> bool {
+        let tree: Value =
+            serde_json::from_str(&rt.accessibility_json().to_string()).expect("a11y json");
+        let node = a11y_node(&tree, key).unwrap_or_else(|| panic!("`{key}` in the a11y tree"));
+        node["states"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|v| v.as_str() == Some("checked")))
+    }
+
+    fn press(rt: &mut Runtime<DesktopState>, key: Key, mods: Mods, clock: &mut f64) {
+        rt.key(KeyEvent { key, mods });
+        *clock += 0.05;
+        rt.frame(*clock);
+    }
+
+    fn focus(rt: &mut Runtime<DesktopState>, key: &str, clock: &mut f64) {
+        let key = key.to_string();
+        rt.update(move |_, tx| tx.focus(key, true));
+        *clock += 0.05;
+        rt.frame(*clock);
+    }
+
+    fn space() -> Key {
+        Key::Text(" ".into())
+    }
+
+    fn close(a: Color, b: Color) -> bool {
+        (a.r - b.r).abs() < 1e-3
+            && (a.g - b.g).abs() < 1e-3
+            && (a.b - b.b).abs() < 1e-3
+            && (a.a - b.a).abs() < 1e-3
+    }
+
+    fn paints_ring(rt: &mut Runtime<DesktopState>, clock: f64, ring: Color) -> bool {
+        let snap = rt.frame_snapshot(clock);
+        snap.snapshot.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Outline { width, offset, color, .. }
+                    if (*width - 2.0).abs() < 0.05
+                        && (*offset - 2.0).abs() < 0.05
+                        && close(*color, ring)
+            )
+        })
+    }
+
+    /// A keyboard button or checkbox: the role, a name that starts with `name`, a Tab stop, and
+    /// a hit area of at least 24x24 pt.
+    fn assert_control(rt: &Runtime<DesktopState>, key: &str, role: &str, name: &str) {
+        let e = el(rt, key);
+        assert_eq!(e.role, role, "AY-03: `{key}` must have role {role}");
+        assert!(e.focusable, "AY-03: `{key}` must be a Tab stop");
+        let got = name_of(&e);
+        assert!(
+            got.starts_with(name),
+            "AY-03: `{key}` name {got:?} must start with {name:?}"
+        );
+        assert!(
+            e.rect[2] >= 23.9 && e.rect[3] >= 23.9,
+            "AY-03: `{key}` hit area {:?} must be at least 24x24 pt",
+            e.rect
+        );
+    }
+
+    #[inline(never)]
+    fn select_mode_checkboxes() {
+        let mut st = base_state(vec![
+            quiet_session(301, "Fix the parser", 1_000),
+            quiet_session(302, "Write release notes", 2_000),
+            quiet_session(303, "Tidy the sidebar", 3_000),
+        ]);
+        st.app.multi_selected.insert(301);
+        let ring = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run(st);
+
+        for (id, title, checked) in [
+            (301, "Fix the parser", true),
+            (302, "Write release notes", false),
+            (303, "Tidy the sidebar", false),
+        ] {
+            let key = format!("sess-chk-quiet-{id}");
+            assert_control(&rt, &key, "checkbox", &format!("Select {title}"));
+            assert_eq!(
+                reports_checked(&rt, &key),
+                checked,
+                "AY-03: `{key}` must report checked = {checked}"
+            );
+        }
+        let issues = issues_of(&rt, "sess-chk-");
+        assert!(issues.is_empty(), "AY-03: select checkboxes must have no a11y issue: {issues:?}");
+
+        // Tab goes from a row to its checkbox; Space and Return toggle it and open nothing.
+        let mut clock = 2.5;
+        focus(&mut rt, "sess-main-quiet-302", &mut clock);
+        press(&mut rt, Key::Tab, Mods::NONE, &mut clock);
+        assert_eq!(rt.presented_focus_key(), Some("sess-chk-quiet-302"));
+        assert!(paints_ring(&mut rt, clock, ring), "AY-03: a focused checkbox paints the kit ring");
+        press(&mut rt, space(), Mods::NONE, &mut clock);
+        assert!(rt.state.app.multi_selected.contains(&302), "Space must check 302");
+        assert!(reports_checked(&rt, "sess-chk-quiet-302"));
+        press(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert!(!rt.state.app.multi_selected.contains(&302), "Return must uncheck 302");
+        assert_eq!(rt.state.app.active_session, None, "a checkbox key opens no session");
+        assert!(rt.state.app.multi_selected.contains(&301), "301 stays selected");
+    }
+
+    #[test]
+    fn a11y3_select_checkboxes_named() {
+        select_mode_checkboxes();
+        let got = measure_prefixes(View::SidebarSelect, (1280.0, 800.0), &["sess-chk-"]);
+        assert_eq!(got, Counts::default(), "AY-03: select view `sess-chk-*` counts");
+    }
+
+    fn family_state() -> DesktopState {
+        let mut tagged = quiet_session(401, "Ship the parser", 1_000);
+        tagged.cwd = "/work/parser".into();
+        let mut child = quiet_session(402, "Parser helper", 2_000);
+        child.cwd = "/work/parser".into();
+        child.linked_from = Some(LinkRef { id: 401 });
+        let mut st = base_state(vec![tagged, child, quiet_session(403, "Next row", 3_000)]);
+        st.app
+            .session_tags
+            .insert(401, vec!["alpha".into(), "b".into()]);
+        st
+    }
+
+    #[inline(never)]
+    fn row_inner_controls() {
+        let st = family_state();
+        let ring = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run(st);
+
+        // OWN-1a: in Priority the family button browses the family (web `familyButton` with no
+        // `onToggle`, `web/sessions.js:1065-1080`; Priority has no inline fold, `:2437-2450`).
+        assert_control(&rt, "sess-fam-pill-quiet-401", "button", "1 linked session, browse");
+        assert_eq!(el(&rt, "sess-fam-pill-quiet-401").expanded, None);
+        assert_control(&rt, "sess-more-quiet-401", "button", "Session actions");
+        assert_control(&rt, "sess-tag-quiet-401-0", "button", "alpha");
+        assert_control(&rt, "sess-tag-quiet-401-1", "button", "b");
+        for prefix in ["sess-fam-", "sess-more-", "sess-tag-"] {
+            let issues = issues_of(&rt, prefix);
+            assert!(issues.is_empty(), "AY-03: `{prefix}*` must have no a11y issue: {issues:?}");
+        }
+
+        // The Tab order: the row, then its inner controls, then the next row.
+        let mut clock = 2.5;
+        focus(&mut rt, "sess-main-quiet-401", &mut clock);
+        for want in [
+            "sess-fam-pill-quiet-401",
+            "sess-more-quiet-401",
+            "sess-tag-quiet-401-0",
+            "sess-tag-quiet-401-1",
+            "sess-main-quiet-kid-401-402",
+            "sess-more-quiet-kid-401-402",
+            "sess-main-quiet-403",
+        ] {
+            press(&mut rt, Key::Tab, Mods::NONE, &mut clock);
+            assert_eq!(rt.presented_focus_key(), Some(want), "AY-03: Tab order of a row");
+        }
+
+        // Return on the family pill opens the family on the Family Board. No session opens.
+        focus(&mut rt, "sess-fam-pill-quiet-401", &mut clock);
+        assert!(paints_ring(&mut rt, clock, ring), "AY-03: the family pill paints the kit ring");
+        press(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert_eq!(
+            rt.state.workspace_board,
+            Some(WorkspaceBoard::Family {
+                root_id: 401,
+                filter: "all".into(),
+                page: 0,
+            }),
+            "Return on the family pill opens the family"
+        );
+        assert!(!rt.state.app.expanded_families.contains(&401), "Priority does not fold");
+        assert_eq!(rt.state.app.active_session, None, "the pill opens no session");
+        rt.state.workspace_board = None;
+        rt.invalidate();
+        clock += 0.1;
+        rt.frame(clock);
+
+        // The More button shows while it has focus, and Return opens the row menu.
+        focus(&mut rt, "sess-more-quiet-401", &mut clock);
+        for _ in 0..6 {
+            clock += 0.1;
+            rt.frame(clock);
+        }
+        let more = el(&rt, "sess-more-quiet-401");
+        assert!(more.opacity > 0.9, "AY-03: a focused More button must show: {}", more.opacity);
+        assert!(paints_ring(&mut rt, clock, ring), "AY-03: More paints the kit ring");
+        press(&mut rt, Key::Enter, Mods::NONE, &mut clock);
+        assert_eq!(
+            rt.state.overlay,
+            Some(Overlay::SessionActions { session_id: 401 }),
+            "Return on More opens the row menu"
+        );
+        assert_eq!(rt.state.app.active_session, None, "More opens no session");
+        rt.state.overlay = None;
+        rt.invalidate();
+        clock += 0.1;
+        rt.frame(clock);
+
+        // Space on a tag chip filters by the tag.
+        focus(&mut rt, "sess-tag-quiet-401-0", &mut clock);
+        assert!(paints_ring(&mut rt, clock, ring), "AY-03: a tag chip paints the kit ring");
+        press(&mut rt, space(), Mods::NONE, &mut clock);
+        assert!(
+            rt.state.app.tag_filter.iter().any(|t| t == "alpha"),
+            "Space on a tag chip filters by it"
+        );
+        assert_eq!(rt.state.app.active_session, None, "a tag chip opens no session");
+    }
+
+    #[inline(never)]
+    fn archived_unarchive_button() {
+        let mut gone = quiet_session(501, "Old work", 1_000);
+        gone.archived = Some(true);
+        let mut st = base_state(vec![gone]);
+        st.app.sidebar_tab = SidebarTab::Archived;
+        let rt = run(st);
+        assert_control(&rt, "sess-unarchive-archived-501", "button", "Unarchive");
+    }
+
+    #[test]
+    fn a11y3_row_inner_controls_are_tab_stops() {
+        row_inner_controls();
+        archived_unarchive_button();
+        let prefixes = ["sess-more-", "sess-fam-", "sess-tag-"];
+        for (view, size) in [
+            (View::Home, (1280.0, 800.0)),
+            (View::Home, (800.0, 600.0)),
+            (View::Session, (1280.0, 800.0)),
+            (View::TeamBar, (1280.0, 800.0)),
+        ] {
+            let got = measure_prefixes(view, size, &prefixes);
+            assert_eq!(got, Counts::default(), "AY-03: {view:?} {size:?} row control counts");
+        }
+    }
+
+    #[inline(never)]
+    fn check_sm02_row_more_icon_visible_on_focus() {
+        const TAB_BOUND: usize = 400;
+        let st = family_state();
+        let ring = build_kit_cached_for_state(&st).c.border_focus;
+        let mut rt = run(st);
+        let mut clock = 2.5;
+
+        // Park pointer away from the sidebar and leave so there is zero pointer hover.
+        rt.pointer_move(1100.0, 700.0);
+        rt.pointer_leave();
+        for _ in 0..4 {
+            clock += 0.05;
+            rt.frame(clock);
+        }
+
+        let target = "sess-more-quiet-401";
+        let at_rest = el(&rt, target);
+        assert!(
+            at_rest.opacity < 0.01,
+            "SM-02: `{target}` should rest hidden without hover/focus, got opacity={}",
+            at_rest.opacity
+        );
+
+        let mut tabs = None;
+        for count in 1..=TAB_BOUND {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods::NONE,
+            });
+            clock += 0.05;
+            rt.frame(clock);
+            if rt.presented_focus_key() == Some(target) {
+                eprintln!("swfix1 sm02 tab_to({target:?}): {count} tabs");
+                tabs = Some(count);
+                break;
+            }
+        }
+        assert!(
+            tabs.is_some(),
+            "SM-02: Tab must reach `{target}` within {TAB_BOUND} tabs"
+        );
+        for _ in 0..6 {
+            clock += 0.05;
+            rt.frame(clock);
+        }
+
+        let focused_more = el(&rt, target);
+        assert!(
+            focused_more.opacity > 0.99,
+            "SM-02: `{target}` opacity must be 1.0 while keyboard-focused without pointer hover, got {}",
+            focused_more.opacity
+        );
+
+        // Verify the rasterized `⋯` icon inside `sess-more-*` actually paints visible dots
+        // (not 1/255 hairline coverage) at 1x scale. Check instances BEFORE `frame_snapshot`
+        // (which runs snapshot mode rather than GPU-instance mode).
+        let r = focused_more.rect;
+        let bufs = rt.paint_buffers_mut();
+        let mut peak_alpha: u8 = 0;
+        let mut visible_pixels: usize = 0;
+        let mut matched_glyph = false;
+        let mut nearby = Vec::new();
+        const ATLAS_STRIDE: usize = 2048;
+
+        for inst in bufs.instances {
+            let cx = inst.rect[0] + inst.rect[2] * 0.5;
+            let cy = inst.rect[1] + inst.rect[3] * 0.5;
+            let inside = cx >= r[0] && cx <= r[0] + r[2] && cy >= r[1] && cy <= r[1] + r[3];
+            if inside {
+                nearby.push((inst.rect, inst.params, inst.fill, inst.uv));
+            }
+            let is_glyph = (inst.params[1] - 2.0).abs() < 0.01;
+            if inside && is_glyph && inst.fill[3] > 0.01 {
+                matched_glyph = true;
+                let page = inst.params[2].round() as usize;
+                let data: &[u8] = if page == 0 {
+                    &bufs.atlas.data
+                } else {
+                    bufs.atlas
+                        .pages
+                        .get(page - 1)
+                        .map(|p| p.data.as_slice())
+                        .unwrap_or(&[])
+                };
+                let u0 = inst.uv[0].max(0.0).floor() as usize;
+                let v0 = inst.uv[1].max(0.0).floor() as usize;
+                let gw = if inst.uv[2] > 0.0 {
+                    inst.uv[2].ceil() as usize
+                } else {
+                    inst.rect[2].ceil() as usize
+                };
+                let gh = if inst.uv[3] > 0.0 {
+                    inst.uv[3].ceil() as usize
+                } else {
+                    inst.rect[3].ceil() as usize
+                };
+                for y in v0..(v0 + gh) {
+                    for x in u0..(u0 + gw) {
+                        if let Some(&a) = data.get(y * ATLAS_STRIDE + x) {
+                            peak_alpha = peak_alpha.max(a);
+                            if a >= 100 {
+                                visible_pixels += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            matched_glyph,
+            "SM-02: focused `{target}` must emit an icon glyph instance inside {:?}; nearby={nearby:?}",
+            r
+        );
+        assert!(
+            peak_alpha >= 160 && visible_pixels >= 3,
+            "SM-02: `⋯` icon inside `{target}` must paint visible dots at 1x scale \
+             (peak_alpha={peak_alpha}, visible_pixels={visible_pixels})"
+        );
+        assert!(
+            paints_ring(&mut rt, clock, ring),
+            "SM-02: focused `{target}` must paint kit focus ring"
+        );
+    }
+
+    #[test]
+    fn swfix1_sm02_row_more_icon_visible_on_keyboard_focus() {
+        check_sm02_row_more_icon_visible_on_focus();
+    }
+}

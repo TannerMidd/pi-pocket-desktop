@@ -11,6 +11,330 @@ use crate::themes::{ColumnWidth, Density, ThemeLook, ThinkingMode};
 /// Maximum number of sent prompts persisted in `LocalPrefs::sent_history`.
 pub const MAX_SENT_HISTORY: usize = 100;
 
+/// Most prompts kept for one `(server origin, person)` scope (web `HISTORY_MAX`, X-154).
+pub const MAX_SCOPED_HISTORY: usize = 200;
+
+/// Most viewed diff marks kept for one scope (X-93).
+pub const MAX_SCOPED_VIEWED: usize = 2_000;
+
+/// Most Mark unread marks kept for one scope (X-142).
+pub const MAX_SCOPED_UNREAD: usize = 1_000;
+
+/// Most pinned sessions kept in user order for one scope (P-016).
+pub const MAX_SCOPED_PINS: usize = 1_000;
+
+/// Most scopes kept in the file: the newest stay (X-154).
+pub const MAX_PREF_SCOPES: usize = 32;
+
+/// Most dismissed extension start-up notice module names kept per server origin (X-209).
+pub const MAX_DISMISSED_EXT_NOTICES_PER_ORIGIN: usize = 200;
+
+/// Most per-kind entry presentation modes kept (web `MODE_LIMIT`, X-175).
+pub const MAX_PRESENTATION_MODES: usize = 256;
+
+/// `true` when `mode` is one of the web's `PRESENTATION_MODES` (`open`, `folded`, `hidden`).
+pub fn is_valid_presentation_mode(mode: &str) -> bool {
+    matches!(mode, "open" | "folded" | "hidden")
+}
+
+/// Ordered map of per-kind entry presentation modes, oldest first and newest last
+/// (web `choosePresentationMode` in `web/entry-presentation.js`, X-175 / X-268).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PresentationModes {
+    entries: Vec<(String, String)>,
+}
+
+/// Iterator over `(kind, mode)` pairs in [`PresentationModes`], oldest first.
+pub struct PresentationModesIter<'a>(std::slice::Iter<'a, (String, String)>);
+
+impl<'a> Iterator for PresentationModesIter<'a> {
+    type Item = (&'a String, &'a String);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|(k, v)| (k, v))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl ExactSizeIterator for PresentationModesIter<'_> {}
+
+impl PresentationModes {
+    pub fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn get(&self, kind: &str) -> Option<&String> {
+        self.entries
+            .iter()
+            .find(|(k, _)| k == kind)
+            .map(|(_, v)| v)
+    }
+
+    pub fn contains_key(&self, kind: &str) -> bool {
+        self.entries.iter().any(|(k, _)| k == kind)
+    }
+
+    pub fn iter(&self) -> PresentationModesIter<'_> {
+        PresentationModesIter(self.entries.iter())
+    }
+
+    /// Inserts `(kind, mode)` at the end (newest), moving an existing `kind` to the end.
+    pub fn insert(&mut self, kind: String, mode: String) -> Option<String> {
+        let prev = self
+            .entries
+            .iter()
+            .position(|(k, _)| k == &kind)
+            .map(|idx| self.entries.remove(idx).1);
+        self.entries.push((kind, mode));
+        prev
+    }
+
+    /// Records `mode` for `kind` at the end (newest) and evicts the oldest entries past
+    /// [`MAX_PRESENTATION_MODES`]. Returns `false` (leaving order untouched) if `mode` is
+    /// invalid or `kind` already has `mode` (web `choosePresentationMode`, X-268).
+    pub fn choose(&mut self, kind: &str, mode: &str) -> bool {
+        if !is_valid_presentation_mode(mode) {
+            return false;
+        }
+        if self.get(kind).map(String::as_str) == Some(mode) {
+            return false;
+        }
+        self.entries.retain(|(k, _)| k != kind);
+        self.entries.push((kind.to_string(), mode.to_string()));
+        if self.entries.len() > MAX_PRESENTATION_MODES {
+            let excess = self.entries.len() - MAX_PRESENTATION_MODES;
+            self.entries.drain(0..excess);
+        }
+        true
+    }
+
+    /// Drops invalid modes and evicts the oldest entries past [`MAX_PRESENTATION_MODES`].
+    pub fn trim(&mut self) {
+        self.entries
+            .retain(|(_, mode)| is_valid_presentation_mode(mode));
+        if self.entries.len() > MAX_PRESENTATION_MODES {
+            let excess = self.entries.len() - MAX_PRESENTATION_MODES;
+            self.entries.drain(0..excess);
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a PresentationModes {
+    type Item = (&'a String, &'a String);
+    type IntoIter = PresentationModesIter<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl Serialize for PresentationModes {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+
+        let mut map = serializer.serialize_map(Some(self.entries.len()))?;
+        for (kind, mode) in &self.entries {
+            map.serialize_entry(kind, mode)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for PresentationModes {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct PresentationModeVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for PresentationModeVisitor {
+            type Value = PresentationModes;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a map of entry kinds to presentation modes")
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(PresentationModes::new())
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut seen: HashMap<String, (usize, Option<String>)> = HashMap::new();
+                let mut seq: usize = 0;
+
+                while let Some((key, value)) = map.next_entry::<String, serde_json::Value>()? {
+                    let valid = match value {
+                        serde_json::Value::String(mode) if is_valid_presentation_mode(&mode) => {
+                            Some(mode)
+                        }
+                        _ => None,
+                    };
+                    seen.insert(key, (seq, valid));
+                    seq += 1;
+                }
+
+                let mut valid_entries: Vec<(usize, String, String)> = seen
+                    .into_iter()
+                    .filter_map(|(key, (order, mode))| mode.map(|m| (order, key, m)))
+                    .collect();
+
+                valid_entries.sort_unstable_by_key(|(order, _, _)| *order);
+                if valid_entries.len() > MAX_PRESENTATION_MODES {
+                    let excess = valid_entries.len() - MAX_PRESENTATION_MODES;
+                    valid_entries.drain(0..excess);
+                }
+
+                Ok(PresentationModes {
+                    entries: valid_entries
+                        .into_iter()
+                        .map(|(_, key, mode)| (key, mode))
+                        .collect(),
+                })
+            }
+        }
+
+        deserializer.deserialize_any(PresentationModeVisitor)
+    }
+}
+
+/// A sent prompt of one conversation (web `history.js` record, X-154).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptPrompt {
+    pub conversation: ConversationId,
+    pub text: String,
+}
+
+/// A file uploaded to the server for a draft: its server path only, never the file (X-62).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptAttachment {
+    pub path: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub size: u64,
+}
+
+/// What one person keeps on one server (web `person-storage.js`): keyed by the server origin and
+/// the person id, never by a token (X-142, X-154, X-82, X-62, X-93).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedPrefs {
+    pub origin: String,
+    pub person: String,
+    /// Runs that ended before this server time are old news (web `pocket.peekSince`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_since: Option<u64>,
+    /// Sessions marked unread (web `pocket.unread`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<ConversationId>,
+    /// Sent prompts, oldest first, at most [`MAX_SCOPED_HISTORY`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<KeptPrompt>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub drafts: HashMap<ConversationId, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub attachments: HashMap<ConversationId, Vec<KeptAttachment>>,
+    /// Viewed marks `"{cid}:{path}"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub viewed_diffs: Vec<String>,
+    /// Viewed marks with the patch hash `"{cid}:{path}@{hash}"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub viewed_diff_keys: Vec<String>,
+    /// Chosen server theme look id for this server and person (X-229).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<String>,
+    /// Pinned sessions in user order for this server and person (P-016).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_sessions: Vec<ConversationId>,
+}
+
+fn dedup_pinned_in_order(list: &mut Vec<ConversationId>) {
+    let mut seen = std::collections::HashSet::with_capacity(list.len());
+    list.retain(|id| seen.insert(*id));
+    if list.len() > MAX_SCOPED_PINS {
+        list.truncate(MAX_SCOPED_PINS);
+    }
+}
+
+impl ScopedPrefs {
+    /// `true` when the scope keeps nothing.
+    pub fn is_empty(&self) -> bool {
+        self.seen_since.is_none()
+            && self.unread.is_empty()
+            && self.history.is_empty()
+            && self.drafts.is_empty()
+            && self.attachments.is_empty()
+            && self.viewed_diffs.is_empty()
+            && self.viewed_diff_keys.is_empty()
+            && self.look.is_none()
+            && self.pinned_sessions.is_empty()
+    }
+
+    /// `true` when `origin` is a bare `scheme://host:port` origin and `person` is set, so the
+    /// key can never carry a token, a path, or a query.
+    pub fn has_safe_key(&self) -> bool {
+        !self.person.trim().is_empty()
+            && crate::normalize_origin(&self.origin).as_deref() == Some(self.origin.as_str())
+    }
+
+    fn trim(&mut self) {
+        fn keep_last<T>(list: &mut Vec<T>, max: usize) {
+            if list.len() > max {
+                let excess = list.len() - max;
+                list.drain(0..excess);
+            }
+        }
+        keep_last(&mut self.history, MAX_SCOPED_HISTORY);
+        keep_last(&mut self.unread, MAX_SCOPED_UNREAD);
+        keep_last(&mut self.viewed_diffs, MAX_SCOPED_VIEWED);
+        keep_last(&mut self.viewed_diff_keys, MAX_SCOPED_VIEWED);
+        dedup_pinned_in_order(&mut self.pinned_sessions);
+        self.attachments.retain(|_, list| {
+            list.retain(|a| !a.path.is_empty());
+            !list.is_empty()
+        });
+        self.drafts.retain(|_, text| !text.is_empty());
+        if let Some(id) = &mut self.look {
+            let trimmed = id.trim();
+            if trimmed.is_empty() || ThemeLook::from_id(trimmed).is_some() {
+                self.look = None;
+            } else if trimmed.len() != id.len() {
+                *id = trimmed.to_string();
+            }
+        }
+    }
+}
+
+fn default_look_id() -> String {
+    ThemeLook::default().id().to_string()
+}
+
 fn default_theme_id() -> String {
     "pocket-dark".to_string()
 }
@@ -19,12 +343,75 @@ fn default_font_size() -> f32 {
     14.0
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// How Reply's quotes draw in the message box (`web/quote-box.js` `QUOTE_STYLES`, X-291).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QuoteStyle {
+    #[default]
+    Fade,
+    Tint,
+    Ghost,
+    Separate,
+}
+
+impl QuoteStyle {
+    pub const ALL: &'static [QuoteStyle] = &[
+        QuoteStyle::Fade,
+        QuoteStyle::Tint,
+        QuoteStyle::Ghost,
+        QuoteStyle::Separate,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Fade => "fade",
+            Self::Tint => "tint",
+            Self::Ghost => "ghost",
+            Self::Separate => "separate",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fade => "Fade",
+            Self::Tint => "Tint",
+            Self::Ghost => "Ghost",
+            Self::Separate => "Separate",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "fade" => Some(Self::Fade),
+            "tint" => Some(Self::Tint),
+            "ghost" => Some(Self::Ghost),
+            "separate" => Some(Self::Separate),
+            _ => None,
+        }
+    }
+}
+
+fn deserialize_quote_style<'de, D>(deserializer: D) -> Result<QuoteStyle, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .and_then(QuoteStyle::from_id)
+        .unwrap_or_default())
+}
+
 /// Persistent local desktop preferences saved to `~/.config/pi-pocket-rune/prefs.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalPrefs {
-    #[serde(default)]
-    pub look: ThemeLook,
+    #[serde(default = "default_look_id")]
+    pub look: String,
     #[serde(default = "default_theme_id")]
     pub theme_id: String,
     #[serde(default)]
@@ -54,15 +441,134 @@ pub struct LocalPrefs {
     #[serde(default)]
     pub inspector_width: Option<f32>,
     #[serde(default)]
-    pub presentation_mode: HashMap<String, String>,
-    #[serde(default)]
+    pub presentation_mode: PresentationModes,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_mode: Option<String>,
+    /// What each person keeps on each server (T-45). Old files have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<ScopedPrefs>,
+    /// Diff layout of the Changes panel: `auto`, `unified`, or `split` (X-93).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_layout: Option<String>,
+
+    // Lanes: a package appends new items only at the end of its own lane.
+    // ── lane: sessions.list ───────────────────────────────────────────
+    //    sessions.list: add new items at the end of this lane.
+    // ── end of sessions.list lane header ──
+    // ── lane: sessions.actions ────────────────────────────────────────
+    //    sessions.actions: add new items at the end of this lane.
+    // ── end of sessions.actions lane header ──
+    // ── lane: sessions.find ───────────────────────────────────────────
+    //    sessions.find: add new items at the end of this lane.
+    // ── end of sessions.find lane header ──
+    // ── lane: conversation ────────────────────────────────────────────
+    //    conversation: add new items at the end of this lane.
+    // ── end of conversation lane header ──
+    // ── lane: composer.send ───────────────────────────────────────────
+    //    composer.send: add new items at the end of this lane.
+    // ── end of composer.send lane header ──
+    // ── lane: composer.queue ──────────────────────────────────────────
+    //    composer.queue: add new items at the end of this lane.
+    // ── end of composer.queue lane header ──
+    // ── lane: composer.input ──────────────────────────────────────────
+    //    composer.input: add new items at the end of this lane.
+    // ── end of composer.input lane header ──
+    // ── lane: composer.slash ──────────────────────────────────────────
+    //    composer.slash: add new items at the end of this lane.
+    // ── end of composer.slash lane header ──
+    // ── lane: transcript.view ─────────────────────────────────────────
+    //    transcript.view: add new items at the end of this lane.
+    // ── end of transcript.view lane header ──
+    // ── lane: transcript.tools ────────────────────────────────────────
+    //    transcript.tools: add new items at the end of this lane.
+    // ── end of transcript.tools lane header ──
+    // ── lane: transcript.cards ────────────────────────────────────────
+    //    transcript.cards: add new items at the end of this lane.
+    // ── end of transcript.cards lane header ──
+    // ── lane: transcript.live ─────────────────────────────────────────
+    //    transcript.live: add new items at the end of this lane.
+    // ── end of transcript.live lane header ──
+    // ── lane: settings.providers ──────────────────────────────────────
+    //    settings.providers: add new items at the end of this lane.
+    // ── end of settings.providers lane header ──
+    // ── lane: settings.server ─────────────────────────────────────────
+    //    settings.server: add new items at the end of this lane.
+    // ── end of settings.server lane header ──
+    /// Ask GitHub for a newer Pi Pocket Desktop at start and every 6 hours (UPD).
+    #[serde(default = "default_true")]
+    pub check_app_updates: bool,
+    // ── lane: settings.usage ──────────────────────────────────────────
+    //    settings.usage: add new items at the end of this lane.
+    // ── end of settings.usage lane header ──
+    // ── lane: tools.memory_schedules ──────────────────────────────────
+    //    tools.memory_schedules: add new items at the end of this lane.
+    // ── end of tools.memory_schedules lane header ──
+    // ── lane: tools.hooks_background ──────────────────────────────────
+    //    tools.hooks_background: add new items at the end of this lane.
+    // ── end of tools.hooks_background lane header ──
+    // ── lane: boards.running ──────────────────────────────────────────
+    //    boards.running: add new items at the end of this lane.
+    // ── end of boards.running lane header ──
+    // ── lane: boards.team ─────────────────────────────────────────────
+    //    boards.team: add new items at the end of this lane.
+    // ── end of boards.team lane header ──
+    // ── lane: panels.changes ──────────────────────────────────────────
+    //    panels.changes: add new items at the end of this lane.
+    // ── end of panels.changes lane header ──
+    // ── lane: panels.files_browser ────────────────────────────────────
+    //    panels.files_browser: add new items at the end of this lane.
+    // ── end of panels.files_browser lane header ──
+    // ── lane: people ──────────────────────────────────────────────────
+    //    people: add new items at the end of this lane.
+    // ── end of people lane header ──
+    // ── lane: appearance ──────────────────────────────────────────────
+    //    appearance: add new items at the end of this lane.
+    // ── end of appearance lane header ──
+    /// Show a Reply button when selecting text in the transcript (`web/theme.js` `quoteReply`, X-291).
+    #[serde(default = "default_true")]
+    pub quote_reply: bool,
+    /// Show an Ask PiP button when selecting text in the transcript (`web/theme.js` `askPipQuote`, X-291).
+    #[serde(default = "default_true")]
+    pub ask_pip_quote: bool,
+    /// How Reply's quotes draw in the message box (`web/theme.js` `quoteStyle`, X-291).
+    #[serde(default, deserialize_with = "deserialize_quote_style")]
+    pub quote_style: QuoteStyle,
+    // ── lane: extensions.ui ───────────────────────────────────────────
+    //    extensions.ui: add new items at the end of this lane.
+    // ── end of extensions.ui lane header ──
+    /// Extension UI modules whose start-up notice was already dismissed, per bare server origin (X-209).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub dismissed_extension_notices: HashMap<String, Vec<String>>,
+    // ── lane: extensions.gallery ──────────────────────────────────────
+    //    extensions.gallery: add new items at the end of this lane.
+    // ── end of extensions.gallery lane header ──
+    // ── lane: extensions.relay ────────────────────────────────────────
+    //    extensions.relay: add new items at the end of this lane.
+    // ── end of extensions.relay lane header ──
+    // ── lane: extensions.sandbox ──────────────────────────────────────
+    //    extensions.sandbox: add new items at the end of this lane.
+    // ── end of extensions.sandbox lane header ──
+    // ── lane: design ──────────────────────────────────────────────────
+    //    design: add new items at the end of this lane.
+    // ── end of design lane header ──
+    // ── lane: agy ─────────────────────────────────────────────────────
+    //    agy: add new items at the end of this lane.
+    // ── end of agy lane header ──
+    // ── lane: pip_voice ───────────────────────────────────────────────
+    //    pip_voice: add new items at the end of this lane.
+    // ── end of pip_voice lane header ──
+    // ── lane: notify ──────────────────────────────────────────────────
+    //    notify: add new items at the end of this lane.
+    // ── end of notify lane header ──
+    // ── lane: protocol ────────────────────────────────────────────────
+    //    protocol: add new items at the end of this lane.
+    // ── end of protocol lane header ──
 }
 
 impl Default for LocalPrefs {
     fn default() -> Self {
         Self {
-            look: ThemeLook::default(),
+            look: default_look_id(),
             theme_id: default_theme_id(),
             density: Density::default(),
             column_width: ColumnWidth::default(),
@@ -77,30 +583,191 @@ impl Default for LocalPrefs {
             tag_filter: Vec::new(),
             sidebar_width: None,
             inspector_width: None,
-            presentation_mode: HashMap::new(),
+            presentation_mode: PresentationModes::new(),
             access_mode: None,
+            scopes: Vec::new(),
+            diff_layout: None,
+            // Lanes: a package appends new items only at the end of its own lane.
+            // ── lane: sessions.list ───────────────────────────────────────────
+            //    sessions.list: add new items at the end of this lane.
+            // ── end of sessions.list lane header ──
+            // ── lane: sessions.actions ────────────────────────────────────────
+            //    sessions.actions: add new items at the end of this lane.
+            // ── end of sessions.actions lane header ──
+            // ── lane: sessions.find ───────────────────────────────────────────
+            //    sessions.find: add new items at the end of this lane.
+            // ── end of sessions.find lane header ──
+            // ── lane: conversation ────────────────────────────────────────────
+            //    conversation: add new items at the end of this lane.
+            // ── end of conversation lane header ──
+            // ── lane: composer.send ───────────────────────────────────────────
+            //    composer.send: add new items at the end of this lane.
+            // ── end of composer.send lane header ──
+            // ── lane: composer.queue ──────────────────────────────────────────
+            //    composer.queue: add new items at the end of this lane.
+            // ── end of composer.queue lane header ──
+            // ── lane: composer.input ──────────────────────────────────────────
+            //    composer.input: add new items at the end of this lane.
+            // ── end of composer.input lane header ──
+            // ── lane: composer.slash ──────────────────────────────────────────
+            //    composer.slash: add new items at the end of this lane.
+            // ── end of composer.slash lane header ──
+            // ── lane: transcript.view ─────────────────────────────────────────
+            //    transcript.view: add new items at the end of this lane.
+            // ── end of transcript.view lane header ──
+            // ── lane: transcript.tools ────────────────────────────────────────
+            //    transcript.tools: add new items at the end of this lane.
+            // ── end of transcript.tools lane header ──
+            // ── lane: transcript.cards ────────────────────────────────────────
+            //    transcript.cards: add new items at the end of this lane.
+            // ── end of transcript.cards lane header ──
+            // ── lane: transcript.live ─────────────────────────────────────────
+            //    transcript.live: add new items at the end of this lane.
+            // ── end of transcript.live lane header ──
+            // ── lane: settings.providers ──────────────────────────────────────
+            //    settings.providers: add new items at the end of this lane.
+            // ── end of settings.providers lane header ──
+            // ── lane: settings.server ─────────────────────────────────────────
+            //    settings.server: add new items at the end of this lane.
+            // ── end of settings.server lane header ──
+            check_app_updates: true,
+            // ── lane: settings.usage ──────────────────────────────────────────
+            //    settings.usage: add new items at the end of this lane.
+            // ── end of settings.usage lane header ──
+            // ── lane: tools.memory_schedules ──────────────────────────────────
+            //    tools.memory_schedules: add new items at the end of this lane.
+            // ── end of tools.memory_schedules lane header ──
+            // ── lane: tools.hooks_background ──────────────────────────────────
+            //    tools.hooks_background: add new items at the end of this lane.
+            // ── end of tools.hooks_background lane header ──
+            // ── lane: boards.running ──────────────────────────────────────────
+            //    boards.running: add new items at the end of this lane.
+            // ── end of boards.running lane header ──
+            // ── lane: boards.team ─────────────────────────────────────────────
+            //    boards.team: add new items at the end of this lane.
+            // ── end of boards.team lane header ──
+            // ── lane: panels.changes ──────────────────────────────────────────
+            //    panels.changes: add new items at the end of this lane.
+            // ── end of panels.changes lane header ──
+            // ── lane: panels.files_browser ────────────────────────────────────
+            //    panels.files_browser: add new items at the end of this lane.
+            // ── end of panels.files_browser lane header ──
+            // ── lane: people ──────────────────────────────────────────────────
+            //    people: add new items at the end of this lane.
+            // ── end of people lane header ──
+            // ── lane: appearance ──────────────────────────────────────────────
+            //    appearance: add new items at the end of this lane.
+            // ── end of appearance lane header ──
+            quote_reply: true,
+            ask_pip_quote: true,
+            quote_style: QuoteStyle::default(),
+            // ── lane: extensions.ui ───────────────────────────────────────────
+            //    extensions.ui: add new items at the end of this lane.
+            // ── end of extensions.ui lane header ──
+            dismissed_extension_notices: HashMap::new(),
+            // ── lane: extensions.gallery ──────────────────────────────────────
+            //    extensions.gallery: add new items at the end of this lane.
+            // ── end of extensions.gallery lane header ──
+            // ── lane: extensions.relay ────────────────────────────────────────
+            //    extensions.relay: add new items at the end of this lane.
+            // ── end of extensions.relay lane header ──
+            // ── lane: extensions.sandbox ──────────────────────────────────────
+            //    extensions.sandbox: add new items at the end of this lane.
+            // ── end of extensions.sandbox lane header ──
+            // ── lane: design ──────────────────────────────────────────────────
+            //    design: add new items at the end of this lane.
+            // ── end of design lane header ──
+            // ── lane: agy ─────────────────────────────────────────────────────
+            //    agy: add new items at the end of this lane.
+            // ── end of agy lane header ──
+            // ── lane: pip_voice ───────────────────────────────────────────────
+            //    pip_voice: add new items at the end of this lane.
+            // ── end of pip_voice lane header ──
+            // ── lane: notify ──────────────────────────────────────────────────
+            //    notify: add new items at the end of this lane.
+            // ── end of notify lane header ──
+            // ── lane: protocol ────────────────────────────────────────────────
+            //    protocol: add new items at the end of this lane.
+            // ── end of protocol lane header ──
         }
     }
 }
 
-/// Returns `~/.config/pi-pocket-rune/prefs.json` (respecting `XDG_CONFIG_HOME` when set).
+/// Returns the preferences file: `$XDG_CONFIG_HOME/pi-pocket-rune/prefs.json` when that is set,
+/// else `%APPDATA%\pi-pocket-rune\prefs.json` on Windows,
+/// else `~/.config/pi-pocket-rune/prefs.json`.
+/// Windows does not set `HOME` (REL-1): there the home folder is `USERPROFILE`.
 pub fn default_prefs_path() -> Option<PathBuf> {
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
-        && !xdg.is_empty()
-    {
-        return Some(PathBuf::from(xdg).join("pi-pocket-rune").join("prefs.json"));
-    }
-    let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
-    Some(
-        PathBuf::from(home)
-            .join(".config")
-            .join("pi-pocket-rune")
-            .join("prefs.json"),
+    let var = |key: &str| std::env::var_os(key).filter(|v| !v.is_empty());
+    let windows = cfg!(windows);
+    prefs_path_from(
+        var("XDG_CONFIG_HOME"),
+        if windows { var("APPDATA") } else { None },
+        var("HOME").or_else(|| if windows { var("USERPROFILE") } else { None }),
     )
 }
 
+/// [`default_prefs_path`] from the values of `XDG_CONFIG_HOME`, `APPDATA` (Windows only) and the
+/// home folder. Empty values count as unset.
+fn prefs_path_from(
+    xdg_config_home: Option<std::ffi::OsString>,
+    app_data: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let set = |v: Option<std::ffi::OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
+    let config = set(xdg_config_home)
+        .or_else(|| set(app_data))
+        .or_else(|| set(home).map(|home| home.join(".config")))?;
+
+    Some(config.join("pi-pocket-rune").join("prefs.json"))
+}
+
+/// Returns `<path>.bak` alongside `path` (e.g. `prefs.json` -> `prefs.json.bak`).
+fn backup_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".bak");
+    PathBuf::from(name)
+}
+
+#[cfg(unix)]
+fn ensure_private_dir(parent: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)?;
+    // Tighten an existing directory left at 0755 by an earlier version (SEC-09).
+    if let Ok(meta) = fs::metadata(parent)
+        && meta.permissions().mode() & 0o077 != 0
+    {
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn ensure_private_dir(parent: &Path) -> io::Result<()> {
+    fs::create_dir_all(parent)
+}
+
+fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    file.write_all(bytes)?;
+    Ok(())
+}
+
 impl LocalPrefs {
-    /// Loads preferences from the default config path, silently returning defaults if missing or corrupt.
+    /// Loads preferences from the default config path, returning defaults if missing or corrupt.
     pub fn load() -> Self {
         match default_prefs_path() {
             Some(path) => Self::load_from(&path),
@@ -108,15 +775,58 @@ impl LocalPrefs {
         }
     }
 
-    /// Loads preferences from `path`, silently falling back to defaults on missing or invalid files.
+    /// Loads preferences from `path`, falling back to defaults on missing or invalid files.
+    ///
+    /// If the file exists but fails to parse, it is renamed to `<path>.bak` (keeping one backup)
+    /// and logged before returning defaults so a later save does not overwrite the corrupt file.
     pub fn load_from(path: &Path) -> Self {
-        let Ok(raw) = fs::read_to_string(path) else {
-            return Self::default();
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Self::default(),
+            Err(err) => {
+                eprintln!(
+                    "pp-state: failed to read preferences at {}: {err}",
+                    path.display()
+                );
+                return Self::default();
+            }
         };
-        let Ok(mut prefs) = serde_json::from_str::<Self>(&raw) else {
-            return Self::default();
+        let mut prefs = match serde_json::from_slice::<Self>(&bytes) {
+            Ok(prefs) => prefs,
+            Err(err) => {
+                let bak = backup_path(path);
+                #[cfg(not(unix))]
+                let _ = fs::remove_file(&bak);
+                match fs::rename(path, &bak) {
+                    Ok(()) => {
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            let _ = fs::set_permissions(&bak, fs::Permissions::from_mode(0o600));
+                        }
+                        eprintln!(
+                            "pp-state: corrupt preferences at {} ({err}); backed up to {}",
+                            path.display(),
+                            bak.display()
+                        );
+                    }
+                    Err(rename_err) => {
+                        eprintln!(
+                            "pp-state: corrupt preferences at {} ({err}); failed to back up to {}: {rename_err}",
+                            path.display(),
+                            bak.display()
+                        );
+                    }
+                }
+                return Self::default();
+            }
         };
+        prefs.trim_look();
+        prefs.trim_pinned_sessions();
         prefs.trim_sent_history();
+        prefs.trim_scopes();
+        prefs.trim_dismissed_extension_notices();
+        prefs.trim_presentation_mode();
         prefs
     }
 
@@ -132,13 +842,23 @@ impl LocalPrefs {
     }
 
     /// Atomically writes preferences to `path` via a sibling temporary file + rename.
+    ///
+    /// On Unix, creates the parent directory with mode `0700` and the temp file with mode `0600`
+    /// so drafts and sent prompt history are never world-readable (SEC-09).
     pub fn save_to(&self, path: &Path) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            ensure_private_dir(parent)?;
         }
 
         let mut normalized = self.clone();
+        normalized.trim_look();
+        normalized.trim_pinned_sessions();
         normalized.trim_sent_history();
+        normalized.trim_scopes();
+        normalized.trim_dismissed_extension_notices();
+        normalized.trim_presentation_mode();
         let bytes = serde_json::to_vec_pretty(&normalized)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
 
@@ -151,7 +871,7 @@ impl LocalPrefs {
         );
         let tmp_path = path.with_file_name(tmp_name);
 
-        if let Err(err) = fs::write(&tmp_path, &bytes) {
+        if let Err(err) = write_private_file(&tmp_path, &bytes) {
             let _ = fs::remove_file(&tmp_path);
             return Err(err);
         }
@@ -177,17 +897,139 @@ impl LocalPrefs {
         self.trim_sent_history();
     }
 
+    /// The kept scope of `(origin, person)`, if any.
+    pub fn scope(&self, origin: &str, person: &str) -> Option<&ScopedPrefs> {
+        self.scopes
+            .iter()
+            .find(|s| s.origin == origin && s.person == person)
+    }
+
+    /// The kept scope of `(origin, person)`, made when missing.
+    pub fn scope_mut(&mut self, origin: &str, person: &str) -> &mut ScopedPrefs {
+        let at = match self
+            .scopes
+            .iter()
+            .position(|s| s.origin == origin && s.person == person)
+        {
+            Some(at) => at,
+            None => {
+                self.scopes.push(ScopedPrefs {
+                    origin: origin.to_string(),
+                    person: person.to_string(),
+                    ..ScopedPrefs::default()
+                });
+                self.scopes.len() - 1
+            }
+        };
+        &mut self.scopes[at]
+    }
+
+    /// Caps each scope, and drops empty scopes and any scope whose key is not a bare origin and
+    /// a person id (a key never carries a token).
+    fn trim_scopes(&mut self) {
+        for scope in &mut self.scopes {
+            scope.trim();
+        }
+        self.scopes.retain(|s| s.has_safe_key() && !s.is_empty());
+        if self.scopes.len() > MAX_PREF_SCOPES {
+            let excess = self.scopes.len() - MAX_PREF_SCOPES;
+            self.scopes.drain(0..excess);
+        }
+    }
+
+    fn trim_look(&mut self) {
+        let trimmed = self.look.trim();
+        if trimmed.is_empty() {
+            self.look = default_look_id();
+        } else if let Some(builtin) = ThemeLook::from_id(trimmed) {
+            self.look = builtin.id().to_string();
+        } else if trimmed.len() != self.look.len() {
+            self.look = trimmed.to_string();
+        }
+    }
+
     fn trim_sent_history(&mut self) {
         if self.sent_history.len() > MAX_SENT_HISTORY {
             let excess = self.sent_history.len() - MAX_SENT_HISTORY;
             self.sent_history.drain(0..excess);
         }
     }
+
+    fn trim_pinned_sessions(&mut self) {
+        dedup_pinned_in_order(&mut self.pinned_sessions);
+    }
+
+    /// Drops unsafe keys (anything other than a bare `scheme://host[:port]` origin), trims and
+    /// deduplicates dismissed extension module names per server, and bounds both map and list
+    /// sizes (T-45 scope safety pattern, X-209).
+    fn trim_dismissed_extension_notices(&mut self) {
+        self.dismissed_extension_notices.retain(|origin, modules| {
+            if crate::normalize_origin(origin).as_deref() != Some(origin.as_str()) {
+                return false;
+            }
+            let mut deduped = Vec::with_capacity(modules.len());
+            for raw in modules.iter() {
+                let name = raw.trim();
+                if !name.is_empty() && !deduped.iter().any(|existing: &String| existing == name) {
+                    deduped.push(name.to_string());
+                }
+            }
+            if deduped.len() > MAX_DISMISSED_EXT_NOTICES_PER_ORIGIN {
+                let excess = deduped.len() - MAX_DISMISSED_EXT_NOTICES_PER_ORIGIN;
+                deduped.drain(0..excess);
+            }
+            *modules = deduped;
+            !modules.is_empty()
+        });
+        if self.dismissed_extension_notices.len() > MAX_PREF_SCOPES {
+            let mut keys: Vec<String> = self.dismissed_extension_notices.keys().cloned().collect();
+            keys.sort();
+            let excess = keys.len() - MAX_PREF_SCOPES;
+            for drop_key in keys.into_iter().take(excess) {
+                self.dismissed_extension_notices.remove(&drop_key);
+            }
+        }
+    }
+
+    /// Drops invalid presentation modes (anything other than `open`, `folded`, or `hidden`) and
+    /// caps the ordered map to [`MAX_PRESENTATION_MODES`] newest entries (X-175, X-268).
+    fn trim_presentation_mode(&mut self) {
+        self.presentation_mode.trim();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rel1_prefs_path_without_home_uses_app_data_then_the_profile_folder() {
+        let os = |s: &str| Some(std::ffi::OsString::from(s));
+        let at = |parts: &[&str]| parts.iter().collect::<PathBuf>();
+        // XDG_CONFIG_HOME wins everywhere.
+        assert_eq!(
+            prefs_path_from(os("/xdg"), os("/appdata"), os("/home/me")),
+            Some(at(&["/xdg", "pi-pocket-rune", "prefs.json"]))
+        );
+        // Windows: APPDATA, also when HOME is set by a Unix-style shell.
+        assert_eq!(
+            prefs_path_from(None, os("/appdata"), os("/home/me")),
+            Some(at(&["/appdata", "pi-pocket-rune", "prefs.json"]))
+        );
+        // Windows with no APPDATA, no HOME: the profile folder (`USERPROFILE`) as the home.
+        assert_eq!(
+            prefs_path_from(os(""), os(""), os("/users/me")),
+            Some(at(&[
+                "/users/me",
+                ".config",
+                "pi-pocket-rune",
+                "prefs.json"
+            ]))
+        );
+        assert_eq!(prefs_path_from(None, None, None), None);
+        // This system always has a place for the preferences (HOME, or APPDATA / USERPROFILE).
+        assert!(default_prefs_path().is_some());
+    }
 
     #[test]
     fn load_save_roundtrip_and_history_cap() {
@@ -201,7 +1043,7 @@ mod tests {
         assert_eq!(defaults.font_size, 14.0);
 
         let mut prefs = LocalPrefs {
-            look: ThemeLook::Lantern,
+            look: ThemeLook::Lantern.id().to_string(),
             theme_id: "desktop".into(),
             density: Density::Compact,
             column_width: ColumnWidth::Wide,
@@ -220,7 +1062,7 @@ mod tests {
         prefs.drafts.insert(42, "draft message".into());
         prefs
             .presentation_mode
-            .insert("42:art-1".into(), "slides".into());
+            .insert("42:art-1".into(), "open".into());
 
         for i in 0..120 {
             prefs.push_sent_history(format!("prompt {i}"));
@@ -236,6 +1078,488 @@ mod tests {
         // Corrupt JSON silently falls back to defaults
         fs::write(&path, b"{ not valid json").unwrap();
         assert_eq!(LocalPrefs::load_from(&path), LocalPrefs::default());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_prefs_with_unknown_fields_still_load() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-unknown-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+        fs::write(
+            &path,
+            br#"{"themeId":"lantern","fontSize":16.0,"splitSession":102}"#,
+        )
+        .unwrap();
+
+        let loaded = LocalPrefs::load_from(&path);
+        assert_eq!(loaded.theme_id, "lantern");
+        assert_eq!(loaded.font_size, 16.0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn t17_sec09_save_to_uses_private_modes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("pp-prefs-sec09-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("pi-pocket-rune");
+        let path = dir.join("prefs.json");
+
+        let mut prefs = LocalPrefs::default();
+        prefs.drafts.insert(1, "secret draft".into());
+        prefs.push_sent_history("secret prompt");
+        prefs.save_to(&path).expect("save_to should succeed");
+
+        let dir_mode = fs::metadata(&dir).unwrap().permissions().mode();
+        let file_mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(
+            dir_mode & 0o077,
+            0,
+            "prefs directory must not be group/world readable: {:o}",
+            dir_mode & 0o777
+        );
+        assert_eq!(
+            file_mode & 0o077,
+            0,
+            "prefs file must not be group/world readable: {:o}",
+            file_mode & 0o777
+        );
+
+        // Even if an older version left 0755 dir and 0644 file, the next save tightens both.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        prefs.save_to(&path).expect("resave should succeed");
+
+        let dir_mode_after = fs::metadata(&dir).unwrap().permissions().mode();
+        let file_mode_after = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(
+            dir_mode_after & 0o077,
+            0,
+            "existing prefs directory must be tightened: {:o}",
+            dir_mode_after & 0o777
+        );
+        assert_eq!(
+            file_mode_after & 0o077,
+            0,
+            "overwritten prefs file must be 0600: {:o}",
+            file_mode_after & 0o777
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn t17_st13_corrupt_prefs_renamed_to_bak_keeping_one() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-bak-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+        let bak_path = dir.join("prefs.json.bak");
+
+        let first_corrupt = b"{ not valid json: first";
+        fs::write(&path, first_corrupt).unwrap();
+        assert_eq!(LocalPrefs::load_from(&path), LocalPrefs::default());
+        assert!(
+            bak_path.exists(),
+            "corrupt prefs must be moved to prefs.json.bak"
+        );
+        assert_eq!(fs::read(&bak_path).unwrap(), first_corrupt);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let bak_mode = fs::metadata(&bak_path).unwrap().permissions().mode();
+            assert_eq!(
+                bak_mode & 0o077,
+                0,
+                "backup prefs file must not be group/world readable: {:o}",
+                bak_mode & 0o777
+            );
+        }
+        assert!(
+            !path.exists(),
+            "corrupt prefs.json should be renamed aside, not left in place"
+        );
+
+        // A second corrupt file replaces the single .bak rather than piling up backups.
+        let second_corrupt = b"\xff\xfe not utf8 or json: second";
+        fs::write(&path, second_corrupt).unwrap();
+        assert_eq!(LocalPrefs::load_from(&path), LocalPrefs::default());
+        assert_eq!(fs::read(&bak_path).unwrap(), second_corrupt);
+
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("prefs.json.bak")]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t45_old_prefs_file_loads() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-t45-old-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+        // A file of the version before T-45: no `scopes`, no `diffLayout`.
+        fs::write(
+            &path,
+            br#"{"themeId":"gruvbox","fontSize":15.0,"pinnedSessions":[3],
+                "viewedDiffFiles":{"3:src/a.rs":true},"drafts":{"7":"old draft"},
+                "sentHistory":["old prompt"],"tagFilter":["x"]}"#,
+        )
+        .unwrap();
+
+        let loaded = LocalPrefs::load_from(&path);
+        assert_eq!(loaded.theme_id, "gruvbox", "an old file must not reset to defaults");
+        assert_eq!(loaded.pinned_sessions, vec![3]);
+        assert_eq!(loaded.drafts.get(&7).map(String::as_str), Some("old draft"));
+        assert_eq!(loaded.sent_history, vec!["old prompt".to_string()]);
+        assert!(loaded.scopes.is_empty());
+        assert_eq!(loaded.diff_layout, None);
+        assert!(!dir.join("prefs.json.bak").exists(), "an old file is not corrupt");
+
+        // The new fields round-trip, and a scope whose key could carry a token is never written.
+        let mut prefs = loaded;
+        prefs.diff_layout = Some("split".into());
+        let kept = prefs.scope_mut("http://127.0.0.1:4001", "alice");
+        kept.seen_since = Some(1_000);
+        kept.unread = vec![5];
+        prefs
+            .scope_mut("http://127.0.0.1:4001/?token=SECRET", "alice")
+            .unread = vec![6];
+        prefs.scope_mut("http://127.0.0.1:4002", "").unread = vec![7];
+        prefs.save_to(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("SECRET"), "a token reached the prefs file");
+        let again = LocalPrefs::load_from(&path);
+        assert_eq!(again.diff_layout.as_deref(), Some("split"));
+        assert_eq!(again.scopes.len(), 1);
+        let kept = again.scope("http://127.0.0.1:4001", "alice").unwrap();
+        assert_eq!(kept.seen_since, Some(1_000));
+        assert_eq!(kept.unread, vec![5]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t91_x209_dismissed_extension_notices_roundtrip_and_sanitizes_origin() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-t91-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("prefs.json");
+
+        let mut prefs = LocalPrefs::default();
+        prefs.dismissed_extension_notices.insert(
+            "http://127.0.0.1:8787".into(),
+            vec![
+                "classifier-hub".into(),
+                "  ".into(),
+                "classifier-hub".into(),
+                "hush".into(),
+            ],
+        );
+        prefs.dismissed_extension_notices.insert(
+            "http://127.0.0.1:8787/?token=SECRET".into(),
+            vec!["bad-origin".into()],
+        );
+        prefs
+            .dismissed_extension_notices
+            .insert(String::new(), vec!["empty-origin".into()]);
+        prefs
+            .dismissed_extension_notices
+            .insert("http://127.0.0.1:9999".into(), Vec::new());
+
+        prefs.save_to(&path).expect("save prefs");
+        let raw = fs::read_to_string(&path).expect("read saved json");
+        assert!(!raw.contains("SECRET"), "token must never reach prefs.json");
+        assert!(!raw.contains("bad-origin"));
+        assert!(!raw.contains("empty-origin"));
+
+        let loaded = LocalPrefs::load_from(&path);
+        assert_eq!(loaded.dismissed_extension_notices.len(), 1);
+        assert_eq!(
+            loaded
+                .dismissed_extension_notices
+                .get("http://127.0.0.1:8787")
+                .map(Vec::as_slice),
+            Some(["classifier-hub".to_string(), "hush".to_string()].as_slice())
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t104_x229_prefs_look_id_and_scoped_look_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-t104-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("prefs.json");
+
+        // Old prefs with built-in look names load without loss.
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&path, br#"{"look":"lantern","themeId":"gruvbox"}"#).unwrap();
+        let old = LocalPrefs::load_from(&path);
+        assert_eq!(old.look, "lantern");
+        assert!(!dir.join("prefs.json.bak").exists());
+
+        // Scoped server look keeps a non-empty custom id and drops built-in or empty ids.
+        let mut prefs = LocalPrefs {
+            look: "  ".into(),
+            ..LocalPrefs::default()
+        };
+        prefs.scope_mut("http://127.0.0.1:4001", "alice").look = Some(" gallery-look ".into());
+        prefs.scope_mut("http://127.0.0.1:4002", "alice").look = Some("pocket".into());
+        prefs
+            .scope_mut("http://127.0.0.1:4001/?token=SECRET", "alice")
+            .look = Some("secret-look".into());
+
+        prefs.save_to(&path).expect("save prefs");
+        let raw = fs::read_to_string(&path).expect("read prefs");
+        assert!(!raw.contains("SECRET"), "token must never reach prefs.json");
+        assert!(!raw.contains("secret-look"));
+
+        let loaded = LocalPrefs::load_from(&path);
+        assert_eq!(loaded.look, "pocket", "blank look normalizes to pocket");
+        assert_eq!(
+            loaded
+                .scope("http://127.0.0.1:4001", "alice")
+                .and_then(|s| s.look.as_deref()),
+            Some("gallery-look")
+        );
+        assert!(
+            loaded.scope("http://127.0.0.1:4002", "alice").is_none(),
+            "built-in look in scope is dropped so empty scope is not kept"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn b226e_p016_scoped_pin_order_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-b226e-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("prefs.json");
+
+        let mut prefs = LocalPrefs {
+            pinned_sessions: vec![30, 10, 20, 10],
+            ..LocalPrefs::default()
+        };
+        prefs.scope_mut("http://127.0.0.1:4001", "alice").pinned_sessions = vec![103, 101, 102, 101];
+        prefs
+            .scope_mut("http://127.0.0.1:4001/?token=SECRET", "alice")
+            .pinned_sessions = vec![999];
+
+        prefs.save_to(&path).expect("save prefs");
+        let raw = fs::read_to_string(&path).expect("read prefs");
+        assert!(!raw.contains("SECRET"), "token must never reach prefs.json");
+        assert!(!raw.contains("999"));
+
+        let loaded = LocalPrefs::load_from(&path);
+        assert_eq!(
+            loaded.pinned_sessions,
+            vec![30, 10, 20],
+            "unscoped pins keep exact user order while deduplicating"
+        );
+        assert_eq!(
+            loaded
+                .scope("http://127.0.0.1:4001", "alice")
+                .map(|s| s.pinned_sessions.as_slice()),
+            Some([103, 101, 102].as_slice()),
+            "scoped pins keep exact user order while deduplicating"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t78_x175_invalid_modes_dropped_and_cap_256() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-t78-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+        let modes = ["open", "folded", "hidden"];
+
+        // 1. 270 valid kinds interleaved with invalid string modes: drop invalid, keep 256 newest.
+        let mut pairs = Vec::new();
+        pairs.push(r#""x.bad.first":"slides""#.to_string());
+        for i in 0..270usize {
+            let mode = modes[i % modes.len()];
+            pairs.push(format!(r#""x.mod.k{i:03}":"{mode}""#));
+            if i == 10 {
+                pairs.push(r#""x.bad.empty":"""#.to_string());
+            } else if i == 135 {
+                pairs.push(r#""x.bad.upper":"OPEN""#.to_string());
+                pairs.push(r#""x.bad.space":" open ""#.to_string());
+            }
+        }
+        pairs.push(r#""x.bad.last":"collapsed""#.to_string());
+        let json = format!(r#"{{"presentationMode":{{{}}}}}"#, pairs.join(","));
+        fs::write(&path, json).unwrap();
+
+        let loaded = LocalPrefs::load_from(&path);
+        assert!(!dir.join("prefs.json.bak").exists(), "valid json must not be treated as corrupt");
+        assert_eq!(
+            loaded.presentation_mode.len(),
+            256,
+            "presentation_mode must be capped at 256 kinds on load"
+        );
+        for bad in [
+            "x.bad.first",
+            "x.bad.empty",
+            "x.bad.upper",
+            "x.bad.space",
+            "x.bad.last",
+        ] {
+            assert!(
+                !loaded.presentation_mode.contains_key(bad),
+                "invalid mode entry {bad} must be dropped on load"
+            );
+        }
+        for i in 0..14usize {
+            let old_key = format!("x.mod.k{i:03}");
+            assert!(
+                !loaded.presentation_mode.contains_key(&old_key),
+                "oldest entry {old_key} must be evicted past 256 kinds"
+            );
+        }
+        for i in 14..270usize {
+            let key = format!("x.mod.k{i:03}");
+            let expected = modes[i % modes.len()];
+            assert_eq!(
+                loaded.presentation_mode.get(&key).map(String::as_str),
+                Some(expected),
+                "newest entry {key} must be retained with mode {expected}"
+            );
+        }
+
+        // 2. Non-string JSON values are dropped without corrupting prefs or consuming cap slots.
+        let mut mixed = vec![
+            r#""x.bad.num":42"#.to_string(),
+            r#""x.bad.null":null"#.to_string(),
+            r#""x.bad.bool":true"#.to_string(),
+            r#""x.bad.arr":["open"]"#.to_string(),
+            r#""x.bad.obj":{"mode":"open"}"#.to_string(),
+        ];
+        for i in 0..256usize {
+            let mode = modes[i % modes.len()];
+            mixed.push(format!(r#""x.keep.k{i:03}":"{mode}""#));
+        }
+        fs::write(&path, format!(r#"{{"presentationMode":{{{}}}}}"#, mixed.join(","))).unwrap();
+
+        let loaded_mixed = LocalPrefs::load_from(&path);
+        assert!(
+            !dir.join("prefs.json.bak").exists(),
+            "non-string presentationMode values must be dropped, not mark prefs corrupt"
+        );
+        assert_eq!(loaded_mixed.presentation_mode.len(), 256);
+        for i in 0..256usize {
+            let key = format!("x.keep.k{i:03}");
+            assert_eq!(
+                loaded_mixed.presentation_mode.get(&key).map(String::as_str),
+                Some(modes[i % modes.len()])
+            );
+        }
+
+        // 3. Duplicate key takes its latest position and value; invalid override drops the key.
+        let mut dup = Vec::new();
+        dup.push(r#""x.dup.k000":"open""#.to_string());
+        for i in 1..=257usize {
+            dup.push(format!(r#""x.dup.k{i:03}":"folded""#));
+        }
+        dup.push(r#""x.dup.k255":"bogus""#.to_string());
+        dup.push(r#""x.dup.k000":"hidden""#.to_string());
+        fs::write(&path, format!(r#"{{"presentationMode":{{{}}}}}"#, dup.join(","))).unwrap();
+
+        let loaded_dup = LocalPrefs::load_from(&path);
+        assert_eq!(loaded_dup.presentation_mode.len(), 256);
+        assert_eq!(
+            loaded_dup.presentation_mode.get("x.dup.k000").map(String::as_str),
+            Some("hidden"),
+            "key updated at the end must be kept as newest with its updated mode"
+        );
+        assert!(
+            !loaded_dup.presentation_mode.contains_key("x.dup.k001"),
+            "oldest surviving key must be evicted once k000 moves to the end"
+        );
+        assert!(
+            !loaded_dup.presentation_mode.contains_key("x.dup.k255"),
+            "key overridden with an invalid mode must be dropped"
+        );
+
+        // 4. Null presentationMode loads cleanly as empty.
+        fs::write(&path, br#"{"presentationMode":null}"#).unwrap();
+        let loaded_null = LocalPrefs::load_from(&path);
+        assert!(!dir.join("prefs.json.bak").exists());
+        assert!(loaded_null.presentation_mode.is_empty());
+
+        // 5. save_to also strips invalid modes and bounds to 256 entries.
+        let mut dirty = LocalPrefs::default();
+        dirty.presentation_mode.insert("x.bad.save".into(), "slides".into());
+        for i in 0..265usize {
+            dirty
+                .presentation_mode
+                .insert(format!("x.save.k{i:03}"), modes[i % modes.len()].into());
+        }
+        dirty.save_to(&path).expect("save should succeed");
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).expect("saved json parses");
+        let saved_map = raw["presentationMode"].as_object().expect("presentationMode object");
+        assert_eq!(saved_map.len(), 256);
+        assert!(!saved_map.contains_key("x.bad.save"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t132_x291_prefs_round_trip() {
+        let dir = std::env::temp_dir().join(format!("pp-prefs-t132-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+
+        // Defaults match web/theme.js:106-110 (quoteReply: true, askPipQuote: true, quoteStyle: "fade").
+        let defaults = LocalPrefs::default();
+        assert!(defaults.quote_reply);
+        assert!(defaults.ask_pip_quote);
+        assert_eq!(defaults.quote_style, QuoteStyle::Fade);
+
+        // An old prefs.json without the quote fields loads with those defaults and no .bak.
+        fs::write(&path, br#"{"themeId":"gruvbox"}"#).unwrap();
+        let from_old = LocalPrefs::load_from(&path);
+        assert!(from_old.quote_reply);
+        assert!(from_old.ask_pip_quote);
+        assert_eq!(from_old.quote_style, QuoteStyle::Fade);
+        assert!(!dir.join("prefs.json.bak").exists());
+
+        // Non-default switches and every QuoteStyle variant round-trip with web JSON field names.
+        for style in QuoteStyle::ALL.iter().copied() {
+            let prefs = LocalPrefs {
+                quote_reply: false,
+                ask_pip_quote: false,
+                quote_style: style,
+                ..LocalPrefs::default()
+            };
+            prefs.save_to(&path).expect("save prefs");
+            let raw: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).expect("saved json parses");
+            assert_eq!(raw["quoteReply"], serde_json::Value::Bool(false));
+            assert_eq!(raw["askPipQuote"], serde_json::Value::Bool(false));
+            assert_eq!(raw["quoteStyle"], serde_json::Value::String(style.id().into()));
+
+            let loaded = LocalPrefs::load_from(&path);
+            assert!(!loaded.quote_reply);
+            assert!(!loaded.ask_pip_quote);
+            assert_eq!(loaded.quote_style, style);
+        }
+
+        // Unknown future quoteStyle falls back to Fade without marking prefs corrupt (web quoteStyleOf).
+        fs::write(
+            &path,
+            br#"{"quoteReply":true,"askPipQuote":false,"quoteStyle":"future-style"}"#,
+        )
+        .unwrap();
+        let unknown = LocalPrefs::load_from(&path);
+        assert!(unknown.quote_reply);
+        assert!(!unknown.ask_pip_quote);
+        assert_eq!(unknown.quote_style, QuoteStyle::Fade);
+        assert!(!dir.join("prefs.json.bak").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

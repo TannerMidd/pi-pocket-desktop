@@ -1,10 +1,12 @@
 use pp_protocol::types::SessionListItem;
-use pp_state::{ConnectionStatus, InspectorTab, RailDestination, folder_color_hex};
-use rune::{Color, Cursor, El, Icon, ScrollSpec, TextStyle, col, el, row, text};
-use rune_kit::{Kit, ScrollBar};
+use pp_state::{
+    ConnectionStatus, InspectorTab, Priority, RailDestination, SessionMark, Slot, folder_color_hex,
+};
+use rune::{Color, Current, Cursor, El, Icon, ScrollSpec, Side, TextStyle, col, el, row, text};
+use rune_kit::Kit;
 
 use crate::app_state::DesktopState;
-use crate::theme_kit::{PocketTokens, color_u32};
+use crate::theme_kit::{PocketScrollBar, PocketTokens, color_u32};
 use crate::ui::icons;
 
 fn user_initials(name: &str) -> String {
@@ -20,6 +22,24 @@ fn user_initials(name: &str) -> String {
     }
 }
 
+/// Makes `body` a named rail button that Tab, Space and Return reach: role, accessible name,
+/// tooltip to the right (so it never covers the next rail button), and `aria-current` when it
+/// is the open place. Rune hides the tooltip on press until the pointer leaves the button.
+fn rail_button(body: El, name: impl Into<String>, tooltip: impl Into<String>, current: bool) -> El {
+    let body = body
+        .role("button")
+        .focusable(true)
+        .press_on_return()
+        .label(name)
+        .help(tooltip)
+        .help_side(Side::Right);
+    if current {
+        body.current(Current::Page)
+    } else {
+        body
+    }
+}
+
 fn connection_dot_color(status: &ConnectionStatus, t: &PocketTokens) -> Color {
     match status {
         ConnectionStatus::Connected { .. } => t.ok,
@@ -31,21 +51,18 @@ fn connection_dot_color(status: &ConnectionStatus, t: &PocketTokens) -> Color {
 }
 
 fn session_tile_status_color(
-    sess: &SessionListItem,
+    mark: SessionMark,
     folder_color: Color,
-    is_unread: bool,
     t: &PocketTokens,
 ) -> (Color, bool) {
-    if sess.approval.is_some() {
-        (t.warn, true)
-    } else if sess.is_failed() || sess.has_failed_agents() || sess.limited.is_some() {
-        (t.err, true)
-    } else if sess.busy || sess.waiting || sess.background.unwrap_or(0) > 0 {
-        (t.brand, true)
-    } else if is_unread {
-        (folder_color, true)
-    } else {
-        (folder_color.alpha(0.65), false)
+    match mark {
+        SessionMark::Waiting => (t.warn, true),
+        SessionMark::Limited => (t.warn, false),
+        SessionMark::Working => (t.brand, true),
+        SessionMark::Failed => (t.err, true),
+        SessionMark::FailedSeen => (t.err.alpha(0.65), false),
+        SessionMark::Fresh => (folder_color, true),
+        SessionMark::Seen => (folder_color.alpha(0.65), false),
     }
 }
 
@@ -65,7 +82,8 @@ fn render_badge_pill(count: usize, fg: Color, bg: Color, t: &PocketTokens) -> El
         .child(
             text(label)
                 .font(TextStyle::new(8.5, 700.0).lh(10.0))
-                .color(fg),
+                .color(fg)
+                .a11y_hidden(),
         )
 }
 
@@ -75,14 +93,11 @@ struct NavItemSpec<'a> {
     icon: &'static Icon,
     active: bool,
     badge: Option<(usize, Color, Color)>,
-    tooltip: &'static str,
+    tooltip: String,
     t: &'a PocketTokens,
 }
 
-fn render_nav_item(
-    spec: NavItemSpec<'_>,
-    on_click: impl Fn(&mut DesktopState) + 'static,
-) -> El {
+fn render_nav_item(spec: NavItemSpec<'_>, on_click: impl Fn(&mut DesktopState) + 'static) -> El {
     let t = spec.t;
     let label_style = TextStyle::new(9.5, if spec.active { 580.0 } else { 460.0 }).lh(11.5);
     let fg = if spec.active { t.text } else { t.muted };
@@ -100,11 +115,11 @@ fn render_nav_item(
         .center()
         .child(icons::svg(spec.icon, 17.0, icon_fg));
 
-    let left_pip = el()
-        .w(2.5)
-        .h(18.0)
-        .radius(t.r_pill)
-        .fill(if spec.active { t.brand } else { Color::TRANSPARENT });
+    let left_pip = el().w(2.5).h(18.0).radius(t.r_pill).fill(if spec.active {
+        t.brand
+    } else {
+        Color::TRANSPARENT
+    });
 
     let right_balance = el().w(2.5).h(18.0);
 
@@ -120,14 +135,18 @@ fn render_nav_item(
         .fill(base_fill)
         .hover_fill(if spec.active { t.card_raised } else { t.card })
         .cursor(Cursor::Pointer)
-        .help(spec.tooltip)
         .on_press(on_click)
         .child(icon_slot)
         .child(text(spec.label).font(label_style).color(fg).truncate());
+    let name = match spec.badge {
+        Some((count, ..)) => format!("{} ({count})", spec.label),
+        None => spec.label.to_string(),
+    };
+    button_body = rail_button(button_body, name, spec.tooltip, spec.active);
 
     if let Some((count, badge_fg, badge_bg)) = spec.badge {
-        button_body = button_body
-            .child(render_badge_pill(count, badge_fg, badge_bg, t).absolute(30.0, 2.0));
+        button_body =
+            button_body.child(render_badge_pill(count, badge_fg, badge_bg, t).absolute(30.0, 2.0));
     }
 
     row()
@@ -150,25 +169,51 @@ fn render_account_button(s: &DesktopState, active: bool, t: &PocketTokens) -> El
     } else {
         Color::TRANSPARENT
     };
+    let avatar_border = if active {
+        t.brand.alpha(0.55)
+    } else {
+        t.hair_strong
+    };
+
+    let avatar_face = if let Some(ver) = s.avatar_version_for(&s.app.user.id, None) {
+        s.request_avatar_image(&s.app.user.id, ver);
+        let cache_key = DesktopState::avatar_image_key(&s.app.user.id, ver);
+        if let Some(img) = s.decoded_images.get(&cache_key)
+            && img.error().is_none()
+        {
+            Some(
+                el().key("rail-account-avatar-img")
+                    .size(25.0, 25.0)
+                    .radius(12.5)
+                    .clip_rounded(12.5)
+                    .fill(t.card_raised)
+                    .border(1.0, avatar_border)
+                    .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
+            )
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let avatar_core = avatar_face.unwrap_or_else(|| {
+        el().size(25.0, 25.0)
+            .radius(t.r_pill)
+            .fill(if active { t.brand_soft } else { t.card_raised })
+            .border(1.0, avatar_border)
+            .center()
+            .child(
+                text(initials)
+                    .font(TextStyle::new(10.0, 640.0).lh(12.0))
+                    .color(if active { t.brand } else { t.text })
+                    .a11y_hidden(),
+            )
+    });
 
     let avatar = el()
         .size(25.0, 25.0)
-        .radius(t.r_pill)
-        .fill(if active { t.brand_soft } else { t.card_raised })
-        .border(
-            1.0,
-            if active {
-                t.brand.alpha(0.55)
-            } else {
-                t.hair_strong
-            },
-        )
-        .center()
-        .child(
-            text(initials)
-                .font(TextStyle::new(10.0, 640.0).lh(12.0))
-                .color(if active { t.brand } else { t.text }),
-        )
+        .child(avatar_core)
         .child(
             el().size(7.5, 7.5)
                 .radius(t.r_pill)
@@ -177,11 +222,11 @@ fn render_account_button(s: &DesktopState, active: bool, t: &PocketTokens) -> El
                 .absolute(18.0, 18.0),
         );
 
-    let left_pip = el()
-        .w(2.5)
-        .h(18.0)
-        .radius(t.r_pill)
-        .fill(if active { t.brand } else { Color::TRANSPARENT });
+    let left_pip = el().w(2.5).h(18.0).radius(t.r_pill).fill(if active {
+        t.brand
+    } else {
+        Color::TRANSPARENT
+    });
 
     let right_balance = el().w(2.5).h(18.0);
 
@@ -197,17 +242,24 @@ fn render_account_button(s: &DesktopState, active: bool, t: &PocketTokens) -> El
         .fill(base_fill)
         .hover_fill(if active { t.card_raised } else { t.card })
         .cursor(Cursor::Pointer)
-        .help(if s.app.user.name.is_empty() {
-            format!("Account · {}", s.app.connection.label())
-        } else {
-            format!("{} · {}", s.app.user.name, s.app.connection.label())
-        })
         .on_press(|s: &mut DesktopState| {
+            s.sync_account_name_from_state();
             s.app.rail_dest = RailDestination::Account;
             s.app.sidebar_folded = false;
         })
         .child(avatar)
         .child(text("Account").font(label_style).color(fg).truncate());
+    let tip = if s.app.user.name.is_empty() {
+        format!("Account · {}", s.app.connection.label())
+    } else {
+        format!("{} · {}", s.app.user.name, s.app.connection.label())
+    };
+    let name = if s.app.user.name.is_empty() {
+        tip.clone()
+    } else {
+        format!("Account · {tip}")
+    };
+    let button_body = rail_button(button_body, name, tip, active);
 
     row()
         .key("rail-dest-Account")
@@ -223,15 +275,31 @@ fn render_folded_session_tile(
     slot: usize,
     sess: &SessionListItem,
     is_active: bool,
-    is_unread: bool,
+    mark: SessionMark,
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
     let folder_color = color_u32(folder_color_hex(&sess.cwd));
-    let (dot_color, filled_dot) = session_tile_status_color(sess, folder_color, is_unread, t);
+    let (dot_color, filled_dot) = session_tile_status_color(mark, folder_color, t);
     let sess_id = sess.id;
 
-    let status_dot = if filled_dot {
+    let status_dot = if mark == SessionMark::Working {
+        // OWN-1c: the folded rail draws the web's working square (`web/style.css:8823-8859`).
+        crate::ui::working_mark::working_mark(
+            crate::ui::working_mark::WorkingKind::Quadrant,
+            7.0,
+            dot_color,
+            &format!("rail-working-{sess_id}"),
+            t,
+        )
+    } else if mark == SessionMark::Limited {
+        el().size(7.0, 7.0)
+            .radius(t.r_pill)
+            .fill(Color::TRANSPARENT)
+            .border(1.4, dot_color)
+            .center()
+            .child(el().size(2.0, 2.0).radius(t.r_pill).fill(dot_color))
+    } else if filled_dot {
         el().size(6.5, 6.5).radius(t.r_pill).fill(dot_color)
     } else {
         el().size(6.5, 6.5)
@@ -242,13 +310,13 @@ fn render_folded_session_tile(
 
     let border_col = if is_active {
         folder_color
-    } else if sess.approval.is_some() {
+    } else if mark == SessionMark::Waiting {
         t.warn.alpha(0.55)
     } else {
         t.hair
     };
 
-    row()
+    let tile = row()
         .key(format!("rail-folded-sess-{sess_id}"))
         .w(44.0)
         .h(30.0)
@@ -261,22 +329,20 @@ fn render_folded_session_tile(
         .border(1.0, border_col)
         .hover_fill(t.card_raised)
         .cursor(Cursor::Pointer)
-        .help(format!(
-            "[{}] {} · {}",
-            slot,
-            sess.display_title(),
-            sess.folder_basename()
-        ))
         .on_press(move |s: &mut DesktopState| {
             s.select_session(sess_id);
         })
         .child(el().w(2.5).h(14.0).radius(2.0).fill(folder_color))
-        .child(
-            text(slot.to_string())
-                .font(k.ty.mono)
-                .color(if is_active { t.text } else { t.muted }),
-        )
-        .child(status_dot)
+        .child(text(slot.to_string()).font(k.ty.mono).color(if is_active {
+            t.text
+        } else {
+            t.muted
+        }))
+        .child(status_dot);
+    let place = format!("{} · {}", sess.display_title(), sess.folder_basename());
+    let name = format!("{slot} · {place}");
+    let tip = format!("[{slot}] {place}");
+    rail_button(tile, name, tip, is_active)
 }
 
 fn render_utility_button(
@@ -286,24 +352,27 @@ fn render_utility_button(
     t: &PocketTokens,
     on_click: impl Fn(&mut DesktopState) + 'static,
 ) -> El {
-    el().key(key)
+    let body = el()
+        .key(key)
         .size(34.0, 34.0)
         .center()
         .radius(t.r_control)
         .fill(Color::TRANSPARENT)
         .hover_fill(t.card)
         .cursor(Cursor::Pointer)
-        .help(tooltip)
         .on_press(on_click)
-        .child(child)
+        .child(child);
+    rail_button(body, tooltip.clone(), tooltip, false)
 }
 
 /// Renders the 56px left Places navigation rail flush against the Sidebar.
 pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
     let t = k.ext::<PocketTokens>();
     let on_home = s.app.active_session.is_none();
-    let needs_you = s.app.needs_you_count();
-    let working = s.app.working_count();
+    let priority = Priority::new(&s.app);
+    let needs_you = priority.count(Slot::Needs);
+    // X-86: the Activity badge counts what works and waits, as the web rail (`workCounts`).
+    let work = priority.work_counts();
     let busy_subagents: usize = s
         .app
         .sessions
@@ -318,40 +387,51 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
         })
         .sum();
 
-    // Top π brand mark button (solid coral rounded square returning Home)
+    // Top π brand mark button (Pocket: a tile in the accent fill; Lantern: the π alone), returning Home
     let brand_btn = el()
         .key("rail-brand-home")
         .size(36.0, 36.0)
         .center()
         .radius(t.r_card)
-        .fill(t.brand)
-        .hover_fill(t.brand.alpha(0.88))
+        .fill(t.mark_fill)
+        .hover_fill(t.mark_fill_hover)
         .cursor(Cursor::Pointer)
-        .help(if on_home {
-            "Pi Pocket Home"
-        } else {
-            "Return to Pi Pocket Home"
-        })
         .on_press(|s: &mut DesktopState| {
             s.run_named_action("home");
         })
         .child(
             text("π")
-                .font(TextStyle::new(22.0, 720.0).lh(24.0))
-                .color(t.brand_ink),
+                .font(TextStyle::new(22.0, t.mark_weight).lh(24.0))
+                .color(t.mark_ink)
+                .a11y_hidden(),
         );
+    let brand_btn = rail_button(
+        brand_btn,
+        "Home",
+        if on_home {
+            "Pi Pocket Home"
+        } else {
+            "Return to Pi Pocket Home"
+        },
+        on_home,
+    );
 
     let dest_active = |d: RailDestination| s.app.rail_dest == d && !s.app.sidebar_folded;
 
     let sessions_badge = if needs_you > 0 {
-        Some((needs_you, t.brand_ink, t.brand))
+        Some((needs_you, t.pane, t.warn))
     } else {
         None
     };
 
-    let activity_count = working + needs_you;
+    let activity_count = work.total();
+    let activity_tip = if activity_count > 0 {
+        format!("Activity feed · {}", work.words())
+    } else {
+        "Activity feed".to_string()
+    };
     let activity_badge = if activity_count > 0 {
-        Some((activity_count, t.ink_on(t.text), t.text))
+        Some((activity_count, t.count_ink, t.count_fill))
     } else {
         None
     };
@@ -374,7 +454,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
                 icon: &icons::CHAT,
                 active: dest_active(RailDestination::Sessions),
                 badge: sessions_badge,
-                tooltip: "Sessions",
+                tooltip: "Sessions".into(),
                 t: &t,
             },
             |s: &mut DesktopState| {
@@ -389,12 +469,16 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
                 icon: &icons::PULSE,
                 active: dest_active(RailDestination::Activity),
                 badge: activity_badge,
-                tooltip: "Activity feed",
+                tooltip: activity_tip,
                 t: &t,
             },
             |s: &mut DesktopState| {
+                let already_open = crate::ui::sidebar::is_activity_page_open(s);
                 s.app.rail_dest = RailDestination::Activity;
                 s.app.sidebar_folded = false;
+                if already_open {
+                    s.send_command(crate::worker::BackendCommand::LoadRunningBoard);
+                }
             },
         ))
         .child(render_nav_item(
@@ -404,7 +488,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
                 icon: &icons::LAYERS,
                 active: false,
                 badge: boards_badge,
-                tooltip: "Running & subagent boards",
+                tooltip: "Running & subagent boards".into(),
                 t: &t,
             },
             |s: &mut DesktopState| {
@@ -418,7 +502,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
                 icon: &icons::SLIDERS,
                 active: dest_active(RailDestination::Tools),
                 badge: None,
-                tooltip: "Workspace tools",
+                tooltip: "Workspace tools".into(),
                 t: &t,
             },
             |s: &mut DesktopState| {
@@ -426,33 +510,39 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
                 s.app.sidebar_folded = false;
             },
         ))
-        .child({
-            let design_active = s.app.inspector == InspectorTab::Design;
-            let design_count = s
-                .app
-                .active_session
-                .map(|cid| s.design_artifacts_for(cid).len())
-                .unwrap_or(0);
-            let design_badge = if design_count > 0 && !design_active {
-                Some((design_count, t.brand_ink, t.brand))
-            } else {
-                None
-            };
-            render_nav_item(
-                NavItemSpec {
-                    key: "rail-dest-Design".to_string(),
-                    label: "Design",
-                    icon: &icons::ARTIFACT,
-                    active: design_active,
-                    badge: design_badge,
-                    tooltip: "Design Studio",
-                    t: &t,
-                },
-                |s: &mut DesktopState| {
-                    s.run_named_action("design");
-                },
+        .children(
+            crate::ui::server_compat::server_feature_available(
+                s,
+                crate::ui::server_compat::ServerFeature::DesignStudio,
             )
-        });
+            .then(|| {
+                let design_active = s.app.inspector == InspectorTab::Design;
+                let design_count = s
+                    .app
+                    .active_session
+                    .map(|cid| s.design_artifacts_for(cid).len())
+                    .unwrap_or(0);
+                let design_badge = if design_count > 0 && !design_active {
+                    Some((design_count, t.count_ink, t.count_fill))
+                } else {
+                    None
+                };
+                render_nav_item(
+                    NavItemSpec {
+                        key: "rail-dest-Design".to_string(),
+                        label: "Design",
+                        icon: &icons::ARTIFACT,
+                        active: design_active,
+                        badge: design_badge,
+                        tooltip: "Design Studio".into(),
+                        t: &t,
+                    },
+                    |s: &mut DesktopState| {
+                        s.run_named_action("design");
+                    },
+                )
+            }),
+        );
 
     // Middle area: flexible spacer, or compact 1..9 session tiles when sidebar is folded
     let middle = if s.app.sidebar_folded {
@@ -465,11 +555,11 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
             .border(1.0, t.brand.alpha(0.35))
             .hover_fill(t.brand.alpha(0.24))
             .cursor(Cursor::Pointer)
-            .help("New Session")
             .on_press(|s: &mut DesktopState| {
                 s.run_named_action("new-session");
             })
             .child(icons::svg(&icons::PLUS, 15.0, t.brand));
+        let new_btn = rail_button(new_btn, "New session", "New session", false);
 
         let mut tiles = col()
             .key("rail-folded-sessions-scroll")
@@ -480,23 +570,13 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
             .items_center()
             .gap(4.0);
 
-        for (idx, sess) in s
-            .app
-            .ordered_sessions_for_shortcuts()
-            .into_iter()
-            .take(9)
-            .enumerate()
-        {
-            let seen = s.app.seen_at.get(&sess.id).copied().unwrap_or(0);
-            let is_unread = sess
-                .ended_at
-                .is_some_and(|e| e.max(sess.updated_at) > seen)
-                || sess.chat_at.is_some_and(|c| c > seen);
+        for (idx, sess) in priority.workspace_order().into_iter().take(9).enumerate() {
+            let mark = priority.session_mark(sess);
             tiles = tiles.child(render_folded_session_tile(
                 idx + 1,
                 sess,
                 s.app.active_session == Some(sess.id),
-                is_unread,
+                mark,
                 &t,
                 k,
             ));
@@ -511,7 +591,7 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
             .gap(5.0)
             .child(el().w(28.0).h(1.0).fill(t.hair))
             .child(new_btn)
-            .child(tiles.scroll_bar(k))
+            .child(tiles.pocket_scroll_bar(k))
     } else {
         el().key("rail-spacer").grow(1.0)
     };
@@ -528,7 +608,11 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
         icons::svg(
             &icons::SIDEBAR,
             16.0,
-            if s.app.sidebar_folded { t.text } else { t.muted },
+            if s.app.sidebar_folded {
+                t.text
+            } else {
+                t.muted
+            },
         ),
         &t,
         |s: &mut DesktopState| {
@@ -584,4 +668,275 @@ pub fn render_rail(s: &DesktopState, k: &Kit) -> El {
         .child(nav_group)
         .child(middle)
         .child(bottom_controls)
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Runtime};
+
+    use crate::app_state::DesktopState;
+    use crate::theme_kit::{PocketTokens, build_kit_cached_for_state, tooltip_look};
+
+    fn run(st: DesktopState) -> Runtime<DesktopState> {
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        rt
+    }
+
+    fn light_state() -> DesktopState {
+        let mut st = DesktopState::default();
+        st.app.palette_index = pp_state::palette_by_id("pocket-light")
+            .map(|(i, _)| i)
+            .expect("pocket-light palette");
+        st
+    }
+
+    fn rail_path(rt: &Runtime<DesktopState>) -> String {
+        rt.elements()
+            .into_iter()
+            .find(|e| matches!(e.key.as_deref(), Some("rail" | "rail-memo")))
+            .map(|e| e.path)
+            .expect("rail is drawn")
+    }
+
+    /// Every rail element with a tooltip: (path, role, name, help, rect).
+    fn rail_buttons(rt: &Runtime<DesktopState>) -> Vec<rune::ElementInfo> {
+        let root = rail_path(rt);
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.path.starts_with(&root) && e.help.is_some())
+            .collect()
+    }
+
+    fn center(r: [f32; 4]) -> (f32, f32) {
+        (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+    }
+
+    fn key_rect(rt: &Runtime<DesktopState>, key: &str) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .map(|e| e.rect)
+            .unwrap_or_else(|| panic!("no element keyed {key}"))
+    }
+
+    fn hover_until_tip(rt: &mut Runtime<DesktopState>, at: (f32, f32), clock: &mut f64) {
+        rt.pointer_move(at.0, at.1);
+        *clock += 1.0 / 60.0;
+        rt.frame(*clock);
+        *clock += 1.0;
+        rt.frame(*clock);
+    }
+
+    #[test]
+    fn every_rail_button_has_a_role_and_a_name() {
+        for folded in [false, true] {
+            let mut st = DesktopState::default();
+            st.app.sidebar_folded = folded;
+            let rt = run(st);
+            let buttons = rail_buttons(&rt);
+            assert!(
+                buttons.len() >= 10,
+                "folded={folded}: {} rail buttons",
+                buttons.len()
+            );
+            for b in &buttons {
+                assert_eq!(b.role, "button", "{} must be a button", b.path);
+                assert!(b.focusable, "{} must take keyboard focus", b.path);
+                let name = b
+                    .accessible_name
+                    .clone()
+                    .or(b.label.clone())
+                    .unwrap_or_default();
+                assert!(!name.trim().is_empty(), "{} has no accessible name", b.path);
+                let quoted = format!("\"{name}\"");
+                for issue in rt.a11y_audit() {
+                    assert!(
+                        !issue.detail.contains(&quoted),
+                        "rail button {name}: {:?} {}",
+                        issue.rule,
+                        issue.detail
+                    );
+                }
+            }
+            let rail_issues: Vec<_> = rt
+                .a11y_audit()
+                .into_iter()
+                .filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with("rail")))
+                .map(|i| format!("{:?} {}", i.rule, i.detail))
+                .collect();
+            assert!(rail_issues.is_empty(), "folded={folded}: {rail_issues:?}");
+        }
+    }
+
+    #[test]
+    fn tooltip_uses_the_palette_in_dark_and_light_themes() {
+        for (st, dark) in [(DesktopState::default(), true), (light_state(), false)] {
+            let k = build_kit_cached_for_state(&st);
+            let t = k.ext::<PocketTokens>();
+            assert_eq!(t.is_light, !dark);
+            let mut rt = run(st);
+            let mut clock = 2.0;
+            let at = center(key_rect(&rt, "rail-settings"));
+            hover_until_tip(&mut rt, at, &mut clock);
+            let (text, _) = rt.help_tooltip().expect("settings tooltip shows on hover");
+            assert_eq!(text, "Settings & Auto-Compact");
+            let look = rt.core().help_look();
+            let want = tooltip_look(&k);
+            assert_eq!(look.fill, want.fill);
+            assert_eq!(
+                look.fill, t.card_raised,
+                "tooltip fill is the raised card token"
+            );
+            assert_eq!(look.ink, t.text, "tooltip ink is the text token");
+            let white = rune::Color::WHITE;
+            if dark {
+                assert_ne!(look.fill, white, "no white tooltip in a dark theme");
+                assert!(
+                    crate::theme_kit::relative_luminance(look.fill) < 0.1,
+                    "dark theme tooltip must be dark"
+                );
+            }
+            assert!(crate::theme_kit::contrast_ratio(look.fill, look.ink) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn rail_tooltip_opens_to_the_right_of_the_rail() {
+        let mut rt = run(DesktopState::default());
+        let mut clock = 2.0;
+        let r = key_rect(&rt, "rail-appearance");
+        hover_until_tip(&mut rt, center(r), &mut clock);
+        let (_, tip) = rt.help_tooltip().expect("tooltip shows");
+        assert!(
+            tip[0] >= r[0] + r[2],
+            "tooltip {tip:?} must sit right of button {r:?}"
+        );
+    }
+
+    #[test]
+    fn press_closes_the_tooltip_and_it_stays_closed() {
+        for key in [
+            "rail-dest-Activity",
+            "rail-dest-Tools",
+            "rail-settings",
+            "rail-toggle-sidebar",
+        ] {
+            let mut rt = run(DesktopState::default());
+            let mut clock = 2.0;
+            let at = center(key_rect(&rt, key));
+            hover_until_tip(&mut rt, at, &mut clock);
+            assert!(rt.help_tooltip().is_some(), "{key}: tooltip shows on hover");
+            rt.pointer_down(at.0, at.1);
+            clock += 1.0 / 60.0;
+            rt.frame(clock);
+            rt.pointer_up(at.0, at.1);
+            for _ in 0..4 {
+                clock += 1.0 / 60.0;
+                rt.frame(clock);
+            }
+            clock += 1.5;
+            rt.frame(clock);
+            assert!(
+                rt.help_tooltip().is_none(),
+                "{key}: tooltip must stay closed after a press"
+            );
+        }
+    }
+
+    #[test]
+    fn return_on_a_focused_rail_button_opens_its_place() {
+        let mut rt = run(DesktopState::default());
+        assert_ne!(rt.state.app.rail_dest, pp_state::RailDestination::Tools);
+        rt.focus_by_role("button", "Tools");
+        rt.frame(2.1);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(2.2);
+        assert_eq!(rt.state.app.rail_dest, pp_state::RailDestination::Tools);
+    }
+
+    #[test]
+    #[ignore = "Rune upstream (issues/INBOX.md, L-017): a press in the frame of the pointer move \
+                finds the tooltip Idle, so it does not suppress it; the tooltip opens 600 ms later"]
+    fn quick_click_shows_no_tooltip_after_it() {
+        // A click that lands in the same frame as the pointer move (a synthetic click from a
+        // test driver or a warp-and-click) must not open the tooltip later.
+        for key in ["rail-dest-Activity", "rail-settings"] {
+            let mut rt = run(DesktopState::default());
+            let mut clock = 2.0;
+            let at = center(key_rect(&rt, key));
+            rt.pointer_move(at.0, at.1);
+            rt.pointer_down(at.0, at.1);
+            rt.pointer_up(at.0, at.1);
+            for _ in 0..4 {
+                clock += 1.0 / 60.0;
+                rt.frame(clock);
+            }
+            clock += 1.5;
+            rt.frame(clock);
+            assert!(
+                rt.help_tooltip().is_none(),
+                "{key}: no tooltip after a quick click"
+            );
+        }
+    }
+
+    /// X-86: the Activity badge counts what works and waits, as web `workCounts`: 1 working
+    /// and 1 waiting session give 2; an unseen failed run needs the person but is not at work.
+    #[test]
+    fn t41_x86_activity_badge_counts_working_and_waiting_as_the_web() {
+        use pp_protocol::types::{SessionApprovalBrief, SessionListItem};
+
+        let mut st = DesktopState::default();
+        st.app.sessions = vec![
+            SessionListItem { id: 1, busy: true, updated_at: 3, ..SessionListItem::default() },
+            SessionListItem {
+                id: 2,
+                waiting: true,
+                updated_at: 2,
+                approval: Some(SessionApprovalBrief {
+                    id: "ask".into(),
+                    conversation_id: 2,
+                    tool: "bash".into(),
+                    subject: "ls".into(),
+                    reason: String::new(),
+                    requested_by: None,
+                    form: None,
+                    at: 1,
+                    count: 1,
+                }),
+                ..SessionListItem::default()
+            },
+            SessionListItem {
+                id: 3,
+                failed: Some(true),
+                ended_at: Some(1),
+                updated_at: 1,
+                ..SessionListItem::default()
+            },
+        ];
+        let rt = run(st);
+        let buttons = rail_buttons(&rt);
+        let activity = buttons
+            .iter()
+            .find(|e| e.label.as_deref().is_some_and(|l| l.starts_with("Activity")))
+            .expect("Activity button");
+        assert_eq!(activity.label.as_deref(), Some("Activity (2)"));
+        assert_eq!(activity.help.as_deref(), Some("Activity feed · 1 working · 1 waiting"));
+        let sessions = buttons
+            .iter()
+            .find(|e| e.label.as_deref().is_some_and(|l| l.starts_with("Sessions")))
+            .expect("Sessions button");
+        assert_eq!(sessions.label.as_deref(), Some("Sessions (2)"), "the call and the failure");
+    }
 }

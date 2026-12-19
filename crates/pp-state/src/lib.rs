@@ -1,17 +1,32 @@
+pub mod auth_flow;
+pub mod changes_view;
 pub mod commands;
 pub mod demo;
 pub mod family;
+pub mod paths;
 pub mod prefs;
+pub mod priority;
+pub mod priority_rows;
 pub mod reducer;
 pub mod state;
 pub mod surfaces_expr;
 pub mod themes;
 
+pub use auth_flow::{AuthFlowDone, AuthFlowState};
+pub use changes_view::*;
 pub use commands::*;
 pub use demo::*;
 pub use family::*;
 pub use pp_protocol::types;
 pub use prefs::*;
+pub use priority::{
+    Need, Priority, RowStatus, SeenClock, SessionMark, Slot, Work, WorkCounts, failing_count,
+    live_subagents, session_mark,
+};
+pub use priority_rows::{
+    FAMILY_SHOWN, PriorityItem, PriorityRow, family_filter, family_items, first_items, priority_rows,
+    row_count,
+};
 pub use reducer::*;
 pub use state::*;
 pub use surfaces_expr::*;
@@ -38,14 +53,16 @@ mod tests {
 
     #[test]
     fn palettes_and_folder_colors_are_complete_and_deterministic() {
-        assert_eq!(PALETTES.len(), 14);
+        assert_eq!(PALETTES.len(), 25);
         assert_eq!(PALETTES[0].id, "pocket-dark");
         assert_eq!(PALETTES[0].bg, 0x14161b);
         assert_eq!(PALETTES[0].brand, 0xff7a5c);
-        assert_eq!(PALETTES[1].id, "pocket-light");
-        assert!(PALETTES[1].is_light);
-        assert_eq!(PALETTES[2].id, "lantern");
-        assert_eq!(PALETTES[2].look_hint, ThemeLook::Lantern);
+        let (light_idx, light) = palette_by_id("pocket-light").unwrap();
+        assert_eq!(light_idx, 18, "the first light palette, after the 18 dark ones");
+        assert!(light.is_light);
+        let (lantern_idx, lantern) = palette_by_id("lantern").unwrap();
+        assert_eq!(lantern_idx, PALETTES.len() - 1);
+        assert_eq!(lantern.look_hint, ThemeLook::Lantern);
 
         for id in [
             "pocket-dark",
@@ -62,12 +79,23 @@ mod tests {
             "matte-black",
             "osaka-jade",
             "lumon",
+            "ethereal",
+            "flexoki-light",
+            "hackerman",
+            "last-horizon",
+            "lupine",
+            "miasma",
+            "retro-82",
+            "ristretto",
+            "solitude",
+            "vantablack",
+            "white",
         ] {
             assert!(palette_by_id(id).is_some(), "missing palette {id}");
         }
 
-        let c1 = folder_color_hex("/mnt/games/Development/pi-pocket-rune");
-        let c2 = folder_color_hex("/mnt/games/Development/pi-pocket-rune/");
+        let c1 = folder_color_hex("/home/user/Development/pi-pocket-rune");
+        let c2 = folder_color_hex("/home/user/Development/pi-pocket-rune/");
         assert_eq!(c1, c2);
         assert_eq!(SendMode::Steer.as_api_str(), "steer");
         assert_eq!(SendMode::FollowUp.as_api_str(), "followUp");
@@ -96,7 +124,8 @@ mod tests {
                     },
                 ],
             },
-        );
+        )
+        .expect("the delta fits");
         assert_eq!(blocks.len(), 2);
 
         // Incremental delta on block 1 using UTF-16 offset 6
@@ -109,7 +138,8 @@ mod tests {
                     text: "world!".into(),
                 }],
             },
-        );
+        )
+        .expect("the delta fits");
         assert_eq!(blocks.len(), 2);
         assert_eq!(
             blocks[0],
@@ -147,7 +177,8 @@ mod tests {
                     },
                 ],
             },
-        );
+        )
+        .expect("the delta fits");
         assert_eq!(blocks.len(), 2);
         assert_eq!(
             blocks[0],
@@ -181,6 +212,7 @@ mod tests {
                     from: None,
                     files: None,
                     at: None,
+                    presentation: None,
                 },
                 ClientEntry::Assistant {
                     id: 2,
@@ -201,7 +233,7 @@ mod tests {
             agent: AgentConfigView::default(),
             stats: ConversationStats::default(),
             clients: 1,
-            viewers: vec!["Tanner".into()],
+            viewers: vec!["Jordan".into()],
             approvals: Vec::new(),
             inbox: Some(vec![InboxItem {
                 id: 9,
@@ -235,6 +267,7 @@ mod tests {
                 versions: 2,
                 size: 512,
                 updated_at: 1000,
+                ..pp_protocol::types::SessionArtifact::default()
             }]),
             trust: None,
             authors: None,
@@ -242,7 +275,7 @@ mod tests {
             pins: Some(vec![PinItem {
                 entry_id: Some(2),
                 chat_id: None,
-                by: Some("Tanner".into()),
+                by: Some("Jordan".into()),
                 at: None,
             }]),
             turns: None,
@@ -256,6 +289,9 @@ mod tests {
             schedules: None,
             surfaces: None,
             surfaces_gone: None,
+            decisions: None,
+            linked_peers: None,
+            artifacts_ended: None,
         };
 
         apply_server_event(&mut state, ServerEvent::View(Box::new(full_view)));
@@ -276,6 +312,7 @@ mod tests {
                 from: None,
                 files: None,
                 at: None,
+                presentation: None,
             }],
             order: Some(vec![3]),
             order_from: Some(2),
@@ -302,7 +339,7 @@ mod tests {
                 ..ConversationStats::default()
             },
             clients: 2,
-            viewers: vec!["Tanner".into(), "Elena".into()],
+            viewers: vec!["Jordan".into(), "Elena".into()],
             approvals: Vec::new(),
             inbox: None,
             held: None,
@@ -323,6 +360,9 @@ mod tests {
             schedules: None,
             surfaces: None,
             surfaces_gone: None,
+            decisions: None,
+            linked_peers: None,
+            artifacts_ended: None,
         };
 
         apply_server_event(&mut state, ServerEvent::View(Box::new(inc_view)));
@@ -461,14 +501,15 @@ mod tests {
         let mut state = AppState::default();
         apply_demo_scene(&mut state, "chat");
 
-        let actions = query_launcher(&state, ">split");
+        let actions = query_launcher(&state, ">sidebar");
         assert!(!actions.is_empty());
         assert!(actions
             .iter()
             .all(|i| matches!(i.kind, LauncherItemKind::Action(_))));
         assert!(actions
             .iter()
-            .any(|i| matches!(i.kind, LauncherItemKind::Action("toggle-split"))));
+            .any(|i| matches!(i.kind, LauncherItemKind::Action("toggle-sidebar"))));
+        assert!(filter_slash_commands("/split").is_empty());
 
         let sessions = query_launcher(&state, "@lancet");
         assert!(!sessions.is_empty());
@@ -525,11 +566,6 @@ mod tests {
 
         apply_demo_scene(&mut state, "launcher");
         assert!(state.launcher_open);
-
-        apply_demo_scene(&mut state, "split");
-        assert_eq!(state.active_session, Some(101));
-        assert_eq!(state.split_session, Some(102));
-        assert!(state.split_room().is_some());
 
         apply_demo_scene(&mut state, "lantern");
         assert_eq!(state.look, ThemeLook::Lantern);
@@ -619,9 +655,18 @@ mod tests {
                 paused: None,
                 compact_before: Some(true),
                 version: None,
+                by: None,
+                paused_by: None,
+                held: None,
+                skipped: None,
+                skipped_at: None,
+                created_at: None,
             }]),
             surfaces: Some(s_map),
             surfaces_gone: None,
+            decisions: None,
+            linked_peers: None,
+            artifacts_ended: None,
         };
         apply_server_event(&mut state, ServerEvent::View(Box::new(full_view)));
 
@@ -671,6 +716,9 @@ mod tests {
             schedules: None,
             surfaces: Some(inc_surfaces),
             surfaces_gone: Some(vec!["surf-a".into()]),
+            decisions: None,
+            linked_peers: None,
+            artifacts_ended: None,
         };
         apply_server_event(&mut state, ServerEvent::View(Box::new(inc_view)));
 
@@ -709,6 +757,7 @@ mod tests {
                 prompt: Some(json!({ "label": "API key" })),
                 event: None,
                 ok: None,
+                login_type: None,
                 error: None,
                 details: None,
             }),
@@ -725,6 +774,7 @@ mod tests {
                 prompt: None,
                 event: None,
                 ok: Some(true),
+                login_type: None,
                 error: None,
                 details: None,
             }),
@@ -788,6 +838,7 @@ mod tests {
                     text: "ok\n".into(),
                     from: 0,
                     to: 3,
+                    ..Default::default()
                 },
             },
         );
@@ -935,9 +986,195 @@ mod tests {
         light.insert("background".into(), "#faf4ed".into());
         light.insert("foreground".into(), "#575279".into());
         light.insert("accent".into(), "#286983".into());
+        light.insert("mode".into(), "light".into());
         let light_pal = Palette::from_desktop_theme("Rose Pine Dawn", &light);
-        assert!(light_pal.is_light, "light bg should auto-detect is_light");
+        assert!(light_pal.is_light, "mode = light makes the palette light, as on the web (X-34)");
         assert_eq!(light_pal.bg, 0xfaf4ed);
         assert_eq!(light_pal.accent, 0x286983);
+    }
+
+    #[test]
+    fn notices_match_web_ttl_cap_undo_preservation_and_front_order() {
+        let mut st = AppState::new();
+
+        st.push_notice("info", "Copied reply");
+        assert_eq!(st.notices.len(), 1);
+        assert_eq!(st.notices[0].life_secs, crate::NOTICE_INFO_TTL_SECS);
+        assert_eq!(st.notices[0].remaining_secs, 4.5);
+
+        st.push_action_notice("info", "Archived 1 session", "Undo");
+        assert_eq!(st.notices.len(), 2);
+        let undo_id = st.notices[1].id;
+        assert_eq!(st.notices[1].life_secs, crate::NOTICE_ACTION_TTL_SECS);
+        assert_eq!(st.notices[1].remaining_secs, 7.0);
+        // Labeled action (Undo) takes front priority when nothing is hovered
+        assert_eq!(st.front_notice(None).map(|n| n.id), Some(undo_id));
+        // A currently hovered notice is NOT displaced by Undo
+        let first_id = st.notices[0].id;
+        assert_eq!(st.front_notice(Some(first_id)).map(|n| n.id), Some(first_id));
+
+        // Burst of 5 errors and 6 infos: web `kept()` keeps at most 2 errors + (3 - 2) = 1 other,
+        // while preserving the labeled Undo notice.
+        for i in 1..=5 {
+            st.push_notice("error", format!("Error {i}"));
+        }
+        for i in 1..=6 {
+            st.push_notice("info", format!("Info {i}"));
+        }
+
+        let errors: Vec<&str> = st
+            .notices
+            .iter()
+            .filter(|n| crate::is_error_notice_level(&n.level))
+            .map(|n| n.message.as_str())
+            .collect();
+        let others: Vec<&str> = st
+            .notices
+            .iter()
+            .filter(|n| n.label.is_none() && !crate::is_error_notice_level(&n.level))
+            .map(|n| n.message.as_str())
+            .collect();
+        let undos: Vec<&str> = st
+            .notices
+            .iter()
+            .filter(|n| n.label.is_some())
+            .map(|n| n.message.as_str())
+            .collect();
+
+        assert_eq!(errors, vec!["Error 4", "Error 5"]);
+        assert_eq!(others, vec!["Info 6"]);
+        assert_eq!(undos, vec!["Archived 1 session"]);
+        assert_eq!(
+            st.notices
+                .iter()
+                .find(|n| n.message == "Error 5")
+                .map(|n| n.life_secs),
+            Some(crate::NOTICE_ERROR_TTL_SECS)
+        );
+    }
+
+    /// TR-09 (+ST-15): `switched` is an answer to this tab's own switch; a late echo for an
+    /// older click must not move the session on screen.
+    #[test]
+    fn t01_tr09_switched_echo_never_moves_active_session() {
+        let mut state = AppState {
+            active_session: Some(2),
+            ..AppState::default()
+        };
+        for (seq, id) in [(1u64, 1u64), (2, 2)] {
+            apply_server_event(
+                &mut state,
+                ServerEvent::Switched(pp_protocol::types::SwitchedEvent {
+                    seq,
+                    conversation_id: Some(id),
+                }),
+            );
+            assert_eq!(state.active_session, Some(2), "after switched seq {seq}");
+        }
+        assert_eq!(state.switch_seq, 2);
+    }
+
+    #[test]
+    fn t04_l036_action_notice_front_over_queued_pi_finished_and_clear_all() {
+        let mut st = AppState::new();
+        for (title, body, tag) in [
+            (
+                "Pi finished · Billing Webhook",
+                "Reviewed retry backoff constants.",
+                "done-10",
+            ),
+            (
+                "Pi finished · Security Audit",
+                "Checked all response headers.",
+                "done-11",
+            ),
+        ] {
+            apply_server_event(
+                &mut st,
+                ServerEvent::Notify(pp_protocol::types::EmbedderNotifyEvent {
+                    title: title.into(),
+                    body: body.into(),
+                    url: String::new(),
+                    tag: tag.into(),
+                    urgency: "normal".into(),
+                    approval: None,
+                }),
+            );
+        }
+        assert_eq!(st.notices.len(), 2);
+
+        st.push_notice("info", "Copied reply");
+        assert_eq!(st.notices.len(), 3);
+        assert_eq!(
+            st.front_notice(None).map(|n| n.message.as_str()),
+            Some("Copied reply"),
+            "local action feedback must jump ahead of queued background notices"
+        );
+
+        // Another info notice of the same kind ("Copied …") replaces the earlier copy toast.
+        st.push_notice("info", "Copied export path");
+        assert_eq!(
+            st.notices
+                .iter()
+                .filter(|n| n.message.starts_with("Copied"))
+                .count(),
+            1,
+            "same-kind copy info notices must replace each other"
+        );
+        assert_eq!(
+            st.front_notice(None).map(|n| n.message.as_str()),
+            Some("Copied export path")
+        );
+
+        st.clear_notices();
+        assert!(st.notices.is_empty());
+        assert!(st.front_notice(None).is_none());
+    }
+
+    /// X-149: a `seen` mark from another device bumps `sessions_rev` (the sidebar memo key);
+    /// the same mark again does not.
+    #[test]
+    fn t57_x149_seen_from_another_device_bumps_sessions_rev() {
+        let mut st = AppState::default();
+        let before = st.sessions_rev;
+        apply_server_event(
+            &mut st,
+            ServerEvent::Seen(HashMap::from([("7".to_string(), 1_000_u64)])),
+        );
+        assert_eq!(st.seen_at.get(&7), Some(&1_000));
+        assert_ne!(st.sessions_rev, before, "a new mark must redraw the sidebar");
+
+        let after = st.sessions_rev;
+        apply_server_event(
+            &mut st,
+            ServerEvent::Seen(HashMap::from([("7".to_string(), 1_000_u64)])),
+        );
+        assert_eq!(st.sessions_rev, after, "the same mark changes nothing");
+    }
+
+    /// X-101 / X-130: a background list, a running board and a peek bump their revisions.
+    #[test]
+    fn t57_x101_x130_background_and_peeks_bump_their_revisions() {
+        let mut st = AppState::default();
+        apply_server_event(
+            &mut st,
+            ServerEvent::BackgroundLoaded {
+                conversation_id: 7,
+                tasks: Vec::new(),
+            },
+        );
+        assert_eq!(st.background_rev, 1);
+        apply_server_event(&mut st, ServerEvent::RunningBoardLoaded(Default::default()));
+        assert_eq!(st.background_rev, 2);
+        apply_server_event(
+            &mut st,
+            ServerEvent::Peek(pp_protocol::types::PeekSummary {
+                conversation_id: 7,
+                lines: Vec::new(),
+                agents: Vec::new(),
+                approvals: Vec::new(),
+            }),
+        );
+        assert_eq!(st.peeks_rev, 1);
     }
 }
