@@ -24,7 +24,7 @@ A native desktop app for [Pi Pocket](https://github.com/TannerMidd/pi-pocket), w
 - Uses the server's looks and palettes, and bundles the theme fonts.
 - Works with the keyboard: every main action is a Tab stop, and <kbd>F6</kbd> moves between panes.
 - Stops the servers that it started when you quit.
-- Updates itself from the GitHub releases, after a checksum check (on Linux, the `.deb` and the archive give you the install command).
+- Updates itself from the GitHub releases, after a checksum check (the `.deb` and the archives give you the install command).
 
 <p align="center">
   <img src="docs/images/agents.png" alt="The Agents panel beside the transcript: 4 running sessions, each with Stop and Open, and buttons for the full board and the Running board." width="85%">
@@ -32,30 +32,27 @@ A native desktop app for [Pi Pocket](https://github.com/TannerMidd/pi-pocket), w
 
 ## Install
 
-Download your file and `SHA256SUMS` from the [releases page](https://github.com/TannerMidd/pi-pocket-desktop/releases). Each file includes Node.js and the Pi Pocket server.
+Download a file and `SHA256SUMS` from the [releases page](https://github.com/TannerMidd/pi-pocket-desktop/releases). Each file includes Node.js and the Pi Pocket server.
 
-| Platform | File | Status |
-|---|---|---|
-| Linux x86_64 | `pi-pocket-desktop-linux-x86_64.tar.gz` | Tested live |
-| macOS, Apple silicon | `pi-pocket-desktop-macos-arm64.tar.gz` | Tests pass on CI; not run by a person |
-| macOS, Intel | `pi-pocket-desktop-macos-x64.tar.gz` | Built by the release workflow; not run by a person |
-| Windows x64 | `pi-pocket-desktop-windows-x64.zip` | Tests pass on CI; not run by a person |
+| Platform | Package | Other file | Status |
+|---|---|---|---|
+| Linux x86_64 | `pi-pocket-desktop-x86_64.AppImage` (no install), or `pi-pocket-desktop_<version>_amd64.deb` (Debian, Ubuntu) | `pi-pocket-desktop-linux-x86_64.tar.gz` with `install.sh` | Tested live |
+| macOS, Apple silicon | `pi-pocket-desktop-macos-arm64.dmg` | `pi-pocket-desktop-macos-arm64.tar.gz` | Tests pass on CI; not run by a person |
+| macOS, Intel | `pi-pocket-desktop-macos-x64.dmg` | `pi-pocket-desktop-macos-x64.tar.gz` | Built by the release workflow; not run by a person |
+| Windows x64 | `pi-pocket-desktop-windows-x64-setup.exe` (for your user, no admin rights) | `pi-pocket-desktop-windows-x64.zip` | Tests pass on CI; not run by a person |
 
 > [!IMPORTANT]
 > The app uses the same data folder as Pi Pocket, `~/.pi-pocket`. Make a copy of it before the first start.
 
-On Linux:
+Check the download with `sha256sum --ignore-missing -c SHA256SUMS` (macOS: `shasum -a 256`; Windows: `Get-FileHash`).
 
-```sh
-sha256sum --ignore-missing -c SHA256SUMS
-tar -xzf pi-pocket-desktop-linux-x86_64.tar.gz
-cd pi-pocket-desktop-linux-x86_64
-./install.sh
-```
+- **Linux:** `chmod +x pi-pocket-desktop-x86_64.AppImage`, then run it. For the `.deb`: `sudo apt install ./pi-pocket-desktop_<version>_amd64.deb`.
+- **macOS:** open the `.dmg` and drag **Pi Pocket Desktop** to Applications. The app is not notarized: at the first start, open **System Settings > Privacy & Security** and click **Open Anyway**.
+- **Windows:** run the setup program. It is not signed: in SmartScreen, select **More info**, then **Run anyway**. Smart App Control blocks it; use the `.zip` there.
 
-macOS, Windows, unsigned-build warnings, and uninstall: [docs/install.md](docs/install.md).
+Each step, the archives, and uninstall: [docs/install.md](docs/install.md).
 
-Updates: at start and every 6 hours, the app asks GitHub (`api.github.com`) for the newest release, with no token and no data about you; to turn it off, clear **Check for new versions automatically** in **Update Pi Pocket** (the **Pi Pocket Desktop** section).
+Updates: at start and every 6 hours, the app asks GitHub (`api.github.com`) for the newest release, with no token and no data about you. The AppImage, the macOS app, and the Windows setup install update in 1 click. For the `.deb` and the archives, the app downloads and checks the file and shows the command to install it. To turn the check off, clear **Check for new versions automatically** in **Update Pi Pocket**.
 
 ## Connecting to a server
 
