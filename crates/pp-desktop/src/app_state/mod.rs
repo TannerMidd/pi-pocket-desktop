@@ -324,6 +324,8 @@ pub struct DesktopState {
     pub overlay: Option<Overlay>,
     /// Show hidden folders in the folder picker (P-020).
     pub show_hidden_folders: bool,
+    /// Open new sessions in the server's default workspace (P-021).
+    pub always_default_folder: bool,
     /// SH-02: an element of the workspace had focus when focus last left it for an overlay.
     /// Rune's modal layer keeps that element and gives focus back to it when the overlay
     /// closes. `false` when nothing had focus: the overlay then gives focus to the composer.
@@ -446,6 +448,12 @@ pub struct DesktopState {
     pub browser_url_edit: Box<TextEdit>,
     pub pip_edit: Box<TextEdit>,
     pub surface_pending: HashMap<String, HashMap<String, serde_json::Value>>,
+    /// Server revision that takes over each pending surface value by path (P-112).
+    pub surface_pending_until: HashMap<String, HashMap<String, u64>>,
+    /// Keys of surface requests on their way, per surface id (P-112).
+    pub surface_busy: HashMap<String, std::collections::HashSet<String>>,
+    /// The error line under a surface card (P-112).
+    pub surface_error: HashMap<String, String>,
     pub surface_text_edits: HashMap<String, TextEdit>,
     pub surface_confirm: Option<(String, String, u64, String)>,
 
@@ -817,6 +825,7 @@ impl DesktopState {
             last_synced_palette_index: app.palette_index,
             overlay: None,
             show_hidden_folders: false,
+            always_default_folder: false,
             workspace_had_focus: false,
             image_cache: None,
             decoded_images: HashMap::new(),
@@ -919,6 +928,9 @@ impl DesktopState {
             browser_url_edit: Box::default(),
             pip_edit: Box::default(),
             surface_pending: HashMap::new(),
+            surface_pending_until: HashMap::new(),
+            surface_busy: HashMap::new(),
+            surface_error: HashMap::new(),
             surface_text_edits: HashMap::new(),
             surface_confirm: None,
             design: Box::default(),
@@ -1271,6 +1283,7 @@ impl DesktopState {
         self.app.status_order = prefs.status_order;
         self.app.status_hidden = prefs.status_hidden;
         self.show_hidden_folders = prefs.show_hidden_folders;
+        self.always_default_folder = prefs.always_default_folder;
         // ── lane: extensions.ui ───────────────────────────────────────────
         //    extensions.ui: add new items at the end of this lane.
         // ── end of extensions.ui lane header ──
@@ -1422,6 +1435,7 @@ impl DesktopState {
             status_order: self.app.status_order.clone(),
             status_hidden: self.app.status_hidden.clone(),
             show_hidden_folders: self.show_hidden_folders,
+            always_default_folder: self.always_default_folder,
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
@@ -1743,6 +1757,9 @@ impl DesktopState {
         self.ext_setting_drafts.clear();
         self.ext_confirm_toggle = None;
         self.surface_pending.clear();
+        self.surface_pending_until.clear();
+        self.surface_busy.clear();
+        self.surface_error.clear();
         self.surface_text_edits.clear();
         self.surface_confirm = None;
         *self.design = DesignStudioState::default();
@@ -2225,6 +2242,54 @@ impl DesktopState {
         }
     }
 
+    /// Drops each pending surface value that the surface's revision has reached (P-112,
+    /// `prunePending` in `web/surfaces-model.js`).
+    pub(crate) fn prune_surface_pending(&mut self) {
+        let mut latest: HashMap<String, u64> = HashMap::new();
+        for room in self.app.rooms.values() {
+            for (sid, surf) in &room.surfaces {
+                latest.insert(sid.clone(), surf.rev);
+            }
+        }
+        let pending = &mut self.surface_pending;
+        let untils = &mut self.surface_pending_until;
+        pending.retain(|sid, paths| {
+            if let Some(&rev) = latest.get(sid) {
+                paths.retain(|path, _| {
+                    untils
+                        .get(sid)
+                        .and_then(|m| m.get(path))
+                        .is_none_or(|&until| rev < until)
+                });
+                if let Some(m) = untils.get_mut(sid) {
+                    m.retain(|path, &mut until| paths.contains_key(path) && rev < until);
+                }
+                !paths.is_empty()
+            } else if let Some(m) = untils.get(sid) {
+                paths.retain(|path, _| !m.contains_key(path));
+                !paths.is_empty()
+            } else {
+                true
+            }
+        });
+        untils.retain(|_, m| !m.is_empty());
+    }
+
+    /// Marks `key` busy on surface `surface_id` (P-112).
+    pub(crate) fn set_surface_busy(&mut self, surface_id: &str, key: &str) {
+        self.surface_busy
+            .entry(surface_id.to_string())
+            .or_default()
+            .insert(key.to_string());
+    }
+
+    /// Whether a surface request for `key` is on its way (P-112).
+    pub(crate) fn surface_is_busy(&self, surface_id: &str, key: &str) -> bool {
+        self.surface_busy
+            .get(surface_id)
+            .is_some_and(|keys| keys.contains(key))
+    }
+
     pub fn sync_auto_compact_edit(&mut self) {
         let model_key = self
             .app
@@ -2243,6 +2308,9 @@ impl DesktopState {
         self.workspace_board = None;
         self.overlay = None;
         self.surface_pending.clear();
+        self.surface_pending_until.clear();
+        self.surface_busy.clear();
+        self.surface_error.clear();
         self.surface_confirm = None;
         self.team_bar_open.clear();
         self.team_bar_show_finished.clear();

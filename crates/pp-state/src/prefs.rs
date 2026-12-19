@@ -529,6 +529,9 @@ pub struct LocalPrefs {
     /// Show hidden folders in the folder picker (`web/sheets/folder.js` `pocket.folderHidden`, P-020).
     #[serde(default)]
     pub show_hidden_folders: bool,
+    /// Open new sessions in the server's default workspace (`pocket.folderAlwaysDefault`, P-021).
+    #[serde(default)]
+    pub always_default_folder: bool,
 
     // Lanes: a package appends new items only at the end of its own lane.
     // ── lane: sessions.list ───────────────────────────────────────────
@@ -676,6 +679,7 @@ impl Default for LocalPrefs {
             scopes: Vec::new(),
             diff_layout: None,
             show_hidden_folders: false,
+            always_default_folder: false,
             // Lanes: a package appends new items only at the end of its own lane.
             // ── lane: sessions.list ───────────────────────────────────────────
             //    sessions.list: add new items at the end of this lane.

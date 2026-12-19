@@ -345,6 +345,101 @@ pub(super) fn append_folder_picker_sections(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
+    let home = s.app.server_meta.home.as_deref().unwrap_or("");
+    let default_workspace = s
+        .app
+        .server_meta
+        .default_cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && *p != home && *p != "/")
+        .map(str::to_string);
+    if let Some(default_path) = default_workspace {
+        let browse_path = s.app.fs_browse.as_ref().map(|b| b.path.as_str());
+        let here = browse_path == Some(default_path.as_str());
+        let always = s.always_default_folder;
+        let plugin_label = if always {
+            "Always open new sessions here"
+        } else {
+            "Open new sessions here by default"
+        };
+        let open_path = default_path.clone();
+        let place_btn = sheet_button(
+            row()
+                .key("folder-default-workspace")
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(24.0)
+                .items_center()
+                .gap(6.0)
+                .px(8.0)
+                .py(4.0)
+                .radius(t.r_row)
+                .fill(if here { t.brand_soft } else { t.card })
+                .hover_fill(k.c.hover)
+                .help(&default_path)
+                .child(icons::svg(&icons::FOLDER, 12.5, t.muted).a11y_hidden())
+                .child(
+                    text("Default workspace")
+                        .font(k.ty.small_medium)
+                        .color(if here { t.brand } else { t.text })
+                        .truncate()
+                        .a11y_hidden(),
+                ),
+            "Default workspace",
+            false,
+            k,
+            move |st: &mut DesktopState| {
+                st.app.new_session_cwd = open_path.clone();
+                st.new_session_cwd_edit.replace_text(&open_path);
+                st.dispatch(AppAction::BrowseFs {
+                    path: Some(open_path.clone()),
+                    hidden: st.show_hidden_folders,
+                });
+                maybe_reload_worktree_preview(st, &open_path);
+            },
+        );
+        let pin_visual = row()
+            .key("folder-default-workspace-pin")
+            .size(24.0, 24.0)
+            .center()
+            .radius(t.r_control)
+            .fill(if always { t.brand_soft } else { t.card })
+            .hover_fill(k.c.hover)
+            .help(plugin_label)
+            .child(icons::svg(
+                &icons::PIN,
+                12.5,
+                if always { t.brand } else { t.muted },
+            )
+            .a11y_hidden());
+        let pin_btn = sheet_toggle(
+            pin_visual,
+            plugin_label,
+            None,
+            always,
+            k,
+            |st: &mut DesktopState| {
+                st.always_default_folder = !st.always_default_folder;
+                st.save_prefs();
+            },
+        );
+        form_body = form_body.child(
+            col()
+                .w_full()
+                .gap(5.0)
+                .child(text("Workspace").font(k.ty.small_medium).color(t.muted))
+                .child(
+                    row()
+                        .w_full()
+                        .gap(4.0)
+                        .items_center()
+                        .child(place_btn)
+                        .child(pin_btn),
+                ),
+        );
+    }
+
     // Favorite folders quick pills with unstar button
     if !s.app.folder_favorites.is_empty() {
         let mut fav_pills = row().w_full().gap(6.0).flex_wrap().items_center();
@@ -799,6 +894,50 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn p021_default_workspace_pin_sets_initial_folder() {
+        let (mut st, _rx) = modal_state(false);
+        st.app.server_meta.default_cwd = Some("/srv/default".into());
+        st.app.server_meta.home = Some("/home/dev".into());
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        let pin = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("folder-default-workspace-pin"))
+            .expect("default workspace pin");
+        assert_eq!(pin.label.as_deref(), Some("Open new sessions here by default"));
+        rt.click("folder-default-workspace-pin");
+        rt.frame(2.5);
+        assert!(rt.state.always_default_folder);
+        let pin = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("folder-default-workspace-pin"))
+            .expect("default workspace pin");
+        assert_eq!(pin.label.as_deref(), Some("Always open new sessions here"));
+
+        // With a session open on another folder, the pinned default wins for New Session.
+        rt.update(|st, _| {
+            st.app.rooms.entry(101).or_default().agent.cwd = "/home/dev/other".into();
+            st.app.active_session = Some(101);
+        });
+        rt.update(|st, _| st.run_named_action("new-session"));
+        assert_eq!(rt.state.app.new_session_cwd, "/srv/default");
+        rt.update(|st, _| {
+            st.always_default_folder = false;
+            st.run_named_action("new-session");
+        });
+        assert_eq!(rt.state.app.new_session_cwd, "/home/dev/other");
     }
 
     #[test]
