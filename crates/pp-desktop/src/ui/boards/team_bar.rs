@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use pp_protocol::types::{ApprovalRequest, ConversationId, SessionApprovalBrief};
+use pp_protocol::types::{
+    ApprovalRequest, ConversationId, SessionApprovalBrief, SessionListItem,
+};
 use pp_state::{AppAction, ColumnWidth, RoomState};
 use rune::{Color, Cursor, El, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::{FocusRingMetrics, Kit, headless};
@@ -278,6 +280,93 @@ fn open_team_target(
 // 1. In-Session Work / Team Bar (mounted directly above Composer)
 // ===========================================================================
 
+/// The step of a live worker (`web/team-bar.js` `stepOf`): its text, cut to 80 characters with
+/// an ellipsis, and its ETA. A step from an earlier run says nothing of this one.
+fn worker_step(sess: &SessionListItem, state: WorkState) -> Option<super::TeamStep> {
+    if !matches!(
+        state,
+        WorkState::Waiting | WorkState::Working | WorkState::Queued
+    ) {
+        return None;
+    }
+    let step = sess.step.as_ref()?;
+    if step.text.trim().is_empty() {
+        return None;
+    }
+    if let Some(run_at) = sess.run_at
+        && step.at < run_at
+    {
+        return None;
+    }
+    let text = if step.text.chars().count() >= 80 && !step.text.ends_with(['.', '!', '?', '…']) {
+        format!("{}…", step.text)
+    } else {
+        step.text.clone()
+    };
+    Some(super::TeamStep {
+        text,
+        eta: step.eta,
+    })
+}
+
+/// A linked worker's git worktree branch tag.
+fn worker_worktree(sess: &SessionListItem) -> Option<String> {
+    sess.worktree
+        .as_ref()
+        .map(|w| w.branch.trim().to_string())
+        .filter(|branch| !branch.is_empty())
+}
+
+/// A linked worker's row tags, in the web's order (`web/team-bar.js`): waiting messages,
+/// running jobs, queued heavy jobs, and spend from $0.01.
+fn worker_tags(sess: &SessionListItem, state: WorkState) -> Vec<String> {
+    let running = sess.background.unwrap_or(0);
+    let queued_heavy = sess.background_queued.unwrap_or(0);
+    let active_jobs = running.saturating_sub(queued_heavy);
+    let mut tags = Vec::new();
+    let waiting = sess.queued.unwrap_or(0);
+    if waiting > 0 {
+        tags.push(if waiting == 1 {
+            "1 message waits".to_string()
+        } else {
+            format!("{waiting} messages wait")
+        });
+    }
+    if active_jobs > 0 {
+        tags.push(if active_jobs == 1 {
+            "1 job runs".to_string()
+        } else {
+            format!("{active_jobs} jobs run")
+        });
+    }
+    if queued_heavy > 0 && state != WorkState::Queued {
+        tags.push(if queued_heavy == 1 {
+            "1 heavy job queued".to_string()
+        } else {
+            format!("{queued_heavy} heavy jobs queued")
+        });
+    }
+    let spend = sess.spend.unwrap_or(0.0);
+    if spend >= 0.01 {
+        tags.push(format!("${spend:.2}"));
+    }
+    tags
+}
+
+/// Minutes left of a step ETA, as the row draws it (`web/team-bar.js` `leftOf`): overdue steps
+/// show "+Xm over" once past 2 minutes.
+fn step_eta_label(eta_ms: u64, now_ms: u64) -> String {
+    let diff = eta_ms as i128 - now_ms as i128;
+    let left = ((diff as f64) / 60_000.0 + 0.5).floor() as i64;
+    if left >= 1 {
+        format!("~{left} min left")
+    } else if left <= -2 {
+        format!("+{}m over", left.abs())
+    } else {
+        "due now".to_string()
+    }
+}
+
 pub(super) fn collect_team_bar_items(
     s: &DesktopState,
     room: &RoomState,
@@ -363,6 +452,9 @@ pub(super) fn collect_team_bar_items(
             dismiss_at: ts,
             timestamp: ts,
             spend,
+            step: None,
+            worktree: None,
+            tags: Vec::new(),
         };
         if active {
             active_items.push(item);
@@ -428,13 +520,6 @@ pub(super) fn collect_team_bar_items(
             appr.display_label()
         } else if let Some(card) = sess.card.as_ref().filter(|c| !c.title.trim().is_empty()) {
             format!("card: {}", strip_markdown_preview(&card.title))
-        } else if let Some(step) = sess
-            .step
-            .as_ref()
-            .map(|st| st.text.as_str())
-            .filter(|st| !st.trim().is_empty())
-        {
-            strip_markdown_preview(step)
         } else if sess.limited.is_some() {
             "Waiting to retry".to_string()
         } else {
@@ -455,6 +540,9 @@ pub(super) fn collect_team_bar_items(
             dismiss_at: ts,
             timestamp: ts,
             spend: sess.spend.unwrap_or(0.0),
+            step: worker_step(sess, state),
+            worktree: worker_worktree(sess),
+            tags: worker_tags(sess, state),
         };
         if active {
             active_items.push(item);
@@ -1213,6 +1301,20 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         .child(card)
 }
 
+fn team_tag(label: &str, mono: bool, t: &PocketTokens) -> El {
+    let mut style = TextStyle::new(11.0, 420.0).lh(16.0);
+    if mono {
+        style = style.mono();
+    }
+    text(label)
+        .font(style)
+        .color(t.muted)
+        .px(7.0)
+        .py(1.0)
+        .radius(t.r_pill)
+        .border(1.0, t.hair_strong)
+}
+
 fn render_team_item_row(
     s: &DesktopState,
     room: &RoomState,
@@ -1567,6 +1669,45 @@ fn render_team_item_row(
         .hover_fill(t.card_raised)
         .child(line_one);
 
+    // Step line: a live worker's step and its ETA (`web/team-bar.js` `team-step`).
+    if let Some(step) = &item.step {
+        let mut step_row = row()
+            .key(format!("team-row-step-{item_id}"))
+            .w_full()
+            .min_w(0.0)
+            .pl(22.0)
+            .gap(8.0)
+            .items_center()
+            .child(
+                text("Step")
+                    .font(TextStyle::new(10.5, 600.0).lh(14.0))
+                    .color(t.muted),
+            )
+            .child(
+                text(&step.text)
+                    .font(TextStyle::new(12.5, 420.0).lh(16.0))
+                    .color(t.text)
+                    .truncate()
+                    .fluid(),
+            );
+        if let Some(eta) = step.eta {
+            let local_now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let now_ms = s
+                .app
+                .seen_clock
+                .server_now(local_now)
+                .unwrap_or(local_now);
+            step_row = step_row.child(
+                text(step_eta_label(eta, now_ms))
+                    .font(TextStyle::new(12.0, 420.0).mono().lh(16.0))
+                    .color(t.muted),
+            );
+        }
+        item_col = item_col.child(step_row);
+    }
+
     // Line 2: indented 22px cleanly under the title (never cut for a whole inline approval)
     if !item.snippet.is_empty() {
         let snippet_color = if item.state == WorkState::Failed {
@@ -1619,6 +1760,39 @@ fn render_team_item_row(
                         .fluid(),
                 ),
         );
+    }
+
+    // Row tags (`web/team-bar.js` `team-tags`): worker tags, then its git worktree branch.
+    if !item.tags.is_empty() || item.worktree.is_some() {
+        let mut tags_row = row()
+            .key(format!("team-row-tags-{item_id}"))
+            .w_full()
+            .min_w(0.0)
+            .pl(22.0)
+            .gap(6.0)
+            .items_center()
+            .flex_wrap();
+        for tag in &item.tags {
+            tags_row = tags_row.child(team_tag(tag, false, t));
+        }
+        if let Some(branch) = &item.worktree {
+            let worktree_tag = row()
+                .gap(4.0)
+                .items_center()
+                .px(7.0)
+                .py(1.5)
+                .radius(t.r_control)
+                .border(1.0, t.hair_strong)
+                .child(icons::svg(&icons::FORK, 10.0, t.muted).a11y_hidden())
+                .child(
+                    text(branch)
+                        .font(TextStyle::new(11.0, 420.0).mono().lh(16.0))
+                        .color(t.muted),
+                )
+                .help("Its git worktree");
+            tags_row = tags_row.child(worktree_tag);
+        }
+        item_col = item_col.child(tags_row);
     }
 
     // Inline Stop confirm panel (question + optional "Also stop its jobs" + Keep / Stop)
@@ -3380,5 +3554,73 @@ mod tests {
             assert!(!got.contains("<svg"), "raw markup: {got:?}");
             assert!(got.contains("Artifact Server to Desktop Flow"), "title: {got:?}");
         }
+    }
+
+    #[test]
+    fn p191_team_row_shows_step_eta_worktree_and_tags() {
+        use pp_protocol::types::{SessionStep, SessionWorktree};
+
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(NOW_MS, |d| d.as_millis() as u64);
+        let (mut st, _rx) = base_state();
+        let mut w = linked_worker(201, "Fix worker");
+        w.busy = true;
+        w.step = Some(SessionStep {
+            text: "Running the full test suite".into(),
+            at: now_ms,
+            eta: Some(now_ms + 5 * 60_000),
+        });
+        w.worktree = Some(SessionWorktree {
+            path: None,
+            branch: "fix/team-row".into(),
+            source: "worktree".into(),
+        });
+        w.queued = Some(2);
+        w.background = Some(3);
+        w.background_queued = Some(1);
+        w.spend = Some(0.42);
+        st.app.sessions.push(w);
+
+        let rt = run_app(st, (1280.0, 900.0));
+        let step = element_text_inside(&rt, "team-row-step-201");
+        assert!(step.contains("Running the full test suite"), "step={step:?}");
+        assert!(step.contains("~5 min left"), "eta missing, step={step:?}");
+
+        let tags = element_text_inside(&rt, "team-row-tags-201");
+        assert!(tags.contains("2 messages wait"), "tags={tags:?}");
+        assert!(tags.contains("2 jobs run"), "tags={tags:?}");
+        assert!(tags.contains("1 heavy job queued"), "tags={tags:?}");
+        assert!(tags.contains("$0.42"), "tags={tags:?}");
+        assert!(tags.contains("fix/team-row"), "worktree missing, tags={tags:?}");
+    }
+
+    #[test]
+    fn p191_step_from_an_earlier_run_is_not_shown() {
+        use pp_protocol::types::SessionStep;
+
+        let (mut st, _rx) = base_state();
+        let mut w = linked_worker(202, "Old step worker");
+        w.busy = true;
+        w.run_at = Some(NOW_MS);
+        w.step = Some(SessionStep {
+            text: "Old step".into(),
+            at: NOW_MS - 60_000,
+            eta: None,
+        });
+        let derived = super::worker_step(&w, super::WorkState::Working);
+        assert!(derived.is_none(), "P-191: a step before runAt says nothing of this run");
+
+        w.run_at = None;
+        w.step = Some(SessionStep {
+            text: "x".repeat(80),
+            at: NOW_MS,
+            eta: None,
+        });
+        let cut = super::worker_step(&w, super::WorkState::Working).expect("step kept");
+        assert!(cut.text.ends_with('…'), "P-191: 80-char step gets an ellipsis");
+
+        st.app.sessions.push(w);
+        let _ = run_app(st, (1280.0, 900.0));
     }
 }

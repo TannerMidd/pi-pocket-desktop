@@ -36,6 +36,22 @@ mod viewer;
 #[cfg(test)]
 mod tests;
 
+/// An unsaved shared-notes edit and the notes revision it started from (`web/notes-drafts.js`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotesDraft {
+    pub text: String,
+    pub base: u64,
+}
+
+/// Preview of a Pi CLI session before it is continued (P-027, `web/sheets/pi-sessions.js`).
+#[derive(Default)]
+pub struct PiSessionsUiState {
+    pub selected: String,
+    pub preview: Option<pp_protocol::types::PiSessionPreview>,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
 pub use agy::{AgyRunViewerState, merge_agy_steps_response};
 pub use composer::{
     ComposerInputState, PipQuote, ReplySelection, SendingMessage, SessionAttachments,
@@ -411,6 +427,10 @@ pub struct DesktopState {
     pub launcher_edit: Box<TextEdit>,
     pub chat_edit: Box<TextEdit>,
     pub notes_edit: Box<TextEdit>,
+    /// Unsaved shared-notes drafts by conversation (`web/notes-drafts.js`).
+    pub notes_drafts: HashMap<ConversationId, NotesDraft>,
+    /// A notes save on its way to the server: `(conversation_id, submitted_text)`.
+    pub notes_saving: Option<(ConversationId, String)>,
     pub connect_url_edit: Box<TextEdit>,
     pub connect_token_edit: Box<TextEdit>,
     pub new_session_title_edit: Box<TextEdit>,
@@ -441,6 +461,8 @@ pub struct DesktopState {
     pub hook_name_edit: Box<TextEdit>,
     pub hook_instructions_edit: Box<TextEdit>,
     pub pi_sessions_search_edit: Box<TextEdit>,
+    /// Chosen Pi CLI session and its preview (P-027).
+    pub pi_sessions_ui: Box<PiSessionsUiState>,
     pub browser_url_edit: Box<TextEdit>,
     pub pip_edit: Box<TextEdit>,
     pub surface_pending: HashMap<String, HashMap<String, serde_json::Value>>,
@@ -889,6 +911,8 @@ impl DesktopState {
             launcher_edit: Box::default(),
             chat_edit: Box::default(),
             notes_edit: Box::default(),
+            notes_drafts: HashMap::new(),
+            notes_saving: None,
             model_filter_edit: Box::default(),
             file_filter_edit: Box::default(),
             auto_compact_edit: Box::default(),
@@ -913,6 +937,7 @@ impl DesktopState {
             hook_name_edit: Box::default(),
             hook_instructions_edit: Box::default(),
             pi_sessions_search_edit: Box::default(),
+            pi_sessions_ui: Box::default(),
             browser_url_edit: Box::default(),
             pip_edit: Box::default(),
             surface_pending: HashMap::new(),
@@ -1694,6 +1719,8 @@ impl DesktopState {
         self.composer_edit.replace_text("");
         self.pip_edit.clear();
         self.pip_quote = None;
+        self.notes_drafts.clear();
+        self.notes_saving = None;
         self.overlay = None;
         self.decoded_images.clear();
         self.image_requests_inflight.clear();
@@ -2123,6 +2150,11 @@ impl DesktopState {
                         by: Some(self.app.user.name.clone()),
                         at: None,
                     });
+                }
+                if self.notes_saving.as_ref().is_some_and(|(cid, _)| cid == id) {
+                    self.notes_saving = None;
+                    self.notes_drafts.remove(id);
+                    self.sync_notes_editor();
                 }
                 self.app.push_notice("info", "Notes saved");
             }

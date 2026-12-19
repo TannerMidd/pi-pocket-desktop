@@ -68,6 +68,8 @@ impl DesktopState {
                     _ => None,
                 };
                 let sync_notes = matches!(sev, ServerEvent::Notes(_));
+                let is_action_error = matches!(sev, ServerEvent::ActionError(_));
+                let pi_sessions_loaded = matches!(sev, ServerEvent::PiSessionsLoaded(_));
                 let sync_diff = matches!(
                     sev,
                     ServerEvent::DiffLoaded { .. }
@@ -127,6 +129,12 @@ impl DesktopState {
                 let themes_listed = is_hello || matches!(sev, ServerEvent::Themes(_));
                 let memory_rev_before = self.app.memory_rev;
                 apply_server_event(&mut self.app, sev);
+                if is_action_error {
+                    self.notes_saving = None;
+                }
+                if pi_sessions_loaded {
+                    self.ensure_pi_session_selection();
+                }
                 if themes_listed {
                     self.request_theme_stylesheets();
                 }
@@ -1560,6 +1568,20 @@ impl DesktopState {
                     && viewer.run_id == run_id
                 {
                     viewer.raw_output = Some(output);
+                }
+            }
+            BackendEvent::PiSessionPreviewLoaded { path, preview } => {
+                if self.pi_sessions_ui.selected == path {
+                    self.pi_sessions_ui.preview = Some(*preview);
+                    self.pi_sessions_ui.error = None;
+                    self.pi_sessions_ui.loading = false;
+                }
+            }
+            BackendEvent::PiSessionPreviewFailed { path, error } => {
+                if self.pi_sessions_ui.selected == path {
+                    self.pi_sessions_ui.preview = None;
+                    self.pi_sessions_ui.error = Some(error);
+                    self.pi_sessions_ui.loading = false;
                 }
             }
             // ── lane: pip_voice ───────────────────────────────────────────────

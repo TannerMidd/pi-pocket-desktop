@@ -36,6 +36,10 @@ pub enum BackendCommand {
         tab: String,
         visible: bool,
     },
+    /// Reads one Pi CLI session before it is continued (`GET /api/pi-sessions/preview`, P-027).
+    LoadPiSessionPreview {
+        path: String,
+    },
     // ── lane: sessions.actions ────────────────────────────────────────
     //    sessions.actions: add new items at the end of this lane.
     // ── end of sessions.actions lane header ──
@@ -939,7 +943,9 @@ impl BackendCommand {
             // ── lane: sessions.list ───────────────────────────────────────────
             //    sessions.list: add new items at the end of this lane.
             // ── end of sessions.list lane header ──
-            Self::MarkSeen { .. } | Self::SetVisibility { .. } => true,
+            Self::MarkSeen { .. }
+            | Self::SetVisibility { .. }
+            | Self::LoadPiSessionPreview { .. } => true,
             // ── lane: sessions.actions ────────────────────────────────────────
             //    sessions.actions: add new items at the end of this lane.
             // ── end of sessions.actions lane header ──
@@ -1185,6 +1191,16 @@ pub enum BackendEvent {
     // ── lane: sessions.list ───────────────────────────────────────────
     //    sessions.list: add new items at the end of this lane.
     // ── end of sessions.list lane header ──
+    /// A Pi CLI session to look at before it is continued (P-027).
+    PiSessionPreviewLoaded {
+        path: String,
+        preview: Box<pp_protocol::types::PiSessionPreview>,
+    },
+    /// Reading the Pi CLI session preview failed (P-027).
+    PiSessionPreviewFailed {
+        path: String,
+        error: String,
+    },
     // ── lane: sessions.actions ────────────────────────────────────────
     //    sessions.actions: add new items at the end of this lane.
     // ── end of sessions.actions lane header ──

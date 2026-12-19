@@ -567,27 +567,63 @@ fn render_people_notes(
     t: &PocketTokens,
 ) -> El {
     let rev = room.notes.as_ref().map_or(0, |n| n.rev);
+    let draft = s.notes_drafts.get(&cid);
+    let editing = draft.is_some();
+    let changed_meanwhile = draft.is_some_and(|d| d.base != rev);
+    let saving = s.notes_saving.as_ref().is_some_and(|(id, _)| *id == cid);
     let editor_by = room
         .notes
         .as_ref()
         .and_then(|n| n.by.as_deref())
         .filter(|b| !b.is_empty());
+    let saved_by = editor_by
+        .map(|b| {
+            s.app
+                .users
+                .iter()
+                .find(|u| u.id == b)
+                .map(|u| u.name.clone())
+                .unwrap_or_else(|| b.to_string())
+        })
+        .unwrap_or_else(|| "Someone".to_string());
 
     let rev_text = match editor_by {
         Some(who) => format!("rev {rev} · last edited by {who}"),
         None => format!("rev {rev}"),
     };
+    let status_text = if editing {
+        format!("{rev_text} · unsaved changes")
+    } else {
+        rev_text
+    };
 
-    let save_btn = icon_primary_button(
-        &icons::CHECK,
-        "Save notes",
+    let save_disabled = !editing || saving || changed_meanwhile;
+    let save_label = if saving { "Saving…" } else { "Save notes" };
+    let save_btn = notes_chip_button(
+        "people-notes-save",
+        save_label,
+        true,
+        save_disabled,
         k,
         t,
-        move |st: &mut DesktopState| {
-            let text = st.notes_edit.text.clone();
-            st.dispatch(AppAction::SaveNotes { id: cid, text, rev });
-        },
+        move |st: &mut DesktopState| st.save_notes_draft(cid),
     );
+
+    let mut actions = row()
+        .gap(6.0)
+        .items_center();
+    if editing {
+        actions = actions.child(notes_chip_button(
+            "people-notes-cancel",
+            "Cancel",
+            false,
+            saving,
+            k,
+            t,
+            move |st: &mut DesktopState| st.discard_notes_draft(cid),
+        ));
+    }
+    actions = actions.child(save_btn);
 
     let top = row()
         .key("people-notes-bar")
@@ -598,8 +634,8 @@ fn render_people_notes(
         .items_center()
         .justify_between()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.hair)
-        .child(text(rev_text).font(k.ty.small).color(t.muted).truncate())
-        .child(save_btn);
+        .child(text(status_text).font(k.ty.small).color(t.muted).truncate())
+        .child(actions);
 
     let area = TextArea::new(&s.notes_edit)
         .placeholder("Shared room scratchpad (Markdown)…")
@@ -607,29 +643,106 @@ fn render_people_notes(
         .rows(14)
         .return_inserts_newline(true)
         .on_edit(|st: &mut DesktopState| &mut st.notes_edit)
+        .on_change(move |st: &mut DesktopState, _tx: &mut Tx| {
+            st.record_notes_edit(cid);
+        })
         .on_submit(move |st: &mut DesktopState, _tx: &mut Tx| {
-            let text = st.notes_edit.text.clone();
-            st.dispatch(AppAction::SaveNotes { id: cid, text, rev });
+            st.save_notes_draft(cid);
         })
         .build(k);
 
-    col()
+    let mut body = col()
         .key("people-notes-body")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(top)
-        .child(
-            col()
-                .key("people-notes-scroll")
-                .w_full()
+        .child(top);
+
+    if changed_meanwhile {
+        let conflict = row()
+            .key("people-notes-conflict")
+            .w_full()
+            .px(10.0)
+            .py(7.0)
+            .gap(8.0)
+            .items_center()
+            .justify_between()
+            .fill(t.warn_soft)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.warn.alpha(0.35))
+            .child(
+                text(format!(
+                    "{saved_by} saved the notes while you were editing."
+                ))
+                .font(k.ty.small)
+                .color(t.text)
                 .grow(1.0)
-                .min_h(0.0)
-                .padding(10.0)
-                .scroll(ScrollSpec::default())
-                .child(area)
-                .pocket_scroll_bar(k),
-        )
+                .min_w(0.0)
+                .flow(),
+            )
+            .child(
+                row()
+                    .gap(6.0)
+                    .items_center()
+                    .child(notes_chip_button(
+                        "people-notes-use-theirs",
+                        "Use theirs",
+                        false,
+                        saving,
+                        k,
+                        t,
+                        move |st: &mut DesktopState| st.discard_notes_draft(cid),
+                    ))
+                    .child(notes_chip_button(
+                        "people-notes-keep-mine",
+                        "Keep mine",
+                        true,
+                        saving,
+                        k,
+                        t,
+                        move |st: &mut DesktopState| st.keep_my_notes(cid),
+                    )),
+            );
+        body = body.child(conflict);
+    }
+
+    body.child(
+        col()
+            .key("people-notes-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .padding(10.0)
+            .scroll(ScrollSpec::default())
+            .child(area)
+            .pocket_scroll_bar(k),
+    )
+}
+
+fn notes_chip_button(
+    key: &str,
+    label: &str,
+    primary: bool,
+    disabled: bool,
+    k: &Kit,
+    t: &PocketTokens,
+    on_press: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    let body = row()
+        .key(key.to_string())
+        .px(9.0)
+        .py(4.0)
+        .min_w(24.0)
+        .min_h(24.0)
+        .items_center()
+        .radius(t.r_control)
+        .fill(if primary { t.brand_fill } else { t.card })
+        .border(1.0, if primary { t.brand_fill } else { t.hair_strong })
+        .child(
+            text(label)
+                .font(k.ty.small_medium)
+                .color(if primary { t.brand_fill_ink } else { t.text }),
+        );
+    sheet_button(body, label, disabled, k, on_press)
 }
 
 fn render_people_pins(room: &RoomState, cid: ConversationId, k: &Kit, t: &PocketTokens) -> El {
@@ -1470,5 +1583,68 @@ mod tests {
             rune_warnings.join("\n")
         );
     }
-}
 
+    #[test]
+    fn p142_conflict_banner_and_draft_text_in_people_notes() {
+        use crate::app_state::NotesDraft;
+        use pp_protocol::types::NotesEvent;
+
+        let (mut st, _rx) = make_state_with_reply(7, "reply");
+        st.app.people_tab = PeopleTab::Notes;
+        st.app.inspector = InspectorTab::People;
+        st.app.rooms.get_mut(&101).unwrap().notes = Some(NotesEvent {
+            conversation_id: 101,
+            text: "theirs".into(),
+            rev: 2,
+            by: Some("u-other".into()),
+            at: None,
+        });
+        st.notes_drafts.insert(
+            101,
+            NotesDraft {
+                text: "mine".into(),
+                base: 1,
+            },
+        );
+        st.notes_edit.replace_text("mine");
+        st.sync_notes_editor();
+        assert_eq!(st.notes_edit.text, "mine");
+
+        let rt = run_ui(st, (1280.0, 900.0));
+        assert!(has_key(&rt, "people-notes-conflict"));
+        assert!(has_key(&rt, "people-notes-use-theirs"));
+        assert!(has_key(&rt, "people-notes-keep-mine"));
+        assert!(has_key(&rt, "people-notes-cancel"));
+
+        let no_conflict = {
+            let mut st2 = DesktopState::default();
+            let mut room = RoomState::default();
+            room.header.id = 101;
+            room.notes = Some(NotesEvent {
+                conversation_id: 101,
+                text: "same".into(),
+                rev: 2,
+                by: None,
+                at: None,
+            });
+            st2.app.rooms.insert(101, room);
+            st2.app.active_session = Some(101);
+            st2.app.inspector = InspectorTab::People;
+            st2.app.people_tab = PeopleTab::Notes;
+            st2.notes_drafts.insert(
+                101,
+                NotesDraft {
+                    text: "mine".into(),
+                    base: 2,
+                },
+            );
+            st2.notes_edit.replace_text("mine");
+            st2
+        };
+        let rt2 = run_ui(no_conflict, (1280.0, 900.0));
+        assert!(
+            !has_key(&rt2, "people-notes-conflict"),
+            "P-142: no conflict banner while the draft's base is the current revision"
+        );
+    }
+}

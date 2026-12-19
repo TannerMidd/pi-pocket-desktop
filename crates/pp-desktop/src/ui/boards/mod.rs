@@ -231,6 +231,13 @@ pub(super) enum TeamKind {
     LinkedWorker,
 }
 
+/// A worker's current step and its ETA, as the team row draws them (`web/team-bar.js` `stepOf`).
+#[derive(Debug, Clone)]
+pub(super) struct TeamStep {
+    pub text: String,
+    pub eta: Option<u64>,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct TeamItem {
     conv_id: ConversationId,
@@ -247,6 +254,12 @@ pub(super) struct TeamItem {
     dismiss_at: u64,
     timestamp: u64,
     spend: f64,
+    /// Step text and ETA of a live linked worker (`web/team-bar.js` `stepOf`).
+    step: Option<TeamStep>,
+    /// Git worktree branch of a linked worker.
+    worktree: Option<String>,
+    /// Row tags: waiting messages, running jobs, queued heavy jobs, spend (`web/team-bar.js`).
+    tags: Vec<String>,
 }
 
 impl TeamItem {
