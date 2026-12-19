@@ -273,10 +273,35 @@ impl DesktopState {
     }
 
     pub fn open_inspector(&mut self, tab: InspectorTab) {
+        if tab == InspectorTab::Peeks && !self.supports_peeks() {
+            return;
+        }
         let was = self.app.inspector;
         self.app.toggle_inspector(tab);
         let now = self.app.inspector;
         self.leave_inspector_tab(was, now);
+        let panel_now = matches!(
+            now,
+            InspectorTab::Files
+                | InspectorTab::Changes
+                | InspectorTab::Browser
+                | InspectorTab::People
+                | InspectorTab::Design
+        );
+        let panel_was = matches!(
+            was,
+            InspectorTab::Files
+                | InspectorTab::Changes
+                | InspectorTab::Browser
+                | InspectorTab::People
+                | InspectorTab::Design
+        );
+        if let Some(active) = self.app.active_session
+            && (panel_now || (now == InspectorTab::None && panel_was))
+        {
+            self.remember_inspector(active, now);
+        }
+        self.save_prefs();
 
         if now == InspectorTab::None {
             return;
@@ -346,13 +371,7 @@ impl DesktopState {
     /// The sessions that the Peeks tab shows: up to 12 sessions that are not archived, other
     /// than the open one.
     fn peek_candidate_ids(&self) -> Vec<ConversationId> {
-        self.app
-            .sessions
-            .iter()
-            .filter(|s| !s.is_archived() && Some(s.id) != self.app.active_session)
-            .take(12)
-            .map(|s| s.id)
-            .collect()
+        crate::ui::inspector::peek_candidate_ids(self)
     }
 
     /// Subscribes the new connection again for the panels that are open (TR-04).
@@ -522,5 +541,65 @@ mod tests {
         check_switch_from_index_resets(WorkspaceBoard::Running, "Family -> Running");
         check_switch_from_index_resets(WorkspaceBoard::Subagents, "Family -> Subagents");
         check_family_to_family_keeps_prepared_index();
+    }
+}
+
+
+#[cfg(test)]
+mod p044_tests {
+    use pp_protocol::types::SessionListItem;
+    use pp_state::InspectorTab;
+
+    use crate::app_state::DesktopState;
+
+    fn with_sessions() -> DesktopState {
+        let mut st = DesktopState::new_with_demo(None, None, false);
+        st.app.sessions = vec![
+            SessionListItem {
+                id: 7,
+                title: Some("Seven".into()),
+                ..SessionListItem::default()
+            },
+            SessionListItem {
+                id: 8,
+                title: Some("Eight".into()),
+                ..SessionListItem::default()
+            },
+        ];
+        st
+    }
+
+    #[test]
+    fn p044_each_session_keeps_its_inspector_tab() {
+        let mut st = with_sessions();
+        st.app.active_session = Some(7);
+        st.open_inspector(InspectorTab::Files);
+        assert_eq!(st.app.inspector, InspectorTab::Files);
+
+        st.select_session(8);
+        assert_eq!(
+            st.app.inspector,
+            InspectorTab::None,
+            "a session never seen shows no panel"
+        );
+        st.open_inspector(InspectorTab::Changes);
+        assert_eq!(st.app.inspector, InspectorTab::Changes);
+
+        st.select_session(7);
+        assert_eq!(st.app.inspector, InspectorTab::Files);
+        st.select_session(8);
+        assert_eq!(st.app.inspector, InspectorTab::Changes);
+
+        let prefs = st.to_local_prefs();
+        let mut restarted = with_sessions();
+        restarted.hydrate_from_prefs(prefs);
+        restarted.select_session(8);
+        assert_eq!(
+            restarted.app.inspector,
+            InspectorTab::Changes,
+            "the panel comes back after a restart"
+        );
+        restarted.select_session(7);
+        assert_eq!(restarted.app.inspector, InspectorTab::Files);
     }
 }

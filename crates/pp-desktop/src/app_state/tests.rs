@@ -1210,6 +1210,7 @@ fn t19_hello(connection: &str, ui: Vec<pp_protocol::types::ExtensionUiModuleInfo
         guard: pp_protocol::types::GuardStatus::default(),
         server: pp_protocol::types::ServerMeta {
             ui,
+            peeks: true,
             ..Default::default()
         },
         folder_favorites: Vec::new(),
@@ -1239,6 +1240,74 @@ fn t19_connected() -> (DesktopState, tokio_mpsc::UnboundedReceiver<BackendComman
     st.apply_backend_event(t19_hello("conn-1", Vec::new()));
     t19_drain(&mut rx);
     (st, rx)
+}
+
+/// P-032: `server.peeks` gates the Peeks tab and every peek subscription, and a server hello
+/// without it closes an open Peeks tab.
+#[test]
+fn p032_peeks_gate_follows_server_fact() {
+    let meta: pp_protocol::types::ServerMeta =
+        serde_json::from_value(serde_json::json!({ "peeks": true })).expect("server meta");
+    assert!(meta.peeks, "hello JSON `peeks: true` parses into ServerMeta");
+
+    let (mut st, mut rx) = t19_connected();
+    let mut room = pp_state::RoomState::default();
+    room.header.id = 10;
+    room.subagents.push(pp_protocol::types::SubagentSummary {
+        conversation_id: 77,
+        busy: true,
+        ..Default::default()
+    });
+    st.app.rooms.insert(10, room);
+    st.app.sessions[1].busy = true;
+    st.app.server_meta.peeks = false;
+    st.open_inspector(InspectorTab::Peeks);
+    assert_eq!(
+        st.app.inspector,
+        InspectorTab::None,
+        "no Peeks tab when server.peeks is false"
+    );
+    assert!(st.wanted_peek_ids().is_empty(), "no peeks subscribed without server.peeks");
+    assert!(
+        !t19_drain(&mut rx).iter().any(|c| matches!(
+            c,
+            BackendCommand::App(AppAction::SubscribePeeks(_))
+        )),
+        "opening an unsupported Peeks tab sends no subscription"
+    );
+
+    st.app.server_meta.peeks = true;
+    st.open_inspector(InspectorTab::Peeks);
+    assert_eq!(st.app.inspector, InspectorTab::Peeks);
+    let cmds = t19_drain(&mut rx);
+    assert!(
+        cmds.iter().any(|c| matches!(
+            c,
+            BackendCommand::App(AppAction::SubscribePeeks(ids)) if ids == &vec![11]
+        )),
+        "server.peeks true subscribes the selected tile sessions: {cmds:?}"
+    );
+
+    let hello = t19_hello("conn-2", Vec::new());
+    let BackendEvent::Server(ServerEvent::Hello(mut payload)) = hello else {
+        unreachable!()
+    };
+    payload.server.peeks = false;
+    st.apply_backend_event(BackendEvent::Server(ServerEvent::Hello(payload)));
+    assert_eq!(
+        st.app.inspector,
+        InspectorTab::None,
+        "a hello without peeks closes the Peeks tab"
+    );
+    assert!(st.wanted_peek_ids().is_empty());
+    let cmds = t19_drain(&mut rx);
+    assert!(
+        !cmds.iter().any(|c| matches!(
+            c,
+            BackendCommand::App(AppAction::SubscribePeeks(ids)) if !ids.is_empty()
+        )),
+        "losing server.peeks sends no new subscriptions: {cmds:?}"
+    );
 }
 
 /// TR-04: with the PiP tab open, a new connection turns the PiP view on again.
@@ -1301,6 +1370,11 @@ fn t19_tr04_new_hello_subscribes_subagents_again() {
 #[test]
 fn t19_tr04_new_hello_subscribes_peeks_again() {
     let (mut st, mut rx) = t19_connected();
+    for sess in &mut st.app.sessions {
+        if sess.id == 11 || sess.id == 12 {
+            sess.busy = true;
+        }
+    }
     st.open_inspector(InspectorTab::Peeks);
     t19_drain(&mut rx);
     st.apply_backend_event(t19_hello("conn-2", Vec::new()));
@@ -2165,6 +2239,7 @@ fn b108e_x107_peeks_resubscribes_only_when_tile_ids_change() {
     let mut st = DesktopState::new_with_demo(Some(tx), None, false);
     let session_item = |id: pp_protocol::ConversationId| pp_protocol::SessionListItem {
         id,
+        busy: true,
         ..Default::default()
     };
     st.app.sessions = vec![session_item(10), session_item(1), session_item(2)];
@@ -3537,6 +3612,7 @@ fn b223b_p135_schedule_with_args_adds_schedule() {
 fn b223b_p136_case(raw: &str) {
     let (mut st, mut rx) = b107a_connected(1);
     st.app.server_meta.home = Some("/home/owner".into());
+    st.app.server_meta.peeks = true;
     st.app.sidebar_folded = true;
     {
         let room = st.app.rooms.entry(1).or_default();
@@ -4535,6 +4611,11 @@ fn cg01_subagent_and_peeks_tab_share_one_list() {
     st.sync_peeks_subscription();
     assert_eq!(cg01_peek_cmds(&mut rx), vec![vec![77]]);
 
+    for sess in &mut st.app.sessions {
+        if sess.id == 11 || sess.id == 12 {
+            sess.busy = true;
+        }
+    }
     st.open_inspector(InspectorTab::Peeks);
     st.sync_peeks_subscription();
     let sent = cg01_peek_cmds(&mut rx);

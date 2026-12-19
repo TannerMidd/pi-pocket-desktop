@@ -43,6 +43,21 @@ fn collect_ask_values(s: &DesktopState, approval_id: &str, form: &AskForm) -> Ha
     out
 }
 
+fn submit_ask_if_ready(st: &mut DesktopState, aid: &str, form: &AskForm) {
+    if !crate::ui::boards::can_steer(st) {
+        return;
+    }
+    let collected = collect_ask_values(st, aid, form);
+    let ready = !form.fields.is_empty()
+        && form
+            .fields
+            .iter()
+            .all(|f| collected.get(&f.name).is_some_and(|v| !v.trim().is_empty()));
+    if ready {
+        respond_approval_with_values(st, aid.to_string(), true, Some(collected));
+    }
+}
+
 pub(super) fn render_ask_card(
     s: &DesktopState,
     approval: &ApprovalRequest,
@@ -133,7 +148,16 @@ pub(super) fn render_ask_card(
 
     if mine {
         for (f_idx, field) in form.fields.iter().enumerate() {
-            card = card.child(render_ask_field(s, aid, f_idx, field, pane_key, k, t));
+            card = card.child(render_ask_field(
+                s,
+                aid,
+                f_idx,
+                field,
+                pane_key,
+                k,
+                t,
+                f_idx == 0,
+            ));
         }
 
         if has_plain_field {
@@ -155,6 +179,10 @@ pub(super) fn render_ask_card(
                     .wrap(),
             ),
         );
+    }
+
+    if !crate::ui::boards::can_steer(s) {
+        return card;
     }
 
     let decline_id = approval.id.clone();
@@ -265,6 +293,7 @@ fn render_ask_field(
     pane_key: &str,
     k: &Kit,
     t: &PocketTokens,
+    focus_first: bool,
 ) -> El {
     let mut field_col = col()
         .key(format!("{pane_key}-ask-{approval_id}-f-{field_idx}"))
@@ -471,9 +500,9 @@ fn render_ask_field(
                         om.remove(&fname_owned);
                     }
                     st.surface_text_edits.remove(&other_edit_key);
+                    st.save_prefs();
                 },
             );
-
             choices_col = choices_col.child(choice_card);
         }
 
@@ -504,6 +533,15 @@ fn render_ask_field(
                 .filter(|p| !p.trim().is_empty())
                 .unwrap_or("Or type your own answer…");
 
+            let form_submit = s
+                .app
+                .rooms
+                .values()
+                .flat_map(|r| r.approvals.iter())
+                .find(|a| a.id == approval_id)
+                .and_then(|a| a.parsed_form());
+            let aid_submit = approval_id.to_string();
+            let aid_chg_submit = aid_chg.clone();
             let other_input = TextInput::new(edit_ref)
                 .placeholder(placeholder)
                 .width(None)
@@ -519,17 +557,23 @@ fn render_ask_field(
                         .map(|e| e.text.clone())
                         .unwrap_or_default();
                     if val.trim().is_empty() {
-                        if let Some(m) = st.ask_other_drafts.get_mut(&aid_chg) {
+                        if let Some(m) = st.ask_other_drafts.get_mut(&aid_chg_submit) {
                             m.remove(&fname_chg);
                         }
                     } else {
                         st.ask_other_drafts
-                            .entry(aid_chg.clone())
+                            .entry(aid_chg_submit.clone())
                             .or_default()
                             .insert(fname_chg.clone(), val);
-                        if let Some(m) = st.ask_drafts.get_mut(&aid_chg) {
+                        if let Some(m) = st.ask_drafts.get_mut(&aid_chg_submit) {
                             m.remove(&fname_chg);
                         }
+                    }
+                    st.save_prefs();
+                })
+                .on_submit(move |st: &mut DesktopState, _tx: &mut Tx| {
+                    if let Some(form) = form_submit.clone() {
+                        submit_ask_if_ready(st, &aid_submit, &form);
                     }
                 })
                 .build(k);
@@ -562,6 +606,14 @@ fn render_ask_field(
             .filter(|p| !p.trim().is_empty())
             .unwrap_or("Type your answer…");
 
+        let form_submit = s
+            .app
+            .rooms
+            .values()
+            .flat_map(|r| r.approvals.iter())
+            .find(|a| a.id == approval_id)
+            .and_then(|a| a.parsed_form());
+        let aid_submit = approval_id.to_string();
         let mut ti = TextInput::new(edit_ref);
         if field.secret {
             ti = ti.secure();
@@ -590,10 +642,23 @@ fn render_ask_field(
                         .or_default()
                         .insert(fname_chg.clone(), val);
                 }
+                st.save_prefs();
+            })
+            .on_submit(move |st: &mut DesktopState, _tx: &mut Tx| {
+                if let Some(form) = form_submit.clone() {
+                    submit_ask_if_ready(st, &aid_submit, &form);
+                }
             })
             .build(k);
 
         field_col = field_col.child(plain_input);
+    }
+
+    if focus_first {
+        let key = format!("{pane_key}-ask-{approval_id}-f-{field_idx}");
+        field_col = field_col.on_mount(move |_st: &mut DesktopState, tx: &mut Tx| {
+            tx.focus(key.clone(), false);
+        });
     }
 
     field_col
@@ -871,6 +936,147 @@ mod a11y4_tests {
     fn a11y4_ask_decline_and_form_buttons_are_tab_stops() {
         check_ask_decline_is_tab_stop_and_return_declines();
         check_ask_choices_and_submit_order_and_disabled();
+    }
+
+    #[test]
+    fn p111_drafts_persist_without_secrets() {
+        use pp_protocol::types::{AskField, AskForm};
+
+        let (mut st, _rx) = ask_scene_state("u-jordan");
+        if let Some(room) = st.app.rooms.get_mut(&101)
+            && let Some(approval) = room.approvals.iter_mut().find(|a| a.id == "ask-902")
+        {
+            let mut form = approval.parsed_form().expect("ask form");
+            form.fields.push(AskField {
+                name: "token".into(),
+                label: "Token".into(),
+                secret: true,
+                ..AskField::default()
+            });
+            approval.form = serde_json::to_value(&form).ok();
+        }
+        st.ask_drafts.insert(
+            "ask-902".into(),
+            [
+                ("target_env".to_string(), "Staging canary".to_string()),
+                ("token".to_string(), "secret-value".to_string()),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        st.ask_other_drafts.insert(
+            "ask-902".into(),
+            [("checks".to_string(), "custom check".to_string())]
+                .into_iter()
+                .collect(),
+        );
+
+        let prefs = st.to_local_prefs();
+        let saved = prefs.ask_drafts.get("ask-902").expect("saved drafts");
+        assert_eq!(saved.get("target_env").map(String::as_str), Some("Staging canary"));
+        assert!(
+            !saved.contains_key("token"),
+            "a secret field must never be saved"
+        );
+        assert_eq!(
+            prefs
+                .ask_other_drafts
+                .get("ask-902")
+                .and_then(|m| m.get("checks"))
+                .map(String::as_str),
+            Some("custom check")
+        );
+
+        let mut restarted = DesktopState::new_with_demo(None, None, false);
+        restarted.hydrate_from_prefs(prefs);
+        assert_eq!(
+            restarted
+                .ask_drafts
+                .get("ask-902")
+                .and_then(|m| m.get("target_env"))
+                .map(String::as_str),
+            Some("Staging canary"),
+            "drafts come back after a restart"
+        );
+        assert_eq!(
+            restarted
+                .ask_other_drafts
+                .get("ask-902")
+                .and_then(|m| m.get("checks"))
+                .map(String::as_str),
+            Some("custom check")
+        );
+        let _ = AskForm::default();
+    }
+
+    #[test]
+    fn p111_first_field_focus_and_enter_submits() {
+        let (st, mut rx) = ask_scene_state("u-jordan");
+        // First field has choices: its first option takes the focus.
+        let rt = run(st, VIEW);
+        let _ = drain_commands(&mut rx);
+        assert_eq!(
+            rt.presented_focus_key(),
+            Some("primary-ask-ask-902-f-0-c-0"),
+            "the first field gets focus"
+        );
+
+        // A form with one plain field: focus lands in it and Enter submits the form.
+        let (mut st, mut rx) = ask_scene_state("u-jordan");
+        if let Some(room) = st.app.rooms.get_mut(&101)
+            && let Some(approval) = room.approvals.iter_mut().find(|a| a.id == "ask-902")
+        {
+            let form = pp_protocol::types::AskForm {
+                title: "Quick question".into(),
+                submit: "Send".into(),
+                fields: vec![pp_protocol::types::AskField {
+                    name: "answer".into(),
+                    label: "Your answer".into(),
+                    ..pp_protocol::types::AskField::default()
+                }],
+                ..pp_protocol::types::AskForm::default()
+            };
+            approval.form = serde_json::to_value(&form).ok();
+        }
+        st.ask_drafts.clear();
+        let mut rt = run(st, VIEW);
+        let _ = drain_commands(&mut rx);
+        let mut clock = 2.0;
+        for ch in "yes".chars() {
+            key_press(&mut rt, Key::Text(ch.to_string()), &mut clock);
+        }
+        key_press(&mut rt, Key::Enter, &mut clock);
+        let cmds = drain_commands(&mut rx);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                BackendCommand::RespondApprovalWithValues {
+                    id,
+                    allow: true,
+                    values: Some(values),
+                } if id == "ask-902" && values.get("answer").map(String::as_str) == Some("yes")
+            )),
+            "Enter in the field submits the ask form: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn p110_viewer_cannot_see_ask_buttons() {
+        let (mut st, _rx) = ask_scene_state("u-jordan");
+        st.app.user.role = "viewer".into();
+        let rt = run(st, VIEW);
+        let keys: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key.clone())
+            .collect();
+        for key in ["primary-ask-ask-902-decline", "primary-ask-ask-902-submit"] {
+            assert!(
+                !keys.iter().any(|k| k == key),
+                "a viewer must not see the ask button `{key}`"
+            );
+        }
     }
 }
 

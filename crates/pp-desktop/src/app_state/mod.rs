@@ -312,6 +312,8 @@ pub struct ActiveResizeGuide {
     pub max_width: f32,
 }
 
+type AskDraftMap = HashMap<String, HashMap<String, String>>;
+
 pub struct DesktopState {
     pub app: Box<AppState>,
 
@@ -322,6 +324,18 @@ pub struct DesktopState {
 
     // Rich parity overlays
     pub overlay: Option<Overlay>,
+    /// Show hidden folders in the folder picker (P-020).
+    pub show_hidden_folders: bool,
+    /// Open new sessions in the server's default workspace (P-021).
+    pub always_default_folder: bool,
+    /// Per-session inspector tab memory, oldest first (P-044).
+    pub session_inspectors: Vec<(ConversationId, pp_state::InspectorTab)>,
+    /// Shortcut ids pinned to the rail, in pin order (P-040).
+    pub rail_pins: Vec<String>,
+    /// The session just left when the active session changed (web `lastLeft`, P-114).
+    pub last_left_session: Option<ConversationId>,
+    /// The Peeks tab's tile order, kept while sessions stay selected (web `slots`, P-114).
+    pub peek_slots: std::cell::RefCell<Vec<ConversationId>>,
     /// SH-02: an element of the workspace had focus when focus last left it for an overlay.
     /// Rune's modal layer keeps that element and gives focus back to it when the overlay
     /// closes. `false` when nothing had focus: the overlay then gives focus to the composer.
@@ -444,6 +458,12 @@ pub struct DesktopState {
     pub browser_url_edit: Box<TextEdit>,
     pub pip_edit: Box<TextEdit>,
     pub surface_pending: HashMap<String, HashMap<String, serde_json::Value>>,
+    /// Server revision that takes over each pending surface value by path (P-112).
+    pub surface_pending_until: HashMap<String, HashMap<String, u64>>,
+    /// Keys of surface requests on their way, per surface id (P-112).
+    pub surface_busy: HashMap<String, std::collections::HashSet<String>>,
+    /// The error line under a surface card (P-112).
+    pub surface_error: HashMap<String, String>,
     pub surface_text_edits: HashMap<String, TextEdit>,
     pub surface_confirm: Option<(String, String, u64, String)>,
 
@@ -808,12 +828,22 @@ impl DesktopState {
         let mut app = AppState::new();
         app.server_url = "http://127.0.0.1:8787".to_string();
         app.demo_mode = demo_mode;
+        // The bundled demo behaves like a current server that sends peeks.
+        if demo_mode {
+            app.server_meta.peeks = true;
+        }
 
         let mut st = Self {
             theme_id: palette_at(app.palette_index).id.to_string(),
             presentation_mode: PresentationModes::new(),
             last_synced_palette_index: app.palette_index,
             overlay: None,
+            show_hidden_folders: false,
+            always_default_folder: false,
+            session_inspectors: Vec::new(),
+            rail_pins: Vec::new(),
+            last_left_session: None,
+            peek_slots: std::cell::RefCell::new(Vec::new()),
             workspace_had_focus: false,
             image_cache: None,
             decoded_images: HashMap::new(),
@@ -916,6 +946,9 @@ impl DesktopState {
             browser_url_edit: Box::default(),
             pip_edit: Box::default(),
             surface_pending: HashMap::new(),
+            surface_pending_until: HashMap::new(),
+            surface_busy: HashMap::new(),
+            surface_error: HashMap::new(),
             surface_text_edits: HashMap::new(),
             surface_confirm: None,
             design: Box::default(),
@@ -1168,6 +1201,20 @@ impl DesktopState {
             self.app.font_size = prefs.font_size.clamp(10.0, 28.0);
         }
         self.app.set_pinned_sessions(prefs.pinned_sessions);
+        self.ask_drafts = prefs.ask_drafts;
+        self.ask_other_drafts = prefs.ask_other_drafts;
+        self.session_inspectors = prefs
+            .session_inspector_tabs
+            .into_iter()
+            .filter_map(|(id, tab)| {
+                inspector_tab_from_id(&tab).map(|tab| (id, tab))
+            })
+            .collect();
+        self.rail_pins = prefs
+            .rail_pins
+            .into_iter()
+            .filter(|id| is_rail_pin_id(id))
+            .collect();
         self.app.favorite_models = prefs.favorite_models.into_iter().collect();
         self.app.viewed_diffs = prefs
             .viewed_diff_files
@@ -1267,6 +1314,8 @@ impl DesktopState {
         self.app.quote_style = prefs.quote_style;
         self.app.status_order = prefs.status_order;
         self.app.status_hidden = prefs.status_hidden;
+        self.show_hidden_folders = prefs.show_hidden_folders;
+        self.always_default_folder = prefs.always_default_folder;
         // ── lane: extensions.ui ───────────────────────────────────────────
         //    extensions.ui: add new items at the end of this lane.
         // ── end of extensions.ui lane header ──
@@ -1300,6 +1349,111 @@ impl DesktopState {
     }
 
     /// Snapshots current desktop state into a [`LocalPrefs`] value.
+    /// Drafts of waiting ask cards that may be saved: no secret fields, only live approvals
+    /// (P-111; web `keptAsks` in `web/transcript-approvals.js`).
+    fn ask_drafts_for_prefs(&self) -> (AskDraftMap, AskDraftMap) {
+        let mut live: HashMap<String, Vec<String>> = HashMap::new();
+        let mut secret_fields: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+        for room in self.app.rooms.values() {
+            for approval in &room.approvals {
+                live.entry(approval.id.clone()).or_default();
+                if let Some(form) = approval.parsed_form() {
+                    for field in form.fields {
+                        if field.secret {
+                            secret_fields
+                                .entry(approval.id.clone())
+                                .or_default()
+                                .insert(field.name);
+                        }
+                    }
+                }
+            }
+        }
+        let filter = |source: &HashMap<String, HashMap<String, String>>| {
+            source
+                .iter()
+                .filter(|(id, _)| live.contains_key(*id))
+                .filter_map(|(id, fields)| {
+                    let secrets = secret_fields.get(id);
+                    let kept: HashMap<String, String> = fields
+                        .iter()
+                        .filter(|(name, _)| !secrets.is_some_and(|s| s.contains(*name)))
+                        .map(|(name, value)| (name.clone(), value.clone()))
+                        .collect();
+                    (!kept.is_empty()).then(|| (id.clone(), kept))
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        (filter(&self.ask_drafts), filter(&self.ask_other_drafts))
+    }
+
+    /// Whether shortcut `id` is pinned to the rail (P-040, `isRailPinned`).
+    pub fn is_rail_pinned(&self, id: &str) -> bool {
+        self.rail_pins.iter().any(|each| each == id)
+    }
+
+    /// Pins or unpins shortcut `id` on the rail, keeping pin order (P-040, `toggleRailPin`).
+    pub fn toggle_rail_pin(&mut self, id: &str) {
+        if !is_rail_pin_id(id) {
+            return;
+        }
+        if let Some(pos) = self.rail_pins.iter().position(|each| each == id) {
+            self.rail_pins.remove(pos);
+        } else {
+            self.rail_pins.push(id.to_string());
+        }
+        self.save_prefs();
+    }
+
+    /// Remembers the inspector tab of `conversation` as the newest kept one (P-044).
+    pub(crate) fn remember_inspector(&mut self, conversation: ConversationId, tab: pp_state::InspectorTab) {
+        self.session_inspectors.retain(|(id, _)| *id != conversation);
+        self.session_inspectors.push((conversation, tab));
+        const KEPT: usize = 200;
+        if self.session_inspectors.len() > KEPT {
+            let drop = self.session_inspectors.len() - KEPT;
+            self.session_inspectors.drain(..drop);
+        }
+    }
+
+    /// The inspector tab kept for `conversation`, if it has one (P-044).
+    pub(crate) fn kept_inspector(
+        &self,
+        conversation: ConversationId,
+    ) -> Option<pp_state::InspectorTab> {
+        self.session_inspectors
+            .iter()
+            .rev()
+            .find(|(id, _)| *id == conversation)
+            .map(|(_, tab)| *tab)
+    }
+
+    fn inspector_tabs_for_prefs(&self) -> Vec<(ConversationId, String)> {
+        let mut pairs = self.session_inspectors.clone();
+        if let Some(active) = self.app.active_session
+            && matches!(
+                self.app.inspector,
+                pp_state::InspectorTab::Files
+                    | pp_state::InspectorTab::Changes
+                    | pp_state::InspectorTab::Browser
+                    | pp_state::InspectorTab::People
+                    | pp_state::InspectorTab::Design
+            )
+        {
+            pairs.retain(|(id, _)| *id != active);
+            pairs.push((active, self.app.inspector));
+        }
+        pairs
+            .into_iter()
+            .rev()
+            .take(200)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|(id, tab)| (id, inspector_tab_id(tab).to_string()))
+            .collect()
+    }
+
     pub fn to_local_prefs(&self) -> LocalPrefs {
         let pinned_sessions = self.unscoped_pinned_for_prefs();
         let mut favorite_models: Vec<String> = self.app.favorite_models.iter().cloned().collect();
@@ -1417,6 +1571,12 @@ impl DesktopState {
             quote_style: self.app.quote_style,
             status_order: self.app.status_order.clone(),
             status_hidden: self.app.status_hidden.clone(),
+            show_hidden_folders: self.show_hidden_folders,
+            always_default_folder: self.always_default_folder,
+            ask_drafts: self.ask_drafts_for_prefs().0,
+            ask_other_drafts: self.ask_drafts_for_prefs().1,
+            session_inspector_tabs: self.inspector_tabs_for_prefs(),
+            rail_pins: self.rail_pins.clone(),
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
@@ -1738,6 +1898,9 @@ impl DesktopState {
         self.ext_setting_drafts.clear();
         self.ext_confirm_toggle = None;
         self.surface_pending.clear();
+        self.surface_pending_until.clear();
+        self.surface_busy.clear();
+        self.surface_error.clear();
         self.surface_text_edits.clear();
         self.surface_confirm = None;
         *self.design = DesignStudioState::default();
@@ -1748,6 +1911,8 @@ impl DesktopState {
         self.retry_requests.clear();
         self.changes_revert_pending.clear();
         self.last_peeks_sent = None;
+        self.last_left_session = None;
+        self.peek_slots.borrow_mut().clear();
         self.file_viewer_wrap.clear();
         self.file_viewer_preview.clear();
         self.queue_interrupt_pending = None;
@@ -1758,6 +1923,38 @@ impl DesktopState {
     }
 
     /// Sends an `AppAction` to the background worker and applies responsive optimistic updates.
+    fn switch_session_inspector(&mut self, next: Option<ConversationId>) {
+        if self.app.active_session == next {
+            return;
+        }
+        let prev_tab = self.app.inspector;
+        if !inspector_is_session_panel(prev_tab) {
+            return;
+        }
+        if let Some(prev) = self.app.active_session {
+            self.remember_inspector(prev, prev_tab);
+        }
+        let next_tab = next
+            .and_then(|cid| self.kept_inspector(cid))
+            .unwrap_or(pp_state::InspectorTab::None);
+        self.app.inspector = next_tab;
+        self.leave_inspector_tab(prev_tab, next_tab);
+        match next_tab {
+            pp_state::InspectorTab::Subagents => {
+                self.send_command(BackendCommand::LoadSubagentsBoard);
+                self.send_command(BackendCommand::SubscribeSubagents { on: true });
+            }
+            pp_state::InspectorTab::Running => {
+                self.send_command(BackendCommand::LoadRunningBoard);
+            }
+            pp_state::InspectorTab::Pip => {
+                self.dispatch(AppAction::TogglePip(true));
+            }
+            _ => {}
+        }
+        self.save_prefs();
+    }
+
     pub fn dispatch(&mut self, action: AppAction) {
         if self.app.demo_mode || self.cmd_tx.is_none() {
             self.apply_local_fallback(&action);
@@ -1808,9 +2005,15 @@ impl DesktopState {
             }
             AppAction::SwitchSession(id) => {
                 let changed = self.app.active_session != *id;
+                let prev = self.app.active_session;
+                self.switch_session_inspector(*id);
                 self.save_current_draft();
                 self.app.active_session = *id;
                 if changed {
+                    if prev.is_some() {
+                        self.last_left_session = prev;
+                    }
+                    self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
                     self.app.people_quote = None;
                 }
                 if let Some(cid) = *id {
@@ -1876,13 +2079,35 @@ impl DesktopState {
         }
     }
 
+    /// Whether the connected server sends peeks (`server.peeks` in web `peeksWanted`).
+    pub(crate) fn supports_peeks(&self) -> bool {
+        self.app.server_meta.peeks
+            || self
+                .app
+                .server_meta
+                .extra
+                .get("peeks")
+                .and_then(|v| v.as_bool())
+                == Some(true)
+    }
+
     /// The sessions whose peeks the app shows now (`web/peeks.js` `screenIds`): the Peeks tab's
     /// tiles while it is open, then the working members of the open session's team bar, whose
     /// rows say what each one does now (`web/team-bar.js` `Bar` watches its rows, CG-01). At
     /// most 20, the server's limit (`MAX_PEEKS`).
     pub(crate) fn wanted_peek_ids(&self) -> Vec<ConversationId> {
+        if !self.supports_peeks() {
+            return Vec::new();
+        }
         let mut ids = if self.app.inspector == pp_state::InspectorTab::Peeks {
-            crate::ui::inspector::peek_candidate_ids(self)
+            let candidates = crate::ui::inspector::peek_candidate_ids(self);
+            let mut all = candidates.clone();
+            for id in &candidates {
+                if let Some(peek) = self.app.peeks.get(id) {
+                    all.extend(crate::ui::inspector::peek_agent_ids(peek));
+                }
+            }
+            all
         } else {
             Vec::new()
         };
@@ -1935,9 +2160,15 @@ impl DesktopState {
         match action {
             AppAction::SwitchSession(id) => {
                 let changed = self.app.active_session != *id;
+                let prev = self.app.active_session;
+                self.switch_session_inspector(*id);
                 self.save_current_draft();
                 self.app.active_session = *id;
                 if changed {
+                    if prev.is_some() {
+                        self.last_left_session = prev;
+                    }
+                    self.app.sessions_rev = self.app.sessions_rev.wrapping_add(1);
                     self.app.people_quote = None;
                 }
                 if let Some(cid) = *id {
@@ -2220,6 +2451,54 @@ impl DesktopState {
         }
     }
 
+    /// Drops each pending surface value that the surface's revision has reached (P-112,
+    /// `prunePending` in `web/surfaces-model.js`).
+    pub(crate) fn prune_surface_pending(&mut self) {
+        let mut latest: HashMap<String, u64> = HashMap::new();
+        for room in self.app.rooms.values() {
+            for (sid, surf) in &room.surfaces {
+                latest.insert(sid.clone(), surf.rev);
+            }
+        }
+        let pending = &mut self.surface_pending;
+        let untils = &mut self.surface_pending_until;
+        pending.retain(|sid, paths| {
+            if let Some(&rev) = latest.get(sid) {
+                paths.retain(|path, _| {
+                    untils
+                        .get(sid)
+                        .and_then(|m| m.get(path))
+                        .is_none_or(|&until| rev < until)
+                });
+                if let Some(m) = untils.get_mut(sid) {
+                    m.retain(|path, &mut until| paths.contains_key(path) && rev < until);
+                }
+                !paths.is_empty()
+            } else if let Some(m) = untils.get(sid) {
+                paths.retain(|path, _| !m.contains_key(path));
+                !paths.is_empty()
+            } else {
+                true
+            }
+        });
+        untils.retain(|_, m| !m.is_empty());
+    }
+
+    /// Marks `key` busy on surface `surface_id` (P-112).
+    pub(crate) fn set_surface_busy(&mut self, surface_id: &str, key: &str) {
+        self.surface_busy
+            .entry(surface_id.to_string())
+            .or_default()
+            .insert(key.to_string());
+    }
+
+    /// Whether a surface request for `key` is on its way (P-112).
+    pub(crate) fn surface_is_busy(&self, surface_id: &str, key: &str) -> bool {
+        self.surface_busy
+            .get(surface_id)
+            .is_some_and(|keys| keys.contains(key))
+    }
+
     pub fn sync_auto_compact_edit(&mut self) {
         let model_key = self
             .app
@@ -2238,6 +2517,9 @@ impl DesktopState {
         self.workspace_board = None;
         self.overlay = None;
         self.surface_pending.clear();
+        self.surface_pending_until.clear();
+        self.surface_busy.clear();
+        self.surface_error.clear();
         self.surface_confirm = None;
         self.team_bar_open.clear();
         self.team_bar_show_finished.clear();
@@ -2468,4 +2750,66 @@ pub(crate) fn format_trust_notice(
         ""
     };
     format!("Trusted {where_str}.{skills}{defaults}")
+}
+
+
+fn inspector_is_session_panel(tab: pp_state::InspectorTab) -> bool {
+    use pp_state::InspectorTab;
+    matches!(
+        tab,
+        InspectorTab::None
+            | InspectorTab::Files
+            | InspectorTab::Changes
+            | InspectorTab::Browser
+            | InspectorTab::People
+            | InspectorTab::Design
+    )
+}
+
+fn inspector_tab_id(tab: pp_state::InspectorTab) -> &'static str {
+    use pp_state::InspectorTab;
+    match tab {
+        InspectorTab::None => "none",
+        InspectorTab::Files => "files",
+        InspectorTab::Changes => "changes",
+        InspectorTab::People => "people",
+        InspectorTab::Peeks => "peeks",
+        InspectorTab::Subagents => "subagents",
+        InspectorTab::Running => "running",
+        InspectorTab::Browser => "browser",
+        InspectorTab::Pip => "pip",
+        InspectorTab::Design => "design",
+    }
+}
+
+fn inspector_tab_from_id(id: &str) -> Option<pp_state::InspectorTab> {
+    use pp_state::InspectorTab;
+    Some(match id {
+        "none" => InspectorTab::None,
+        "files" => InspectorTab::Files,
+        "changes" => InspectorTab::Changes,
+        "people" => InspectorTab::People,
+        "peeks" => InspectorTab::Peeks,
+        "subagents" => InspectorTab::Subagents,
+        "running" => InspectorTab::Running,
+        "browser" => InspectorTab::Browser,
+        "pip" => InspectorTab::Pip,
+        "design" => InspectorTab::Design,
+        _ => return None,
+    })
+}
+
+
+/// The shortcut ids that can be pinned to the rail (`web/rail-pins.js`).
+pub(crate) const RAIL_PIN_IDS: &[&str] = &[
+    "core:running",
+    "core:subagents",
+    "core:pip",
+    "core:peeks",
+    "core:extensions",
+    "core:all-artifacts",
+];
+
+fn is_rail_pin_id(id: &str) -> bool {
+    RAIL_PIN_IDS.contains(&id)
 }

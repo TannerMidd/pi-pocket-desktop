@@ -11,7 +11,7 @@ use crate::ui::sheets_settings::widgets::{sheet_button, sheet_toggle};
 use crate::worker::BackendCommand;
 
 use super::super::widgets::{
-    modal_header_with_icon, path_basename, push_modal, secondary_button,
+    checkbox_box, modal_header_with_icon, path_basename, push_modal, secondary_button,
 };
 use super::super::KEY_NEW_FOLDER;
 
@@ -40,7 +40,7 @@ pub(crate) fn open_change_folder(st: &mut DesktopState, conv_id: ConversationId)
     st.surface_text_edits.remove(KEY_NEW_FOLDER);
     st.dispatch(AppAction::BrowseFs {
         path: Some(initial),
-        hidden: false,
+        hidden: st.show_hidden_folders,
     });
 }
 
@@ -88,7 +88,7 @@ pub(crate) fn push_change_folder_modal(
             if !p.is_empty() {
                 st.dispatch(AppAction::BrowseFs {
                     path: Some(p),
-                    hidden: false,
+                    hidden: st.show_hidden_folders,
                 });
             }
         })
@@ -176,7 +176,7 @@ pub(crate) fn push_change_folder_modal(
             let p = st.new_session_cwd_edit.text.trim().to_string();
             st.dispatch(AppAction::BrowseFs {
                 path: (!p.is_empty()).then_some(p),
-                hidden: false,
+                hidden: st.show_hidden_folders,
             });
         },
     );
@@ -345,6 +345,96 @@ pub(super) fn append_folder_picker_sections(
     k: &Kit,
     t: &PocketTokens,
 ) -> El {
+    let home = s.app.server_meta.home.as_deref().unwrap_or("");
+    let mut workspace_place: Option<El> = None;
+    let default_workspace = s
+        .app
+        .server_meta
+        .default_cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && *p != home && *p != "/")
+        .map(str::to_string);
+    if let Some(default_path) = default_workspace {
+        let browse_path = s.app.fs_browse.as_ref().map(|b| b.path.as_str());
+        let here = browse_path == Some(default_path.as_str());
+        let always = s.always_default_folder;
+        let plugin_label = if always {
+            "Always open new sessions here"
+        } else {
+            "Open new sessions here by default"
+        };
+        let open_path = default_path.clone();
+        let place_btn = sheet_button(
+            row()
+                .key("folder-default-workspace")
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(24.0)
+                .items_center()
+                .gap(6.0)
+                .px(8.0)
+                .py(2.0)
+                .radius(t.r_row)
+                .fill(if here { t.brand_soft } else { t.card })
+                .hover_fill(k.c.hover)
+                .help(&default_path)
+                .child(icons::svg(&icons::FOLDER, 12.5, t.muted).a11y_hidden())
+                .child(
+                    text("Default workspace")
+                        .font(k.ty.small_medium)
+                        .color(if here { t.brand } else { t.text })
+                        .truncate()
+                        .a11y_hidden(),
+                ),
+            "Default workspace",
+            false,
+            k,
+            move |st: &mut DesktopState| {
+                st.app.new_session_cwd = open_path.clone();
+                st.new_session_cwd_edit.replace_text(&open_path);
+                st.dispatch(AppAction::BrowseFs {
+                    path: Some(open_path.clone()),
+                    hidden: st.show_hidden_folders,
+                });
+                maybe_reload_worktree_preview(st, &open_path);
+            },
+        );
+        let pin_visual = row()
+            .key("folder-default-workspace-pin")
+            .size(24.0, 24.0)
+            .center()
+            .radius(t.r_control)
+            .fill(if always { t.brand_soft } else { t.card })
+            .hover_fill(k.c.hover)
+            .help(plugin_label)
+            .child(icons::svg(
+                &icons::PIN,
+                12.5,
+                if always { t.brand } else { t.muted },
+            )
+            .a11y_hidden());
+        let pin_btn = sheet_toggle(
+            pin_visual,
+            plugin_label,
+            None,
+            always,
+            k,
+            |st: &mut DesktopState| {
+                st.always_default_folder = !st.always_default_folder;
+                st.save_prefs();
+            },
+        );
+        workspace_place = Some(
+            row()
+                .w_full()
+                .gap(4.0)
+                .items_center()
+                .child(place_btn)
+                .child(pin_btn),
+        );
+    }
+
     // Favorite folders quick pills with unstar button
     if !s.app.folder_favorites.is_empty() {
         let mut fav_pills = row().w_full().gap(6.0).flex_wrap().items_center();
@@ -406,7 +496,7 @@ pub(super) fn append_folder_picker_sections(
                                 st.new_session_cwd_edit.replace_text(&fav_path);
                                 st.dispatch(AppAction::BrowseFs {
                                     path: Some(fav_path.clone()),
-                                    hidden: false,
+                                    hidden: st.show_hidden_folders,
                                 });
                                 maybe_reload_worktree_preview(st, &fav_path);
                             },
@@ -438,13 +528,17 @@ pub(super) fn append_folder_picker_sections(
                     }),
             );
         }
-        form_body = form_body.child(
-            col()
-                .w_full()
-                .gap(5.0)
-                .child(text("Favorites").font(k.ty.small_medium).color(t.muted))
-                .child(fav_pills),
-        );
+        let mut favorites_col = col()
+            .w_full()
+            .gap(5.0)
+            .child(text("Favorites").font(k.ty.small_medium).color(t.muted));
+        if let Some(place) = workspace_place.take() {
+            favorites_col = favorites_col.child(place);
+        }
+        form_body = form_body.child(favorites_col.child(fav_pills));
+    }
+    if let Some(place) = workspace_place {
+        form_body = form_body.child(place);
     }
 
     // Inline + Folder creator row
@@ -524,7 +618,7 @@ pub(super) fn append_folder_picker_sections(
                     st.new_session_cwd_edit.replace_text(&parent_path);
                     st.dispatch(AppAction::BrowseFs {
                         path: Some(parent_path.clone()),
-                        hidden: false,
+                        hidden: st.show_hidden_folders,
                     });
                     maybe_reload_worktree_preview(st, &parent_path);
                 },
@@ -595,7 +689,7 @@ pub(super) fn append_folder_picker_sections(
                                     st.new_session_cwd_edit.replace_text(&target_path);
                                     st.dispatch(AppAction::BrowseFs {
                                         path: Some(target_path.clone()),
-                                        hidden: false,
+                                        hidden: st.show_hidden_folders,
                                     });
                                     maybe_reload_worktree_preview(st, &target_path);
                                 },
@@ -642,6 +736,48 @@ pub(super) fn append_folder_picker_sections(
             }
         }
 
+        let hidden_now = s.show_hidden_folders;
+        let hidden_visual = row()
+            .key("folder-show-hidden")
+            .min_h(24.0)
+            .items_center()
+            .gap(7.0)
+            .px(4.0)
+            .py(2.0)
+            .radius(t.r_row)
+            .hover_fill(k.c.hover)
+            .help("Show hidden folders")
+            .child(checkbox_box(hidden_now, k, t).a11y_hidden())
+            .child(
+                text("Show hidden")
+                    .font(k.ty.small)
+                    .color(t.text)
+                    .a11y_hidden(),
+            );
+        let base_reload = base_dir.clone();
+        let show_hidden_toggle = sheet_toggle(
+            hidden_visual,
+            "Show hidden",
+            None,
+            hidden_now,
+            k,
+            move |st: &mut DesktopState| {
+                st.show_hidden_folders = !st.show_hidden_folders;
+                let hidden = st.show_hidden_folders;
+                st.save_prefs();
+                let path = st
+                    .app
+                    .fs_browse
+                    .as_ref()
+                    .map(|b| b.path.clone())
+                    .filter(|p| !p.is_empty())
+                    .unwrap_or_else(|| base_reload.clone());
+                st.dispatch(AppAction::BrowseFs {
+                    path: Some(path),
+                    hidden,
+                });
+            },
+        );
         form_body = form_body.child(
             col()
                 .w_full()
@@ -652,7 +788,13 @@ pub(super) fn append_folder_picker_sections(
                         .items_center()
                         .justify_between()
                         .gap(8.0)
-                        .child(text("Directories").font(k.ty.small_medium).color(t.muted))
+                        .child(
+                            row()
+                                .items_center()
+                                .gap(6.0)
+                                .child(text("Directories").font(k.ty.small_medium).color(t.muted))
+                                .child(show_hidden_toggle),
+                        )
                         .child(
                             text(&browse.path)
                                 .font(k.ty.mono)
@@ -756,6 +898,88 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn p021_default_workspace_pin_sets_initial_folder() {
+        let (mut st, _rx) = modal_state(false);
+        st.app.server_meta.default_cwd = Some("/srv/default".into());
+        st.app.server_meta.home = Some("/home/dev".into());
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        let pin = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("folder-default-workspace-pin"))
+            .expect("default workspace pin");
+        assert_eq!(pin.label.as_deref(), Some("Open new sessions here by default"));
+        rt.click("folder-default-workspace-pin");
+        rt.frame(2.5);
+        assert!(rt.state.always_default_folder);
+        let pin = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("folder-default-workspace-pin"))
+            .expect("default workspace pin");
+        assert_eq!(pin.label.as_deref(), Some("Always open new sessions here"));
+
+        // With a session open on another folder, the pinned default wins for New Session.
+        rt.update(|st, _| {
+            st.app.rooms.entry(101).or_default().agent.cwd = "/home/dev/other".into();
+            st.app.active_session = Some(101);
+        });
+        rt.update(|st, _| st.run_named_action("new-session"));
+        assert_eq!(rt.state.app.new_session_cwd, "/srv/default");
+        rt.update(|st, _| {
+            st.always_default_folder = false;
+            st.run_named_action("new-session");
+        });
+        assert_eq!(rt.state.app.new_session_cwd, "/home/dev/other");
+    }
+
+    #[test]
+    fn p020_show_hidden_toggle_reloads_with_hidden() {
+        let (st, mut rx) = modal_state(false);
+        let mut rt = Runtime::new(
+            st,
+            crate::ui::render_root,
+            (1280.0, 800.0),
+            Env::new(true, 1.0),
+        );
+        for step in 0..4 {
+            rt.frame(step as f64 * 0.5);
+        }
+        while rx.try_recv().is_ok() {}
+        rt.click("folder-show-hidden");
+        rt.frame(2.5);
+        assert!(rt.state.show_hidden_folders);
+        let mut saw_hidden = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if let BackendCommand::App(AppAction::BrowseFs { hidden, path }) = cmd {
+                assert_eq!(path.as_deref(), Some("/home/dev/shop-web"));
+                assert!(hidden, "toggle must request hidden folders");
+                saw_hidden = true;
+            }
+        }
+        assert!(saw_hidden, "toggle must reload the folder listing");
+        rt.click("folder-show-hidden");
+        rt.frame(3.0);
+        assert!(!rt.state.show_hidden_folders);
+        let mut saw_shown = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if let BackendCommand::App(AppAction::BrowseFs { hidden, .. }) = cmd {
+                assert!(!hidden, "toggle off must hide hidden folders again");
+                saw_shown = true;
+            }
+        }
+        assert!(saw_shown, "toggle off must reload the folder listing");
     }
 
     #[test]

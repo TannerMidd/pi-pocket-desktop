@@ -901,6 +901,7 @@ fn populate_home_base(state: &mut AppState) {
         approval_rule: Some("ask-remote-and-destructive".into()),
         worktrees_enabled: true,
         pip: true,
+        peeks: true,
         extra: HashMap::new(),
         ..ServerMeta::default()
     };
