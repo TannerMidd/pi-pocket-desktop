@@ -541,6 +541,11 @@ fn side_fits(
 }
 
 /// The Priority group a row is drawn in, from its section tag (`None` outside Priority).
+/// The key of a row's unread dot: `section_tag` is the row's group tag (`ready`, `needs-kid-7`).
+pub(super) fn unread_dot_key(section_tag: &str, sess_id: ConversationId) -> String {
+    format!("sess-unread-dot-{section_tag}-{sess_id}")
+}
+
 fn slot_of_tag(section_tag: &str) -> Option<Slot> {
     let head = section_tag.split('-').next().unwrap_or("");
     match head {
@@ -1217,7 +1222,7 @@ pub(super) fn render_session_row(
     // word does not say it already; a run that ended unseen says "Run ended" instead.
     if shows_dot {
         title_row = title_row.child(
-            el().key(format!("sess-unread-dot-{section_tag}-{sess_id}"))
+            el().key(unread_dot_key(section_tag, sess_id))
                 .size(7.0, 7.0)
                 .radius(t.r_pill)
                 .fill(t.brand)
@@ -3724,12 +3729,15 @@ mod a11y17_ring_tests {
         st.theme_id = palette_id.into();
         let t = *build_kit_cached_for_state(&st).ext::<PocketTokens>();
 
-        // Marked unread (web `unread-dot`, `web/sessions.js:1484-1494`). A run that ended unseen
-        // says "Run ended" in words and draws no dot since OWN-1b, so the fixture marks the row.
+        // The web draws the unread dot only where the state word does not say "unread" already
+        // (`unread-dot`, `web/sessions.js:1484-1494`; OWN-1b `row_status`): "Run ended", "Unread"
+        // and "New chat" say it. A session at work that is marked unread is in Ready to read
+        // (`slot_of`: unread before at work), says "Working", and draws the dot.
         let unread = SessionListItem {
             id: 910,
             title: Some("Unread work".into()),
             cwd: "/work/pocket-app".into(),
+            busy: true,
             updated_at: NOW - 5_000,
             ..SessionListItem::default()
         };
@@ -3756,7 +3764,8 @@ mod a11y17_ring_tests {
         }
 
         let all = rt.elements();
-        let dot_idx = find_idx(&all, "sess-unread-dot-ready-910");
+        let dot_key = super::unread_dot_key("ready", 910);
+        let dot_idx = find_idx(&all, &dot_key);
         let snap = rt.frame_snapshot(2.0);
         let has_brand_fill = snap.snapshot.commands.iter().any(|cmd| {
             matches!(
