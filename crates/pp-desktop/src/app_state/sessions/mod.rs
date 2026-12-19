@@ -687,6 +687,7 @@ impl DesktopState {
         room.order = snapshot.entries.iter().map(|e| e.id()).collect();
         room.entries = snapshot.entries.into_iter().map(|e| (e.id(), e)).collect();
         room.entries_rev = room.entries_rev.wrapping_add(1);
+        room.full_view_rev = room.full_view_rev.wrapping_add(1);
         self.view_cache.stale.insert(cid);
     }
 

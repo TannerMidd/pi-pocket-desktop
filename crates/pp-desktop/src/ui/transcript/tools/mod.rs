@@ -8,7 +8,7 @@ mod outcome;
 mod toolbar;
 
 use pp_protocol::types::{ClientBlock, ClientEntry, ClientToolSlot, ConversationId};
-use pp_state::RoomState;
+use pp_state::{RoomState, ToolCallsPref};
 use rune::{Color, Cursor, El, col, el, row, text};
 use rune_kit::{FocusRingMetrics, Kit, headless};
 use serde_json::Value;
@@ -28,6 +28,7 @@ use self::outcome::{
     OutcomeTone, ResultDetails, StepStatus, ToolOutcome, compute_outcome, decision_of,
     format_decision_label, is_stopped_text,
 };
+use super::motion;
 use super::user::render_entry_images;
 use super::util::{format_duration_ms, truncate_chars};
 use super::wells::{render_ansi_well, render_diff_well, render_mono_well, status_pill};
@@ -310,13 +311,18 @@ pub(crate) fn render_tool_card(
         })
         .or_else(|| live_slot.and_then(|slot| slot.details.as_ref()));
 
-    // Keep completed `ask` answers & errors & running tools open by default
+    // Keep completed `ask` answers, errors, running tools, and (under `ToolCallsPref::StayOpen`)
+    // tools that ran live during this visit open by default until the user folds them.
+    let step_key = motion::tool_step_key(entry_id, item_idx, call_id);
+    let stay_open = s.app.tool_calls == ToolCallsPref::StayOpen
+        && s.transcript_motion
+            .should_stay_open_call(pane_key, call_id, &step_key);
     let has_ask_answers = lower == "ask"
         && details
             .and_then(|d| d.get("answers"))
             .and_then(Value::as_array)
             .is_some_and(|a| !a.is_empty());
-    let default_open = is_error || is_running || has_ask_answers;
+    let default_open = is_error || is_running || has_ask_answers || stay_open;
     let is_open = default_open ^ s.app.expanded_tools.contains(&toggle_key);
 
     let (icon, icon_color) = tool_icon(name, t);
@@ -614,6 +620,7 @@ pub(crate) fn render_tool_card(
         _ => t.hair,
     };
 
+    let animate_height = !motion::is_reduced(s);
     let mut card = col()
         .key(format!("{pane_key}-tc-{stable_id}"))
         .w_full()
@@ -621,8 +628,11 @@ pub(crate) fn render_tool_card(
         .radius(t.r_card)
         .fill(t.card)
         .border(1.0, border_col)
-        .clip_rounded(t.r_card)
-        .child(header_line);
+        .clip_rounded(t.r_card);
+    if animate_height {
+        card = card.growth(motion::tool_card_growth());
+    }
+    card = card.child(header_line);
 
     if let Some(dec) = decision {
         card = card.child(render_decision_row(
@@ -639,10 +649,38 @@ pub(crate) fn render_tool_card(
         card = card.child(extras);
     }
 
-    if is_open {
-        card = card.child(render_tool_body(
-            s, room, entry_id, call_id, &stable_id, name, args, result, live_slot, pane_key, k, t,
-        ));
+    if animate_height {
+        let mut body_slot = col()
+            .key(format!("{pane_key}-tc-{stable_id}-body-slot"))
+            .w_full()
+            .min_w(0.0);
+        body_slot = if is_running {
+            body_slot.streaming(true)
+        } else {
+            body_slot.fold_glide(motion::TOOL_BODY_SPRING)
+        };
+        if is_open {
+            body_slot = body_slot.child(
+                render_tool_body(
+                    s, room, entry_id, call_id, &stable_id, name, args, result, live_slot,
+                    pane_key, k, t,
+                )
+                .transition(rune::Transition::none())
+                .mount_whole(),
+            );
+        } else {
+            body_slot = body_slot.h(0.0);
+        }
+        card = card.child(body_slot);
+    } else if is_open {
+        card = card.child(
+            render_tool_body(
+                s, room, entry_id, call_id, &stable_id, name, args, result, live_slot, pane_key,
+                k, t,
+            )
+            .transition(rune::Transition::none())
+            .mount_whole(),
+        );
     }
 
     card
@@ -905,6 +943,7 @@ pub(crate) fn render_standalone_tool_result(
         header_btn = header_btn.description(hdr_desc);
     }
 
+    let animate_height = !motion::is_reduced(s);
     let mut card = col()
         .key(format!("{pane_key}-tr-{stable_id}"))
         .w_full()
@@ -919,8 +958,11 @@ pub(crate) fn render_standalone_tool_result(
                 t.hair
             },
         )
-        .clip_rounded(t.r_card)
-        .child(header_btn.build());
+        .clip_rounded(t.r_card);
+    if animate_height {
+        card = card.growth(motion::tool_card_growth());
+    }
+    card = card.child(header_btn.build());
 
     if let Some(dec) = decision {
         card = card.child(render_decision_row(
@@ -931,7 +973,8 @@ pub(crate) fn render_standalone_tool_result(
         ));
     }
 
-    if is_open && (!body.is_empty() || images > 0 || clipped) {
+    let has_body = !body.is_empty() || images > 0 || clipped;
+    if is_open && has_body {
         let mut inner = col()
             .key(format!("{pane_key}-tr-{stable_id}-body"))
             .w_full()
@@ -1003,7 +1046,28 @@ pub(crate) fn render_standalone_tool_result(
             );
         }
 
-        card = card.child(inner);
+        let inner = inner.transition(rune::Transition::none()).mount_whole();
+        if animate_height {
+            card = card.child(
+                col()
+                    .key(format!("{pane_key}-tr-{stable_id}-body-slot"))
+                    .w_full()
+                    .min_w(0.0)
+                    .fold_glide(motion::TOOL_BODY_SPRING)
+                    .child(inner),
+            );
+        } else {
+            card = card.child(inner);
+        }
+    } else if animate_height && has_body {
+        card = card.child(
+            col()
+                .key(format!("{pane_key}-tr-{stable_id}-body-slot"))
+                .w_full()
+                .min_w(0.0)
+                .h(0.0)
+                .fold_glide(motion::TOOL_BODY_SPRING),
+        );
     }
 
     card

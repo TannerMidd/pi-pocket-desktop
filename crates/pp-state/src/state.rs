@@ -394,6 +394,10 @@ pub struct RoomState {
     pub entries: HashMap<u64, ClientEntry>,
     pub entry_revs: HashMap<u64, u64>,
     pub entries_rev: u64,
+    /// Incremented whenever a full view snapshot replaces or resyncs this room (`view.full == true`,
+    /// order-misfit reset, or cached snapshot restore) so transcript motion treats reloaded history
+    /// as settled rather than live arrivals.
+    pub full_view_rev: u64,
     pub order: Vec<u64>,
     pub live_blocks: Vec<ClientBlock>,
     pub live: ClientLiveUpdate,
@@ -833,6 +837,8 @@ pub struct AppState {
     pub wallpaper: bool,
     /// Motion preference for animated working marks (P-054).
     pub motion: crate::prefs::MotionPref,
+    /// How running and finished tool calls (and pending `!` shells) behave in the transcript.
+    pub tool_calls: crate::prefs::ToolCallsPref,
     /// Pending lessons in folded activity groups: card or badge (P-055).
     pub folded_lessons: crate::prefs::FoldedLessons,
     /// Wait for fresh updates before showing a cached session you return to (P-055).
@@ -1087,6 +1093,7 @@ impl Default for AppState {
             tiling: true,
             wallpaper: false,
             motion: crate::prefs::MotionPref::default(),
+            tool_calls: crate::prefs::ToolCallsPref::default(),
             folded_lessons: crate::prefs::FoldedLessons::default(),
             wait_for_updates: false,
             // ── lane: extensions.ui ───────────────────────────────────────────

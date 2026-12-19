@@ -2,7 +2,7 @@ mod summary;
 mod thinking;
 
 use pp_protocol::types::ClientEntry;
-use pp_state::{ActivityItem, FoldedLessons, RoomState, ThinkingMode};
+use pp_state::{ActivityItem, FoldedLessons, RoomState, ThinkingMode, ToolCallsPref};
 use rune::{Cursor, El, col, el, row, text};
 use rune_kit::{Kit, headless};
 use serde_json::Value;
@@ -19,6 +19,7 @@ use self::thinking::render_thinking_line;
 use super::inline_artifact::{
     InlineArtifactRef, published as published_inline_artifact, render_inline_artifact_card,
 };
+use super::motion;
 use super::tools::{
     is_clipped_value, memory_extension_enabled, render_folded_waiting_lesson_card,
     render_standalone_tool_result, render_tool_card, request_memory_once,
@@ -71,10 +72,52 @@ pub(crate) fn render_activity_group(
     }
 
     let toggle_key = format!("{}:{group_id}", room.header.id);
-    let default_open = !s.app.fold_activity || has_running || has_error;
+    let stay_open_group = s.app.tool_calls == ToolCallsPref::StayOpen
+        && items.iter().enumerate().any(|(idx, item)| match item {
+            ActivityItem::Tool {
+                entry_id, call_id, ..
+            } => {
+                let sk = motion::tool_step_key(*entry_id, idx, call_id);
+                s.transcript_motion
+                    .should_stay_open_call(pane_key, call_id, &sk)
+            }
+            _ => false,
+        });
+    let visible_items: Vec<(usize, &ActivityItem<'_>)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| !motion::is_hidden_running_tool(room, s.app.tool_calls, item))
+        .collect();
+    let visible_has_running = if s.app.tool_calls == ToolCallsPref::OnlyWhenFinished {
+        visible_items.iter().any(|(_, item)| {
+            matches!(
+                item,
+                ActivityItem::Tool {
+                    is_running: true,
+                    ..
+                }
+            )
+        })
+    } else {
+        has_running
+    };
+    let visible_total_tools = if s.app.tool_calls == ToolCallsPref::OnlyWhenFinished {
+        visible_items
+            .iter()
+            .filter(|(_, item)| {
+                matches!(
+                    item,
+                    ActivityItem::Tool { .. } | ActivityItem::OrphanToolResult { .. }
+                )
+            })
+            .count()
+    } else {
+        total_tools
+    };
+    let default_open = !s.app.fold_activity || visible_has_running || has_error || stay_open_group;
     let is_expanded = default_open ^ s.app.expanded_groups.contains(&toggle_key);
 
-    let status_icon = if has_running {
+    let status_icon = if visible_has_running {
         el().key(format!("{pane_key}-ag-{seg_idx}-{group_id}-icon"))
             .size(7.0, 7.0)
             .radius(3.5)
@@ -90,9 +133,15 @@ pub(crate) fn render_activity_group(
             .a11y_hidden()
     };
 
-    let summary_text = format_activity_summary(items, total_tools, s.app.thinking_mode);
-    let is_live = activity_group_is_live(items, has_running);
-    let group_time = format_group_duration(s, room, items, is_live);
+    let summary_items: Vec<ActivityItem<'_>> =
+        visible_items.iter().map(|(_, item)| (*item).clone()).collect();
+    let summary_text = format_activity_summary(
+        &summary_items,
+        visible_total_tools,
+        s.app.thinking_mode,
+    );
+    let is_live = activity_group_is_live(&summary_items, visible_has_running);
+    let group_time = format_group_duration(s, room, &summary_items, is_live);
 
     // Pending lessons saved/changed/forgotten in this folded group (`web/transcript-activity.js`
     // `lessonAt`, `web/sheets/memory.js` `FoldedLessons`, P-055).
@@ -185,7 +234,7 @@ pub(crate) fn render_activity_group(
             1.0,
             if has_error {
                 mix(t.hair, t.err, 0.45)
-            } else if has_running {
+            } else if visible_has_running {
                 mix(t.hair, t.brand, 0.45)
             } else {
                 t.hair
@@ -274,32 +323,49 @@ pub(crate) fn render_activity_group(
         }
     }
 
+    let reduced_motion = motion::is_reduced(s);
     let mut group_col = col()
         .key(format!("{pane_key}-seg-grp-{group_id}"))
         .w_full()
         .min_w(0.0)
-        .gap(metrics.block_gap)
         .child(header_pill);
+    if !reduced_motion {
+        group_col = group_col.growth(motion::tool_card_growth());
+    }
 
     for card in &inline_cards {
         match card {
             InlineCard::Surface(surface) => {
-                group_col = group_col.child(crate::ui::surfaces::render_surface_card(
+                let surf_card = crate::ui::surfaces::render_surface_card(
                     s,
                     room.header.id,
                     surface,
                     pane_key,
                     k,
+                )
+                .mt(metrics.block_gap);
+                group_col = group_col.child(motion::with_segment_entrance(
+                    surf_card,
+                    s,
+                    pane_key,
+                    &motion::inline_surface_key(&surface.id),
                 ));
             }
             InlineCard::Artifact(art) => {
-                group_col = group_col.child(render_inline_artifact_card(
+                let art_card = render_inline_artifact_card(
                     s,
                     room.header.id,
                     art,
                     pane_key,
                     k,
                     t,
+                )
+                .mt(metrics.block_gap);
+                group_col = group_col.child(motion::with_segment_entrance(
+                    art_card,
+                    s,
+                    pane_key,
+                    &motion::inline_artifact_key(&art.call_id),
                 ));
             }
         }
@@ -310,6 +376,7 @@ pub(crate) fn render_activity_group(
             .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-lessons"))
             .w_full()
             .min_w(0.0)
+            .mt(metrics.block_gap)
             .gap(6.0);
         for lid in &waiting_lesson_ids {
             let card_key = format!("{pane_key}-ag-{seg_idx}-{group_id}-lesson-{lid}");
@@ -320,10 +387,19 @@ pub(crate) fn render_activity_group(
         group_col = group_col.child(lessons_col);
     }
 
+    let mut rail_wrap = col()
+        .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-rail-wrap"))
+        .w_full()
+        .min_w(0.0)
+        .transition(rune::Transition::none());
+    if !reduced_motion {
+        rail_wrap = rail_wrap.fold_glide(motion::TOOL_BODY_SPRING);
+    }
     if is_expanded {
         let mut rail = col()
             .key(format!("{pane_key}-ag-{seg_idx}-{group_id}-rail"))
             .min_w(0.0)
+            .mt(metrics.block_gap)
             .ml(10.0)
             .pl(14.0)
             .py(2.0)
@@ -331,7 +407,7 @@ pub(crate) fn render_activity_group(
             .border_sides([0.0, 0.0, 0.0, 2.0], t.hair_strong);
 
         let mut rendered_any = false;
-        for (item_idx, item) in items.iter().enumerate() {
+        for &(item_idx, item) in &visible_items {
             match item {
                 ActivityItem::Thinking {
                     entry_id,
@@ -351,7 +427,12 @@ pub(crate) fn render_activity_group(
                         k,
                         t,
                     ) {
-                        rail = rail.child(node);
+                        rail = rail.child(motion::with_segment_entrance(
+                            node,
+                            s,
+                            pane_key,
+                            &motion::thinking_step_key(*entry_id, *block_index),
+                        ));
                         rendered_any = true;
                     }
                 }
@@ -365,7 +446,7 @@ pub(crate) fn render_activity_group(
                     is_error,
                     is_running,
                 } => {
-                    rail = rail.child(render_tool_card(
+                    let tool_card = render_tool_card(
                         s,
                         room,
                         *entry_id,
@@ -380,6 +461,12 @@ pub(crate) fn render_activity_group(
                         pane_key,
                         k,
                         t,
+                    );
+                    rail = rail.child(motion::with_segment_entrance(
+                        tool_card,
+                        s,
+                        pane_key,
+                        &motion::tool_step_key(*entry_id, item_idx, call_id),
                     ));
                     rendered_any = true;
                 }
@@ -396,7 +483,7 @@ pub(crate) fn render_activity_group(
                         ..
                     } = entry
                     {
-                        rail = rail.child(render_standalone_tool_result(
+                        let result_card = render_standalone_tool_result(
                             s,
                             room,
                             *id,
@@ -410,6 +497,12 @@ pub(crate) fn render_activity_group(
                             pane_key,
                             k,
                             t,
+                        );
+                        rail = rail.child(motion::with_segment_entrance(
+                            result_card,
+                            s,
+                            pane_key,
+                            &motion::orphan_tool_key(*id),
                         ));
                         rendered_any = true;
                     }
@@ -418,9 +511,14 @@ pub(crate) fn render_activity_group(
         }
 
         if rendered_any {
-            group_col = group_col.child(rail);
+            rail_wrap = rail_wrap.child(rail);
+        } else {
+            rail_wrap = rail_wrap.h(0.0);
         }
+    } else {
+        rail_wrap = rail_wrap.h(0.0);
     }
+    group_col = group_col.child(rail_wrap);
 
     group_col
 }

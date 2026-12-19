@@ -232,6 +232,7 @@ pub(super) fn apply_view_payload(
         room.order.clear();
         room.live_blocks.clear();
         room.entries_rev = room.entries_rev.wrapping_add(1);
+        room.full_view_rev = room.full_view_rev.wrapping_add(1);
         return Err(err);
     }
 
@@ -249,6 +250,9 @@ pub(super) fn apply_view_payload(
     let mut mutated = false;
 
     if view.full {
+        if !nothing_new {
+            room.full_view_rev = room.full_view_rev.wrapping_add(1);
+        }
         room.live_blocks.clear();
         if !same_room || view.order.is_none() {
             room.entries.clear();

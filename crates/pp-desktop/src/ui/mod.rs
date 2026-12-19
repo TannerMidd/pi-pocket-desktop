@@ -27,6 +27,7 @@ pub mod surfaces;
 pub(crate) mod tab_list;
 pub mod topbar;
 pub mod transcript;
+pub mod usage_view;
 pub mod working_mark;
 
 use rune::{Cursor, Cx, El, col, el, memo, row, text};
@@ -135,7 +136,14 @@ pub fn render_root(s: &DesktopState, cx: &mut Cx<DesktopState>) -> El {
 
 fn render_root_for_platform(s: &DesktopState, cx: &mut Cx<DesktopState>, is_macos: bool) -> El {
     crate::theme_kit::follow_system_scheme(cx);
+    let sys_reduced = cx.system_reduced_motion();
+    match s.app.motion {
+        pp_state::MotionPref::Auto => {}
+        pp_state::MotionPref::Full => cx.reduced_motion(false),
+        pp_state::MotionPref::Reduced => cx.reduced_motion(true),
+    }
     working_mark::follow_motion(s.app.motion);
+    transcript::motion::follow_system_reduced_motion(sys_reduced);
     let k = build_kit_cached_for_state(s);
     crate::theme_kit::apply_view_defaults(cx, &k);
     let t = k.ext::<PocketTokens>().into_owned();

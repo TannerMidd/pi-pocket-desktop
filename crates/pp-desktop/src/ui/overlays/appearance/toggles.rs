@@ -1,5 +1,6 @@
 use pp_state::{
     ColumnWidth, Density, FoldedLessons, InspectorTab, MotionPref, QuoteStyle, ThinkingMode,
+    ToolCallsPref,
 };
 use rune::{Color, Cursor, El, col, el, row, text};
 use rune_kit::{Kit, headless};
@@ -239,6 +240,31 @@ pub(super) fn render_conversation_controls(s: &DesktopState, k: &Kit, t: &Pocket
                 active,
                 Box::new(move |st: &mut DesktopState| {
                     st.app.thinking_mode = m;
+                    st.save_prefs();
+                }) as Box<dyn Fn(&mut DesktopState)>,
+            )
+        }),
+    ));
+
+    rows.push(keyed_segmented_setting_row(
+        "appearance-tool-calls",
+        "Tool calls",
+        Some("How running and finished tool calls behave"),
+        k,
+        t,
+        ToolCallsPref::ALL.iter().copied().map(|mode| {
+            let active = s.app.tool_calls == mode;
+            let key = match mode {
+                ToolCallsPref::StayOpen => "appearance-tool-calls-stay-open",
+                ToolCallsPref::FoldWhenFinished => "appearance-tool-calls-fold-when-finished",
+                ToolCallsPref::OnlyWhenFinished => "appearance-tool-calls-only-when-finished",
+            };
+            (
+                key,
+                mode.label(),
+                active,
+                Box::new(move |st: &mut DesktopState| {
+                    st.app.tool_calls = mode;
                     st.save_prefs();
                 }) as Box<dyn Fn(&mut DesktopState)>,
             )
@@ -584,6 +610,7 @@ fn keyed_segmented_setting_row<'a>(
         .key(row_key)
         .w_full()
         .min_w(0.0)
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(12.0)
@@ -816,7 +843,7 @@ mod a11y19_tests {
 
     #[test]
     fn par6_p054_p055_appearance_controls_audit_and_interactions() {
-        use pp_state::{FoldedLessons, InspectorTab, MotionPref};
+        use pp_state::{FoldedLessons, InspectorTab, MotionPref, ToolCallsPref};
 
         let mut st = DesktopState::new_with_demo(None, None, true);
         st.apply_scene("chat");
@@ -979,6 +1006,27 @@ mod a11y19_tests {
         rt.frame(clock);
         assert_eq!(rt.state.app.motion, MotionPref::Reduced);
 
+        assert_eq!(rt.state.app.tool_calls, ToolCallsPref::StayOpen);
+        scroll_to(
+            &mut rt,
+            "appearance-tool-calls-only-when-finished",
+            &mut clock,
+        );
+        rt.click("appearance-tool-calls-only-when-finished");
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(rt.state.app.tool_calls, ToolCallsPref::OnlyWhenFinished);
+
+        scroll_to(
+            &mut rt,
+            "appearance-tool-calls-fold-when-finished",
+            &mut clock,
+        );
+        rt.click("appearance-tool-calls-fold-when-finished");
+        clock += 0.25;
+        rt.frame(clock);
+        assert_eq!(rt.state.app.tool_calls, ToolCallsPref::FoldWhenFinished);
+
         scroll_to(&mut rt, "appearance-folded-lessons-badge", &mut clock);
         rt.click("appearance-folded-lessons-badge");
         clock += 0.25;
@@ -997,6 +1045,7 @@ mod a11y19_tests {
         assert!(saved.show_session_tabs);
         assert!(!saved.sidebar_folded);
         assert_eq!(saved.motion, MotionPref::Reduced);
+        assert_eq!(saved.tool_calls, ToolCallsPref::FoldWhenFinished);
         assert_eq!(saved.folded_lessons, FoldedLessons::Badge);
         assert!(saved.wait_for_updates);
     }
