@@ -139,8 +139,20 @@ impl DesktopState {
                     crate::ui::sidebar::capture_activity_jobs_before(&self.app, &sev);
                 let files_event = crate::ui::composer::capture_files_event(&self.app, &sev);
                 let themes_listed = is_hello || matches!(sev, ServerEvent::Themes(_));
+                let usage_arrived = matches!(sev, ServerEvent::UsageSnapshotLoaded(_))
+                    || matches!(&sev, ServerEvent::Usage(val) if val.get("providers").is_some());
+                let auth_succeeded = matches!(
+                    &sev,
+                    ServerEvent::AuthEvent(ev) if ev.step == "done" && ev.ok == Some(true)
+                );
                 let memory_rev_before = self.app.memory_rev;
                 apply_server_event(&mut self.app, sev);
+                if auth_succeeded {
+                    self.usage_spend_ui.clear_cooldown();
+                }
+                if usage_arrived {
+                    self.on_usage_snapshot_loaded();
+                }
                 if let Some(cid) = view_conv_id {
                     self.on_server_view_for_cache(cid);
                 }
@@ -960,6 +972,18 @@ impl DesktopState {
             }
             BackendEvent::SpendBudgetFailed { error } => {
                 self.usage_spend_ui.on_save_failed(error);
+            }
+            BackendEvent::UsageLoaded => {
+                self.on_usage_loaded();
+            }
+            BackendEvent::UsageLoadFailed { error } => {
+                self.on_usage_load_failed(&error);
+            }
+            BackendEvent::UsageRefreshed(result) => {
+                self.on_usage_refreshed(&result);
+            }
+            BackendEvent::UsageRefreshFailed { error } => {
+                self.on_usage_refresh_failed(&error);
             }
             // ── lane: tools.memory_schedules ──────────────────────────────────
             //    tools.memory_schedules: add new items at the end of this lane.

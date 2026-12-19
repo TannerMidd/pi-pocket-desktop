@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use pp_protocol::types::{ModelRef, ModelSummary, UsageProvider, UsageSnapshot, UsageWindow};
+use pp_protocol::types::{ModelRef, ModelSummary, UsageSnapshot};
 use pp_state::AppAction;
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput};
@@ -292,15 +292,10 @@ fn resolve_thinking_levels(
 // Provider usage summary for the active session (P-159, mirrors web/usage.js)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum UsageRowState {
-    Limited,
-    Low,
-    Ok,
-    Reset,
-    NoData,
-    NotReported,
-}
+use crate::ui::usage_view::{
+    ProviderUsageState as UsageRowState, model_row_words, provider_display_name, provider_view,
+    usage_server_now_ms, window_used_share,
+};
 
 struct UsageRowView {
     provider_name: String,
@@ -309,183 +304,40 @@ struct UsageRowView {
     used_frac: Option<f32>,
 }
 
-fn format_hours_minutes(ms: u64) -> String {
-    let minutes = ms.div_ceil(60_000);
-    format!("{}:{:02}", minutes / 60, minutes % 60)
-}
-
-fn is_window_reset(win: &UsageWindow, now_ms: u64) -> bool {
-    now_ms > 0 && win.reset_at.is_some_and(|reset| now_ms >= reset)
-}
-
-fn applies_to_model(win: &UsageWindow, model_id: Option<&str>) -> bool {
-    let Some(target) = win.model.as_deref().filter(|m| !m.trim().is_empty()) else {
-        return true;
-    };
-    model_id.is_some_and(|mid| mid.to_ascii_lowercase().contains(&target.to_ascii_lowercase()))
-}
-
-fn normalized_window_state(win: &UsageWindow) -> &'static str {
-    match win.state.to_ascii_lowercase().as_str() {
-        "limited" | "exhausted" | "critical" | "err" | "error" | "red" => "limited",
-        "low" | "warn" | "warning" | "yellow" => "low",
-        "ok" | "good" | "green" => "ok",
-        "reset" => "reset",
-        _ => match win.left {
-            Some(0) => "limited",
-            Some(l) if l <= 20 => "low",
-            _ => "ok",
-        },
-    }
-}
-
-fn tightest_window<'a>(
-    prov: &'a UsageProvider,
-    now_ms: u64,
+fn resolve_provider_usage_at(
+    snap: &UsageSnapshot,
+    provider_id: &str,
     model_id: Option<&str>,
-) -> Option<&'a UsageWindow> {
-    let live: Vec<&UsageWindow> = prov
-        .windows
-        .iter()
-        .filter(|w| !is_window_reset(w, now_ms))
-        .collect();
-    if live.is_empty() {
-        return None;
-    }
-    let matching: Vec<&UsageWindow> = live
-        .iter()
-        .copied()
-        .filter(|w| applies_to_model(w, model_id))
-        .collect();
-    let pool = if matching.is_empty() { &live } else { &matching };
-
-    let limited: Vec<&UsageWindow> = pool
-        .iter()
-        .copied()
-        .filter(|w| normalized_window_state(w) == "limited")
-        .collect();
-    if !limited.is_empty() {
-        return limited
-            .into_iter()
-            .max_by_key(|w| w.reset_at.unwrap_or(0));
-    }
-
-    pool.iter()
-        .copied()
-        .min_by_key(|w| w.left.unwrap_or(101))
+    now_ms: u64,
+) -> Option<UsageRowView> {
+    let prov = snap.providers.iter().find(|p| p.id == provider_id)?;
+    let effective_now = if now_ms > 0 {
+        now_ms
+    } else {
+        prov.as_of.unwrap_or(0)
+    };
+    let view = provider_view(prov, effective_now, model_id);
+    let words = model_row_words(&view, effective_now);
+    let used_frac = if matches!(view.state, UsageRowState::Ok | UsageRowState::Low) {
+        view.window.and_then(window_used_share)
+    } else {
+        None
+    };
+    Some(UsageRowView {
+        provider_name: provider_display_name(prov).to_string(),
+        state: view.state,
+        words,
+        used_frac,
+    })
 }
 
+#[cfg(test)]
 fn resolve_provider_usage(
     snap: &UsageSnapshot,
     provider_id: &str,
     model_id: Option<&str>,
 ) -> Option<UsageRowView> {
-    let prov = snap.providers.iter().find(|p| p.id == provider_id)?;
-    let now_ms = if snap.at > 0 {
-        snap.at
-    } else {
-        prov.as_of.unwrap_or(0)
-    };
-    let provider_name = if prov.name.trim().is_empty() {
-        prov.id.clone()
-    } else {
-        prov.name.clone()
-    };
-
-    if prov.status.eq_ignore_ascii_case("no-data") {
-        return Some(UsageRowView {
-            provider_name,
-            state: UsageRowState::NoData,
-            words: "no usage yet".to_string(),
-            used_frac: None,
-        });
-    }
-    if prov.status.eq_ignore_ascii_case("not-reported") {
-        return Some(UsageRowView {
-            provider_name,
-            state: UsageRowState::NotReported,
-            words: "does not report usage".to_string(),
-            used_frac: None,
-        });
-    }
-
-    let Some(win) = tightest_window(prov, now_ms, model_id) else {
-        let (state, words) = if prov.windows.is_empty() {
-            if prov.status.eq_ignore_ascii_case("ok") {
-                (UsageRowState::Ok, "limits open".to_string())
-            } else {
-                (UsageRowState::NoData, "no usage yet".to_string())
-            }
-        } else {
-            (UsageRowState::Reset, "reset".to_string())
-        };
-        return Some(UsageRowView {
-            provider_name,
-            state,
-            words,
-            used_frac: None,
-        });
-    };
-
-    let win_state = normalized_window_state(win);
-    if win_state == "limited" {
-        let words = match win.reset_at {
-            Some(until) if now_ms > 0 && until > now_ms => {
-                format!("Limited {}", format_hours_minutes(until - now_ms))
-            }
-            _ => "Limited".to_string(),
-        };
-        return Some(UsageRowView {
-            provider_name,
-            state: UsageRowState::Limited,
-            words,
-            used_frac: None,
-        });
-    }
-
-    if let Some(left) = win.left
-        && (win_state == "low" || win_state == "ok")
-    {
-        let used_pct = 100u32.saturating_sub(left.min(100));
-        let pct_str = if win.tiny == Some(true) {
-            ">99%".to_string()
-        } else {
-            format!("{used_pct}%")
-        };
-        let tag = win.tag.trim();
-        let words = if tag.is_empty() {
-            format!("{pct_str} used")
-        } else {
-            format!("{tag} {pct_str} used")
-        };
-        let used_frac = if win.tiny == Some(true) {
-            1.0
-        } else {
-            (used_pct as f32) / 100.0
-        };
-        return Some(UsageRowView {
-            provider_name,
-            state: if win_state == "low" {
-                UsageRowState::Low
-            } else {
-                UsageRowState::Ok
-            },
-            words,
-            used_frac: Some(used_frac),
-        });
-    }
-
-    let (state, words) = if win_state == "ok" {
-        (UsageRowState::Ok, "limits open".to_string())
-    } else {
-        (UsageRowState::Reset, "reset".to_string())
-    };
-    Some(UsageRowView {
-        provider_name,
-        state,
-        words,
-        used_frac: None,
-    })
+    resolve_provider_usage_at(snap, provider_id, model_id, snap.at)
 }
 
 fn render_usage_row(view: &UsageRowView, k: &Kit, t: &PocketTokens) -> El {
@@ -757,7 +609,8 @@ pub(crate) fn push_model_picker(
     .then(|| {
         let snap = s.app.usage_snapshot.as_ref()?;
         let cm = current_model?;
-        let view = resolve_provider_usage(snap, &cm.provider, Some(&cm.model_id))?;
+        let now_ms = usage_server_now_ms(s, snap);
+        let view = resolve_provider_usage_at(snap, &cm.provider, Some(&cm.model_id), now_ms)?;
         Some(render_usage_row(&view, k, t))
     })
     .flatten();
@@ -2241,6 +2094,7 @@ mod b225a_tests {
                         state: "ok".into(),
                     },
                 ],
+                ..Default::default()
             }],
         });
 
@@ -2295,6 +2149,7 @@ mod b225a_tests {
                     model: None,
                     state: "limited".into(),
                 }],
+                ..Default::default()
             }],
         };
         let limited_view = super::resolve_provider_usage(&limited_snap, "faux", Some("m1"))
@@ -2335,6 +2190,29 @@ mod b225a_tests {
         assert!(
             super::resolve_provider_usage(&not_reported_snap, "other", Some("m1")).is_none(),
             "P-159: unlisted provider must produce no usage row"
+        );
+
+        // Active provider hold overrides no-data just like web/usage.js.
+        let held_snap = UsageSnapshot {
+            at: 1_797_500_000_000,
+            providers: vec![UsageProvider {
+                id: "faux".into(),
+                name: "Faux Cloud".into(),
+                kind: "subscription".into(),
+                status: "no-data".into(),
+                refreshable: Some(true),
+                held: Some(pp_protocol::types::UsageHold {
+                    until: 1_797_500_000_000 + 72 * 60_000,
+                    reason: "Rate limit".into(),
+                }),
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            super::resolve_provider_usage(&held_snap, "faux", Some("m1"))
+                .expect("held view")
+                .words,
+            "Limited 1:12"
         );
 
         rt.click("model-picker-usage-row");

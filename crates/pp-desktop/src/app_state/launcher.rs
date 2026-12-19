@@ -390,9 +390,7 @@ impl DesktopState {
                 self.dispatch(AppAction::LoadProviders);
             }
             "usage-spend" => {
-                self.app.active_modal = Some(ActiveModal::UsageSpend);
-                self.dispatch(AppAction::LoadUsage);
-                self.dispatch(AppAction::LoadSpend);
+                self.open_usage_spend_modal();
             }
             "memory" => {
                 if let Some(id) = self.app.active_session {

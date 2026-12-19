@@ -384,8 +384,10 @@ enum Short {
     Here,
     /// Sandbox: "Sandbox", without the state suffix (`gondolin/index.js:124`).
     Sandbox,
-    /// Provider usage: the percentage, without the window tag.
+    /// Provider usage: the percentage without the window tag.
     Window,
+    /// Provider usage: the percentage without " used".
+    Used,
     /// Context: the meter and the percentage, without the word.
     Context,
     /// Connection: the dot only when connected, a short word otherwise.
@@ -418,6 +420,7 @@ const MOVES: &[Move] = &[
     Move::Drop(Slot::Perf),
     Move::Short(Short::Sandbox),
     Move::Short(Short::Window),
+    Move::Short(Short::Used),
     Move::Short(Short::Context),
     Move::Short(Short::Host),
     Move::Short(Short::Guard),
@@ -736,7 +739,7 @@ fn build_slot(
             .app
             .usage_snapshot
             .as_ref()
-            .and_then(|snap| usage_tightest_pill(snap, k, t, form)),
+            .and_then(|snap| usage_status_pill(s, room, snap, k, t, form)),
         Slot::Spend => room.and_then(|r| spend_pill(s, r, k, t)),
         Slot::Jobs => room.and_then(|r| background_jobs_pill(s, r, k, t, form)),
         Slot::Schedules => room.and_then(|r| schedules_pill(r, k, t, form)),
@@ -1275,79 +1278,125 @@ fn cache_readout(r: &RoomState, k: &Kit, t: &PocketTokens) -> Option<Pill> {
     )))
 }
 
-fn usage_tightest_pill(
+fn usage_status_pill(
+    s: &DesktopState,
+    room: Option<&RoomState>,
     snap: &UsageSnapshot,
     k: &Kit,
     t: &PocketTokens,
     form: Form,
 ) -> Option<Pill> {
-    let mut best: Option<(u32, String, String, String)> = None;
+    use crate::ui::usage_view::{
+        ProviderUsageState, can_show_in_status_line, provider_display_name, provider_view,
+        usage_server_now_ms, usage_summary, window_percent_used,
+    };
 
-    for prov in &snap.providers {
-        for win in &prov.windows {
-            let Some(left) = win.left else {
-                continue;
-            };
-            let used_pct = 100u32.saturating_sub(left.min(100));
-            let replace = match &best {
-                None => true,
-                Some((best_used, _, _, _)) => used_pct > *best_used,
-            };
-            if replace {
-                let short_tag = if !win.tag.trim().is_empty() {
-                    win.tag.trim().to_string()
-                } else if !win.label.trim().is_empty() {
-                    win.label.trim().to_string()
-                } else {
-                    prov.name.trim().to_string()
-                };
-                best = Some((used_pct, short_tag, prov.name.clone(), win.state.clone()));
-            }
-        }
+    let cm = room?.agent.model.as_ref()?;
+    let prov = snap.providers.iter().find(|p| p.id == cm.provider)?;
+    let now_ms = usage_server_now_ms(s, snap);
+    let view = provider_view(prov, now_ms, Some(&cm.model_id));
+    if !can_show_in_status_line(&view, now_ms) {
+        return None;
     }
 
-    let (used_pct, short_tag, prov_name, win_state) = best?;
-    let st_lower = win_state.trim().to_ascii_lowercase();
-    let is_red = used_pct >= 95
-        || matches!(
-            st_lower.as_str(),
-            "err" | "error" | "exhausted" | "critical" | "red" | "limited"
+    let prov_name = provider_display_name(prov);
+
+    let Some(sum) = usage_summary(&view, now_ms) else {
+        // Refreshable subscription with no live numbers yet (`no-data` or `reset`):
+        // show a compact check button that opens Usage and fetches on demand (`web/status-line.js`).
+        let is_reset = view.state == ProviderUsageState::Reset;
+        let shown = if is_reset { "Reset" } else { "Usage" };
+        let aria = if is_reset {
+            format!("Reset: {prov_name} usage window reset. Click to check latest usage.")
+        } else {
+            format!("Usage: {prov_name} usage. Click to check latest usage.")
+        };
+        return Some(
+            Pill::new("status-usage-pill", t)
+                .button(
+                    aria.clone(),
+                    aria,
+                    |s: &mut DesktopState| s.run_named_action("usage-spend"),
+                )
+                .keyboard_button()
+                .px(6.0)
+                .gap(4.0)
+                .radius(t.r_pill)
+                .fill(Color::TRANSPARENT)
+                .hover(k.c.hover)
+                .part(Part::Icon(&icons::GAUGE, 12.0, t.muted))
+                .part(Part::Text(shown.to_string(), k.ty.small.mono(), t.muted)),
         );
-    let is_amber = !is_red
-        && (used_pct >= 75 || matches!(st_lower.as_str(), "warn" | "warning" | "low" | "yellow"));
-
-    let (fg, bg, border) = if is_red {
-        (t.err, t.err_soft, Some(t.err.alpha(0.38)))
-    } else if is_amber {
-        (t.warn, t.warn_soft, Some(t.warn.alpha(0.35)))
-    } else {
-        (t.muted, Color::TRANSPARENT, None)
     };
 
-    let label = format!("{short_tag} {used_pct}%");
-    let shown = if form.short(Short::Window) {
-        format!("{used_pct}%")
+    if view.state == ProviderUsageState::Limited {
+        let shown = sum.text.clone();
+        return Some(
+            Pill::new("status-usage-pill", t)
+                .button(
+                    format!("{shown}: {}", sum.aria),
+                    sum.aria,
+                    |s: &mut DesktopState| s.run_named_action("usage-spend"),
+                )
+                .keyboard_button()
+                .px(6.0)
+                .gap(4.0)
+                .radius(t.r_pill)
+                .fill(t.err_soft)
+                .hover(k.c.hover)
+                .border(Some(t.err.alpha(0.38)))
+                .part(Part::Icon(&icons::CLOCK, 12.0, t.err))
+                .part(Part::Text(shown, k.ty.small_medium.mono(), t.err)),
+        );
+    }
+
+    let win = view.window?;
+    let pct = window_percent_used(win)?;
+    let tag = win.tag.trim();
+    let is_low = view.state == ProviderUsageState::Low;
+
+    let (fg, bg, border, icon, style) = if is_low {
+        (
+            t.warn,
+            t.warn_soft,
+            Some(t.warn.alpha(0.35)),
+            &icons::ALERT,
+            k.ty.small_medium.mono(),
+        )
     } else {
-        label.clone()
+        (
+            t.muted,
+            Color::TRANSPARENT,
+            None,
+            &icons::GAUGE,
+            k.ty.small.mono(),
+        )
     };
-    let style = if is_red || is_amber {
-        k.ty.small_medium.mono()
+
+    let low_prefix = if is_low { "Low " } else { "" };
+    let shown = if form.short(Short::Used) {
+        format!("{low_prefix}{pct}")
+    } else if form.short(Short::Window) || tag.is_empty() {
+        format!("{low_prefix}{pct} used")
     } else {
-        k.ty.small.mono()
+        format!("{low_prefix}{tag} {pct} used")
     };
+
     Some(
         Pill::new("status-usage-pill", t)
             .button(
-                format!("{shown}: provider usage ({prov_name}, {label})"),
-                "Inspect provider rate-limit windows & spend",
+                format!("{shown}: {}", sum.aria),
+                sum.aria,
                 |s: &mut DesktopState| s.run_named_action("usage-spend"),
             )
             .keyboard_button()
             .px(6.0)
+            .gap(4.0)
             .radius(t.r_pill)
             .fill(bg)
             .hover(k.c.hover)
             .border(border)
+            .part(Part::Icon(icon, 12.0, fg))
             .part(Part::Text(shown, style, fg)),
     )
 }
@@ -1857,7 +1906,7 @@ mod tests {
             HOST,
             "context",
             "42%",
-            "5h 42%",
+            "5h 42% used",
             "4 jobs",
             "2 sched",
             "guard off",
@@ -3361,5 +3410,158 @@ mod tests {
     #[test]
     fn b3_29d_connection_cannot_hide_guard_stays_last() {
         b3_29d_check_fixed_connection_and_guard();
+    }
+
+    #[test]
+    fn subscription_usage_pill_appears_for_refreshable_and_updates_on_snapshot() {
+        let now = 1_797_500_000_000u64;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut st = DesktopState::new_with_demo(Some(tx), None, true);
+        st.apply_scene("chat");
+        st.app.demo_mode = false;
+        st.app.user.role = "owner".into();
+        st.app.active_session = Some(101);
+        st.app.connection = ConnectionStatus::Connected {
+            url: format!("http://{HOST}"),
+        };
+        // Demo room 101 uses anthropic / claude-sonnet-4-6.
+        // 1) Refreshable subscription with no-data still shows compact "Usage" button.
+        st.app.usage_snapshot = Some(
+            from_value(json!({
+                "at": now,
+                "providers": [
+                    {
+                        "id": "anthropic",
+                        "name": "Anthropic",
+                        "kind": "subscription",
+                        "status": "no-data",
+                        "refreshable": true,
+                        "windows": []
+                    }
+                ]
+            }))
+            .expect("refreshable no-data"),
+        );
+
+        let mut rt = run(st, line_only, (1400.0, 120.0));
+        let pill = live(&rt)
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("status-usage-pill"))
+            .expect("refreshable subscription with no-data must show status-usage-pill");
+        assert_eq!(pill.role, "button");
+        assert!(
+            live(&rt).iter().any(|e| e.text.as_deref() == Some("Usage")),
+            "idle refreshable subscription pill must read 'Usage'"
+        );
+        let bad_a11y: Vec<_> = rt
+            .a11y_audit()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("status-usage-pill"))
+            .collect();
+        assert!(bad_a11y.is_empty(), "idle usage pill a11y: {bad_a11y:#?}");
+
+        // Clicking the idle pill opens UsageSpend and triggers LoadUsage.
+        rt.click("status-usage-pill");
+        rt.frame(1.0);
+        assert_eq!(rt.state.app.active_modal, Some(ActiveModal::UsageSpend));
+        let mut saw_load = false;
+        while let Ok(cmd) = rx.try_recv() {
+            if matches!(cmd, BackendCommand::App(pp_state::AppAction::LoadUsage)) {
+                saw_load = true;
+            }
+        }
+        assert!(saw_load, "clicking status-usage-pill must dispatch LoadUsage");
+
+        // 2) Snapshot updates with model-tiered subscription windows: Sonnet picks 7d_sonnet (90% used), ignores 7d_opus (98% used).
+        rt.update(|s, _| {
+            s.app.active_modal = None;
+            s.apply_backend_event(crate::worker::BackendEvent::Server(
+                pp_protocol::types::ServerEvent::UsageSnapshotLoaded(
+                    from_value(json!({
+                        "at": now + 1000,
+                        "providers": [
+                            {
+                                "id": "anthropic",
+                                "name": "Anthropic",
+                                "kind": "subscription",
+                                "status": "reported",
+                                "asOf": now + 1000,
+                                "refreshable": true,
+                                "windows": [
+                                    { "id": "5h", "tag": "5h", "label": "5-hour window", "left": 59, "resetAt": now + 3_600_000, "state": "ok" },
+                                    { "id": "7d_sonnet", "tag": "7d", "label": "Weekly window (Sonnet)", "left": 10, "resetAt": now + 86_400_000, "model": "sonnet", "state": "low" },
+                                    { "id": "7d_opus", "tag": "7d", "label": "Weekly window (Opus)", "left": 2, "resetAt": now + 86_400_000, "model": "opus", "state": "low" }
+                                ]
+                            }
+                        ]
+                    }))
+                    .expect("populated snapshot"),
+                ),
+            ));
+        });
+        rt.frame(2.0);
+        assert!(
+            live(&rt)
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Low 7d 90% used")),
+            "status-usage-pill must update to active model's tightest subscription window ('Low 7d 90% used'), got {:?}",
+            live(&rt)
+                .iter()
+                .filter_map(|e| e.text.as_deref())
+                .collect::<Vec<_>>()
+        );
+
+        // 3) Expired window on refreshable subscription renders 'Reset'.
+        rt.update(|s, _| {
+            s.app.usage_snapshot = Some(
+                from_value(json!({
+                    "at": now + 2000,
+                    "providers": [
+                        {
+                            "id": "anthropic",
+                            "name": "Anthropic",
+                            "kind": "subscription",
+                            "status": "reported",
+                            "refreshable": true,
+                            "windows": [
+                                { "id": "5h", "tag": "5h", "label": "5-hour window", "left": 50, "resetAt": now + 1000, "state": "ok" }
+                            ]
+                        }
+                    ]
+                }))
+                .expect("reset snapshot"),
+            );
+        });
+        rt.frame(3.0);
+        assert!(
+            live(&rt).iter().any(|e| e.text.as_deref() == Some("Reset")),
+            "expired refreshable subscription must show 'Reset'"
+        );
+
+        // 4) Non-refreshable provider with no-data hides the status-usage-pill.
+        rt.update(|s, _| {
+            s.app.usage_snapshot = Some(
+                from_value(json!({
+                    "at": now + 3000,
+                    "providers": [
+                        {
+                            "id": "anthropic",
+                            "name": "Anthropic",
+                            "kind": "key",
+                            "status": "no-data",
+                            "windows": []
+                        }
+                    ]
+                }))
+                .expect("non-refreshable no-data"),
+            );
+        });
+        rt.frame(4.0);
+        assert!(
+            !live(&rt)
+                .iter()
+                .any(|e| e.key.as_deref() == Some("status-usage-pill")),
+            "non-refreshable no-data provider must not show status-usage-pill"
+        );
     }
 }

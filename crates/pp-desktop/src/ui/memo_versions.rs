@@ -191,10 +191,29 @@ pub(super) fn status_version(s: &DesktopState, room: Option<&RoomState>) -> u64 
     super::server_compat::feature_mask(s).hash(&mut h);
     (s.app.guard.enabled, s.app.guard.ready, s.app.guard.available).hash(&mut h);
     if let Some(snap) = &s.app.usage_snapshot {
+        snap.at.hash(&mut h);
+        (super::usage_view::usage_server_now_ms(s, snap) / 60_000).hash(&mut h);
         for prov in &snap.providers {
-            prov.name.hash(&mut h);
+            (
+                &prov.id,
+                &prov.name,
+                &prov.status,
+                prov.refreshable,
+                &prov.held,
+                &prov.model_holds,
+            )
+                .hash(&mut h);
             for win in &prov.windows {
-                (win.left, &win.tag, &win.label, &win.state).hash(&mut h);
+                (
+                    win.left,
+                    win.tiny,
+                    &win.tag,
+                    &win.label,
+                    &win.state,
+                    win.reset_at,
+                    &win.model,
+                )
+                    .hash(&mut h);
             }
         }
     }
@@ -202,6 +221,11 @@ pub(super) fn status_version(s: &DesktopState, room: Option<&RoomState>) -> u64 
         return h.finish();
     };
     r.header.id.hash(&mut h);
+    r.agent
+        .model
+        .as_ref()
+        .map(|m| (&m.provider, &m.model_id))
+        .hash(&mut h);
     r.context_percent().map(f32::to_bits).hash(&mut h);
     r.stats.context_tokens.hash(&mut h);
     r.stats.ttft_ms.hash(&mut h);

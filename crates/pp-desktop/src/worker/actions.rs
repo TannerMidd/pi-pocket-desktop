@@ -381,13 +381,31 @@ pub(super) async fn handle_action(
         // ── lane: settings.usage ──────────────────────────────────────────
         //    settings.usage: add new items at the end of this lane.
         // ── end of settings.usage lane header ──
-        AppAction::LoadUsage => {
-            let snap = client.get_usage().await?;
-            emit(ServerEvent::UsageSnapshotLoaded(snap));
-        }
+        AppAction::LoadUsage => match client.get_usage().await {
+            Ok(snap) => {
+                emit(ServerEvent::UsageSnapshotLoaded(snap));
+                emit_ev(BackendEvent::UsageLoaded);
+            }
+            Err(err) => {
+                emit_ev(BackendEvent::UsageLoadFailed {
+                    error: super::user_facing_error(&err),
+                });
+                return Err(err);
+            }
+        },
         AppAction::RefreshUsage(provider) => {
-            let snap = client.refresh_usage(provider.as_deref()).await?;
-            emit(ServerEvent::UsageSnapshotLoaded(snap));
+            match client.refresh_usage(provider.as_deref()).await {
+                Ok(result) => {
+                    emit(ServerEvent::UsageSnapshotLoaded(result.snapshot()));
+                    emit_ev(BackendEvent::UsageRefreshed(result));
+                }
+                Err(err) => {
+                    emit_ev(BackendEvent::UsageRefreshFailed {
+                        error: super::user_facing_error(&err),
+                    });
+                    return Err(err);
+                }
+            }
         }
         AppAction::LoadSpend => {
             let summary = client.get_spend().await?;
