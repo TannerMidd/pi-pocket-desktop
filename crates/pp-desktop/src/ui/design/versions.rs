@@ -38,12 +38,14 @@ pub(super) fn render_versions_tab(
                         .flow(),
                 )
                 .child(
-                    text("Create or select an HTML design artifact to inspect its version history.")
-                        .font(k.ty.small)
-                        .color(t.muted)
-                        .w_full()
-                        .align(Align::Center)
-                        .flow(),
+                    text(
+                        "Create or select an HTML design artifact to inspect its version history.",
+                    )
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .w_full()
+                    .align(Align::Center)
+                    .flow(),
                 ),
         );
         return col()
@@ -58,31 +60,50 @@ pub(super) fn render_versions_tab(
     };
 
     let latest = art.latest_version();
-    inner = inner.child(
-        row()
-            .w_full()
-            .min_w(0.0)
-            .items_center()
-            .justify_between()
-            .child(
-                text(format!(
-                    "Version timeline · {} ({} version{})",
-                    if art.title.is_empty() {
-                        &art.id
-                    } else {
-                        &art.title
-                    },
-                    art.versions.len(),
-                    if art.versions.len() == 1 { "" } else { "s" }
-                ))
-                .font(k.ty.small_medium)
-                .color(t.muted)
-                .flow(),
-            ),
-    );
-
     let mut versions = art.versions.clone();
     versions.sort_by_key(|a| std::cmp::Reverse(a.version));
+
+    let mut top_row = row()
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .child(
+            text(format!(
+                "Version timeline · {} ({} version{})",
+                if art.title.is_empty() {
+                    &art.id
+                } else {
+                    &art.title
+                },
+                art.versions.len(),
+                if art.versions.len() == 1 { "" } else { "s" }
+            ))
+            .font(k.ty.small_medium)
+            .color(t.muted)
+            .flow(),
+        );
+
+    if versions.len() > 1 {
+        let before_default = active_version
+            .filter(|v| *v != latest)
+            .unwrap_or_else(|| versions.get(1).map_or(1, |v| v.version));
+        top_row = top_row.child(small_action_btn(
+            "design-ver-compare-top",
+            &icons::SPLIT,
+            "Compare",
+            false,
+            k,
+            t,
+            move |st: &mut DesktopState| {
+                st.open_design_compare(before_default, latest);
+            },
+        ));
+    }
+
+    inner = inner.child(top_row);
 
     for v in versions {
         let is_active = active_version == Some(v.version);
@@ -91,7 +112,12 @@ pub(super) fn render_versions_tab(
         let art_id_restore = art.id.clone();
         let ver_num = v.version;
 
-        let mut meta_row = row().w_full().min_w(0.0).gap(6.0).items_center().flex_wrap();
+        let mut meta_row = row()
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .items_center()
+            .flex_wrap();
         meta_row = meta_row.child(
             text(format!("v{ver_num}"))
                 .font(TextStyle::new(12.5, 680.0).mono().lh(16.0))
@@ -127,43 +153,56 @@ pub(super) fn render_versions_tab(
             sub_bits.push(ts);
         }
 
-        let mut actions = row()
-            .min_w(0.0)
-            .gap(6.0)
-            .flex_wrap()
-            .items_center()
-            .child(small_action_btn(
-                format!("design-ver-preview-{ver_num}"),
-                &icons::EYE,
-                "Preview",
-                is_active,
-                k,
-                t,
-                move |st: &mut DesktopState| {
-                    st.design.tab = DesignTab::Canvas;
-                    st.select_design_artifact(art_id_prev.clone(), Some(ver_num));
-                },
-            ));
+        let mut actions =
+            row()
+                .min_w(0.0)
+                .gap(6.0)
+                .flex_wrap()
+                .items_center()
+                .child(small_action_btn(
+                    format!("design-ver-preview-{ver_num}"),
+                    &icons::EYE,
+                    "Preview",
+                    is_active,
+                    k,
+                    t,
+                    move |st: &mut DesktopState| {
+                        st.design.tab = DesignTab::Canvas;
+                        st.select_design_artifact(art_id_prev.clone(), Some(ver_num));
+                    },
+                ));
 
         if !is_latest {
-            actions = actions.child(
-                small_action_btn(
-                    format!("design-ver-restore-{ver_num}"),
-                    &icons::HISTORY,
-                    "Restore",
+            actions = actions
+                .child(small_action_btn(
+                    format!("design-ver-compare-{ver_num}"),
+                    &icons::SPLIT,
+                    "Compare",
                     false,
                     k,
                     t,
                     move |st: &mut DesktopState| {
-                        st.send_command(BackendCommand::RestoreDesignVersion {
-                            conv_id,
-                            artifact_id: art_id_restore.clone(),
-                            version: ver_num,
-                        });
+                        st.open_design_compare(ver_num, latest);
                     },
-                )
-                .help("Restore as a new version"),
-            );
+                ))
+                .child(
+                    small_action_btn(
+                        format!("design-ver-restore-{ver_num}"),
+                        &icons::HISTORY,
+                        "Restore",
+                        false,
+                        k,
+                        t,
+                        move |st: &mut DesktopState| {
+                            st.send_command(BackendCommand::RestoreDesignVersion {
+                                conv_id,
+                                artifact_id: art_id_restore.clone(),
+                                version: ver_num,
+                            });
+                        },
+                    )
+                    .help("Restore as a new version"),
+                );
         }
 
         inner = inner.child(
@@ -187,18 +226,13 @@ pub(super) fn render_versions_tab(
                     },
                 )
                 .child(
-                    col()
-                        .grow(1.0)
-                        .fluid()
-                        .gap(3.0)
-                        .child(meta_row)
-                        .child(
-                            text(sub_bits.join(" · "))
-                                .font(k.ty.small)
-                                .color(t.muted)
-                                .w_full()
-                                .flow(),
-                        ),
+                    col().grow(1.0).fluid().gap(3.0).child(meta_row).child(
+                        text(sub_bits.join(" · "))
+                            .font(k.ty.small)
+                            .color(t.muted)
+                            .w_full()
+                            .flow(),
+                    ),
                 )
                 .child(actions),
         );

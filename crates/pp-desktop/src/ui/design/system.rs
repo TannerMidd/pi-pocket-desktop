@@ -2,13 +2,14 @@ use pp_protocol::types::{
     ConversationId, DesignResolvedToken, DesignSystemData, DesignSystemResponse,
 };
 use pp_state::format_bytes;
-use rune::{Align, Color, El, ScrollSpec, TextStyle, col, el, row, text};
-use rune_kit::Kit;
+use rune::{Align, Color, Cursor, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune_kit::{Kit, headless};
 
 use crate::app_state::DesktopState;
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
+use crate::ui::sheets_settings::widgets::kit_focus_ring;
 use crate::ui::tab_list::{TabNav, tab_list};
 use crate::worker::BackendCommand;
 
@@ -83,7 +84,10 @@ pub(super) fn render_system_tab(
                     move |st: &mut DesktopState| {
                         st.design.system_loading = true;
                         st.design.system_error = None;
-                        st.send_command(BackendCommand::LoadDesignSystem { conv_id });
+                        st.send_command(BackendCommand::LoadDesignSystem {
+                            conv_id,
+                            revision: None,
+                        });
                     },
                 )),
         );
@@ -315,6 +319,7 @@ fn render_populated_design_system(
     }
 
     if can_edit {
+        let has_errors = err_count > 0;
         summary = summary.child(
             row()
                 .w_full()
@@ -322,13 +327,92 @@ fn render_populated_design_system(
                 .gap(6.0)
                 .items_center()
                 .flex_wrap()
-                .child(system_edit::modes_button(sys, s.design.system_modes_open, k, t)),
+                .child(system_edit::publish_docs_button(
+                    s, conv_id, has_errors, k, t,
+                ))
+                .child(system_edit::export_code_button(
+                    s, conv_id, has_errors, k, t,
+                ))
+                .child(system_edit::modes_button(
+                    sys,
+                    s.design.system_modes_open,
+                    k,
+                    t,
+                )),
         );
     } else {
         summary = summary.child(system_edit::read_only_note(k, t));
     }
 
     inner = inner.child(summary);
+    if let Some(exp) = s.design.last_system_export.as_ref() {
+        let exp_path = exp.path.clone();
+        let copy_body = row()
+            .key("design-sys-copy-export-path")
+            .min_w(24.0)
+            .min_h(24.0)
+            .px(7.0)
+            .py(3.5)
+            .gap(4.0)
+            .items_center()
+            .justify_center()
+            .fluid()
+            .radius(t.r_control)
+            .fill(t.card)
+            .border(1.0, t.hair_strong)
+            .hover_fill(t.card_raised)
+            .cursor(Cursor::Pointer)
+            .hit()
+            .child(icons::svg(&icons::COPY, 12.0, t.muted).a11y_hidden())
+            .child(text("Copy path").font(k.ty.small).color(t.text));
+        let copy_btn = headless::Button::new(kit_focus_ring(copy_body, k))
+            .label("Copy path")
+            .press_on_return(true)
+            .on_press(move |st: &mut DesktopState, tx: &mut Tx| {
+                tx.copy(exp_path.clone());
+                st.app.push_notice("info", "Copied export path");
+            })
+            .build();
+        inner = inner.child(
+            row()
+                .key("design-sys-last-export")
+                .w_full()
+                .min_w(0.0)
+                .px(10.0)
+                .py(7.0)
+                .gap(8.0)
+                .flex_wrap()
+                .items_center()
+                .radius(t.r_row)
+                .fill(t.ok_soft)
+                .border(1.0, t.ok.alpha(0.38))
+                .child(icons::svg(&icons::CHECK, 13.5, t.ok).a11y_hidden())
+                .child(
+                    col()
+                        .grow(1.0)
+                        .fluid()
+                        .gap(1.0)
+                        .child(
+                            text(format!(
+                                "Saved {} ({})",
+                                exp.name,
+                                format_bytes(exp.size as f64)
+                            ))
+                            .font(k.ty.small_medium)
+                            .color(t.text)
+                            .flow(),
+                        )
+                        .child(
+                            text(&exp.path)
+                                .font(TextStyle::new(10.0, 480.0).mono().lh(13.0))
+                                .color(t.muted)
+                                .truncate()
+                                .fluid(),
+                        ),
+                )
+                .child(copy_btn),
+        );
+    }
     if can_edit && s.design.system_modes_open {
         inner = inner.child(system_edit::modes_panel(s, conv_id, sys, k, t));
     }
@@ -481,9 +565,12 @@ fn render_populated_design_system(
                 .min_w(0.0)
                 .gap(6.0)
                 .child(
-                    text(format!("Typography & Spacing Scales ({})", scale_tokens.len()))
-                        .font(k.ty.small_medium)
-                        .color(t.muted),
+                    text(format!(
+                        "Typography & Spacing Scales ({})",
+                        scale_tokens.len()
+                    ))
+                    .font(k.ty.small_medium)
+                    .color(t.muted),
                 )
                 .child(scale_list),
         );
@@ -491,7 +578,11 @@ fn render_populated_design_system(
 
     // 3. Components & Rules
     if !sys.components.is_empty() {
-        let mut comp_col = col().key("design-sys-components").w_full().min_w(0.0).gap(6.0);
+        let mut comp_col = col()
+            .key("design-sys-components")
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0);
         for comp in &sys.components {
             let mut states_row = row().w_full().min_w(0.0).gap(4.0).flex_wrap();
             for st_name in &comp.states {
@@ -564,7 +655,11 @@ fn render_populated_design_system(
                 .w_full()
                 .min_w(0.0)
                 .gap(6.0)
-                .child(text("Guidelines & Rules").font(k.ty.small_medium).color(t.muted))
+                .child(
+                    text("Guidelines & Rules")
+                        .font(k.ty.small_medium)
+                        .color(t.muted),
+                )
                 .child(
                     col()
                         .w_full()
@@ -608,10 +703,13 @@ fn render_populated_design_system(
                         t,
                     ))
                     .child(
-                        col()
-                            .grow(1.0)
-                            .fluid()
-                            .child(text(&p.message).font(k.ty.small).color(t.text).w_full().flow()),
+                        col().grow(1.0).fluid().child(
+                            text(&p.message)
+                                .font(k.ty.small)
+                                .color(t.text)
+                                .w_full()
+                                .flow(),
+                        ),
                     ),
             );
         }
@@ -639,7 +737,11 @@ fn mode_tab(mode: &str, active: bool, k: &Kit, t: &PocketTokens) -> El {
         .px(8.0)
         .center()
         .radius(t.r_control)
-        .fill(if active { t.brand_soft } else { Color::TRANSPARENT })
+        .fill(if active {
+            t.brand_soft
+        } else {
+            Color::TRANSPARENT
+        })
         .border(
             1.0,
             if active {
@@ -651,7 +753,11 @@ fn mode_tab(mode: &str, active: bool, k: &Kit, t: &PocketTokens) -> El {
         .hover_fill(if active { t.brand_soft } else { t.card_raised })
         .child(
             text(mode)
-                .font(if active { k.ty.small_medium } else { k.ty.small })
+                .font(if active {
+                    k.ty.small_medium
+                } else {
+                    k.ty.small
+                })
                 .color(if active { t.brand } else { t.muted }),
         )
 }
@@ -818,7 +924,10 @@ mod t139_dump {
                 e.rect[2],
                 e.rect[3],
                 e.role,
-                e.accessible_name.clone().or(e.label.clone()).unwrap_or_default(),
+                e.accessible_name
+                    .clone()
+                    .or(e.label.clone())
+                    .unwrap_or_default(),
                 e.focusable
             );
         }

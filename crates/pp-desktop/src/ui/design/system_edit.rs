@@ -258,6 +258,74 @@ pub(super) fn modes_button(sys: &DesignSystemData, open: bool, k: &Kit, t: &Pock
     )
 }
 
+/// The "Publish documentation" button of the summary card (P-227).
+pub(super) fn publish_docs_button(
+    s: &DesktopState,
+    conv_id: ConversationId,
+    has_errors: bool,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let busy = s.design.system_docs_busy;
+    let label = if busy {
+        "Publishing…"
+    } else {
+        "Publish documentation"
+    };
+    let help = if has_errors {
+        "Fix the errors first"
+    } else {
+        "Make the system's documentation page a design"
+    };
+    edit_btn(
+        "design-sys-publish-docs",
+        label,
+        label,
+        Look::Plain,
+        busy || has_errors,
+        k,
+        t,
+        move |st: &mut DesktopState| {
+            st.publish_design_system_docs(conv_id);
+        },
+    )
+    .help(help)
+}
+
+/// The "Export for code" button of the summary card (P-227).
+pub(super) fn export_code_button(
+    s: &DesktopState,
+    conv_id: ConversationId,
+    has_errors: bool,
+    k: &Kit,
+    t: &PocketTokens,
+) -> El {
+    let busy = s.design.system_export_busy;
+    let label = if busy {
+        "Making the files…"
+    } else {
+        "Export for code"
+    };
+    let help = if has_errors {
+        "Fix the errors first"
+    } else {
+        "Save the generated files as a zip"
+    };
+    edit_btn(
+        "design-sys-export-code",
+        label,
+        label,
+        Look::Plain,
+        busy || has_errors,
+        k,
+        t,
+        move |st: &mut DesktopState| {
+            st.export_design_system_code(conv_id);
+        },
+    )
+    .help(help)
+}
+
 /// The Modes panel: each mode with its file, Remove (not the default), and Add with the web's
 /// errors.
 pub(super) fn modes_panel(

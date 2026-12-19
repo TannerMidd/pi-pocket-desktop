@@ -304,10 +304,9 @@ impl DesktopState {
                 self.cleanup_ui.plan_error = None;
                 self.cleanup_job = plan.job.clone();
                 if let Some(auto_val) = plan.auto_cleanup.as_ref()
-                    && let Ok(status) =
-                        serde_json::from_value::<pp_protocol::types::AutoCleanupStatus>(
-                            auto_val.clone(),
-                        )
+                    && let Ok(status) = serde_json::from_value::<
+                        pp_protocol::types::AutoCleanupStatus,
+                    >(auto_val.clone())
                 {
                     if status.config.idle_days > 0 {
                         self.cleanup_ui.auto_selected_days = status.config.idle_days;
@@ -467,13 +466,7 @@ impl DesktopState {
                     .get(&conv_id)
                     .and_then(pp_state::earlier_anchor);
                 let applied = pp_state::merge_context_page(&mut self.app, conv_id, before, entries);
-                self.on_find_context_page_loaded(
-                    conv_id,
-                    before,
-                    prev_anchor,
-                    applied,
-                    page_empty,
-                );
+                self.on_find_context_page_loaded(conv_id, before, prev_anchor, applied, page_empty);
             }
             BackendEvent::ContextPageFailed { conv_id } => {
                 self.on_find_context_page_failed(conv_id);
@@ -944,8 +937,7 @@ impl DesktopState {
                     self.hook_editing_id = None;
                 }
                 if let Some(hooks_resp) = self.app.hooks.as_mut()
-                    && let Some(existing) =
-                        hooks_resp.hooks.iter_mut().find(|h| h.id == updated.id)
+                    && let Some(existing) = hooks_resp.hooks.iter_mut().find(|h| h.id == updated.id)
                 {
                     if updated.target_title.is_empty() {
                         updated.target_title = existing.target_title.clone();
@@ -970,8 +962,7 @@ impl DesktopState {
                 self.hook_fresh_id = Some(rotated.id.clone());
                 self.hook_fresh_rotated = true;
                 if let Some(hooks_resp) = self.app.hooks.as_mut()
-                    && let Some(existing) =
-                        hooks_resp.hooks.iter_mut().find(|h| h.id == rotated.id)
+                    && let Some(existing) = hooks_resp.hooks.iter_mut().find(|h| h.id == rotated.id)
                 {
                     if rotated.target_title.is_empty() {
                         rotated.target_title = existing.target_title.clone();
@@ -1056,7 +1047,8 @@ impl DesktopState {
             } => {
                 let key = format!("browser:{conv_id}");
                 self.cache_image_bytes(key, jpeg);
-                self.browser_frame_meta.insert(conv_id, (seq, width, height));
+                self.browser_frame_meta
+                    .insert(conv_id, (seq, width, height));
                 self.browser_frame_rev = self.browser_frame_rev.wrapping_add(1);
             }
             BackendEvent::BrowserLoadFailed { conv_id, error } => {
@@ -1104,10 +1096,8 @@ impl DesktopState {
                         self.access_mode = mode.clone();
                     }
                     if self.app.server_meta.access.is_none() {
-                        self.app.server_meta.access = Some(pp_protocol::types::ServerAccessInfo {
-                            mode,
-                            url,
-                        });
+                        self.app.server_meta.access =
+                            Some(pp_protocol::types::ServerAccessInfo { mode, url });
                     }
                 }
             }
@@ -1307,7 +1297,9 @@ impl DesktopState {
             BackendEvent::DesignArtifactsLoaded { conv_id, artifacts } => {
                 self.design.artifacts_loading = false;
                 self.design.artifacts_error = None;
-                self.design.artifacts_by_room.insert(conv_id, artifacts.clone());
+                self.design
+                    .artifacts_by_room
+                    .insert(conv_id, artifacts.clone());
                 if self.app.active_session == Some(conv_id) {
                     let selected_valid = self
                         .design
@@ -1335,9 +1327,10 @@ impl DesktopState {
                         }
                     } else if let Some(sel) = self.design.selected_artifact.clone() {
                         if let Some(art) = artifacts.iter().find(|a| a.id == sel) {
-                            let ver_ok = self.design.selected_version.is_some_and(|v| {
-                                art.versions.iter().any(|m| m.version == v)
-                            });
+                            let ver_ok = self
+                                .design
+                                .selected_version
+                                .is_some_and(|v| art.versions.iter().any(|m| m.version == v));
                             if !ver_ok {
                                 self.design.selected_version = Some(art.latest_version());
                             }
@@ -1362,9 +1355,16 @@ impl DesktopState {
                 artifact_id,
                 detail,
             } => {
-                self.design
-                    .detail_by_key
-                    .insert((conv_id, artifact_id), detail);
+                let key = (conv_id, artifact_id.clone());
+                if !self.design.tweaks_draft_by_key.contains_key(&key)
+                    && let Some(serde_json::Value::Object(map)) = detail.tweaks.as_ref()
+                    && !map.is_empty()
+                {
+                    self.design
+                        .tweaks_draft_by_key
+                        .insert(key.clone(), map.clone());
+                }
+                self.design.detail_by_key.insert(key, detail);
             }
             BackendEvent::DesignDetailFailed {
                 conv_id: _,
@@ -1380,9 +1380,12 @@ impl DesktopState {
                 bytes,
             } => {
                 self.cache_image_bytes(key.clone(), bytes);
+                self.design.preview_loading_keys.remove(&key);
+                self.design.preview_errors_by_key.remove(&key);
                 if self.app.active_session == Some(conv_id)
+                    && !self.design.compare.active
                     && self.design.selected_artifact.as_deref() == Some(artifact_id.as_str())
-                    && self.design.viewport.as_api_str() == viewport
+                    && self.design.effective_viewport_api_str() == viewport
                 {
                     if version > 0 {
                         self.design.selected_version = Some(version);
@@ -1396,11 +1399,15 @@ impl DesktopState {
                 conv_id,
                 artifact_id,
                 viewport,
+                key,
                 error,
             } => {
+                self.design.preview_loading_keys.remove(&key);
+                self.design.preview_errors_by_key.insert(key, error.clone());
                 if self.app.active_session == Some(conv_id)
+                    && !self.design.compare.active
                     && self.design.selected_artifact.as_deref() == Some(artifact_id.as_str())
-                    && self.design.viewport.as_api_str() == viewport
+                    && self.design.effective_viewport_api_str() == viewport
                 {
                     self.design.preview_loading = false;
                     self.design.preview_error = Some(error);
@@ -1430,25 +1437,32 @@ impl DesktopState {
             BackendEvent::DesignSystemLoaded { conv_id, response } => {
                 self.design.system_loading = false;
                 self.design.system_error = None;
-                if self.app.active_session == Some(conv_id)
-                    && let Some(sys) = response.system.as_ref()
-                    && self
-                        .design
-                        .system_selected_mode
-                        .as_deref()
-                        .is_none_or(|m| !sys.modes.iter().any(|x| x == m))
-                {
-                    self.design.system_selected_mode = sys.modes.first().cloned();
+                if response.unchanged {
+                    if let Some(draft) = self.design.system_drafts.get_mut(&conv_id) {
+                        draft.reload_keeps_edits = false;
+                    }
+                } else {
+                    if self.app.active_session == Some(conv_id)
+                        && let Some(sys) = response.system.as_ref()
+                        && self
+                            .design
+                            .system_selected_mode
+                            .as_deref()
+                            .is_none_or(|m| !sys.modes.iter().any(|x| x == m))
+                    {
+                        self.design.system_selected_mode = sys.modes.first().cloned();
+                    }
+                    if let Some(draft) = self.design.system_drafts.get_mut(&conv_id)
+                        && let Some(sys) = response.system.as_ref()
+                        && std::mem::take(&mut draft.reload_keeps_edits)
+                        && draft.has_edits()
+                    {
+                        draft.base_revision =
+                            (!sys.revision.is_empty()).then(|| sys.revision.clone());
+                    }
+                    self.design.system_by_room.insert(conv_id, response);
+                    self.prune_design_system_fields(conv_id);
                 }
-                if let Some(draft) = self.design.system_drafts.get_mut(&conv_id)
-                    && let Some(sys) = response.system.as_ref()
-                    && std::mem::take(&mut draft.reload_keeps_edits)
-                    && draft.has_edits()
-                {
-                    draft.base_revision = (!sys.revision.is_empty()).then(|| sys.revision.clone());
-                }
-                self.design.system_by_room.insert(conv_id, response);
-                self.prune_design_system_fields(conv_id);
             }
             BackendEvent::DesignSystemFailed { conv_id, error } => {
                 if self.app.active_session == Some(conv_id) {
@@ -1503,6 +1517,82 @@ impl DesktopState {
             } => {
                 let status = super::design::DesignSaveStatus::Conflict { message: error };
                 self.design_system_save_failed(conv_id, kind, status);
+            }
+            BackendEvent::DesignSystemDocsPublished { conv_id, docs } => {
+                self.design.system_docs_busy = false;
+                if self.app.active_session == Some(conv_id) {
+                    self.design.tab = super::design::DesignTab::Canvas;
+                    self.select_design_artifact(docs.id, Some(docs.version));
+                }
+            }
+            BackendEvent::DesignSystemDocsFailed { conv_id, error } => {
+                self.design.system_docs_busy = false;
+                if self.app.active_session == Some(conv_id) {
+                    self.app
+                        .push_notice("error", format!("Design system: {error}"));
+                }
+            }
+            BackendEvent::DesignSystemExported { conv_id, export } => {
+                self.design.system_export_busy = false;
+                if self.app.active_session == Some(conv_id) {
+                    self.design.last_system_export = Some(export);
+                }
+            }
+            BackendEvent::DesignSystemExportFailed { conv_id, error } => {
+                self.design.system_export_busy = false;
+                if self.app.active_session == Some(conv_id) {
+                    self.app
+                        .push_notice("error", format!("Design system: {error}"));
+                }
+            }
+            BackendEvent::DesignTweaksSaved {
+                conv_id,
+                artifact_id,
+                values,
+            } => {
+                self.design.tweaks_saving = false;
+                let key = (conv_id, artifact_id.clone());
+                let cleared = match values {
+                    Some(serde_json::Value::Object(map)) if !map.is_empty() => {
+                        self.design.tweaks_draft_by_key.insert(key, map);
+                        false
+                    }
+                    _ => {
+                        self.design.tweaks_draft_by_key.remove(&key);
+                        true
+                    }
+                };
+                if self.app.active_session == Some(conv_id) {
+                    self.app.push_notice(
+                        "info",
+                        if cleared {
+                            "Reset design tweaks."
+                        } else {
+                            "Saved design tweaks."
+                        },
+                    );
+                    if self.design.selected_artifact.as_deref() == Some(artifact_id.as_str()) {
+                        self.refresh_active_design_previews();
+                    }
+                }
+            }
+            BackendEvent::DesignTweaksSaveFailed {
+                conv_id,
+                artifact_id: _,
+                error,
+            } => {
+                self.design.tweaks_saving = false;
+                if self.app.active_session == Some(conv_id) {
+                    self.app.push_notice("error", format!("Tweaks: {error}"));
+                }
+            }
+            BackendEvent::DesignSourceLoaded {
+                conv_id,
+                artifact_id,
+                version,
+                html,
+            } => {
+                self.ingest_design_source(conv_id, artifact_id, version, &html);
             }
             // ── lane: agy ─────────────────────────────────────────────────────
             //    agy: add new items at the end of this lane.
@@ -1624,7 +1714,9 @@ fn is_svg_artifact_payload(app: &pp_state::AppState, key: &str, content: &str) -
         let probe: String = trimmed.chars().take(512).collect();
         let lower = probe.to_ascii_lowercase();
         if let Some(svg_pos) = lower.find("<svg") {
-            return lower.find("<html").is_none_or(|html_pos| svg_pos < html_pos);
+            return lower
+                .find("<html")
+                .is_none_or(|html_pos| svg_pos < html_pos);
         }
     }
     false

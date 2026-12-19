@@ -12,8 +12,8 @@ mod failures;
 mod find;
 
 pub use failures::DismissedSeen;
-pub use find::FindState;
 pub(crate) use find::FIND_FULL_READS_LIMIT;
+pub use find::FindState;
 
 impl DesktopState {
     /// Alias for [`Self::select_session`].
@@ -107,7 +107,10 @@ impl DesktopState {
                     self,
                     crate::ui::server_compat::ServerFeature::DesignSystem,
                 ) {
-                    self.send_command(BackendCommand::LoadDesignSystem { conv_id: id });
+                    self.send_command(BackendCommand::LoadDesignSystem {
+                        conv_id: id,
+                        revision: None,
+                    });
                 }
             }
             self.prefetch_visible_entry_images(id);

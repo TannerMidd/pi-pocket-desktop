@@ -165,10 +165,11 @@ async fn passive_commands_never_emit_action_error_while_user_actions_do() {
         BackendEvent::DesignDetailFailed { conv_id: 77, artifact_id, .. }
             if artifact_id == "hero"
     )));
-    assert!(captured.iter().any(|e| matches!(
-        e,
-        BackendEvent::ContextPageFailed { conv_id: 77 }
-    )));
+    assert!(
+        captured
+            .iter()
+            .any(|e| matches!(e, BackendEvent::ContextPageFailed { conv_id: 77 }))
+    );
     assert!(captured.iter().any(|e| matches!(
         e,
         BackendEvent::ArtifactContentFailed { key } if key == "77:a1:1"
@@ -873,7 +874,10 @@ async fn spawn_mock_stop_task_server() -> (
                 seen.lock().unwrap().push((method.clone(), route.clone()));
 
                 let (status, json) = if method == "GET" && route == "/running/board" {
-                    ("200 OK", r#"{"now":1760000000000,"sessions":[],"schedules":[]}"#)
+                    (
+                        "200 OK",
+                        r#"{"now":1760000000000,"sessions":[],"schedules":[]}"#,
+                    )
                 } else if method == "POST"
                     && (route.ends_with("/stop") || route.ends_with("/abort"))
                 {
@@ -1276,14 +1280,15 @@ async fn spawn_mock_queue_edit_server(
                 let route = path.strip_prefix("/api").unwrap_or(path).to_string();
                 let json_body: serde_json::Value =
                     serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
-                seen.lock().unwrap().push((method, route.clone(), json_body));
-                let (status, resp_body) = if route.ends_with("/edit-queued")
-                    || route.ends_with("/held")
-                {
-                    ("200 OK", draft_json)
-                } else {
-                    ("404 Not Found", r#"{"error":"Not found"}"#)
-                };
+                seen.lock()
+                    .unwrap()
+                    .push((method, route.clone(), json_body));
+                let (status, resp_body) =
+                    if route.ends_with("/edit-queued") || route.ends_with("/held") {
+                        ("200 OK", draft_json)
+                    } else {
+                        ("404 Not Found", r#"{"error":"Not found"}"#)
+                    };
                 let resp = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
                     resp_body.len()
@@ -1615,7 +1620,11 @@ async fn spawn_mock_subscription_server() -> (String, SubscriptionLog, tokio::ta
                 let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                 let connection = v["connection"].as_str().unwrap_or("").to_string();
                 let seq = v["seq"].as_u64().unwrap_or(0);
-                let what = v.get("on").or_else(|| v.get("ids")).cloned().unwrap_or_default();
+                let what = v
+                    .get("on")
+                    .or_else(|| v.get("ids"))
+                    .cloned()
+                    .unwrap_or_default();
                 log.lock().unwrap().push((route, connection, seq, what));
                 let json = r#"{"pip":null}"#;
                 let resp = format!(
@@ -1679,9 +1688,21 @@ async fn t19_tr05_toggle_pip_seq_grows_in_command_order() {
     .await;
     let posts = log.lock().unwrap().clone();
     assert_eq!(posts.len(), 2, "{posts:?}");
-    assert!(posts.iter().all(|(route, conn, ..)| route == "/pip" && conn == "conn-1"));
-    let on_seq = posts.iter().find(|p| p.3 == serde_json::json!(true)).unwrap().2;
-    let off_seq = posts.iter().find(|p| p.3 == serde_json::json!(false)).unwrap().2;
+    assert!(
+        posts
+            .iter()
+            .all(|(route, conn, ..)| route == "/pip" && conn == "conn-1")
+    );
+    let on_seq = posts
+        .iter()
+        .find(|p| p.3 == serde_json::json!(true))
+        .unwrap()
+        .2;
+    let off_seq = posts
+        .iter()
+        .find(|p| p.3 == serde_json::json!(false))
+        .unwrap()
+        .2;
     assert!(on_seq >= 1 && off_seq > on_seq, "{posts:?}");
     // The server drops a `seq` that is not above the last one it took (`app.ts` `setPip`).
     let mut last = 0;
@@ -1732,7 +1753,10 @@ async fn t19_tr05_each_subscription_kind_counts_alone() {
     );
     let mut seqs = super::cmd_panels::SubscriptionSeqs::default();
     assert_eq!(seqs.next(&BackendCommand::LoadSubagentsBoard), None);
-    assert_eq!(seqs.next(&BackendCommand::App(AppAction::SwitchSession(Some(3)))), None);
+    assert_eq!(
+        seqs.next(&BackendCommand::App(AppAction::SwitchSession(Some(3)))),
+        None
+    );
     server.abort();
 }
 
@@ -1797,11 +1821,16 @@ pub(crate) async fn reserve_refused_loopback_port() -> (RefusedPort, std::net::S
         let port = REFUSED_PORTS.start + u16::try_from(offset).unwrap();
         let socket = tokio::net::TcpSocket::new_v4().unwrap();
         // In use, in a reserved range (Windows), or in TIME_WAIT: try the next port.
-        if socket.bind(std::net::SocketAddr::from(([127, 0, 0, 1], port))).is_err() {
+        if socket
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], port)))
+            .is_err()
+        {
             continue;
         }
-        let (client, accepted) =
-            tokio::join!(socket.connect(listener.local_addr().unwrap()), listener.accept());
+        let (client, accepted) = tokio::join!(
+            socket.connect(listener.local_addr().unwrap()),
+            listener.accept()
+        );
         let client = client.unwrap();
         let addr = client.local_addr().unwrap();
         let reserved = RefusedPort {
@@ -2229,8 +2258,11 @@ fn b112d_p162_model_refresh_notice_text() {
 
 /// A mock server: `POST /c/101/shell` answers task 77; the Running board lists session 101 without
 /// that task yet (a board read before the task shows).
-async fn t43_spawn_mock_shell_server()
--> (String, Arc<Mutex<Vec<(String, String)>>>, tokio::task::JoinHandle<()>) {
+async fn t43_spawn_mock_shell_server() -> (
+    String,
+    Arc<Mutex<Vec<(String, String)>>>,
+    tokio::task::JoinHandle<()>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind loopback mock server");
@@ -2326,7 +2358,11 @@ async fn t43_p088_run_shell_reloads_board_and_shows_pending_row_with_stop() {
         .flat_map(|s| s.tasks.iter())
         .filter(|t| t.id == 77)
         .collect();
-    assert_eq!(tasks.len(), 1, "P-088: the started task is tracked once: {board:?}");
+    assert_eq!(
+        tasks.len(),
+        1,
+        "P-088: the started task is tracked once: {board:?}"
+    );
     assert_eq!(tasks[0].kind, "pocket.shell");
 
     // The real window draws the pending `!` row with Stop from that event.
@@ -2356,8 +2392,11 @@ async fn t43_p088_run_shell_reloads_board_and_shows_pending_row_with_stop() {
         has("primary-sh-pend-77-stop"),
         "P-088: the pending `!` row with Stop must show at once"
     );
-    assert!(rt.elements().iter().any(|e| !e.exiting
-        && e.text.as_deref() == Some("Running cargo check…")));
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some("Running cargo check…"))
+    );
 }
 
 // ── CONN-FIX: command errors that a person sees use the T-09 words (SC-02) ───────────────
@@ -2437,7 +2476,10 @@ async fn t50_spawn_mock_jobs_server() -> (
                         r#"{"tasks":[{"id":"000031","taskId":31,"command":"vite dev","status":"running"},{"id":"000032","taskId":32,"command":"cargo build","status":"starting"},{"id":"000033","taskId":33,"command":"echo done","status":"done"}]}"#,
                     )
                 } else if method == "GET" && route == "/running/board" {
-                    ("200 OK", r#"{"now":1760000000000,"sessions":[],"schedules":[]}"#)
+                    (
+                        "200 OK",
+                        r#"{"now":1760000000000,"sessions":[],"schedules":[]}"#,
+                    )
                 } else if method == "POST" && route.ends_with("/stop") {
                     ("200 OK", r#"{"ok":true}"#)
                 } else {
@@ -2486,7 +2528,10 @@ async fn t50_x102_stop_worker_jobs_loads_the_list_and_stops_each_live_job() {
     server_task.abort();
 
     let reqs = seen.lock().unwrap().clone();
-    assert_eq!(reqs.first(), Some(&("GET".to_string(), "/c/42/background".to_string())));
+    assert_eq!(
+        reqs.first(),
+        Some(&("GET".to_string(), "/c/42/background".to_string()))
+    );
     let stops: Vec<&str> = reqs
         .iter()
         .filter(|(m, r)| m == "POST" && r.ends_with("/stop"))
@@ -2616,7 +2661,10 @@ async fn b224a_p049_send_typing_posts_and_swallows_errors() {
                 let mut parts = first_line.split_whitespace();
                 let method = parts.next().unwrap_or("").to_string();
                 let raw_path = parts.next().unwrap_or("");
-                let route = raw_path.strip_prefix("/api").unwrap_or(raw_path).to_string();
+                let route = raw_path
+                    .strip_prefix("/api")
+                    .unwrap_or(raw_path)
+                    .to_string();
                 let parsed: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                 seen.lock().unwrap().push((method, route, parsed));
                 let (status, resp_body) = if fail.load(Ordering::SeqCst) {
@@ -3041,7 +3089,8 @@ async fn b111b_p026_remove_worktree_posts_payload_and_409_uncommitted_leads_to_r
                     );
                     let _ = sock.write_all(resp.as_bytes()).await;
                 } else {
-                    let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let resp =
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                     let _ = sock.write_all(resp.as_bytes()).await;
                 }
                 let _ = sock.shutdown().await;
@@ -3233,12 +3282,18 @@ async fn t36_x56_revert_change_worker_emits_completion_notice_with_is_new() {
                         revert_paths.lock().unwrap().push(p.to_string());
                     }
                     if fail_next.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                        ("500 Internal Server Error", r#"{"error":"git checkout failed"}"#)
+                        (
+                            "500 Internal Server Error",
+                            r#"{"error":"git checkout failed"}"#,
+                        )
                     } else {
                         ("200 OK", r#"{"ok":true}"#)
                     }
                 } else if first_line.contains("/changes") {
-                    ("200 OK", r#"{"repo":{"root":"/tmp/demo","branch":"main","head":"abc"},"files":[],"more":0,"piOnly":[]}"#)
+                    (
+                        "200 OK",
+                        r#"{"repo":{"root":"/tmp/demo","branch":"main","head":"abc"},"files":[],"more":0,"piOnly":[]}"#,
+                    )
                 } else {
                     ("404 Not Found", r#"{"error":"Not found"}"#)
                 };
@@ -3290,8 +3345,13 @@ async fn t36_x56_revert_change_worker_emits_completion_notice_with_is_new() {
         "reverted modified file must emit web completion notice: {evs1:?}"
     );
     assert!(
-        evs1.iter()
-            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::ChangesLoaded { conversation_id: 7, .. }))),
+        evs1.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::ChangesLoaded {
+                conversation_id: 7,
+                ..
+            })
+        )),
         "revert must reload changes: {evs1:?}"
     );
 
@@ -3724,10 +3784,38 @@ async fn b111a_p050_load_trust_and_set_trust_posts_choice_and_updates_room_state
     assert_eq!(reqs.len(), 5, "{reqs:?}");
     assert_eq!(reqs[0].0, "GET");
     assert_eq!(reqs[0].1, "/c/42/trust");
-    assert_eq!(reqs[1], ("POST".into(), "/c/42/trust".into(), serde_json::json!({ "choice": "trust" })));
-    assert_eq!(reqs[2], ("POST".into(), "/c/42/trust".into(), serde_json::json!({ "choice": "trust-parent" })));
-    assert_eq!(reqs[3], ("POST".into(), "/c/42/trust".into(), serde_json::json!({ "choice": "distrust" })));
-    assert_eq!(reqs[4], ("POST".into(), "/c/42/trust".into(), serde_json::json!({ "choice": "trust" })));
+    assert_eq!(
+        reqs[1],
+        (
+            "POST".into(),
+            "/c/42/trust".into(),
+            serde_json::json!({ "choice": "trust" })
+        )
+    );
+    assert_eq!(
+        reqs[2],
+        (
+            "POST".into(),
+            "/c/42/trust".into(),
+            serde_json::json!({ "choice": "trust-parent" })
+        )
+    );
+    assert_eq!(
+        reqs[3],
+        (
+            "POST".into(),
+            "/c/42/trust".into(),
+            serde_json::json!({ "choice": "distrust" })
+        )
+    );
+    assert_eq!(
+        reqs[4],
+        (
+            "POST".into(),
+            "/c/42/trust".into(),
+            serde_json::json!({ "choice": "trust" })
+        )
+    );
 
     server.abort();
 }
@@ -4056,8 +4144,10 @@ async fn b212b_p169_p170_p171_custom_providers_discover_create_and_edit() {
         "P-169: create must emit CustomProviderSaved, got {evs2:?}"
     );
     assert!(
-        evs2.iter()
-            .any(|e| matches!(e, BackendEvent::Server(ServerEvent::CustomProvidersLoaded(_)))),
+        evs2.iter().any(|e| matches!(
+            e,
+            BackendEvent::Server(ServerEvent::CustomProvidersLoaded(_))
+        )),
         "P-169: create must reload custom providers, got {evs2:?}"
     );
     assert!(
@@ -4485,9 +4575,18 @@ async fn t58_x134_worker_error_paths_omit_url_and_raw_reqwest_text() {
     let bg_map = Arc::new(Mutex::new(HashMap::new()));
 
     let commands: Vec<(&str, BackendCommand)> = vec![
-        ("LoadAskSomeone", BackendCommand::LoadAskSomeone { conv_id: 7 }),
-        ("LoadBrowser", BackendCommand::App(AppAction::LoadBrowser(7))),
-        ("LoadDesignArtifacts", BackendCommand::LoadDesignArtifacts { conv_id: 7 }),
+        (
+            "LoadAskSomeone",
+            BackendCommand::LoadAskSomeone { conv_id: 7 },
+        ),
+        (
+            "LoadBrowser",
+            BackendCommand::App(AppAction::LoadBrowser(7)),
+        ),
+        (
+            "LoadDesignArtifacts",
+            BackendCommand::LoadDesignArtifacts { conv_id: 7 },
+        ),
         (
             "LoadDesignDetail",
             BackendCommand::LoadDesignDetail {
@@ -4502,9 +4601,18 @@ async fn t58_x134_worker_error_paths_omit_url_and_raw_reqwest_text() {
                 artifact_id: "card-1".into(),
                 version: Some(1),
                 viewport: "desktop".into(),
+                tweaks: None,
+                slide: None,
+                cache_key: "design:7:card-1:1:desktop".into(),
             },
         ),
-        ("LoadDesignSystem", BackendCommand::LoadDesignSystem { conv_id: 7 }),
+        (
+            "LoadDesignSystem",
+            BackendCommand::LoadDesignSystem {
+                conv_id: 7,
+                revision: None,
+            },
+        ),
         (
             "RunDesignCheck",
             BackendCommand::RunDesignCheck {
@@ -4689,59 +4797,60 @@ async fn b227a_p173_edit_memory_posts_new_text_and_handles_errors() {
                     .unwrap_or("");
                 let body_json: serde_json::Value =
                     serde_json::from_str(body_str).unwrap_or(serde_json::Value::Null);
-                rec.lock().unwrap().push((method.clone(), path.clone(), body_json.clone()));
+                rec.lock()
+                    .unwrap()
+                    .push((method.clone(), path.clone(), body_json.clone()));
 
-                let (status, resp_body) = if method == "POST"
-                    && path.ends_with("/c/12/memory/les%201")
-                {
-                    if fail.swap(false, Ordering::SeqCst) {
-                        (
+                let (status, resp_body) =
+                    if method == "POST" && path.ends_with("/c/12/memory/les%201") {
+                        if fail.swap(false, Ordering::SeqCst) {
+                            (
                             "409 Conflict",
                             r#"{"error":"This lesson changed since you looked: check it again."}"#
                                 .to_string(),
                         )
-                    } else {
-                        let new_text = body_json["text"].as_str().unwrap_or("");
+                        } else {
+                            let new_text = body_json["text"].as_str().unwrap_or("");
+                            (
+                                "200 OK",
+                                serde_json::json!({
+                                    "id": "les 1",
+                                    "text": new_text,
+                                    "scope": "project",
+                                    "byPi": false,
+                                    "byName": "Owner",
+                                    "pending": false
+                                })
+                                .to_string(),
+                            )
+                        }
+                    } else if method == "GET" && path.ends_with("/c/12/memory") {
                         (
                             "200 OK",
                             serde_json::json!({
-                                "id": "les 1",
-                                "text": new_text,
-                                "scope": "project",
-                                "byPi": false,
-                                "byName": "Owner",
-                                "pending": false
+                                "project": { "name": "pi-pocket" },
+                                "owner": true,
+                                "canWrite": true,
+                                "limits": {
+                                    "project": 40,
+                                    "everywhere": 30,
+                                    "session": 20,
+                                    "text": 300
+                                },
+                                "lessons": [{
+                                    "id": "les 1",
+                                    "text": "Use cargo nextest",
+                                    "scope": "project",
+                                    "byPi": false,
+                                    "byName": "Owner",
+                                    "pending": false
+                                }]
                             })
                             .to_string(),
                         )
-                    }
-                } else if method == "GET" && path.ends_with("/c/12/memory") {
-                    (
-                        "200 OK",
-                        serde_json::json!({
-                            "project": { "name": "pi-pocket" },
-                            "owner": true,
-                            "canWrite": true,
-                            "limits": {
-                                "project": 40,
-                                "everywhere": 30,
-                                "session": 20,
-                                "text": 300
-                            },
-                            "lessons": [{
-                                "id": "les 1",
-                                "text": "Use cargo nextest",
-                                "scope": "project",
-                                "byPi": false,
-                                "byName": "Owner",
-                                "pending": false
-                            }]
-                        })
-                        .to_string(),
-                    )
-                } else {
-                    ("404 Not Found", r#"{"error":"Not found"}"#.to_string())
-                };
+                    } else {
+                        ("404 Not Found", r#"{"error":"Not found"}"#.to_string())
+                    };
 
                 let resp = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
@@ -4806,7 +4915,10 @@ async fn b227a_p173_edit_memory_posts_new_text_and_handles_errors() {
         .iter()
         .find(|(m, p, _)| m == "POST" && p.ends_with("/c/12/memory/les%201"))
         .expect("POST edit_memory call");
-    assert_eq!(post_call.2, serde_json::json!({ "text": "Use cargo nextest" }));
+    assert_eq!(
+        post_call.2,
+        serde_json::json!({ "text": "Use cargo nextest" })
+    );
 
     // 2) Server refusal emits user-facing MemoryEditFailed and ActionError.
     fail_next.store(true, Ordering::SeqCst);
