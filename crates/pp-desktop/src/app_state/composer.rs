@@ -351,6 +351,15 @@ impl SessionAttachments {
         self.lists.entry(id).or_default()
     }
 
+    /// Drops `local_id` from every session's list and the loose list.
+    pub fn remove_everywhere(&mut self, local_id: u64) {
+        for list in self.lists.values_mut() {
+            list.retain(|a| a.local_id != local_id);
+        }
+        self.loose.retain(|a| a.local_id != local_id);
+        self.lists.retain(|_, list| !list.is_empty());
+    }
+
     /// Every attachment of every session.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut PendingAttachment> {
         self.lists
@@ -622,8 +631,7 @@ impl DesktopState {
 
     /// Removes a pending attachment chip and forgets its stored retry path.
     pub fn remove_pending_attachment(&mut self, local_id: u64) {
-        self.pending_attachments
-            .retain(|a| a.local_id != local_id);
+        self.pending_attachments.remove_everywhere(local_id);
         self.pending_attachments.remove_source_path(local_id);
     }
 

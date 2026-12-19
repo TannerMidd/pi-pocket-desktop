@@ -429,8 +429,7 @@ impl AgyDefaultsState {
         self.mode = saved.mode;
         self.sandbox = saved.sandbox;
         self.approve = saved.approve;
-        self.time_limit_edit
-            .replace_text(&format_limit(saved.limit));
+        self.time_limit_edit.replace_text(format_limit(saved.limit));
         self.auto_compact_edit.replace_text(&saved.auto_compact);
         self.binary_edit.replace_text(&saved.binary);
         self.loaded = true;
@@ -497,7 +496,7 @@ pub fn validate_agy_auto_compact(raw: &str) -> Option<String> {
     };
     if let Ok(value) = digits.parse::<f64>() {
         let count = (value * unit).round();
-        if count >= 100_000.0 && count <= 9_007_199_254_740_991.0 {
+        if (100_000.0..=9_007_199_254_740_991.0).contains(&count) {
             return None;
         }
         return Some("Auto-compact token count must be at least 100K (100000).".into());

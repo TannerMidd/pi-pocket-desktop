@@ -26,6 +26,7 @@ use crate::theme_kit::PocketTokens;
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::kit_focus_ring;
 
+pub(crate) use self::attachments::render_attachment_chips_for;
 use self::attachments::{render_inline_files_strip, render_pending_attachments_row};
 use self::autocomplete::{
     active_autocomplete_option_key, handle_composer_key_preview, render_autocomplete_popup,

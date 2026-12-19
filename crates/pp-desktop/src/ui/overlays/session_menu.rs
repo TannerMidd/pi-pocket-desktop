@@ -468,14 +468,6 @@ fn build_app_rows(access: &MenuAccess) -> Vec<MenuRowSpec> {
             "Thresholds, defaults & workspace",
         );
     }
-    if access.is_owner && access.agy_available {
-        push_act(
-            &mut rows,
-            "agy-defaults",
-            "Antigravity defaults",
-            "Owner-wide model & guardrails",
-        );
-    }
     push_act(
         &mut rows,
         "extensions",
@@ -565,6 +557,14 @@ fn build_app_rows(access: &MenuAccess) -> Vec<MenuRowSpec> {
         "Server Connection",
         "Switch server URL or auth token",
     );
+    if access.is_owner && access.agy_available {
+        push_act(
+            &mut rows,
+            "agy-defaults",
+            "Antigravity defaults",
+            "Owner-wide model & guardrails",
+        );
+    }
 
     rows
 }

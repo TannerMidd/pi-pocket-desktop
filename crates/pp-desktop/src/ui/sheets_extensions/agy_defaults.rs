@@ -394,56 +394,57 @@ pub fn render_agy_defaults_sheet(s: &DesktopState, k: &Kit) -> El {
         .child(field_label("Model", None, k, &t))
         .child(family_row);
 
-    if st.model_family != "" && st.model_family != AGY_CUSTOM {
-        if let Some(group) = &active_group {
-            if group.family.chars().count() > 32 {
-                model_section = model_section.child(
-                    text(&group.family)
-                        .font(k.ty.small)
-                        .color(t.muted)
-                        .wrap(),
-                );
-            }
-            if group.models.len() > 1 {
-                let variant_label = if group.orchestrator {
-                    "Planner variant"
+    if !st.model_family.is_empty()
+        && st.model_family != AGY_CUSTOM
+        && let Some(group) = &active_group
+    {
+        if group.family.chars().count() > 32 {
+            model_section = model_section.child(
+                text(&group.family)
+                    .font(k.ty.small)
+                    .color(t.muted)
+                    .wrap(),
+            );
+        }
+        if group.models.len() > 1 {
+            let variant_label = if group.orchestrator {
+                "Planner variant"
+            } else {
+                "Thinking level"
+            };
+            let mut variant_row = row()
+                .w_full()
+                .min_w(0.0)
+                .gap(6.0)
+                .items_center()
+                .flex_wrap();
+            for (idx, item) in group.models.iter().enumerate() {
+                let label = if !item.variant.is_empty() {
+                    item.variant.as_str()
+                } else if !item.label.is_empty() {
+                    item.label.as_str()
                 } else {
-                    "Thinking level"
+                    item.id.as_str()
                 };
-                let mut variant_row = row()
-                    .w_full()
-                    .min_w(0.0)
-                    .gap(6.0)
-                    .items_center()
-                    .flex_wrap();
-                for (idx, item) in group.models.iter().enumerate() {
-                    let label = if !item.variant.is_empty() {
-                        item.variant.as_str()
-                    } else if !item.label.is_empty() {
-                        item.label.as_str()
-                    } else {
-                        item.id.as_str()
-                    };
-                    let active = st.model_variant == item.id;
-                    let id = item.id.clone();
-                    variant_row = variant_row.child(agy_pill(
-                        format!("agy-model-variant-{idx}"),
-                        label,
-                        active,
-                        k,
-                        &t,
-                        move |st| {
-                            if !st.agy_defaults.saving {
-                                st.agy_defaults.model_variant = id.clone();
-                                st.agy_defaults.saved = false;
-                            }
-                        },
-                    ));
-                }
-                model_section = model_section
-                    .child(field_label(variant_label, None, k, &t))
-                    .child(variant_row);
+                let active = st.model_variant == item.id;
+                let id = item.id.clone();
+                variant_row = variant_row.child(agy_pill(
+                    format!("agy-model-variant-{idx}"),
+                    label,
+                    active,
+                    k,
+                    &t,
+                    move |st| {
+                        if !st.agy_defaults.saving {
+                            st.agy_defaults.model_variant = id.clone();
+                            st.agy_defaults.saved = false;
+                        }
+                    },
+                ));
             }
+            model_section = model_section
+                .child(field_label(variant_label, None, k, &t))
+                .child(variant_row);
         }
     }
 

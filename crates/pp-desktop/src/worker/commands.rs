@@ -176,6 +176,7 @@ pub enum BackendCommand {
         about: Option<ConversationId>,
         /// Kept for the same message until the server accepts it.
         request_id: String,
+        attachments: Vec<Attachment>,
     },
     // ── lane: composer.queue ──────────────────────────────────────────
     //    composer.queue: add new items at the end of this lane.
