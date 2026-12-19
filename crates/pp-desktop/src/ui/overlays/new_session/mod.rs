@@ -162,8 +162,8 @@ pub(crate) fn push_new_session(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit
 
     let mut form_body = col()
         .w_full()
-        .padding(14.0)
-        .gap(10.0)
+        .padding(12.0)
+        .gap(8.0)
         .child(title_field)
         .child(cwd_field);
 

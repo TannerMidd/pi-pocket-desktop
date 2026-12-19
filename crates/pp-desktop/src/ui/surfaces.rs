@@ -2566,7 +2566,7 @@ mod tests {
         let mut rt = run(fixture(&all(true)), 900.0);
         rt.click(&format!("t-surf-{SID}-chk-chk"));
         rt.frame(2.0);
-        assert!(rt.state.surface_pending.get(SID).is_some());
+        assert!(rt.state.surface_pending.contains_key(SID));
         rt.update(|st, _| {
             st.apply_backend_event(crate::worker::BackendEvent::SurfaceActionFailed {
                 conv_id: ROOM,

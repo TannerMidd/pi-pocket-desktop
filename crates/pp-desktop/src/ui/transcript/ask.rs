@@ -285,7 +285,6 @@ pub(super) fn render_ask_card(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn render_ask_field(
     s: &DesktopState,
     approval_id: &str,

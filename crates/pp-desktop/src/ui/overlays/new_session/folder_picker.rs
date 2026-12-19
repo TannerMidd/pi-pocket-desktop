@@ -346,6 +346,7 @@ pub(super) fn append_folder_picker_sections(
     t: &PocketTokens,
 ) -> El {
     let home = s.app.server_meta.home.as_deref().unwrap_or("");
+    let mut workspace_place: Option<El> = None;
     let default_workspace = s
         .app
         .server_meta
@@ -373,7 +374,7 @@ pub(super) fn append_folder_picker_sections(
                 .items_center()
                 .gap(6.0)
                 .px(8.0)
-                .py(4.0)
+                .py(2.0)
                 .radius(t.r_row)
                 .fill(if here { t.brand_soft } else { t.card })
                 .hover_fill(k.c.hover)
@@ -424,19 +425,13 @@ pub(super) fn append_folder_picker_sections(
                 st.save_prefs();
             },
         );
-        form_body = form_body.child(
-            col()
+        workspace_place = Some(
+            row()
                 .w_full()
-                .gap(5.0)
-                .child(text("Workspace").font(k.ty.small_medium).color(t.muted))
-                .child(
-                    row()
-                        .w_full()
-                        .gap(4.0)
-                        .items_center()
-                        .child(place_btn)
-                        .child(pin_btn),
-                ),
+                .gap(4.0)
+                .items_center()
+                .child(place_btn)
+                .child(pin_btn),
         );
     }
 
@@ -533,13 +528,17 @@ pub(super) fn append_folder_picker_sections(
                     }),
             );
         }
-        form_body = form_body.child(
-            col()
-                .w_full()
-                .gap(5.0)
-                .child(text("Favorites").font(k.ty.small_medium).color(t.muted))
-                .child(fav_pills),
-        );
+        let mut favorites_col = col()
+            .w_full()
+            .gap(5.0)
+            .child(text("Favorites").font(k.ty.small_medium).color(t.muted));
+        if let Some(place) = workspace_place.take() {
+            favorites_col = favorites_col.child(place);
+        }
+        form_body = form_body.child(favorites_col.child(fav_pills));
+    }
+    if let Some(place) = workspace_place {
+        form_body = form_body.child(place);
     }
 
     // Inline + Folder creator row
@@ -789,7 +788,13 @@ pub(super) fn append_folder_picker_sections(
                         .items_center()
                         .justify_between()
                         .gap(8.0)
-                        .child(text("Directories").font(k.ty.small_medium).color(t.muted))
+                        .child(
+                            row()
+                                .items_center()
+                                .gap(6.0)
+                                .child(text("Directories").font(k.ty.small_medium).color(t.muted))
+                                .child(show_hidden_toggle),
+                        )
                         .child(
                             text(&browse.path)
                                 .font(k.ty.mono)
@@ -798,7 +803,6 @@ pub(super) fn append_folder_picker_sections(
                                 .truncate(),
                         ),
                 )
-                .child(show_hidden_toggle)
                 .child(
                     col()
                         .key("new-session-fs-scroll")

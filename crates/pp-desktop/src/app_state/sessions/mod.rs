@@ -277,7 +277,25 @@ impl DesktopState {
         self.app.toggle_inspector(tab);
         let now = self.app.inspector;
         self.leave_inspector_tab(was, now);
-        if let Some(active) = self.app.active_session {
+        let panel_now = matches!(
+            now,
+            InspectorTab::Files
+                | InspectorTab::Changes
+                | InspectorTab::Browser
+                | InspectorTab::People
+                | InspectorTab::Design
+        );
+        let panel_was = matches!(
+            was,
+            InspectorTab::Files
+                | InspectorTab::Changes
+                | InspectorTab::Browser
+                | InspectorTab::People
+                | InspectorTab::Design
+        );
+        if let Some(active) = self.app.active_session
+            && (panel_now || (now == InspectorTab::None && panel_was))
+        {
             self.remember_inspector(active, now);
         }
         self.save_prefs();

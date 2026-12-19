@@ -312,6 +312,8 @@ pub struct ActiveResizeGuide {
     pub max_width: f32,
 }
 
+type AskDraftMap = HashMap<String, HashMap<String, String>>;
+
 pub struct DesktopState {
     pub app: Box<AppState>,
 
@@ -1331,12 +1333,7 @@ impl DesktopState {
     /// Snapshots current desktop state into a [`LocalPrefs`] value.
     /// Drafts of waiting ask cards that may be saved: no secret fields, only live approvals
     /// (P-111; web `keptAsks` in `web/transcript-approvals.js`).
-    fn ask_drafts_for_prefs(
-        &self,
-    ) -> (
-        HashMap<String, HashMap<String, String>>,
-        HashMap<String, HashMap<String, String>>,
-    ) {
+    fn ask_drafts_for_prefs(&self) -> (AskDraftMap, AskDraftMap) {
         let mut live: HashMap<String, Vec<String>> = HashMap::new();
         let mut secret_fields: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
         for room in self.app.rooms.values() {
@@ -1397,7 +1394,16 @@ impl DesktopState {
 
     fn inspector_tabs_for_prefs(&self) -> Vec<(ConversationId, String)> {
         let mut pairs = self.session_inspectors.clone();
-        if let Some(active) = self.app.active_session {
+        if let Some(active) = self.app.active_session
+            && matches!(
+                self.app.inspector,
+                pp_state::InspectorTab::Files
+                    | pp_state::InspectorTab::Changes
+                    | pp_state::InspectorTab::Browser
+                    | pp_state::InspectorTab::People
+                    | pp_state::InspectorTab::Design
+            )
+        {
             pairs.retain(|(id, _)| *id != active);
             pairs.push((active, self.app.inspector));
         }
@@ -1883,6 +1889,9 @@ impl DesktopState {
             return;
         }
         let prev_tab = self.app.inspector;
+        if !inspector_is_session_panel(prev_tab) {
+            return;
+        }
         if let Some(prev) = self.app.active_session {
             self.remember_inspector(prev, prev_tab);
         }
@@ -2672,6 +2681,19 @@ pub(crate) fn format_trust_notice(
     format!("Trusted {where_str}.{skills}{defaults}")
 }
 
+
+fn inspector_is_session_panel(tab: pp_state::InspectorTab) -> bool {
+    use pp_state::InspectorTab;
+    matches!(
+        tab,
+        InspectorTab::None
+            | InspectorTab::Files
+            | InspectorTab::Changes
+            | InspectorTab::Browser
+            | InspectorTab::People
+            | InspectorTab::Design
+    )
+}
 
 fn inspector_tab_id(tab: pp_state::InspectorTab) -> &'static str {
     use pp_state::InspectorTab;
