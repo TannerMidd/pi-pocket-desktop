@@ -91,24 +91,24 @@ Alpha, version `v0.1.0-alpha.4`. Three pre-releases are published: `v0.1.0-alpha
 
 Linux x86_64 is tested live. An isolated test showed an in-app update from the published `v0.1.0-alpha.2` AppImage to `v0.1.0-alpha.3` on Linux. One person ran `v0.1.0-alpha.2` on a Windows 10 work PC: it installed, drew its window, connected to a remote server, and streamed. The macOS and Windows builds pass their tests on CI. Not tested: the Windows taskbar icon (alpha.3 adds one), the macOS `.dmg`, updates on Windows and macOS, Smart App Control, real GPUs and HiDPI screens, X11, and the Cloudflare tunnel.
 
-Feature parity with the Pi Pocket web app (`pi-pocket@0.36.1`, measured on `v0.1.0-alpha.1`, before alpha.2 and alpha.3): **90 %**. It is counted from a list of the web app's features taken from its code (478 features); a partial feature counts half. Defects are not in the figure.
+Feature parity with the Pi Pocket web app (`pi-pocket@0.36.1`, measured 2026-12-19 on `v0.1.0-alpha.4`, commit `a9368a6`): **96 %**. It is counted from a list of the web app's features taken from its code (478 measured features); a partial feature counts half. Defects are not in the figure.
 
 | Area | Parity |
 |---|---:|
 | Models and providers | 100 % |
 | Inspector panels | 100 % |
-| Composer | 96 % |
-| Transcript and approvals | 94 % |
-| Settings, account, people | 93 % |
-| Linked sessions and agents | 93 % |
-| App shell, launcher, shortcuts | 92 % |
-| Sessions and sidebar | 90 % |
-| Extensions | 68 % |
-| Looks and themes | 65 % |
-| Design canvas | 50 % |
-| Voice | 0 % |
+| App shell, launcher, shortcuts | 100 % |
+| Composer | 98 % |
+| Transcript and approvals | 98 % |
+| Settings, account, people | 97 % |
+| Linked sessions and agents | 97 % |
+| Sessions and sidebar | 96 % |
+| Extensions | 93 % |
+| Looks and themes | 90 % |
+| Design canvas | 86 % |
+| Voice | 50 % |
 
-Not in the alpha: spoken replies, voice assistant mode, local models other than Hush dictation, interactive browser-side Design canvas editing (handled via Open in Browser), and third-party browser-JS extension pages (the app shows a notice and opens the web app). What was measured on alpha.1 and the method: [docs/parity.md](docs/parity.md).
+Not in the alpha: spoken replies (Pippen), voice assistant mode, the Pocket Models sheet (local models other than Hush dictation and Lancet guard), interactive browser-side Design canvas editing (element pin picker, click-to-edit on rendered HTML, full-screen present mode — handled via Open in Browser), "Open in new tab", and third-party browser-JS extension UI (the app shows a notice and opens the web app). What was measured and the method: [docs/parity.md](docs/parity.md).
 
 Report defects in an [issue](https://github.com/TannerMidd/pi-pocket-desktop/issues) with your OS, desktop, GPU, and screen scale.
 
