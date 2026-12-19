@@ -9,7 +9,7 @@ use crate::app_state::DesktopState;
 use crate::text_flow::check::{assert_no_horizontal_overflow, horizontal_overflows};
 
 /// A path with no space: it can break only inside the word.
-const LONG_PATH: &str = "/mnt/games/Development/pi-pocket-desktop-polish/crates/pp-desktop/src/ui/\
+const LONG_PATH: &str = "/home/user/Development/pi-pocket-desktop-polish/crates/pp-desktop/src/ui/\
     a-very-long-directory-name-that-has-no-spaces/and-another-one-that-keeps-going-for-a-while/\
     transcript_with_a_long_file_name_that_does_not_end.rs";
 
@@ -335,7 +335,7 @@ fn antigravity_run_viewer_wraps_long_steps() {
     ] {
         assert!(has_key(&rt, part), "the viewer must render `{part}`");
     }
-    for start in ["cargo build --release", "+new /mnt", "⎿ Error:"] {
+    for start in ["cargo build --release", "+new /home", "⎿ Error:"] {
         assert!(has_text(&rt, start), "the viewer must show `{start}`");
     }
     assert_no_horizontal_overflow(&rt, "", "Q-08 Antigravity run viewer");
@@ -1391,7 +1391,7 @@ fn b118c_user_attachment_state(
 fn b118c_p068_user_entry_attachments_hide_paths_autoload_images_and_show_chips() {
     use crate::worker::{BackendCommand, BackendEvent};
 
-    let server_dir = "/mnt/games/secret-uploads/session-101";
+    let server_dir = "/srv/secret-uploads/session-101";
     let png_path = format!("{server_dir}/mockup.png");
     let pdf_path = format!("{server_dir}/architecture-spec.pdf");
     let body = format!(
@@ -1549,8 +1549,8 @@ fn b118c_p068_long_attachment_names_never_overflow() {
     );
     let body = format!(
         "Attached files (saved on the server):\n\
-         - /mnt/games/uploads/{long_png} ({long_png}, image/png, 2048 bytes)\n\
-         - /mnt/games/uploads/{long_pdf} ({long_pdf}, application/pdf, 1048576 bytes)"
+         - /srv/uploads/{long_png} ({long_png}, image/png, 2048 bytes)\n\
+         - /srv/uploads/{long_pdf} ({long_pdf}, application/pdf, 1048576 bytes)"
     );
     let (st, _cmd_rx) = b118c_user_attachment_state(
         &body,
@@ -1961,7 +1961,7 @@ fn b216a_p091_tool_step_decision_renders_allowed_and_denied_by_name() {
                     "call-allow",
                     ToolDecision {
                         allow: true,
-                        by: "Tanner".into(),
+                        by: "Jordan".into(),
                         user_id: "u-owner".into(),
                         at: 1_700_000_000_000,
                         ask: false,
@@ -1981,7 +1981,7 @@ fn b216a_p091_tool_step_decision_renders_allowed_and_denied_by_name() {
                     "call-long",
                     ToolDecision {
                         allow: true,
-                        by: format!("Tanner {LONG_PATH}"),
+                        by: format!("Jordan {LONG_PATH}"),
                         user_id: "u-owner".into(),
                         at: 1_700_000_002_000,
                         ask: false,
@@ -2000,8 +2000,8 @@ fn b216a_p091_tool_step_decision_renders_allowed_and_denied_by_name() {
     assert!(
         rt.elements()
             .iter()
-            .any(|e| !e.exiting && e.text.as_deref() == Some("Allowed by Tanner")),
-        "P-091: step with decision allow by Tanner must render `Allowed by Tanner`"
+            .any(|e| !e.exiting && e.text.as_deref() == Some("Allowed by Jordan")),
+        "P-091: step with decision allow by Jordan must render `Allowed by Jordan`"
     );
     assert!(
         rt.elements()
@@ -2766,4 +2766,53 @@ fn t28_sb06_artifact_viewer_content_children_are_keyed_across_load() {
         "SB-06: artifact viewer must have no duplicate keys: {:?}",
         rt.duplicate_keys()
     );
+}
+
+/// SEC-FIX-1 (finding 3): the Connect dialog warns about `http://` to a host that is not on this
+/// computer, in softer words for a private network, and the warning wraps at a narrow width.
+#[test]
+fn sec3_connect_warns_about_plain_http_and_wraps() {
+    use crate::ui::overlays::connect::plain_http_warning;
+
+    for local in [
+        "http://127.0.0.1:8787",
+        "http://localhost:8787",
+        "http://[::1]:8787",
+        "http://127.5.6.7",
+        "https://pocket.example.com",
+        "https://192.168.1.5",
+        "",
+        "not a url",
+    ] {
+        assert_eq!(plain_http_warning(local), None, "{local:?}");
+    }
+    let lan = plain_http_warning("http://192.168.1.5:8787").expect("LAN warns");
+    for private in [
+        "http://10.0.0.2",
+        "http://172.16.4.4",
+        "http://100.101.102.103:8787",
+        "http://[fd00::1]:8787",
+        "http://mybox.local:8787",
+        "http://mybox:8787",
+    ] {
+        assert_eq!(plain_http_warning(private), Some(lan), "{private:?}");
+    }
+    let internet = plain_http_warning("http://pocket.example.com").expect("internet warns");
+    assert_ne!(lan, internet);
+    assert_eq!(plain_http_warning("HTTP://8.8.8.8:80/x"), Some(internet));
+
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    st.run_named_action("connect");
+    *st.connect_url_edit = rune::TextEdit::new("http://pocket.example.com:8787");
+    let rt = run(st, (420.0, 720.0));
+    assert!(has_key(&rt, "connect-plain-http-warning"));
+    assert!(has_text(&rt, "Not encrypted (http)"));
+    assert_no_horizontal_overflow(&rt, "connect-plain-http-warning", "plain http warning");
+    assert_no_horizontal_overflow(&rt, "connect-scroll", "connect dialog with the warning");
+
+    let mut st = DesktopState::new_with_demo(None, None, true);
+    st.run_named_action("connect");
+    *st.connect_url_edit = rune::TextEdit::new("http://127.0.0.1:8787");
+    let rt = run(st, (420.0, 720.0));
+    assert!(!has_key(&rt, "connect-plain-http-warning"));
 }

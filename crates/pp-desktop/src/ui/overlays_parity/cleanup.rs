@@ -2496,7 +2496,7 @@ mod tests {
                         "sessionId": 101,
                         "title": "Refactor authentication pipeline",
                         "archived": true,
-                        "ownerName": "Tanner"
+                        "ownerName": "Jordan"
                     }),
                     branch: Some("pocket/refactor-auth-pipeline-long-branch-name".to_string()),
                     source: None,
@@ -2598,7 +2598,7 @@ mod tests {
         assert!(
             texts
                 .iter()
-                .any(|t| t.contains("Session #101 (archived · Tanner)") && t.contains("5.2 MB") && t.contains("Git: Clean")),
+                .any(|t| t.contains("Session #101 (archived · Jordan)") && t.contains("5.2 MB") && t.contains("Git: Clean")),
             "expected session ownership, size, and Git state in metadata, got {texts:?}"
         );
         assert!(
@@ -2973,7 +2973,7 @@ mod tests {
                         "sessionId": 200 + idx,
                         "title": format!("Archived worktree {idx}"),
                         "archived": true,
-                        "ownerName": "Tanner"
+                        "ownerName": "Jordan"
                     }),
                     branch: Some(format!("pocket/wt-{idx}")),
                     source: None,
@@ -3084,7 +3084,7 @@ mod tests {
                         "sessionId": 301,
                         "title": "Clock tick session",
                         "archived": true,
-                        "ownerName": "Tanner"
+                        "ownerName": "Jordan"
                     }),
                     branch: Some("pocket/wt-clock".to_string()),
                     source: None,
@@ -3166,7 +3166,7 @@ mod tests {
                 "sessionId": sid,
                 "title": format!("Archived worktree {sid}"),
                 "archived": true,
-                "ownerName": "Tanner"
+                "ownerName": "Jordan"
             }),
             branch: Some(format!("pocket/wt-{sid}")),
             source: None,

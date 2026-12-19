@@ -570,6 +570,9 @@ pub struct LocalPrefs {
     // ── lane: settings.server ─────────────────────────────────────────
     //    settings.server: add new items at the end of this lane.
     // ── end of settings.server lane header ──
+    /// Ask GitHub for a newer Pi Pocket Desktop at start and every 6 hours (UPD).
+    #[serde(default = "default_true")]
+    pub check_app_updates: bool,
     // ── lane: settings.usage ──────────────────────────────────────────
     //    settings.usage: add new items at the end of this lane.
     // ── end of settings.usage lane header ──
@@ -712,6 +715,7 @@ impl Default for LocalPrefs {
             // ── lane: settings.server ─────────────────────────────────────────
             //    settings.server: add new items at the end of this lane.
             // ── end of settings.server lane header ──
+            check_app_updates: true,
             // ── lane: settings.usage ──────────────────────────────────────────
             //    settings.usage: add new items at the end of this lane.
             // ── end of settings.usage lane header ──
@@ -777,20 +781,33 @@ impl Default for LocalPrefs {
     }
 }
 
-/// Returns `~/.config/pi-pocket-rune/prefs.json` (respecting `XDG_CONFIG_HOME` when set).
+/// Returns the preferences file: `$XDG_CONFIG_HOME/pi-pocket-rune/prefs.json` when that is set,
+/// else `%APPDATA%\pi-pocket-rune\prefs.json` on Windows,
+/// else `~/.config/pi-pocket-rune/prefs.json`.
+/// Windows does not set `HOME` (REL-1): there the home folder is `USERPROFILE`.
 pub fn default_prefs_path() -> Option<PathBuf> {
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
-        && !xdg.is_empty()
-    {
-        return Some(PathBuf::from(xdg).join("pi-pocket-rune").join("prefs.json"));
-    }
-    let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
-    Some(
-        PathBuf::from(home)
-            .join(".config")
-            .join("pi-pocket-rune")
-            .join("prefs.json"),
+    let var = |key: &str| std::env::var_os(key).filter(|v| !v.is_empty());
+    let windows = cfg!(windows);
+    prefs_path_from(
+        var("XDG_CONFIG_HOME"),
+        if windows { var("APPDATA") } else { None },
+        var("HOME").or_else(|| if windows { var("USERPROFILE") } else { None }),
     )
+}
+
+/// [`default_prefs_path`] from the values of `XDG_CONFIG_HOME`, `APPDATA` (Windows only) and the
+/// home folder. Empty values count as unset.
+fn prefs_path_from(
+    xdg_config_home: Option<std::ffi::OsString>,
+    app_data: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let set = |v: Option<std::ffi::OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
+    let config = set(xdg_config_home)
+        .or_else(|| set(app_data))
+        .or_else(|| set(home).map(|home| home.join(".config")))?;
+
+    Some(config.join("pi-pocket-rune").join("prefs.json"))
 }
 
 /// Returns `<path>.bak` alongside `path` (e.g. `prefs.json` -> `prefs.json.bak`).
@@ -1099,6 +1116,35 @@ impl LocalPrefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rel1_prefs_path_without_home_uses_app_data_then_the_profile_folder() {
+        let os = |s: &str| Some(std::ffi::OsString::from(s));
+        let at = |parts: &[&str]| parts.iter().collect::<PathBuf>();
+        // XDG_CONFIG_HOME wins everywhere.
+        assert_eq!(
+            prefs_path_from(os("/xdg"), os("/appdata"), os("/home/me")),
+            Some(at(&["/xdg", "pi-pocket-rune", "prefs.json"]))
+        );
+        // Windows: APPDATA, also when HOME is set by a Unix-style shell.
+        assert_eq!(
+            prefs_path_from(None, os("/appdata"), os("/home/me")),
+            Some(at(&["/appdata", "pi-pocket-rune", "prefs.json"]))
+        );
+        // Windows with no APPDATA, no HOME: the profile folder (`USERPROFILE`) as the home.
+        assert_eq!(
+            prefs_path_from(os(""), os(""), os("/users/me")),
+            Some(at(&[
+                "/users/me",
+                ".config",
+                "pi-pocket-rune",
+                "prefs.json"
+            ]))
+        );
+        assert_eq!(prefs_path_from(None, None, None), None);
+        // This system always has a place for the preferences (HOME, or APPDATA / USERPROFILE).
+        assert!(default_prefs_path().is_some());
+    }
 
     #[test]
     fn load_save_roundtrip_and_history_cap() {

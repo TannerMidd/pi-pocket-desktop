@@ -313,7 +313,7 @@ mod tests {
             version: 2,
             text: "Make CTA taller".into(),
             by: "u1".into(),
-            by_name: "Tanner".into(),
+            by_name: "Jordan".into(),
             at: 100,
             resolved: None,
             target: DesignCommentTarget {
@@ -405,7 +405,7 @@ mod tests {
                     version: 2,
                     text: "Increase spacing".into(),
                     by: "u1".into(),
-                    by_name: "Tanner".into(),
+                    by_name: "Jordan".into(),
                     at: 1000,
                     resolved: None,
                     target: DesignCommentTarget {

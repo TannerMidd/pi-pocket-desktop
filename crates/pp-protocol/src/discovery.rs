@@ -1,5 +1,6 @@
 use crate::client::ProtocolError;
 use crate::compat;
+use crate::proc_util::{no_console, no_console_async};
 use crate::types::LauncherRunning;
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -225,7 +226,7 @@ pub fn discover_local_server(data_dir: Option<&Path>) -> Option<LocalDiscovery> 
     let url = running
         .url
         .map(|u| u.trim().to_string())
-        .filter(|u| !u.is_empty())?;
+        .filter(|u| is_launcher_url(u))?;
     let token = read_owner_token(dir).ok()?;
     let access_mode = if running.desktop {
         None
@@ -238,6 +239,30 @@ pub fn discover_local_server(data_dir: Option<&Path>) -> Option<LocalDiscovery> 
         pid: running.pid,
         access_mode,
     })
+}
+
+/// True for an address that a launcher on this machine writes (`localUrl` in the server's
+/// `launcher/main.ts`): `http`, no user info, no path, and an IP literal or `localhost`. A name that
+/// DNS resolves never gets the owner token (SEC-FIX-1). Loopback only is too narrow: the
+/// `tailscale` mode and `--host` write the machine's own address.
+pub(crate) fn is_launcher_url(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    url.scheme() == "http"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.host_str().is_some_and(|host| {
+            host.eq_ignore_ascii_case("localhost")
+                || host
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<std::net::IpAddr>()
+                    .is_ok()
+        })
 }
 
 /// `false` when the process runs as another user. Checked where it is cheap (Linux `/proc`);
@@ -523,7 +548,7 @@ fn locate_managed_node(managed_dir: &Path) -> Option<PathBuf> {
 }
 
 fn is_supported_node_binary(path: &Path) -> bool {
-    let output = match std::process::Command::new(path)
+    let output = match no_console(&mut std::process::Command::new(path))
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -909,20 +934,28 @@ impl NodeDistTarget {
     }
 }
 
-fn escape_powershell_single_quoted(path: &Path) -> String {
-    path.to_string_lossy().replace('\'', "''")
+/// Windows PowerShell by its full path, never a `powershell.exe` from `PATH` (SEC-FIX-1). A path
+/// goes to its script through an environment variable, never inside the script text.
+fn windows_powershell() -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
+    PathBuf::from(root)
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe")
 }
 
 async fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), DiscoveryError> {
     #[cfg(windows)]
     let (label, output) = {
-        let escaped = escape_powershell_single_quoted(path);
-        let script = format!("(Get-FileHash -LiteralPath '{escaped}' -Algorithm SHA256).Hash");
-        let out = tokio::process::Command::new("powershell")
+        let out = no_console_async(&mut tokio::process::Command::new(windows_powershell()))
             .arg("-NoProfile")
             .arg("-NonInteractive")
             .arg("-Command")
-            .arg(script)
+            .arg("(Get-FileHash -LiteralPath $env:PPD_HASH_FILE -Algorithm SHA256).Hash")
+            .env("PPD_HASH_FILE", path)
             .stdin(Stdio::null())
             .output()
             .await
@@ -1016,7 +1049,7 @@ async fn extract_node_archive(
 ) -> Result<(), DiscoveryError> {
     let (label, output) = match format {
         NodeArchiveFormat::TarXz => {
-            let out = tokio::process::Command::new("tar")
+            let out = no_console_async(&mut tokio::process::Command::new("tar"))
                 .arg("-xJf")
                 .arg(archive_path)
                 .arg("-C")
@@ -1032,7 +1065,7 @@ async fn extract_node_archive(
             ("tar -xJf", out)
         }
         NodeArchiveFormat::TarGz => {
-            let out = tokio::process::Command::new("tar")
+            let out = no_console_async(&mut tokio::process::Command::new("tar"))
                 .arg("-xzf")
                 .arg(archive_path)
                 .arg("-C")
@@ -1048,16 +1081,15 @@ async fn extract_node_archive(
             ("tar -xzf", out)
         }
         NodeArchiveFormat::Zip => {
-            let src = escape_powershell_single_quoted(archive_path);
-            let dst = escape_powershell_single_quoted(extract_dir);
-            let script = format!(
-                "Expand-Archive -LiteralPath '{src}' -DestinationPath '{dst}' -Force"
-            );
-            let out = tokio::process::Command::new("powershell")
+            let out = no_console_async(&mut tokio::process::Command::new(windows_powershell()))
                 .arg("-NoProfile")
                 .arg("-NonInteractive")
                 .arg("-Command")
-                .arg(script)
+                .arg(
+                    "Expand-Archive -LiteralPath $env:PPD_ZIP_SRC -DestinationPath $env:PPD_ZIP_DEST -Force",
+                )
+                .env("PPD_ZIP_SRC", archive_path)
+                .env("PPD_ZIP_DEST", extract_dir)
                 .stdin(Stdio::null())
                 .output()
                 .await
@@ -1081,10 +1113,11 @@ async fn extract_node_archive(
 
 fn build_path_with_prefix_dirs(prefix_dirs: &[&Path]) -> OsString {
     let mut paths: Vec<PathBuf> = prefix_dirs.iter().map(|p| p.to_path_buf()).collect();
-    if let Some(existing) = std::env::var_os("PATH") {
-        paths.extend(std::env::split_paths(&existing));
+    let inherited = crate::login_env::inherited_path();
+    if let Some(existing) = &inherited {
+        paths.extend(std::env::split_paths(existing));
     }
-    std::env::join_paths(paths).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
+    std::env::join_paths(paths).unwrap_or_else(|_| inherited.unwrap_or_default())
 }
 
 fn npm_command_for_node(node_bin: &Path) -> tokio::process::Command {
@@ -1145,6 +1178,7 @@ fn npm_command_for_node(node_bin: &Path) -> tokio::process::Command {
     cmd.env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
         .env_remove("PI_POCKET_TOKEN")
         .env_remove("PI_POCKET_URL");
+    no_console_async(&mut cmd);
     cmd
 }
 
@@ -1431,7 +1465,7 @@ where
         let clone_ok = if repo_dir.join("bin").join("pi-pocket.js").is_file() {
             true
         } else {
-            match tokio::process::Command::new("git")
+            match no_console_async(&mut tokio::process::Command::new("git"))
                 .args(pinned_git_clone_args(&repo_dir))
                 .env_remove("PI_POCKET_TOKEN")
                 .env_remove("PI_POCKET_URL")
@@ -1458,6 +1492,7 @@ where
                 .arg("--prefix")
                 .arg(&repo_dir)
                 .arg("--omit=dev")
+                .arg("--ignore-scripts")
                 .arg("--no-audit")
                 .arg("--no-fund")
                 .stdin(Stdio::null())
@@ -1482,6 +1517,7 @@ where
                     .arg("--prefix")
                     .arg(&repo_dir)
                     .arg("--omit=dev")
+                    .arg("--ignore-scripts")
                     .arg("--no-audit")
                     .arg("--no-fund")
                     .stdin(Stdio::null())
@@ -1547,6 +1583,7 @@ fn managed_npm_install_args(managed_dir: &Path) -> Vec<OsString> {
         OsString::from("--no-audit"),
         OsString::from("--no-fund"),
         OsString::from("--omit=dev"),
+        OsString::from("--ignore-scripts"),
         OsString::from(compat::server_install_spec()),
     ]
 }
@@ -1775,6 +1812,10 @@ pub fn spawn_server_from_source_with_access(
         }
     };
 
+    // macOS: the login shell's environment (Homebrew's PATH); the lines below still win.
+    #[cfg(target_os = "macos")]
+    cmd.envs(crate::login_env::login_env().iter().cloned());
+
     if !path_prefixes.is_empty() {
         let prefix_refs: Vec<&Path> = path_prefixes.iter().map(PathBuf::as_path).collect();
         cmd.env("PATH", build_path_with_prefix_dirs(&prefix_refs));
@@ -1791,6 +1832,7 @@ pub fn spawn_server_from_source_with_access(
     // processes: the server reads its own `config.json` from `--data` (SEC-08).
     cmd.env_remove("PI_POCKET_TOKEN")
         .env_remove("PI_POCKET_URL");
+    no_console_async(&mut cmd);
 
     for arg in server_launch_extra_args(data_dir, port, access_mode) {
         cmd.arg(arg);
@@ -1930,6 +1972,53 @@ mod tests {
                 .unwrap();
         assert_eq!(socket_running.url, None);
         assert!(!socket_running.desktop);
+    }
+
+    /// SEC-FIX-1 (finding 6): PowerShell runs by its full path in `System32`, never from `PATH`.
+    #[test]
+    fn sec6_powershell_by_full_path() {
+        let exe = windows_powershell();
+        assert!(exe.is_absolute() || exe.starts_with(r"C:\Windows"), "{exe:?}");
+        assert!(exe.ends_with("powershell.exe"));
+        assert!(
+            exe.components().any(|c| c.as_os_str() == "System32"),
+            "{exe:?}"
+        );
+    }
+
+    /// SEC-FIX-1 (finding 7): the owner token goes only to an address that a launcher writes.
+    #[test]
+    fn sec7_launcher_url_is_http_to_an_ip_or_localhost() {
+        for good in [
+            "http://127.0.0.1:8787",
+            "http://localhost:8787",
+            "http://[::1]:8787",
+            "http://100.101.102.103:8787",
+        ] {
+            assert!(is_launcher_url(good), "{good}");
+        }
+        for bad in [
+            "",
+            "https://127.0.0.1:8787",
+            "http://evil.example:8787",
+            "http://u:p@127.0.0.1:8787",
+            "http://127.0.0.1:8787/x",
+            "http://127.0.0.1:8787/?a=1",
+            "file:///tmp/x",
+        ] {
+            assert!(!is_launcher_url(bad), "{bad:?}");
+        }
+        let dir = TempDir::new();
+        fs::write(dir.0.join("config.json"), r#"{"ownerToken":"t"}"#).unwrap();
+        fs::write(
+            dir.0.join("launcher-running.json"),
+            format!(
+                r#"{{"version":1,"pid":{},"url":"http://evil.example:80","desktop":false}}"#,
+                std::process::id()
+            ),
+        )
+        .unwrap();
+        assert_eq!(discover_local_server(Some(&dir.0)), None);
     }
 
     #[test]
@@ -2676,6 +2765,7 @@ mod tests {
                 "--no-audit",
                 "--no-fund",
                 "--omit=dev",
+                "--ignore-scripts",
                 &format!("pi-pocket@{}", compat::TESTED_SERVER_VERSION),
             ]
         );

@@ -4426,3 +4426,117 @@ fn a11y26_x329_check_per_server() {
 fn a11y26_x329_fold_state_is_per_server() {
     a11y26_x329_check_per_server();
 }
+
+#[test]
+fn pubfix1_new_session_without_server_folder_has_no_hard_coded_home() {
+    let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+    let mut st = DesktopState::new_with_demo(Some(tx), None, false);
+    st.app.server_meta.default_cwd = None;
+    st.app.server_meta.home = None;
+    st.run_named_action("new-session");
+    assert_eq!(st.app.active_modal, Some(ActiveModal::NewSession));
+    assert_eq!(st.app.new_session_cwd, "", "no server folder: the field stays empty");
+    assert_eq!(st.new_session_cwd_edit.text, "");
+    let mut browse = None;
+    while let Ok(cmd) = rx.try_recv() {
+        if let BackendCommand::App(AppAction::BrowseFs { path, .. }) = cmd {
+            browse = Some(path);
+        }
+    }
+    assert_eq!(browse, Some(None), "the browse asks the server for its own default folder");
+
+    st.app.server_meta.home = Some("/home/user".into());
+    st.run_named_action("new-session");
+    assert_eq!(st.app.new_session_cwd, "/home/user", "the server home is the fallback");
+    let mut browse = None;
+    while let Ok(cmd) = rx.try_recv() {
+        if let BackendCommand::App(AppAction::BrowseFs { path, .. }) = cmd {
+            browse = Some(path);
+        }
+    }
+    assert_eq!(browse, Some(Some("/home/user".to_string())));
+}
+
+fn cg01_peek_cmds(rx: &mut tokio_mpsc::UnboundedReceiver<BackendCommand>) -> Vec<Vec<ConversationId>> {
+    t19_drain(rx)
+        .into_iter()
+        .filter_map(|c| match c {
+            BackendCommand::App(AppAction::SubscribePeeks(ids)) => Some(ids),
+            _ => None,
+        })
+        .collect()
+}
+
+fn cg01_sessions(worker_busy: bool) -> BackendEvent {
+    let lead = pp_protocol::SessionListItem {
+        id: 10,
+        ..Default::default()
+    };
+    let worker = pp_protocol::SessionListItem {
+        id: 11,
+        busy: worker_busy,
+        linked_from: Some(pp_protocol::types::LinkRef { id: 10 }),
+        ..Default::default()
+    };
+    let other = pp_protocol::SessionListItem {
+        id: 12,
+        busy: true,
+        ..Default::default()
+    };
+    BackendEvent::Server(ServerEvent::Sessions(vec![lead, worker, other]))
+}
+
+/// CG-01: with Peeks closed, the open session's working linked session gets its peeks (the team
+/// bar says what it does now), and they end when the team stops. An idle app holds none.
+#[test]
+fn cg01_team_bar_subscribes_peeks_with_peeks_closed() {
+    let (mut st, mut rx) = t19_connected();
+    assert_eq!(st.app.inspector, InspectorTab::None);
+
+    st.apply_backend_event(cg01_sessions(false));
+    assert!(
+        cg01_peek_cmds(&mut rx).is_empty(),
+        "no working team: no subscription"
+    );
+    assert_eq!(st.wanted_peek_ids(), Vec::<ConversationId>::new());
+
+    st.apply_backend_event(cg01_sessions(true));
+    assert_eq!(
+        cg01_peek_cmds(&mut rx),
+        vec![vec![11]],
+        "a working linked session of the open session: its peeks, not the busy stranger 12"
+    );
+
+    st.apply_backend_event(cg01_sessions(true));
+    assert!(cg01_peek_cmds(&mut rx).is_empty(), "same team: no resend");
+
+    st.apply_backend_event(cg01_sessions(false));
+    assert_eq!(
+        cg01_peek_cmds(&mut rx),
+        vec![Vec::<ConversationId>::new()],
+        "the team stopped: an empty list ends the peeks"
+    );
+    st.drain_events();
+    assert!(cg01_peek_cmds(&mut rx).is_empty(), "idle: nothing more is sent");
+}
+
+/// CG-01: a working subagent of the open room counts too, and the Peeks tab's tiles come first.
+#[test]
+fn cg01_subagent_and_peeks_tab_share_one_list() {
+    let (mut st, mut rx) = t19_connected();
+    let mut room = pp_state::RoomState::default();
+    room.header.id = 10;
+    room.subagents.push(pp_protocol::types::SubagentSummary {
+        conversation_id: 77,
+        busy: true,
+        ..Default::default()
+    });
+    st.app.rooms.insert(10, room);
+    st.sync_peeks_subscription();
+    assert_eq!(cg01_peek_cmds(&mut rx), vec![vec![77]]);
+
+    st.open_inspector(InspectorTab::Peeks);
+    st.sync_peeks_subscription();
+    let sent = cg01_peek_cmds(&mut rx);
+    assert_eq!(sent.last(), Some(&vec![11, 12, 77]), "{sent:?}");
+}

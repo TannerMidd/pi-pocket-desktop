@@ -14,7 +14,7 @@ fn throwaway_client() -> PocketClient {
     let Some(dir) = std::env::var_os("PP_CONTRACT_DATA_DIR") else {
         panic!(
             "PP_CONTRACT_DATA_DIR is not set. Run scripts/contract/live.sh, or point it at the data folder of a \
-             seeded throwaway server (a harness instance: /mnt/games/tmp/ppd-harness/<id>/data)."
+             seeded throwaway server (a `pi-pocket` data folder that is not your real `~/.pi-pocket`)."
         );
     };
     let dir = std::fs::canonicalize(PathBuf::from(&dir)).expect("PP_CONTRACT_DATA_DIR");

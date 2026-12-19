@@ -1347,7 +1347,7 @@ mod tests {
             "call-1".to_string(),
             ToolDecision {
                 allow: true,
-                by: "Tanner".into(),
+                by: "Jordan".into(),
                 user_id: "u1".into(),
                 at: 100,
                 ask: false,
@@ -1367,7 +1367,7 @@ mod tests {
             "call-ask".to_string(),
             ToolDecision {
                 allow: true,
-                by: "Tanner".into(),
+                by: "Jordan".into(),
                 user_id: "u1".into(),
                 at: 300,
                 ask: true,
@@ -1377,7 +1377,7 @@ mod tests {
             "cm-1/1".to_string(),
             ToolDecision {
                 allow: true,
-                by: "Tanner".into(),
+                by: "Jordan".into(),
                 user_id: "u1".into(),
                 at: 400,
                 ask: false,
@@ -1396,7 +1396,7 @@ mod tests {
 
         assert_eq!(
             format_decision_label(decision_of(&decisions, "call-1", "bash", false).unwrap()),
-            "Allowed by Tanner"
+            "Allowed by Jordan"
         );
         assert_eq!(
             format_decision_label(decision_of(&decisions, "call-2", "bash", true).unwrap()),
@@ -1404,7 +1404,7 @@ mod tests {
         );
         assert_eq!(
             format_decision_label(decision_of(&decisions, "call-ask", "ask", false).unwrap()),
-            "Answered by Tanner"
+            "Answered by Jordan"
         );
         assert_eq!(
             format_decision_label(decision_of(&decisions, "cm-1", "codemode", true).unwrap()),
@@ -1412,7 +1412,7 @@ mod tests {
         );
         assert_eq!(
             format_decision_label(decision_of(&decisions, "cm-1", "codemode", false).unwrap()),
-            "Allowed by Tanner"
+            "Allowed by Jordan"
         );
     }
 

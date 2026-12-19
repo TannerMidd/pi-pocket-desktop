@@ -284,7 +284,14 @@ fn render_folded_session_tile(
     let sess_id = sess.id;
 
     let status_dot = if mark == SessionMark::Working {
-        crate::ui::topbar::working_quadrant_mark(8.0, folder_color)
+        // OWN-1c: the folded rail draws the web's working square (`web/style.css:8823-8859`).
+        crate::ui::working_mark::working_mark(
+            crate::ui::working_mark::WorkingKind::Quadrant,
+            7.0,
+            dot_color,
+            &format!("rail-working-{sess_id}"),
+            t,
+        )
     } else if mark == SessionMark::Limited {
         el().size(7.0, 7.0)
             .radius(t.r_pill)

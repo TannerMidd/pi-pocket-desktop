@@ -110,7 +110,7 @@ fn build_primary_room() -> RoomState {
             id: 1,
             text: "Refactor the SSE delta applier in `pp-state` so multi-byte UTF-8 chunks never panic, wire up collapsible ActivityGroups for thinking + tool calls, and run `cargo test -p pp-state`.".into(),
             images: 0,
-            from: Some("u-tanner".into()),
+            from: Some("u-jordan".into()),
             files: None,
             at: Some(NOW_MS - 360_000),
             presentation: None,
@@ -260,7 +260,7 @@ fn build_primary_room() -> RoomState {
             id: 8,
             text: "Looks great! Push `feat/rune-renderer` to origin so CI picks it up, and prepare the desktop preview.".into(),
             images: 0,
-            from: Some("u-tanner".into()),
+            from: Some("u-jordan".into()),
             files: None,
             at: Some(NOW_MS - 35_000),
             presentation: None,
@@ -269,12 +269,12 @@ fn build_primary_room() -> RoomState {
 
     let mut reactions: HashMap<String, HashMap<String, Vec<String>>> = HashMap::new();
     let mut entry7_reactions: HashMap<String, Vec<String>> = HashMap::new();
-    entry7_reactions.insert("🔥".into(), vec!["u-tanner".into(), "u-elena".into()]);
+    entry7_reactions.insert("🔥".into(), vec!["u-jordan".into(), "u-elena".into()]);
     entry7_reactions.insert("✅".into(), vec!["u-marcus".into()]);
     reactions.insert("7".into(), entry7_reactions);
 
     let mut authors = HashMap::new();
-    authors.insert("u-tanner".into(), "Tanner".into());
+    authors.insert("u-jordan".into(), "Jordan".into());
     authors.insert("u-elena".into(), "Elena".into());
     authors.insert("u-marcus".into(), "Marcus".into());
 
@@ -283,7 +283,7 @@ fn build_primary_room() -> RoomState {
             id: 101,
             kind: "session".into(),
             title: "Refactor SSE stream & Rune renderer".into(),
-            cwd: "/mnt/games/Development/pi-pocket-rune".into(),
+            cwd: "/home/user/Development/pi-pocket-rune".into(),
             archived: false,
             pip: Some(false),
             parent: None,
@@ -294,7 +294,7 @@ fn build_primary_room() -> RoomState {
                 budget: Some(5.00),
             },
             worktree: Some(SessionWorktree {
-                path: Some("/mnt/games/Development/pi-pocket-rune".into()),
+                path: Some("/home/user/Development/pi-pocket-rune".into()),
                 branch: "feat/rune-renderer".into(),
                 source: "main".into(),
             }),
@@ -339,7 +339,7 @@ fn build_primary_room() -> RoomState {
                 model_id: "claude-sonnet-4-6".into(),
             }),
             thinking_level: "medium".into(),
-            cwd: "/mnt/games/Development/pi-pocket-rune".into(),
+            cwd: "/home/user/Development/pi-pocket-rune".into(),
             instructions: Some("Keep Rust builds warning-free and prefer zero-copy slices.".into()),
             available: true,
             model_name: Some("Claude Sonnet 4.6".into()),
@@ -362,7 +362,7 @@ fn build_primary_room() -> RoomState {
             context_estimated: Some(false),
         },
         clients: 3,
-        viewers: vec!["Tanner".into(), "Elena".into(), "Marcus".into()],
+        viewers: vec!["Jordan".into(), "Elena".into(), "Marcus".into()],
         approvals: vec![ApprovalRequest {
             id: "appr-901".into(),
             conversation_id: Some(101),
@@ -379,8 +379,8 @@ fn build_primary_room() -> RoomState {
         inbox: vec![InboxItem {
             id: 401,
             mode: "followUp".into(),
-            by: Some("Tanner".into()),
-            name: Some("Tanner".into()),
+            by: Some("Jordan".into()),
+            name: Some("Jordan".into()),
             text: Some("Also capture a screenshot of the desktop workspace once CI passes.".into()),
             label: Some("Follow-up".into()),
             summary: Some("Capture desktop screenshot after CI".into()),
@@ -419,13 +419,13 @@ fn build_primary_room() -> RoomState {
             PinItem {
                 entry_id: Some(1),
                 chat_id: None,
-                by: Some("Tanner".into()),
+                by: Some("Jordan".into()),
                 at: Some(NOW_MS - 350_000),
             },
         ],
         turns: TurnsState {
             on: false,
-            driver: Some("u-tanner".into()),
+            driver: Some("u-jordan".into()),
             asks: Vec::new(),
         },
         plan: None,
@@ -440,10 +440,10 @@ fn build_primary_room() -> RoomState {
                 id: "chat-1".into(),
                 user_id: "u-elena".into(),
                 name: "Elena".into(),
-                text: "@tanner The UTF-16 offset fix solved the em-dash crash we saw in Lantern mode!".into(),
+                text: "@jordan The UTF-16 offset fix solved the em-dash crash we saw in Lantern mode!".into(),
                 at: NOW_MS - 150_000,
                 kind: None,
-                mentions: Some(vec!["tanner".into()]),
+                mentions: Some(vec!["jordan".into()]),
                 quote: Some(ChatQuote {
                     entry_id: 7,
                     text: "UTF-16 safe delta splicing: apply_live_message_delta now maps JS UTF-16 from offsets...".into(),
@@ -453,16 +453,16 @@ fn build_primary_room() -> RoomState {
                 id: "chat-2".into(),
                 user_id: "u-marcus".into(),
                 name: "Marcus".into(),
-                text: "@elena @tanner Confirmed — frame reconcile dropped from 1.84 ms to 0.21 ms on 4K HiDPI.".into(),
+                text: "@elena @jordan Confirmed — frame reconcile dropped from 1.84 ms to 0.21 ms on 4K HiDPI.".into(),
                 at: NOW_MS - 95_000,
                 kind: None,
-                mentions: Some(vec!["elena".into(), "tanner".into()]),
+                mentions: Some(vec!["elena".into(), "jordan".into()]),
                 quote: None,
             },
             ChatMessage {
                 id: "chat-3".into(),
-                user_id: "u-tanner".into(),
-                name: "Tanner".into(),
+                user_id: "u-jordan".into(),
+                name: "Jordan".into(),
                 text: "Approving the `git push` now so we can verify the Linux CI matrix.".into(),
                 at: NOW_MS - 20_000,
                 kind: None,
@@ -479,8 +479,8 @@ fn build_primary_room() -> RoomState {
         }),
         presence: vec![
             PresencePerson {
-                id: "u-tanner".into(),
-                name: "Tanner".into(),
+                id: "u-jordan".into(),
+                name: "Jordan".into(),
                 role: "owner".into(),
                 tabs: 2,
                 typing: None,
@@ -528,7 +528,7 @@ fn build_primary_room() -> RoomState {
         }),
         changes: Some(ChangesResponse {
             repo: Some(RepoMeta {
-                root: "/mnt/games/Development/pi-pocket-rune".into(),
+                root: "/home/user/Development/pi-pocket-rune".into(),
                 branch: Some("feat/rune-renderer".into()),
                 head: Some("9e84d10".into()),
             }),
@@ -685,7 +685,7 @@ fn build_secondary_room() -> RoomState {
             id: 102,
             kind: "session".into(),
             title: "Audit Lancet approval rules".into(),
-            cwd: "/mnt/games/Development/pi-pocket-server".into(),
+            cwd: "/home/user/Development/pi-pocket-server".into(),
             archived: false,
             pip: Some(false),
             parent: None,
@@ -730,7 +730,7 @@ fn build_secondary_room() -> RoomState {
                 model_id: "claude-opus-4-6".into(),
             }),
             thinking_level: "high".into(),
-            cwd: "/mnt/games/Development/pi-pocket-server".into(),
+            cwd: "/home/user/Development/pi-pocket-server".into(),
             instructions: None,
             available: true,
             model_name: Some("Claude Opus 4.6".into()),
@@ -748,7 +748,7 @@ fn build_secondary_room() -> RoomState {
             context_estimated: Some(false),
         },
         clients: 2,
-        viewers: vec!["Tanner".into(), "Elena".into()],
+        viewers: vec!["Jordan".into(), "Elena".into()],
         subagents: vec![
             SubagentSummary {
                 conversation_id: 211,
@@ -796,16 +796,16 @@ fn populate_home_base(state: &mut AppState) {
     state.palette_index = 0;
 
     state.user = UserInfo {
-        id: "u-tanner".into(),
-        name: "Tanner".into(),
+        id: "u-jordan".into(),
+        name: "Jordan".into(),
         role: "owner".into(),
         sessions: None,
     };
 
     state.users = vec![
         PersonSummary {
-            id: "u-tanner".into(),
-            name: "Tanner".into(),
+            id: "u-jordan".into(),
+            name: "Jordan".into(),
             role: "owner".into(),
             avatar: None,
             online: true,
@@ -893,8 +893,8 @@ fn populate_home_base(state: &mut AppState) {
         pocket_version: Some(pp_protocol::compat::TESTED_SERVER_VERSION.into()),
         supervised: true,
         started_at: Some(NOW_MS - 7_200_000),
-        home: Some("/home/tanner".into()),
-        default_cwd: Some("/mnt/games/Development/pi-pocket-rune".into()),
+        home: Some("/home/user".into()),
+        default_cwd: Some("/home/user/Development/pi-pocket-rune".into()),
         extensions: vec!["lancet-guard".into(), "worktrees".into(), "git-diff".into()],
         build: Some("rune-desktop-preview".into()),
         reactions: vec!["🔥".into(), "✅".into(), "👀".into(), "🚀".into(), "❤️".into()],
@@ -906,11 +906,11 @@ fn populate_home_base(state: &mut AppState) {
     };
 
     state.folder_favorites = vec![
-        "/mnt/games/Development/pi-pocket-rune".into(),
-        "/mnt/games/Development/pi-pocket-server".into(),
-        "/mnt/games/Development/rune-ui".into(),
+        "/home/user/Development/pi-pocket-rune".into(),
+        "/home/user/Development/pi-pocket-server".into(),
+        "/home/user/Development/rune-ui".into(),
     ];
-    state.new_session_cwd = "/mnt/games/Development/pi-pocket-rune".into();
+    state.new_session_cwd = "/home/user/Development/pi-pocket-rune".into();
     state.usage_summary = Some("42% ctx · 89% cache · $1.84 today".into());
 
     let mut sub_102 = HashMap::new();
@@ -929,10 +929,10 @@ fn populate_home_base(state: &mut AppState) {
         SessionListItem {
             id: 101,
             title: Some("Refactor SSE stream & Rune renderer".into()),
-            cwd: "/mnt/games/Development/pi-pocket-rune".into(),
+            cwd: "/home/user/Development/pi-pocket-rune".into(),
             created_at: NOW_MS - 3_600_000,
             updated_at: NOW_MS - 12_000,
-            created_by: Some("Tanner".into()),
+            created_by: Some("Jordan".into()),
             busy: true,
             queued: Some(1),
             step: Some(SessionStep {
@@ -954,8 +954,8 @@ fn populate_home_base(state: &mut AppState) {
             model: Some("Claude Sonnet 4.6".into()),
             people: Some(vec![
                 NamedPerson {
-                    id: "u-tanner".into(),
-                    name: "Tanner".into(),
+                    id: "u-jordan".into(),
+                    name: "Jordan".into(),
                 },
                 NamedPerson {
                     id: "u-elena".into(),
@@ -967,7 +967,7 @@ fn populate_home_base(state: &mut AppState) {
                 },
             ]),
             worktree: Some(SessionWorktree {
-                path: Some("/mnt/games/Development/pi-pocket-rune".into()),
+                path: Some("/home/user/Development/pi-pocket-rune".into()),
                 branch: "feat/rune-renderer".into(),
                 source: "main".into(),
             }),
@@ -977,7 +977,7 @@ fn populate_home_base(state: &mut AppState) {
         SessionListItem {
             id: 102,
             title: Some("Audit Lancet approval rules".into()),
-            cwd: "/mnt/games/Development/pi-pocket-server".into(),
+            cwd: "/home/user/Development/pi-pocket-server".into(),
             created_at: NOW_MS - 2_800_000,
             updated_at: NOW_MS - 25_000,
             created_by: Some("Elena".into()),
@@ -995,8 +995,8 @@ fn populate_home_base(state: &mut AppState) {
                     name: "Elena".into(),
                 },
                 NamedPerson {
-                    id: "u-tanner".into(),
-                    name: "Tanner".into(),
+                    id: "u-jordan".into(),
+                    name: "Jordan".into(),
                 },
             ]),
             spend: Some(0.27),
@@ -1005,7 +1005,7 @@ fn populate_home_base(state: &mut AppState) {
         SessionListItem {
             id: 103,
             title: Some("Optimize glyph atlas packing".into()),
-            cwd: "/mnt/games/Development/rune-ui".into(),
+            cwd: "/home/user/Development/rune-ui".into(),
             created_at: NOW_MS - 2_200_000,
             updated_at: NOW_MS - 48_000,
             created_by: Some("Marcus".into()),
@@ -1023,10 +1023,10 @@ fn populate_home_base(state: &mut AppState) {
         SessionListItem {
             id: 104,
             title: Some("Add ANSI color parser for bash output".into()),
-            cwd: "/mnt/games/Development/pi-pocket-rune".into(),
+            cwd: "/home/user/Development/pi-pocket-rune".into(),
             created_at: NOW_MS - 5_400_000,
             updated_at: NOW_MS - 180_000,
-            created_by: Some("Tanner".into()),
+            created_by: Some("Jordan".into()),
             ended_at: Some(NOW_MS - 180_000),
             model: Some("Claude Sonnet 4.6".into()),
             spend: Some(0.09),
@@ -1035,7 +1035,7 @@ fn populate_home_base(state: &mut AppState) {
         SessionListItem {
             id: 105,
             title: Some("Fix git worktree cleanup on fork".into()),
-            cwd: "/mnt/games/Development/pi-pocket-server".into(),
+            cwd: "/home/user/Development/pi-pocket-server".into(),
             created_at: NOW_MS - 7_200_000,
             updated_at: NOW_MS - 420_000,
             created_by: Some("Elena".into()),
@@ -1047,10 +1047,10 @@ fn populate_home_base(state: &mut AppState) {
         SessionListItem {
             id: 106,
             title: Some("Design keyboard shortcut cheat sheet".into()),
-            cwd: "/mnt/games/Development/pi-pocket-rune".into(),
+            cwd: "/home/user/Development/pi-pocket-rune".into(),
             created_at: NOW_MS - 14_400_000,
             updated_at: NOW_MS - 3_600_000,
-            created_by: Some("Tanner".into()),
+            created_by: Some("Jordan".into()),
             ended_at: Some(NOW_MS - 3_600_000),
             model: Some("Claude Sonnet 4.6".into()),
             spend: Some(0.06),
@@ -1059,7 +1059,7 @@ fn populate_home_base(state: &mut AppState) {
         SessionListItem {
             id: 107,
             title: Some("Update Cargo workspace dev profiles".into()),
-            cwd: "/mnt/games/Development/pi-pocket-rune".into(),
+            cwd: "/home/user/Development/pi-pocket-rune".into(),
             created_at: NOW_MS - 28_800_000,
             updated_at: NOW_MS - 10_800_000,
             created_by: Some("Marcus".into()),
@@ -1104,10 +1104,10 @@ fn demo_linked_children_for_101() -> Vec<SessionListItem> {
         SessionListItem {
             id: 301,
             title: Some("Verify Wayland HiDPI scale factors".into()),
-            cwd: "/mnt/games/Development/pi-pocket-rune".into(),
+            cwd: "/home/user/Development/pi-pocket-rune".into(),
             created_at: NOW_MS - 1_200_000,
             updated_at: NOW_MS - 30_000,
-            created_by: Some("Tanner".into()),
+            created_by: Some("Jordan".into()),
             busy: true,
             waiting: true,
             linked_from: Some(LinkRef { id: 101 }),
@@ -1118,7 +1118,7 @@ fn demo_linked_children_for_101() -> Vec<SessionListItem> {
                 tool: "bash".into(),
                 subject: "psql --dry-run -f migrations/0042_indexes.sql".into(),
                 reason: "Dry-run migration check against staging replica".into(),
-                requested_by: Some("u-tanner".into()),
+                requested_by: Some("u-jordan".into()),
                 form: None,
                 at: NOW_MS - 30_000,
                 count: 1,
@@ -1129,10 +1129,10 @@ fn demo_linked_children_for_101() -> Vec<SessionListItem> {
         SessionListItem {
             id: 302,
             title: Some("Audit unified diff hunk alignment".into()),
-            cwd: "/mnt/games/Development/pi-pocket-rune".into(),
+            cwd: "/home/user/Development/pi-pocket-rune".into(),
             created_at: NOW_MS - 1_500_000,
             updated_at: NOW_MS - 90_000,
-            created_by: Some("Tanner".into()),
+            created_by: Some("Jordan".into()),
             busy: true,
             linked_from: Some(LinkRef { id: 101 }),
             model: Some("GPT-5.4".into()),
@@ -1142,7 +1142,7 @@ fn demo_linked_children_for_101() -> Vec<SessionListItem> {
         SessionListItem {
             id: 303,
             title: Some("Profile transcript scroll FPS".into()),
-            cwd: "/mnt/games/Development/pi-pocket-rune".into(),
+            cwd: "/home/user/Development/pi-pocket-rune".into(),
             created_at: NOW_MS - 2_100_000,
             updated_at: NOW_MS - 240_000,
             created_by: Some("Elena".into()),
@@ -1155,7 +1155,7 @@ fn demo_linked_children_for_101() -> Vec<SessionListItem> {
         SessionListItem {
             id: 304,
             title: Some("Cross-check protocol camelCase fixtures".into()),
-            cwd: "/mnt/games/Development/pi-pocket-rune".into(),
+            cwd: "/home/user/Development/pi-pocket-rune".into(),
             created_at: NOW_MS - 2_900_000,
             updated_at: NOW_MS - 600_000,
             created_by: Some("Marcus".into()),
@@ -1422,7 +1422,7 @@ fn populate_ask_scene(state: &mut AppState) {
             subject: "Release & Verification Plan".into(),
             reason: "Confirm target environment and pre-tag checks".into(),
             command: None,
-            requested_by: Some("u-tanner".into()),
+            requested_by: Some("u-jordan".into()),
             at: Some(NOW_MS - 8_000),
             form: ask_form_val,
             extra: HashMap::new(),

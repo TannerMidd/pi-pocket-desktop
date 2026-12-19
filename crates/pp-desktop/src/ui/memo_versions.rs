@@ -71,6 +71,9 @@ pub(super) fn topbar_version(s: &DesktopState, room: &RoomState, rid: Conversati
     room.approvals.len().hash(&mut h);
     room.live.limit.is_some().hash(&mut h);
     room.is_busy().hash(&mut h);
+    // OWN-1c: the mark also follows live subagents, background commands and working linked
+    // sessions, which the fields above do not cover.
+    super::topbar::room_status_mark(s, room).shape().hash(&mut h);
 
     // Sub line: the parent link and model of a subagent, or folder, branch and worktree.
     let is_subagent = header.kind == "subagent" || header.parent.is_some();

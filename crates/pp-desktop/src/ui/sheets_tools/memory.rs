@@ -1784,7 +1784,7 @@ mod b227a_tests {
             scope: scope.to_string(),
             project_name: (scope == "project").then(|| "pi-pocket".to_string()),
             by_pi: false,
-            by_name: Some("Tanner".to_string()),
+            by_name: Some("Jordan".to_string()),
             pending,
             proposal: None,
             ..MemoryLesson::default()
@@ -2590,7 +2590,7 @@ mod t71_tests {
                     text: "Owner's lesson".into(),
                     scope: "project".into(),
                     by: Some("u-owner".into()),
-                    by_name: Some("Tanner".into()),
+                    by_name: Some("Jordan".into()),
                     mine: false,
                     ..MemoryLesson::default()
                 },
@@ -2632,7 +2632,7 @@ mod t71_tests {
             "lesson authored by current user must show 'by you', got: {texts:?}"
         );
         assert!(
-            texts.iter().any(|t| t == "by Tanner"),
+            texts.iter().any(|t| t == "by Jordan"),
             "lesson authored by another user must show their name, got: {texts:?}"
         );
     }
@@ -2690,13 +2690,13 @@ mod t71_tests {
                     text: "Another lesson".into(),
                     scope: "project".into(),
                     by: Some("u-owner".into()),
-                    by_name: Some("Tanner".into()),
+                    by_name: Some("Jordan".into()),
                     mine: false,
                     proposal: Some(MemoryProposal {
                         text: Some("Pi suggestion".into()),
                         forget: None,
                         by_pi: true,
-                        by_name: Some("Tanner".into()),
+                        by_name: Some("Jordan".into()),
                         mine: false,
                     }),
                     ..MemoryLesson::default()

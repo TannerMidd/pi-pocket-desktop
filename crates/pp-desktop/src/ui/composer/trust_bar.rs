@@ -149,7 +149,7 @@ mod tests {
     fn undecided_trust(cwd: &str) -> ProjectTrust {
         ProjectTrust {
             folder: cwd.to_string(),
-            parent: Some("/mnt/games/Development".into()),
+            parent: Some("/home/user/Development".into()),
             saved: None,
             default_project_trust: Some(serde_json::Value::String("ask".into())),
             trusted: false,

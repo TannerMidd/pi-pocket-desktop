@@ -6,6 +6,7 @@ pub mod family;
 pub mod paths;
 pub mod prefs;
 pub mod priority;
+pub mod priority_rows;
 pub mod reducer;
 pub mod state;
 pub mod surfaces_expr;
@@ -18,7 +19,14 @@ pub use demo::*;
 pub use family::*;
 pub use pp_protocol::types;
 pub use prefs::*;
-pub use priority::{Need, Priority, SeenClock, SessionMark, Slot, Work, WorkCounts, session_mark};
+pub use priority::{
+    Need, Priority, RowStatus, SeenClock, SessionMark, Slot, Work, WorkCounts, failing_count,
+    live_subagents, session_mark,
+};
+pub use priority_rows::{
+    FAMILY_SHOWN, PriorityItem, PriorityRow, family_filter, family_items, first_items, priority_rows,
+    row_count,
+};
 pub use reducer::*;
 pub use state::*;
 pub use surfaces_expr::*;
@@ -86,8 +94,8 @@ mod tests {
             assert!(palette_by_id(id).is_some(), "missing palette {id}");
         }
 
-        let c1 = folder_color_hex("/mnt/games/Development/pi-pocket-rune");
-        let c2 = folder_color_hex("/mnt/games/Development/pi-pocket-rune/");
+        let c1 = folder_color_hex("/home/user/Development/pi-pocket-rune");
+        let c2 = folder_color_hex("/home/user/Development/pi-pocket-rune/");
         assert_eq!(c1, c2);
         assert_eq!(SendMode::Steer.as_api_str(), "steer");
         assert_eq!(SendMode::FollowUp.as_api_str(), "followUp");
@@ -225,7 +233,7 @@ mod tests {
             agent: AgentConfigView::default(),
             stats: ConversationStats::default(),
             clients: 1,
-            viewers: vec!["Tanner".into()],
+            viewers: vec!["Jordan".into()],
             approvals: Vec::new(),
             inbox: Some(vec![InboxItem {
                 id: 9,
@@ -267,7 +275,7 @@ mod tests {
             pins: Some(vec![PinItem {
                 entry_id: Some(2),
                 chat_id: None,
-                by: Some("Tanner".into()),
+                by: Some("Jordan".into()),
                 at: None,
             }]),
             turns: None,
@@ -331,7 +339,7 @@ mod tests {
                 ..ConversationStats::default()
             },
             clients: 2,
-            viewers: vec!["Tanner".into(), "Elena".into()],
+            viewers: vec!["Jordan".into(), "Elena".into()],
             approvals: Vec::new(),
             inbox: None,
             held: None,

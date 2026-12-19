@@ -1933,7 +1933,7 @@ mod tests {
                 "A person acted on a card you showed.",
                 "",
                 "surface-action",
-                r#" surface="s3" action="delete" from="Tanner""#,
+                r#" surface="s3" action="delete" from="Jordan""#,
                 "Selected: 2 rows",
             )
         );
@@ -1943,7 +1943,7 @@ mod tests {
         assert_eq!(card.kind, AgentCardKind::Surface);
         assert_eq!(card.state_badge, "Card action");
         assert_eq!(card.source, "Pi's card s3");
-        assert_eq!(card.title, "Tanner");
+        assert_eq!(card.title, "Jordan");
         assert_eq!(
             card.body,
             Some((AgentBodyKind::Plain, "Selected: 2 rows".to_string()))
@@ -1959,7 +1959,7 @@ mod tests {
             </skill>\n\n\
             Ship v2 to staging";
         assert!(
-            parse_agent_cards(text, Some("Tanner")).is_none(),
+            parse_agent_cards(text, Some("Jordan")).is_none(),
             "SI-01: skill message with request belongs to the user bubble, not an agent card"
         );
 
@@ -1972,7 +1972,7 @@ mod tests {
         );
 
         // Headless render: draws as the person's bubble with chip and request, never `<skill` XML.
-        let st = room_with_user_entry(text.to_string(), Some("Tanner".into()));
+        let st = room_with_user_entry(text.to_string(), Some("Jordan".into()));
         let rt = run(st, (390.0, 844.0));
         assert!(has_text_exact(&rt, "deploy"));
         assert!(has_text_containing(&rt, "Ship v2 to staging"));

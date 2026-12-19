@@ -846,6 +846,16 @@ impl DesktopState {
             } => {
                 self.on_managed_server_updated(version, managed_dir);
             }
+            ev @ (BackendEvent::AppUpdateChecking
+            | BackendEvent::AppUpdateChecked { .. }
+            | BackendEvent::AppUpdateProgress { .. }
+            | BackendEvent::AppUpdateInstalling
+            | BackendEvent::AppUpdateRestarting
+            | BackendEvent::AppUpdateManual { .. }
+            | BackendEvent::AppUpdateFailed { .. }
+            | BackendEvent::AppUpdateLastResult { .. }) => {
+                self.on_app_update_event(ev);
+            }
             BackendEvent::ManagedServerUpdateFailed { error } => {
                 self.on_managed_server_update_failed(error);
             }

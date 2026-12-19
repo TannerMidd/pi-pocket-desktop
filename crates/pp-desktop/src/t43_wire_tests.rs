@@ -633,7 +633,7 @@ fn t43_x91_authored_via_text_is_a_person_message() {
             .get_mut(&101)
             .unwrap()
             .authors
-            .insert("43".into(), "u-tanner".into());
+            .insert("43".into(), "u-jordan".into());
     });
     settle(&mut rt, 2);
     assert!(

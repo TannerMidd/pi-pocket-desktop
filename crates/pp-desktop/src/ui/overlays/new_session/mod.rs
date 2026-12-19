@@ -363,7 +363,7 @@ mod tests {
             "placement".into(),
             json!({
                 "destinationLabel": "Same drive",
-                "destinationPath": "/mnt/games/Development/pi-pocket-desktop-polish/worktrees/very-long-unspaced-segment-that-must-wrap-cleanly-inside-modal"
+                "destinationPath": "/home/user/Development/pi-pocket-desktop-polish/worktrees/very-long-unspaced-segment-that-must-wrap-cleanly-inside-modal"
             }),
         );
         apply_server_event(

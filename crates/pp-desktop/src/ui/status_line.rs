@@ -479,6 +479,8 @@ impl Form {
 enum Part {
     Text(String, TextStyle, Color),
     Dot(f32, Color),
+    /// A dot that pulses, keyed (`ui/working_mark.rs`, OWN-1c).
+    Pulse(&'static str, f32, Color),
     Icon(&'static Icon, f32, Color),
     Meter { w: f32, frac: f32, fill: Color },
 }
@@ -487,7 +489,7 @@ impl Part {
     fn width(&self) -> f32 {
         match self {
             Part::Text(s, style, _) => text_width(s, *style),
-            Part::Dot(size, _) | Part::Icon(_, size, _) => *size,
+            Part::Dot(size, _) | Part::Pulse(_, size, _) | Part::Icon(_, size, _) => *size,
             Part::Meter { w, .. } => *w,
         }
     }
@@ -496,6 +498,13 @@ impl Part {
         match self {
             Part::Text(s, style, color) => text(s).font(style).color(color),
             Part::Dot(size, color) => el().size(size, size).radius(size / 2.0).fill(color),
+            Part::Pulse(key, size, color) => crate::ui::working_mark::working_mark(
+                crate::ui::working_mark::WorkingKind::Pulse,
+                size,
+                color,
+                key,
+                t,
+            ),
             Part::Icon(glyph, size, color) => icons::svg(glyph, size, color).a11y_hidden(),
             Part::Meter { w, frac, fill } => col()
                 .w(w)
@@ -1444,11 +1453,13 @@ fn background_jobs_pill(
             .fill(t.card)
             .hover(k.c.hover)
             .border(Some(t.hair_strong))
-            .part(Part::Icon(
-                &icons::TERMINAL,
-                11.5,
-                if running_count > 0 { t.ok } else { t.muted },
-            ))
+            // OWN-1c: while commands run, the pill's dot pulses, 1.4 s (web `.background-now .dot`,
+            // `web/style.css:6524-6531`); finished jobs keep the still terminal icon.
+            .part(if running_count > 0 {
+                Part::Pulse("status-jobs-pulse", 6.0, t.brand)
+            } else {
+                Part::Icon(&icons::TERMINAL, 11.5, t.muted)
+            })
             .part(Part::Text(
                 shown,
                 k.ty.small_medium.mono(),

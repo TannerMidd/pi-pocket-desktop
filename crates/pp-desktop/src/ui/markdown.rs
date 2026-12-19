@@ -1903,7 +1903,7 @@ mod tests {
 
     #[test]
     fn long_prose_and_paths_wrap_in_a_narrow_column() {
-        let path = "/mnt/games/Development/a-very-long-folder-name-without-spaces/and-another-long-one/file_name.rs";
+        let path = "/home/user/Development/a-very-long-folder-name-without-spaces/and-another-long-one/file_name.rs";
         let rt = runtime(
             &format!(
                 "Read [{path}]({path}) and `{path}` then {path}.\n\n> quote {path}\n\n- item {path}"

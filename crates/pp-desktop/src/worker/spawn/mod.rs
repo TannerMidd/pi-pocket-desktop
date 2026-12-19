@@ -539,6 +539,11 @@ pub fn spawn_backend_worker(
                     ui.wake();
                 })
             };
+            // UPD: the app's own update runs without a server connection.
+            let app_updater = crate::updater::Worker::new(emit.clone(), {
+                let ui = ui.clone();
+                Arc::new(move || ui.quit())
+            });
             // `true` while the connected server is one this app installed (bundled or managed):
             // its own updater must not move it outside the supported version range (X-01).
             let server_app_owned = Arc::new(AtomicBool::new(false));
@@ -1046,6 +1051,11 @@ pub fn spawn_backend_worker(
                                 stop_agy_polling(&mut agy_poll_task);
                                 server_app_owned.store(false, Ordering::Relaxed);
                                 connect_to!(url, token, choice, false, true);
+                            }
+                            cmd @ (BackendCommand::SetAppUpdateChecks { .. }
+                            | BackendCommand::CheckAppUpdate
+                            | BackendCommand::ApplyAppUpdate { .. }) => {
+                                app_updater.handle(cmd);
                             }
                             BackendCommand::StopServersForQuit { done } => {
                                 // CONN-FIX-7b: the app quits; the end of the loop stops the

@@ -10,6 +10,7 @@ use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketScrollBar, PocketTokens};
 use crate::ui::icons;
 use crate::ui::sheets_settings::widgets::{kit_focus_ring, sheet_button};
+use crate::ui::working_mark::{WorkingKind, working_mark};
 use crate::worker::BackendCommand;
 
 use super::{
@@ -310,6 +311,12 @@ pub(super) fn collect_team_bar_items(
             }
         }
 
+        let asked = sub
+            .asked
+            .as_deref()
+            .or(sub.task.as_deref())
+            .map(strip_markdown_preview)
+            .filter(|a| !a.is_empty());
         let approval_hit = lookup_team_approval(s, Some(room), sub.conversation_id);
         let snippet = if let Some(err) = sub.error.as_deref().filter(|e| !e.trim().is_empty()) {
             strip_markdown_preview(err)
@@ -321,16 +328,15 @@ pub(super) fn collect_team_bar_items(
             } else {
                 ab.tool.clone()
             }
-        } else if let Some(asked) = sub
-            .asked
-            .as_deref()
-            .or(sub.task.as_deref())
-            .filter(|a| !a.trim().is_empty())
-        {
-            strip_markdown_preview(asked)
+        } else if state == WorkState::Working && sub.limited.is_some() {
+            "Waiting to retry".to_string()
+        } else if state == WorkState::Working {
+            // A working subagent says what it does now, its task under it (web `nowDoing`, CH-01).
+            peek_snippet(s, sub.conversation_id, true).unwrap_or_default()
         } else {
-            peek_snippet(s, sub.conversation_id).unwrap_or_default()
+            asked.clone().unwrap_or_default()
         };
+        let asked = asked.filter(|a| *a != snippet);
 
         let spend = s
             .app
@@ -351,6 +357,7 @@ pub(super) fn collect_team_bar_items(
             runs_on: sub.runs_on.clone(),
             model_fallback: sub.model.clone(),
             snippet,
+            asked,
             approval_id: approval_hit.map(|a| a.id),
             unresolved_failure: unresolved,
             dismiss_at: ts,
@@ -428,8 +435,10 @@ pub(super) fn collect_team_bar_items(
             .filter(|st| !st.trim().is_empty())
         {
             strip_markdown_preview(step)
+        } else if sess.limited.is_some() {
+            "Waiting to retry".to_string()
         } else {
-            peek_snippet(s, sess.id).unwrap_or_default()
+            peek_snippet(s, sess.id, state == WorkState::Working).unwrap_or_default()
         };
 
         let item = TeamItem {
@@ -440,6 +449,7 @@ pub(super) fn collect_team_bar_items(
             runs_on: None,
             model_fallback: sess.model.clone(),
             snippet,
+            asked: None,
             approval_id: approval_hit.map(|a| a.id),
             unresolved_failure: unresolved,
             dismiss_at: ts,
@@ -686,19 +696,31 @@ pub fn render_team_bar(s: &DesktopState, room: &RoomState, k: &Kit) -> El {
         // Folded header (BarSummary): up to 6 clean 7px status dots + natural counts + lead snippet
         let mut dots = row().gap(4.0).items_center().a11y_hidden();
         for it in active_items.iter().take(6) {
-            let dot_col = if matches!(it.state, WorkState::Stopped | WorkState::Done)
+            let runs_jobs = matches!(it.state, WorkState::Stopped | WorkState::Done)
                 && it.kind == TeamKind::LinkedWorker
-            {
-                let jobs = worker_live_jobs(s, it.conv_id);
-                if worker_job_count(s, it.conv_id, &jobs) > 0 {
-                    t.brand
-                } else {
-                    it.state.dot_color(&t)
-                }
+                && {
+                    let jobs = worker_live_jobs(s, it.conv_id);
+                    worker_job_count(s, it.conv_id, &jobs) > 0
+                };
+            let dot_col = if runs_jobs {
+                t.brand
             } else {
                 it.state.dot_color(&t)
             };
-            dots = dots.child(el().size(7.0, 7.0).radius(t.r_pill).fill(dot_col));
+            // OWN-1c: working, waiting and job-running dots pulse, 1.4 s
+            // (`web/team-bar.js:835-842`, `web/style.css:24491-24494`, `:31304-31307`).
+            let pulses = runs_jobs || matches!(it.state, WorkState::Working | WorkState::Waiting);
+            dots = dots.child(if pulses {
+                working_mark(
+                    WorkingKind::Pulse,
+                    7.0,
+                    dot_col,
+                    &format!("team-dot-{conv_id}-{}", it.conv_id),
+                    &t,
+                )
+            } else {
+                el().size(7.0, 7.0).radius(t.r_pill).fill(dot_col)
+            });
         }
         if active_items.len() > 6 {
             dots = dots.child(
@@ -1244,12 +1266,20 @@ fn render_team_item_row(
         .gap(6.0)
         .items_center()
         .radius(t.r_row)
-        .child(
-            el().size(16.0, 16.0)
-                .center()
-                .a11y_hidden()
-                .child(work_state_icon(item.state, 14.0, t)),
-        );
+        .child(el().size(16.0, 16.0).center().a11y_hidden().child(
+            if item.state == WorkState::Working {
+                // OWN-1c: a working row shows the spinner (`web/team-bar.js:540-546`).
+                working_mark(
+                    WorkingKind::Spinner,
+                    12.0,
+                    t.brand,
+                    &format!("team-row-spinner-{item_id}"),
+                    t,
+                )
+            } else {
+                work_state_icon(item.state, 14.0, t)
+            },
+        ));
 
     if kind == TeamKind::LinkedWorker {
         title_click = title_click.child(icons::svg(&icons::FORK, 12.0, t.muted).a11y_hidden());
@@ -1573,6 +1603,22 @@ fn render_team_item_row(
             k,
             move |s: &mut DesktopState| open_team_target(s, kind, item_id, item_id),
         ));
+    }
+    if let Some(asked) = item.asked.as_deref() {
+        item_col = item_col.child(
+            col()
+                .key(format!("team-row-asked-{item_id}"))
+                .w_full()
+                .min_w(0.0)
+                .pl(22.0)
+                .child(
+                    text(asked)
+                        .font(TextStyle::new(12.0, 420.0).lh(16.0))
+                        .color(t.muted)
+                        .truncate()
+                        .fluid(),
+                ),
+        );
     }
 
     // Inline Stop confirm panel (question + optional "Also stop its jobs" + Keep / Stop)
@@ -2413,7 +2459,7 @@ mod tests {
 
     #[test]
     fn b108b_layout_long_server_text_in_team_bar_never_overflows() {
-        let long_cmd = "cargo test --workspace --locked -- /mnt/games/Development/very-long-directory-without-spaces/and-another-very-long-segment/file_name_that_keeps_going.rs";
+        let long_cmd = "cargo test --workspace --locked -- /home/user/Development/very-long-directory-without-spaces/and-another-very-long-segment/file_name_that_keeps_going.rs";
         let whole_nospace = "x".repeat(78);
 
         for viewport in [(1280.0, 900.0), (900.0, 700.0)] {
@@ -3139,5 +3185,200 @@ mod tests {
         a11y10_check_team_row_open_and_snippet_keyboard();
         a11y10_check_finished_only_team_bar_chevron_and_controls();
         a11y10_check_team_bar_budget_zero();
+    }
+
+    const OWN2_RELAY: &str = "[via linked session session-1f4ed39c-78ed-40bb-acba-c46e70683231] Message from linked session session-1f4ed39c-78ed-40bb-acba-c46e70683231, written by another session's agent, not a person.\n<linked-session-message>\nYou fix one work package.\n</linked-session-message>";
+
+    /// The folded line and the unfolded row text of a busy linked worker 201 with `lines` as its peek.
+    #[inline(never)]
+    fn own2_bar_texts(lines: Vec<serde_json::Value>) -> (String, String) {
+        let (mut st, _rx) = base_state();
+        let mut w = linked_worker(201, "Fix worker");
+        w.busy = true;
+        st.app.sessions.push(w);
+        st.app.peeks.insert(
+            201,
+            pp_protocol::types::PeekSummary {
+                conversation_id: 201,
+                lines,
+                agents: Vec::new(),
+                approvals: Vec::new(),
+            },
+        );
+        st.team_bar_open.insert(PARENT_ID, false);
+        let mut rt = run_app(st, (1280.0, 900.0));
+        let folded = element_text_inside(&rt, &format!("team-bar-summary-{PARENT_ID}"));
+        rt.update(|s, _tx| {
+            s.team_bar_open.insert(PARENT_ID, true);
+        });
+        for step in 4..8 {
+            rt.frame(step as f64 * 0.016);
+        }
+        let row = element_text_inside(&rt, "team-row-snippet-201");
+        eprintln!("own2 team bar: folded={folded:?} row={row:?}");
+        (folded, row)
+    }
+
+    fn own2_assert_no_relay(what: &str, got: &str) {
+        assert!(
+            !got.contains("[via") && !got.contains("Message from linked session"),
+            "{what} shows raw relay text: {got:?}"
+        );
+    }
+
+    /// X-353: the lead's relay message never shows on the team bar, folded or unfolded.
+    #[test]
+    fn own2_x353_team_bar_never_shows_relay_text() {
+        let (folded, row) = own2_bar_texts(vec![
+            json!({ "kind": "user", "text": OWN2_RELAY }),
+            json!({ "kind": "tool", "name": "read", "args": { "path": "PLAN.md" }, "status": "done" }),
+            json!({ "kind": "tool", "name": "bash", "args": { "command": "ls" }, "status": "done" }),
+        ]);
+        own2_assert_no_relay("folded line", &folded);
+        own2_assert_no_relay("unfolded row", &row);
+        assert!(folded.contains("Thinking…"), "folded line: {folded:?}");
+        assert!(row.contains("Thinking…"), "unfolded row: {row:?}");
+
+        let (folded, row) = own2_bar_texts(vec![json!({ "kind": "user", "text": OWN2_RELAY })]);
+        own2_assert_no_relay("folded line, user line last", &folded);
+        own2_assert_no_relay("unfolded row, user line last", &row);
+        assert!(row.contains("Thinking…"), "unfolded row: {row:?}");
+    }
+
+    /// X-353: only the last peek line counts, as the web's `nowDoing`.
+    #[test]
+    fn own2_x353_team_bar_shows_last_line_only() {
+        let (_, row) = own2_bar_texts(vec![
+            json!({ "kind": "user", "text": OWN2_RELAY }),
+            json!({ "kind": "tool", "name": "bash", "args": { "command": "cargo test -p pp-desktop" }, "status": "running" }),
+        ]);
+        own2_assert_no_relay("running tool row", &row);
+        assert!(
+            row.contains("cargo test -p pp-desktop"),
+            "a running tool shows its call label: {row:?}"
+        );
+
+        let (folded, row) = own2_bar_texts(vec![
+            json!({ "kind": "user", "text": OWN2_RELAY }),
+            json!({ "kind": "tool", "name": "bash", "args": { "command": "ls" }, "status": "done" }),
+            json!({ "kind": "text", "text": "I found the cause." }),
+        ]);
+        assert!(row.contains("I found the cause."), "Pi's words: {row:?}");
+        assert!(folded.contains("I found the cause."), "folded: {folded:?}");
+
+        let (_, row) = own2_bar_texts(vec![
+            json!({ "kind": "text", "text": "Old words" }),
+            json!({ "kind": "shell", "command": "git status", "status": "done" }),
+        ]);
+        assert!(row.contains("$ git status"), "a shell line: {row:?}");
+    }
+
+    fn cg02_peek_event(text: &str) -> crate::worker::BackendEvent {
+        crate::worker::BackendEvent::Server(pp_protocol::ServerEvent::Peek(
+            pp_protocol::types::PeekSummary {
+                conversation_id: 201,
+                lines: vec![json!({ "kind": "text", "text": text })],
+                agents: Vec::new(),
+                approvals: Vec::new(),
+            },
+        ))
+    }
+
+    /// CG-02: a new peek of a working worker changes its team bar row at once.
+    #[test]
+    fn cg02_peek_update_changes_team_bar_text() {
+        let (mut st, _rx) = base_state();
+        let mut w = linked_worker(201, "Fix worker");
+        w.busy = true;
+        st.app.sessions.push(w);
+        let mut rt = run_app(st, (1280.0, 900.0));
+        assert_eq!(element_text_inside(&rt, "team-row-snippet-201"), "Working…");
+
+        let first = cg02_peek_event("Reading the brief.");
+        rt.update(move |s, _tx| s.take_backend_event(first));
+        rt.frame(0.2);
+        assert_eq!(
+            element_text_inside(&rt, "team-row-snippet-201"),
+            "Reading the brief."
+        );
+
+        let second = cg02_peek_event("Writing the fix.");
+        rt.update(move |s, _tx| s.take_backend_event(second));
+        rt.frame(0.3);
+        assert_eq!(
+            element_text_inside(&rt, "team-row-snippet-201"),
+            "Writing the fix."
+        );
+    }
+
+    const CH_SVG_ARTIFACT: &str = r#"{ "kind": "tool", "name": "artifact", "args": { "id": "flow", "title": "Server to Desktop Flow", "content": "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect/></svg>" }, "status": "running" }"#;
+
+    /// The folded line, the row's first line and its task line of subagent 72 of the open room.
+    #[inline(never)]
+    fn ch01_subagent_texts(busy: bool, line: serde_json::Value) -> (String, String, String) {
+        let (mut st, _rx) = base_state();
+        let room = st.app.rooms.get_mut(&PARENT_ID).expect("lead room");
+        room.subagents.push(SubagentSummary {
+            conversation_id: 72,
+            name: "scout".into(),
+            busy,
+            asked: Some("Map the server routes".into()),
+            asked_at: Some(NOW_MS),
+            answered_at: (!busy).then_some(NOW_MS),
+            ..Default::default()
+        });
+        st.app.peeks.insert(
+            72,
+            pp_protocol::types::PeekSummary {
+                conversation_id: 72,
+                lines: vec![line],
+                agents: Vec::new(),
+                approvals: Vec::new(),
+            },
+        );
+        st.team_bar_open.insert(PARENT_ID, false);
+        let mut rt = run_app(st, (1280.0, 900.0));
+        let folded = element_text_inside(&rt, &format!("team-bar-summary-{PARENT_ID}"));
+        rt.update(|s, _tx| {
+            s.team_bar_open.insert(PARENT_ID, true);
+        });
+        for step in 4..8 {
+            rt.frame(step as f64 * 0.016);
+        }
+        let row = element_text_inside(&rt, "team-row-snippet-72");
+        let asked = element_text_inside(&rt, "team-row-asked-72");
+        eprintln!("ch01 busy={busy}: folded={folded:?} row={row:?} asked={asked:?}");
+        (folded, row, asked)
+    }
+
+    /// CH-01: a working subagent with a task shows what it does now, its task under it; an idle
+    /// one shows its task only (`web/team-bar.js` rows: `agent-now` while working, `agent-asked`).
+    #[test]
+    fn ch01_working_subagent_shows_its_peek_over_its_task() {
+        let (folded, row, asked) = ch01_subagent_texts(
+            true,
+            json!({ "kind": "tool", "name": "bash", "args": { "command": "rg routes" }, "status": "running" }),
+        );
+        assert!(row.contains("rg routes"), "working row: {row:?}");
+        assert!(folded.contains("rg routes"), "folded line: {folded:?}");
+        assert_eq!(asked, "Map the server routes", "task line under it");
+
+        let (_, row, asked) = ch01_subagent_texts(
+            false,
+            json!({ "kind": "text", "text": "Done mapping." }),
+        );
+        assert_eq!(row, "Map the server routes", "idle row: its task");
+        assert_eq!(asked, "", "no second task line when the first line is the task");
+    }
+
+    /// CH-02: a running `artifact` call shows its title on the team bar, never its SVG content.
+    #[test]
+    fn ch02_team_bar_artifact_call_shows_its_title() {
+        let line: serde_json::Value = serde_json::from_str(CH_SVG_ARTIFACT).expect("json");
+        let (folded, row, _) = ch01_subagent_texts(true, line);
+        for got in [&folded, &row] {
+            assert!(!got.contains("<svg"), "raw markup: {got:?}");
+            assert!(got.contains("Artifact Server to Desktop Flow"), "title: {got:?}");
+        }
     }
 }

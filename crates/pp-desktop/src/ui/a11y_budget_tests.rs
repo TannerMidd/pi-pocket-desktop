@@ -4,7 +4,7 @@
 //! `Raw` control (an interactive role with no Tab stop) is filed under its element key. An issue
 //! of an element with no key is filed under its nearest keyed ancestor. A package const owns the
 //! keys that start with one of its prefixes; `BUDGET_OTHER` holds the issues that no package
-//! prefix matches. The full list is `ppd-polish-hq/issues/A11Y-AUDIT.md`.
+//! prefix matches. To see the current issues of a view, print the audit of that view in a test.
 //!
 //! Rule: "A fix package lowers only its own const." A change that adds an issue fails here.
 //!

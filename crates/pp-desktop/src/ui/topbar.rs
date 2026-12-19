@@ -2,7 +2,7 @@ use pp_protocol::types::ConversationId;
 use pp_state::family::FamilyIndex;
 use pp_state::{InspectorTab, RoomState, SessionMark, folder_color_hex};
 use rune::{
-    Align, Color, Cursor, Cycle, DotCycle, DotCycleDot, El, Icon, IntoPressHandler, Side,
+    Align, Color, Cursor, El, Icon, IntoPressHandler, Side,
     TextStyle, Tx, col, el, row, text,
 };
 use rune_kit::{Kit, headless};
@@ -16,6 +16,7 @@ use crate::app_state::{DesktopState, Overlay, WorkspaceBoard};
 use crate::text_flow::TextFlow;
 use crate::theme_kit::{PocketTokens, color_u32};
 use crate::ui::icons;
+use crate::ui::working_mark::{WorkingKind, working_mark};
 use crate::worker::BackendCommand;
 
 fn cwd_basename(cwd: &str) -> &str {
@@ -50,51 +51,12 @@ fn format_thousands(n: u32) -> String {
     out
 }
 
-const WORKING_QUADRANT_STOPS: &[(f32, f32)] = &[
-    (0.0, 1.0),
-    (0.2499, 1.0),
-    (0.25, 0.28),
-    (1.0, 0.28),
-];
-
-const fn working_quadrant(x: f32, y: f32, phase: f32, still: f32) -> DotCycleDot {
-    DotCycleDot {
-        x,
-        y,
-        size: 3.5,
-        radius: 0.6,
-        still,
-        cycle: Some(Cycle {
-            period: 1.6,
-            phase,
-            stops: WORKING_QUADRANT_STOPS,
-            still,
-            fps: Cycle::DISPLAY_RATE,
-        }),
-    }
-}
-
-/// Pi Pocket's quadrant spinner (`web/style.css` `.state-mark.working`): four quadrants in the
-/// folder color, with one lit quadrant stepping around the four every 0.4 s (1.6 s period) and
-/// the top-left quadrant lit under reduced motion.
-const WORKING_QUADRANTS: &[DotCycleDot] = &[
-    working_quadrant(0.0, 0.0, 0.25, 1.0),
-    working_quadrant(4.5, 0.0, 0.50, 0.28),
-    working_quadrant(0.0, 4.5, 0.0, 0.28),
-    working_quadrant(4.5, 4.5, 0.75, 0.28),
-];
-
-pub(crate) fn working_quadrant_mark(size: f32, color: Color) -> El {
-    el().size(size, size).dot_cycle(DotCycle {
-        view: 8.0,
-        color,
-        fps: Cycle::DISPLAY_RATE,
-        dots: WORKING_QUADRANTS,
-        essential: false,
-    })
-}
-
-fn tab_status_dot(mark: SessionMark, folder_color: Color, t: &PocketTokens) -> El {
+fn tab_status_dot(
+    mark: SessionMark,
+    folder_color: Color,
+    sess_id: ConversationId,
+    t: &PocketTokens,
+) -> El {
     match mark {
         SessionMark::Waiting => el().size(7.0, 7.0).radius(t.r_pill).fill(t.warn),
         SessionMark::Limited => el()
@@ -104,7 +66,15 @@ fn tab_status_dot(mark: SessionMark, folder_color: Color, t: &PocketTokens) -> E
             .border(1.4, t.warn)
             .center()
             .child(el().size(2.5, 2.5).radius(t.r_pill).fill(t.warn)),
-        SessionMark::Working => working_quadrant_mark(8.0, folder_color),
+        // OWN-1c: the web's working square (`web/style.css:8823-8859`), not a dot that reads as
+        // "not read".
+        SessionMark::Working => working_mark(
+            WorkingKind::Quadrant,
+            8.0,
+            folder_color,
+            &format!("tab-working-{sess_id}"),
+            t,
+        ),
         SessionMark::Failed => el().size(7.0, 7.0).radius(t.r_pill).fill(t.err),
         SessionMark::FailedSeen => el()
             .size(7.0, 7.0)
@@ -117,6 +87,20 @@ fn tab_status_dot(mark: SessionMark, folder_color: Color, t: &PocketTokens) -> E
             .radius(t.r_pill)
             .fill(Color::TRANSPARENT)
             .border(1.5, folder_color.alpha(0.65)),
+    }
+}
+
+/// A tab's mark: the session's mark, and "working" while it runs commands in the background too
+/// (web `tabState`, `web/tab-order.js:24-38`: `session.busy || session.background > 0`).
+fn tab_mark(
+    priority: &pp_state::Priority<'_>,
+    sess: &pp_state::types::SessionListItem,
+) -> SessionMark {
+    let mark = priority.session_mark(sess);
+    match mark {
+        SessionMark::Waiting | SessionMark::Limited | SessionMark::Working => mark,
+        _ if sess.background.unwrap_or(0) > 0 => SessionMark::Working,
+        _ => mark,
     }
 }
 
@@ -156,7 +140,7 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
         let is_active = s.app.active_session == Some(sess_id);
         let folder_color = color_u32(folder_color_hex(&sess.cwd));
 
-        let mark = priority.session_mark(sess);
+        let mark = tab_mark(&priority, sess);
         let title = sess.display_title();
         let state_word = match mark {
             SessionMark::Waiting => ", needs you",
@@ -234,7 +218,7 @@ pub fn render_session_tabs(s: &DesktopState, k: &Kit) -> El {
                             .color(if is_active { t.muted } else { t.faint }),
                     )
             })
-            .child(tab_status_dot(mark, folder_color, &t).a11y_hidden())
+            .child(tab_status_dot(mark, folder_color, sess_id, &t).a11y_hidden())
             .child(
                 text(title)
                     .font(if is_active {
@@ -435,18 +419,27 @@ impl IconButton {
     }
 }
 
-fn room_status_mark(s: &DesktopState, room: &RoomState) -> SessionMark {
-    let base = s
-        .app
-        .session_by_id(room.header.id)
-        .map(|sess| pp_state::Priority::new(&s.app).session_mark(sess))
+/// The open session's mark. Its own run, its live subagents and its working linked sessions make
+/// it "working" (web `stateMark`, `web/sessions.js:937-976`); so do its running background
+/// commands, as the web's status says "Working" for them (`sessionStatus`,
+/// `web/sessions.js:1233-1246`), unless a failed run is not read yet (`:1221-1223`).
+pub(crate) fn room_status_mark(s: &DesktopState, room: &RoomState) -> SessionMark {
+    let priority = pp_state::Priority::new(&s.app);
+    let sess = s.app.session_by_id(room.header.id);
+    let base = sess
+        .map(|sess| priority.session_mark(sess))
         .unwrap_or(SessionMark::Seen);
+    let background =
+        sess.is_some_and(|sess| priority.work_state(sess) == Some(pp_state::Work::Working));
 
     if !room.approvals.is_empty() || base == SessionMark::Waiting {
         SessionMark::Waiting
     } else if room.live.limit.is_some() || base == SessionMark::Limited {
         SessionMark::Limited
-    } else if room.is_busy() || base == SessionMark::Working {
+    } else if room.is_busy()
+        || base == SessionMark::Working
+        || (background && base != SessionMark::Failed)
+    {
         SessionMark::Working
     } else {
         base
@@ -475,10 +468,15 @@ fn room_status_dot(
                 .center()
                 .child(el().size(2.5, 2.5).radius(t.r_pill).fill(t.warn)),
         ),
-        SessionMark::Working => el()
-            .size(14.0, 14.0)
-            .center()
-            .child(working_quadrant_mark(8.0, folder_color)),
+        // OWN-1c: the web's working square (`web/style.css:8823-8859`), in the folder's colour, as the web
+        // `.state-mark.working` (`currentColor`, X-125).
+        SessionMark::Working => el().size(14.0, 14.0).center().child(working_mark(
+            WorkingKind::Quadrant,
+            10.0,
+            folder_color,
+            &format!("topbar-working-{}", room.header.id),
+            t,
+        )),
         SessionMark::Failed => el()
             .size(14.0, 14.0)
             .radius(t.r_pill)

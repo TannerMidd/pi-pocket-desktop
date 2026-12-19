@@ -621,6 +621,8 @@ pub struct DesktopState {
     // ── end of settings.server lane header ──
     /// Local state for the Update Pi Pocket overlay and restart polling (B1-12c).
     pub updates: crate::ui::overlays_parity::UpdatesUiState,
+    /// The update of this app itself: check, download, install (UPD).
+    pub app_update: Box<crate::updater::AppUpdateState>,
     // ── lane: settings.usage ──────────────────────────────────────────
     //    settings.usage: add new items at the end of this lane.
     // ── end of settings.usage lane header ──
@@ -798,6 +800,11 @@ impl DesktopState {
     ) -> Self {
         #[cfg(test)]
         crate::test_fonts::use_app_fonts();
+        // OWN-1c: test threads draw the working marks still. A headless `Runtime::frame(dt)` runs
+        // 1 frame at each periodic wake inside `dt`, and about 550 test calls pass the absolute
+        // clock as `dt`: a 10 Hz mark made them run millions of frames (`ui/working_mark.rs`).
+        #[cfg(test)]
+        crate::ui::working_mark::draw_still(true);
         let mut app = AppState::new();
         app.server_url = "http://127.0.0.1:8787".to_string();
         app.demo_mode = demo_mode;
@@ -1017,6 +1024,7 @@ impl DesktopState {
             //    settings.server: add new items at the end of this lane.
             // ── end of settings.server lane header ──
             updates: crate::ui::overlays_parity::UpdatesUiState::default(),
+            app_update: Box::default(),
             // ── lane: settings.usage ──────────────────────────────────────────
             //    settings.usage: add new items at the end of this lane.
             // ── end of settings.usage lane header ──
@@ -1130,6 +1138,7 @@ impl DesktopState {
 
         if !demo_mode && !cfg!(test) {
             st.hydrate_from_prefs(LocalPrefs::load());
+            st.sync_app_update_checks();
         }
         st
     }
@@ -1225,6 +1234,7 @@ impl DesktopState {
         // ── lane: settings.server ─────────────────────────────────────────
         //    settings.server: add new items at the end of this lane.
         // ── end of settings.server lane header ──
+        self.app_update.check_enabled = prefs.check_app_updates;
         // ── lane: settings.usage ──────────────────────────────────────────
         //    settings.usage: add new items at the end of this lane.
         // ── end of settings.usage lane header ──
@@ -1374,6 +1384,7 @@ impl DesktopState {
             // ── lane: settings.server ─────────────────────────────────────────
             //    settings.server: add new items at the end of this lane.
             // ── end of settings.server lane header ──
+            check_app_updates: self.app_update.check_enabled,
             // ── lane: settings.usage ──────────────────────────────────────────
             //    settings.usage: add new items at the end of this lane.
             // ── end of settings.usage lane header ──
@@ -1865,16 +1876,50 @@ impl DesktopState {
         }
     }
 
-    /// Sends `AppAction::SubscribePeeks` when the Peeks tab is open and the set of visible tile
-    /// ids changed since the last send (X-107).
+    /// The sessions whose peeks the app shows now (`web/peeks.js` `screenIds`): the Peeks tab's
+    /// tiles while it is open, then the working members of the open session's team bar, whose
+    /// rows say what each one does now (`web/team-bar.js` `Bar` watches its rows, CG-01). At
+    /// most 20, the server's limit (`MAX_PEEKS`).
+    pub(crate) fn wanted_peek_ids(&self) -> Vec<ConversationId> {
+        let mut ids = if self.app.inspector == pp_state::InspectorTab::Peeks {
+            crate::ui::inspector::peek_candidate_ids(self)
+        } else {
+            Vec::new()
+        };
+        if let Some(lead) = self.app.active_session {
+            if let Some(room) = self.app.rooms.get(&lead) {
+                ids.extend(
+                    room.subagents
+                        .iter()
+                        .filter(|sub| sub.busy)
+                        .map(|sub| sub.conversation_id),
+                );
+            }
+            ids.extend(
+                self.app
+                    .sessions
+                    .iter()
+                    .filter(|sess| {
+                        sess.busy
+                            && !sess.is_archived()
+                            && sess.linked_from.as_ref().map(|l| l.id) == Some(lead)
+                    })
+                    .map(|sess| sess.id),
+            );
+        }
+        let mut seen = HashSet::new();
+        ids.retain(|id| seen.insert(*id));
+        ids.truncate(20);
+        ids
+    }
+
+    /// Sends `AppAction::SubscribePeeks` when the set of sessions whose peeks show changed since
+    /// the last send (X-107, CG-01); an empty list ends them.
     pub fn sync_peeks_subscription(&mut self) {
-        if self.app.inspector != pp_state::InspectorTab::Peeks
-            || self.app.demo_mode
-            || self.cmd_tx.is_none()
-        {
+        if self.app.demo_mode || self.cmd_tx.is_none() {
             return;
         }
-        let ids = crate::ui::inspector::peek_candidate_ids(self);
+        let ids = self.wanted_peek_ids();
         let key = normalized_peek_ids(&ids);
         if self.last_peeks_sent.as_ref() == Some(&key) {
             return;
@@ -2206,7 +2251,7 @@ impl DesktopState {
                 self.app.sessions.push(pp_protocol::types::SessionListItem {
                     id,
                     title: Some(format!("Session #{id} · Refactor worker module {}", i % 17)),
-                    cwd: format!("/mnt/games/Development/project-{}", i % 9),
+                    cwd: format!("/home/user/Development/project-{}", i % 9),
                     updated_at: 1_760_000_000_000 - (i as u64 * 60_000),
                     model: Some("claude-sonnet-4-6".into()),
                     ..Default::default()

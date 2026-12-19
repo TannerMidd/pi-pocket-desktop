@@ -141,19 +141,23 @@ impl DesktopState {
     pub fn run_named_action(&mut self, action_id: &str) {
         match action_id {
             "new-session" => {
+                // The folder is on the server, which can be another machine: only the
+                // server knows a good default. With none, the field stays empty and the
+                // browse asks the server for its own default folder.
                 let default_cwd = self
                     .app
                     .server_meta
                     .default_cwd
                     .clone()
                     .or_else(|| self.app.server_meta.home.clone())
-                    .unwrap_or_else(|| "/home/tanner".into());
-                self.app.new_session_cwd = default_cwd.clone();
-                self.new_session_cwd_edit.replace_text(&default_cwd);
+                    .filter(|p| !p.trim().is_empty());
+                let cwd_text = default_cwd.clone().unwrap_or_default();
+                self.app.new_session_cwd = cwd_text.clone();
+                self.new_session_cwd_edit.replace_text(&cwd_text);
                 self.new_session_title_edit.clear();
                 self.app.active_modal = Some(ActiveModal::NewSession);
                 self.dispatch(AppAction::BrowseFs {
-                    path: Some(default_cwd),
+                    path: default_cwd,
                     hidden: false,
                 });
             }
@@ -481,7 +485,10 @@ impl DesktopState {
             }
             "updates" => {
                 self.open_overlay(Overlay::Updates);
-                self.send_command(BackendCommand::LoadUpdatesStatus);
+                // CU-02: only the owner manages the server; every person updates this app.
+                if self.app.user.role.eq_ignore_ascii_case("owner") {
+                    self.send_command(BackendCommand::LoadUpdatesStatus);
+                }
             }
             "cleanup" => {
                 self.cleanup_plan = None;

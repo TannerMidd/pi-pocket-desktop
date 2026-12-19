@@ -167,6 +167,10 @@ mkdir -p "$STAGE_DIR/server" "$STAGE_DIR/assets" "$NPM_CACHE_DIR"
 install -Dm755 "$BIN_SRC" "$STAGE_DIR/pi-pocket-desktop"
 install -Dm644 "$REPO_ROOT/assets/pi-pocket-desktop.svg" "$STAGE_DIR/assets/pi-pocket-desktop.svg"
 install -Dm755 "$REPO_ROOT/scripts/install.sh" "$STAGE_DIR/install.sh"
+# The app's licence and the licences of what it ships (scripts/notices.sh); Node.js keeps
+# node/LICENSE and each npm package of the server keeps its own licence file.
+install -Dm644 "$REPO_ROOT/LICENSE" "$STAGE_DIR/LICENSE"
+install -Dm644 "$REPO_ROOT/THIRD-PARTY-NOTICES" "$STAGE_DIR/THIRD-PARTY-NOTICES"
 
 BUNDLED_NODE_BIN=""
 BUNDLED_NPM_CLI=""
@@ -220,6 +224,34 @@ if [[ "$SKIP_NODE" -eq 0 ]]; then
     mv "$NODE_EXTRACT_DIR/$NODE_STEM" "$STAGE_DIR/node"
     # Trim headers and docs while keeping bin/node, bin/npm, bin/npx, lib/node_modules/npm, and LICENSE.
     rm -rf "$STAGE_DIR/node/include" "$STAGE_DIR/node/share/doc"
+
+    # The official Node.js binary needs libatomic.so.1, which minimal systems (Ubuntu 24.04
+    # minimal, Fedora 41) do not have. Ship the build host's copy in node/lib and point only node
+    # at it with RUNPATH, so that the server's child processes do not inherit a library path.
+    # scripts/package-appimage.sh does the same for the AppImage.
+    case "$UNAME_ARCH" in
+        x86_64) LIBATOMIC_ABI="libc6,x86-64" ;;
+        aarch64) LIBATOMIC_ABI="libc6,AArch64" ;;
+    esac
+    LIBATOMIC="$(ldconfig -p | awk -v abi="($LIBATOMIC_ABI)" '$1 == "libatomic.so.1" && $2 == abi { print $NF; exit }')"
+    if [[ -z "$LIBATOMIC" ]]; then
+        echo "Error: libatomic.so.1 ($LIBATOMIC_ABI) is not on the build host (install libatomic1)" >&2
+        exit 1
+    fi
+    if ! command -v patchelf >/dev/null 2>&1; then
+        echo "Error: patchelf is required to point the bundled node at node/lib" >&2
+        exit 1
+    fi
+    install -Dm644 "$(readlink -f "$LIBATOMIC")" "$STAGE_DIR/node/lib/libatomic.so.1"
+    # shellcheck disable=SC2016 # $ORIGIN is for the dynamic loader, not the shell.
+    patchelf --set-rpath '$ORIGIN/../lib' "$STAGE_DIR/node/bin/node"
+    if [[ -f /usr/share/doc/libatomic1/copyright ]]; then
+        install -Dm644 /usr/share/doc/libatomic1/copyright "$STAGE_DIR/node/LICENSE.libatomic"
+    else
+        echo "libatomic.so.1 is part of GCC: GPL-3.0-or-later WITH GCC-exception-3.1 (https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html). Source: https://gcc.gnu.org/" \
+            >"$STAGE_DIR/node/LICENSE.libatomic"
+    fi
+    echo "    Bundled $(readlink -f "$LIBATOMIC") as node/lib/libatomic.so.1 (RUNPATH \$ORIGIN/../lib)"
 
     BUNDLED_NODE_BIN="$STAGE_DIR/node/bin/node"
     BUNDLED_NPM_CLI="$STAGE_DIR/node/lib/node_modules/npm/bin/npm-cli.js"

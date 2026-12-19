@@ -423,14 +423,23 @@ pub fn open_in_web_url(
     }
 
     let target = local_path(target_path);
-    let sign_in = sign_in_path
-        .map(str::trim)
-        .filter(|path| path.starts_with("/login?"));
+    let sign_in = sign_in_path.map(str::trim).filter(|path| is_sign_in_path(path));
 
-    Some(match sign_in {
+    let url = match sign_in {
         Some(path) if target == "/" => format!("{base}{path}"),
         Some(path) => format!("{base}{path}&next={}", encode_query_value(target)),
         None => format!("{base}{target}"),
+    };
+    crate::links::safe_web_url(&url).map(|_| url)
+}
+
+/// True for exactly what the server sends: `/login?once=<code>`, the code in base64url (SEC-FIX-1).
+fn is_sign_in_path(path: &str) -> bool {
+    path.strip_prefix("/login?once=").is_some_and(|code| {
+        (1..=256).contains(&code.len())
+            && code
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     })
 }
 
@@ -462,39 +471,68 @@ fn encode_query_value(value: &str) -> String {
 /// Opens an `http:` or `https:` URL in the system browser.
 ///
 /// Never includes the URL (which may carry a one-time sign-in code) in returned error messages.
+/// The URL goes to no shell: `ShellExecuteW` on Windows (as Rune's `Tx::open_url` does), `open` or
+/// `xdg-open` as 1 argument elsewhere. Only a URL that `crate::links::safe_web_url` accepts opens.
 pub fn open_in_system_browser(url: &str) -> Result<(), String> {
-    let is_http = url
-        .get(..7)
-        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-        || url
-            .get(..8)
-            .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
-    if !is_http {
-        return Err("Could not open web app: unsupported server URL scheme.".to_string());
-    }
+    let Some(parsed) = crate::links::safe_web_url(url) else {
+        return Err("Could not open web app: unsupported server URL.".to_string());
+    };
+    open_checked_url(parsed.as_str())
+}
 
+/// Opens a URL that `safe_web_url` accepted, with `ShellExecuteW` (no `cmd`, no shell syntax).
+#[cfg(target_os = "windows")]
+fn open_checked_url(url: &str) -> Result<(), String> {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut core::ffi::c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_cmd: i32,
+        ) -> *mut core::ffi::c_void;
+    }
+    const SW_SHOWNORMAL: i32 = 1;
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (verb, target) = (wide("open"), wide(url));
+    // SAFETY: both strings end in NUL and outlive the call; the other pointers are null.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // A value above 32 is success.
+    if result as usize > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Could not open web app in browser: ShellExecute returned {}",
+            result as usize
+        ))
+    }
+}
+
+/// Opens a URL that `safe_web_url` accepted, as 1 argument of `open` or `xdg-open` (it starts with
+/// `http`, so it is never read as an option).
+#[cfg(not(target_os = "windows"))]
+fn open_checked_url(url: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("open");
-        c.arg(url);
-        c
-    };
-    #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", "", url]);
-        c
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut cmd = {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(url);
-        c
-    };
+    let mut cmd = std::process::Command::new("open");
+    #[cfg(not(target_os = "macos"))]
+    let mut cmd = std::process::Command::new("xdg-open");
+    cmd.arg(url);
 
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+    pp_protocol::proc_util::no_console(&mut cmd);
     cmd.spawn()
         .map(|_| ())
         .map_err(|err| format!("Could not open web app in browser: {err}"))
@@ -801,6 +839,45 @@ mod tests {
             open_in_web_url("http://h:1", "/s/2", Some("")).as_deref(),
             Some("http://h:1/s/2")
         );
+    }
+
+    /// SEC-FIX-1: only `/login?once=<base64url>` is a sign-in path; shell syntax never reaches
+    /// the URL.
+    #[test]
+    fn sec1_sign_in_path_is_only_a_login_code() {
+        for bad in [
+            "/login?once=c&calc.exe",
+            "/login?once=c|calc",
+            "/login?once=c^&calc",
+            "/login?once=%COMSPEC%",
+            "/login?once=c\"x",
+            "/login?once=",
+            "/login?x=1",
+            "/login?once=c d",
+            "/login?once=c&next=//evil",
+        ] {
+            assert_eq!(
+                open_in_web_url("http://h:1", "/s/2", Some(bad)).as_deref(),
+                Some("http://h:1/s/2"),
+                "{bad:?}"
+            );
+        }
+        let code = "AbC-_09xyzAbC-_09xyzAbC-_09xyzAbC-_09xyz123";
+        assert_eq!(
+            open_in_web_url("http://h:1", "/", Some(&format!("/login?once={code}"))),
+            Some(format!("http://h:1/login?once={code}"))
+        );
+    }
+
+    /// SEC-FIX-1: the built URL must pass `safe_web_url` (no user info, no bad host).
+    #[test]
+    fn sec1_built_url_is_a_safe_web_url() {
+        for server in ["http://user:pw@h:1", "http://h h:1", "http://h:1\"x"] {
+            assert_eq!(open_in_web_url(server, "/", None), None, "{server:?}");
+        }
+        for url in ["http://user@h/", "file:///etc/passwd", "http://h/\u{0}", "cmd /c calc"] {
+            assert!(open_in_system_browser(url).is_err(), "{url:?}");
+        }
     }
 
     #[test]

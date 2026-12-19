@@ -1020,9 +1020,9 @@ fn check_server_routes(
 
 // ── Live part ────────────────────────────────────────────────────────────────────────────────
 //
-// Run with `scripts/contract/live.sh` (it starts a seeded throwaway server), or against a harness
-// instance: `PP_CONTRACT_DATA_DIR=/mnt/games/tmp/ppd-harness/<id>/data cargo test -p pp-protocol
-// --test contract -- --ignored --nocapture`.
+// Run with `scripts/contract/live.sh` (it starts a seeded throwaway server), or against the data
+// folder of a running throwaway server: `PP_CONTRACT_DATA_DIR=/path/to/throwaway/data cargo test
+// -p pp-protocol --test contract -- --ignored --nocapture`.
 
 /// The server under test: only a throwaway one. The test refuses the real data folder and a
 /// folder with no running server (discovery would fall back to the default URL).
@@ -1030,7 +1030,7 @@ fn live_client() -> (PocketClient, String) {
     let Some(dir) = std::env::var_os("PP_CONTRACT_DATA_DIR") else {
         panic!(
             "PP_CONTRACT_DATA_DIR is not set. Run scripts/contract/live.sh, or point it at the data folder of a \
-             seeded throwaway server (a harness instance: /mnt/games/tmp/ppd-harness/<id>/data)."
+             seeded throwaway server (a `pi-pocket` data folder that is not your real `~/.pi-pocket`)."
         );
     };
     let dir = PathBuf::from(dir);

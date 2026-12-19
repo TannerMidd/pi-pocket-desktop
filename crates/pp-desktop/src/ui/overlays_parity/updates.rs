@@ -440,7 +440,112 @@ fn format_install_where(st: &UpdatesStatus) -> Option<String> {
 // 10. Overlay::Updates (Update Pi Pocket)
 // ===========================================================================
 
+/// The header's "Check now": it checks this app, and the server too for its owner (CU-01).
+fn check_now_btn(s: &DesktopState, server: bool, k: &Kit, t: &PocketTokens) -> El {
+    let checking = s.app_update.checking || (server && s.updates.checking);
+    let server_busy = server
+        && (s.updates.applying
+            || s.updates.polling_since.is_some()
+            || s.updates.managed_updating
+            || s
+                .app
+                .updates_status
+                .as_deref()
+                .and_then(|st| st.step.as_deref())
+                .is_some_and(|step| !step.trim().is_empty()));
+    if checking || server_busy || s.app_update.busy() {
+        return updates_disabled_btn(
+            "updates-check-now",
+            Some(&icons::RELOAD),
+            if checking { "Checking…" } else { "Check now" },
+            k,
+            t,
+        );
+    }
+    updates_secondary_btn(
+        "updates-check-now",
+        Some(&icons::RELOAD),
+        "Check now",
+        k,
+        t,
+        move |st| {
+            if server {
+                st.updates.checking = true;
+                st.updates.apply_error = None;
+                st.updates.lost_contact = false;
+                st.updates.apply_busy = None;
+                st.updates.poll_timed_out = false;
+                st.send_command(BackendCommand::CheckUpdates);
+            }
+            st.check_app_update_now();
+        },
+    )
+}
+
+/// The screen of a person who is not the server's owner: only this app's own update (CU-02).
+/// It works with any server, with someone else's server, and with none.
+fn push_app_only_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketTokens) {
+    let header = parity_modal_header_with_actions(
+        &icons::RELOAD,
+        t.brand,
+        "Update Pi Pocket Desktop",
+        Some("This app on this computer"),
+        vec![check_now_btn(s, false, k, t)],
+        t,
+    );
+    let body = col()
+        .w_full()
+        .min_w(0.0)
+        .padding(16.0)
+        .gap(12.0)
+        .child(super::updates_app::app_update_section(s, k, t));
+    let footer = row()
+        .w_full()
+        .px(16.0)
+        .py(10.0)
+        .justify_start()
+        .items_center()
+        .fill(t.card)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.hair)
+        .child(updates_secondary_btn(
+            "updates-close",
+            None,
+            "Close",
+            k,
+            t,
+            close_parity_overlay,
+        ));
+    let card = col()
+        .w_full()
+        .child(header)
+        .child(
+            col()
+                .key("updates-scroll")
+                .w_full()
+                .h(320.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(body)
+                .pocket_scroll_bar(k),
+        )
+        .child(footer);
+    push_modal(
+        overlays,
+        "updates-modal",
+        620.0,
+        480.0,
+        false,
+        t,
+        card,
+        close_parity_overlay,
+    );
+}
+
 pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t: &PocketTokens) {
+    if !s.app.user.role.eq_ignore_ascii_case("owner") {
+        push_app_only_updates(overlays, s, k, t);
+        return;
+    }
     let status = s.app.updates_status.as_deref();
     let active_step = status
         .and_then(|st| st.step.as_deref())
@@ -448,7 +553,6 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
         .filter(|step| !step.is_empty());
     let polling = s.updates.polling_since.is_some();
     let in_progress = active_step.is_some() || s.updates.applying || polling;
-    let header_busy = in_progress || s.updates.checking || s.updates.managed_updating;
 
     let subtitle = status
         .map(|st| {
@@ -460,35 +564,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
         })
         .unwrap_or_else(|| "Checking server update status…".to_string());
 
-    let check_btn = if header_busy {
-        updates_disabled_btn(
-            "updates-check-now",
-            Some(&icons::RELOAD),
-            if s.updates.checking {
-                "Checking…"
-            } else {
-                "Check now"
-            },
-            k,
-            t,
-        )
-    } else {
-        updates_secondary_btn(
-            "updates-check-now",
-            Some(&icons::RELOAD),
-            "Check now",
-            k,
-            t,
-            |st| {
-                st.updates.checking = true;
-                st.updates.apply_error = None;
-                st.updates.lost_contact = false;
-                st.updates.apply_busy = None;
-                st.updates.poll_timed_out = false;
-                st.send_command(BackendCommand::CheckUpdates);
-            },
-        )
-    };
+    let check_btn = check_now_btn(s, true, k, t);
 
     let header = parity_modal_header_with_actions(
         &icons::RELOAD,
@@ -524,6 +600,7 @@ pub(super) fn push_updates(overlays: &mut Vec<El>, s: &DesktopState, k: &Kit, t:
     let confirm_warning_flag = needs_care && warning_confirmed;
 
     let mut body = col().w_full().min_w(0.0).padding(16.0).gap(12.0);
+    body = body.child(super::updates_app::app_update_section(s, k, t));
     if let Some(st) = status {
         // Current installation summary
         let mut summary = col()

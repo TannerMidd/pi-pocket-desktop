@@ -140,6 +140,7 @@ pub(crate) fn managed_server_update_args(managed_dir: &Path) -> Vec<OsString> {
         OsString::from("--no-audit"),
         OsString::from("--no-fund"),
         OsString::from("--omit=dev"),
+        OsString::from("--ignore-scripts"),
         OsString::from(compat::server_update_spec()),
     ]
 }
@@ -259,7 +260,10 @@ fn npm_command_for_node(node_bin: &Path) -> tokio::process::Command {
     if let Some(bin_dir) = node_bin_dir {
         cmd.env("PATH", build_path_with_prefix(bin_dir));
     }
-    cmd.env("NPM_CONFIG_UPDATE_NOTIFIER", "false");
+    cmd.env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
+        .env_remove("PI_POCKET_TOKEN")
+        .env_remove("PI_POCKET_URL");
+    pp_protocol::proc_util::no_console_async(&mut cmd);
     cmd
 }
 
@@ -625,6 +629,24 @@ mod tests {
             !strings.iter().any(|s| s.contains("@latest")),
             "must never install @latest: {strings:?}"
         );
+    }
+
+    /// SEC-FIX-1 (finding 2): the server update runs no npm install scripts, and npm never gets
+    /// the owner token or the server URL from the app's environment.
+    #[test]
+    fn sec2_npm_update_has_no_scripts_and_no_token() {
+        let args = managed_server_update_args(std::path::Path::new("/tmp/pp-managed-test"));
+        assert!(args.iter().any(|a| a == "--ignore-scripts"), "{args:?}");
+        let cmd = super::npm_command_for_node(std::path::Path::new("/nonexistent/node"));
+        let removed: Vec<String> = cmd
+            .as_std()
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for key in ["PI_POCKET_TOKEN", "PI_POCKET_URL"] {
+            assert!(removed.iter().any(|k| k == key), "{key} removed: {removed:?}");
+        }
     }
 
     #[tokio::test]

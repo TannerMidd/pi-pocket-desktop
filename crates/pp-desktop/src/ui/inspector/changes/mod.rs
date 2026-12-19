@@ -1486,17 +1486,17 @@ mod tests {
 
         let (mut rt, _rx) = changes_runtime_with_files(Vec::new(), None, None, (1280.0, 800.0));
         rt.update(|s, _| {
-            s.app.server_meta.home = Some("/home/tanner".into());
+            s.app.server_meta.home = Some("/home/user".into());
             if let Some(room) = s.app.rooms.get_mut(&101)
                 && let Some(changes) = room.changes.as_mut()
             {
                 changes.pi_only = vec![
                     PiEditedFile {
-                        path: "/home/tanner/project/src/alpha.rs".into(),
+                        path: "/home/user/project/src/alpha.rs".into(),
                         entry_id: 41,
                     },
                     PiEditedFile {
-                        path: "/home/tanner/project/src/beta.rs".into(),
+                        path: "/home/user/project/src/beta.rs".into(),
                         entry_id: 88,
                     },
                 ];
@@ -1558,7 +1558,7 @@ mod tests {
                 && let Some(changes) = room.changes.as_mut()
             {
                 changes.repo = Some(RepoMeta {
-                    root: "/home/tanner/project".into(),
+                    root: "/home/user/project".into(),
                     branch: Some("main".into()),
                     head: Some("abc1234".into()),
                 });
@@ -1571,7 +1571,7 @@ mod tests {
                     ..ChangedFile::default()
                 }];
                 changes.pi_only[0].path =
-                    "/home/tanner/very-long-directory-without-spaces/and-another-very-long-segment/deeply_nested_file_name.rs".into();
+                    "/home/user/very-long-directory-without-spaces/and-another-very-long-segment/deeply_nested_file_name.rs".into();
             }
         });
         for _ in 0..4 {

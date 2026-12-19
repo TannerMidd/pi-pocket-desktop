@@ -400,7 +400,7 @@ mod tests {
                     "id": "000202",
                     "taskId": 2095140,
                     "command": "agy --agent pi-worker --output-format stream-json",
-                    "cwd": "/mnt/games/Development/pi-pocket-rune",
+                    "cwd": "/home/user/Development/pi-pocket-rune",
                     "status": "exited",
                     "queued": false,
                     "outcome": "exited 0",
@@ -460,7 +460,7 @@ mod tests {
                     "outcome": "exited 0",
                     "startedAt": 1797538591002.4092,
                     "endedAt": 1797539435747.1414,
-                    "cwd": "/mnt/games/Development/pi-pocket-rune",
+                    "cwd": "/home/user/Development/pi-pocket-rune",
                     "folder": "pi-pocket-rune",
                     "conversationId": "conv-abc-123",
                     "model": "gemini-4-neon-high",
@@ -542,14 +542,14 @@ mod tests {
                     "version": 2,
                     "text": "Tighten CTA contrast",
                     "by": "u1",
-                    "byName": "Tanner",
+                    "byName": "Jordan",
                     "at": 1765000100000.5,
                     "target": { "selector": "button.cta", "tag": "button", "text": "Start", "html": "<button>", "styles": {} }
                 }
             ],
             "tweaks": { "--radius": "12px" },
             "accepted": {
-                "contrast-1a2b3c4d5e": { "by": "u1", "byName": "Tanner", "at": 1765000100000, "rule": "contrast", "message": "ok" }
+                "contrast-1a2b3c4d5e": { "by": "u1", "byName": "Jordan", "at": 1765000100000, "rule": "contrast", "message": "ok" }
             }
         }"#;
         let detail: DesignDetailResponse = serde_json::from_str(detail_json).unwrap();

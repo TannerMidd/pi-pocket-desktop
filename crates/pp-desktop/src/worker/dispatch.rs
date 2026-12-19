@@ -216,6 +216,10 @@ async fn handle_command(
         | BackendCommand::UpdateManagedServer) => {
             cmd_updates::handle(client, emit, emit_srv, cmd).await?;
         }
+        // Handled in the worker loop (`spawn/mod.rs`, UPD): they need no server.
+        BackendCommand::SetAppUpdateChecks { .. }
+        | BackendCommand::CheckAppUpdate
+        | BackendCommand::ApplyAppUpdate { .. } => {}
         // ── lane: settings.usage ──────────────────────────────────────────
         //    settings.usage: add new items at the end of this lane.
         // ── end of settings.usage lane header ──

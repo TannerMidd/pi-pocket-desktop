@@ -120,21 +120,9 @@ fn watch_bar_tooltip(w: &WatchState) -> Option<String> {
     }
 }
 
+/// The PR link to open: only what `crate::links::safe_web_url` accepts (SEC-FIX-1, finding 5).
 fn safe_pr_url(raw: &str) -> Option<String> {
-    let url = raw.trim();
-    if url.is_empty()
-        || url.len() > 4096
-        || url
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
-    {
-        return None;
-    }
-    if url.starts_with("https://") || url.starts_with("http://") {
-        Some(url.to_string())
-    } else {
-        None
-    }
+    crate::links::safe_web_url(raw).map(String::from)
 }
 
 fn open_pr_button(number: u64, url: String, fg: Color, k: &Kit, t: &PocketTokens) -> El {
@@ -298,6 +286,21 @@ pub(crate) fn render_goal_watch_bar(
 
 #[cfg(test)]
 mod tests {
+    /// SEC-FIX-1 (finding 5): user info, a bad escape or a NUL never opens.
+    #[test]
+    fn sec5_pr_url_uses_the_shared_link_check() {
+        for bad in [
+            "https://github.com@evil.example/pr/1",
+            "https://u:p@github.com/o/r/pull/1",
+            "https://github.com/o/r/pull/1%00",
+            "https://github.com/o/r/pull/%zz",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(super::safe_pr_url(bad), None, "{bad:?}");
+        }
+        assert!(super::safe_pr_url("https://github.com/o/r/pull/1").is_some());
+    }
+
     use pp_protocol::types::{GoalState, WatchState, WorktreeReleased};
     use pp_state::{ActiveModal, ConnectionStatus};
     use rune::runtime::ElementInfo;
@@ -382,7 +385,7 @@ mod tests {
     #[test]
     fn b223a_p130_p132_goal_watch_bar_clear_stop_a11y_and_no_overflow() {
         let (mut st, mut rx) = connected_chat_state();
-        let long_cmd = "cargo test --workspace --locked -- /mnt/games/Development/a-very-long-path-without-spaces-that-must-wrap-cleanly/target";
+        let long_cmd = "cargo test --workspace --locked -- /home/user/Development/a-very-long-path-without-spaces-that-must-wrap-cleanly/target";
         let long_title = "Fix_pull_request_watcher_overflow_with_a_very_long_unspaced_identifier_and_extra_words";
         {
             let room = st.app.rooms.get_mut(&101).unwrap();

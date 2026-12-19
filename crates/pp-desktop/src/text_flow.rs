@@ -169,7 +169,7 @@ mod tests {
     use rune::{Cx, El, Env, Runtime, TextStyle, col, el, row, text};
 
     const LONG: &str = "A long line of tool output without a natural end: \
-        /mnt/games/Development/pi-pocket-desktop-polish/crates/pp-desktop/src/ui/transcript.rs \
+        /home/user/Development/pi-pocket-desktop-polish/crates/pp-desktop/src/ui/transcript.rs \
         and more words that must wrap inside the box and never run past its right edge.";
 
     struct S;

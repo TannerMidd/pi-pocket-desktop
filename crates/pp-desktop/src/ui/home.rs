@@ -1,4 +1,4 @@
-use pp_protocol::types::SessionListItem;
+use pp_protocol::types::{ConversationId, SessionListItem};
 use pp_state::family::at_work;
 use pp_state::{
     ConnectionStatus, Priority, RailDestination, SessionMark, SidebarTab, ThemeLook,
@@ -249,7 +249,12 @@ fn render_keycap(label: &str, t: &PocketTokens) -> El {
         )
 }
 
-fn render_status_dot(mark: SessionMark, folder_color: Color, t: &PocketTokens) -> El {
+fn render_status_dot(
+    mark: SessionMark,
+    folder_color: Color,
+    sess_id: ConversationId,
+    t: &PocketTokens,
+) -> El {
     match mark {
         SessionMark::Waiting => el()
             .size(14.0, 14.0)
@@ -265,10 +270,17 @@ fn render_status_dot(mark: SessionMark, folder_color: Color, t: &PocketTokens) -
                 .center()
                 .child(el().size(2.5, 2.5).radius(t.r_pill).fill(t.warn)),
         ),
-        SessionMark::Working => el()
-            .size(14.0, 14.0)
-            .center()
-            .child(crate::ui::topbar::working_quadrant_mark(8.0, folder_color)),
+        // OWN-1c: Home's "Jump back in" draws the web's working square (`web/home.js:69`,
+        // `web/style.css:8823-8859`).
+        SessionMark::Working => el().size(14.0, 14.0).center().child(
+            crate::ui::working_mark::working_mark(
+                crate::ui::working_mark::WorkingKind::Quadrant,
+                8.0,
+                folder_color,
+                &format!("home-working-{sess_id}"),
+                t,
+            ),
+        ),
         SessionMark::Failed => el()
             .size(14.0, 14.0)
             .radius(t.r_pill)
@@ -453,7 +465,7 @@ fn render_session_row(
             .radius(t.r_row)
             .fill(Color::TRANSPARENT)
             .hover_fill(k.c.surface_hover)
-            .child(render_status_dot(mark, folder_color, t))
+            .child(render_status_dot(mark, folder_color, sess_id, t))
             .child(
                 col()
                     .grow(1.0)
@@ -494,7 +506,7 @@ fn render_session_row(
         .radius(t.r_row)
         .fill(Color::TRANSPARENT)
         .hover_fill(k.c.surface_hover)
-        .child(render_status_dot(mark, folder_color, t))
+        .child(render_status_dot(mark, folder_color, sess_id, t))
         .child(
             el().w(96.0).fluid().child(
                 text(folder_name)
@@ -1957,7 +1969,7 @@ mod tests {
                 .find(|e| {
                     !e.exiting
                         && e.path.starts_with(&ident.path)
-                        && e.text.as_deref() == Some("tanner")
+                        && e.text.as_deref() == Some("jordan")
                 })
                 .expect("owner handle text");
             assert_eq!(

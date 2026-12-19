@@ -1,6 +1,6 @@
 pub(crate) mod appearance;
 mod branch_picker;
-mod connect;
+pub(crate) mod connect;
 mod launcher;
 mod model_picker;
 pub(crate) mod new_session;
@@ -642,7 +642,7 @@ mod scroll_tests {
                 serde_json::from_value(json!({
                     "path": format!("/tmp/pi-sessions/sess_{i:02}.jsonl"),
                     "title": format!("CLI Session #{i:02}"),
-                    "cwd": "/mnt/games/Development/pi-pocket-rune",
+                    "cwd": "/home/user/Development/pi-pocket-rune",
                     "messages": 24
                 }))
                 .expect("valid PiCliSessionItem fixture")

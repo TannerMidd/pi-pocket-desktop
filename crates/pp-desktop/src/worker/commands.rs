@@ -328,6 +328,16 @@ pub enum BackendCommand {
     /// Installs the newest supported server release (`compat::server_update_spec()`) into the
     /// managed server folder (X-41).
     UpdateManagedServer,
+    /// The preference `check_app_updates`; the first one starts the app update schedule (UPD).
+    SetAppUpdateChecks {
+        enabled: bool,
+    },
+    /// Asks GitHub for a newer Pi Pocket Desktop now (UPD).
+    CheckAppUpdate,
+    /// Downloads, verifies and installs this release of Pi Pocket Desktop (UPD).
+    ApplyAppUpdate {
+        release: Box<crate::updater::Release>,
+    },
     // ── lane: settings.usage ──────────────────────────────────────────
     //    settings.usage: add new items at the end of this lane.
     // ── end of settings.usage lane header ──
@@ -1024,6 +1034,9 @@ impl BackendCommand {
             Self::CheckUpdates
             | Self::ApplyUpdates { .. }
             | Self::UpdateManagedServer => false,
+            Self::SetAppUpdateChecks { .. } | Self::CheckAppUpdate | Self::ApplyAppUpdate { .. } => {
+                false
+            }
             // ── lane: settings.usage ──────────────────────────────────────────
             //    settings.usage: add new items at the end of this lane.
             // ── end of settings.usage lane header ──
@@ -1419,6 +1432,33 @@ pub enum BackendEvent {
     /// Managed server update failed (X-41).
     ManagedServerUpdateFailed {
         error: String,
+    },
+    /// An app update check started (UPD).
+    AppUpdateChecking,
+    /// An app update check ended: the newer release, none, or why it could not check (UPD).
+    AppUpdateChecked {
+        result: Result<Option<Box<crate::updater::Release>>, crate::updater::UpdateError>,
+    },
+    /// Bytes of the app update downloaded, and the total (UPD).
+    AppUpdateProgress {
+        done: u64,
+        total: Option<u64>,
+    },
+    /// The app update is verified and installs (UPD).
+    AppUpdateInstalling,
+    /// The app update is in place: the app quits and starts again (UPD).
+    AppUpdateRestarting,
+    /// The app cannot install the update itself: the steps for a person (UPD).
+    AppUpdateManual {
+        steps: crate::updater::ManualSteps,
+    },
+    /// The app update failed; the installed app is as it was (UPD).
+    AppUpdateFailed {
+        error: String,
+    },
+    /// What an update that ran while the app was closed left (UPD).
+    AppUpdateLastResult {
+        result: crate::updater::UpdateResult,
     },
     // ── lane: settings.usage ──────────────────────────────────────────
     //    settings.usage: add new items at the end of this lane.

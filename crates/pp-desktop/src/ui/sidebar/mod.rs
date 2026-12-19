@@ -1,5 +1,7 @@
 mod activity;
 mod groups;
+#[cfg(test)]
+mod own1_tests;
 mod row;
 mod search;
 mod select_bar;
@@ -95,6 +97,32 @@ pub(super) fn render_section_header(
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
+    let dot = dot_color.map(|dot| el().size(7.0, 7.0).radius(t.r_pill).fill(dot));
+    section_header(key, title, count, accent, dot, t, k)
+}
+
+/// The mark of the Priority "Working" group head: the working square before its title (OWN-1c,
+/// `ui/working_mark.rs`), so the group says "at work" with the same mark as its rows.
+pub(super) fn working_head_mark(key: &str, t: &PocketTokens) -> El {
+    crate::ui::working_mark::working_mark(
+        crate::ui::working_mark::WorkingKind::Quadrant,
+        8.0,
+        t.brand,
+        &format!("head-working-{key}"),
+        t,
+    )
+}
+
+fn section_header(
+    key: String,
+    title: &str,
+    count: usize,
+    accent: Color,
+    lead: Option<El>,
+    t: &PocketTokens,
+    k: &Kit,
+) -> El {
+    let count_key = format!("badge-{key}");
     let mut hdr = row()
         .key(key)
         .w_full()
@@ -104,8 +132,8 @@ pub(super) fn render_section_header(
         .gap(6.0)
         .items_center();
 
-    if let Some(dot) = dot_color {
-        hdr = hdr.child(el().size(7.0, 7.0).radius(t.r_pill).fill(dot));
+    if let Some(lead) = lead {
+        hdr = hdr.child(lead);
     }
 
     hdr.child(
@@ -123,6 +151,7 @@ pub(super) fn render_section_header(
             .fill(t.well)
             .child(
                 text(count.to_string())
+                    .key(count_key)
                     .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
                     .color(t.muted),
             ),
@@ -137,7 +166,7 @@ pub(super) fn render_foldable_section_header(
     count: usize,
     is_open: bool,
     accent: Color,
-    dot_color: Option<Color>,
+    lead: Option<El>,
     t: &PocketTokens,
     k: &Kit,
 ) -> El {
@@ -146,6 +175,7 @@ pub(super) fn render_foldable_section_header(
     } else {
         &icons::CHEVRON_RIGHT
     };
+    let count_key = format!("badge-{key}");
 
     let mut hdr = row()
         .key(key)
@@ -163,8 +193,8 @@ pub(super) fn render_foldable_section_header(
         })
         .child(icons::svg(chevron_icon, 12.0, t.faint).a11y_hidden());
 
-    if let Some(dot) = dot_color {
-        hdr = hdr.child(el().size(7.0, 7.0).radius(t.r_pill).fill(dot));
+    if let Some(lead) = lead {
+        hdr = hdr.child(lead);
     }
 
     let hdr = hdr
@@ -182,6 +212,7 @@ pub(super) fn render_foldable_section_header(
                 .fill(t.well)
                 .child(
                     text(count.to_string())
+                        .key(count_key)
                         .font(TextStyle::new(10.0, 520.0).mono().lh(12.0))
                         .color(t.muted),
                 ),

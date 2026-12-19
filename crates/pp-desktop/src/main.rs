@@ -1,3 +1,7 @@
+// The Windows release build is a GUI program: no console window opens behind the app
+// (PKG-WINDOWS). Debug builds and tests keep the console for their output.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app_state;
 mod ext_ui;
 mod file_dialogs;
@@ -11,6 +15,8 @@ mod quit_signals;
 mod text_flow;
 mod theme_kit;
 mod ui;
+mod updater;
+mod win_console;
 mod worker;
 #[cfg(test)]
 mod b221b_tests;
@@ -379,7 +385,20 @@ pub fn build_app(cfg: LaunchConfig) -> App<DesktopState> {
     })
 }
 
+/// What the app is: the name and the package version, which is the release tag without its `v`
+/// (`pi-pocket-desktop 0.1.0-alpha.1` for the tag `v0.1.0-alpha.1`).
+fn version_line() -> String {
+    format!("pi-pocket-desktop {}", env!("CARGO_PKG_VERSION"))
+}
+
 fn main() {
+    win_console::attach_parent_console();
+    if std::env::args().skip(1).any(|arg| arg == "--version" || arg == "-V") {
+        println!("{}", version_line());
+
+        return;
+    }
+
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -387,6 +406,10 @@ fn main() {
         )
         .try_init();
 
+    tracing::info!("{}", version_line());
+    // Wayland `app_id` and X11 `WM_CLASS`: docks match the window to `pi-pocket-desktop.desktop`.
+    // Rune ignores it on macOS and Windows.
+    rune::set_app_id(notify::APP_ID);
     let cfg = LaunchConfig::from_env_and_args();
     file_dialogs::start_probe();
     build_app(cfg).run();
@@ -401,6 +424,17 @@ mod tests {
     use rune::Env;
     use rune::{Key, KeyEvent};
 
+    #[test]
+    fn rel1_version_line_names_the_app_and_the_workspace_version() {
+        let line = version_line();
+        assert_eq!(line, format!("pi-pocket-desktop {}", env!("CARGO_PKG_VERSION")));
+        // A release tag is `v` + this version; a pre-release tag has a hyphen (`v0.1.0-alpha.1`).
+        let version = line.strip_prefix("pi-pocket-desktop ").unwrap();
+        let core = version.split('-').next().unwrap();
+        assert_eq!(core.split('.').count(), 3, "version must be SemVer: {version}");
+        assert!(core.split('.').all(|n| n.parse::<u64>().is_ok()), "version must be SemVer: {version}");
+    }
+
     fn test_cfg() -> LaunchConfig {
         LaunchConfig {
             url: None,
@@ -410,6 +444,29 @@ mod tests {
             auto_spawn: false,
             access_mode: None,
             demo_scene: Some("chat".into()),
+        }
+    }
+
+    /// The window's app id (`rune::set_app_id` in `main`) must name the desktop entry, icon and
+    /// `StartupWMClass` that every Linux package installs, or docks show a second, generic app.
+    #[test]
+    fn own3_window_app_id_matches_the_linux_desktop_entries() {
+        assert_eq!(notify::APP_ID, "pi-pocket-desktop");
+        assert!(include_str!("main.rs").contains("rune::set_app_id(notify::APP_ID);"));
+        let install = include_str!("../../../scripts/install.sh");
+        for line in [
+            "DESKTOP_FILE=\"$APP_DIR/pi-pocket-desktop.desktop\"",
+            "Icon=pi-pocket-desktop",
+            "StartupWMClass=pi-pocket-desktop",
+        ] {
+            assert!(install.contains(line), "install.sh lacks {line}");
+        }
+        for script in [
+            include_str!("../../../scripts/package-appimage.sh"),
+            include_str!("../../../scripts/package-deb.sh"),
+        ] {
+            assert!(script.contains("APP_ID=\"pi-pocket-desktop\""));
+            assert!(script.contains("Icon=$APP_ID") && script.contains("StartupWMClass=$APP_ID"));
         }
     }
 
@@ -994,7 +1051,7 @@ mod tests {
         rt.update(|s, _tx| {
             s.app.sessions.push(SessionListItem {
                 id: 100,
-                title: Some("Pi Pocket (Bot Boogaloo)".into()),
+                title: Some("Storefront (cart rework)".into()),
                 ..Default::default()
             });
             s.app.sessions.push(SessionListItem {
@@ -1011,7 +1068,7 @@ mod tests {
             sub_room.header.title = "desktop-app-review".into();
             sub_room.header.parent = Some(ParentRef {
                 id: 100,
-                title: "Pi Pocket (Bot Boogaloo)".into(),
+                title: "Storefront (cart rework)".into(),
             });
             s.app.rooms.insert(500, sub_room);
             s.app.active_session = Some(500);
@@ -1028,7 +1085,7 @@ mod tests {
             els.iter().any(|e| {
                 e.text
                     .as_deref()
-                    .is_some_and(|t| t == "subagent of Pi Pocket (Bot Boogaloo)")
+                    .is_some_and(|t| t == "subagent of Storefront (cart rework)")
             }),
             "subagent topbar must display `subagent of <parent>`"
         );
@@ -1388,8 +1445,8 @@ mod tests {
             room.inbox = vec![InboxItem {
                 id: 401,
                 mode: "followUp".into(),
-                by: Some("u-tanner".into()),
-                name: Some("Tanner".into()),
+                by: Some("u-jordan".into()),
+                name: Some("Jordan".into()),
                 text: Some("Queued follow-up".into()),
                 label: None,
                 summary: None,
