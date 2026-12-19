@@ -1182,6 +1182,15 @@ impl DesktopState {
             // ── lane: extensions.ui ───────────────────────────────────────────
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
+            BackendEvent::ClassifierActivityLoaded(activity) => {
+                self.classifier_hub.data = Some(*activity);
+                self.classifier_hub.loading = false;
+                self.classifier_hub.error = None;
+            }
+            BackendEvent::ClassifierActivityFailed { error } => {
+                self.classifier_hub.loading = false;
+                self.classifier_hub.error = Some(error);
+            }
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──

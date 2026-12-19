@@ -270,6 +270,7 @@ pub enum Overlay {
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
+    ClassifierHub,
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──
@@ -715,6 +716,8 @@ pub struct DesktopState {
     // ── end of extensions.ui lane header ──
     /// Per-server dismissed unsupported-extension start-up notices (X-209), on the heap.
     pub(crate) ext_notices: Box<crate::ext_ui::ExtensionNoticeState>,
+    /// Classifier Hub sheet state (P-271), on the heap.
+    pub(crate) classifier_hub: Box<crate::ext_ui::classifier_hub::ClassifierHubState>,
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──
@@ -1088,6 +1091,7 @@ impl DesktopState {
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
             ext_notices: Box::default(),
+            classifier_hub: Box::default(),
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──
@@ -1272,6 +1276,8 @@ impl DesktopState {
         // ── end of extensions.ui lane header ──
         self.ext_notices
             .load_from_prefs(&prefs.dismissed_extension_notices);
+        self.app.composer_order = prefs.composer_order;
+        self.app.composer_hidden = prefs.composer_hidden;
         // ── lane: extensions.gallery ──────────────────────────────────────
         //    extensions.gallery: add new items at the end of this lane.
         // ── end of extensions.gallery lane header ──
@@ -1421,6 +1427,8 @@ impl DesktopState {
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
             dismissed_extension_notices: self.ext_notices.to_prefs(),
+            composer_order: self.app.composer_order.clone(),
+            composer_hidden: self.app.composer_hidden.clone(),
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──
@@ -1729,6 +1737,7 @@ impl DesktopState {
         *self.cleanup_ui = Default::default();
         *self.relay_ui = Default::default();
         *self.sandbox_ui = Default::default();
+        *self.classifier_hub = Default::default();
         self.invite_qr_pixels = None;
         self.tag_edit_ids.clear();
         self.undo_archive_ids.clear();

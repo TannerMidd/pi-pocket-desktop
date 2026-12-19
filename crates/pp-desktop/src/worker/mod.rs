@@ -12,6 +12,7 @@ pub(crate) mod cmd_account;
 mod cmd_agy;
 mod cmd_artifacts;
 mod cmd_background;
+mod cmd_classifier_hub;
 mod cmd_cleanup;
 mod cmd_composer;
 mod cmd_conversation;

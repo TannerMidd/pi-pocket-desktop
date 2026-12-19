@@ -542,6 +542,7 @@ pub enum BackendCommand {
         target: String,
         owner: bool,
     },
+    LoadClassifierActivity,
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──
@@ -1109,6 +1110,7 @@ impl BackendCommand {
             //    extensions.ui: add new items at the end of this lane.
             // ── end of extensions.ui lane header ──
             Self::OpenInWebApp { .. } => false,
+            Self::LoadClassifierActivity => true,
             // ── lane: extensions.gallery ──────────────────────────────────────
             //    extensions.gallery: add new items at the end of this lane.
             // ── end of extensions.gallery lane header ──
@@ -1625,6 +1627,10 @@ pub enum BackendEvent {
     // ── lane: extensions.ui ───────────────────────────────────────────
     //    extensions.ui: add new items at the end of this lane.
     // ── end of extensions.ui lane header ──
+    ClassifierActivityLoaded(Box<pp_protocol::types::ClassifierActivity>),
+    ClassifierActivityFailed {
+        error: String,
+    },
     // ── lane: extensions.gallery ──────────────────────────────────────
     //    extensions.gallery: add new items at the end of this lane.
     // ── end of extensions.gallery lane header ──
